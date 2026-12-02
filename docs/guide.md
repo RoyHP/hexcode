@@ -1,0 +1,234 @@
+# Using HexCode
+
+Everything the app does, in detail. For the short version see the
+[README](../README.md).
+
+## The stack
+
+One session (or two, side by side) is shown at full size. Every session,
+those included, has a live preview in a stack at the
+side. The stack is grouped by project: each directory with sessions open
+has a heading, with its sessions under it (a session in one of Claude Code's
+worktrees belongs to the project the worktree was made in). Within that the
+stack keeps the order things were opened in, so a session is always where
+you left it; drag a preview up or down to move it, and past another project
+to move its whole project. A bar beside a preview marks a session that is on
+screen (brightest for the window that has the keyboard), and each preview
+says what its session needs:
+
+- **Awaiting input** (Claude finished, or is asking a question): a pulsing
+  green aura. The aura is a countdown to the moment
+  the conversation's prompt cache expires — it retracts clockwise around the
+  tile's edge and is gone when the cache is. Claude Code reports the real
+  expiry time (an hour on a Claude subscription, five minutes on API
+  billing); five minutes is assumed until it has.
+- **Working**: an orange aura.
+- **Idle**: dimmed.
+
+Clicking a preview shows that session at full size, in place of the focused
+window; nothing in the stack moves. Hovering a preview (or the top-right corner of a
+full-size window) shows a close button. A session that ends cleanly closes
+its tile; one that fails stays on screen with its last output until you
+press a key.
+
+## Labels
+
+Each session is labelled with its folder and, once Claude has given the
+conversation a title (after the first prompt, or with `/rename`), that title
+too. In the stack the folder is said once, in the project's heading, and
+each preview has its title under it (after the worktree's name, or `shell`,
+where that applies). Claude sessions also show a status line: how full the context window
+is (amber from 70%, red from 90%) and, above a full-size window, the model
+and effort. Two marks appear only when they apply:
+
+- **RC** in green while remote control is on, whether it was started with
+  the session or switched on with `/remote-control`, and gone again when it
+  is disconnected. (Remote control that Claude Code turns on by itself,
+  from a setting rather than the flag or the command, leaves no trace to
+  read and is not marked.)
+- **The cost so far on a red chip** when the session is not covered by a
+  subscription plan: `credits` when a subscription has run into paid usage
+  credits, `API` when it is billed per token (an API key or a cloud
+  provider). A session within its plan shows no cost at all.
+
+## Starting sessions
+
+The **+** button under the stack (or Cmd+N) opens the new-session panel:
+
+- **Machine**: this Mac or a saved machine. "+ add machine" saves another
+  (a name, and what you would give `ssh`).
+- **Directory**: type a path, or type a few letters to search the lists
+  below and press Enter to take the best match. A path is completed as you
+  type it: the folders inside the one typed so far that go with the letters
+  after it are listed under the field (those starting that way first, then
+  those with it anywhere in the name, in either case), and the first is
+  suggested faintly after the cursor. Tab or the right arrow takes it, and
+  you carry on typing inside it; the others can be clicked or reached with
+  the arrow keys. Enter on a path typed only part of the way starts in the
+  match that is marked. On another machine only the folders listed below
+  are completed.
+- **Recent** directories, and a grid of the repositories inside your usual
+  parent folders. Click one to choose it.
+- **Options**, each mapping to a `claude` flag: remote control, skipping
+  permission prompts, a new git worktree, continuing or resuming a
+  conversation, permission mode, model and effort. None is switched on to
+  begin with. Choices are remembered in
+  `~/.config/hexcode/launcher.json`, and sessions opened without the panel
+  (at launch, or with Cmd+Shift+N) use them too.
+
+Starting the app brings back the sessions of the last run. From a terminal,
+`hexcode [DIR]...` also opens one Claude Code session per directory given. With neither, no session is started unasked: the
+new-session panel opens, at the current directory or, when the app was
+opened from the Dock, at the project most recently used. It stays until the
+first session is open.
+`hexcode --help` lists the other options.
+
+## Sessions survive the app
+
+Sessions survive the app: quit and start it again and the same sessions are
+back, in the same layout. A session on another machine never stopped (its
+agent kept it running) and is rejoined with its screen as it was; a local
+Claude session resumes its conversation (`claude --resume`); a shell reopens
+in its directory. The list is kept in `~/.config/hexcode/sessions.json` and
+is rewritten as sessions come and go, so a crash loses nothing either.
+If a conversation cannot be resumed, the session starts afresh in the same
+folder with the same options; if its folder is not there (a disk not plugged
+in, a removed worktree), a notice takes its place and the session is tried
+again next time unless you close the notice.
+`hexcode --fresh` starts clean instead, ending the remembered sessions that
+are still running on other machines. Closing a session (Cmd+W) ends it for
+good. If two copies of the app run at once, only the first remembers
+sessions.
+
+## Past conversations
+
+A project's heading does two things. The **+** at its end starts another
+Claude session in that project, with the remembered options. Its name opens
+the project's **past conversations** (the ones Claude Code keeps, whoever
+started them): title, the worktree if it ran in one, and how long ago, most
+recent first. Type to search, Enter resumes the one chosen as a new session
+under that heading, and one that is already open is shown rather than opened
+twice. Cmd+R (or the "history" tag) opens the same panel on the list of
+projects with conversations, on this Mac or, with Tab, on a saved machine
+(those whose directory still exists, leaving out temporary folders); a
+project there leads to its conversations. Of a large transcript only the
+two ends are read, so a long history lists at once. A conversation nobody
+named goes by the first thing asked in it, and a worktree's conversation is
+offered only while the worktree is still there to resume in. With more
+projects open than the stack has room for, its previews shrink so that
+every heading stays on screen.
+
+## The terminal
+
+Each session is a real terminal (a PTY plus Ghostty's terminal core), so
+Claude Code runs exactly as it does in Ghostty: kitty keyboard protocol
+(Shift+Enter), synchronized output, mouse reporting, true colour. Drag to
+select text (double-click a word, triple-click a line; hold Shift if the
+program has taken the mouse) and Cmd+C to copy.
+
+Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
+on others; `--option-as-alt on|off` overrides that.
+
+## Sessions on other machines
+
+A session can run on another Mac reached over SSH (key-based login). Its
+label carries the machine's name on a coloured chip. Otherwise it behaves
+like a local one: same status auras, countdown and keys.
+
+The program runs under an agent on the other machine, which the app
+installs there itself (`~/.local/share/hexcode/`). The agent is a copy of
+the app's own binary run under another name, so there is nothing else to
+build or keep in step. The agent keeps the
+session running whatever happens to the network. If the connection drops,
+the chip turns amber and says so, the window dims, and the app reconnects on
+its own; when it is back, the terminal resumes from the exact byte it had
+reached, and any status changes that happened meanwhile arrive with their
+real times. Keys typed while disconnected are not sent. The agent keeps the
+last 8 MB of output; if more than that is produced while disconnected, the
+terminal says how much was skipped and resumes with what was kept.
+
+Closing a remote session ends it on the other machine; quitting the app
+does not (see above), so Claude keeps working there while the app is shut,
+for up to a week if never rejoined. If an ending cannot be
+confirmed (the network is down, say), the app keeps trying in the background
+and, failing that, finishes the job the next time it starts.
+
+On a Mac with someone logged in at the desktop, the agent starts sessions in
+that desktop session. This matters because Claude Code keeps its login in the
+Keychain, which an SSH session cannot read; no password or extra login is
+needed.
+
+Cmd+M (or the "machines" tag) lists the saved machines: whether each can be
+reached, what it runs, how many sessions are running there, and whether its
+agent matches this build of the app, with a button to install or update it.
+Starting a session installs the agent when needed anyway; the view is for
+checking on machines and updating them ahead of time.
+
+## Canned prompts
+
+Cmd+P (or the "prompts" tag above the active window) lists your saved
+prompts. Choosing one types it into the active session without pressing
+Enter, so it can be added to what you are already writing. Type to search;
+"+ new prompt" saves another.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| Cmd+N | Open the new-session panel |
+| Cmd+Shift+N | New Claude session in the active session's directory (on its machine), with the remembered options |
+| Cmd+T | New shell session |
+| Cmd+W | Close the active session |
+| Cmd+J | Jump to the session that has waited longest |
+| Cmd+1 … Cmd+9 | Show that stack entry (counted from the top) at full size |
+| Cmd+D | Switch between one full-size window and two side by side |
+| Cmd+O | With two windows, move focus to the other |
+| Cmd+P | Canned prompts |
+| Cmd+M | Machines: status and agent updates |
+| Cmd+R | Past conversations by project, to resume one |
+| Cmd+C / Cmd+V | Copy the selection / paste |
+
+## Updates
+
+An installed, distribution-signed copy keeps itself up to date. A few
+seconds after starting, and every few hours, it reads the feed of the
+repository named in `packaging/app.env` (a small JSON file: the newest
+version and where its `.zip` is). When that is newer, a green **update to …** tag appears above
+the window. Click it and the update is downloaded and checked, and the app
+restarts into it as soon as no Claude session on this Mac is in the middle
+of working (click again to restart at once). Sessions come back as after any
+restart. `hexcode --update` does the same from a terminal.
+
+## Configuration
+
+Settings and the list of open sessions are in `~/.config/hexcode/`. A
+development build (`cargo run`, anything not built with `--release`) uses
+`~/.config/hexcode-dev/` instead, so trying a change out never touches what
+the installed app has open; its window is titled "HexCode (dev)".
+
+`~/.config/hexcode/config.json`:
+
+```json
+{
+  "machines": [{ "name": "mini", "host": "mini" }],
+  "repo_roots": ["~/repos"],
+  "prompts": [{ "name": "Review", "text": "Review this change for bugs." }]
+}
+```
+
+`host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
+`user@host`). `repo_roots` are the folders whose subdirectories the panel
+offers, on whichever machine is selected.
+
+## Not built yet
+
+Planned, in rough order:
+
+- **Notifications when a session starts waiting**: a macOS notification and
+  Dock badge while the app is in the background.
+- **Search and links**: Cmd+F in scrollback; clickable URLs and file paths
+  (the terminal core tracks hyperlinks, but detecting, underlining and
+  opening them is the app's job and is not written yet).
+
+Also missing: input-method preedit display, and image paste into sessions on
+other machines.
