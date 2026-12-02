@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.1.10 (2026-12-02)
+  The first release built and published by GitHub (pushing a version tag does it) instead of from a developer's Mac. The app itself is as it was in 0.1.9.
+
 0.1.9 (2026-12-02)
   A second look at the fixes in 0.1.8, and what it found.
   - Closing a shell no longer runs a command that was typed but not entered. (The terminal's writer typed a newline as it closed.)
