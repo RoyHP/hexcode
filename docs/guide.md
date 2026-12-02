@@ -98,7 +98,9 @@ is rewritten as sessions come and go, so a crash loses nothing either.
 If a conversation cannot be resumed, the session starts afresh in the same
 folder with the same options; if its folder is not there (a disk not plugged
 in, a removed worktree), a notice takes its place and the session is tried
-again next time unless you close the notice.
+again next time unless you close the notice. A Claude session whose program
+ended in a failure stays on screen with its last output (Enter or Escape
+closes it); until it is closed it is remembered, and resumed next time.
 `hexcode --fresh` starts clean instead, ending the remembered sessions that
 are still running on other machines. Closing a session (Cmd+W) ends it for
 good. If two copies of the app run at once, only the first remembers
@@ -139,11 +141,35 @@ A session can run on another Mac reached over SSH (key-based login). Its
 label carries the machine's name on a coloured chip. Otherwise it behaves
 like a local one: same status auras, countdown and keys.
 
+Setting a machine up, once:
+
+1. On the other Mac, turn on Remote Login (System Settings > General >
+   Sharing), install Claude Code and sign in to it at that Mac's desktop,
+   and stay logged in there.
+2. On this Mac, make key-based login work: `ssh-copy-id user@mini.local`
+   (after `ssh-keygen -t ed25519` if you have no key yet). It asks for the
+   other Mac's password once. `ssh user@mini.local true` should then ask
+   for nothing.
+3. Add the machine: Cmd+N, "+ add machine", with a name and the host; or
+   add it to `machines` in the config file (see Configuration), which is
+   read again whenever the new-session panel or the machines view opens.
+
+The app connects with `ssh` and never asks for a password or anything else,
+so a machine that is not ready says why instead: Remote Login is off, there
+is no key login yet (`ssh-copy-id`), its host key is not known yet (run
+`ssh` to it once in a terminal), or it does not answer.
+
 The program runs under an agent on the other machine, which the app
 installs there itself (`~/.local/share/hexcode/`). The agent is a copy of
 the app's own binary run under another name, so there is nothing else to
-build or keep in step. The agent keeps the
-session running whatever happens to the network. If the connection drops,
+build or keep in step. Each version of the app looks for its own build of
+the agent and copies it over when the machine does not have it: after the
+app updates, the first thing it does on a machine brings the agent up to
+date as well. Sessions already running stay under the agent that started
+them, and builds no session uses are cleared away after a week.
+
+The agent keeps the session running whatever happens to the network. If the
+connection drops,
 the chip turns amber and says so, the window dims, and the app reconnects on
 its own; when it is back, the terminal resumes from the exact byte it had
 reached, and any status changes that happened meanwhile arrive with their
@@ -183,7 +209,7 @@ Enter, so it can be added to what you are already writing. Type to search;
 | Cmd+Shift+N | New Claude session in the active session's directory (on its machine), with the remembered options |
 | Cmd+T | New shell session |
 | Cmd+W | Close the active session |
-| Cmd+J | Jump to the session that has waited longest |
+| Cmd+J | Jump to the session that has waited longest (one with a question open first) |
 | Cmd+1 … Cmd+9 | Show that stack entry (counted from the top) at full size |
 | Cmd+D | Switch between one full-size window and two side by side |
 | Cmd+O | With two windows, move focus to the other |
@@ -197,10 +223,12 @@ Enter, so it can be added to what you are already writing. Type to search;
 An installed, distribution-signed copy keeps itself up to date. Fifteen
 seconds after starting, and every hour after that, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
-version and where its `.zip` is). The version you have is shown at the top right of the window; when a
-newer one is out, a green **update to …** tag appears beside it. Click it and the update is downloaded and checked, and the app
-restarts into it as soon as no Claude session on this Mac is in the middle
-of working (click again to restart at once). Sessions come back as after any
+version and where its `.zip` is). The version you have is shown at the right
+of the title bar; when a newer one is out, a green **update to …** tag
+appears with the tags above the window. Click it and the update is downloaded and checked, and the app
+restarts into it as soon as nothing on this Mac would be cut short: no
+Claude session in the middle of working, no command running in a shell, and
+nothing typed in the last half minute (click again to restart at once). Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 
 ## Configuration

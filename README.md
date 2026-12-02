@@ -51,6 +51,51 @@ that.
 - **A real terminal.** Shift+Enter, true colour, mouse support, and text
   selection all work as they do in Ghostty.
 
+## Sessions on another Mac
+
+A session can run on another Apple silicon Mac, such as a Mac mini, and
+carry on there while your own Mac sleeps. Setting one up takes a few
+minutes, once.
+
+**On the other Mac:**
+
+1. Turn on **Remote Login**: System Settings > General > Sharing.
+2. Install Claude Code and sign in to it, at that Mac's own desktop.
+3. Stay logged in at its desktop (automatic login keeps that true after a
+   restart). Claude Code keeps its sign-in in the Keychain, which is only
+   open while you are logged in there.
+
+**On your Mac**, in a terminal, give your Mac a key the other one accepts.
+Use that Mac's user name, and its name or address on your network:
+
+```sh
+ls ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519   # make a key if you have none
+ssh-copy-id user@mini.local                         # asks for that Mac's password, once
+ssh user@mini.local true                            # should now ask for nothing
+```
+
+**Then tell HexCode about it**, in either of two ways:
+
+- In the app: Cmd+N, **+ add machine**, and give it a name and the host
+  (`user@mini.local` above).
+- Or in `~/.config/hexcode/config.json`, which the app reads again each
+  time the new-session panel or the machines view opens:
+
+  ```json
+  {
+    "machines": [{ "name": "mini", "host": "user@mini.local" }]
+  }
+  ```
+
+  `name` is what the app calls the machine; `host` is whatever you would
+  type after `ssh` (an alias from `~/.ssh/config` works too). Keep whatever
+  else is in the file.
+
+That is all. HexCode copies its own helper program to the other Mac the
+first time it is needed, and again by itself whenever the app has been
+updated, so there is nothing to install or keep up to date there. Cmd+M
+shows each machine, whether it can be reached, and if not, what to do.
+
 ## How it is built
 
 - **Rust, fully native.** No Electron and no web view: one small program
