@@ -194,8 +194,8 @@ Enter, so it can be added to what you are already writing. Type to search;
 
 ## Updates
 
-An installed, distribution-signed copy keeps itself up to date. A few
-seconds after starting, and every few hours, it reads the feed of the
+An installed, distribution-signed copy keeps itself up to date. Fifteen
+seconds after starting, and every hour after that, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
 version and where its `.zip` is). The version you have is shown at the top right of the window; when a
 newer one is out, a green **update to …** tag appears beside it. Click it and the update is downloaded and checked, and the app
