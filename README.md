@@ -51,6 +51,24 @@ that.
 - **A real terminal.** Shift+Enter, true colour, mouse support, and text
   selection all work as they do in Ghostty.
 
+## See it move
+
+**Jump to whoever is waiting.** Cmd+J goes to the session that has waited
+longest; answer it and it goes back to work.
+
+![Jumping between waiting sessions and answering one](docs/demo-switch.gif)
+
+**Two at once.** Cmd+D puts two sessions side by side, and back.
+
+![Two sessions side by side](docs/demo-split.gif)
+
+**Start a session anywhere.** Cmd+N, type a path (Tab completes it) or pick
+a recent project.
+
+![Starting a session from the new-session panel](docs/demo-new.gif)
+
+<p align="center"><sub>The sessions in these are made up too.</sub></p>
+
 ## Sessions on another Mac
 
 A session can run on another Apple silicon Mac, such as a Mac mini, and
