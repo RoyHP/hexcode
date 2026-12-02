@@ -62,11 +62,15 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   type it: the folders inside the one typed so far that go with the letters
   after it are listed under the field (those starting that way first, then
   those with it anywhere in the name, in either case), and the first is
-  suggested faintly after the cursor. Tab or the right arrow takes it, and
-  you carry on typing inside it; the others can be clicked or reached with
-  the arrow keys. Enter on a path typed only part of the way starts in the
-  match that is marked. On another machine only the folders listed below
-  are completed.
+  suggested faintly after the cursor. The right arrow takes the suggestion,
+  and you carry on typing inside it. Tab completes as a shell does: as far
+  as the names that start this way agree, and then the suggestion. The
+  others can be clicked, or reached with the down arrow. Enter on a path
+  typed part of the way starts in the folder that is marked, which is one
+  whose name begins with what you typed; if no name begins that way, Enter
+  moves to the first that contains it and a second Enter starts there. On
+  another machine only the folders listed below are completed, and a path
+  is always used as typed.
 - **Recent** directories, and a grid of the repositories inside your usual
   parent folders. Click one to choose it.
 - **Options**, each mapping to a `claude` flag: remote control, skipping
@@ -193,8 +197,8 @@ Enter, so it can be added to what you are already writing. Type to search;
 An installed, distribution-signed copy keeps itself up to date. A few
 seconds after starting, and every few hours, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
-version and where its `.zip` is). When that is newer, a green **update to …** tag appears above
-the window. Click it and the update is downloaded and checked, and the app
+version and where its `.zip` is). The version you have is shown at the top right of the window; when a
+newer one is out, a green **update to …** tag appears beside it. Click it and the update is downloaded and checked, and the app
 restarts into it as soon as no Claude session on this Mac is in the middle
 of working (click again to restart at once). Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
