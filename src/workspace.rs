@@ -1,0 +1,5128 @@
+//! The workspace ties everything together: it owns the sessions, decides
+//! which one is active, orders the side stack, routes input, and renders a
+//! frame into whatever target it is given (a window or an offscreen image).
+
+use std::{
+    path::PathBuf,
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::Result;
+use glam::{Vec2, Vec3};
+
+use crate::{
+    browser::{self, Browser},
+    config::Config,
+    dirs::{Listing, display_path, expand_path},
+    font::Fonts,
+    gpu::{Gpu, Icon, Scene, TermRenderer, TermSurface, TileParams, scene::TileGpu},
+    history,
+    hooks::{Billing, HookEvent, HookServer, StatusInfo},
+    launcher::{self, Choices, Launcher},
+    machines::{self, MachinesPanel},
+    picker::{self, Picker},
+    protocol::{self, RemoteSpec},
+    pty::{SpawnSpec, Waker},
+    remote::{self, LinkState, Machine, RemoteLink},
+    session::{
+        Cell, CellText, Frame, Grid, Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton,
+        MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
+    },
+    stage::{Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
+    state::{self, Ownership, Saved, SavedState},
+    update::Updater,
+};
+
+/// Previews in the stack redraw at most this often; the active terminal
+/// redraws immediately.
+const PREVIEW_INTERVAL: Duration = Duration::from_millis(80);
+/// Frame interval while only the awaiting pulse is animating.
+const PULSE_INTERVAL: Duration = Duration::from_millis(33);
+/// The same once every glowing session has waited a while: the glow can
+/// last an hour, and drawing thirty frames a second all that time for a
+/// slow pulse is a waste of battery.
+const SLOW_PULSE_INTERVAL: Duration = Duration::from_millis(100);
+const PULSE_FRESH: Duration = Duration::from_secs(5 * 60);
+/// A session brought back by resuming its conversation that fails within
+/// this long is taken to have failed to resume.
+const RESUME_GRACE: Duration = Duration::from_secs(20);
+/// After the focused session goes of its own accord, keys are dropped until
+/// none has been typed for this long,
+const KEYS_QUIET: Duration = Duration::from_millis(400);
+/// and in any case no longer than this.
+const KEYS_QUIET_MOST: Duration = Duration::from_millis(1500);
+/// Typing this recently means something may be half written.
+const TYPED_LATELY: Duration = Duration::from_secs(30);
+/// Clicks on the stack are ignored for this long after one swapped the
+/// active session, while the stack rearranges.
+const SWAP_GUARD: Duration = Duration::from_millis(400);
+/// How often the countdown on the active window's border is refreshed.
+const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
+const BACKGROUND: [u8; 3] = [11, 12, 15];
+const LABEL_COLOR: [u8; 3] = [0xc8, 0xcc, 0xd4];
+/// The session's title, beside its name.
+const TITLE_COLOR: [u8; 3] = [0x98, 0x9e, 0xab];
+/// A connection problem, in the title's place.
+const PROBLEM_COLOR: [u8; 3] = [0xe0, 0xa4, 0x5a];
+/// The context meter when the window is getting full, and nearly full.
+const METER_HIGH: [u8; 3] = [0xf0, 0xa8, 0x4a];
+const METER_FULL: [u8; 3] = [0xff, 0x7a, 0x5c];
+/// Remote control is on: the session can be driven from claude.ai and the
+/// phone app.
+const RC_MARK: &str = "RC";
+const RC_COLOR: [u8; 3] = [0x4e, 0xc9, 0x6f];
+/// A session whose usage is being paid for beyond a subscription plan.
+const PAID_COLOR: [u8; 3] = [0xff, 0x45, 0x45];
+/// Remote sessions that could not be confirmed ended, to end at next launch.
+pub const ENDING_FILE: &str = "ending.json";
+/// The sessions open when the app last ran, in the state directory.
+const SESSIONS_FILE: &str = "sessions.json";
+/// Chip colours for sessions on other machines: connected, and not.
+const CHIP_REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
+const CHIP_OFFLINE: [u8; 3] = [0xff, 0xb4, 0x54];
+const CHIP_TEXT: [u8; 3] = [0x0c, 0x10, 0x18];
+const TAG_FACE: [u8; 3] = [0x2a, 0x2f, 0x3a];
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub font_family: Option<String>,
+    /// Font size in points.
+    pub font_size: f32,
+    /// Treat Option as Alt (Meta) rather than as a way to type symbols.
+    pub option_as_alt: bool,
+    /// Program to run for Claude sessions instead of `claude` from PATH.
+    pub claude_bin: Option<PathBuf>,
+    /// Directories offered in the new-session panel. `None` means look up
+    /// where Claude Code was recently used.
+    pub recent_dirs: Option<Vec<PathBuf>>,
+    /// Where to remember the panel's option choices; `None` to not.
+    pub state_dir: Option<PathBuf>,
+    /// The user's configuration: machines, repository folders, prompts.
+    pub config: Config,
+    /// Where to write the configuration when it changes; `None` to not.
+    pub config_path: Option<PathBuf>,
+    /// The ssh program used to reach other machines.
+    pub ssh: PathBuf,
+    /// Do not bring back the sessions of the last run.
+    pub fresh: bool,
+    /// Look for newer versions of the app and offer them.
+    pub updates: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            font_family: None,
+            font_size: 13.0,
+            option_as_alt: true,
+            claude_bin: None,
+            recent_dirs: None,
+            state_dir: None,
+            fresh: false,
+            updates: false,
+            config: Config::default(),
+            config_path: None,
+            ssh: PathBuf::from("ssh"),
+        }
+    }
+}
+
+/// What to start in a new session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Launch {
+    /// Claude Code, with status hooks attached.
+    Claude {
+        cwd: Option<PathBuf>,
+        args: Vec<String>,
+    },
+    /// The user's login shell.
+    Shell { cwd: Option<PathBuf> },
+    /// An arbitrary command.
+    Command {
+        argv: Vec<String>,
+        cwd: Option<PathBuf>,
+    },
+    /// Claude Code (or a shell) on another machine, kept running there by
+    /// the agent.
+    Remote {
+        machine: Machine,
+        /// Directory on that machine; `~` is its home.
+        dir: String,
+        args: Vec<String>,
+        shell: bool,
+    },
+}
+
+impl Launch {
+    fn cwd(&self) -> Option<PathBuf> {
+        match self {
+            Self::Claude { cwd, .. } | Self::Shell { cwd } | Self::Command { cwd, .. } => {
+                cwd.clone()
+            }
+            // A directory on another machine means nothing here.
+            Self::Remote { .. } => None,
+        }
+    }
+}
+
+/// What the caller should do after a key was offered to the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    /// Sent to the active session or used as a shortcut.
+    Handled,
+    /// The user asked to paste; call [`Workspace::paste`] with the clipboard.
+    Paste,
+    Quit,
+}
+
+/// Scheduling hints returned from [`Workspace::render`].
+#[derive(Clone, Copy, Debug)]
+pub struct FrameInfo {
+    /// Something is in motion; render again on the next display refresh.
+    pub animating: bool,
+    /// Otherwise render again no later than this.
+    pub deadline: Option<Instant>,
+}
+
+struct Slot {
+    session: Session,
+    surface: TermSurface,
+    tile: TileGpu,
+    /// The close button shown at the tile's corner on hover.
+    close: TileGpu,
+    tracker: Tracker,
+    /// Where its preview is in the side stack. Every session has one,
+    /// whether or not it is also shown at full size.
+    motion: Motion,
+    /// Its full-size window: there while the session is shown at full
+    /// size, and while that window is on its way back to the preview.
+    pane: Option<Motion>,
+    /// The window is drawn from the same picture as the preview.
+    pane_tile: TileGpu,
+    /// The mark beside the preview of a session shown at full size, and
+    /// how strongly it shows (it fades in and out).
+    mark: TileGpu,
+    mark_level: f32,
+    glow_color: [f32; 3],
+    glow_level: f32,
+    glow_progress: f32,
+    last_draw: Option<Instant>,
+    launch: Launch,
+    /// Name shown under the preview, and its rendered form (rebuilt when
+    /// the text or the font changes).
+    name: String,
+    label: Option<Label>,
+    /// The label above its full-size window, while it has one.
+    pane_label: Option<Label>,
+    /// The child has gone but the tile stays until dismissed.
+    exited: bool,
+    /// What Claude Code last reported for its status line.
+    status: StatusInfo,
+    /// Claude Code's id for the conversation, and whether there is anything
+    /// in it yet to come back to.
+    claude_session: Option<String>,
+    resumable: bool,
+    /// The title the session had when the app last ran, shown until the
+    /// session says what it is called now.
+    saved_title: Option<String>,
+    /// When it was brought back by resuming a conversation, until that is
+    /// seen to have worked.
+    resumed: Option<Instant>,
+    /// When its program was seen to have ended, if it has.
+    exited_at: Option<Instant>,
+    /// It stands in for a session whose directory was not there.
+    missing: bool,
+    /// The session has been seen running on a subscription.
+    subscribed: bool,
+    /// Remote control is on in the session.
+    rc: bool,
+    /// The project it belongs to, as a person would write the directory:
+    /// what it is grouped by in the stack.
+    project: String,
+    /// It has just been found to belong to another project than thought.
+    regroup: bool,
+}
+
+impl Slot {
+    /// Stop moving: everything is where it was heading.
+    fn snap(&mut self) {
+        self.motion.snap();
+        if let Some(pane) = &mut self.pane {
+            pane.snap();
+        }
+    }
+
+    /// The machine this session runs on, if not this one.
+    fn machine(&self) -> Option<&Machine> {
+        match &self.launch {
+            Launch::Remote { machine, .. } => Some(machine),
+            _ => None,
+        }
+    }
+
+    /// Whether a remote session's connection is down.
+    fn offline(&self) -> bool {
+        self.session
+            .link()
+            .is_some_and(|(state, _)| state != LinkState::Connected)
+    }
+
+    /// Take in a hook event or status-line update from the session, which
+    /// happened at `at`. Returns whether something worth remembering across
+    /// restarts changed.
+    /// Take in an event, also saying whether anything on screen changed
+    /// with it. Sessions report every few seconds whether or not there is
+    /// anything new, and a report that changes nothing must not cost a
+    /// redraw.
+    fn apply_seen(&mut self, event: &HookEvent, at: Instant) -> (bool, bool) {
+        // Word from a helper that outlived its program changes nothing.
+        if self.exited {
+            return (false, false);
+        }
+        let shown = |slot: &Self| {
+            (
+                slot.label_text(),
+                slot.tracker.status(),
+                slot.tracker.glow_expiry(),
+            )
+        };
+        let before = shown(self);
+        let dirty = self.apply_event(event, at);
+        (dirty, dirty || shown(self) != before)
+    }
+
+    fn apply_event(&mut self, event: &HookEvent, at: Instant) -> bool {
+        let mut changed = false;
+        if event.claude_session.is_some() && event.claude_session != self.claude_session {
+            self.claude_session.clone_from(&event.claude_session);
+            changed = true;
+        }
+        let Some(status) = &event.status else {
+            // A conversation exists once something has been asked in it.
+            let resumable = match (event.name.as_str(), event.source.as_deref()) {
+                ("UserPromptSubmit", _) | ("SessionStart", Some("resume")) => true,
+                ("SessionStart", Some("startup" | "clear")) => {
+                    // A conversation of its own: whatever title was
+                    // remembered belonged to another.
+                    self.saved_title = None;
+                    false
+                }
+                _ => self.resumable,
+            };
+            changed |= resumable != self.resumable;
+            self.resumable = resumable;
+            // A new run of Claude Code starts with remote control off,
+            // until it says otherwise.
+            if matches!(
+                (event.name.as_str(), event.source.as_deref()),
+                ("SessionStart", Some("startup" | "resume"))
+            ) {
+                self.rc = false;
+            }
+            self.tracker.on_hook(event, at);
+            return changed;
+        };
+        // The awaiting glow counts down to when the prompt cache goes cold.
+        self.tracker.set_cache_expiry(
+            status
+                .cache_left
+                .map(|left| at + Duration::from_secs(left.min(protocol::CACHE_LEFT_MAX))),
+        );
+        self.subscribed |= matches!(status.billing, Some(Billing::Plan | Billing::Credits));
+        if let Some(rc) = status.rc {
+            self.rc = rc;
+        }
+        if let Some(project) = &status.project
+            && *project != self.project
+        {
+            self.project.clone_from(project);
+            self.regroup = true;
+            changed = true;
+        }
+        changed |= status.name != self.status.name || status.dir != self.status.dir;
+        self.status = status.clone();
+        changed
+    }
+
+    /// Whether this is a Claude Code session (here or on another machine).
+    fn is_claude(&self) -> bool {
+        match &self.launch {
+            Launch::Claude { .. } => true,
+            Launch::Remote { shell, .. } => !shell,
+            _ => false,
+        }
+    }
+
+    /// The conversation's title (generated after the first prompt, or set
+    /// with /rename), if it says more than the name already does.
+    fn title(&self) -> Option<String> {
+        if !self.is_claude() {
+            return None;
+        }
+        // Claude Code's own word for it first; failing that, what it put in
+        // the terminal's title; failing that, what was remembered from the
+        // last run.
+        let shown = clean_title(self.session.title());
+        let title = self
+            .status
+            .name
+            .clone()
+            .or_else(|| (!shown.is_empty() && shown != "Claude Code").then_some(shown))
+            .or_else(|| self.saved_title.clone())?;
+        (title != self.name).then_some(title)
+    }
+
+    /// What the label shows.
+    /// What to say about cost, which is only said when the session is
+    /// being paid for on top of a subscription plan: the long form and the
+    /// short one.
+    fn paid(&self) -> Option<(String, String)> {
+        let how = match self.status.billing? {
+            Billing::Plan => return None,
+            Billing::Credits => "credits",
+            // Usage windows come and go on a subscription (one is dropped
+            // when it resets, until the next answer): having seen them
+            // once, their absence is not taken for an API key.
+            Billing::Api if self.subscribed => return None,
+            Billing::Api => "API",
+        };
+        let cost = self
+            .status
+            .cost_cents
+            .filter(|cents| *cents > 0)
+            .map(|cents| format!("${}.{:02}", cents / 100, cents % 100));
+        // Padded: they are drawn as a chip.
+        Some(match cost {
+            Some(cost) => (format!(" {how} {cost} "), format!(" {cost} ")),
+            None => (format!(" {how} "), format!(" {how} ")),
+        })
+    }
+
+    /// The project this session is grouped under in the stack.
+    fn project_key(&self) -> ProjectKey {
+        ProjectKey {
+            machine: self.machine().cloned(),
+            dir: self.project.clone(),
+        }
+    }
+
+    /// What sets this session apart from the others of its project, whose
+    /// name is said once, above them all: that it is a shell, the worktree
+    /// it is in, that it has ended.
+    fn lead(&self) -> String {
+        if matches!(self.launch, Launch::Command { .. }) {
+            return self.name.clone();
+        }
+        let dir = self
+            .status
+            .dir
+            .clone()
+            .unwrap_or_else(|| match &self.launch {
+                Launch::Remote { dir, .. } => dir.clone(),
+                other => other
+                    .cwd()
+                    .map(|dir| dir.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+            });
+        let mut parts: Vec<&str> = Vec::new();
+        if let Some(tree) = history::worktree_of(&dir) {
+            parts.push(tree);
+        }
+        if !self.is_claude() {
+            parts.push("shell");
+        }
+        if self.missing {
+            parts.push("missing");
+        } else if self.exited {
+            parts.push("exited");
+        }
+        parts.join(" ")
+    }
+
+    fn label_text(&self) -> LabelText {
+        let mut text = LabelText {
+            chip: None,
+            name: self.name.clone(),
+            lead: self.lead(),
+            title: self.title(),
+            problem: false,
+            context: self.status.context,
+            details: status_details(&self.status),
+            paid: self.paid(),
+            rc: self.rc,
+        };
+        let Some(machine) = self.machine() else {
+            return text;
+        };
+        match self.session.link() {
+            Some((LinkState::Connected, _)) | None => {
+                text.chip = Some((machine.name.clone(), None, CHIP_REMOTE));
+            }
+            Some((state, problem)) => {
+                let doing = if state == LinkState::Connecting {
+                    "connecting"
+                } else {
+                    "reconnecting"
+                };
+                text.chip = Some((machine.name.clone(), Some(doing), CHIP_OFFLINE));
+                // While the connection is down, say why if known.
+                if let Some(problem) = problem {
+                    text.title = Some(problem.to_lowercase());
+                    text.problem = true;
+                }
+            }
+        }
+        text
+    }
+}
+
+/// What a label shows: a machine chip (the machine's name, what its
+/// connection is doing if it is down, and a colour), the session's name, its
+/// title (or what is wrong with its connection), and what Claude Code
+/// reports about it. Only what is drawn: a label is redrawn when this
+/// changes, and not when, say, the cache expiry moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LabelText {
+    chip: Option<(String, Option<&'static str>, [u8; 3])>,
+    name: String,
+    /// What sets it apart from the other sessions of its project.
+    lead: String,
+    title: Option<String>,
+    /// The title slot holds a connection problem.
+    problem: bool,
+    /// Share of the context window in use, in percent.
+    context: Option<u8>,
+    /// Model and effort, in the order they are dropped when space is
+    /// short: the fullest form first.
+    details: Vec<String>,
+    /// How the session is being paid for and what it has cost, when that
+    /// is not a subscription plan: in full, and in short.
+    paid: Option<(String, String)>,
+    /// Remote control is on.
+    rc: bool,
+}
+
+impl LabelText {
+    /// How full the context window is, and a colour that says how worried
+    /// to be about it.
+    fn meter(&self) -> Option<(String, [u8; 3])> {
+        let used = self.context?;
+        let color = match used {
+            90.. => METER_FULL,
+            70.. => METER_HIGH,
+            _ => TITLE_COLOR,
+        };
+        Some((format!("{used}%"), color))
+    }
+}
+
+/// Model and effort as text: the fullest form first, then shorter ones
+/// for when space is short.
+fn status_details(status: &StatusInfo) -> Vec<String> {
+    match (&status.model, &status.effort) {
+        (Some(model), Some(effort)) => vec![format!("{model} · {effort}"), model.clone()],
+        (Some(model), None) => vec![model.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// What a label's texture was drawn from, to tell when it is out of date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LabelKey {
+    Session(LabelText),
+    Tag(String),
+    Heading(HeadingText),
+}
+
+impl PartialEq<HeadingText> for LabelKey {
+    fn eq(&self, other: &HeadingText) -> bool {
+        matches!(self, Self::Heading(text) if text == other)
+    }
+}
+
+impl PartialEq<LabelText> for LabelKey {
+    fn eq(&self, other: &LabelText) -> bool {
+        matches!(self, Self::Session(text) if text == other)
+    }
+}
+
+impl PartialEq<String> for LabelKey {
+    fn eq(&self, other: &String) -> bool {
+        matches!(self, Self::Tag(text) if text == other)
+    }
+}
+
+/// The cells of a session's label, `cols` wide: one line. Under a stack
+/// preview it is the title (the project's name is in the heading above),
+/// then remote control, cost and the context meter at the right. Above a
+/// full-size window it is name and title, then model, effort, cost and the
+/// meter at the right.
+fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
+    use crate::session::{char_cells, text_cells};
+    let cell = |x: usize, c: char, fg: [u8; 3], bg: Option<[u8; 3]>, flags: u8| Cell {
+        x: x as u16,
+        text: if c == ' ' {
+            CellText::None
+        } else {
+            CellText::Char(c)
+        },
+        fg,
+        bg,
+        flags,
+        underline: UnderlineStyle::None,
+        underline_color: fg,
+    };
+    // Write coloured runs from `x`, in at most `room` cells, ending with an
+    // ellipsis if they do not fit. Returns the column after the last cell.
+    let write = |row: &mut Vec<Cell>, mut x: usize, room: usize, runs: &[(&str, [u8; 3])]| {
+        let needed: usize = runs.iter().map(|(t, _)| text_cells(t)).sum();
+        let fits = needed <= room;
+        let mut used = usize::from(!fits);
+        let mut last = TITLE_COLOR;
+        'runs: for (run, color) in runs {
+            for c in run.chars() {
+                let width = usize::from(char_cells(c));
+                if used + width > room {
+                    break 'runs;
+                }
+                if c != ' ' {
+                    let mut placed = cell(x, c, *color, None, 0);
+                    if width == 2 {
+                        placed.flags |= cell_flags::WIDE;
+                    }
+                    row.push(placed);
+                }
+                x += width;
+                used += width;
+                last = *color;
+            }
+        }
+        if !fits && room > 0 {
+            row.push(cell(x, '…', last, None, 0));
+            x += 1;
+        }
+        x
+    };
+
+    // Turn `cells` cells from `from` into a red chip: for a session being
+    // paid for, which must not be missed even on a dimmed label.
+    let as_chip = |row: &mut Vec<Cell>, from: usize, cells: usize| {
+        for x in from..from + cells {
+            match row.iter_mut().find(|c| usize::from(c.x) == x) {
+                Some(placed) => {
+                    placed.bg = Some(PAID_COLOR);
+                    placed.flags |= cell_flags::BOLD;
+                }
+                None => row.push(cell(x, ' ', CHIP_TEXT, Some(PAID_COLOR), 0)),
+            }
+        }
+    };
+
+    let mut first = Vec::new();
+    let mut x = 0usize;
+    // A session on another machine carries that machine's name on a
+    // coloured chip, so it is never mistaken for a local one.
+    let meter = text.meter();
+    let meter_cells = meter.as_ref().map_or(0, |(m, _)| text_cells(m));
+    if let Some((machine, doing, color)) = &text.chip {
+        // The chip never runs into the cost of a session being paid for,
+        // or else the meter, and under a preview never crowds out the
+        // name: there its colour alone says the connection is down (the
+        // line below says why).
+        let paid_cells = text.paid.as_ref().map_or(0, |(long, short)| {
+            text_cells(if in_stack { short } else { long })
+        });
+        let room = cols.saturating_sub(match (paid_cells, meter_cells) {
+            (0, 0) => 0,
+            (0, meter) => meter + 1,
+            (paid, _) => paid + 1,
+        });
+        // Under a preview the heading above names the machine: there the
+        // chip only says that the connection is down, in a word or, when
+        // that would leave the title no room, by its colour alone.
+        let chip = match doing {
+            _ if !in_stack => Some(match doing {
+                Some(doing) => format!(" {machine} {doing} "),
+                None => format!(" {machine} "),
+            }),
+            Some(doing) if text_cells(doing) + 2 + 8 <= room => Some(format!(" {doing} ")),
+            Some(_) => Some(" … ".to_owned()),
+            None => None,
+        };
+        for c in chip.iter().flat_map(|chip| chip.chars()) {
+            let width = usize::from(char_cells(c));
+            if x + width > room {
+                break;
+            }
+            let mut placed = cell(x, c, CHIP_TEXT, Some(*color), cell_flags::BOLD);
+            if width == 2 {
+                placed.flags |= cell_flags::WIDE;
+            }
+            first.push(placed);
+            x += width;
+        }
+        if chip.is_some() {
+            x += 1;
+        }
+    }
+    const DOT: &str = " · ";
+    let title_color = if text.problem {
+        PROBLEM_COLOR
+    } else {
+        TITLE_COLOR
+    };
+
+    if in_stack {
+        // What sets it apart and its title, and at the right end of the
+        // line: remote control if it is on, the cost if the session is
+        // being paid for, the meter. When they do not all fit, the meter
+        // goes, then the remote control mark; the cost stays, whatever
+        // else has to give.
+        let mut right: Vec<(&str, [u8; 3], bool)> = Vec::new();
+        if text.rc {
+            right.push((RC_MARK, RC_COLOR, false));
+        }
+        if let Some((_, paid)) = &text.paid {
+            right.push((paid, CHIP_TEXT, true));
+        }
+        if let Some((meter, color)) = &meter {
+            right.push((meter, *color, false));
+        }
+        let width = |right: &[(&str, [u8; 3], bool)]| -> usize {
+            right.iter().map(|(t, ..)| text_cells(t) + 1).sum()
+        };
+        while x + 4 + width(&right) > cols {
+            let Some(goes) = right.iter().rposition(|(_, _, chip)| !chip) else {
+                break;
+            };
+            right.remove(goes);
+        }
+        let room = cols.saturating_sub(x + width(&right));
+        let mut runs: Vec<(&str, [u8; 3])> = Vec::new();
+        if !text.lead.is_empty() {
+            runs.push((&text.lead, LABEL_COLOR));
+        }
+        match &text.title {
+            Some(title) => {
+                let color = match (text.problem, runs.is_empty()) {
+                    (true, _) => PROBLEM_COLOR,
+                    (false, true) => LABEL_COLOR,
+                    (false, false) => TITLE_COLOR,
+                };
+                if !runs.is_empty() {
+                    runs.push((DOT, TITLE_COLOR));
+                }
+                runs.push((title, color));
+            }
+            // Nothing to call it yet but its project.
+            None if runs.is_empty() => runs.push((&text.name, TITLE_COLOR)),
+            None => {}
+        }
+        write(&mut first, x, room, &runs);
+        let mut at = cols.saturating_sub(width(&right).saturating_sub(1));
+        first.retain(|c| usize::from(c.x) < at);
+        for (item, color, chip) in &right {
+            let cells = text_cells(item);
+            write(&mut first, at, cells, &[(item, *color)]);
+            if *chip {
+                as_chip(&mut first, at, cells);
+            }
+            at += cells + 1;
+        }
+        first.retain(|c| usize::from(c.x) < cols);
+        return vec![first];
+    }
+
+    // One line. The right-hand side gives way before the name and title do:
+    // the fullest form of the details that leaves them room is used.
+    let left: usize = text_cells(&text.name) + text.title.as_ref().map_or(0, |t| text_cells(t) + 3);
+    let wanted = (x + left).min(x + 28);
+    // Remote control and a session being paid for say so first, and give
+    // way last: the cost to its short form, the mark altogether, when even
+    // a few letters of the name would not fit beside them. The cost is
+    // never left out.
+    let name_room = x + text_cells(&text.name).min(8) + 3;
+    let rc_cells = if text.rc { text_cells(RC_MARK) + 3 } else { 0 };
+    let paid = text.paid.as_ref().map(|(long, short)| {
+        if name_room + rc_cells + text_cells(long) <= cols {
+            long
+        } else {
+            short
+        }
+    });
+    let mut right: Vec<(&str, [u8; 3], bool)> = Vec::new();
+    if text.rc && name_room + rc_cells + paid.map_or(0, |p| text_cells(p)) <= cols {
+        right.push((RC_MARK, RC_COLOR, false));
+    }
+    if let Some(paid) = paid {
+        right.push((paid, CHIP_TEXT, true));
+    }
+    let kept: usize = right.iter().map(|(t, ..)| text_cells(t) + 3).sum();
+    let detail = text.details.iter().find(|d| {
+        wanted + 3 + kept + text_cells(d) + if meter_cells > 0 { meter_cells + 3 } else { 0 }
+            <= cols
+    });
+    if let Some(detail) = &detail {
+        right.push((detail, TITLE_COLOR, false));
+    }
+    if let Some((meter, color)) = &meter
+        && wanted + 3 + kept + meter_cells <= cols
+    {
+        right.push((meter, *color, false));
+    }
+    // With dots between them.
+    let right_cells: usize = right.iter().map(|(t, ..)| text_cells(t)).sum::<usize>()
+        + right.len().saturating_sub(1) * text_cells(DOT);
+    let room = cols.saturating_sub(x + if right_cells > 0 { right_cells + 3 } else { 0 });
+    let mut runs = vec![(text.name.as_str(), LABEL_COLOR)];
+    if let Some(title) = &text.title {
+        runs.push((DOT, TITLE_COLOR));
+        runs.push((title, title_color));
+    }
+    write(&mut first, x, room, &runs);
+    let mut at = cols.saturating_sub(right_cells);
+    first.retain(|c| usize::from(c.x) < at);
+    for (i, (item, color, chip)) in right.iter().enumerate() {
+        if i > 0 {
+            write(&mut first, at, text_cells(DOT), &[(DOT, TITLE_COLOR)]);
+            at += text_cells(DOT);
+        }
+        let cells = text_cells(item);
+        write(&mut first, at, cells, &[(item, *color)]);
+        if *chip {
+            as_chip(&mut first, at, cells);
+        }
+        at += cells;
+    }
+    first.retain(|c| usize::from(c.x) < cols);
+    vec![first]
+}
+
+/// A line of text drawn under a stack preview.
+struct Label {
+    text: LabelKey,
+    surface: TermSurface,
+    tile: TileGpu,
+}
+
+/// What takes the place of a session whose directory is not there: a
+/// notice saying so. A session is never started somewhere else instead
+/// (left to itself, the program would be started in the home folder, under
+/// the project's name).
+fn missing_notice(dir: &std::path::Path) -> Launch {
+    notice(&format!(
+        "{} is not there, so no session was started in it.",
+        dir.display()
+    ))
+}
+
+/// A notice that stands where a session could not be started.
+fn notice(what: &str) -> Launch {
+    Launch::Command {
+        argv: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'hexcode: %s\\n\
+             It will be tried again the next time the app starts; close this to forget it.\\n' \"$1\"; exit 1"
+                .into(),
+            "sh".into(),
+            what.to_owned(),
+        ],
+        cwd: None,
+    }
+}
+
+/// Whether a terminal title carries Claude Code's mark for a turn under
+/// way (a spinner, drawn with braille dots).
+fn shows_working(raw: &str) -> bool {
+    raw.trim()
+        .chars()
+        .next()
+        .is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c))
+}
+
+/// A terminal title without the status mark Claude Code puts in front of
+/// it (a star when idle, a spinner while working), which would otherwise
+/// redraw the label several times a second.
+fn clean_title(raw: &str) -> String {
+    let title = raw.trim();
+    // Only Claude Code's own marks: a title is free to begin with a dash,
+    // a hash or an emoji of its own.
+    let is_mark = |c: char| c == '\u{2733}' || ('\u{2800}'..='\u{28ff}').contains(&c);
+    let mut rest = title.chars();
+    if !rest.next().is_some_and(is_mark) {
+        return title.to_owned();
+    }
+    let rest = rest.as_str();
+    let rest = rest.strip_prefix('\u{fe0f}').unwrap_or(rest);
+    if rest.is_empty() || rest.starts_with(' ') {
+        rest.trim().to_owned()
+    } else {
+        title.to_owned()
+    }
+}
+
+/// Which of the tags above the focused window is the offer of an update.
+const UPDATE_TAG: usize = 4;
+/// And which says what version of the app this is. It is only read, and
+/// goes in the window's title bar row, at its far end, when the window has
+/// one; otherwise it is the outermost of the tags.
+const VERSION_TAG: usize = 5;
+/// The tags in the order they are laid out, leftwards from the corner: the
+/// version outermost (unless it is in the title bar), an update beside it,
+/// then the everyday ones.
+const TAG_ORDER: [usize; 6] = [VERSION_TAG, UPDATE_TAG, 0, 1, 2, 3];
+const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
+const UPDATE_BAR: [u8; 3] = [0x12, 0x6e, 0x3c];
+
+/// What sessions are grouped by in the side stack: a directory on a
+/// machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ProjectKey {
+    machine: Option<Machine>,
+    /// As a person would write it, with `~` for home.
+    dir: String,
+}
+
+impl ProjectKey {
+    /// The directory's own name, after `depth - 1` of the folders it is in.
+    fn name(&self, depth: usize) -> String {
+        let dir = self.dir.trim_end_matches('/');
+        let parts: Vec<&str> = dir
+            .rsplit('/')
+            .filter(|p| !p.is_empty())
+            .take(depth)
+            .collect();
+        if parts.is_empty() {
+            return "/".to_owned();
+        }
+        parts.into_iter().rev().collect::<Vec<_>>().join("/")
+    }
+}
+
+/// The project a session belongs to, going by how it was started.
+fn launch_project(launch: &Launch) -> String {
+    match launch {
+        Launch::Remote { dir, .. } => {
+            let dir = dir.trim_end_matches('/');
+            history::project_of(if dir.is_empty() { "/" } else { dir }).to_owned()
+        }
+        other => {
+            let dir = other
+                .cwd()
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let dir = dir.to_string_lossy();
+            display_path(std::path::Path::new(history::project_of(&dir)))
+        }
+    }
+}
+
+/// What the heading over a project's sessions says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HeadingText {
+    /// The machine it is on, if not this one.
+    machine: Option<String>,
+    name: String,
+}
+
+/// The heading over a project's sessions in the stack: its name, which
+/// opens its past conversations, and a button that starts another session
+/// in it.
+struct Heading {
+    key: ProjectKey,
+    text: HeadingText,
+    label: Option<Label>,
+    add: TileGpu,
+    /// Where it is, on its way to where it belongs.
+    y: Motion,
+}
+
+/// How many cells at the end of a heading are kept clear for its button.
+const HEADING_BUTTON_CELLS: usize = 3;
+
+/// The cells of a project's heading, `cols` wide.
+fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
+    use crate::session::char_cells;
+    let room = cols.saturating_sub(HEADING_BUTTON_CELLS);
+    let mut cells = Vec::new();
+    let mut put = |x: &mut usize, limit: usize, text: &str, fg, bg: Option<[u8; 3]>, flags| {
+        for c in text.chars() {
+            let width = usize::from(char_cells(c));
+            if *x + width > limit {
+                return false;
+            }
+            if c != ' ' || bg.is_some() {
+                cells.push(Cell {
+                    x: *x as u16,
+                    text: if c == ' ' {
+                        CellText::None
+                    } else {
+                        CellText::Char(c)
+                    },
+                    fg,
+                    bg,
+                    flags: if width == 2 {
+                        flags | cell_flags::WIDE
+                    } else {
+                        flags
+                    },
+                    underline: UnderlineStyle::None,
+                    underline_color: fg,
+                });
+            }
+            *x += width;
+        }
+        true
+    };
+    let mut x = 0;
+    if let Some(machine) = &text.machine {
+        // The chip leaves the name some room, and is cut short itself
+        // before it loses its padding.
+        let limit = room.saturating_sub(6).max(4);
+        let mut kept = String::new();
+        let mut width = 2;
+        for c in machine.chars() {
+            width += usize::from(char_cells(c));
+            if width > limit {
+                break;
+            }
+            kept.push(c);
+        }
+        put(
+            &mut x,
+            room,
+            &format!(" {kept} "),
+            CHIP_TEXT,
+            Some(CHIP_REMOTE),
+            cell_flags::BOLD,
+        );
+        x += 1;
+    }
+    // The name, and a mark that says there is more behind it. Short of
+    // room, the mark goes first; then the name is cut, with an ellipsis.
+    const MORE: &str = " ▾";
+    let name: usize = text.name.chars().map(|c| usize::from(char_cells(c))).sum();
+    let left = room.saturating_sub(x);
+    if name + MORE.chars().count() <= left {
+        put(
+            &mut x,
+            room,
+            &text.name,
+            LABEL_COLOR,
+            None,
+            cell_flags::BOLD,
+        );
+        put(&mut x, room, MORE, TITLE_COLOR, None, 0);
+    } else if name <= left {
+        put(
+            &mut x,
+            room,
+            &text.name,
+            LABEL_COLOR,
+            None,
+            cell_flags::BOLD,
+        );
+    } else {
+        put(
+            &mut x,
+            room.saturating_sub(1),
+            &text.name,
+            LABEL_COLOR,
+            None,
+            cell_flags::BOLD,
+        );
+        put(&mut x, room, "…", LABEL_COLOR, None, 0);
+    }
+    cells
+}
+
+/// What to call a session in the stack.
+fn session_name(launch: &Launch) -> String {
+    let dir_name = |cwd: &Option<PathBuf>| {
+        cwd.clone()
+            .or_else(|| std::env::current_dir().ok())
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "/".to_owned())
+    };
+    match launch {
+        Launch::Claude { cwd, .. } => dir_name(cwd),
+        Launch::Shell { cwd } => format!("{} (shell)", dir_name(cwd)),
+        Launch::Remote { dir, shell, .. } => {
+            let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(dir);
+            let name = if name.is_empty() { "/" } else { name };
+            if *shell {
+                format!("{name} (shell)")
+            } else {
+                name.to_owned()
+            }
+        }
+        Launch::Command { argv, .. } => {
+            // Show the command without the directory of its program.
+            let line = argv.last().map(String::as_str).unwrap_or("");
+            let (program, rest) = line.split_once(' ').unwrap_or((line, ""));
+            let program = program.rsplit('/').next().unwrap_or(program);
+            format!("{program} {rest}").trim().to_owned()
+        }
+    }
+}
+
+pub struct Workspace {
+    gpu: Gpu,
+    term: TermRenderer,
+    scene: Scene,
+    hooks: HookServer,
+    waker: Waker,
+    options: Options,
+    slots: Vec<Slot>,
+    /// The session with keyboard focus.
+    active: Option<SessionId>,
+    /// Two-column layout: a second session shown at full size beside the
+    /// active one.
+    split: bool,
+    second: Option<SessionId>,
+    /// In the two-column layout, the active session is in the right column.
+    focus_right: bool,
+    /// The side stack, top first: every session, in the order they were
+    /// opened unless dragged elsewhere.
+    stack: Vec<SessionId>,
+    /// Where the rows of the stack are, and the heading over each project
+    /// in it, top first.
+    rows: StackRows,
+    headings: Vec<Heading>,
+    viewport: (u32, u32),
+    scale: f32,
+    /// Space at the top reserved for the window's title bar.
+    top_inset: f32,
+    layout: Layout,
+    next_id: SessionId,
+    epoch: Instant,
+    last_frame: Option<Instant>,
+    mouse: Vec2,
+    mods: Mods,
+    /// A button press was forwarded to the active session and its release
+    /// is still owed.
+    mouse_captured: bool,
+    /// The button of that press, reported with motion while it is held.
+    mouse_held: Option<MouseButton>,
+    /// A drag is selecting text in the active terminal.
+    selecting: bool,
+    /// A stack entry is held: about to be clicked, or being dragged to
+    /// another place.
+    drag: Option<StackDrag>,
+    /// Text waiting to be put on the system clipboard by the host.
+    clipboard_out: Option<String>,
+    /// When a click last swapped the active session.
+    last_swap: Option<Instant>,
+    scroll_accum: f32,
+    window_focused: bool,
+    /// What the pointer is over, for showing and clicking buttons.
+    hover: Hover,
+    mouse_inside: bool,
+    new_button: TileGpu,
+    /// The new-session panel, when open, and its rendered form.
+    launcher: Option<Launcher>,
+    /// The canned-prompt picker, when open. It shares the launcher's
+    /// rendering; only one of the two is ever open.
+    prompts: Option<Picker>,
+    /// The set of open sessions changed in a way worth saving.
+    state_dirty: bool,
+    state_saved: Option<Instant>,
+    /// Sessions being brought back at an address other than the one they
+    /// were started at (by the agent's name for them).
+    moved: Vec<String>,
+    /// Keys are dropped until the first of these times, and no later than
+    /// the second: the session they were typed at has just gone.
+    keys_quiet: Option<(Instant, Instant)>,
+    /// When a key was last typed into a session.
+    last_key: Option<Instant>,
+    /// What the session list file holds, to avoid rewriting it unchanged.
+    last_state: Option<SavedState>,
+    /// Held by the one running copy of the app that remembers its sessions.
+    owner: Option<Ownership>,
+    /// The machines view, when open.
+    fleet: Option<MachinesPanel>,
+    /// Answers from machines the view asked about or installed on.
+    fleet_replies: (mpsc::Sender<FleetReply>, mpsc::Receiver<FleetReply>),
+    /// Machines an install is under way on, and how many questions have
+    /// been put to machines so far.
+    fleet_installing: Vec<Machine>,
+    fleet_asked: u64,
+    /// The clickable tags above the active window: prompts, layout.
+    tags: [Option<Label>; 6],
+    /// A file the host should open in the user's editor.
+    open_request: Option<PathBuf>,
+    /// The key whose press closed a panel. While it is still held, its
+    /// repeats belong to nobody: without this, holding Enter to start a
+    /// session would also press Enter in it.
+    swallow: Option<Key>,
+    launcher_gpu: Option<LauncherGpu>,
+    launcher_dirty: bool,
+    backdrop: TileGpu,
+    /// Directory listings arriving from other machines.
+    listings: (mpsc::Sender<ListingReply>, mpsc::Receiver<ListingReply>),
+    /// The browser of past conversations, when open, and the lists it
+    /// asked for as they are read.
+    browser: Option<Browser>,
+    histories: (mpsc::Sender<HistoryReply>, mpsc::Receiver<HistoryReply>),
+    /// Looks for newer versions of the app, in an installed copy.
+    updater: Option<Updater>,
+    /// The order the stack was in when the entry being dragged was picked
+    /// up: what its project goes back to when taken past another.
+    drag_order: Vec<SessionId>,
+    /// The app was opened with nothing to show and has yet to open its
+    /// first session: the new-session panel stays until it has.
+    unstarted: bool,
+    /// The app was opened from the Dock, not in a directory of its own.
+    nowhere: bool,
+    /// The list the browser is waiting for, so as not to ask twice.
+    loading: Option<browser::Query>,
+    /// When the browser last showed something else: a click just after
+    /// was aimed at what was there before.
+    browser_changed: Option<Instant>,
+}
+
+/// A list of projects or conversations, read for the browser.
+type HistoryReply = (browser::Query, Result<browser::Reply, String>);
+
+/// A machine's answer to being asked for its directories.
+type ListingReply = (Machine, Result<Listing, String>);
+
+/// What a machine answered for the machines view.
+enum FleetReply {
+    Probe(Machine, u64, Result<remote::Probe, String>),
+    Updated(Machine, Result<(), String>),
+}
+
+/// What the pointer is over.
+/// A press on a stack entry that has not been let go.
+#[derive(Clone, Copy, Debug)]
+struct StackDrag {
+    id: SessionId,
+    /// Where it was pressed, and how far that was below the entry's centre.
+    from: Vec2,
+    grab: f32,
+    /// The pointer has gone far enough for this to be a drag, not a click.
+    moved: bool,
+}
+
+/// A window that is being replaced holds its place, this much smaller and
+/// darker, until the one replacing it has grown over it. Only a window at
+/// least `LEAVING_FROM` of full size does: a smaller one is still on its
+/// way out of its preview, and goes back.
+const LEAVING_SCALE: f32 = 0.975;
+const LEAVING_DIM: f32 = 0.4;
+const LEAVING_FROM: f32 = 0.9;
+
+/// Where a preview rests in the side stack, given how far down it is.
+fn stack_home(layout: &Layout, y: f32, dim: f32) -> Pose {
+    Pose {
+        x: layout.stack_x,
+        y,
+        z: 0.0,
+        scale: layout.stack_scale,
+        dim,
+    }
+}
+
+/// Draw a session's label into a texture of its own.
+fn session_label(
+    term: &mut TermRenderer,
+    gpu: &Gpu,
+    scene: &Scene,
+    encoder: &mut wgpu::CommandEncoder,
+    text: &LabelText,
+    grid: Grid,
+    in_stack: bool,
+) -> Label {
+    let rows = label_rows(text, usize::from(grid.cols), in_stack);
+    let mut surface = term.create_surface(gpu, grid, true);
+    let frame = Frame {
+        rows: grid.rows,
+        full: true,
+        changed: rows
+            .into_iter()
+            .enumerate()
+            .map(|(y, cells)| (y as u16, cells))
+            .collect(),
+        bg: BACKGROUND,
+        cursor: None,
+    };
+    term.draw(gpu, encoder, &mut surface, frame);
+    let tile = scene.create_tile(gpu, &surface.view);
+    Label {
+        text: LabelKey::Session(text.clone()),
+        surface,
+        tile,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hover {
+    None,
+    Stack(SessionId),
+    StackClose(SessionId),
+    /// Near a full-size window's close button, which makes it appear.
+    PaneCorner(SessionId),
+    PaneClose(SessionId),
+    /// On the full-size window that does not have focus.
+    Pane(SessionId),
+    NewButton,
+    /// One of the tags above the active window: prompts, layout.
+    Tag(usize),
+    /// The heading over a project's sessions in the stack, and the button
+    /// at its end.
+    Heading(usize),
+    HeadingAdd(usize),
+}
+
+struct LauncherGpu {
+    surface: TermSurface,
+    tile: TileGpu,
+}
+
+fn find_in_path(program: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|p| p.is_file())
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn point_in_quad(p: Vec2, quad: &[Vec2; 4]) -> bool {
+    let mut sign = 0.0f32;
+    for i in 0..4 {
+        let (a, b) = (quad[i], quad[(i + 1) % 4]);
+        let cross = (b - a).perp_dot(p - a);
+        if cross != 0.0 {
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+    }
+    true
+}
+
+impl Workspace {
+    pub fn new(
+        gpu: Gpu,
+        target_format: wgpu::TextureFormat,
+        viewport: (u32, u32),
+        scale: f32,
+        top_inset: f32,
+        waker: Waker,
+        options: Options,
+    ) -> Result<Self> {
+        let fonts = Fonts::new(options.font_family.as_deref(), options.font_size * scale)?;
+        let term = TermRenderer::new(&gpu, fonts);
+        let scene = Scene::new(&gpu, target_format);
+        let new_button = scene.create_button(&gpu);
+        let backdrop = scene.create_button(&gpu);
+        let hooks = HookServer::start(waker.clone())?;
+        let layout = Layout::new(viewport, scale, top_inset, term.cell_metrics(), 1);
+        let owner = options.state_dir.as_deref().and_then(Ownership::claim);
+        let updater = options
+            .updates
+            .then(|| Updater::start(waker.clone()))
+            .flatten();
+        Ok(Self {
+            gpu,
+            term,
+            scene,
+            hooks,
+            waker,
+            options,
+            slots: Vec::new(),
+            active: None,
+            split: false,
+            second: None,
+            focus_right: false,
+            stack: Vec::new(),
+            rows: layout.stack_rows(&[]),
+            headings: Vec::new(),
+            viewport,
+            scale,
+            top_inset,
+            layout,
+            next_id: 1,
+            epoch: Instant::now(),
+            last_frame: None,
+            mouse: Vec2::ZERO,
+            mods: Mods::empty(),
+            mouse_captured: false,
+            mouse_held: None,
+            selecting: false,
+            drag: None,
+            clipboard_out: None,
+            last_swap: None,
+            scroll_accum: 0.0,
+            window_focused: true,
+            hover: Hover::None,
+            mouse_inside: false,
+            new_button,
+            launcher: None,
+            prompts: None,
+            state_dirty: false,
+            state_saved: None,
+            moved: Vec::new(),
+            keys_quiet: None,
+            last_key: None,
+            last_state: None,
+            owner,
+            fleet: None,
+            fleet_replies: mpsc::channel(),
+            fleet_installing: Vec::new(),
+            fleet_asked: 0,
+            tags: Default::default(),
+            open_request: None,
+            swallow: None,
+            launcher_gpu: None,
+            launcher_dirty: false,
+            backdrop,
+            listings: mpsc::channel(),
+            browser: None,
+            histories: mpsc::channel(),
+            updater,
+            drag_order: Vec::new(),
+            unstarted: false,
+            nowhere: false,
+            loading: None,
+            browser_changed: None,
+        })
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    /// Whether there is nothing left to show, and the app should quit:
+    /// the last session has closed. An app that has yet to open its first
+    /// session is not finished: it goes on asking where to open one.
+    pub fn finished(&mut self) -> bool {
+        if !self.slots.is_empty() || self.panel_open() {
+            return false;
+        }
+        if self.unstarted {
+            self.open_launcher();
+            return false;
+        }
+        true
+    }
+
+    fn slot(&self, id: SessionId) -> Option<&Slot> {
+        self.slots.iter().find(|s| s.session.id == id)
+    }
+
+    fn slot_mut(&mut self, id: SessionId) -> Option<&mut Slot> {
+        self.slots.iter_mut().find(|s| s.session.id == id)
+    }
+
+    fn active_slot_mut(&mut self) -> Option<&mut Slot> {
+        let id = self.active?;
+        self.slot_mut(id)
+    }
+
+    fn spawn_spec(&self, id: SessionId, launch: &Launch) -> Result<SpawnSpec> {
+        Ok(match launch {
+            Launch::Shell { cwd } => SpawnSpec {
+                argv: Vec::new(),
+                cwd: cwd.clone(),
+                env: Vec::new(),
+            },
+            Launch::Remote { .. } => anyhow::bail!("a remote session has no local command"),
+            Launch::Command { argv, cwd } => SpawnSpec {
+                argv: argv.clone(),
+                cwd: cwd.clone(),
+                env: Vec::new(),
+            },
+            Launch::Claude { cwd, args } => {
+                let settings = self.hooks.settings_file(id)?;
+                let settings = settings.to_string_lossy().into_owned();
+                let claude = self
+                    .options
+                    .claude_bin
+                    .clone()
+                    .or_else(|| find_in_path("claude"));
+                let argv = if let Some(claude) = claude {
+                    let mut argv = vec![
+                        claude.to_string_lossy().into_owned(),
+                        "--settings".into(),
+                        settings,
+                    ];
+                    argv.extend(args.iter().cloned());
+                    argv
+                } else {
+                    // Not on our PATH (e.g. launched from the Finder): let a
+                    // login shell find it.
+                    let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+                    // No `exec`: claude may be an alias or shell function.
+                    let mut line = format!("claude --settings {}", sh_quote(&settings));
+                    for arg in args {
+                        line.push(' ');
+                        line.push_str(&sh_quote(arg));
+                    }
+                    vec![shell, "-l".into(), "-i".into(), "-c".into(), line]
+                };
+                SpawnSpec {
+                    argv,
+                    cwd: cwd.clone(),
+                    env: Vec::new(),
+                }
+            }
+        })
+    }
+
+    /// Start a session. It becomes the active one.
+    pub fn spawn(&mut self, launch: Launch) -> Result<SessionId> {
+        self.spawn_as(launch, None)
+    }
+
+    /// Start a session, or bring one back from the last run.
+    fn spawn_as(&mut self, launch: Launch, saved: Option<&Saved>) -> Result<SessionId> {
+        self.spawn_into(launch, saved, None)
+    }
+
+    /// Put a notice where a session could not be started at all, so that
+    /// it is seen and the session stays remembered for the next run.
+    fn stand_in(&mut self, wanted: &Launch, saved: Option<&Saved>, why: &str) -> Option<SessionId> {
+        let what = format!(
+            "could not start {}: {}.",
+            session_name(wanted),
+            why.replace(['\n', '\r'], " ")
+        );
+        let id = self.spawn_into(notice(&what), saved, None).ok()?;
+        if let Some(slot) = self.slot_mut(id) {
+            slot.name = format!("{} (not started)", session_name(wanted));
+            slot.project = saved
+                .and_then(|saved| saved.project.clone())
+                .unwrap_or_else(|| launch_project(wanted));
+            slot.launch = wanted.clone();
+            slot.missing = true;
+        }
+        self.arrange();
+        Some(id)
+    }
+
+    /// Start a session; `project` is the project it belongs to when that
+    /// is already known, as it is for one started beside another.
+    fn spawn_into(
+        &mut self,
+        mut launch: Launch,
+        saved: Option<&Saved>,
+        project: Option<String>,
+    ) -> Result<SessionId> {
+        // "Here" is settled now, so that the session can be brought back
+        // to the same place whatever directory the app is next started in.
+        if let Launch::Claude { cwd, .. } | Launch::Shell { cwd } = &mut launch
+            && cwd.is_none()
+        {
+            *cwd = std::env::current_dir().ok();
+        }
+        // A directory that is not there (a removed worktree, a disk not
+        // plugged in): a notice takes the session's place, and the session
+        // stays remembered until the notice is closed.
+        let wanted = match &launch {
+            Launch::Claude { cwd: Some(dir), .. } | Launch::Shell { cwd: Some(dir) }
+                if !dir.is_dir() =>
+            {
+                let notice = missing_notice(dir);
+                Some(std::mem::replace(&mut launch, notice))
+            }
+            _ => None,
+        };
+        // Brought back by resuming a conversation: if that fails at once,
+        // the session is started afresh instead (see `pump`).
+        let resumed = (saved.is_some()
+            && matches!(&launch, Launch::Claude { args, .. } | Launch::Remote { args, .. }
+                if args.iter().any(|arg| arg == "--resume")))
+        .then(Instant::now);
+        let id = self.next_id;
+        let grid = self.layout.grid;
+        let option_as_alt = self.options.option_as_alt;
+        let session = match &launch {
+            Launch::Remote {
+                machine,
+                dir,
+                args,
+                shell,
+            } => {
+                let spec = RemoteSpec {
+                    dir: dir.clone(),
+                    args: args.clone(),
+                    shell: *shell,
+                    size: grid.wire_size(),
+                };
+                let link = RemoteLink::start(
+                    self.options.ssh.clone(),
+                    machine,
+                    spec,
+                    self.waker.clone(),
+                    self.options
+                        .state_dir
+                        .as_ref()
+                        .map(|dir| dir.join(ENDING_FILE)),
+                    saved.and_then(|s| s.remote_id.clone()),
+                    // Remembered sessions carry on if the app goes away.
+                    self.sessions_file().is_some(),
+                    saved
+                        .and_then(|s| s.remote_id.as_ref())
+                        .is_some_and(|id| self.moved.contains(id)),
+                );
+                Session::remote(id, link, grid, option_as_alt)?
+            }
+            _ => {
+                let spec = self.spawn_spec(id, &launch)?;
+                Session::spawn(id, &spec, grid, option_as_alt, self.waker.clone())?
+            }
+        };
+        self.next_id += 1;
+
+        let surface = self.term.create_surface(&self.gpu, self.layout.grid, false);
+        let tile = self.scene.create_tile(&self.gpu, &surface.view);
+        let pane_tile = self.scene.create_tile(&self.gpu, &surface.view);
+        let close = self.scene.create_button(&self.gpu);
+        let mark = self.scene.create_button(&self.gpu);
+        let now = Instant::now();
+        // Its preview joins the stack under the others of its project, and
+        // its window grows into place from slightly smaller.
+        let motion = Motion::at(stack_home(&self.layout, self.rows.end, 0.0));
+        let project = project
+            .or_else(|| saved.and_then(|saved| saved.project.clone()))
+            .unwrap_or_else(|| launch_project(saved.map_or(&launch, |saved| &saved.launch)));
+        let mut pane = Motion::at(Pose {
+            scale: 0.9,
+            ..self.active_pose()
+        });
+        pane.set_target(self.active_pose());
+        self.unstarted = false;
+        self.slots.push(Slot {
+            session,
+            surface,
+            tile,
+            close,
+            tracker: Tracker::new(now),
+            motion,
+            pane: Some(pane),
+            pane_tile,
+            mark,
+            mark_level: 0.0,
+            glow_color: [0.0; 3],
+            glow_level: 0.0,
+            glow_progress: 1.0,
+            last_draw: None,
+            name: session_name(&launch),
+            label: None,
+            pane_label: None,
+            exited: false,
+            status: StatusInfo::default(),
+            claude_session: saved.and_then(|s| s.claude_session.clone()),
+            resumable: saved.is_some_and(|s| s.resumable),
+            saved_title: saved.and_then(|s| s.title.clone()),
+            resumed,
+            exited_at: None,
+            missing: false,
+            subscribed: false,
+            rc: false,
+            project,
+            regroup: false,
+            launch,
+        });
+        if let (Some(wanted), Some(slot)) = (wanted, self.slots.last_mut()) {
+            slot.name = format!("{} (missing)", session_name(&wanted));
+            slot.project = launch_project(&wanted);
+            slot.launch = wanted;
+            slot.missing = true;
+        }
+        self.stack.push(id);
+        self.arrange();
+        // It starts where it belongs, rather than sliding there.
+        let place = self.stack.iter().position(|&s| s == id);
+        if let Some(y) = place.and_then(|at| self.rows.entries.get(at).copied()) {
+            let home = stack_home(&self.layout, y, 0.0);
+            if let Some(slot) = self.slot_mut(id) {
+                slot.motion = Motion::at(home);
+            }
+        }
+        self.activate(id);
+        // Its window grows where it has landed, which with two columns
+        // may be the other one.
+        if let Some(column) = self.column_of(id) {
+            let at = self.pane_pose(column);
+            if let Some(slot) = self.slot_mut(id) {
+                let mut pane = Motion::at(Pose { scale: 0.9, ..at });
+                pane.set_target(at);
+                slot.pane = Some(pane);
+            }
+        }
+        self.state_dirty = true;
+        Ok(id)
+    }
+
+    /// Which full-size column a session occupies, if any.
+    fn column_of(&self, id: SessionId) -> Option<usize> {
+        if self.active == Some(id) {
+            Some(usize::from(self.split && self.focus_right))
+        } else if self.split && self.second == Some(id) {
+            Some(usize::from(!self.focus_right))
+        } else {
+            None
+        }
+    }
+
+    fn pane_pose(&self, column: usize) -> Pose {
+        let (x, y) = self.layout.centers[column.min(1)];
+        Pose {
+            x,
+            y,
+            z: 0.0,
+            scale: 1.0,
+            dim: 0.0,
+        }
+    }
+
+    fn active_pose(&self) -> Pose {
+        self.pane_pose(usize::from(self.split && self.focus_right))
+    }
+
+    /// Show a session at full size, in place of the focused window. Its
+    /// preview stays where it is in the stack.
+    pub fn activate(&mut self, id: SessionId) {
+        if self.active == Some(id) || self.slot(id).is_none() {
+            return;
+        }
+        self.state_dirty = true;
+        let focused = self.window_focused;
+        if let Some(old) = self.active_slot_mut() {
+            old.session.set_focused(false);
+        }
+        self.mouse_captured = false;
+        self.mouse_held = None;
+        self.selecting = false;
+        if self.split && (self.second == Some(id) || self.second.is_none()) && self.active.is_some()
+        {
+            // Two columns: focus moves across. Either the session is
+            // already in the other column, or that column is empty and the
+            // session fills it. Nothing leaves the screen.
+            self.second = self.active;
+            self.focus_right = !self.focus_right;
+        }
+        // Otherwise it takes the focused window's place.
+        self.active = Some(id);
+        if let Some(slot) = self.slot_mut(id) {
+            slot.session.set_focused(focused);
+        }
+    }
+
+    /// Switch between one full-size window and two side by side.
+    pub fn toggle_split(&mut self) {
+        self.state_dirty = true;
+        self.split = !self.split;
+        if !self.split {
+            self.second = None;
+            self.focus_right = false;
+        }
+        self.apply_layout(false);
+        // The windows are a new size at once, so they are in their new
+        // places at once too, rather than sliding there at the wrong size;
+        // and one that is no longer up is gone. A session brought in to
+        // fill the second column still grows out of its preview.
+        let up = [Some(self.active), self.split.then_some(self.second)];
+        for slot in &mut self.slots {
+            if up.contains(&Some(Some(slot.session.id))) {
+                if let Some(pane) = &mut slot.pane {
+                    pane.snap();
+                }
+            } else {
+                slot.pane = None;
+            }
+        }
+        self.fill_second();
+    }
+
+    /// In the two-column layout, keep the second column occupied when
+    /// there is a session to put in it.
+    fn fill_second(&mut self) {
+        if !self.split || self.second.is_some() {
+            return;
+        }
+        let active = self.active;
+        self.second = self
+            .stack
+            .iter()
+            .copied()
+            .chain(self.slots.iter().map(|s| s.session.id))
+            .find(|id| Some(*id) != active && self.slot(*id).is_some());
+    }
+
+    /// Move focus to the other column.
+    pub fn focus_other(&mut self) {
+        if let Some(id) = self.second {
+            self.activate(id);
+        }
+    }
+
+    /// Show the earliest-started session, e.g. after opening several at
+    /// launch.
+    /// Open the sessions the app starts with: those of the last run, then
+    /// the ones asked for. If that leaves none, the new-session panel
+    /// opens: at the directory the app was started in, or `nowhere` in
+    /// particular (from the Dock), at the one most recently used.
+    pub fn start(&mut self, launches: Vec<Launch>, nowhere: bool) -> Result<()> {
+        self.nowhere = nowhere;
+        let fresh = self.options.fresh;
+        self.restore(fresh);
+        let restored = self.slots.len();
+        let mut first = None;
+        for launch in launches {
+            // Asked for again and already back from the last run: show
+            // that one rather than open a second in the same place.
+            let back = match &launch {
+                Launch::Claude { cwd: Some(dir), .. } => self.slots[..restored]
+                    .iter()
+                    .find(|slot| {
+                        matches!(&slot.launch, Launch::Claude { cwd: Some(at), .. } if at == dir)
+                    })
+                    .map(|slot| slot.session.id),
+                _ => None,
+            };
+            let id = match back {
+                Some(id) => id,
+                None => self.spawn(launch)?,
+            };
+            first.get_or_insert(id);
+        }
+        // Nothing asked for and nothing to bring back: no session is
+        // started unasked. The app asks where to open the first.
+        if self.slots.is_empty() {
+            self.unstarted = true;
+            self.open_launcher();
+        }
+        // Of the sessions asked for, show the first.
+        if let Some(id) = first {
+            self.activate(id);
+        }
+        // Nothing flies into place at launch.
+        let now = Instant::now();
+        self.retarget(now);
+        for slot in &mut self.slots {
+            slot.snap();
+        }
+        for heading in &mut self.headings {
+            heading.y.snap();
+        }
+        Ok(())
+    }
+
+    #[allow(dead_code)]
+    pub fn activate_first(&mut self) {
+        if let Some(id) = self.slots.first().map(|s| s.session.id) {
+            self.activate(id);
+            let now = Instant::now();
+            self.retarget(now);
+            for slot in &mut self.slots {
+                slot.snap();
+            }
+        }
+    }
+
+    /// Height of one terminal line in physical pixels.
+    pub fn line_height(&self) -> f32 {
+        self.layout.grid.cell_h as f32
+    }
+
+    /// Pretend a session entered its current status `by` earlier. For tests
+    /// of time-dependent display such as the awaiting countdown.
+    pub fn backdate(&mut self, id: SessionId, by: Duration) {
+        if let Some(slot) = self.slot_mut(id) {
+            slot.tracker.backdate(by);
+        }
+    }
+
+    /// Activate the stack entry at `index` (0 = top).
+    pub fn activate_index(&mut self, index: usize) {
+        if let Some(&id) = self.stack.get(index) {
+            self.activate(id);
+        }
+    }
+
+    /// Jump to the session that has been waiting for input the longest.
+    pub fn activate_next_awaiting(&mut self) {
+        let now = Instant::now();
+        // One not already on screen: those need no finding.
+        let fresh = self
+            .slots
+            .iter()
+            .filter(|s| {
+                self.column_of(s.session.id).is_none() && !s.exited && s.tracker.rank(now) == 0
+            })
+            .min_by_key(|s| s.tracker.since())
+            .map(|s| s.session.id);
+        // Failing one that is freshly waiting, the next down the stack of
+        // those that have waited so long their glow has gone out: taking
+        // the longest-waiting each time would go back and forth between
+        // two of them.
+        let next = fresh.or_else(|| {
+            let from = self
+                .active
+                .and_then(|active| self.stack.iter().position(|&id| id == active))
+                .map_or(0, |at| at + 1);
+            let count = self.stack.len();
+            (0..count)
+                .map(|step| self.stack[(from + step) % count])
+                .find(|&id| {
+                    self.column_of(id).is_none()
+                        && self
+                            .slot(id)
+                            .is_some_and(|s| !s.exited && s.tracker.status() == Status::Awaiting)
+                })
+        });
+        if let Some(id) = next {
+            self.activate(id);
+        }
+    }
+
+    pub fn close_active(&mut self) {
+        if let Some(id) = self.active {
+            self.remove(id);
+        }
+    }
+
+    fn remove(&mut self, id: SessionId) {
+        self.state_dirty = true;
+        // Closed on purpose: on another machine it ends there too.
+        if let Some(slot) = self.slot(id) {
+            slot.session.end();
+        }
+        let place = self.stack.iter().position(|&s| s == id).unwrap_or(0);
+        self.slots.retain(|s| s.session.id != id);
+        self.stack.retain(|&s| s != id);
+        if self.drag.is_some_and(|d| d.id == id) {
+            self.drag = None;
+        }
+        self.arrange();
+        if self.second == Some(id) {
+            self.second = None;
+        }
+        if self.active == Some(id) {
+            self.active = None;
+            self.mouse_captured = false;
+            self.mouse_held = None;
+            self.selecting = false;
+            let second = self.second;
+            // The session below it in the stack takes the closed window's
+            // place, or failing that the one above.
+            let free = |s: &SessionId| Some(*s) != second;
+            let below = self.stack.iter().skip(place).copied().find(free);
+            let above = self.stack.iter().take(place).rev().copied().find(free);
+            if let Some(next) = below.or(above) {
+                self.active = Some(next);
+            } else if let Some(other) = self.second.take() {
+                // Nothing in the stack: the other column keeps going alone.
+                self.active = Some(other);
+                self.focus_right = !self.focus_right;
+            } else {
+                self.active = self.slots.first().map(|s| s.session.id);
+            }
+            let focused = self.window_focused;
+            if let Some(slot) = self.active_slot_mut() {
+                slot.session.set_focused(focused);
+            }
+        }
+        self.fill_second();
+    }
+
+    /// Take in an event from a session. Returns whether anything on
+    /// screen changed with it.
+    pub fn apply_hook(&mut self, event: &HookEvent) -> bool {
+        let now = Instant::now();
+        let Some(slot) = self.slot_mut(event.session) else {
+            return false;
+        };
+        let (dirty, seen) = slot.apply_seen(event, now);
+        self.state_dirty |= dirty;
+        seen
+    }
+
+    /// Process everything that arrived since the last call: child output,
+    /// exits and hook events. Returns true if a redraw is needed.
+    pub fn pump(&mut self) -> bool {
+        let mut changed = false;
+        let mut more = false;
+        let mut copied = None;
+        let mut exited = Vec::new();
+        let mut retry = Vec::new();
+        for slot in &mut self.slots {
+            let result = slot.session.pump();
+            changed |= result.changed;
+            more |= result.more;
+            if result.clipboard.is_some() {
+                copied = result.clipboard;
+            }
+            // Status events from a session on another machine arrive with
+            // their age, so a status reached while disconnected is dated
+            // from when it really happened.
+            for (age, payload) in result.hooks {
+                if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
+                    let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+                    let (dirty, seen) = slot.apply_seen(&event, at);
+                    self.state_dirty |= dirty;
+                    changed |= seen;
+                }
+            }
+            // A key that looked like an interrupt was not one if the
+            // program goes on showing that it works.
+            if slot.is_claude() && !slot.exited {
+                let now = Instant::now();
+                changed |= if shows_working(slot.session.title()) {
+                    slot.tracker.seen_working(now)
+                } else {
+                    slot.tracker.seen_idle(now)
+                };
+            }
+            match slot.session.exit() {
+                Some(exit) if !exit.keep => exited.push(slot.session.id),
+                // Failed straight after being brought back by resuming its
+                // conversation: the conversation is gone, or cannot be
+                // resumed from there.
+                // (Only if this run started the program: one found
+                // running on another machine and joined, which then ends,
+                // has ended for reasons of its own.)
+                Some(_)
+                    if !slot.exited
+                        && slot.session.spawned()
+                        && slot.resumed.is_some_and(|at| at.elapsed() < RESUME_GRACE) =>
+                {
+                    slot.resumed = None;
+                    retry.push(slot.session.id);
+                }
+                // Kept on screen so its last output can be read; say so in
+                // the stack label.
+                Some(_) if !slot.exited => {
+                    slot.exited = true;
+                    slot.exited_at = Some(Instant::now());
+                    // It is neither working nor waiting any more.
+                    slot.tracker = Tracker::new(Instant::now());
+                    // Nothing is being paid for or controlled from afar now.
+                    slot.rc = false;
+                    slot.status.billing = None;
+                    if !slot.missing {
+                        slot.name.push_str(" (exited)");
+                    }
+                    self.state_dirty = true;
+                }
+                _ => {}
+            }
+        }
+        for id in retry {
+            // Better a fresh session in the same place, with the same
+            // options, than none.
+            let Some(slot) = self.slot(id) else { continue };
+            let launch = match slot.launch.clone() {
+                Launch::Claude { cwd, args } => Launch::Claude {
+                    cwd,
+                    args: state::base_args(&args),
+                },
+                Launch::Remote {
+                    machine,
+                    dir,
+                    args,
+                    shell,
+                } => Launch::Remote {
+                    machine,
+                    dir,
+                    args: state::base_args(&args),
+                    shell,
+                },
+                other => other,
+            };
+            log::warn!("a conversation could not be resumed; starting it afresh");
+            // The conversation is not forgotten on the strength of one bad
+            // start (the program may be missing, or half way through an
+            // update of its own): the new session keeps its name until it
+            // reports a conversation of its own.
+            let kept = (
+                slot.claude_session.clone(),
+                slot.resumable,
+                slot.saved_title.clone(),
+                slot.project.clone(),
+            );
+            let front = self.active.filter(|front| *front != id);
+            self.remove(id);
+            let started = self
+                .spawn_into(launch.clone(), None, Some(kept.3.clone()))
+                .or_else(|e| {
+                    // Not even that: a notice keeps its place, and the
+                    // conversation, for next time.
+                    self.stand_in(&launch, None, &format!("{e:#}")).ok_or(e)
+                });
+            match started {
+                Ok(new) => {
+                    if let Some(slot) = self.slot_mut(new) {
+                        slot.claude_session = kept.0;
+                        slot.resumable = kept.1;
+                        slot.saved_title = kept.2;
+                        slot.project = kept.3;
+                    }
+                    if let Some(front) = front {
+                        self.activate(front);
+                    }
+                }
+                Err(e) => log::error!("could not start session: {e:#}"),
+            }
+            changed = true;
+        }
+        if copied.is_some() {
+            self.clipboard_out = copied;
+        }
+        for id in exited {
+            // What was being typed into it must not land in the session
+            // that takes its place, where Enter might approve something.
+            if self.active == Some(id) {
+                let now = Instant::now();
+                self.keys_quiet = Some((now + KEYS_QUIET, now + KEYS_QUIET_MOST));
+            }
+            self.remove(id);
+            changed = true;
+        }
+        while let Ok(reply) = self.fleet_replies.1.try_recv() {
+            let mut again = None;
+            match reply {
+                FleetReply::Probe(machine, asked, result) => {
+                    if let Some(panel) = &mut self.fleet {
+                        panel.set_probe(&machine, asked, result);
+                    }
+                }
+                FleetReply::Updated(machine, result) => {
+                    self.fleet_installing.retain(|m| *m != machine);
+                    if let Some(panel) = &mut self.fleet
+                        && panel.set_updated(&machine, result)
+                    {
+                        again = Some(machine);
+                    }
+                }
+            }
+            if self.fleet.is_some() {
+                self.launcher_dirty = true;
+                changed = true;
+            }
+            if let Some(machine) = again {
+                self.check_machines(vec![machine]);
+            }
+        }
+        while let Ok((machine, result)) = self.listings.1.try_recv() {
+            if let Some(panel) = &mut self.launcher {
+                panel.set_listing(&machine, result);
+                self.launcher_dirty = true;
+                changed = true;
+            }
+        }
+        if let Some(updater) = &mut self.updater {
+            changed |= updater.pump();
+        }
+        while let Ok((query, reply)) = self.histories.1.try_recv() {
+            if self.loading.as_ref() == Some(&query) {
+                self.loading = None;
+            }
+            if let Some(panel) = &mut self.browser
+                && panel.set(&query, reply)
+            {
+                self.browser_changed = Some(Instant::now());
+                self.launcher_dirty = true;
+                changed = true;
+            }
+        }
+        while let Some(event) = self.hooks.try_recv() {
+            log::debug!("hook {} for session {}", event.name, event.session);
+            changed |= self.apply_hook(&event);
+        }
+        if more {
+            (self.waker)();
+        }
+        self.save_state(false);
+        changed
+    }
+
+    /// The window changed size or moved to a display with another scale.
+    pub fn set_viewport(&mut self, viewport: (u32, u32), scale: f32, top_inset: f32) -> Result<()> {
+        if viewport == self.viewport && scale == self.scale && top_inset == self.top_inset {
+            return Ok(());
+        }
+        self.top_inset = top_inset;
+        // A new scale means a new font size, and with it a new glyph atlas
+        // that every existing surface must be rebuilt against.
+        let rescaled = scale != self.scale;
+        if rescaled {
+            let fonts = Fonts::new(
+                self.options.font_family.as_deref(),
+                self.options.font_size * scale,
+            )?;
+            self.term = TermRenderer::new(&self.gpu, fonts);
+        }
+        self.viewport = viewport;
+        self.scale = scale;
+        self.apply_layout(rescaled);
+        for slot in &mut self.slots {
+            slot.snap();
+        }
+        Ok(())
+    }
+
+    /// Recompute the layout for the current window and column count, and
+    /// resize every session to its grid. `rebuild` forces new textures even
+    /// if the grid is unchanged (the font changed).
+    fn apply_layout(&mut self, rebuild: bool) {
+        let old_grid = self.layout.grid;
+        self.layout = Layout::new(
+            self.viewport,
+            self.scale,
+            self.top_inset,
+            self.term.cell_metrics(),
+            if self.split { 2 } else { 1 },
+        );
+        let grid = self.layout.grid;
+        for slot in &mut self.slots {
+            if rebuild || grid != old_grid || slot.surface.grid() != grid {
+                slot.session.resize(grid);
+                slot.surface = self.term.create_surface(&self.gpu, grid, false);
+                slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+                slot.pane_tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            }
+            slot.session.invalidate();
+            slot.last_draw = None;
+            slot.label = None;
+            slot.pane_label = None;
+        }
+        self.launcher_gpu = None;
+        self.tags = Default::default();
+        for heading in &mut self.headings {
+            heading.label = None;
+        }
+        self.arrange();
+        // A new size is not something to slide into.
+        for heading in &mut self.headings {
+            heading.y.snap();
+        }
+        self.retarget(Instant::now());
+    }
+
+    /// Put the stack in order and work out where everything in it goes.
+    /// Sessions of one project are kept together under its heading, and
+    /// projects are in the order of their first sessions; within that, the
+    /// order is whatever it was.
+    fn arrange(&mut self) {
+        // The entry being dragged takes its project with it: its place
+        // decides where the project goes, not the place of the first one.
+        let lead = self.drag.filter(|d| d.moved).map(|d| d.id);
+        let mut groups: Vec<(ProjectKey, Vec<SessionId>, usize)> = Vec::new();
+        for (place, &id) in self.stack.iter().enumerate() {
+            let Some(key) = self.slot(id).map(Slot::project_key) else {
+                continue;
+            };
+            match groups.iter_mut().find(|group| group.0 == key) {
+                Some(group) => {
+                    group.1.push(id);
+                    if Some(id) == lead {
+                        group.2 = place;
+                    }
+                }
+                None => groups.push((key, vec![id], place)),
+            }
+        }
+        groups.sort_by_key(|group| group.2);
+        self.stack = groups
+            .iter()
+            .flat_map(|group| group.1.iter().copied())
+            .collect();
+        let sizes: Vec<usize> = groups.iter().map(|group| group.1.len()).collect();
+        self.rows = self.layout.stack_rows(&sizes);
+        self.layout.stack_scale = self.rows.scale;
+
+        // Two projects of the same name on one machine are told apart by
+        // the folders they are in.
+        let texts: Vec<HeadingText> = groups
+            .iter()
+            .map(|(key, ..)| {
+                let same = |depth: usize| {
+                    groups
+                        .iter()
+                        .filter(|(other, ..)| {
+                            other.machine == key.machine && other.name(depth) == key.name(depth)
+                        })
+                        .count()
+                };
+                let depth = (1..4).find(|&depth| same(depth) == 1).unwrap_or(4);
+                HeadingText {
+                    machine: key.machine.as_ref().map(|machine| machine.name.clone()),
+                    name: key.name(depth),
+                }
+            })
+            .collect();
+        // Headings that are still wanted keep their place and their
+        // picture; new ones appear where they belong.
+        let mut old = std::mem::take(&mut self.headings);
+        let rest = |y: f32| Pose {
+            x: 0.0,
+            y,
+            z: 0.0,
+            scale: 1.0,
+            dim: 0.0,
+        };
+        for (((key, ..), text), &y) in groups.into_iter().zip(texts).zip(&self.rows.headings) {
+            let heading = match old.iter().position(|heading| heading.key == key) {
+                Some(at) => {
+                    let mut heading = old.swap_remove(at);
+                    heading.y.set_target(rest(y));
+                    heading.text = text;
+                    heading
+                }
+                None => Heading {
+                    key,
+                    text,
+                    label: None,
+                    add: self.scene.create_button(&self.gpu),
+                    y: Motion::at(rest(y)),
+                },
+            };
+            self.headings.push(heading);
+        }
+    }
+
+    /// Set where every preview and every window is heading.
+    fn retarget(&mut self, now: Instant) {
+        let layout = self.layout;
+        let panes = [self.pane_pose(0), self.pane_pose(1)];
+        let (active, split) = (self.active, self.split);
+        // The entry being dragged is wherever it is held, within the stack.
+        let held = self.drag.filter(|d| d.moved).map(|d| {
+            let top = self.rows.entries.first().copied().unwrap_or(0.0);
+            let bottom = self.rows.entries.last().copied().unwrap_or(top);
+            let reach = layout.preview_h() / 2.0;
+            let y = (self.mouse.y - d.grab).clamp(top - reach, bottom + reach);
+            (d.id, y)
+        });
+        let places: Vec<(f32, Option<usize>)> = self
+            .slots
+            .iter()
+            .map(|s| {
+                let id = s.session.id;
+                let index = self.stack.iter().position(|&e| e == id).unwrap_or(0);
+                let y = self.rows.entries.get(index).copied().unwrap_or(0.0);
+                (y, self.column_of(id))
+            })
+            .collect();
+        for (slot, (y, column)) in self.slots.iter_mut().zip(places) {
+            let id = slot.session.id;
+            // Sessions on screen and sessions with something to say are at
+            // full strength; the rest are set back.
+            let lit = column.is_some() || slot.tracker.rank(now) < 2;
+            let home = stack_home(&layout, y, if lit { 0.0 } else { 0.22 });
+            match held {
+                Some((dragged, y)) if dragged == id => {
+                    slot.motion = Motion::at(Pose {
+                        y,
+                        dim: 0.0,
+                        ..home
+                    });
+                }
+                _ => slot.motion.set_target(home),
+            }
+            match column {
+                Some(c) => {
+                    // A window grows out of its preview. With two up, the
+                    // one without focus is set back a touch so it is clear
+                    // where typing goes.
+                    let from = slot.motion.pose();
+                    let pose = Pose {
+                        dim: if split && Some(id) != active {
+                            0.16
+                        } else {
+                            0.0
+                        },
+                        ..panes[c]
+                    };
+                    slot.pane
+                        .get_or_insert_with(|| Motion::at(from))
+                        .set_target(pose);
+                }
+                None => {
+                    if let Some(pane) = &mut slot.pane {
+                        // A window that was up stays where it is, set
+                        // back a little, while the one taking its place
+                        // grows over it: one thing moves, not two past
+                        // each other. One that had not got far out of its
+                        // preview goes back into it.
+                        let at = pane.target();
+                        let up = pane.pose().scale >= LEAVING_FROM;
+                        pane.set_target(if up {
+                            Pose {
+                                scale: LEAVING_SCALE,
+                                dim: LEAVING_DIM,
+                                ..panes[usize::from(at.x > panes[0].x + 1.0)]
+                            }
+                        } else {
+                            home
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a session's full-size window is, once it has come to rest
+    /// there.
+    fn shown_pose(&self, slot: &Slot) -> Option<Pose> {
+        self.column_of(slot.session.id)?;
+        slot.pane
+            .as_ref()
+            .filter(|pane| pane.placed())
+            .map(Motion::target)
+    }
+
+    /// The mark beside the preview of a session shown at full size: a bar
+    /// along the preview's left edge, brightest for the window with focus.
+    fn mark_params(&self, slot: &Slot, pose: Pose) -> TileParams {
+        let s = self.scale;
+        let corners = Scene::corners(self.viewport, &self.tile_params(slot, pose, false));
+        let (top, bottom) = (corners[0], corners[3]);
+        let width = (4.0 * s).round().max(2.0);
+        let height = ((bottom.y - top.y).abs() * 0.62).max(12.0 * s).round();
+        let x = (top.x.min(bottom.x) - 9.0 * s - width / 2.0).max(width);
+        TileParams {
+            radius: width / 2.0,
+            icon: Icon::Blank,
+            fill: [0.88, 0.92, 1.0, 0.95 * slot.mark_level],
+            ..TileParams::plain(
+                Vec3::new(x.round(), ((top.y + bottom.y) / 2.0).round(), 0.0),
+                Vec2::new(width, height),
+            )
+        }
+    }
+
+    /// How to draw a session's picture: as its full-size window (`pane`) or
+    /// as its preview in the stack.
+    fn tile_params(&self, slot: &Slot, pose: Pose, pane: bool) -> TileParams {
+        let s = self.scale;
+        let is_active = pane;
+        let focused = self.split && Some(slot.session.id) == self.active;
+        // With two windows up, the one taking keystrokes has the brighter
+        // edge; in the stack, the previews of the sessions on screen do.
+        let edge = if !pane {
+            0.13 + 0.40 * slot.mark_level
+        } else if focused {
+            0.42
+        } else {
+            0.13
+        };
+        let glow = [slot.glow_color[0], slot.glow_color[1], slot.glow_color[2]];
+        TileParams {
+            center: Vec3::new(pose.x, pose.y, pose.z),
+            size: Vec2::new(self.layout.tile.0, self.layout.tile.1) * pose.scale,
+            radius: 10.0 * s * (0.45 + 0.55 * pose.scale),
+            border_color: [1.0, 1.0, 1.0, edge],
+            border_width: (s * if is_active { 1.0 } else { 1.5 }).max(1.0),
+            // A full-size window shows its status as a border tint only;
+            // the aura is for finding sessions in the stack.
+            glow_color: [
+                glow[0],
+                glow[1],
+                glow[2],
+                if is_active { 0.0 } else { slot.glow_level },
+            ],
+            glow_radius: 30.0 * s,
+            opacity: 1.0,
+            // A remote session whose connection is down shows its last
+            // screen, visibly set back.
+            dim: if slot.offline() {
+                pose.dim.max(0.45)
+            } else {
+                pose.dim
+            },
+            shadow: 1.0,
+            progress: slot.glow_progress,
+            accent: (slot.glow_level * 1.4).min(0.9),
+            icon: Icon::None,
+            fill: [0.0; 4],
+        }
+    }
+
+    fn badge_radius(&self) -> f32 {
+        (11.0 * self.scale).round()
+    }
+
+    /// Centre of a tile's close button: its top-right corner, pulled in
+    /// where that would leave the window.
+    fn close_center(&self, slot: &Slot, pose: Pose, pane: bool) -> Vec2 {
+        let corner = Scene::corners(self.viewport, &self.tile_params(slot, pose, pane))[1];
+        let r = self.badge_radius() + 2.0;
+        if !pane {
+            // A preview's button sits inside its corner, clear of the
+            // project heading above it and the button at that heading's
+            // end, which is right over the corner.
+            let inset = self.badge_radius() + 3.0 * self.scale;
+            return Vec2::new(corner.x - inset, corner.y + inset);
+        }
+        Vec2::new(
+            corner.x.min(self.viewport.0 as f32 - r),
+            corner.y.max(r + self.top_inset),
+        )
+    }
+
+    fn close_params(&self, slot: &Slot, pose: Pose, pane: bool, pointed: bool) -> TileParams {
+        let r = self.badge_radius();
+        TileParams {
+            radius: r,
+            border_color: [1.0, 1.0, 1.0, 0.28],
+            border_width: self.scale.max(1.0),
+            glow_radius: 8.0 * self.scale,
+            shadow: 0.8,
+            icon: Icon::Cross,
+            fill: if pointed {
+                [0.86, 0.24, 0.22, 1.0]
+            } else {
+                [0.20, 0.22, 0.27, 0.96]
+            },
+            ..TileParams::plain(
+                self.close_center(slot, pose, pane).extend(0.0),
+                Vec2::splat(r * 2.0),
+            )
+        }
+    }
+
+    /// The button under the stack that opens the new-session panel.
+    fn new_button_params(&self) -> TileParams {
+        let l = &self.layout;
+        let (x, y) = l.button_center(self.rows.end);
+        let pointed = self.hover == Hover::NewButton;
+        TileParams {
+            radius: 8.0 * self.scale,
+            border_color: [1.0, 1.0, 1.0, if pointed { 0.34 } else { 0.16 }],
+            border_width: self.scale.max(1.0),
+            icon: Icon::Plus,
+            fill: [1.0, 1.0, 1.0, if pointed { 0.14 } else { 0.05 }],
+            ..TileParams::plain(Vec3::new(x, y, 0.0), Vec2::new(l.preview_w, l.button_h))
+        }
+    }
+
+    /// Where a project's heading goes: where it is now or, for `settled`,
+    /// where it is heading.
+    fn heading_params(&self, index: usize, settled: bool) -> Option<(&Label, TileParams)> {
+        let heading = self.headings.get(index)?;
+        let label = heading.label.as_ref()?;
+        let l = &self.layout;
+        let size = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+            * l.heading_scale;
+        let y = if settled {
+            heading.y.target().y
+        } else {
+            heading.y.pose().y
+        };
+        let center = Vec2::new(l.preview_left + size.x / 2.0, y)
+            .round()
+            .extend(0.0);
+        let pointed = self.hover == Hover::Heading(index);
+        Some((
+            label,
+            TileParams {
+                dim: if pointed { 0.0 } else { 0.18 },
+                ..TileParams::plain(center, size)
+            },
+        ))
+    }
+
+    /// The button at the end of a project's heading: another session in
+    /// that project.
+    fn heading_add_params(&self, index: usize, settled: bool) -> Option<TileParams> {
+        let heading = self.headings.get(index)?;
+        let l = &self.layout;
+        let side = l.heading_h;
+        let y = if settled {
+            heading.y.target().y
+        } else {
+            heading.y.pose().y
+        };
+        let center = Vec2::new(l.preview_left + l.preview_w - side / 2.0, y).round();
+        let pointed = self.hover == Hover::HeadingAdd(index);
+        Some(TileParams {
+            radius: 3.0 * self.scale,
+            border_color: [1.0, 1.0, 1.0, if pointed { 0.4 } else { 0.18 }],
+            border_width: self.scale.max(1.0),
+            icon: Icon::Plus,
+            fill: [1.0, 1.0, 1.0, if pointed { 0.2 } else { 0.05 }],
+            ..TileParams::plain(center.extend(0.0), Vec2::splat(side))
+        })
+    }
+
+    /// What is under a point, buttons first.
+    fn hover_at(&self, point: Vec2) -> Hover {
+        let r = self.badge_radius();
+        let panes: Vec<(SessionId, &Slot, Pose, [Vec2; 4])> = [self.active, self.second]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.slot(id).map(|slot| (id, slot)))
+            .filter_map(|(id, slot)| {
+                let pose = self.shown_pose(slot)?;
+                let params = self.tile_params(slot, pose, true);
+                Some((id, slot, pose, Scene::corners(self.viewport, &params)))
+            })
+            .collect();
+
+        // Buttons win over what they sit on: close buttons, then the tags.
+        for (id, slot, pose, _) in &panes {
+            if point.distance(self.close_center(slot, *pose, true)) <= r {
+                return Hover::PaneClose(*id);
+            }
+        }
+        for index in 0..self.tags.len() {
+            // The version is not a button.
+            if index != VERSION_TAG
+                && let Some((_, params)) = self.tag_params(index)
+                && point_in_quad(point, &Scene::corners(self.viewport, &params))
+            {
+                return Hover::Tag(index);
+            }
+        }
+        // Only the stack entry under the pointer shows a close button, so
+        // only that one can be pressed.
+        let shown = match self.hover {
+            Hover::Stack(id) | Hover::StackClose(id) => Some(id),
+            _ => None,
+        };
+        if let Some(slot) = shown.and_then(|id| self.slot(id))
+            && self.stack.contains(&slot.session.id)
+            && point.distance(self.close_center(slot, slot.motion.target(), false)) <= r
+        {
+            return Hover::StackClose(slot.session.id);
+        }
+
+        // Full-size windows. Near a window's own top-right corner its close
+        // button appears; that zone never reaches into the other window.
+        for (id, slot, pose, quad) in &panes {
+            if !point_in_quad(point, quad) {
+                continue;
+            }
+            if point.distance(self.close_center(slot, *pose, true)) <= r * 5.0 {
+                return Hover::PaneCorner(*id);
+            }
+            // The window without focus takes it on a click anywhere.
+            return if Some(*id) == self.active {
+                Hover::None
+            } else {
+                Hover::Pane(*id)
+            };
+        }
+
+        // Headings: the button at the end (with a little room around it,
+        // as it is small), then the name.
+        for index in 0..self.headings.len() {
+            let Some(button) = self.heading_add_params(index, true) else {
+                continue;
+            };
+            let reach = button.size.x * 0.9;
+            if (point.x - button.center.x).abs() <= reach
+                && (point.y - button.center.y).abs() <= reach
+            {
+                return Hover::HeadingAdd(index);
+            }
+            if let Some((_, params)) = self.heading_params(index, true)
+                && point_in_quad(point, &Scene::corners(self.viewport, &params))
+            {
+                return Hover::Heading(index);
+            }
+        }
+        for &id in &self.stack {
+            let Some(slot) = self.slot(id) else { continue };
+            // Where the entry is heading, so clicks land on what the stack
+            // will show once it stops moving.
+            let pose = slot.motion.target();
+            let quad = Scene::corners(self.viewport, &self.tile_params(slot, pose, false));
+            let on_label = self
+                .stack_label_params(slot, pose)
+                .is_some_and(|(_, params)| {
+                    // Only the part of the label under the preview counts: the
+                    // label's texture is wider than a narrow preview.
+                    let corners = Scene::corners(self.viewport, &params);
+                    let right = self.layout.preview_left + self.layout.preview_w;
+                    point_in_quad(point, &corners) && point.x <= right
+                });
+            if point_in_quad(point, &quad) || on_label {
+                return Hover::Stack(id);
+            }
+        }
+        if point_in_quad(
+            point,
+            &Scene::corners(self.viewport, &self.new_button_params()),
+        ) {
+            return Hover::NewButton;
+        }
+        Hover::None
+    }
+
+    /// Render label textures that are missing or out of date.
+    fn draw_labels(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let cell = self.term.cell_metrics();
+        let cell_w = cell.width as f32 * self.layout.label_scale;
+        let columns = |width: f32| (width / cell_w).floor().clamp(4.0, 200.0) as u16;
+        let stack_cols = columns(self.layout.preview_w);
+        // A full-size window has room for the whole title: its width, less
+        // the tags that share the strip above the focused one.
+        let tags: f32 = (0..self.tags.len())
+            .map(|i| self.tag_text(i).chars().count() as f32 * cell_w + 6.0 * self.scale)
+            .sum();
+        let margin = 48.0 * self.scale;
+        let (active, second) = (self.active, self.second);
+        let tile_w = self.layout.tile.0;
+        let focused_cols = columns(tile_w - tags - margin);
+        let beside_cols = columns(tile_w - margin);
+        for slot in &mut self.slots {
+            let id = Some(slot.session.id);
+            let text = slot.label_text();
+            // Under its preview, always.
+            let grid = Grid {
+                cols: stack_cols,
+                rows: 1,
+                cell_w: cell.width,
+                cell_h: cell.height,
+                pad: 0,
+            };
+            if !slot
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text == text && l.surface.grid() == grid)
+            {
+                slot.label = Some(session_label(
+                    &mut self.term,
+                    &self.gpu,
+                    &self.scene,
+                    encoder,
+                    &text,
+                    grid,
+                    true,
+                ));
+            }
+            // Above its window, while it has one.
+            if !(id == active || id == second) {
+                if slot.pane.is_none() {
+                    slot.pane_label = None;
+                }
+                continue;
+            }
+            let grid = Grid {
+                cols: if id == active {
+                    focused_cols
+                } else {
+                    beside_cols
+                },
+                rows: 1,
+                ..grid
+            };
+            if !slot
+                .pane_label
+                .as_ref()
+                .is_some_and(|l| l.text == text && l.surface.grid() == grid)
+            {
+                slot.pane_label = Some(session_label(
+                    &mut self.term,
+                    &self.gpu,
+                    &self.scene,
+                    encoder,
+                    &text,
+                    grid,
+                    false,
+                ));
+            }
+        }
+        // Headings are drawn larger than labels, so fewer cells fit.
+        let heading_w = cell.width as f32 * self.layout.heading_scale;
+        let grid = Grid {
+            cols: (self.layout.preview_w / heading_w)
+                .floor()
+                .clamp(4.0, 200.0) as u16,
+            rows: 1,
+            cell_w: cell.width,
+            cell_h: cell.height,
+            pad: 0,
+        };
+
+        // The heading over each project in the stack.
+        for heading in &mut self.headings {
+            if heading
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text == heading.text && l.surface.grid() == grid)
+            {
+                continue;
+            }
+            let mut surface = self.term.create_surface(&self.gpu, grid, true);
+            let frame = Frame {
+                rows: 1,
+                full: true,
+                changed: vec![(0, heading_cells(&heading.text, usize::from(grid.cols)))],
+                bg: BACKGROUND,
+                cursor: None,
+            };
+            self.term.draw(&self.gpu, encoder, &mut surface, frame);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            heading.label = Some(Label {
+                text: LabelKey::Heading(heading.text.clone()),
+                surface,
+                tile,
+            });
+        }
+
+        // The tags above the active window: small chips of their own.
+        for index in 0..self.tags.len() {
+            let text = self.tag_text(index);
+            if text.is_empty() {
+                self.tags[index] = None;
+                continue;
+            }
+            let tag_grid = Grid {
+                cols: text.chars().count() as u16,
+                ..grid
+            };
+            if self.tags[index]
+                .as_ref()
+                .is_some_and(|t| t.text == text && t.surface.grid() == tag_grid)
+            {
+                continue;
+            }
+            // An update stands out from the everyday tags.
+            // The version is plain text, with no chip behind it.
+            let (fg, face) = match index {
+                UPDATE_TAG => (CHIP_TEXT, Some(UPDATE_FACE)),
+                VERSION_TAG => (LABEL_COLOR, None),
+                _ => (LABEL_COLOR, Some(TAG_FACE)),
+            };
+            let cells = text
+                .chars()
+                .enumerate()
+                .map(|(x, c)| Cell {
+                    x: x as u16,
+                    text: if c == ' ' {
+                        CellText::None
+                    } else {
+                        CellText::Char(c)
+                    },
+                    // A download's bar is a darker green in the chip, not
+                    // a hole the colour of what is behind it.
+                    fg: if matches!(c, '█' | '░') {
+                        UPDATE_BAR
+                    } else {
+                        fg
+                    },
+                    bg: face,
+                    flags: 0,
+                    underline: UnderlineStyle::None,
+                    underline_color: fg,
+                })
+                .collect();
+            let mut surface = self.term.create_surface(&self.gpu, tag_grid, true);
+            let frame = Frame {
+                rows: 1,
+                full: true,
+                changed: vec![(0, cells)],
+                bg: BACKGROUND,
+                cursor: None,
+            };
+            self.term.draw(&self.gpu, encoder, &mut surface, frame);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            self.tags[index] = Some(Label {
+                text: LabelKey::Tag(text),
+                surface,
+                tile,
+            });
+        }
+    }
+
+    /// The text of a tag above the focused window. In a narrow window the
+    /// tags shrink to their shortcuts, and in a very narrow one they go
+    /// (empty text), so the window's own label always has room.
+    fn tag_text(&self, index: usize) -> String {
+        // Cells across the focused window, less what the label needs.
+        const LABEL: usize = 30;
+        const FULL: usize = 60;
+        const SHORT: usize = 24;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
+        // An update is said whenever there is one, cut short if the window
+        // is too narrow for all of it; the everyday tags make way for it.
+        let update: String = self
+            .updater
+            .as_ref()
+            .and_then(Updater::label)
+            .map(|label| {
+                let most = room.saturating_sub(LABEL).max(12);
+                if label.chars().count() <= most {
+                    label
+                } else {
+                    let kept: String = label.trim_end().chars().take(most - 2).collect();
+                    format!("{kept}… ")
+                }
+            })
+            .unwrap_or_default();
+        if index == UPDATE_TAG {
+            return update;
+        }
+        let room = room.saturating_sub(update.chars().count());
+        if index == VERSION_TAG {
+            return format!(" v{} ", crate::update::VERSION);
+        }
+        let (full, short) = match index {
+            0 => (" prompts ⌘P ", " ⌘P "),
+            1 if self.split => (" one window ⌘D ", " ⌘D "),
+            1 => (" two windows ⌘D ", " ⌘D "),
+            2 => (" machines ⌘M ", " ⌘M "),
+            _ => (" history ⌘R ", " ⌘R "),
+        };
+        if room >= LABEL + FULL {
+            full.to_owned()
+        } else if room >= LABEL + SHORT {
+            short.to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Where the label under a session's stack preview goes.
+    fn stack_label_params<'a>(
+        &self,
+        slot: &'a Slot,
+        pose: Pose,
+    ) -> Option<(&'a Label, TileParams)> {
+        let label = slot.label.as_ref()?;
+        let l = &self.layout;
+        let size =
+            Vec2::new(label.surface.width() as f32, label.surface.height() as f32) * l.label_scale;
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        // The label keeps to the column, which is wider than the preview
+        // when the windows are tall and narrow.
+        let column = pose.x - tile.x.max(l.preview_w) / 2.0 + size.x / 2.0;
+        let center = Vec2::new(column, pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0)
+            .round()
+            .extend(pose.z);
+        // Entries with nothing to say are set back a little.
+        let quiet = if slot.glow_level > 0.02 || slot.machine().is_some() || slot.mark_level > 0.02
+        {
+            0.0
+        } else {
+            0.35
+        };
+        Some((
+            label,
+            TileParams {
+                dim: quiet,
+                ..TileParams::plain(center, size)
+            },
+        ))
+    }
+
+    /// Where the label above a session's full-size window goes. It travels
+    /// with the window, and fades as the window shrinks back to its preview.
+    fn pane_label_params<'a>(&self, slot: &'a Slot, pose: Pose) -> Option<(&'a Label, TileParams)> {
+        let label = slot.pane_label.as_ref()?;
+        let l = &self.layout;
+        let span = (1.0 - l.stack_scale).max(0.001);
+        let t = ((pose.scale - l.stack_scale) / span).clamp(0.0, 1.0);
+        let size =
+            Vec2::new(label.surface.width() as f32, label.surface.height() as f32) * l.label_scale;
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let center = Vec2::new(
+            pose.x - tile.x / 2.0 + size.x / 2.0 + 6.0 * self.scale,
+            pose.y - tile.y / 2.0 - l.label_gap - size.y / 2.0,
+        )
+        .round()
+        .extend(pose.z);
+        Some((
+            label,
+            TileParams {
+                opacity: t * t * t,
+                ..TileParams::plain(center, size)
+            },
+        ))
+    }
+
+    /// Draw everything into `target`.
+    pub fn render(&mut self, target: &wgpu::TextureView) -> Result<FrameInfo> {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+        self.last_frame = Some(now);
+        let clock = now.duration_since(self.epoch).as_secs_f32();
+
+        // A session that turned out to belong to another project moves
+        // under that project's heading.
+        if self.slots.iter().any(|slot| slot.regroup) {
+            for slot in &mut self.slots {
+                slot.regroup = false;
+            }
+            self.arrange();
+        }
+        self.retarget(now);
+        // Tiles move under a still pointer when the stack rearranges.
+        let dragging = self.drag.is_some_and(|d| d.moved);
+        self.hover = if self.mouse_inside && !self.panel_open() && !dragging {
+            self.hover_at(self.mouse)
+        } else {
+            Hover::None
+        };
+        let mut animating = false;
+        let mut pulsing = false;
+        let mut fresh_pulse = false;
+        let mut deadline: Option<Instant> = None;
+        let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+
+        let ease = 1.0 - (-dt * 9.0).exp();
+        let panes = [self.active, if self.split { self.second } else { None }];
+        for heading in &mut self.headings {
+            animating |= heading.y.step(dt);
+        }
+        for slot in &mut self.slots {
+            if let Some(pane) = &mut slot.pane {
+                animating |= pane.step(dt);
+            }
+        }
+        // The windows that are up have all arrived: whatever they replaced
+        // is covered, and can go.
+        let arrived = self
+            .slots
+            .iter()
+            .filter(|slot| panes.contains(&Some(slot.session.id)))
+            .all(|slot| slot.pane.as_ref().is_none_or(Motion::settled));
+        for slot in &mut self.slots {
+            animating |= slot.motion.step(dt);
+            let shown = panes.contains(&Some(slot.session.id));
+            if !shown && arrived && slot.pane.as_ref().is_some_and(Motion::settled) {
+                slot.pane = None;
+            }
+            let mark = if panes[0] == Some(slot.session.id) {
+                1.0
+            } else if shown {
+                0.45
+            } else {
+                0.0
+            };
+            let diff = mark - slot.mark_level;
+            if diff.abs() < 0.01 {
+                slot.mark_level = mark;
+            } else {
+                slot.mark_level += diff * ease.max(0.05);
+                animating = true;
+            }
+            let Glow {
+                color,
+                mut intensity,
+                progress,
+                mut animated,
+            } = slot.tracker.glow(now, clock);
+            if animated && panes.contains(&Some(slot.session.id)) {
+                // The active window shows only a border tint, where the
+                // pulse cannot be seen: hold it steady and just refresh the
+                // countdown now and then instead of redrawing every frame.
+                intensity = 0.8;
+                animated = false;
+                sooner(now + COUNTDOWN_INTERVAL);
+            }
+            pulsing |= animated;
+            fresh_pulse |= animated && now.duration_since(slot.tracker.since()) < PULSE_FRESH;
+            slot.glow_progress = progress;
+            if intensity > 0.0 {
+                // Take the colour at once when lighting up from dark, so a
+                // new glow never fades in through the previous colour.
+                if slot.glow_level < 0.02 {
+                    slot.glow_color = color;
+                }
+                for (current, target) in slot.glow_color.iter_mut().zip(color) {
+                    *current += (target - *current) * ease;
+                }
+            }
+            let diff = intensity - slot.glow_level;
+            if animated || diff.abs() < 0.01 {
+                slot.glow_level = intensity;
+            } else {
+                slot.glow_level += diff * ease.max(0.05);
+                animating = true;
+            }
+            if let Some(expiry) = slot.tracker.glow_expiry()
+                && expiry > now
+            {
+                sooner(expiry);
+            }
+        }
+
+        // Redraw terminal textures whose content changed.
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let atlas_before = self.term.atlas_generation();
+        for slot in &mut self.slots {
+            if !slot.session.needs_frame() {
+                continue;
+            }
+            let is_active = panes.contains(&Some(slot.session.id));
+            if !is_active
+                && let Some(last) = slot.last_draw
+                && now.duration_since(last) < PREVIEW_INTERVAL
+            {
+                sooner(last + PREVIEW_INTERVAL);
+                continue;
+            }
+            let Some(mut frame) = slot.session.take_frame()? else {
+                // Held by synchronized output: more output will wake us,
+                // and the timeout guards against a stuck application.
+                sooner(now + Duration::from_millis(50));
+                continue;
+            };
+            if !self.term.accepts(&slot.surface, &frame) {
+                slot.session.invalidate();
+                match slot.session.take_frame()? {
+                    Some(full) => frame = full,
+                    None => continue,
+                }
+            }
+            if self.term.is_noop(&slot.surface, &frame) {
+                continue;
+            }
+            self.term
+                .draw(&self.gpu, &mut encoder, &mut slot.surface, frame);
+            slot.last_draw = Some(now);
+        }
+        self.draw_labels(&mut encoder);
+        self.draw_launcher(&mut encoder);
+        if self.term.atlas_generation() != atlas_before {
+            self.launcher_dirty = true;
+            // Glyph positions moved: every terminal and label must rebuild.
+            self.tags = Default::default();
+            for heading in &mut self.headings {
+                heading.label = None;
+            }
+            for slot in &mut self.slots {
+                slot.session.invalidate();
+                slot.label = None;
+                slot.pane_label = None;
+            }
+            animating = true;
+        }
+
+        // The stack first, lower entries beneath higher ones, then the
+        // headings, and the entry being dragged above them all; then the
+        // full-size windows, those still on their way beneath those in
+        // place.
+        let held = self.drag.filter(|d| d.moved).map(|d| d.id);
+        let mut tiles: Vec<(&TileGpu, TileParams)> = Vec::new();
+        let stacked = self
+            .stack
+            .iter()
+            .rev()
+            .filter(|&&id| Some(id) != held)
+            .map(|id| (id, false))
+            .chain(
+                self.stack
+                    .iter()
+                    .filter(|&&id| Some(id) == held)
+                    .map(|id| (id, true)),
+            );
+        let mut headings: Vec<(&TileGpu, TileParams)> = Vec::new();
+        for (index, heading) in self.headings.iter().enumerate() {
+            if let Some((label, params)) = self.heading_params(index, false) {
+                headings.push((&label.tile, params));
+            }
+            if let Some(params) = self.heading_add_params(index, false) {
+                headings.push((&heading.add, params));
+            }
+        }
+        for (slot, dragged) in
+            stacked.filter_map(|(&id, dragged)| self.slot(id).map(|slot| (slot, dragged)))
+        {
+            if dragged {
+                tiles.append(&mut headings);
+            }
+            if !slot.surface.has_content() {
+                continue;
+            }
+            let pose = slot.motion.pose();
+            if let Some((label, params)) = self.stack_label_params(slot, pose) {
+                tiles.push((&label.tile, params));
+            }
+            tiles.push((&slot.tile, self.tile_params(slot, pose, false)));
+            if slot.mark_level > 0.01 {
+                tiles.push((&slot.mark, self.mark_params(slot, pose)));
+            }
+        }
+        // (Already in, beneath the entry being dragged, if one is.)
+        tiles.append(&mut headings);
+        // The button under the stack is part of the stack: a window on
+        // its way out of it passes over the button, not under.
+        tiles.push((&self.new_button, self.new_button_params()));
+        // Windows on their way out lie under the ones that are up, the
+        // largest lowest; of those that are up, the nearest to full size is
+        // on top.
+        let mut windows: Vec<(&Slot, Pose, bool)> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.surface.has_content())
+            .filter_map(|slot| {
+                let up = self.column_of(slot.session.id).is_some();
+                slot.pane.as_ref().map(|pane| (slot, pane.pose(), up))
+            })
+            .collect();
+        // One still on its way in passes over the ones at rest.
+        let moving = |slot: &Slot| slot.pane.as_ref().is_some_and(|pane| !pane.placed());
+        windows.sort_by(|a, b| {
+            a.2.cmp(&b.2).then(if a.2 {
+                moving(a.0)
+                    .cmp(&moving(b.0))
+                    .then(a.1.scale.total_cmp(&b.1.scale))
+            } else {
+                b.1.scale.total_cmp(&a.1.scale)
+            })
+        });
+        for (slot, pose, up) in windows {
+            // Its label goes at once: the next window's is on its way.
+            if up && let Some((label, params)) = self.pane_label_params(slot, pose) {
+                tiles.push((&label.tile, params));
+            }
+            tiles.push((&slot.pane_tile, self.tile_params(slot, pose, true)));
+        }
+        for index in 0..self.tags.len() {
+            if let Some((tag, params)) = self.tag_params(index) {
+                tiles.push((&tag.tile, params));
+            }
+        }
+        // A close button appears on whichever tile the pointer is over.
+        let (closing, pointed, pane) = match self.hover {
+            Hover::Stack(id) => (Some(id), false, false),
+            Hover::StackClose(id) => (Some(id), true, false),
+            Hover::PaneCorner(id) => (Some(id), false, true),
+            Hover::PaneClose(id) => (Some(id), true, true),
+            Hover::None
+            | Hover::NewButton
+            | Hover::Tag(_)
+            | Hover::Pane(_)
+            | Hover::Heading(_)
+            | Hover::HeadingAdd(_) => (None, false, false),
+        };
+        if let Some(slot) = closing.and_then(|id| self.slot(id))
+            && let Some(pose) = if pane {
+                self.shown_pose(slot)
+            } else {
+                Some(slot.motion.pose())
+            }
+        {
+            let params = self.close_params(slot, pose, pane, pointed);
+            tiles.push((&slot.close, params));
+        }
+        if let Some(panel) = self.launcher_tiles() {
+            tiles.extend(panel);
+        }
+        let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
+        self.scene.draw(
+            &self.gpu,
+            &mut encoder,
+            target,
+            self.viewport,
+            clear,
+            &tiles,
+        );
+        drop(tiles);
+        self.gpu.queue.submit([encoder.finish()]);
+
+        if pulsing && !animating {
+            sooner(
+                now + if fresh_pulse {
+                    PULSE_INTERVAL
+                } else {
+                    SLOW_PULSE_INTERVAL
+                },
+            );
+        }
+        // The session list is written from here as well as when sessions
+        // report: a change made by hand (a window closed, the layout
+        // switched) must not wait for some session to say something.
+        self.save_state(false);
+        if self.state_dirty {
+            sooner(now + Duration::from_secs(1));
+        }
+        if self.slots.iter().any(|s| !s.surface.has_content()) {
+            sooner(now + Duration::from_millis(16));
+        }
+        Ok(FrameInfo {
+            animating,
+            deadline,
+        })
+    }
+
+    // ---- input ---------------------------------------------------------
+
+    pub fn set_mods(&mut self, mods: Mods) {
+        self.mods = mods;
+    }
+
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        if !focused {
+            // Whatever was held is let go where it is.
+            self.drop_dragged();
+        }
+        if let Some(slot) = self.active_slot_mut() {
+            slot.session.set_focused(focused);
+        }
+    }
+
+    /// Let go of a stack entry being dragged; it stays where it now is.
+    /// Returns what was held, if anything was.
+    fn drop_dragged(&mut self) -> Option<StackDrag> {
+        let drag = self.drag.take()?;
+        if drag.moved {
+            self.state_dirty = true;
+            // Entries are still sliding into place under the pointer.
+            self.last_swap = Some(Instant::now());
+        }
+        Some(drag)
+    }
+
+    /// Put the entry being dragged at the place in the stack nearest to
+    /// where it is held.
+    fn place_dragged(&mut self, drag: StackDrag) {
+        let y = self.mouse.y - drag.grab;
+        let distance = |i: usize| (self.rows.entries[i] - y).abs();
+        let nearest =
+            (0..self.rows.entries.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
+        let from = self.stack.iter().position(|&s| s == drag.id);
+        let (Some(to), Some(from)) = (nearest, from) else {
+            return;
+        };
+        if to == from || to >= self.stack.len() {
+            return;
+        }
+        let key = self.slot(drag.id).map(Slot::project_key);
+        let own: Vec<bool> = self
+            .stack
+            .iter()
+            .map(|&id| self.slot(id).map(Slot::project_key) == key)
+            .collect();
+        if own[to] {
+            // Among its own project's sessions: it takes that place.
+            let id = self.stack.remove(from);
+            self.stack.insert(to, id);
+        } else {
+            // Past another project: the whole of its own comes along, in
+            // the order it was in when picked up (on the way out it went
+            // by the others of its own, which is not a reordering).
+            let before = to + usize::from(to > from);
+            let at = own[..before].iter().filter(|own| !**own).count();
+            let (mut members, mut others) = (Vec::new(), Vec::new());
+            for (&id, &own) in self.stack.iter().zip(&own) {
+                if own { &mut members } else { &mut others }.push(id);
+            }
+            let was = |id: &SessionId| self.drag_order.iter().position(|other| other == id);
+            members.sort_by_key(|id| was(id).unwrap_or(usize::MAX));
+            others.splice(at..at, members);
+            if others == self.stack {
+                return;
+            }
+            self.stack = others;
+        }
+        self.arrange();
+    }
+
+    /// Start another Claude session in a project, with the remembered
+    /// options.
+    fn new_session_in(&mut self, project: &ProjectKey) {
+        let args = self.choices().quick_args();
+        let launch = match &project.machine {
+            Some(machine) => Launch::Remote {
+                machine: machine.clone(),
+                dir: project.dir.clone(),
+                args,
+                shell: false,
+            },
+            None => Launch::Claude {
+                cwd: Some(expand_path(&project.dir)),
+                args,
+            },
+        };
+        if let Err(e) = self.spawn(launch) {
+            log::error!("could not start session: {e:#}");
+        }
+    }
+
+    /// Show past conversations, to pick one up again: a project's, or
+    /// with none named the projects of this Mac to choose from.
+    fn open_browser(&mut self, project: Option<ProjectKey>) {
+        let _ = self.reload_config();
+        self.launcher = None;
+        self.prompts = None;
+        self.fleet = None;
+        // The places to look: the saved machines, and any other that a
+        // session is open on.
+        let mut machines = self.options.config.machines.clone();
+        for slot in &self.slots {
+            if let Some(machine) = slot.machine()
+                && !machines.contains(machine)
+            {
+                machines.push(machine.clone());
+            }
+        }
+        let open = self
+            .slots
+            .iter()
+            .filter(|slot| !slot.exited)
+            .filter_map(|slot| Some((slot.machine().cloned(), slot.claude_session.clone()?)))
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let query = match project {
+            Some(project) => browser::Query {
+                machine: project.machine,
+                project: Some(project.dir),
+            },
+            None => browser::Query {
+                machine: None,
+                project: None,
+            },
+        };
+        self.browser = Some(Browser::new(machines, open, now, query.clone()));
+        self.load_history(query);
+        self.panel_opened();
+    }
+
+    /// Read a list for the browser, off to one side: a transcript folder
+    /// can be large, and another machine slow to answer.
+    fn load_history(&mut self, query: browser::Query) {
+        self.browser_changed = Some(Instant::now());
+        if self.loading.as_ref() == Some(&query) {
+            return;
+        }
+        self.loading = Some(query.clone());
+        let ssh = self.options.ssh.clone();
+        let reply = self.histories.0.clone();
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            let found = match (&query.machine, &query.project) {
+                (None, None) => Ok(browser::Reply::Projects(history::projects())),
+                (None, Some(project)) => Ok(browser::Reply::Conversations(history::conversations(
+                    project,
+                ))),
+                (Some(machine), None) => {
+                    remote::list_projects(&ssh, &machine.host).map(browser::Reply::Projects)
+                }
+                (Some(machine), Some(project)) => {
+                    remote::list_conversations(&ssh, &machine.host, project)
+                        .map(browser::Reply::Conversations)
+                }
+            }
+            .map_err(|e| format!("{e:#}"));
+            if reply.send((query, found)).is_ok() {
+                waker();
+            }
+        });
+    }
+
+    /// Do what the browser asked. `key` is the key that asked, if it was
+    /// one: a session it starts must not also be sent that key's repeats.
+    fn apply_browser(&mut self, action: browser::Action, key: Option<Key>) {
+        let args = || self.choices().quick_args();
+        let launch = |machine: Option<Machine>, dir: String, args: Vec<String>| match machine {
+            Some(machine) => Launch::Remote {
+                machine,
+                dir,
+                args,
+                shell: false,
+            },
+            None => Launch::Claude {
+                cwd: Some(expand_path(&dir)),
+                args,
+            },
+        };
+        let started = match action {
+            browser::Action::None => return,
+            browser::Action::Close => {
+                self.browser = None;
+                return;
+            }
+            browser::Action::Load(query) => {
+                self.load_history(query);
+                return;
+            }
+            browser::Action::Jump { machine, id } => {
+                let open = self.slots.iter().find(|slot| {
+                    slot.machine() == machine.as_ref()
+                        && slot.claude_session.as_deref() == Some(&id)
+                });
+                if let Some(id) = open.map(|slot| slot.session.id) {
+                    self.activate(id);
+                }
+                Ok(())
+            }
+            browser::Action::New { machine, dir } => {
+                self.spawn(launch(machine, dir, args())).map(drop)
+            }
+            browser::Action::Resume {
+                machine,
+                dir,
+                id,
+                title,
+            } => {
+                let mut args = args();
+                args.extend(["--resume".to_owned(), id.clone()]);
+                let launch = launch(machine, dir, args);
+                // A tile left from an earlier try at this conversation
+                // gives way: remembered beside the new session, it would
+                // have the conversation resumed twice next time.
+                let stale: Vec<SessionId> = self
+                    .slots
+                    .iter()
+                    .filter(|slot| slot.exited && slot.claude_session.as_deref() == Some(&id))
+                    .map(|slot| slot.session.id)
+                    .collect();
+                for old in stale {
+                    self.remove(old);
+                }
+                // As if remembered from the last run: it has a
+                // conversation and a title from the start, and if the
+                // conversation cannot be resumed after all, a fresh
+                // session takes its place.
+                let saved = Saved {
+                    launch: launch.clone(),
+                    remote_id: None,
+                    claude_session: Some(id),
+                    resumable: true,
+                    title: Some(title),
+                    project: None,
+                    active: false,
+                    second: false,
+                };
+                self.spawn_as(launch, Some(&saved)).map(drop)
+            }
+        };
+        self.browser = None;
+        self.swallow = key;
+        if let Err(e) = started {
+            log::error!("could not start session: {e:#}");
+        }
+    }
+
+    fn new_session_like_active(&mut self, shell: bool) {
+        let beside = self.active.and_then(|id| self.slot(id));
+        let like = beside.map(|s| s.launch.clone());
+        // It belongs to the same project, whatever way that one's
+        // directory happens to be written in how it was started.
+        let project = beside.map(|s| s.project.clone());
+        // The same options the panel would offer.
+        let args = || self.choices().quick_args();
+        let launch = match like {
+            // Beside a session on another machine: on that machine, in the
+            // same directory (never quietly on this one instead).
+            Some(Launch::Remote { machine, dir, .. }) => Launch::Remote {
+                machine,
+                dir,
+                args: if shell { Vec::new() } else { args() },
+                shell,
+            },
+            like => {
+                let cwd = like.and_then(|launch| launch.cwd());
+                if shell {
+                    Launch::Shell { cwd }
+                } else {
+                    Launch::Claude { cwd, args: args() }
+                }
+            }
+        };
+        if let Err(e) = self.spawn_into(launch, None, project) {
+            log::error!("could not start session: {e:#}");
+        }
+    }
+
+    pub fn key(&mut self, input: &KeyInput) -> KeyOutcome {
+        if self.swallow == Some(input.key) {
+            match input.action {
+                KeyAction::Press => self.swallow = None,
+                KeyAction::Release => {
+                    self.swallow = None;
+                    return KeyOutcome::Handled;
+                }
+                _ => return KeyOutcome::Handled,
+            }
+        }
+        if self.panel_open() {
+            let outcome = self.panel_key(input);
+            if !self.panel_open() && input.action == KeyAction::Press {
+                self.swallow = Some(input.key);
+            }
+            return outcome;
+        }
+        self.session_key(input)
+    }
+
+    /// A key while a panel is open.
+    fn panel_key(&mut self, input: &KeyInput) -> KeyOutcome {
+        if input.action == KeyAction::Press {
+            self.last_key = Some(Instant::now());
+        }
+        if self.browser.is_some() {
+            if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+                match input.key {
+                    Key::Q => return KeyOutcome::Quit,
+                    Key::V => return KeyOutcome::Paste,
+                    Key::W | Key::R => {
+                        self.browser = None;
+                        return KeyOutcome::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            let action = self
+                .browser
+                .as_mut()
+                .map_or(browser::Action::None, |p| p.key(input));
+            self.launcher_dirty = true;
+            self.apply_browser(action, Some(input.key));
+            return KeyOutcome::Handled;
+        }
+        if self.fleet.is_some() {
+            if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+                match input.key {
+                    Key::Q => return KeyOutcome::Quit,
+                    Key::W | Key::M => {
+                        self.fleet = None;
+                        return KeyOutcome::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            let action = self
+                .fleet
+                .as_mut()
+                .map_or(machines::Action::None, |p| p.key(input));
+            self.launcher_dirty = true;
+            self.apply_machines(action);
+            return KeyOutcome::Handled;
+        }
+        if self.prompts.is_some() {
+            if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+                match input.key {
+                    Key::Q => return KeyOutcome::Quit,
+                    Key::V => return KeyOutcome::Paste,
+                    Key::W | Key::P => {
+                        self.prompts = None;
+                        return KeyOutcome::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            let action = self
+                .prompts
+                .as_mut()
+                .map_or(picker::Action::None, |p| p.key(input));
+            self.launcher_dirty = true;
+            self.apply_prompts(action);
+            return KeyOutcome::Handled;
+        }
+        if self.launcher.is_some() {
+            // The panel takes the keyboard while it is open.
+            if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+                match input.key {
+                    Key::Q => return KeyOutcome::Quit,
+                    Key::V => return KeyOutcome::Paste,
+                    Key::W | Key::N => {
+                        self.launcher = None;
+                        return KeyOutcome::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            let action = self
+                .launcher
+                .as_mut()
+                .map_or(launcher::Action::None, |l| l.key(input));
+            self.launcher_dirty = true;
+            self.apply_launcher(action);
+        }
+        KeyOutcome::Handled
+    }
+
+    /// A key for the stage or the active session.
+    fn session_key(&mut self, input: &KeyInput) -> KeyOutcome {
+        if input.mods.contains(Mods::SUPER) {
+            // Shortcuts act once per press: a held key must not close or
+            // open a string of sessions.
+            if input.action != KeyAction::Press {
+                return KeyOutcome::Handled;
+            }
+            let shift = input.mods.contains(Mods::SHIFT);
+            match input.key {
+                Key::Q => return KeyOutcome::Quit,
+                Key::V => return KeyOutcome::Paste,
+                Key::C => {
+                    let text = self
+                        .active_slot_mut()
+                        .and_then(|s| s.session.selection_text());
+                    if text.as_ref().is_some_and(|t| !t.is_empty()) {
+                        self.clipboard_out = text;
+                    }
+                }
+                // Shift skips the panel: same directory, default options.
+                Key::N if shift => self.new_session_like_active(false),
+                Key::N => self.open_launcher(),
+                Key::P => self.open_prompts(),
+                Key::M => self.open_machines(),
+                Key::R => self.open_browser(None),
+                Key::D => self.toggle_split(),
+                Key::O => self.focus_other(),
+                Key::T => self.new_session_like_active(true),
+                Key::W => self.close_active(),
+                Key::J => self.activate_next_awaiting(),
+                Key::Digit1 => self.activate_index(0),
+                Key::Digit2 => self.activate_index(1),
+                Key::Digit3 => self.activate_index(2),
+                Key::Digit4 => self.activate_index(3),
+                Key::Digit5 => self.activate_index(4),
+                Key::Digit6 => self.activate_index(5),
+                Key::Digit7 => self.activate_index(6),
+                Key::Digit8 => self.activate_index(7),
+                Key::Digit9 => self.activate_index(8),
+                _ => {}
+            }
+            return KeyOutcome::Handled;
+        }
+
+        let modifier_only = matches!(
+            input.key,
+            Key::ShiftLeft
+                | Key::ShiftRight
+                | Key::ControlLeft
+                | Key::ControlRight
+                | Key::AltLeft
+                | Key::AltRight
+                | Key::MetaLeft
+                | Key::MetaRight
+                | Key::CapsLock
+                | Key::Fn
+        );
+        let pressed = input.action == KeyAction::Press && !modifier_only;
+        let now = Instant::now();
+        // The session these keys were meant for has just gone: they are
+        // dropped until the typing pauses. A key held down is typing too.
+        if let Some((until, most)) = self.keys_quiet {
+            if now < until && now < most {
+                if input.action != KeyAction::Release && !modifier_only {
+                    self.keys_quiet = Some((now + KEYS_QUIET, most));
+                }
+                return KeyOutcome::Handled;
+            }
+            self.keys_quiet = None;
+        }
+        if pressed {
+            self.last_key = Some(now);
+        }
+        let Some(slot) = self.active_slot_mut() else {
+            return KeyOutcome::Handled;
+        };
+        if slot.exited {
+            // Nothing is running any more. Enter or Escape dismisses the
+            // tile, but not in the moment after the program went: keys
+            // typed at it as it died must not take its last words away
+            // unread.
+            let settled = slot
+                .exited_at
+                .is_none_or(|at| now.saturating_duration_since(at) >= KEYS_QUIET_MOST / 2);
+            if pressed
+                && settled
+                && matches!(input.key, Key::Enter | Key::NumpadEnter | Key::Escape)
+            {
+                // The rest of this key press is not for whichever session
+                // takes the tile's place.
+                self.swallow = Some(input.key);
+                self.close_active();
+            }
+            return KeyOutcome::Handled;
+        }
+        if pressed {
+            let ctrl = input.mods.contains(Mods::CTRL);
+            let kind = match input.key {
+                Key::Escape => UserKey::Cancel,
+                Key::C if ctrl => UserKey::Cancel,
+                Key::Enter | Key::NumpadEnter => UserKey::Confirm,
+                Key::Digit0
+                | Key::Digit1
+                | Key::Digit2
+                | Key::Digit3
+                | Key::Digit4
+                | Key::Digit5
+                | Key::Digit6
+                | Key::Digit7
+                | Key::Digit8
+                | Key::Digit9 => UserKey::Confirm,
+                _ => UserKey::Other,
+            };
+            slot.tracker.on_user_key(kind, now);
+        }
+        slot.session.key(input);
+        KeyOutcome::Handled
+    }
+
+    /// Committed input-method text.
+    /// Whether typing is being dropped because the session it was meant
+    /// for has just gone.
+    fn typing_dropped(&self) -> bool {
+        let now = Instant::now();
+        !self.panel_open()
+            && self
+                .keys_quiet
+                .is_some_and(|(until, most)| now < until && now < most)
+    }
+
+    pub fn text(&mut self, text: &str) {
+        if self.typing_dropped() {
+            return;
+        }
+        self.last_key = Some(Instant::now());
+        if self.fleet.is_some() {
+            return;
+        }
+        if let Some(panel) = &mut self.browser {
+            panel.text(text);
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(panel) = &mut self.prompts {
+            panel.text(text);
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(panel) = &mut self.launcher {
+            panel.text(text);
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(slot) = self.active_slot_mut() {
+            slot.session.text(text);
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if self.typing_dropped() {
+            return;
+        }
+        self.last_key = Some(Instant::now());
+        if self.fleet.is_some() {
+            return;
+        }
+        if let Some(panel) = &mut self.browser {
+            // Something to search for: one line of it.
+            panel.text(text.lines().next().unwrap_or(""));
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(panel) = &mut self.prompts {
+            panel.text(text);
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(panel) = &mut self.launcher {
+            // Only a path makes sense here; take the first line.
+            panel.text(text.lines().next().unwrap_or(""));
+            self.launcher_dirty = true;
+            return;
+        }
+        if let Some(slot) = self.active_slot_mut() {
+            slot.session.paste(text);
+        }
+    }
+
+    /// Position within the active terminal's texture, if the pointer is on
+    /// it (or `clamp` is set, for drags that left it).
+    fn active_point(&self, point: Vec2, clamp: bool) -> Option<Vec2> {
+        let slot = self.slot(self.active?)?;
+        self.shown_pose(slot)?;
+        let size = Vec2::new(self.layout.tile.0, self.layout.tile.1);
+        let (cx, cy) = self.layout.centers[usize::from(self.split && self.focus_right)];
+        let origin = Vec2::new(cx, cy) - size / 2.0;
+        let local = point - origin;
+        let inside = local.cmpge(Vec2::ZERO).all() && local.cmplt(size).all();
+        if inside {
+            Some(local)
+        } else if clamp {
+            Some(local.clamp(Vec2::ZERO, size - Vec2::ONE))
+        } else {
+            None
+        }
+    }
+
+    /// The pointer moved. Returns true if what it is over changed and the
+    /// scene should be redrawn.
+    pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
+        self.mouse = Vec2::new(x, y);
+        self.mouse_inside = true;
+        if self.panel_open() {
+            let cell = self.launcher_cell(self.mouse);
+            let changed = self.panel_hover(cell);
+            self.launcher_dirty |= changed;
+            return changed;
+        }
+        if let Some(mut drag) = self.drag {
+            // Far enough to mean it: the entry now follows the pointer.
+            if !drag.moved && self.mouse.distance(drag.from) > 5.0 * self.scale {
+                drag.moved = true;
+                self.drag = Some(drag);
+                self.hover = Hover::None;
+            }
+            if drag.moved {
+                self.place_dragged(drag);
+            }
+            return true;
+        }
+        let mods = self.mods;
+        let button = self.mouse_held;
+        if self.selecting {
+            if let Some(local) = self.active_point(self.mouse, true)
+                && let Some(slot) = self.active_slot_mut()
+            {
+                slot.session.select_drag(local.x, local.y);
+            }
+            return true;
+        }
+        if let Some(local) = self.active_point(self.mouse, self.mouse_captured)
+            && let Some(slot) = self.active_slot_mut()
+        {
+            // A held button travels with the motion, or programs see a
+            // plain move instead of a drag.
+            slot.session.mouse(MouseInput {
+                action: MouseAction::Motion,
+                button,
+                mods,
+                x: local.x,
+                y: local.y,
+            });
+        }
+        let hover = self.hover_at(self.mouse);
+        let changed = hover != self.hover;
+        self.hover = hover;
+        changed
+    }
+
+    /// The pointer left the window.
+    pub fn mouse_left(&mut self) {
+        self.mouse_inside = false;
+        self.hover = Hover::None;
+        self.launcher_dirty |= self.panel_hover(None);
+    }
+
+    /// A click on something in the stage rather than in the terminal.
+    /// Returns false if the pointer is not over any such thing.
+    fn click_stage(&mut self) -> bool {
+        let hover = self.hover_at(self.mouse);
+        // The stack rearranges after a close or a drag, sliding another
+        // entry under the pointer; a double-click must not act on that too.
+        let now = Instant::now();
+        let settling = self
+            .last_swap
+            .is_some_and(|at| now.duration_since(at) < SWAP_GUARD);
+        match hover {
+            Hover::None => return false,
+            // Near the focused window's close button but not on it: the
+            // click belongs to the terminal.
+            Hover::PaneCorner(id) if Some(id) == self.active => return false,
+            Hover::PaneCorner(id) | Hover::Pane(id) => self.activate(id),
+            Hover::NewButton => self.open_launcher(),
+            Hover::Tag(0) => self.open_prompts(),
+            Hover::Tag(1) => self.toggle_split(),
+            Hover::Tag(2) => self.open_machines(),
+            Hover::Tag(3) => self.open_browser(None),
+            // The update: fetch it, or stop waiting and restart.
+            Hover::Tag(UPDATE_TAG) => {
+                if let Some(updater) = &mut self.updater {
+                    updater.click();
+                }
+            }
+            Hover::Tag(_) => {}
+            Hover::Heading(index) => {
+                let project = self.headings.get(index).map(|heading| heading.key.clone());
+                self.open_browser(project);
+            }
+            Hover::HeadingAdd(index) => {
+                if let Some(project) = self.headings.get(index).map(|heading| heading.key.clone()) {
+                    self.new_session_in(&project);
+                }
+            }
+            Hover::PaneClose(id) => self.remove(id),
+            Hover::Stack(_) | Hover::StackClose(_) if settling => {}
+            // Pressed, not yet clicked: this may be the start of a drag to
+            // another place in the stack. Letting go decides.
+            Hover::Stack(id) => {
+                let home = self
+                    .slot(id)
+                    .map_or(self.mouse.y, |slot| slot.motion.target().y);
+                self.drag = Some(StackDrag {
+                    id,
+                    from: self.mouse,
+                    grab: self.mouse.y - home,
+                    moved: false,
+                });
+                self.drag_order = self.stack.clone();
+            }
+            Hover::StackClose(id) => {
+                self.last_swap = Some(now);
+                self.remove(id);
+            }
+        }
+        self.hover = self.hover_at(self.mouse);
+        true
+    }
+
+    pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        let mods = self.mods;
+        if button == MouseButton::Left
+            && !pressed
+            && let Some(drag) = self.drop_dragged()
+        {
+            // Let go without having moved: a click, which shows the
+            // session. Otherwise it was dropped where it now is.
+            if !drag.moved && !self.panel_open() {
+                self.activate(drag.id);
+            }
+            self.hover = if self.mouse_inside && !self.panel_open() {
+                self.hover_at(self.mouse)
+            } else {
+                Hover::None
+            };
+            return;
+        }
+        if self.browser.is_some() {
+            if pressed && button == MouseButton::Left {
+                // The second click of a double click lands on a list that
+                // has just changed under it: that is not a choice.
+                let hasty = self
+                    .browser_changed
+                    .is_some_and(|at| at.elapsed() < SWAP_GUARD);
+                // A click outside the panel dismisses it.
+                let action = match self.launcher_cell(self.mouse) {
+                    Some(_) if hasty => browser::Action::None,
+                    Some((col, row)) => self
+                        .browser
+                        .as_mut()
+                        .map_or(browser::Action::None, |p| p.click(col, row)),
+                    None => browser::Action::Close,
+                };
+                self.launcher_dirty = true;
+                self.apply_browser(action, None);
+            }
+            return;
+        }
+        if self.fleet.is_some() {
+            if pressed && button == MouseButton::Left {
+                let action = match self.launcher_cell(self.mouse) {
+                    Some((col, row)) => self
+                        .fleet
+                        .as_mut()
+                        .map_or(machines::Action::None, |p| p.click(col, row)),
+                    None => machines::Action::Close,
+                };
+                self.launcher_dirty = true;
+                self.apply_machines(action);
+            }
+            return;
+        }
+        if self.prompts.is_some() {
+            if pressed && button == MouseButton::Left {
+                let action = match self.launcher_cell(self.mouse) {
+                    Some((col, row)) => self
+                        .prompts
+                        .as_mut()
+                        .map_or(picker::Action::None, |p| p.click(col, row)),
+                    None => picker::Action::Close,
+                };
+                self.launcher_dirty = true;
+                self.apply_prompts(action);
+            }
+            return;
+        }
+        if self.launcher.is_some() {
+            if pressed && button == MouseButton::Left {
+                // A click outside the panel dismisses it.
+                let action = match self.launcher_cell(self.mouse) {
+                    Some((col, row)) => self
+                        .launcher
+                        .as_mut()
+                        .map_or(launcher::Action::None, |l| l.click(col, row)),
+                    None => launcher::Action::Close,
+                };
+                self.launcher_dirty = true;
+                self.apply_launcher(action);
+            }
+            return;
+        }
+        if pressed {
+            if button == MouseButton::Left && self.click_stage() {
+                return;
+            }
+            if let Some(local) = self.active_point(self.mouse, false)
+                && let Some(slot) = self.active_slot_mut()
+            {
+                // The program gets the mouse if it asked for it; Shift
+                // overrides that so text can always be selected.
+                let to_program = slot.session.wants_mouse() && !mods.contains(Mods::SHIFT);
+                if to_program {
+                    let sent = slot.session.mouse(MouseInput {
+                        action: MouseAction::Press,
+                        button: Some(button),
+                        mods,
+                        x: local.x,
+                        y: local.y,
+                    });
+                    self.mouse_captured = sent;
+                    if sent {
+                        self.mouse_held = Some(button);
+                    }
+                } else if button == MouseButton::Left {
+                    slot.session.select_press(local.x, local.y);
+                    self.selecting = true;
+                }
+            }
+        } else if self.selecting && button == MouseButton::Left {
+            self.selecting = false;
+            if let Some(local) = self.active_point(self.mouse, true)
+                && let Some(slot) = self.active_slot_mut()
+            {
+                slot.session.select_release(local.x, local.y);
+            }
+        } else if self.mouse_captured {
+            self.mouse_captured = false;
+            self.mouse_held = None;
+            if let Some(local) = self.active_point(self.mouse, true)
+                && let Some(slot) = self.active_slot_mut()
+            {
+                slot.session.mouse(MouseInput {
+                    action: MouseAction::Release,
+                    button: Some(button),
+                    mods,
+                    x: local.x,
+                    y: local.y,
+                });
+            }
+        }
+    }
+
+    // ---- remembering sessions between runs ---------------------------------
+
+    fn sessions_file(&self) -> Option<PathBuf> {
+        self.owner.as_ref()?;
+        self.options
+            .state_dir
+            .as_ref()
+            .map(|dir| dir.join(SESSIONS_FILE))
+    }
+
+    /// The open sessions, as they would be brought back.
+    fn saved_state(&self) -> SavedState {
+        // In the order of the stack, which is the order they come back in.
+        let sessions = self
+            .stack
+            .iter()
+            .filter_map(|&id| self.slot(id))
+            // A session whose directory was missing stays remembered until
+            // its notice is closed: the directory may be back next time.
+            // So does a Claude Code session that ended in a failure: one
+            // bad start (the program missing, the other machine restarted)
+            // must not cost the conversation. It is resumed next time
+            // unless its tile has been closed.
+            .filter(|slot| {
+                (!slot.exited
+                    || slot.missing
+                    || (slot.is_claude() && slot.claude_session.is_some()))
+                    && !matches!(slot.launch, Launch::Command { .. })
+            })
+            .map(|slot| {
+                // Where the session works now: a worktree session moved
+                // into its worktree after it started.
+                let dir = slot.status.dir.clone();
+                let launch = match &slot.launch {
+                    Launch::Claude { cwd, args } => Launch::Claude {
+                        cwd: dir.map(PathBuf::from).or_else(|| cwd.clone()),
+                        args: state::base_args(args),
+                    },
+                    Launch::Remote {
+                        machine,
+                        dir: started_in,
+                        args,
+                        shell,
+                    } => Launch::Remote {
+                        machine: machine.clone(),
+                        dir: dir.unwrap_or_else(|| started_in.clone()),
+                        args: state::base_args(args),
+                        shell: *shell,
+                    },
+                    other => other.clone(),
+                };
+                Saved {
+                    launch,
+                    remote_id: slot.session.remote_id().map(str::to_owned),
+                    claude_session: slot.claude_session.clone(),
+                    resumable: slot.resumable,
+                    title: slot.title(),
+                    project: Some(slot.project.clone()),
+                    active: self.active == Some(slot.session.id),
+                    second: self.split && self.second == Some(slot.session.id),
+                }
+            })
+            .collect();
+        SavedState {
+            sessions,
+            split: self.split,
+        }
+    }
+
+    /// Write the session list if it has changed (not more than about once
+    /// a second, unless `now` insists).
+    fn save_state(&mut self, force: bool) {
+        if !self.state_dirty {
+            return;
+        }
+        let Some(file) = self.sessions_file() else {
+            self.state_dirty = false;
+            return;
+        };
+        if !force
+            && self
+                .state_saved
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.state_dirty = false;
+        self.state_saved = Some(Instant::now());
+        let state = self.saved_state();
+        if self.last_state.as_ref() == Some(&state) {
+            return;
+        }
+        match state.save(&file) {
+            Ok(()) => self.last_state = Some(state),
+            Err(e) => {
+                // Tried again shortly: the list on disk is out of date.
+                self.state_dirty = true;
+                log::warn!("could not save the session list: {e:#}");
+            }
+        }
+    }
+
+    /// Bring back the sessions the last run left open. Returns how many
+    /// came back. With `fresh`, they are ended instead.
+    pub fn restore(&mut self, fresh: bool) -> usize {
+        let Some(file) = self.sessions_file() else {
+            return 0;
+        };
+        let (mut state, damaged) = SavedState::load(&file);
+        // A machine whose address has been changed in the settings since:
+        // its sessions are looked for (or ended) at the new address, not
+        // the one they were started at.
+        self.moved.clear();
+        for saved in &mut state.sessions {
+            if let Launch::Remote { machine, .. } = &mut saved.launch
+                && let Some(known) = self
+                    .options
+                    .config
+                    .machines
+                    .iter()
+                    .find(|m| m.name == machine.name)
+                && known.host != machine.host
+            {
+                machine.host.clone_from(&known.host);
+                self.moved.extend(saved.remote_id.clone());
+            }
+        }
+        let moved = !self.moved.is_empty();
+        if damaged {
+            // What could not be read may name sessions still running on
+            // other machines: keep it where it can be looked at before the
+            // list is next written.
+            let aside = file.with_extension("json.bad");
+            let kept = std::fs::copy(&file, &aside).is_ok();
+            eprintln!(
+                "hexcode: the list of sessions from last time ({}) could not be read in full{}",
+                file.display(),
+                if kept {
+                    format!("; a copy is kept as {}", aside.display())
+                } else {
+                    String::new()
+                }
+            );
+        }
+        if fresh {
+            // Not wanted back: sessions on other machines would otherwise
+            // run on with nobody watching.
+            let pending = self
+                .options
+                .state_dir
+                .as_ref()
+                .map(|dir| dir.join(ENDING_FILE));
+            for saved in &state.sessions {
+                if let (Launch::Remote { machine, .. }, Some(id)) =
+                    (&saved.launch, &saved.remote_id)
+                {
+                    remote::end_detached(&self.options.ssh, &machine.host, id, pending.clone());
+                }
+            }
+            self.state_dirty = true;
+            return 0;
+        }
+        let (mut active, mut second) = (None, None);
+        for saved in &state.sessions {
+            // A directory that is not there (a removed worktree, a disk
+            // not plugged in): never start the session somewhere else
+            // instead. A notice takes its place, and the session stays
+            // remembered until the notice is closed.
+            let missing = match &saved.launch {
+                Launch::Claude { cwd: Some(dir), .. } | Launch::Shell { cwd: Some(dir) }
+                    if !dir.is_dir() =>
+                {
+                    Some(dir.clone())
+                }
+                _ => None,
+            };
+            let launch = match &missing {
+                Some(dir) => missing_notice(dir),
+                None => saved.relaunch(),
+            };
+            match self.spawn_as(launch, Some(saved)) {
+                Ok(id) => {
+                    if missing.is_some()
+                        && let Some(slot) = self.slot_mut(id)
+                    {
+                        slot.name = format!("{} (missing)", session_name(&saved.launch));
+                        slot.launch = saved.launch.clone();
+                        slot.missing = true;
+                    }
+                    if saved.active {
+                        active = Some(id);
+                    }
+                    if saved.second {
+                        second = Some(id);
+                    }
+                }
+                Err(e) => {
+                    log::error!("could not bring a session back: {e:#}");
+                    if let Some(id) = self.stand_in(&saved.launch, Some(saved), &format!("{e:#}")) {
+                        if saved.active {
+                            active = Some(id);
+                        }
+                        if saved.second {
+                            second = Some(id);
+                        }
+                    }
+                }
+            }
+        }
+        let count = self.slots.len();
+        if let Some(id) = active {
+            self.activate(id);
+        }
+        if state.split && count > 1 && !self.split {
+            self.toggle_split();
+            // The window that was beside the active one goes back there.
+            if let Some(id) = second
+                && Some(id) != self.active
+            {
+                self.second = Some(id);
+            }
+        }
+        // What was just read is what is open: nothing new to write,
+        // unless what was read was damaged, which is put right at once (a
+        // copy of it has been kept).
+        self.last_state = (!damaged && !moved).then(|| self.saved_state());
+        self.state_dirty |= damaged || moved;
+        self.moved.clear();
+        count
+    }
+
+    /// Whether a downloaded update should go in now: at once if no session
+    /// here is in the middle of something, otherwise when the user says
+    /// so. (Sessions on other machines carry on regardless, and a local
+    /// conversation is resumed; but one that is working would be cut off.)
+    pub fn update_due(&self) -> bool {
+        // Restarting ends everything on this Mac: not while Claude is in
+        // the middle of a turn, a command is running in a shell, or
+        // something has just been typed and may be half written.
+        let busy = self.last_key.is_some_and(|at| at.elapsed() < TYPED_LATELY)
+            || self.slots.iter().any(|slot| {
+                slot.machine().is_none()
+                    && !slot.exited
+                    && if slot.is_claude() {
+                        // In the middle of a turn, or of a question that
+                        // belongs to one.
+                        slot.tracker.status() == Status::Working || slot.tracker.asking()
+                    } else {
+                        // A command given on the command line is not
+                        // remembered: restarting would lose it outright.
+                        matches!(slot.launch, Launch::Command { .. }) || slot.session.job_running()
+                    }
+            });
+        self.updater
+            .as_ref()
+            .is_some_and(|updater| updater.due(busy).is_some())
+    }
+
+    /// Put the downloaded update in place and start it. True if the app
+    /// should now quit to let it; false if it could not be done, in which
+    /// case the app carries on and says so.
+    pub fn apply_update(&mut self) -> bool {
+        // The new copy brings the sessions back from what is saved now.
+        self.shutdown();
+        self.updater.as_mut().is_some_and(Updater::apply)
+    }
+
+    /// The app is quitting: bring the list up to date. Sessions on other
+    /// machines are left running for the next run to rejoin, if this copy
+    /// of the app is the one that remembers sessions; otherwise they end
+    /// with their windows.
+    pub fn shutdown(&mut self) {
+        self.state_dirty = true;
+        self.save_state(true);
+    }
+
+    // ---- panels ----------------------------------------------------------
+
+    fn panel_open(&self) -> bool {
+        self.launcher.is_some()
+            || self.prompts.is_some()
+            || self.fleet.is_some()
+            || self.browser.is_some()
+    }
+
+    fn panel_hover(&mut self, at: Option<(u16, u16)>) -> bool {
+        if let Some(panel) = &mut self.launcher {
+            panel.hover(at)
+        } else if let Some(panel) = &mut self.prompts {
+            panel.hover(at)
+        } else if let Some(panel) = &mut self.fleet {
+            panel.hover(at)
+        } else if let Some(panel) = &mut self.browser {
+            panel.hover(at)
+        } else {
+            false
+        }
+    }
+
+    /// Forget whatever the pointer was doing: a panel is taking over.
+    fn panel_opened(&mut self) {
+        self.launcher_dirty = true;
+        self.hover = Hover::None;
+        self.mouse_captured = false;
+        self.mouse_held = None;
+        self.selecting = false;
+    }
+
+    /// Open the view of saved machines: whether each can be reached, and
+    /// which agent it has.
+    pub fn open_machines(&mut self) {
+        let _ = self.reload_config();
+        self.launcher = None;
+        self.prompts = None;
+        self.browser = None;
+        let listed = self
+            .options
+            .config
+            .machines
+            .iter()
+            .map(|machine| {
+                let open_here = self
+                    .slots
+                    .iter()
+                    .filter(|slot| slot.machine() == Some(machine))
+                    .count();
+                (machine.clone(), open_here)
+            })
+            .collect();
+        let mut panel = MachinesPanel::new(listed, remote::agent_version());
+        for machine in panel.all() {
+            if self.fleet_installing.contains(&machine) {
+                panel.installing(&machine);
+            }
+        }
+        let all = panel.all();
+        self.fleet = Some(panel);
+        self.check_machines(all);
+        self.panel_opened();
+    }
+
+    /// Ask machines how they are, in the background.
+    fn check_machines(&mut self, machines: Vec<Machine>) {
+        for machine in machines {
+            // Numbered, so a slow answer to an earlier question is not
+            // mistaken for the answer to this one.
+            self.fleet_asked += 1;
+            let asked = self.fleet_asked;
+            if let Some(panel) = &mut self.fleet {
+                panel.asking(&machine, asked);
+            }
+            let ssh = self.options.ssh.clone();
+            let reply = self.fleet_replies.0.clone();
+            let waker = self.waker.clone();
+            thread::spawn(move || {
+                let result = remote::probe(&ssh, &machine.host).map_err(|e| format!("{e:#}"));
+                if reply
+                    .send(FleetReply::Probe(machine, asked, result))
+                    .is_ok()
+                {
+                    waker();
+                }
+            });
+        }
+    }
+
+    fn apply_machines(&mut self, action: machines::Action) {
+        match action {
+            machines::Action::None => {}
+            machines::Action::Close => self.fleet = None,
+            machines::Action::Check(machines) => self.check_machines(machines),
+            machines::Action::Update(machines) => {
+                for machine in machines {
+                    // One install per machine at a time, whatever the view
+                    // (closed and opened again, say) believes.
+                    if self.fleet_installing.contains(&machine) {
+                        continue;
+                    }
+                    self.fleet_installing.push(machine.clone());
+                    let ssh = self.options.ssh.clone();
+                    let reply = self.fleet_replies.0.clone();
+                    let waker = self.waker.clone();
+                    thread::spawn(move || {
+                        let result =
+                            remote::update_agent(&ssh, &machine.host).map_err(|e| format!("{e:#}"));
+                        if reply.send(FleetReply::Updated(machine, result)).is_ok() {
+                            waker();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Read the config file again, so changes made by hand show up. Returns
+    /// what is wrong with it, if it cannot be understood (in which case the
+    /// settings already loaded are kept).
+    fn reload_config(&mut self) -> Option<String> {
+        let path = self.options.config_path.as_ref()?;
+        let (config, problem) = Config::load(path);
+        if problem.is_none() {
+            self.options.config = config;
+        }
+        problem
+    }
+
+    /// Open the canned-prompt picker.
+    pub fn open_prompts(&mut self) {
+        if self.active.is_none() {
+            return;
+        }
+        let problem = self.reload_config();
+        self.launcher = None;
+        self.fleet = None;
+        self.browser = None;
+        let mut picker = Picker::new(self.options.config.prompts.clone());
+        if let Some(problem) = problem {
+            picker.set_note(problem);
+        }
+        self.prompts = Some(picker);
+        self.launcher_dirty = true;
+        self.hover = Hover::None;
+        self.mouse_captured = false;
+        self.mouse_held = None;
+        self.selecting = false;
+    }
+
+    fn apply_prompts(&mut self, action: picker::Action) {
+        match action {
+            picker::Action::None => {}
+            picker::Action::Close => self.prompts = None,
+            picker::Action::Insert(text) => {
+                self.prompts = None;
+                // Enter stays with the user: nothing in the prompt may
+                // submit it.
+                if let Some(slot) = self.active_slot_mut() {
+                    slot.session.insert(&text);
+                }
+            }
+            picker::Action::Add(prompt) => {
+                self.options.config.prompts.push(prompt.clone());
+                if let Some(path) = &self.options.config_path
+                    && let Err(e) = Config::add_prompt(path, &prompt)
+                    && let Some(picker) = &mut self.prompts
+                {
+                    picker.set_note(format!("{e:#}"));
+                }
+            }
+            picker::Action::EditFile => {
+                self.prompts = None;
+                if let Some(path) = self.options.config_path.clone() {
+                    match Config::ensure_exists(&path) {
+                        Ok(()) => self.open_request = Some(path),
+                        Err(e) => log::error!("could not create the config file: {e:#}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// A file the user asked to edit; the host opens it.
+    pub fn take_open_request(&mut self) -> Option<PathBuf> {
+        self.open_request.take()
+    }
+
+    /// Where a tag sits: in a row above the active window's top-right
+    /// corner, clear of its close button.
+    fn tag_params(&self, index: usize) -> Option<(&Label, TileParams)> {
+        let tag = self.tags.get(index)?.as_ref()?;
+        // Above where the focused window rests, whether or not it has got
+        // there yet: the tags do not blink while windows change places.
+        let pose = match self.active.and_then(|id| self.slot(id)) {
+            Some(_) => self.active_pose(),
+            // With no session open there is no window to act on, but the
+            // version and an update still belong in their corner.
+            None if matches!(index, VERSION_TAG | UPDATE_TAG) => self.pane_pose(0),
+            None => return None,
+        };
+        let l = &self.layout;
+        let width = |t: &Label| t.surface.width() as f32 * l.label_scale;
+        // The title bar's row is the window's to drag by, so only what is
+        // read and never clicked can go there: the version.
+        let titled = self.top_inset > 0.0;
+        if index == VERSION_TAG && titled {
+            let size = Vec2::new(width(tag), tag.surface.height() as f32 * l.label_scale);
+            let center = Vec2::new(
+                self.viewport.0 as f32 - 10.0 * self.scale - size.x / 2.0,
+                self.top_inset / 2.0,
+            );
+            return Some((
+                tag,
+                TileParams {
+                    dim: 0.45,
+                    ..TileParams::plain(center.round().extend(0.0), size)
+                },
+            ));
+        }
+        // Tags run leftwards from the corner, first one outermost.
+        let before: f32 = TAG_ORDER
+            .iter()
+            .take_while(|other| **other != index)
+            .filter(|other| !(titled && **other == VERSION_TAG))
+            .filter_map(|other| self.tags[*other].as_ref())
+            .map(|t| width(t) + 6.0 * self.scale)
+            .sum();
+        let size = Vec2::new(width(tag), tag.surface.height() as f32 * l.label_scale);
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let center = Vec2::new(
+            pose.x + tile.x / 2.0 - size.x / 2.0 - 30.0 * self.scale - before,
+            pose.y - tile.y / 2.0 - l.label_gap - size.y / 2.0,
+        );
+        let pointed = self.hover == Hover::Tag(index);
+        Some((
+            tag,
+            TileParams {
+                radius: 4.0 * self.scale,
+                dim: match (pointed, index) {
+                    (_, VERSION_TAG) => 0.45,
+                    (true, _) => 0.0,
+                    (false, UPDATE_TAG) => 0.08,
+                    (false, _) => 0.3,
+                },
+                ..TileParams::plain(center.round().extend(0.0), size)
+            },
+        ))
+    }
+
+    // ---- new-session panel ---------------------------------------------
+
+    fn choices_file(&self) -> Option<PathBuf> {
+        self.options
+            .state_dir
+            .as_ref()
+            .map(|dir| dir.join("launcher.json"))
+    }
+
+    /// The remembered option choices, or the defaults.
+    fn choices(&self) -> Choices {
+        self.choices_file()
+            .map(|f| Choices::load(&f))
+            .unwrap_or_default()
+    }
+
+    /// Open the panel for choosing a directory and options.
+    pub fn open_launcher(&mut self) {
+        let current = self
+            .active
+            .and_then(|id| self.slot(id))
+            .and_then(|s| s.launch.cwd())
+            // (Opened from the Dock, "here" is nowhere in particular: the
+            // panel then starts at the directory most recently used.)
+            .or_else(|| {
+                (!self.nowhere)
+                    .then(|| std::env::current_dir().ok())
+                    .flatten()
+            });
+        let problem = self.reload_config();
+        let mut local = Listing::local(&self.options.config.repo_roots);
+        if let Some(recent) = &self.options.recent_dirs {
+            local.recent = recent
+                .iter()
+                .map(|p| crate::dirs::display_path(p))
+                .collect();
+        }
+        let choices = self.choices();
+        self.prompts = None;
+        self.browser = None;
+        self.fleet = None;
+        self.launcher = Some(Launcher::new(
+            self.options.config.machines.clone(),
+            local,
+            current.as_deref(),
+            choices,
+        ));
+        if let (Some(problem), Some(panel)) = (problem, &mut self.launcher) {
+            panel.set_note(problem, true);
+        }
+        self.launcher_dirty = true;
+        self.hover = Hover::None;
+        self.mouse_captured = false;
+        self.mouse_held = None;
+        self.selecting = false;
+    }
+
+    /// Say so in the panel if a change to the machines could not be saved.
+    fn machine_saved(&mut self, saved: Result<()>) {
+        if let Err(e) = saved
+            && let Some(panel) = &mut self.launcher
+        {
+            panel.set_note(format!("{e:#}"), true);
+        }
+    }
+
+    /// Ask a machine for its directories in the background; the answer
+    /// comes back through `pump`.
+    fn load_listing(&self, machine: Machine) {
+        let ssh = self.options.ssh.clone();
+        let roots = self.options.config.repo_roots.clone();
+        let reply = self.listings.0.clone();
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            let result =
+                remote::list_directories(&ssh, &machine.host, &roots).map_err(|e| format!("{e:#}"));
+            if reply.send((machine, result)).is_ok() {
+                waker();
+            }
+        });
+    }
+
+    fn apply_launcher(&mut self, action: launcher::Action) {
+        match action {
+            launcher::Action::None => {}
+            launcher::Action::Close => self.launcher = None,
+            launcher::Action::LoadListing(machine) => self.load_listing(machine),
+            launcher::Action::AddMachine(machine) => {
+                self.options.config.machines.push(machine.clone());
+                let saved = match &self.options.config_path {
+                    Some(path) => Config::add_machine(path, &machine),
+                    None => Ok(()),
+                };
+                self.machine_saved(saved);
+                if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
+                    self.load_listing(machine);
+                }
+            }
+            launcher::Action::RemoveMachine(name) => {
+                self.options.config.machines.retain(|m| m.name != name);
+                let saved = match &self.options.config_path {
+                    Some(path) => Config::remove_machine(path, &name),
+                    None => Ok(()),
+                };
+                self.machine_saved(saved);
+            }
+            launcher::Action::Start(launch) => {
+                if let (Some(file), Some(panel)) = (self.choices_file(), &self.launcher) {
+                    panel.choices.save(&file);
+                }
+                self.launcher = None;
+                if let Err(e) = self.spawn(launch) {
+                    log::error!("could not start session: {e:#}");
+                }
+            }
+        }
+    }
+
+    /// Size and placement of the panel: its grid, top-left corner, and the
+    /// factor it is shrunk by when the window is too small for it.
+    fn launcher_geometry(&self) -> Option<(Grid, Vec2, f32)> {
+        let (cols, rows) = if let Some(panel) = &self.launcher {
+            (launcher::COLS, panel.rows())
+        } else if let Some(panel) = &self.prompts {
+            (picker::COLS, panel.rows())
+        } else if let Some(panel) = &self.fleet {
+            (machines::COLS, panel.rows())
+        } else if let Some(panel) = &self.browser {
+            (browser::COLS, panel.rows())
+        } else {
+            return None;
+        };
+        let cell = self.term.cell_metrics();
+        let grid = Grid {
+            cols,
+            rows,
+            cell_w: cell.width,
+            cell_h: cell.height,
+            pad: (10.0 * self.scale).round() as u32,
+        };
+        let size = Vec2::new(
+            (u32::from(grid.cols) * grid.cell_w + 2 * grid.pad) as f32,
+            (u32::from(grid.rows) * grid.cell_h + 2 * grid.pad) as f32,
+        );
+        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        let fit = (view * 0.94 / size).min_element().min(1.0);
+        let origin = ((view - size * fit) / 2.0).floor();
+        Some((grid, origin, fit))
+    }
+
+    /// The panel cell under a point, if the point is on the panel.
+    fn launcher_cell(&self, point: Vec2) -> Option<(u16, u16)> {
+        let (grid, origin, fit) = self.launcher_geometry()?;
+        let local = (point - origin) / fit - Vec2::splat(grid.pad as f32);
+        let size = Vec2::new(
+            (u32::from(grid.cols) * grid.cell_w) as f32,
+            (u32::from(grid.rows) * grid.cell_h) as f32,
+        );
+        let pad = Vec2::splat(grid.pad as f32);
+        // The padding still counts as the panel (no cell, but not outside).
+        if local.cmplt(-pad).any() || local.cmpge(size + pad).any() {
+            return None;
+        }
+        let col = (local.x / grid.cell_w as f32)
+            .floor()
+            .clamp(0.0, f32::from(grid.cols - 1));
+        let row = (local.y / grid.cell_h as f32)
+            .floor()
+            .clamp(0.0, f32::from(grid.rows - 1));
+        Some((col as u16, row as u16))
+    }
+
+    /// Redraw the panel's texture if its contents changed.
+    fn draw_launcher(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some((grid, _, _)) = self.launcher_geometry() else {
+            self.launcher_gpu = None;
+            return;
+        };
+        if self
+            .launcher_gpu
+            .as_ref()
+            .is_none_or(|g| g.surface.grid() != grid)
+        {
+            let surface = self.term.create_surface(&self.gpu, grid, false);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            self.launcher_gpu = Some(LauncherGpu { surface, tile });
+            self.launcher_dirty = true;
+        }
+        if !self.launcher_dirty {
+            return;
+        }
+        self.launcher_dirty = false;
+        let frame = if let Some(panel) = &mut self.launcher {
+            Some(panel.frame())
+        } else if let Some(panel) = &mut self.prompts {
+            Some(panel.frame())
+        } else if let Some(panel) = &mut self.fleet {
+            Some(panel.frame())
+        } else {
+            self.browser.as_mut().map(Browser::frame)
+        };
+        if let (Some(frame), Some(gpu)) = (frame, &mut self.launcher_gpu) {
+            self.term.draw(&self.gpu, encoder, &mut gpu.surface, frame);
+        }
+    }
+
+    /// The dimmed backdrop and the panel itself, drawn over everything.
+    fn launcher_tiles(&self) -> Option<[(&TileGpu, TileParams); 2]> {
+        let (_, origin, fit) = self.launcher_geometry()?;
+        let gpu = self.launcher_gpu.as_ref()?;
+        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        let size = Vec2::new(gpu.surface.width() as f32, gpu.surface.height() as f32) * fit;
+        let backdrop = TileParams {
+            icon: Icon::Blank,
+            fill: [0.0, 0.0, 0.0, 0.55],
+            ..TileParams::plain((view / 2.0).extend(0.0), view)
+        };
+        let panel = TileParams {
+            radius: 12.0 * self.scale,
+            border_color: [1.0, 1.0, 1.0, 0.18],
+            border_width: self.scale.max(1.0),
+            glow_radius: 40.0 * self.scale,
+            shadow: 1.0,
+            ..TileParams::plain((origin + size / 2.0).extend(0.0), size)
+        };
+        Some([(&self.backdrop, backdrop), (&gpu.tile, panel)])
+    }
+
+    /// Scroll by a distance in physical pixels; positive moves towards the
+    /// bottom of the terminal.
+    pub fn scroll(&mut self, pixels: f32) {
+        if let Some(panel) = &mut self.browser {
+            // The list of conversations scrolls, a row at a time.
+            self.scroll_accum += pixels;
+            let rows = (self.scroll_accum / self.layout.grid.cell_h as f32).trunc();
+            self.scroll_accum -= rows * self.layout.grid.cell_h as f32;
+            if rows != 0.0 && panel.scroll(rows as i32) {
+                self.launcher_dirty = true;
+                // Another row is under the pointer now.
+                let at = self.launcher_cell(self.mouse);
+                self.panel_hover(at);
+            }
+            return;
+        }
+        if self.panel_open() {
+            return;
+        }
+        let mods = self.mods;
+        let cell_h = self.layout.grid.cell_h as f32;
+        let Some(local) = self.active_point(self.mouse, false) else {
+            return;
+        };
+        self.scroll_accum += pixels;
+        let lines = (self.scroll_accum / cell_h).trunc();
+        if lines == 0.0 {
+            return;
+        }
+        self.scroll_accum -= lines * cell_h;
+        if let Some(slot) = self.active_slot_mut() {
+            slot.session.scroll(lines as i32, local.x, local.y, mods);
+        }
+    }
+
+    /// Text that should go on the system clipboard: a copied selection, or
+    /// something a program asked to copy.
+    pub fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard_out.take()
+    }
+
+    /// One line per session describing its state, for diagnostics.
+    pub fn describe(&self) -> Vec<String> {
+        self.slots
+            .iter()
+            .map(|slot| {
+                let id = slot.session.id;
+                let shown = if Some(id) == self.active {
+                    "active "
+                } else if self.split && Some(id) == self.second {
+                    "beside "
+                } else {
+                    ""
+                };
+                let place = match self.stack.iter().position(|&s| s == id) {
+                    Some(i) => format!("{shown}stack[{i}]"),
+                    None => format!("{shown}stack[?]"),
+                };
+                let status = match slot.tracker.status() {
+                    Status::Unknown => "unknown",
+                    Status::Idle => "idle",
+                    Status::Working => "working",
+                    Status::Awaiting => "awaiting",
+                };
+                let grid = slot.session.grid();
+                let launch = match &slot.launch {
+                    Launch::Claude { args, .. } => format!("claude {}", args.join(" ")),
+                    Launch::Shell { .. } => "shell".to_owned(),
+                    Launch::Command { .. } => "command".to_owned(),
+                    Launch::Remote { machine, dir, args, shell } => format!(
+                        "remote {} {} {}{}",
+                        machine.name,
+                        dir,
+                        if *shell { "shell" } else { "claude " },
+                        args.join(" ")
+                    ),
+                };
+                let cwd = slot.launch.cwd().map(|p| p.display().to_string()).unwrap_or_default();
+                format!(
+                    "session {id}: {place} status={status} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}",
+                    grid.cols,
+                    grid.rows,
+                    slot.session.kitty_keyboard_flags(),
+                    slot.session.title(),
+                    launch.trim(),
+                )
+            })
+            .chain(self.slots.iter().filter_map(|slot| {
+                let (state, problem) = slot.session.link()?;
+                Some(format!(
+                    "session {}: link={state:?}{}",
+                    slot.session.id,
+                    problem.map(|p| format!(" problem={p:?}")).unwrap_or_default()
+                ))
+            }))
+            .chain(self.headings.iter().enumerate().map(|(index, heading)| {
+                let members = self
+                    .stack
+                    .iter()
+                    .filter(|&&id| self.slot(id).is_some_and(|s| s.project_key() == heading.key))
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(
+                    "project {index}: {}{} [{}] sessions={members}",
+                    heading.text.machine.as_ref().map(|m| format!("{m}:")).unwrap_or_default(),
+                    heading.text.name,
+                    heading.key.dir,
+                )
+            }))
+            .chain(self.updater.as_ref().and_then(Updater::label).map(|label| {
+                format!(
+                    "update:{label}{}",
+                    if self.update_due() { "(due)" } else { "" }
+                )
+            }))
+            .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
+            .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
+            .chain(self.browser.iter().flat_map(|panel| {
+                std::iter::once("conversation browser: open".to_owned()).chain(panel.describe())
+            }))
+            .chain(self.fleet.iter().flat_map(|panel| {
+                std::iter::once("machines view: open".to_owned()).chain(panel.describe())
+            }))
+            .collect()
+    }
+
+    /// Copy the active terminal's texture to the CPU (RGBA), for tests.
+    pub fn read_active_texture(&self) -> Result<Option<(u32, u32, Vec<u8>)>> {
+        let Some(slot) = self.active.and_then(|id| self.slot(id)) else {
+            return Ok(None);
+        };
+        let data = crate::gpu::read_texture(&self.gpu, &slot.surface.texture)?;
+        Ok(Some((slot.surface.width(), slot.surface.height(), data)))
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    fn paid_text() -> LabelText {
+        LabelText {
+            chip: Some((
+                "mac-studio".into(),
+                Some("reconnecting"),
+                [0x5b, 0x8d, 0xd9],
+            )),
+            name: "hexcode".into(),
+            lead: String::new(),
+            title: Some("Fix the login bug".into()),
+            problem: false,
+            context: Some(45),
+            details: vec!["Fable 5.2 · high".into(), "Fable 5.2".into()],
+            paid: Some((" credits $12.34 ".into(), " $12.34 ".into())),
+            rc: true,
+        }
+    }
+
+    /// The text of a row, and the text on the red chip within it.
+    fn read(row: &[Cell]) -> (String, String) {
+        let mut cells: Vec<&Cell> = row.iter().collect();
+        cells.sort_by_key(|c| c.x);
+        // No two cells may claim the same place.
+        for pair in cells.windows(2) {
+            assert_ne!(pair[0].x, pair[1].x, "two cells at column {}", pair[0].x);
+        }
+        let text = |cells: &[&Cell]| -> String {
+            cells
+                .iter()
+                .map(|c| match &c.text {
+                    CellText::Char(c) => *c,
+                    _ => ' ',
+                })
+                .collect()
+        };
+        let chip: Vec<&Cell> = cells
+            .iter()
+            .copied()
+            .filter(|c| c.bg == Some(PAID_COLOR))
+            .collect();
+        (text(&cells), text(&chip))
+    }
+
+    #[test]
+    fn the_cost_of_a_paid_session_is_never_crowded_out() {
+        let text = paid_text();
+        for cols in 12..=120 {
+            for in_stack in [true, false] {
+                let rows = label_rows(&text, cols, in_stack);
+                assert!(rows.iter().flatten().all(|c| usize::from(c.x) < cols));
+                let (_, chip) = read(&rows[0]);
+                assert!(
+                    chip.contains("$12.34"),
+                    "no cost at {cols} columns (stack: {in_stack}): {chip:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_narrow_label_gives_up_the_meter_and_the_mark_before_the_name() {
+        let text = LabelText {
+            chip: None,
+            ..paid_text()
+        };
+        // Room for everything. Under a preview the title stands for the
+        // session: its project is named in the heading above. (Blank
+        // cells are not drawn, so the text reads without its spaces.)
+        let (line, _) = read(&label_rows(&text, 40, true)[0]);
+        assert!(
+            line.starts_with("Fixtheloginbug") && !line.contains("hexcode"),
+            "{line:?}"
+        );
+        assert!(line.contains("RC") && line.contains("45%"));
+        // Less: the meter goes first, then the mark; the title is still
+        // there in part.
+        let (line, chip) = read(&label_rows(&text, 16, true)[0]);
+        assert!(line.starts_with('F') && !line.contains("45%"), "{line:?}");
+        assert!(chip.contains("$12.34"));
+        // What sets it apart from the others of its project comes first;
+        // with nothing else to call it, its name does.
+        let apart = LabelText {
+            lead: "fix".into(),
+            ..text.clone()
+        };
+        let (line, _) = read(&label_rows(&apart, 40, true)[0]);
+        assert!(line.starts_with("fix·Fixtheloginbug"), "{line:?}");
+        let unnamed = LabelText {
+            title: None,
+            ..text.clone()
+        };
+        let (line, _) = read(&label_rows(&unnamed, 40, true)[0]);
+        assert!(line.starts_with("hexcode"), "{line:?}");
+        // On another machine, with the connection down: said in a word.
+        let down = LabelText {
+            chip: paid_text().chip,
+            ..text.clone()
+        };
+        let (line, _) = read(&label_rows(&down, 40, true)[0]);
+        assert!(
+            line.starts_with(" reconnecting Fix") && !line.contains("mac-studio"),
+            "{line:?}"
+        );
+        // One line, narrow: the short form of the cost, and the name.
+        let (line, chip) = read(&label_rows(&text, 24, false)[0]);
+        assert!(line.starts_with("hexcode"), "{line:?}");
+        assert!(chip.contains("$12.34") && !chip.contains("credits"));
+    }
+
+    #[test]
+    fn a_session_within_its_plan_shows_no_cost() {
+        let text = LabelText {
+            paid: None,
+            ..paid_text()
+        };
+        for in_stack in [true, false] {
+            let (line, chip) = read(&label_rows(&text, 80, in_stack)[0]);
+            assert!(chip.is_empty() && !line.contains('$'), "{line:?}");
+        }
+    }
+}

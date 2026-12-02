@@ -1,0 +1,157 @@
+// Composites terminal textures as rounded, bordered, glowing quads in 3D.
+
+struct Tile {
+    mvp: mat4x4<f32>,
+    // Quad size in pixels, and the size of the content rect inside it.
+    quad: vec2<f32>,
+    content: vec2<f32>,
+    border_color: vec4<f32>,
+    glow_color: vec4<f32>,
+    radius: f32,
+    border_width: f32,
+    // Glow reach in pixels beyond the content rect.
+    glow_radius: f32,
+    opacity: f32,
+    dim: f32,
+    shadow: f32,
+    // Fraction of the perimeter the glow still covers (1 = all of it).
+    progress: f32,
+    // How strongly the border takes the glow colour.
+    accent: f32,
+    // Buttons: a flat fill instead of the texture, with an icon drawn on
+    // it (1 = plus, 2 = cross, 3 = nothing). Icon 0 is an ordinary tile.
+    fill: vec4<f32>,
+    icon: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+};
+
+@group(0) @binding(0) var<uniform> tile: Tile;
+@group(0) @binding(1) var content_tex: texture_2d<f32>;
+@group(0) @binding(2) var content_sampler: sampler;
+
+struct VsOut {
+    @builtin(position) position: vec4<f32>,
+    // Pixel position relative to the content rect's centre.
+    @location(0) local: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32) -> VsOut {
+    let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
+    let p = (corner - vec2<f32>(0.5)) * tile.quad;
+    var out: VsOut;
+    out.position = tile.mvp * vec4<f32>(p, 0.0, 1.0);
+    out.local = p;
+    return out;
+}
+
+fn rounded_box(p: vec2<f32>, half: vec2<f32>, r: f32) -> f32 {
+    let q = abs(p) - half + vec2<f32>(r);
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+// Position along the rectangle's perimeter as 0..1, clockwise from the
+// top-left corner, for the point on the edge nearest to `p`. Points out
+// beyond a corner take that corner's value; the top-left corner counts as
+// the end of the loop, so it is the last part of a retracting glow to go.
+fn perimeter(p: vec2<f32>, half: vec2<f32>) -> f32 {
+    let size = half * 2.0;
+    let over = abs(p) - half;
+    let c = clamp(p, -half, half) + half;
+    let total = 2.0 * (size.x + size.y);
+    var s: f32;
+    if over.x > 0.0 && over.y > 0.0 {
+        if p.y < 0.0 {
+            if p.x < 0.0 { s = total; } else { s = size.x; }
+        } else {
+            if p.x > 0.0 { s = size.x + size.y; } else { s = 2.0 * size.x + size.y; }
+        }
+    } else if over.y > over.x {
+        if p.y < 0.0 {
+            s = c.x;
+        } else {
+            s = size.x + size.y + (size.x - c.x);
+        }
+    } else {
+        if p.x > 0.0 {
+            s = size.x + c.y;
+        } else {
+            s = 2.0 * size.x + size.y + (size.y - c.y);
+        }
+    }
+    return s / total;
+}
+
+fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+@fragment
+fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let half = tile.content * 0.5;
+    let d = rounded_box(in.local, half, tile.radius);
+    let aa = max(fwidth(d), 0.0001);
+    let inside = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+
+    let uv = in.local / tile.content + vec2<f32>(0.5);
+    var color = textureSample(content_tex, content_sampler, uv);
+    if tile.icon > 0.5 {
+        color = vec4<f32>(tile.fill.rgb * tile.fill.a, tile.fill.a);
+        // Two crossed strokes; the cross is the plus turned 45 degrees.
+        var q = in.local;
+        if tile.icon > 1.5 {
+            q = vec2<f32>(q.x + q.y, q.y - q.x) * 0.70710678;
+        }
+        let arm = min(half.x, half.y) * 0.42;
+        let thickness = max(min(half.x, half.y) * 0.09, 0.75);
+        let stroke = min(
+            segment(q, vec2<f32>(-arm, 0.0), vec2<f32>(arm, 0.0)),
+            segment(q, vec2<f32>(0.0, -arm), vec2<f32>(0.0, arm)),
+        ) - thickness;
+        // Icon 3 is a plain fill with nothing drawn on it.
+        let drawn = 1.0 - step(2.5, tile.icon);
+        let ink = (1.0 - smoothstep(-0.75, 0.75, stroke)) * 0.92 * drawn;
+        color = mix(color, vec4<f32>(1.0), ink);
+    }
+    color = vec4<f32>(color.rgb * (1.0 - tile.dim), color.a);
+
+    // The glow counts down by retracting around the edge: the part of the
+    // perimeter before `gone` has already disappeared.
+    let soft = 0.02;
+    let gone = (1.0 - tile.progress) * (1.0 + soft);
+    var remaining = smoothstep(gone - soft, gone, perimeter(in.local, half));
+    // Out beyond the top-left corner the loop's end meets its start; blend
+    // between the two so the glow has no hard seam there.
+    let over = abs(in.local) - half;
+    if over.x > 0.0 && over.y > 0.0 && in.local.x < 0.0 && in.local.y < 0.0 {
+        let start = smoothstep(gone - soft, gone, 0.0);
+        remaining = mix(remaining, start, over.y / (over.x + over.y));
+    }
+
+    // Border ring just inside the edge, tinted where the glow remains.
+    let tint = tile.accent * remaining;
+    let border_rgb = mix(tile.border_color.rgb, tile.glow_color.rgb, tint);
+    let border_a = mix(tile.border_color.a, 1.0, tint);
+    let ring = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, abs(d + tile.border_width * 0.5) - tile.border_width * 0.5))
+        * border_a;
+    color = mix(color, vec4<f32>(border_rgb, 1.0), ring);
+    var out = color * inside;
+
+    // Outside the rect: a soft drop shadow plus the status glow.
+    let outside = 1.0 - inside;
+    let dist = max(d, 0.0);
+    let shadow_d = rounded_box(in.local - vec2<f32>(0.0, tile.glow_radius * 0.18), half, tile.radius);
+    let shadow = tile.shadow * exp(-max(shadow_d, 0.0) / (tile.glow_radius * 0.35)) * 0.55;
+    let falloff = exp(-dist / (tile.glow_radius * 0.3));
+    let glow = tile.glow_color.a * falloff * remaining;
+    let halo_alpha = clamp(shadow * (1.0 - glow) + glow, 0.0, 1.0);
+    let halo = vec4<f32>(tile.glow_color.rgb * glow, halo_alpha);
+    out = out + halo * outside;
+
+    return out * tile.opacity;
+}

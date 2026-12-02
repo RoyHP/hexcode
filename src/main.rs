@@ -1,0 +1,353 @@
+//! hexcode: a stage for many Claude Code sessions.
+
+mod agent;
+mod app;
+mod browser;
+mod config;
+mod dirs;
+mod font;
+mod gpu;
+mod headless;
+mod history;
+mod hooks;
+mod keymap;
+mod launcher;
+mod machines;
+mod picker;
+mod protocol;
+mod pty;
+mod remote;
+mod session;
+mod sprite;
+mod stage;
+mod state;
+mod update;
+mod workspace;
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use workspace::{Launch, Options};
+
+const USAGE: &str = "\
+HexCode: a stage for many Claude Code sessions
+
+Usage: hexcode [OPTIONS] [DIR]...
+
+Brings back the sessions that were open when the app last ran, and opens
+one Claude Code session per DIR. With neither, it asks where to open one.
+Machines, repository folders and prompts are read from
+~/.config/hexcode/config.json (a development build uses ~/.config/hexcode-dev
+throughout).
+
+Options:
+  --shell DIR          Open a login shell in DIR instead (repeatable)
+  --exec COMMAND       Open a session running COMMAND via sh -c (repeatable)
+  --font NAME          Font family (default: JetBrains Mono, SF Mono, Menlo)
+  --font-size POINTS   Font size in points (default: 13)
+  --option-as-alt on|off
+                       Option acts as Alt rather than typing symbols
+                       (default: on for US keyboard layouts, as in Ghostty)
+  --fresh              Do not bring back the sessions open when the app last
+                       ran; end the ones still running on other machines
+  --version            Print the version
+  --update             Look for a newer version of the installed app and, if
+                       there is one, install it (the app does this itself
+                       when asked in its window)
+  -h, --help           Show this help
+
+Keys:
+  Cmd+N  new session panel       Cmd+T  new shell session
+  Cmd+Shift+N  new Claude session in the same directory, remembered options
+  Cmd+W  close the active one    Cmd+J  jump to the longest-waiting session
+  Cmd+P  canned prompts          Cmd+C  copy the selection
+  Cmd+D  one window or two       Cmd+O  focus the other window
+  Cmd+M  machines: status and agent updates
+  Cmd+R  past conversations, by project, to resume one
+  Cmd+1..9  show that stack entry at full size
+  Drag a preview in the stack to move it (and its project with it)
+  Click a project's name in the stack for its past conversations; the
+  button beside it starts another session there
+
+Testing (no window):
+  --headless           Render offscreen and run --do steps
+  --state DIR          Remember sessions and choices in DIR (headless only;
+                       the app itself uses ~/.config/hexcode)
+  --size WxH           Window size in points (default: 1500x950)
+  --scale FACTOR       Display scale (default: 2)
+  --top-inset POINTS   Leave a title bar's height clear at the top, as the
+                       window does (default: 0)
+  --machine NAME=HOST  Add a machine reachable as `ssh HOST` (repeatable)
+  --remote NAME:DIR    Open a Claude session in DIR on machine NAME
+  --remote-shell NAME:DIR
+                       Open a shell in DIR on machine NAME
+  --root DIR           Offer the directories inside DIR for new sessions
+  --prompt NAME=TEXT   Add a canned prompt (repeatable)
+  --ssh PATH           ssh program to use
+  --recent DIR         Offer DIR in the new-session panel (repeatable)
+  --claude-bin PATH    Run PATH instead of claude
+  --do STEP            wait:MS | text:S | paste:S | key:SPEC | click:X,Y |
+                       move:X,Y | drag:X1,Y1,X2,Y2 | activate:ID | hook:ID:EVENT[:TYPE] | age:ID:SECS |
+                       shot:FILE | texture:FILE | record:FILE:MS | dump
+";
+
+/// The folder in `~/.config` holding the settings and the list of open
+/// sessions. A development build keeps its own, so that trying one out
+/// never touches what the installed app has open.
+const CONFIG_DIR: &str = if cfg!(debug_assertions) {
+    "hexcode-dev"
+} else {
+    "hexcode"
+};
+
+fn main() -> Result<()> {
+    // Copied to another machine under the agent's name, this program is
+    // the agent.
+    if agent::invoked() {
+        agent::main();
+        return Ok(());
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Hook helper mode comes first and must stay silent.
+    if let Some(mode @ ("hook" | "statusline")) = args.first().map(String::as_str) {
+        if let (Some(socket), Some(session)) = (args.get(1), args.get(2)) {
+            if mode == "hook" {
+                hooks::run_helper(Path::new(socket), session);
+            } else {
+                hooks::run_status_helper(Path::new(socket), session);
+            }
+        }
+        return Ok(());
+    }
+
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // Opened from the Finder or the Dock, the app is nowhere in particular:
+    // "here" is then the user's home folder.
+    let nowhere = std::env::current_dir().is_ok_and(|dir| dir == Path::new("/"));
+    if nowhere && let Some(home) = dirs::home() {
+        let _ = std::env::set_current_dir(home);
+    }
+    // The agent for other machines is this program: take a copy now, while
+    // the file on disk is certainly the one that is running.
+    remote::prepare_agent();
+
+    let mut options = Options {
+        option_as_alt: us_keyboard_layout(),
+        ..Options::default()
+    };
+    let mut launches = Vec::new();
+    let mut recents = Vec::new();
+    let mut machines = Vec::new();
+    let mut roots = Vec::new();
+    let mut prompts = Vec::new();
+    let mut remotes: Vec<(String, String, bool)> = Vec::new();
+    let mut is_headless = false;
+    // Headless only: where to remember sessions and choices (default: not).
+    let mut state_dir = None;
+    let mut config = headless::Config {
+        size: (1500, 950),
+        scale: 2.0,
+        top_inset: 0.0,
+        steps: Vec::new(),
+    };
+
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        let mut value = |name: &str| iter.next().ok_or_else(|| anyhow!("{name} needs a value"));
+        match arg.as_str() {
+            "-h" | "--help" => {
+                print!("{USAGE}");
+                return Ok(());
+            }
+            "--version" => {
+                println!("{}", update::VERSION);
+                return Ok(());
+            }
+            "--update" => return update::run_now().map_err(|problem| anyhow!(problem)),
+            "--shell" => launches.push(Launch::Shell {
+                cwd: Some(directory(&value("--shell")?)?),
+            }),
+            "--exec" => launches.push(Launch::Command {
+                argv: vec!["/bin/sh".into(), "-c".into(), value("--exec")?],
+                cwd: None,
+            }),
+            "--font" => options.font_family = Some(value("--font")?),
+            "--font-size" => {
+                options.font_size = value("--font-size")?.parse().context("--font-size")?;
+                if !(4.0..=200.0).contains(&options.font_size) {
+                    bail!("--font-size must be between 4 and 200");
+                }
+            }
+            "--option-as-alt" => {
+                options.option_as_alt = match value("--option-as-alt")?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    other => bail!("--option-as-alt takes on or off, not '{other}'"),
+                }
+            }
+            "--machine" => {
+                let v = value("--machine")?;
+                let (name, host) = v
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("--machine takes NAME=HOST"))?;
+                machines.push(remote::Machine {
+                    name: name.to_owned(),
+                    host: host.to_owned(),
+                });
+            }
+            flag @ ("--remote" | "--remote-shell") => {
+                let v = value(flag)?;
+                let (name, dir) = v
+                    .split_once(':')
+                    .ok_or_else(|| anyhow!("{flag} takes NAME:DIR"))?;
+                remotes.push((name.to_owned(), dir.to_owned(), flag == "--remote-shell"));
+            }
+            "--root" => roots.push(value("--root")?),
+            "--prompt" => {
+                let v = value("--prompt")?;
+                let (name, text) = v
+                    .split_once('=')
+                    .ok_or_else(|| anyhow!("--prompt takes NAME=TEXT"))?;
+                prompts.push(config::Prompt {
+                    name: name.to_owned(),
+                    text: text.to_owned(),
+                });
+            }
+            "--ssh" => options.ssh = PathBuf::from(value("--ssh")?),
+            "--recent" => recents.push(directory(&value("--recent")?)?),
+            "--fresh" => options.fresh = true,
+            // For tests of an installed copy: look for updates even
+            // without a window.
+            "--updates" => options.updates = true,
+            "--state" => state_dir = Some(PathBuf::from(value("--state")?)),
+            "--claude-bin" => options.claude_bin = Some(PathBuf::from(value("--claude-bin")?)),
+            "--headless" => is_headless = true,
+            "--size" => {
+                let v = value("--size")?;
+                let (w, h) = v
+                    .split_once('x')
+                    .ok_or_else(|| anyhow!("--size takes WxH"))?;
+                config.size = (w.parse().context("--size")?, h.parse().context("--size")?);
+                let valid = 100..=4000;
+                if !valid.contains(&config.size.0) || !valid.contains(&config.size.1) {
+                    bail!("--size must be between 100x100 and 4000x4000 points");
+                }
+            }
+            "--scale" => {
+                config.scale = value("--scale")?.parse().context("--scale")?;
+                if !(0.5..=4.0).contains(&config.scale) {
+                    bail!("--scale must be between 0.5 and 4");
+                }
+            }
+            "--top-inset" => {
+                config.top_inset = value("--top-inset")?.parse().context("--top-inset")?;
+                if !(0.0..=200.0).contains(&config.top_inset) {
+                    bail!("--top-inset must be between 0 and 200 points");
+                }
+            }
+            "--do" => config.steps.push(value("--do")?),
+            flag if flag.starts_with('-') => bail!("unknown option '{flag}' (see --help)"),
+            dir => launches.push(Launch::Claude {
+                cwd: Some(directory(dir)?),
+                args: Vec::new(),
+            }),
+        }
+    }
+    let config_dir =
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join(CONFIG_DIR));
+    let config_path = config_dir.as_ref().map(|dir| dir.join("config.json"));
+    if is_headless {
+        // Tests see only what they are given, never the user's own setup.
+        options.config.repo_roots.clear();
+    } else if let Some(path) = &config_path {
+        let (config, problem) = config::Config::load(path);
+        if let Some(problem) = problem {
+            eprintln!("hexcode: {problem}; using defaults until it is fixed");
+        }
+        options.config = config;
+        options.config_path = Some(path.clone());
+    }
+    options.config.machines.extend(machines);
+    options.config.repo_roots.extend(roots);
+    options.config.prompts.extend(prompts);
+    for (name, dir, shell) in remotes {
+        let machine = options
+            .config
+            .machines
+            .iter()
+            .find(|m| m.name == name)
+            .cloned()
+            .ok_or_else(|| anyhow!("no machine called '{name}' (see --machine)"))?;
+        launches.push(Launch::Remote {
+            machine,
+            dir,
+            args: Vec::new(),
+            shell,
+        });
+    }
+    if is_headless {
+        // Tests see only what they are given: no lookups in the user's
+        // Claude history, and nothing remembered afterwards.
+        options.recent_dirs = Some(recents);
+        options.state_dir = state_dir;
+        headless::run(options, launches, nowhere, config)
+    } else {
+        if !recents.is_empty() {
+            options.recent_dirs = Some(recents);
+        }
+        options.state_dir = config_dir;
+        options.updates = true;
+        // Sessions opened at launch get the options the panel would offer.
+        let choices = options
+            .state_dir
+            .as_ref()
+            .map(|dir| launcher::Choices::load(&dir.join("launcher.json")))
+            .unwrap_or_default();
+        for launch in &mut launches {
+            match launch {
+                Launch::Claude { args, .. }
+                | Launch::Remote {
+                    args, shell: false, ..
+                } => {
+                    *args = choices.quick_args();
+                }
+                _ => {}
+            }
+        }
+        app::run(options, launches, nowhere)
+    }
+}
+
+/// Whether the current keyboard layout is a US one. On those, Option has
+/// no everyday typing use, so it is free to act as Alt; on others it is
+/// how characters such as `#` or `@` are typed.
+fn us_keyboard_layout() -> bool {
+    let layout = std::process::Command::new("/usr/bin/defaults")
+        .args([
+            "read",
+            "com.apple.HIToolbox",
+            "AppleCurrentKeyboardLayoutInputSourceID",
+        ])
+        .output()
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .unwrap_or_default();
+    matches!(
+        layout.as_str(),
+        "com.apple.keylayout.US"
+            | "com.apple.keylayout.ABC"
+            | "com.apple.keylayout.USInternational-PC"
+    )
+}
+
+fn directory(path: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(path);
+    let path = path
+        .canonicalize()
+        .with_context(|| format!("{}", path.display()))?;
+    if !path.is_dir() {
+        bail!("{} is not a directory", path.display());
+    }
+    Ok(path)
+}

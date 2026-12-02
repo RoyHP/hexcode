@@ -1,0 +1,4 @@
+/target
+.DS_Store
+# Whatever is personal to one checkout: notes, machine names, scratch files.
+/.local/

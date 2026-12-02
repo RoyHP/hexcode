@@ -1,0 +1,261 @@
+//! Offscreen mode: run sessions without a window, drive them with scripted
+//! steps and save what would be on screen as PNG files. Used to test the
+//! renderer and terminal behaviour without a display.
+
+use std::{
+    fs::File,
+    io::BufWriter,
+    path::Path,
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+
+use crate::{
+    gpu::{self, Gpu, TEXTURE_FORMAT},
+    hooks::HookEvent,
+    session::{Key, KeyAction, KeyInput, Mods, MouseButton},
+    workspace::{KeyOutcome, Launch, Options, Workspace},
+};
+
+pub struct Config {
+    /// Window size in points.
+    pub size: (u32, u32),
+    pub scale: f32,
+    /// Points left clear at the top, as a real window's title bar takes.
+    pub top_inset: f32,
+    pub steps: Vec<String>,
+}
+
+fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let file = File::create(path).with_context(|| format!("create {}", path.display()))?;
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.write_header()?.write_image_data(rgba)?;
+    Ok(())
+}
+
+/// Parse a key like `shift+enter` or `ctrl+c`.
+fn parse_key(spec: &str) -> Result<KeyInput> {
+    let mut mods = Mods::empty();
+    let mut parts: Vec<&str> = spec.split('+').collect();
+    let name = parts.pop().ok_or_else(|| anyhow!("empty key"))?;
+    for part in parts {
+        mods |= match part {
+            "shift" => Mods::SHIFT,
+            "ctrl" => Mods::CTRL,
+            "alt" | "option" => Mods::ALT,
+            "cmd" | "super" => Mods::SUPER,
+            other => bail!("unknown modifier '{other}'"),
+        };
+    }
+    let (key, ch) = match name {
+        "enter" => (Key::Enter, None),
+        "tab" => (Key::Tab, None),
+        "escape" | "esc" => (Key::Escape, None),
+        "backspace" => (Key::Backspace, None),
+        "space" => (Key::Space, Some(' ')),
+        "up" => (Key::ArrowUp, None),
+        "down" => (Key::ArrowDown, None),
+        "left" => (Key::ArrowLeft, None),
+        "right" => (Key::ArrowRight, None),
+        one if one.chars().count() == 1 => {
+            let c = one.chars().next().unwrap_or(' ').to_ascii_lowercase();
+            let key = match c {
+                'a'..='z' => Key::try_from(Key::A as u32 + (c as u32 - 'a' as u32)),
+                '1'..='9' => Key::try_from(Key::Digit1 as u32 + (c as u32 - '1' as u32)),
+                '0' => Ok(Key::Digit0),
+                _ => Ok(Key::Unidentified),
+            }
+            .map_err(|_| anyhow!("no key for '{c}'"))?;
+            (key, Some(c))
+        }
+        other => bail!("unknown key '{other}'"),
+    };
+    let shifted = mods.contains(Mods::SHIFT);
+    let text = ch.map(|c| if shifted { c.to_ascii_uppercase() } else { c }.to_string());
+    Ok(KeyInput {
+        key,
+        mods,
+        action: KeyAction::Press,
+        text,
+        unshifted: ch,
+        consumed_mods: if shifted && ch.is_some_and(|c| c.is_alphabetic()) {
+            Mods::SHIFT
+        } else {
+            Mods::empty()
+        },
+    })
+}
+
+pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Config) -> Result<()> {
+    let instance = gpu::instance();
+    let gpu = Gpu::new(&instance, None)?;
+    let scale = config.scale;
+    let viewport = (
+        (config.size.0 as f32 * scale).round() as u32,
+        (config.size.1 as f32 * scale).round() as u32,
+    );
+
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("headless target"),
+        size: wgpu::Extent3d {
+            width: viewport.0,
+            height: viewport.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TEXTURE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+
+    // No event loop to wake: the loop below polls.
+    let mut workspace = Workspace::new(
+        gpu,
+        TEXTURE_FORMAT,
+        viewport,
+        scale,
+        (config.top_inset * scale).round(),
+        Arc::new(|| {}),
+        options,
+    )?;
+    workspace.start(launches, nowhere)?;
+
+    let run_for = |workspace: &mut Workspace, duration: Duration| -> Result<()> {
+        let end = Instant::now() + duration;
+        loop {
+            workspace.pump();
+            workspace.render(&view)?;
+            if Instant::now() >= end {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+    };
+
+    for step in &config.steps {
+        let (verb, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        match verb {
+            "wait" => run_for(&mut workspace, Duration::from_millis(arg.parse()?))?,
+            "text" => workspace.text(arg),
+            "paste" => workspace.paste(arg),
+            "key" => {
+                let input = parse_key(arg)?;
+                if workspace.key(&input) == KeyOutcome::Quit {
+                    break;
+                }
+            }
+            "hook" => {
+                // hook:<session>:<event>[:<notification type>]
+                let mut parts = arg.splitn(3, ':');
+                let session = parts.next().unwrap_or("").parse().context("hook session")?;
+                let name = parts.next().ok_or_else(|| anyhow!("hook needs an event"))?;
+                workspace.apply_hook(&HookEvent {
+                    session,
+                    name: name.to_owned(),
+                    notification_type: parts.next().map(str::to_owned),
+                    ..Default::default()
+                });
+            }
+            "age" => {
+                // age:<session>:<seconds> pretends the session entered its
+                // status that long ago.
+                let (session, secs) = arg
+                    .split_once(':')
+                    .ok_or_else(|| anyhow!("age:<session>:<secs>"))?;
+                workspace.backdate(session.parse()?, Duration::from_secs_f32(secs.parse()?));
+            }
+            "activate" => workspace.activate(arg.parse()?),
+            "move" => {
+                let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
+                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+            }
+            "drag" => {
+                // drag:<x1>,<y1>,<x2>,<y2> presses, moves and releases.
+                let n: Vec<f32> = arg
+                    .split(',')
+                    .map(|v| v.parse::<f32>().map(|v| v * scale))
+                    .collect::<std::result::Result<_, _>>()
+                    .context("drag:<x1>,<y1>,<x2>,<y2>")?;
+                let [x1, y1, x2, y2] = n[..] else {
+                    bail!("drag:<x1>,<y1>,<x2>,<y2>");
+                };
+                workspace.mouse_move(x1, y1);
+                workspace.mouse_button(MouseButton::Left, true);
+                workspace.mouse_move((x1 + x2) / 2.0, (y1 + y2) / 2.0);
+                workspace.mouse_move(x2, y2);
+                workspace.mouse_button(MouseButton::Left, false);
+            }
+            "click" => {
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("click:<x>,<y>"))?;
+                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                workspace.mouse_button(MouseButton::Left, true);
+                workspace.mouse_button(MouseButton::Left, false);
+            }
+            "shot" => {
+                run_for(&mut workspace, Duration::ZERO)?;
+                let rgba = gpu::read_texture(workspace.gpu(), &target)?;
+                save_png(Path::new(arg), viewport.0, viewport.1, &rgba)?;
+            }
+            "record" => {
+                // record:<file>:<ms> adds that long to a film of the
+                // window: raw RGBA frames, thirty a second, one after
+                // another in the file (see scripts/demos.sh).
+                let (file, ms) = arg
+                    .rsplit_once(':')
+                    .ok_or_else(|| anyhow!("record:<file>:<ms>"))?;
+                let mut film = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(file)
+                    .with_context(|| format!("open {file}"))?;
+                let frame = Duration::from_micros(1_000_000 / 30);
+                let frames = ms.parse::<u64>()? * 30 / 1000;
+                let mut due = Instant::now();
+                for _ in 0..frames.max(1) {
+                    workspace.pump();
+                    workspace.render(&view)?;
+                    let rgba = gpu::read_texture(workspace.gpu(), &target)?;
+                    std::io::Write::write_all(&mut film, &rgba)?;
+                    due += frame;
+                    thread::sleep(due.saturating_duration_since(Instant::now()));
+                }
+            }
+            "texture" => {
+                run_for(&mut workspace, Duration::ZERO)?;
+                match workspace.read_active_texture()? {
+                    Some((w, h, rgba)) => save_png(Path::new(arg), w, h, &rgba)?,
+                    None => bail!("no active session to capture"),
+                }
+            }
+            "dump" => {
+                for line in workspace.describe() {
+                    println!("{line}");
+                }
+                // What would have gone to the system clipboard. Tests never
+                // touch the real one.
+                workspace.pump();
+                if let Some(text) = workspace.take_clipboard() {
+                    println!("clipboard: {text:?}");
+                }
+            }
+            other => bail!("unknown step '{other}'"),
+        }
+    }
+    // As at quit: remembered sessions on other machines carry on, the
+    // rest are ended before leaving.
+    workspace.shutdown();
+    drop(workspace);
+    crate::remote::wait_for_endings(Duration::from_secs(4));
+    crate::pty::wait_for_children(Duration::from_secs(2));
+    Ok(())
+}

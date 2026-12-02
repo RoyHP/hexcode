@@ -1,0 +1,1199 @@
+//! One terminal session: a child process on a PTY plus the terminal state
+//! that interprets its output.
+//!
+//! All libghostty types live here and are `!Send`, so a session stays on the
+//! thread that created it. The renderer only sees the plain [`Frame`] data
+//! produced by [`Session::take_frame`].
+
+use std::{
+    cell::{Cell as StdCell, RefCell},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, anyhow};
+use libghostty_vt::{
+    RenderState, Terminal, TerminalOptions, fmt, focus, key, mouse, paste,
+    render::{CellIterator, CursorVisualStyle, Dirty, RowIterator},
+    screen::{CellWide, Screen},
+    selection::{
+        self,
+        gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent},
+    },
+    style::{RgbColor, StyleColor, Underline},
+    terminal::{
+        ClipboardLocation, ColorScheme, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes,
+        DeviceType, Mode, Point, PointCoordinate, PrimaryDeviceAttributes, ScrollViewport,
+        SecondaryDeviceAttributes, SizeReportSize, TertiaryDeviceAttributes,
+    },
+};
+use portable_pty::PtySize;
+
+pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};
+pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton};
+
+use crate::{
+    protocol::Size,
+    pty::{Pty, SpawnSpec, Waker},
+    remote::{Chunk, LinkState, RemoteLink},
+};
+
+/// Where a session's program runs.
+enum Backend {
+    /// On this machine, on a PTY we own.
+    Local(Pty),
+    /// On another machine, under the agent.
+    Remote(RemoteLink),
+}
+
+impl Backend {
+    fn try_read(&self) -> Option<Chunk> {
+        match self {
+            Self::Local(pty) => pty.try_read().map(|data| Chunk {
+                data,
+                replay: false,
+            }),
+            Self::Remote(link) => link.try_read(),
+        }
+    }
+
+    fn write(&self, data: &[u8]) {
+        match self {
+            Self::Local(pty) => pty.write(data),
+            Self::Remote(link) => link.write(data),
+        }
+    }
+
+    /// Send the terminal's answer to a query the program made.
+    fn answer(&self, data: &[u8]) {
+        match self {
+            Self::Local(pty) => pty.answer(data),
+            Self::Remote(link) => link.write(data),
+        }
+    }
+
+    fn resize(&self, grid: Grid) {
+        match self {
+            Self::Local(pty) => pty.resize(grid.pty_size()),
+            Self::Remote(link) => link.resize(grid.wire_size()),
+        }
+    }
+
+    fn is_eof(&self) -> bool {
+        match self {
+            Self::Local(pty) => pty.is_eof(),
+            Self::Remote(link) => link.is_eof(),
+        }
+    }
+
+    fn exit_code(&mut self) -> Option<u32> {
+        match self {
+            Self::Local(pty) => pty.exit_code(Duration::from_millis(100)),
+            Self::Remote(link) => link.exit_code(),
+        }
+    }
+}
+
+/// How long an application may hold synchronized output before we draw
+/// anyway, so a crashed program cannot freeze the display.
+const SYNC_TIMEOUT: Duration = Duration::from_millis(1000);
+/// Upper bound on output parsed per pump, to keep the UI responsive while a
+/// child floods the terminal.
+const PUMP_BUDGET: usize = 2 * 1024 * 1024;
+/// A session that ends sooner than this probably failed to start.
+const QUICK_EXIT: Duration = Duration::from_secs(3);
+/// Scrollback budget per session. libghostty takes this in bytes, not lines.
+const SCROLLBACK_BYTES: usize = 10 * 1024 * 1024;
+
+const DEFAULT_BG: RgbColor = RgbColor {
+    r: 0x28,
+    g: 0x2c,
+    b: 0x34,
+};
+const DEFAULT_FG: RgbColor = RgbColor {
+    r: 0xff,
+    g: 0xff,
+    b: 0xff,
+};
+
+pub type SessionId = u64;
+
+/// Terminal grid geometry in cells and physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Grid {
+    pub cols: u16,
+    pub rows: u16,
+    pub cell_w: u32,
+    pub cell_h: u32,
+    /// Blank border around the grid inside the terminal's texture.
+    pub pad: u32,
+}
+
+impl Grid {
+    /// The largest grid that fits a texture of the given pixel size.
+    pub fn fit(width: u32, height: u32, cell_w: u32, cell_h: u32, pad: u32) -> Self {
+        let cols = (width.saturating_sub(2 * pad) / cell_w.max(1)).clamp(2, 1000) as u16;
+        let rows = (height.saturating_sub(2 * pad) / cell_h.max(1)).clamp(1, 1000) as u16;
+        Self {
+            cols,
+            rows,
+            cell_w,
+            cell_h,
+            pad,
+        }
+    }
+
+    /// The size as sent to a remote session.
+    pub fn wire_size(&self) -> Size {
+        let size = self.pty_size();
+        Size {
+            cols: size.cols,
+            rows: size.rows,
+            pixel_width: size.pixel_width,
+            pixel_height: size.pixel_height,
+        }
+    }
+
+    fn pty_size(&self) -> PtySize {
+        PtySize {
+            rows: self.rows,
+            cols: self.cols,
+            pixel_width: (u32::from(self.cols) * self.cell_w).min(u32::from(u16::MAX)) as u16,
+            pixel_height: (u32::from(self.rows) * self.cell_h).min(u32::from(u16::MAX)) as u16,
+        }
+    }
+}
+
+/// A key event, independent of the windowing library.
+#[derive(Clone, Debug)]
+pub struct KeyInput {
+    pub key: Key,
+    pub mods: Mods,
+    pub action: KeyAction,
+    /// Text the key produced, if any (never control characters).
+    pub text: Option<String>,
+    /// The character the key produces with no modifiers held.
+    pub unshifted: Option<char>,
+    /// Modifiers that were used up producing `text`.
+    pub consumed_mods: Mods,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MouseInput {
+    pub action: MouseAction,
+    pub button: Option<MouseButton>,
+    pub mods: Mods,
+    /// Position in physical pixels relative to the terminal texture.
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CellText {
+    None,
+    Char(char),
+    Cluster(Box<str>),
+}
+
+pub mod cell_flags {
+    pub const BOLD: u8 = 1 << 0;
+    pub const ITALIC: u8 = 1 << 1;
+    pub const WIDE: u8 = 1 << 2;
+    pub const STRIKE: u8 = 1 << 3;
+    pub const OVERLINE: u8 = 1 << 4;
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnderlineStyle {
+    #[default]
+    None,
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
+/// How many cells a character occupies when the app lays out its own text
+/// (labels and panels): two for East Asian wide characters and emoji.
+pub fn char_cells(c: char) -> u16 {
+    let c = c as u32;
+    let wide = matches!(
+        c,
+        0x1100..=0x115F
+            | 0x2E80..=0x303E
+            | 0x3041..=0x33FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA000..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1F64F
+            | 0x1F900..=0x1F9FF
+            | 0x20000..=0x3FFFD
+    );
+    if wide { 2 } else { 1 }
+}
+
+/// The number of cells some text occupies.
+pub fn text_cells(text: &str) -> usize {
+    text.chars().map(|c| usize::from(char_cells(c))).sum()
+}
+
+/// Whether a key is a modifier (Shift, Control, Option, Command, …).
+pub fn is_modifier(key: Key) -> bool {
+    matches!(
+        key,
+        Key::ShiftLeft
+            | Key::ShiftRight
+            | Key::ControlLeft
+            | Key::ControlRight
+            | Key::AltLeft
+            | Key::AltRight
+            | Key::MetaLeft
+            | Key::MetaRight
+            | Key::CapsLock
+            | Key::Fn
+    )
+}
+
+/// One drawable cell. Cells with neither text nor a background are omitted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub x: u16,
+    pub text: CellText,
+    pub fg: [u8; 3],
+    pub bg: Option<[u8; 3]>,
+    pub flags: u8,
+    pub underline: UnderlineStyle,
+    /// Colour of the underline (the text colour unless set separately).
+    pub underline_color: [u8; 3],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CursorShape {
+    Block,
+    Bar,
+    Underline,
+    Hollow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub x: u16,
+    pub y: u16,
+    pub shape: CursorShape,
+    pub color: [u8; 3],
+}
+
+/// What changed on screen since the previous frame.
+#[derive(Clone, Debug)]
+pub struct Frame {
+    pub rows: u16,
+    /// When set, `changed` holds every row and stale rows must be dropped.
+    pub full: bool,
+    pub changed: Vec<(u16, Vec<Cell>)>,
+    pub bg: [u8; 3],
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PumpResult {
+    /// Terminal state changed and a new frame should be drawn.
+    pub changed: bool,
+    /// The budget ran out; call `pump` again soon.
+    pub more: bool,
+    pub bell: bool,
+    pub title_changed: bool,
+    /// Text the running program asked to put on the clipboard (OSC 52).
+    pub clipboard: Option<String>,
+    /// Remote sessions: hook events, each with how long ago it happened.
+    pub hooks: Vec<(Duration, String)>,
+}
+
+/// State shared with the terminal's effect callbacks.
+struct Shared {
+    replies: RefCell<Vec<u8>>,
+    title_changed: StdCell<bool>,
+    bell: StdCell<bool>,
+    size: StdCell<SizeReportSize>,
+    clipboard: RefCell<Option<String>>,
+}
+
+pub struct Session {
+    pub id: SessionId,
+    backend: Backend,
+    term: Terminal<'static, 'static>,
+    render_state: RenderState<'static>,
+    row_it: RowIterator<'static>,
+    cell_it: CellIterator<'static>,
+    key_enc: key::Encoder<'static>,
+    key_ev: key::Event<'static>,
+    mouse_enc: mouse::Encoder<'static>,
+    mouse_ev: mouse::Event<'static>,
+    gesture: Gesture<'static>,
+    press_ev: PressEvent<'static>,
+    drag_ev: DragEvent<'static>,
+    release_ev: ReleaseEvent<'static>,
+    /// A selection is showing.
+    selected: bool,
+    /// What the selection covered when it was made. If the program later
+    /// rewrites those cells, the selection is dropped rather than left
+    /// highlighting (and copying) text nobody chose.
+    selected_text: Option<String>,
+    shared: Rc<Shared>,
+    grid: Grid,
+    title: String,
+    focused: bool,
+    needs_frame: bool,
+    force_full: bool,
+    sync_since: Option<Instant>,
+    buttons_down: u8,
+    option_as_alt: bool,
+    /// Remote sessions: the connection state last reported.
+    link_state: Option<(LinkState, Option<String>)>,
+    started: Instant,
+    exit: Option<Exit>,
+}
+
+/// How a session ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// Keep showing the terminal until the user dismisses it.
+    pub keep: bool,
+}
+
+fn rgb(c: RgbColor) -> [u8; 3] {
+    [c.r, c.g, c.b]
+}
+
+fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
+fn size_report(grid: Grid) -> SizeReportSize {
+    SizeReportSize {
+        rows: grid.rows,
+        columns: grid.cols,
+        cell_width: grid.cell_w,
+        cell_height: grid.cell_h,
+    }
+}
+
+impl Session {
+    pub fn spawn(
+        id: SessionId,
+        spec: &SpawnSpec,
+        grid: Grid,
+        option_as_alt: bool,
+        waker: Waker,
+    ) -> Result<Self> {
+        let backend = Backend::Local(Pty::spawn(spec, grid.pty_size(), waker)?);
+        Self::new(id, backend, grid, option_as_alt)
+    }
+
+    /// A session whose program runs on another machine.
+    pub fn remote(
+        id: SessionId,
+        link: RemoteLink,
+        grid: Grid,
+        option_as_alt: bool,
+    ) -> Result<Self> {
+        Self::new(id, Backend::Remote(link), grid, option_as_alt)
+    }
+
+    fn new(id: SessionId, backend: Backend, grid: Grid, option_as_alt: bool) -> Result<Self> {
+        let shared = Rc::new(Shared {
+            replies: RefCell::new(Vec::new()),
+            title_changed: StdCell::new(false),
+            bell: StdCell::new(false),
+            size: StdCell::new(size_report(grid)),
+            clipboard: RefCell::new(None),
+        });
+
+        let mut term = Terminal::new(TerminalOptions {
+            cols: grid.cols,
+            rows: grid.rows,
+            max_scrollback: SCROLLBACK_BYTES,
+        })
+        .map_err(|e| anyhow!("create terminal: {e}"))?;
+        term.resize(grid.cols, grid.rows, grid.cell_w, grid.cell_h)
+            .map_err(|e| anyhow!("size terminal: {e}"))?;
+        // Ghostty's defaults, so sessions look the way they do there.
+        term.set_default_bg_color(Some(DEFAULT_BG))
+            .and_then(|t| t.set_default_fg_color(Some(DEFAULT_FG)))
+            // Treat multi-codepoint emoji (flags, skin tones) as one cell
+            // cluster, as Ghostty does by default.
+            .and_then(|t| t.set_mode(Mode::GRAPHEME_CLUSTER, true))
+            .map_err(|e| anyhow!("configure terminal: {e}"))?;
+
+        // Without these effects, programs that probe the terminal at startup
+        // (Claude Code does) get no answers and fall back to degraded modes.
+        {
+            let s = shared.clone();
+            term.on_pty_write(move |_t, data| s.replies.borrow_mut().extend_from_slice(data))
+                .map_err(|e| anyhow!("{e}"))?;
+            let s = shared.clone();
+            term.on_bell(move |_t| s.bell.set(true))
+                .map_err(|e| anyhow!("{e}"))?;
+            let s = shared.clone();
+            term.on_title_changed(move |_t| s.title_changed.set(true))
+                .map_err(|e| anyhow!("{e}"))?;
+            let s = shared.clone();
+            term.on_size(move |_t| Some(s.size.get()))
+                .map_err(|e| anyhow!("{e}"))?;
+            // Programs copy with OSC 52, notably Claude Code when it runs
+            // on another machine and cannot reach this one's pasteboard.
+            let s = shared.clone();
+            term.on_clipboard_write(move |_t, write| {
+                // Only the system clipboard: a write to the X11-style
+                // primary selection must not replace what the user copied.
+                if write.location() != ClipboardLocation::Standard {
+                    return Ok(());
+                }
+                let text = write
+                    .contents()
+                    .find(|c| c.mime.starts_with("text/plain") && !c.data.is_empty())
+                    .map(|c| c.data.to_owned());
+                if text.is_some() {
+                    *s.clipboard.borrow_mut() = text;
+                }
+                Ok(())
+            })
+            .map_err(|e| anyhow!("{e}"))?;
+            term.on_xtversion(|_t| Some(concat!("hexcode ", env!("CARGO_PKG_VERSION"))))
+                .map_err(|e| anyhow!("{e}"))?;
+            term.on_color_scheme(|_t| Some(ColorScheme::Dark))
+                .map_err(|e| anyhow!("{e}"))?;
+            term.on_device_attributes(|_t| {
+                Some(DeviceAttributes {
+                    primary: PrimaryDeviceAttributes::new(
+                        ConformanceLevel::VT220,
+                        &[
+                            DeviceAttributeFeature::COLUMNS_132,
+                            DeviceAttributeFeature::SELECTIVE_ERASE,
+                            DeviceAttributeFeature::ANSI_COLOR,
+                            DeviceAttributeFeature::CLIPBOARD,
+                        ],
+                    ),
+                    secondary: SecondaryDeviceAttributes {
+                        device_type: DeviceType::VT220,
+                        firmware_version: 1,
+                        rom_cartridge: 0,
+                    },
+                    tertiary: TertiaryDeviceAttributes::default(),
+                })
+            })
+            .map_err(|e| anyhow!("{e}"))?;
+        }
+
+        let e = |e| anyhow!("create terminal helper: {e}");
+        Ok(Self {
+            id,
+            backend,
+            link_state: None,
+            term,
+            render_state: RenderState::new().map_err(e)?,
+            row_it: RowIterator::new().map_err(e)?,
+            cell_it: CellIterator::new().map_err(e)?,
+            key_enc: key::Encoder::new().map_err(e)?,
+            key_ev: key::Event::new().map_err(e)?,
+            mouse_enc: mouse::Encoder::new().map_err(e)?,
+            mouse_ev: mouse::Event::new().map_err(e)?,
+            gesture: Gesture::new().map_err(e)?,
+            press_ev: PressEvent::new().map_err(e)?,
+            drag_ev: DragEvent::new().map_err(e)?,
+            release_ev: ReleaseEvent::new().map_err(e)?,
+            selected: false,
+            selected_text: None,
+            shared,
+            grid,
+            title: String::new(),
+            focused: false,
+            needs_frame: true,
+            force_full: true,
+            sync_since: None,
+            buttons_down: 0,
+            option_as_alt,
+            started: Instant::now(),
+            exit: None,
+        })
+    }
+
+    pub fn grid(&self) -> Grid {
+        self.grid
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+
+    /// For a remote session, the state of its connection and, when it is
+    /// down, why.
+    /// Whether a program started inside this one (a command in a shell)
+    /// has the terminal. Only known for a session on this machine.
+    pub fn job_running(&self) -> bool {
+        match &self.backend {
+            Backend::Local(pty) => pty.job_running(),
+            Backend::Remote(_) => false,
+        }
+    }
+
+    /// Whether the program was started by this session, as opposed to
+    /// having been found already running on another machine and joined.
+    pub fn spawned(&self) -> bool {
+        match &self.backend {
+            Backend::Local(_) => true,
+            Backend::Remote(link) => link.spawned(),
+        }
+    }
+
+    /// The agent's name for a session on another machine.
+    pub fn remote_id(&self) -> Option<&str> {
+        match &self.backend {
+            Backend::Remote(link) => Some(link.id()),
+            Backend::Local(_) => None,
+        }
+    }
+
+    /// End a session on another machine when this is dropped, rather than
+    /// leave it running for a later run of the app to rejoin.
+    pub fn end(&self) {
+        if let Backend::Remote(link) = &self.backend {
+            link.end();
+        }
+    }
+
+    pub fn link(&self) -> Option<(LinkState, Option<String>)> {
+        match &self.backend {
+            Backend::Remote(link) => Some((link.state(), link.problem())),
+            Backend::Local(_) => None,
+        }
+    }
+
+    /// Set once the child process has gone.
+    pub fn exit(&self) -> Option<Exit> {
+        self.exit
+    }
+
+    pub fn needs_frame(&self) -> bool {
+        self.needs_frame
+    }
+
+    /// Kitty keyboard flags the running program has enabled (0 = legacy).
+    pub fn kitty_keyboard_flags(&self) -> u8 {
+        self.term
+            .kitty_keyboard_flags()
+            .map(|f| f.bits())
+            .unwrap_or(0)
+    }
+
+    fn mode(&self, mode: Mode) -> bool {
+        self.term.mode(mode).unwrap_or(false)
+    }
+
+    fn flush_replies(&mut self) {
+        let mut replies = self.shared.replies.borrow_mut();
+        if !replies.is_empty() {
+            self.backend.answer(&replies);
+            replies.clear();
+        }
+    }
+
+    /// Feed pending child output into the terminal.
+    pub fn pump(&mut self) -> PumpResult {
+        let mut result = PumpResult::default();
+        let mut total = 0;
+        // Read the flag before draining: everything the child wrote is in
+        // the buffer by the time it is set.
+        let eof = self.backend.is_eof();
+        while let Some(chunk) = self.backend.try_read() {
+            self.term.vt_write(&chunk.data);
+            if chunk.replay {
+                // Output replayed after a reconnection: the program stopped
+                // waiting for answers to its queries long ago, and sending
+                // them now would arrive as if typed.
+                self.shared.replies.borrow_mut().clear();
+            } else {
+                self.flush_replies();
+            }
+            total += chunk.data.len();
+            result.changed = true;
+            if total >= PUMP_BUDGET {
+                result.more = true;
+                break;
+            }
+        }
+        self.flush_replies();
+
+        if self.shared.title_changed.replace(false) {
+            self.title = self.term.title().unwrap_or("").to_owned();
+            result.title_changed = true;
+        }
+        result.bell = self.shared.bell.replace(false);
+        result.clipboard = self.shared.clipboard.borrow_mut().take();
+        if let Backend::Remote(link) = &self.backend {
+            result.hooks = link.take_hooks();
+            let state = Some((link.state(), link.problem()));
+            if state != self.link_state {
+                self.link_state = state;
+                result.changed = true;
+            }
+        }
+
+        if !result.more && eof && self.exit.is_none() {
+            let code = self.backend.exit_code();
+            // A clean exit after a real session just closes. Anything else
+            // (a crash, or a command that failed at once) stays on screen
+            // so its last output can be read.
+            let keep = code != Some(0) || self.started.elapsed() < QUICK_EXIT;
+            if keep {
+                let status = code.map_or("unknown status".to_owned(), |c| format!("status {c}"));
+                let note = format!(
+                    "\x1b[0m\x1b[?25l\r\n\x1b[2m[exited with {status} \u{b7} press Enter to close]\x1b[0m"
+                );
+                self.term.vt_write(note.as_bytes());
+            }
+            self.exit = Some(Exit { keep });
+            result.changed = true;
+        }
+        if result.changed {
+            self.needs_frame = true;
+            // The program may have redrawn what was selected.
+            if self.selected_text.is_some() && self.selection_text() != self.selected_text {
+                self.clear_selection();
+            }
+        }
+        result
+    }
+
+    /// Change the grid size, reflowing content and notifying the child.
+    pub fn resize(&mut self, grid: Grid) {
+        if grid == self.grid {
+            return;
+        }
+        self.grid = grid;
+        self.shared.size.set(size_report(grid));
+        if let Err(e) = self
+            .term
+            .resize(grid.cols, grid.rows, grid.cell_w, grid.cell_h)
+        {
+            log::warn!("terminal resize failed: {e}");
+        }
+        self.flush_replies();
+        self.backend.resize(grid);
+        self.needs_frame = true;
+        self.force_full = true;
+    }
+
+    /// Ask for every row in the next frame (e.g. after the renderer lost its
+    /// cached rows).
+    pub fn invalidate(&mut self) {
+        self.needs_frame = true;
+        self.force_full = true;
+    }
+
+    /// Collect what changed since the last frame.
+    ///
+    /// Returns `None` while the application holds synchronized output; the
+    /// caller should keep showing the previous frame and try again later.
+    pub fn take_frame(&mut self) -> Result<Option<Frame>> {
+        if self.mode(Mode::SYNC_OUTPUT) {
+            let since = *self.sync_since.get_or_insert_with(Instant::now);
+            if since.elapsed() < SYNC_TIMEOUT {
+                return Ok(None);
+            }
+            // The application held the screen too long (it probably died):
+            // end the hold for good, or every later frame would wait too.
+            if let Err(e) = self.term.set_mode(Mode::SYNC_OUTPUT, false) {
+                log::warn!("could not end synchronized output: {e}");
+            }
+        }
+        self.sync_since = None;
+        self.needs_frame = false;
+
+        let e = |e| anyhow!("read render state: {e}");
+        let snapshot = self.render_state.update(&self.term).map_err(e)?;
+        let dirty = snapshot.dirty().map_err(e)?;
+        let full = self.force_full || dirty == Dirty::Full;
+        self.force_full = false;
+
+        let colors = snapshot.colors().map_err(e)?;
+        let default_fg = rgb(colors.foreground);
+        let default_bg = rgb(colors.background);
+
+        let mut frame = Frame {
+            rows: snapshot.rows().map_err(e)?,
+            full,
+            changed: Vec::new(),
+            bg: default_bg,
+            cursor: None,
+        };
+
+        if snapshot.cursor_visible().map_err(e)?
+            && let Some(vp) = snapshot.cursor_viewport().map_err(e)?
+        {
+            let shape = if !self.focused {
+                CursorShape::Hollow
+            } else {
+                match snapshot.cursor_visual_style().map_err(e)? {
+                    CursorVisualStyle::Bar => CursorShape::Bar,
+                    CursorVisualStyle::Underline => CursorShape::Underline,
+                    CursorVisualStyle::BlockHollow => CursorShape::Hollow,
+                    _ => CursorShape::Block,
+                }
+            };
+            frame.cursor = Some(Cursor {
+                // On the second half of a wide character, cover the whole
+                // character from its first cell.
+                x: if vp.at_wide_tail {
+                    vp.x.saturating_sub(1)
+                } else {
+                    vp.x
+                },
+                y: vp.y,
+                shape,
+                color: colors.cursor.map_or(default_fg, rgb),
+            });
+        }
+
+        if full || dirty == Dirty::Partial {
+            let mut text = String::new();
+            let mut rows = self.row_it.update(&snapshot).map_err(e)?;
+            let mut y: u16 = 0;
+            while let Some(row) = rows.next() {
+                if full || row.dirty().map_err(e)? {
+                    let mut cells = Vec::new();
+                    let mut cell_iter = self.cell_it.update(row).map_err(e)?;
+                    let mut x: u16 = 0;
+                    while let Some(cell) = cell_iter.next() {
+                        let len = cell.graphemes_len().map_err(e)?;
+                        let mut bg = cell.bg_color().map_err(e)?.map(rgb);
+                        let mut fg = default_fg;
+                        let mut flags = 0u8;
+                        let mut underline = UnderlineStyle::None;
+                        let mut underline_color = None;
+                        let mut visible = len > 0;
+                        let selected = cell.is_selected().map_err(e)?;
+
+                        if len > 0 || selected {
+                            fg = cell.fg_color().map_err(e)?.map_or(default_fg, rgb);
+                            if cell.has_styling().map_err(e)? {
+                                let style = cell.style().map_err(e)?;
+                                if style.inverse {
+                                    let old_bg = bg.unwrap_or(default_bg);
+                                    bg = Some(fg);
+                                    fg = old_bg;
+                                }
+                                if style.faint {
+                                    fg = mix(fg, bg.unwrap_or(default_bg), 0.5);
+                                }
+                                if style.bold {
+                                    flags |= cell_flags::BOLD;
+                                }
+                                if style.italic {
+                                    flags |= cell_flags::ITALIC;
+                                }
+                                if style.strikethrough {
+                                    flags |= cell_flags::STRIKE;
+                                }
+                                if style.overline {
+                                    flags |= cell_flags::OVERLINE;
+                                }
+                                underline = match style.underline {
+                                    Underline::None => UnderlineStyle::None,
+                                    Underline::Double => UnderlineStyle::Double,
+                                    Underline::Curly => UnderlineStyle::Curly,
+                                    Underline::Dotted => UnderlineStyle::Dotted,
+                                    Underline::Dashed => UnderlineStyle::Dashed,
+                                    _ => UnderlineStyle::Single,
+                                };
+                                underline_color = match style.underline_color {
+                                    StyleColor::None => None,
+                                    StyleColor::Rgb(c) => Some(rgb(c)),
+                                    StyleColor::Palette(i) => {
+                                        Some(rgb(colors.palette[usize::from(i.0)]))
+                                    }
+                                };
+                                if style.invisible {
+                                    visible = false;
+                                }
+                            }
+                            if selected {
+                                let old_bg = bg.unwrap_or(default_bg);
+                                bg = Some(fg);
+                                fg = old_bg;
+                            }
+                        }
+
+                        let cell_text = if visible {
+                            text.clear();
+                            cell.graphemes_utf8(&mut text).map_err(e)?;
+                            if matches!(cell.raw_cell().and_then(|c| c.wide()), Ok(CellWide::Wide))
+                            {
+                                flags |= cell_flags::WIDE;
+                            }
+                            let mut chars = text.chars();
+                            match (chars.next(), chars.next()) {
+                                (Some(' '), None) | (None, _) => CellText::None,
+                                (Some(c), None) => CellText::Char(c),
+                                _ => CellText::Cluster(text.as_str().into()),
+                            }
+                        } else {
+                            CellText::None
+                        };
+
+                        let decorated = underline != UnderlineStyle::None
+                            || flags & (cell_flags::STRIKE | cell_flags::OVERLINE) != 0;
+                        if cell_text != CellText::None || bg.is_some() || decorated {
+                            cells.push(Cell {
+                                x,
+                                text: cell_text,
+                                fg,
+                                bg,
+                                flags,
+                                underline,
+                                underline_color: underline_color.unwrap_or(fg),
+                            });
+                        }
+                        x += 1;
+                    }
+                    frame.changed.push((y, cells));
+                    row.set_dirty(false).map_err(e)?;
+                }
+                y += 1;
+            }
+        }
+        snapshot.set_dirty(Dirty::Clean).map_err(e)?;
+        Ok(Some(frame))
+    }
+
+    pub fn set_focused(&mut self, focused: bool) {
+        if self.focused == focused {
+            return;
+        }
+        self.focused = focused;
+        self.needs_frame = true;
+        if self.mode(Mode::FOCUS_EVENT) {
+            let event = if focused {
+                focus::Event::Gained
+            } else {
+                focus::Event::Lost
+            };
+            let mut buf = [0u8; 8];
+            if let Ok(n) = event.encode(&mut buf) {
+                self.backend.write(&buf[..n]);
+            }
+        }
+    }
+
+    fn scroll_to_bottom(&mut self) {
+        self.term.scroll_viewport(ScrollViewport::Bottom);
+        self.needs_frame = true;
+    }
+
+    pub fn key(&mut self, input: &KeyInput) {
+        self.key_enc.set_options_from_terminal(&self.term);
+        self.key_enc.set_macos_option_as_alt(if self.option_as_alt {
+            key::OptionAsAlt::True
+        } else {
+            key::OptionAsAlt::False
+        });
+        self.key_ev
+            .set_action(input.action)
+            .set_key(input.key)
+            .set_mods(input.mods)
+            .set_consumed_mods(input.consumed_mods)
+            .set_composing(false)
+            .set_utf8(input.text.as_deref())
+            .set_unshifted_codepoint(input.unshifted.unwrap_or('\0'));
+
+        let mut out = Vec::with_capacity(32);
+        match self.key_enc.encode_to_vec(&self.key_ev, &mut out) {
+            Ok(()) => {
+                // A modifier on its own (Cmd on the way to Cmd+C, say) is
+                // not typing, even when the program asks to hear about it.
+                let typing = input.action != KeyAction::Release && !is_modifier(input.key);
+                if !out.is_empty() && typing {
+                    // Typing dismisses a selection, as in other terminals.
+                    self.clear_selection();
+                }
+                if !out.is_empty() {
+                    if typing {
+                        self.scroll_to_bottom();
+                    }
+                    self.backend.write(&out);
+                }
+            }
+            Err(e) => log::warn!("key encode failed: {e}"),
+        }
+    }
+
+    /// Committed text from an input method.
+    pub fn text(&mut self, text: &str) {
+        self.clear_selection();
+        self.scroll_to_bottom();
+        self.backend.write(text.as_bytes());
+    }
+
+    /// Put text at the program's cursor without any chance of submitting
+    /// it: used for canned prompts, where Enter stays with the user.
+    pub fn insert(&mut self, text: &str) {
+        if self.mode(Mode::BRACKETED_PASTE) {
+            // The program takes a paste as text, line breaks and all.
+            self.paste(text);
+        } else {
+            // Without that, a line break would arrive as Enter.
+            let flat: String = text
+                .chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
+            self.paste(flat.trim_end());
+        }
+    }
+
+    pub fn paste(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.clear_selection();
+        let bracketed = self.mode(Mode::BRACKETED_PASTE);
+        let mut data = text.as_bytes().to_vec();
+        let mut buf = vec![0u8; data.len() + 16];
+        let written = match paste::encode(&mut data, bracketed, &mut buf) {
+            Ok(n) => Ok(n),
+            Err(libghostty_vt::Error::OutOfSpace { required }) => {
+                buf.resize(required.max(data.len() * 2 + 16), 0);
+                data.copy_from_slice(text.as_bytes());
+                paste::encode(&mut data, bracketed, &mut buf)
+            }
+            Err(e) => Err(e),
+        };
+        match written {
+            Ok(n) => {
+                self.scroll_to_bottom();
+                self.backend.write(&buf[..n]);
+            }
+            Err(e) => log::warn!("paste encode failed: {e}"),
+        }
+    }
+
+    fn encoder_size(&self) -> mouse::EncoderSize {
+        let g = self.grid;
+        mouse::EncoderSize {
+            screen_width: u32::from(g.cols) * g.cell_w + 2 * g.pad,
+            screen_height: u32::from(g.rows) * g.cell_h + 2 * g.pad,
+            cell_width: g.cell_w,
+            cell_height: g.cell_h,
+            padding_top: g.pad,
+            padding_bottom: g.pad,
+            padding_right: g.pad,
+            padding_left: g.pad,
+        }
+    }
+
+    fn encode_mouse(&mut self, input: MouseInput) {
+        let size = self.encoder_size();
+        self.mouse_enc
+            .set_options_from_terminal(&self.term)
+            .set_size(size)
+            .set_any_button_pressed(self.buttons_down > 0)
+            .set_track_last_cell(true);
+        self.mouse_ev
+            .set_action(input.action)
+            .set_button(input.button)
+            .set_mods(input.mods)
+            .set_position(mouse::Position {
+                x: input.x,
+                y: input.y,
+            });
+        let mut out = Vec::with_capacity(16);
+        match self.mouse_enc.encode_to_vec(&self.mouse_ev, &mut out) {
+            Ok(()) => self.backend.write(&out),
+            Err(e) => log::warn!("mouse encode failed: {e}"),
+        }
+    }
+
+    // ---- selection ------------------------------------------------------
+
+    /// The grid cell under a point in the terminal's texture.
+    fn cell_at(&self, x: f32, y: f32) -> PointCoordinate {
+        let g = self.grid;
+        let col = ((x - g.pad as f32) / g.cell_w as f32).floor();
+        let row = ((y - g.pad as f32) / g.cell_h as f32).floor();
+        PointCoordinate {
+            x: col.clamp(0.0, f32::from(g.cols - 1)) as u16,
+            y: row.clamp(0.0, f32::from(g.rows - 1)) as u32,
+        }
+    }
+
+    fn selection_changed(&mut self, selected: bool) {
+        self.selected = selected;
+        self.selected_text = None;
+        self.needs_frame = true;
+        self.force_full = true;
+    }
+
+    /// A press that starts a selection: one click places the anchor, two
+    /// select a word, three a line.
+    pub fn select_press(&mut self, x: f32, y: f32) {
+        let at = self.cell_at(x, y);
+        let result = (|| {
+            let cell = self.term.grid_ref(Point::Viewport(at))?;
+            self.press_ev
+                .set_position(f64::from(x), f64::from(y))?
+                .set_time(self.started.elapsed())?
+                .set_repeat_interval(Duration::from_millis(500))?
+                .set_repeat_distance(f64::from(self.grid.cell_w))?;
+            let selection = self.press_ev.apply(&mut self.gesture, &self.term, cell)?;
+            self.term.set_selection(selection.as_ref())?;
+            Ok::<bool, libghostty_vt::Error>(selection.is_some())
+        })();
+        match result {
+            Ok(selected) => self.selection_changed(selected),
+            Err(e) => log::warn!("selection press failed: {e}"),
+        }
+    }
+
+    /// The pointer moved with the button held.
+    pub fn select_drag(&mut self, x: f32, y: f32) {
+        let at = self.cell_at(x, y);
+        let g = self.grid;
+        let geometry = Geometry {
+            columns: u32::from(g.cols),
+            cell_width: g.cell_w,
+            padding_left: g.pad,
+            screen_height: u32::from(g.rows) * g.cell_h + 2 * g.pad,
+        };
+        let result = (|| {
+            let cell = self.term.grid_ref(Point::Viewport(at))?;
+            self.drag_ev.set_position(f64::from(x), f64::from(y))?;
+            let selection = self
+                .drag_ev
+                .apply(&mut self.gesture, &self.term, cell, geometry)?;
+            if selection.is_some() {
+                self.term.set_selection(selection.as_ref())?;
+            }
+            Ok::<bool, libghostty_vt::Error>(selection.is_some())
+        })();
+        match result {
+            Ok(true) => self.selection_changed(true),
+            // Dragged back to where it started: nothing is selected now.
+            Ok(false) => self.clear_selection(),
+            Err(e) => log::warn!("selection drag failed: {e}"),
+        }
+    }
+
+    pub fn select_release(&mut self, x: f32, y: f32) {
+        let at = self.cell_at(x, y);
+        let result = (|| {
+            let cell = self.term.grid_ref(Point::Viewport(at))?;
+            self.release_ev
+                .apply(&mut self.gesture, &self.term, Some(cell))
+        })();
+        if let Err(e) = result {
+            log::warn!("selection release failed: {e}");
+        }
+        self.selected_text = self.selection_text();
+    }
+
+    pub fn clear_selection(&mut self) {
+        if self.selected {
+            if let Err(e) = self.term.set_selection(None) {
+                log::warn!("could not clear selection: {e}");
+            }
+            self.gesture.reset(&self.term);
+            self.selection_changed(false);
+        }
+    }
+
+    /// The selected text, with wrapped lines rejoined and trailing blanks
+    /// removed.
+    pub fn selection_text(&self) -> Option<String> {
+        if !self.selected {
+            return None;
+        }
+        let options = selection::FormatOptions::new()
+            .with_emit_format(fmt::Format::Plain)
+            .with_unwrap(true)
+            .with_trim(true);
+        match self.term.format_selection_alloc(None, options) {
+            Ok(Some(bytes)) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+            Ok(None) => None,
+            Err(e) => {
+                log::warn!("could not read selection: {e}");
+                None
+            }
+        }
+    }
+
+    /// Whether the running program asked for mouse events.
+    pub fn wants_mouse(&self) -> bool {
+        self.term.is_mouse_tracking().unwrap_or(false)
+    }
+
+    /// Forward a mouse event. Returns false if the program is not tracking
+    /// the mouse, in which case the event is ours to interpret.
+    pub fn mouse(&mut self, input: MouseInput) -> bool {
+        // A release always ends a press, even if the program stopped
+        // tracking the mouse in between.
+        if input.action == MouseAction::Release {
+            self.buttons_down = self.buttons_down.saturating_sub(1);
+        }
+        if !self.wants_mouse() {
+            return false;
+        }
+        if input.action == MouseAction::Press {
+            self.buttons_down = self.buttons_down.saturating_add(1);
+        }
+        self.encode_mouse(input);
+        true
+    }
+
+    /// Scroll by whole lines; positive is towards the bottom.
+    pub fn scroll(&mut self, lines: i32, x: f32, y: f32, mods: Mods) {
+        if lines == 0 {
+            return;
+        }
+        if self.wants_mouse() {
+            let button = if lines < 0 {
+                MouseButton::Four
+            } else {
+                MouseButton::Five
+            };
+            for _ in 0..lines.unsigned_abs().min(20) {
+                self.encode_mouse(MouseInput {
+                    action: MouseAction::Press,
+                    button: Some(button),
+                    mods,
+                    x,
+                    y,
+                });
+            }
+        } else if self
+            .term
+            .active_screen()
+            .is_ok_and(|s| s == Screen::Alternate)
+            && self.mode(Mode::ALT_SCROLL)
+        {
+            // Full-screen programs without mouse support get arrow keys.
+            let seq: &[u8] = match (lines < 0, self.mode(Mode::DECCKM)) {
+                (true, false) => b"\x1b[A",
+                (true, true) => b"\x1bOA",
+                (false, false) => b"\x1b[B",
+                (false, true) => b"\x1bOB",
+            };
+            for _ in 0..lines.unsigned_abs().min(20) {
+                self.backend.write(seq);
+            }
+        } else {
+            self.term
+                .scroll_viewport(ScrollViewport::Delta(lines as isize));
+            self.needs_frame = true;
+        }
+    }
+}

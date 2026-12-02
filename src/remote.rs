@@ -1,0 +1,1564 @@
+//! Sessions on other machines.
+//!
+//! A remote session's program runs under `hexcode-agent` on the far machine
+//! and keeps running whatever happens to the network. This module is the
+//! near end: it runs `ssh`, speaks the agent protocol over it, and when the
+//! connection drops it reconnects and resumes from the exact byte it had
+//! reached, so the terminal on screen never loses or repeats anything.
+
+use std::{
+    collections::VecDeque,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+use crate::{
+    dirs::Listing,
+    history,
+    protocol::{self, Frame, Hello, RemoteSpec, Size},
+    pty::Waker,
+};
+
+/// A machine reachable over SSH.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine {
+    /// Short name shown in the interface.
+    pub name: String,
+    /// What to give `ssh`: a host alias or `user@host`.
+    pub host: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    /// First connection in progress.
+    Connecting,
+    Connected,
+    /// The connection dropped; the session carries on remotely while we
+    /// try to get back to it.
+    Reconnecting,
+}
+
+/// Session output handed to the terminal.
+pub struct Chunk {
+    pub data: Vec<u8>,
+    /// This is a replay of output from before the connection was made. The
+    /// program is not waiting for answers to anything in it.
+    pub replay: bool,
+}
+
+/// Delay before each reconnection attempt, growing to the last value.
+const BACKOFF: &[Duration] = &[
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+];
+/// How long to wait for the agent to answer once ssh is running.
+const WELCOME_DEADLINE: Duration = Duration::from_secs(20);
+/// Unread output beyond which no more is taken from the connection.
+const HIGH_WATER: usize = 8 * 1024 * 1024;
+/// Largest piece of input sent in one frame.
+const INPUT_FRAME: usize = 64 * 1024;
+/// Delays between attempts to end a remote session, about ten minutes in
+/// all. After that it is left for the next launch.
+const KILL_RETRIES: &[u64] = &[0, 1, 2, 4, 8, 15, 30, 60, 120, 180, 180];
+
+struct Shared {
+    output: Mutex<VecDeque<Chunk>>,
+    /// Bytes waiting in `output`.
+    pending: AtomicUsize,
+    hooks: Mutex<Vec<(Duration, String)>>,
+    state: AtomicU8,
+    /// The session ended; holds its exit code if known.
+    exit: Mutex<Option<Option<u32>>>,
+    eof: AtomicBool,
+    /// Why the connection is down, for display.
+    problem: Mutex<Option<String>>,
+    /// The link was dropped; background threads should stop.
+    closed: AtomicBool,
+    /// Connection problems already written into the terminal.
+    noted: Mutex<Vec<String>>,
+    /// The app is going away but the session is to carry on, to be
+    /// rejoined by the next run.
+    detached: AtomicBool,
+    /// The first connection found the program newly started by it.
+    fresh: AtomicBool,
+    /// Whether the worker has finished, and whether the link's end was
+    /// counted among the endings a quitting app waits for.
+    ending: Mutex<(bool, bool)>,
+}
+
+enum Message {
+    Input(Vec<u8>),
+    Resize(Size),
+    Close,
+    Frame(u64, Frame),
+    /// The connection with this number ended.
+    Ended(u64),
+}
+
+/// The near end of a remote session.
+pub struct RemoteLink {
+    shared: Arc<Shared>,
+    messages: Sender<Message>,
+    id: String,
+    host: String,
+    pending: Option<PathBuf>,
+}
+
+fn ssh_command(ssh: &Path, host: &str) -> Command {
+    let mut command = Command::new(ssh);
+    command.args([
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        // Notice a dead connection within about ten seconds.
+        "-o",
+        "ServerAliveInterval=5",
+        "-o",
+        "ServerAliveCountMax=2",
+        // A connection of our own: a shared one would ignore the settings
+        // above, and ending ours could take other sessions with it.
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        // Whatever the host is called, it is a host and not an option.
+        "--",
+        host,
+    ]);
+    command
+}
+
+/// Longest a question put to another machine may go unanswered.
+const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
+
+/// Run a command to its end and collect what it printed, giving up on one
+/// that has not finished in time: a machine that accepts the connection
+/// and then says nothing must not hold a thread, and what waits on it, for
+/// ever.
+fn output_within(mut command: Command, limit: Duration) -> Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("run ssh")?;
+    fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+        let (done, all) = mpsc::channel();
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_end(&mut text);
+            }
+            let _ = done.send(text);
+        });
+        all
+    }
+    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let began = Instant::now();
+    let status = loop {
+        match child.try_wait().context("wait for ssh")? {
+            Some(status) => break status,
+            None if began.elapsed() > limit => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("no answer in {} seconds", limit.as_secs());
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    // What it printed is there to be read once it has gone. If something
+    // it started still holds the pipe open, the end of that is not waited
+    // for: nothing is better than never.
+    let grace = Duration::from_secs(2);
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.recv_timeout(grace).unwrap_or_default(),
+        stderr: stderr.recv_timeout(grace).unwrap_or_default(),
+    })
+}
+
+/// Run a script with `sh` on the far machine, whatever the login shell.
+fn remote_sh(ssh: &Path, host: &str, script: &str) -> Command {
+    let mut command = ssh_command(ssh, host);
+    command.arg(format!("sh -c {}", protocol::sh_quote(script)));
+    command
+}
+
+/// The agent program to install on other machines: this program itself,
+/// which acts as the agent when run under the agent's name.
+pub struct Agent {
+    /// The program, exactly as it was when read. What is uploaded is this
+    /// and nothing else, so the tag below always describes it, whatever
+    /// happens to the file on disk while the app runs.
+    bytes: Vec<u8>,
+    /// A tag for this build.
+    version: String,
+}
+
+static AGENT: Mutex<Option<std::sync::Arc<Agent>>> = Mutex::new(None);
+
+/// Read this program into memory, to install on other machines later. Done
+/// as the app starts, before the file can be replaced by a newer build, and
+/// off the main thread: it is a few megabytes.
+pub fn prepare_agent() {
+    thread::spawn(|| {
+        let _ = local_agent();
+    });
+}
+
+fn local_agent() -> Result<std::sync::Arc<Agent>> {
+    let mut slot = AGENT
+        .lock()
+        .map_err(|_| anyhow!("the agent could not be read"))?;
+    if let Some(agent) = &*slot {
+        return Ok(agent.clone());
+    }
+    // A failure is not remembered: the next call tries again.
+    let path = std::env::current_exe().context("locate this program")?;
+    // In an app bundle the program's signature is bound to the bundle, and
+    // a copy of it taken out is not allowed to run. The bundle carries a
+    // second copy signed to stand alone, for sending to other machines.
+    let standalone = path.with_file_name("hexcode-agent");
+    let path = if standalone.is_file() {
+        standalone
+    } else {
+        path
+    };
+    let bytes = std::fs::read(&path)
+        .with_context(|| format!("read this program ({}) to install it", path.display()))?;
+    // FNV-1a: only to tell one build of the agent from another.
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    });
+    let agent = std::sync::Arc::new(Agent {
+        bytes,
+        version: format!("{hash:016x}"),
+    });
+    *slot = Some(agent.clone());
+    Ok(agent)
+}
+
+/// Shell text that names the agent on the remote machine.
+fn remote_agent() -> Result<String> {
+    let version = &local_agent()?.version;
+    Ok(format!(
+        "\"$HOME/.local/share/hexcode/hexcode-agent-{version}\""
+    ))
+}
+
+/// Longest an install may take before it is given up on.
+const INSTALL_DEADLINE: Duration = Duration::from_secs(300);
+/// A host that took the agent this recently is not sent it again: several
+/// sessions opening at once each ask.
+const INSTALL_FRESH: Duration = Duration::from_secs(20);
+
+/// One install per machine at a time, and when each last succeeded.
+type InstallSlot = std::sync::Arc<Mutex<Option<Instant>>>;
+
+fn install_slot(host: &str) -> InstallSlot {
+    static SLOTS: Mutex<Vec<(String, InstallSlot)>> = Mutex::new(Vec::new());
+    let mut slots = SLOTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((_, slot)) = slots.iter().find(|(h, _)| h == host) {
+        return slot.clone();
+    }
+    let slot = std::sync::Arc::new(Mutex::new(None));
+    slots.push((host.to_owned(), slot.clone()));
+    slot
+}
+
+/// Copy the agent to a machine that does not have this build of it.
+///
+/// The upload goes to a name of its own and is moved into place only if it
+/// arrived whole, so a dropped connection or two sessions installing at
+/// once can never leave a damaged program under the real name. `cancel`
+/// abandons the upload (the session that wanted it was closed).
+fn install_agent(ssh: &Path, host: &str, cancel: Option<&AtomicBool>) -> Result<()> {
+    let agent = local_agent()?;
+    let slot = install_slot(host);
+    // One at a time per machine; while waiting for a turn, notice if the
+    // session that wanted it has been closed.
+    let mut last = loop {
+        match slot.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) {
+                    bail!("the install on {host} was abandoned");
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    };
+    if last.is_some_and(|at| at.elapsed() < INSTALL_FRESH) {
+        // Another session installed it while this one waited its turn.
+        return Ok(());
+    }
+    let size = agent.bytes.len();
+    let name = remote_agent()?;
+    let script = format!(
+        "d=\"$HOME/.local/share/hexcode\"; t=\"$d/.upload.$$\"; \
+         st=\"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}\"; mkdir -p \"$d\" && cat > \"$t\" || \
+         {{ echo 'could not write the upload' >&2; rm -f \"$t\"; exit 1; }}; \
+         [ \"$(wc -c < \"$t\" | tr -d ' ')\" = {size} ] || \
+         {{ echo 'the upload was cut short' >&2; rm -f \"$t\"; exit 1; }}; \
+         chmod 755 \"$t\" && mv -f \"$t\" {name}; s=$?; rm -f \"$t\"; \
+         find \"$d\" -name '.upload.*' -mmin +60 -delete; \
+         [ $s = 0 ] && find \"$d\" -name 'hexcode-agent-*' -mtime +7 | while read -r f; do \
+         {{ cat \"$st\"/*.settings.json \"$st\"/*.plist; ls -l \"$st\"; }} 2>/dev/null \
+         | grep -qF \"$(basename \"$f\")\" || rm -f \"$f\"; done; exit $s"
+    );
+    let mut child = remote_sh(ssh, host, &script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("run ssh")?;
+    // Feed it the program from memory; a stalled connection blocks this
+    // thread, not the wait below.
+    let feeder = child.stdin.take().map(|mut stdin| {
+        let agent = agent.clone();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&agent.bytes);
+        })
+    });
+    let stderr = child.stderr.take().map(|mut stderr| {
+        thread::spawn(move || {
+            let mut text = String::new();
+            let _ = stderr.by_ref().take(64 * 1024).read_to_string(&mut text);
+            text
+        })
+    });
+    let began = Instant::now();
+    let status = loop {
+        match child.try_wait().context("wait for ssh")? {
+            Some(status) => break Some(status),
+            None if began.elapsed() > INSTALL_DEADLINE
+                || cancel.is_some_and(|c| c.load(Ordering::SeqCst)) =>
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            None => thread::sleep(Duration::from_millis(40)),
+        }
+    };
+    drop(feeder);
+    let reason = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    let reason = if reason.trim().is_empty() {
+        String::new()
+    } else {
+        explain(&reason, host, status.and_then(|s| s.code()) == Some(255))
+    };
+    match status {
+        Some(status) if status.success() => {
+            *last = Some(Instant::now());
+            Ok(())
+        }
+        None if cancel.is_some_and(|c| c.load(Ordering::SeqCst)) => {
+            bail!("the install on {host} was abandoned")
+        }
+        None => bail!("installing the agent on {host} took too long"),
+        Some(_) if reason.is_empty() => bail!("could not install the agent on {host}"),
+        Some(_) => bail!("could not install the agent on {host}: {reason}"),
+    }
+}
+
+/// Why ssh could not reach a machine, said so that the next step is plain.
+/// `said` is what ssh printed; its last line is the reason. The usual
+/// reasons on a machine never connected to before each have one thing to
+/// do about them, and that is said in place of ssh's own words.
+pub fn explain(said: &str, host: &str, ssh_failed: bool) -> String {
+    let last = clean_line(
+        said.lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or(""),
+    );
+    // It ends up in a title and a line of the terminal.
+    let last: String = last.chars().take(200).collect();
+    // Only what ssh itself says counts, and only when it was ssh that
+    // failed: the same words from a command run on the other machine, or
+    // in a greeting printed on the way in, mean something else.
+    if ssh_failed {
+        let lines = || said.lines().map(str::trim);
+        let ssh_says = |part: &str| lines().any(|l| l.starts_with("ssh:") && l.contains(part));
+        if lines().any(|l| l.starts_with("Host key verification failed")) {
+            return if said.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") {
+                format!("{host} is not the machine it was: check it, then `ssh-keygen -R` its name")
+            } else {
+                format!("unknown host key: run `ssh {host}` in a terminal once, answer yes")
+            };
+        }
+        if lines().any(|l| l.contains("Permission denied (")) {
+            return format!("no key login yet: run `ssh-copy-id {host}` in a terminal");
+        }
+        if ssh_says("Connection refused") {
+            return "Remote Login is off there (System Settings > General > Sharing)".to_owned();
+        }
+        if ssh_says("Could not resolve hostname") {
+            return "no machine of that name was found".to_owned();
+        }
+        if [
+            "timed out",
+            "No route to host",
+            "Host is down",
+            "Network is unreachable",
+        ]
+        .iter()
+        .any(|part| ssh_says(part))
+        {
+            return "no answer: is it awake and on this network?".to_owned();
+        }
+    }
+    if last.is_empty() {
+        "ssh failed".to_owned()
+    } else {
+        last
+    }
+}
+
+/// A line of text from another machine, safe to show: no control
+/// characters, which in a terminal could do anything from retitling the
+/// window to writing to the clipboard.
+fn clean_line(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+/// The build of the agent this app installs on other machines.
+pub fn agent_version() -> Option<String> {
+    local_agent().ok().map(|agent| agent.version.clone())
+}
+
+/// Install (or reinstall) this app's agent on a machine.
+pub fn update_agent(ssh: &Path, host: &str) -> Result<()> {
+    // Asked for by hand: send it even if it was sent a moment ago.
+    *install_slot(host)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    install_agent(ssh, host, None)
+}
+
+/// What `uname -sm` prints on the kind of machine this app was built for.
+const OUR_KIND: &str = if cfg!(target_arch = "aarch64") {
+    "Darwin arm64"
+} else {
+    "Darwin x86_64"
+};
+
+/// How long to wait before sending the agent again to a machine it would
+/// not run on after two tries.
+const REINSTALL_AFTER: Duration = Duration::from_secs(15 * 60);
+
+/// What a machine said about itself when asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Probe {
+    /// Whether the agent this app would install is already there, whole.
+    pub current: bool,
+    /// The build of the newest agent on the machine, if it has one.
+    pub installed: Option<String>,
+    /// Sessions running under an agent there, whoever started them.
+    pub sessions: u32,
+    /// For example "macOS 15.5 arm64".
+    pub system: String,
+    /// The machine is of a kind this app's agent can run on at all.
+    pub supported: bool,
+    /// How long the machine took to answer.
+    pub took: Duration,
+}
+
+impl Probe {
+    /// Read the answer to the question `probe` asks.
+    fn parse(output: &str, version: &str) -> Option<Self> {
+        // A login shell may have printed a greeting first.
+        let mut lines = output.lines().skip_while(|l| *l != "hexcode-probe");
+        lines.next()?;
+        let mut probe = Self::default();
+        let (mut os, mut arch) = (String::new(), String::new());
+        for line in lines {
+            let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+            let value = value.trim();
+            match key {
+                "current" => probe.current = true,
+                "sessions" => probe.sessions = value.parse().unwrap_or(0),
+                "os" => os = value.to_owned(),
+                // The agent is this very program: it runs only on the kind
+                // of machine the app itself was built for.
+                "kind" => probe.supported = value == OUR_KIND,
+                "arch" => arch = value.to_owned(),
+                // Listed newest first; the first agent named is the newest.
+                "file" if probe.installed.is_none() => {
+                    probe.installed = value
+                        .strip_prefix("hexcode-agent-")
+                        .filter(|v| v.len() == 16 && v.chars().all(|c| c.is_ascii_hexdigit()))
+                        .map(str::to_owned);
+                }
+                _ => {}
+            }
+        }
+        if probe.current {
+            probe.installed = Some(version.to_owned());
+        }
+        probe.system = format!("{os} {arch}").trim().to_owned();
+        Some(probe)
+    }
+}
+
+/// Ask a machine whether it can be reached and which agent it has.
+pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
+    let agent = local_agent()?;
+    let (version, size) = (&agent.version, agent.bytes.len());
+    let script = format!(
+        "d=\"$HOME/.local/share/hexcode\"; f=\"$d/hexcode-agent-{version}\"; echo hexcode-probe; \
+         v=$(sw_vers -productVersion 2>/dev/null); \
+         if [ -n \"$v\" ]; then echo \"os macOS $v\"; else echo \"os $(uname -sr)\"; fi; \
+         echo \"arch $(uname -m)\"; \
+         echo \"sessions $(pgrep -f 'hexcode-agent-[0-9a-f]+ serve' 2>/dev/null | wc -l | tr -d ' ')\"; \
+         echo \"kind $(uname -sm)\"; \
+         [ -x \"$f\" ] && [ \"$(wc -c < \"$f\" | tr -d ' ')\" = {size} ] \
+         && \"$f\" version >/dev/null 2>&1 && echo current; \
+         ls -t \"$d\" 2>/dev/null | sed 's/^/file /'; exit 0"
+    );
+    let began = Instant::now();
+    let output = output_within(remote_sh(ssh, host, &script), ANSWER_DEADLINE)?;
+    let took = began.elapsed();
+    if !output.status.success() {
+        bail!(
+            "{}",
+            explain(
+                &String::from_utf8_lossy(&output.stderr),
+                host,
+                output.status.code() == Some(255)
+            )
+        );
+    }
+    let mut probe = Probe::parse(&String::from_utf8_lossy(&output.stdout), version)
+        .ok_or_else(|| anyhow!("unexpected reply from {host}"))?;
+    probe.took = took;
+    Ok(probe)
+}
+
+/// Whether an ssh exit status says the agent is missing or will not run.
+fn agent_unusable(status: Option<i32>) -> bool {
+    // 126/127: not executable or not found. 134/137/139: it started and was
+    // killed at once, which is what a damaged or foreign binary does.
+    matches!(status, Some(126 | 127 | 134 | 137 | 139))
+}
+
+/// Run an agent command to completion, installing the agent first if the
+/// machine lacks it.
+fn agent_output(ssh: &Path, host: &str, arguments: &str) -> Result<Vec<u8>> {
+    let agent = remote_agent()?;
+    for attempt in 0..2 {
+        let output = output_within(
+            remote_sh(ssh, host, &format!("exec {agent} {arguments}")),
+            ANSWER_DEADLINE,
+        )?;
+        match output.status.code() {
+            Some(0) => return Ok(output.stdout),
+            status if agent_unusable(status) && attempt == 0 => install_agent(ssh, host, None)?,
+            code => bail!(
+                "{}",
+                explain(
+                    &String::from_utf8_lossy(&output.stderr),
+                    host,
+                    code == Some(255)
+                )
+            ),
+        }
+    }
+    bail!("hexcode-agent could not be run on {host}")
+}
+
+/// Ask a machine what directories it has to offer for a new session.
+pub fn list_directories(ssh: &Path, host: &str, roots: &[String]) -> Result<Listing> {
+    let roots = serde_json::to_string(roots).unwrap_or_else(|_| "[]".to_owned());
+    let output = agent_output(
+        ssh,
+        host,
+        &format!("list-dirs {}", protocol::to_hex(roots.as_bytes())),
+    )?;
+    Listing::from_json(last_line(&output)).ok_or_else(|| anyhow!("unexpected reply from {host}"))
+}
+
+/// The last line of what an agent printed: a login shell may have printed
+/// a greeting first.
+fn last_line(output: &[u8]) -> &[u8] {
+    output
+        .rsplit(|b| *b == b'\n')
+        .find(|l| !l.is_empty())
+        .unwrap_or(&[])
+}
+
+/// Run the agent's listing of past conversations: of a project, or of
+/// the projects themselves when none is named.
+fn history_reply(ssh: &Path, host: &str, project: &str) -> Result<Vec<u8>> {
+    agent_output(
+        ssh,
+        host,
+        &format!("list-history {}", protocol::to_hex(project.as_bytes())),
+    )
+}
+
+/// Ask a machine which projects it has past conversations for.
+pub fn list_projects(ssh: &Path, host: &str) -> Result<Vec<history::Project>> {
+    let output = history_reply(ssh, host, "")?;
+    history::projects_from_json(last_line(&output))
+        .ok_or_else(|| anyhow!("unexpected reply from {host}"))
+}
+
+/// Ask a machine for a project's past conversations.
+pub fn list_conversations(
+    ssh: &Path,
+    host: &str,
+    project: &str,
+) -> Result<Vec<history::Conversation>> {
+    let output = history_reply(ssh, host, project)?;
+    history::conversations_from_json(last_line(&output))
+        .ok_or_else(|| anyhow!("unexpected reply from {host}"))
+}
+
+/// A short, unique name for a session on the remote machine.
+fn new_session_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let unique = nanos
+        ^ (u64::from(std::process::id()) << 32)
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    format!("{unique:016x}")
+}
+
+// ---- ending sessions -------------------------------------------------------
+//
+// Closing a remote session means telling its agent to stop the program. If
+// that cannot be confirmed (the network is down, the app is quitting) the
+// program would run on unattended, so the request is retried in the
+// background and, failing that, remembered in a file and sent at the next
+// launch.
+
+/// Attempts in progress, so the app can wait for them briefly at exit.
+static ENDING: AtomicUsize = AtomicUsize::new(0);
+static PENDING_FILE: Mutex<()> = Mutex::new(());
+
+fn edit_pending(file: &Path, change: impl FnOnce(&mut Vec<(String, String)>)) {
+    let Ok(_guard) = PENDING_FILE.lock() else {
+        return;
+    };
+    let mut entries = read_pending(file);
+    change(&mut entries);
+    if entries.is_empty() {
+        let _ = std::fs::remove_file(file);
+        return;
+    }
+    let list: Vec<Value> = entries
+        .iter()
+        .map(|(host, id)| json!({ "host": host, "id": id }))
+        .collect();
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    // Written whole or not at all: a half-written list would forget
+    // every session still to be ended.
+    let partial = file.with_extension(format!("json.{}.tmp", std::process::id()));
+    let written = std::fs::write(&partial, Value::Array(list).to_string())
+        .and_then(|()| std::fs::rename(&partial, file));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&partial);
+        log::warn!("could not record a remote session to end later: {e}");
+    }
+}
+
+fn read_pending(file: &Path) -> Vec<(String, String)> {
+    let Some(Value::Array(list)) = std::fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|e| {
+            Some((
+                e.get("host")?.as_str()?.to_owned(),
+                e.get("id")?.as_str()?.to_owned(),
+            ))
+        })
+        // Both end up in a command line: only what a host and a session
+        // name can look like.
+        .filter(|(host, id)| {
+            !host.is_empty()
+                && !host.starts_with('-')
+                && !id.is_empty()
+                && id.len() <= 64
+                && id.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .collect()
+}
+
+/// Tell the agent to end a session. True once the far side has confirmed
+/// (or the session turns out to be gone already).
+fn end_once(ssh: &Path, host: &str, id: &str) -> bool {
+    let Ok(agent) = remote_agent() else {
+        return false;
+    };
+    // The agent is tied to this build of the app, and the machine may only
+    // have an older one. If ours will not run there, say whether the
+    // session is still around (75) or not (3) rather than leaving that to
+    // be guessed: guessing "gone" would leave it running unattended.
+    let script = format!(
+        "{agent} attach --id {id}; s=$?; case $s in 126|127|134|137|139) \
+         [ -S \"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}/{id}.sock\" ] && exit 75; exit 3;; \
+         esac; exit $s"
+    );
+    for attempt in 0..2 {
+        let Ok(mut child) = remote_sh(ssh, host, &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            return false;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let hello = Frame::Hello(Hello::default());
+            let _ = hello
+                .write(&mut stdin)
+                .and_then(|()| Frame::Kill.write(&mut stdin));
+        }
+        // 0: the agent took the request and hung up. 3: no such session
+        // any more.
+        match child.wait().ok().and_then(|s| s.code()) {
+            Some(0 | 3) => return true,
+            // Still running, and nothing there to end it with: install
+            // this build's agent and ask again.
+            Some(75) if attempt == 0 => {
+                if install_agent(ssh, host, None).is_err() {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// End a session on another machine, retrying until it is confirmed.
+fn end_session(ssh: PathBuf, host: String, id: String, pending: Option<PathBuf>) -> bool {
+    if let Some(file) = &pending {
+        edit_pending(file, |entries| {
+            if !entries.iter().any(|(h, i)| *h == host && *i == id) {
+                entries.push((host.clone(), id.clone()));
+            }
+        });
+    }
+    ENDING.fetch_add(1, Ordering::SeqCst);
+    let mut ended = false;
+    for delay in KILL_RETRIES {
+        thread::sleep(Duration::from_secs(*delay));
+        if end_once(&ssh, &host, &id) {
+            if let Some(file) = &pending {
+                edit_pending(file, |entries| {
+                    entries.retain(|(h, i)| !(*h == host && *i == id))
+                });
+            }
+            ended = true;
+            break;
+        }
+    }
+    ENDING.fetch_sub(1, Ordering::SeqCst);
+    ended
+}
+
+/// End a session that no link is attached to (one remembered from an
+/// earlier run that is not wanted back).
+pub fn end_detached(ssh: &Path, host: &str, id: &str, pending: Option<PathBuf>) {
+    let (ssh, host, id) = (ssh.to_owned(), host.to_owned(), id.to_owned());
+    thread::spawn(move || {
+        end_session(ssh, host, id, pending);
+    });
+}
+
+/// End the sessions a previous run could not confirm ending.
+pub fn end_leftover_sessions(ssh: &Path, pending: &Path) {
+    for (host, id) in read_pending(pending) {
+        let (ssh, pending) = (ssh.to_owned(), Some(pending.to_owned()));
+        thread::spawn(move || {
+            end_session(ssh, host, id, pending);
+        });
+    }
+}
+
+/// Give sessions that are being ended a moment to finish, at exit.
+pub fn wait_for_endings(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while ENDING.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
+// ---- the link --------------------------------------------------------------
+
+impl RemoteLink {
+    /// Start a session on `machine` and keep a connection to it. `pending`
+    /// is where a session that could not be confirmed ended is recorded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(
+        ssh: PathBuf,
+        machine: &Machine,
+        spec: RemoteSpec,
+        waker: Waker,
+        pending: Option<PathBuf>,
+        rejoin: Option<String>,
+        keep: bool,
+        join_only: bool,
+    ) -> Self {
+        // A session from an earlier run keeps its name; if it is still
+        // running there it is rejoined, and if not it is started again.
+        let id = rejoin.unwrap_or_else(new_session_id);
+        let shared = Arc::new(Shared {
+            output: Mutex::new(VecDeque::new()),
+            pending: AtomicUsize::new(0),
+            hooks: Mutex::new(Vec::new()),
+            state: AtomicU8::new(LinkState::Connecting as u8),
+            exit: Mutex::new(None),
+            eof: AtomicBool::new(false),
+            problem: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            // A remembered session outlives its link unless it is ended on
+            // purpose: if the app dies, however it dies, the session
+            // carries on and the next run rejoins it.
+            detached: AtomicBool::new(keep),
+            noted: Mutex::new(Vec::new()),
+            fresh: AtomicBool::new(false),
+            ending: Mutex::new((false, false)),
+        });
+        let (messages, inbox) = mpsc::channel();
+        let host = machine.host.clone();
+        let done = shared.clone();
+        let link = Self {
+            shared: shared.clone(),
+            messages: messages.clone(),
+            id: id.clone(),
+            host: host.clone(),
+            pending: pending.clone(),
+        };
+        let (far, name, record) = (host.clone(), id.clone(), pending.clone());
+        let worker = move || {
+            let ended = Worker {
+                ssh,
+                host,
+                id,
+                spec,
+                token: u64::from_str_radix(&new_session_id(), 16).unwrap_or(1) | 1,
+                spawn: !join_only,
+                shared,
+                waker,
+                messages,
+                pending,
+                offset: 0,
+                hook_seq: 0,
+                live_from: 0,
+                started: false,
+                ended: false,
+            }
+            .run(&inbox);
+            // Whatever was to be done about the session has been done (or
+            // given up on): quitting need not wait for it any longer. If
+            // the link was dropped meanwhile and wrote the session down
+            // as still to be ended, and it has ended, that is struck out.
+            if let Ok(mut ending) = done.ending.lock() {
+                ending.0 = true;
+                if ending.1 {
+                    ENDING.fetch_sub(1, Ordering::SeqCst);
+                    if let (true, Some(file)) = (ended, &record) {
+                        edit_pending(file, |entries| {
+                            entries.retain(|(h, i)| !(*h == far && *i == name));
+                        });
+                    }
+                }
+            }
+        };
+        if thread::Builder::new()
+            .name("remote-link".into())
+            .spawn(worker)
+            .is_err()
+        {
+            link.shared.eof.store(true, Ordering::SeqCst);
+            // No worker will ever finish: nothing is to wait for it.
+            if let Ok(mut ending) = link.shared.ending.lock() {
+                ending.0 = true;
+            }
+        }
+        link
+    }
+
+    /// The agent's name for the session, by which a later run rejoins it.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// End the session when this link is dropped, rather than leave it
+    /// running for a later run of the app to rejoin.
+    pub fn end(&self) {
+        self.shared.detached.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether this link started the program itself, as opposed to having
+    /// joined a session that was already running.
+    pub fn spawned(&self) -> bool {
+        self.shared.fresh.load(Ordering::SeqCst)
+    }
+
+    pub fn try_read(&self) -> Option<Chunk> {
+        let chunk = self.shared.output.lock().ok()?.pop_front()?;
+        self.shared
+            .pending
+            .fetch_sub(chunk.data.len(), Ordering::SeqCst);
+        Some(chunk)
+    }
+
+    /// Input typed while the connection is down is not sent later: by the
+    /// time it arrived it could mean something else.
+    pub fn write(&self, data: &[u8]) {
+        if self.state() != LinkState::Connected {
+            return;
+        }
+        for piece in data.chunks(INPUT_FRAME) {
+            let _ = self.messages.send(Message::Input(piece.to_vec()));
+        }
+    }
+
+    pub fn resize(&self, size: Size) {
+        let _ = self.messages.send(Message::Resize(size));
+    }
+
+    pub fn is_eof(&self) -> bool {
+        self.shared.eof.load(Ordering::SeqCst) && self.shared.pending.load(Ordering::SeqCst) == 0
+    }
+
+    pub fn exit_code(&self) -> Option<u32> {
+        self.shared.exit.lock().ok().and_then(|exit| exit.flatten())
+    }
+
+    pub fn state(&self) -> LinkState {
+        match self.shared.state.load(Ordering::SeqCst) {
+            x if x == LinkState::Connected as u8 => LinkState::Connected,
+            x if x == LinkState::Reconnecting as u8 => LinkState::Reconnecting,
+            _ => LinkState::Connecting,
+        }
+    }
+
+    /// Why the connection is down, if it is and a reason is known.
+    pub fn problem(&self) -> Option<String> {
+        self.shared.problem.lock().ok().and_then(|p| p.clone())
+    }
+
+    /// Hook events received since the last call, each with how long ago it
+    /// happened on the remote machine.
+    pub fn take_hooks(&self) -> Vec<(Duration, String)> {
+        self.shared
+            .hooks
+            .lock()
+            .map(|mut h| std::mem::take(&mut *h))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for RemoteLink {
+    fn drop(&mut self) {
+        // Ends the remote session too, unless it is to be kept; the worker
+        // sees to that. It may be some seconds getting round to it (it
+        // first waits for its connection to go), and the app may quit
+        // meanwhile: so the ending is written down, and counted as under
+        // way, here and now.
+        if !self.shared.detached.load(Ordering::SeqCst)
+            && let Ok(mut ending) = self.shared.ending.lock()
+            && !ending.0
+        {
+            ending.1 = true;
+            ENDING.fetch_add(1, Ordering::SeqCst);
+            if let Some(file) = &self.pending {
+                let (host, id) = (&self.host, &self.id);
+                edit_pending(file, |entries| {
+                    if !entries.iter().any(|(h, i)| h == host && i == id) {
+                        entries.push((host.clone(), id.clone()));
+                    }
+                });
+            }
+        }
+        self.shared.closed.store(true, Ordering::SeqCst);
+        let _ = self.messages.send(Message::Close);
+    }
+}
+
+struct Worker {
+    ssh: PathBuf,
+    host: String,
+    id: String,
+    spec: RemoteSpec,
+    shared: Arc<Shared>,
+    waker: Waker,
+    messages: Sender<Message>,
+    pending: Option<PathBuf>,
+    /// Bytes of session output received so far.
+    offset: u64,
+    hook_seq: u64,
+    /// Output before this offset is a replay of the past.
+    live_from: u64,
+    /// The remote session exists; from then on it is only ever rejoined.
+    started: bool,
+    /// This link's own number (see `Hello::token`).
+    token: u64,
+    /// Whether the session may be started if it is not found running. Not
+    /// when it is being looked for at an address it was not started at:
+    /// if that is another machine, the first is still running it.
+    spawn: bool,
+    /// The remote session is known to be over.
+    ended: bool,
+}
+
+/// How one connection ended.
+enum Outcome {
+    /// Dropped; try again.
+    Lost,
+    /// The agent is missing from the machine, or will not run there.
+    NoAgent,
+    /// The session is over; stop for good.
+    Finished,
+    /// The link was closed by the app.
+    Closed,
+}
+
+impl Worker {
+    fn set_state(&self, state: LinkState) {
+        if self.shared.state.swap(state as u8, Ordering::SeqCst) != state as u8 {
+            (self.waker)();
+        }
+    }
+
+    fn set_problem(&self, problem: Option<String>) {
+        let Ok(mut slot) = self.shared.problem.lock() else {
+            return;
+        };
+        if *slot != problem {
+            slot.clone_from(&problem);
+            drop(slot);
+            // A session that has never connected has nothing on screen:
+            // say there what is wrong, not only in its title.
+            if !self.started
+                && let Some(problem) = &problem
+                && let Ok(mut noted) = self.shared.noted.lock()
+                && !noted.contains(problem)
+                && noted.len() < 4
+            {
+                // Each different reason once, and only a few: two reasons
+                // taking turns must not fill the screen.
+                noted.push(problem.clone());
+                drop(noted);
+                self.note(&format!(
+                    "hexcode: cannot connect to {} yet: {problem} (still trying)",
+                    self.host
+                ));
+            }
+            (self.waker)();
+        }
+    }
+
+    fn push(&self, data: Vec<u8>, replay: bool) {
+        if data.is_empty() {
+            return;
+        }
+        if let Ok(mut output) = self.shared.output.lock() {
+            let was_empty = output.is_empty();
+            self.shared.pending.fetch_add(data.len(), Ordering::SeqCst);
+            output.push_back(Chunk { data, replay });
+            drop(output);
+            if was_empty {
+                (self.waker)();
+            }
+        }
+    }
+
+    /// Put a line of our own into the session's output.
+    fn note(&self, text: &str) {
+        // CAN first: it abandons any control sequence the output stopped in
+        // the middle of.
+        let text = clean_line(text);
+        self.push(
+            format!("\x18\x1b[0m\r\n\x1b[2m[{text}]\x1b[0m\r\n").into_bytes(),
+            true,
+        );
+    }
+
+    fn finish(&mut self, code: Option<u32>) {
+        self.ended = true;
+        if let Ok(mut exit) = self.shared.exit.lock() {
+            *exit = Some(code);
+        }
+        self.shared.eof.store(true, Ordering::SeqCst);
+        // Over, not on its way back.
+        self.shared
+            .state
+            .store(LinkState::Connected as u8, Ordering::SeqCst);
+        (self.waker)();
+    }
+
+    /// Runs until the session is over or the link is closed. Returns
+    /// whether the session is known to have ended.
+    fn run(mut self, inbox: &mpsc::Receiver<Message>) -> bool {
+        let mut connection = 0u64;
+        let mut failures = 0usize;
+        let mut installs = 0u32;
+        let mut last_install: Option<Instant> = None;
+        loop {
+            connection += 1;
+            self.set_state(if self.started {
+                LinkState::Reconnecting
+            } else {
+                LinkState::Connecting
+            });
+            let began = Instant::now();
+            match self.connect(connection, inbox) {
+                Outcome::Finished => return true,
+                Outcome::Closed => return self.close(),
+                Outcome::NoAgent
+                    if installs < 2
+                        || last_install.is_none_or(|at| at.elapsed() > REINSTALL_AFTER) =>
+                {
+                    // Install it; a second time straight away in case the
+                    // first was cut short, and after that only now and
+                    // then: each try sends the whole program.
+                    let reinstalling = installs > 0;
+                    installs += 1;
+                    last_install = Some(Instant::now());
+                    if !self.started {
+                        self.note(&format!("hexcode: installing its agent on {}…", self.host));
+                    }
+                    match install_agent(&self.ssh, &self.host, Some(&self.shared.closed)) {
+                        Ok(()) if !reinstalling => continue,
+                        Ok(()) => {}
+                        Err(_) if self.shared.closed.load(Ordering::SeqCst) => return self.close(),
+                        Err(e) => self.set_problem(Some(format!("{e:#}"))),
+                    }
+                }
+                Outcome::NoAgent => self.set_problem(Some(format!(
+                    "hexcode's agent will not run on {} (a different kind of machine?)",
+                    self.host
+                ))),
+                Outcome::Lost => {}
+            }
+            if self.started {
+                self.set_state(LinkState::Reconnecting);
+            }
+            // A connection that held for a while was healthy: start the
+            // delays over.
+            if began.elapsed() > Duration::from_secs(30) {
+                failures = 0;
+            }
+            let delay = BACKOFF[failures.min(BACKOFF.len() - 1)];
+            failures += 1;
+            // While waiting, keep the window size current and notice a
+            // close; anything typed is dropped.
+            let until = Instant::now() + delay;
+            loop {
+                let left = until.saturating_duration_since(Instant::now());
+                match inbox.recv_timeout(left) {
+                    Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => {
+                        return self.close();
+                    }
+                    Ok(Message::Resize(size)) => self.spec.size = size,
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
+            }
+        }
+    }
+
+    /// The app closed the link: see that the remote session ends, however
+    /// long that takes.
+    fn close(self) -> bool {
+        if self.ended {
+            return true;
+        }
+        if self.shared.detached.load(Ordering::SeqCst) {
+            return false;
+        }
+        // Even if no connection ever got through, the session may have been
+        // started by one that died on the way back.
+        let (ssh, host, id, pending) = (self.ssh, self.host, self.id, self.pending);
+        end_session(ssh, host, id, pending)
+    }
+
+    fn spawn_ssh(&self) -> Result<Child> {
+        let agent = remote_agent()?;
+        let mut script = format!("exec {agent} attach --id {}", self.id);
+        if !self.started && self.spawn {
+            script.push_str(" --spawn ");
+            script.push_str(&protocol::to_hex(self.spec.to_json().as_bytes()));
+        }
+        remote_sh(&self.ssh, &self.host, &script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("run ssh")
+    }
+
+    /// Run one connection until it ends.
+    fn connect(&mut self, connection: u64, inbox: &mpsc::Receiver<Message>) -> Outcome {
+        let mut child = match self.spawn_ssh() {
+            Ok(child) => child,
+            Err(e) => {
+                self.set_problem(Some(format!("{e:#}")));
+                return Outcome::Lost;
+            }
+        };
+        let (Some(mut stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            return Outcome::Lost;
+        };
+
+        // Frames from the agent arrive in the same inbox as the app's own
+        // requests, so one loop handles both.
+        let frames = self.messages.clone();
+        let shared = self.shared.clone();
+        thread::spawn(move || {
+            let mut stdout = BufReader::with_capacity(256 * 1024, stdout);
+            if matches!(protocol::skip_preamble(&mut stdout), Ok(true)) {
+                while let Ok(Some(frame)) = Frame::read(&mut stdout) {
+                    // Hold off while the terminal is behind, so a flood is
+                    // slowed at its source instead of piling up here.
+                    while shared.pending.load(Ordering::SeqCst) > HIGH_WATER
+                        && !shared.closed.load(Ordering::SeqCst)
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    if frames.send(Message::Frame(connection, frame)).is_err() {
+                        return;
+                    }
+                }
+            }
+            let _ = frames.send(Message::Ended(connection));
+        });
+        let complaint = Arc::new(Mutex::new(None::<String>));
+        {
+            let complaint = complaint.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    if !line.trim().is_empty()
+                        && let Ok(mut slot) = complaint.lock()
+                    {
+                        // All of it, within reason: the line that says why
+                        // is not always the last.
+                        let said = slot.get_or_insert_with(String::new);
+                        if said.len() < 16 * 1024 {
+                            said.push_str(line.trim());
+                            said.push('\n');
+                        }
+                    }
+                }
+            });
+        }
+        // Writes go through a thread of their own: a connection that has
+        // stopped taking data must not stop this loop from seeing a close.
+        let (outgoing, to_write) = mpsc::channel::<Frame>();
+        {
+            let ended = self.messages.clone();
+            thread::spawn(move || {
+                while let Ok(frame) = to_write.recv() {
+                    if frame.write(&mut stdin).is_err() {
+                        let _ = ended.send(Message::Ended(connection));
+                        return;
+                    }
+                }
+                // Dropping stdin here tells the far side we are done.
+                let _ = stdin.flush();
+            });
+        }
+
+        let hello = Hello {
+            offset: self.offset,
+            hook_seq: self.hook_seq,
+            size: self.spec.size,
+            token: self.token,
+        };
+        let _ = outgoing.send(Frame::Hello(hello));
+        let began = Instant::now();
+        let mut welcomed = false;
+        let mut agent_said = false;
+        // Whether the agent was asked to end the session on this connection.
+        let mut outcome = Outcome::Lost;
+
+        loop {
+            let message = if welcomed {
+                inbox.recv().unwrap_or(Message::Close)
+            } else {
+                // No answer in a reasonable time is a failed connection,
+                // not something to wait on for ever.
+                let left = WELCOME_DEADLINE.saturating_sub(began.elapsed());
+                match inbox.recv_timeout(left) {
+                    Ok(message) => message,
+                    Err(RecvTimeoutError::Disconnected) => Message::Close,
+                    Err(RecvTimeoutError::Timeout) => {
+                        self.set_problem(Some(format!("no answer from {}", self.host)));
+                        agent_said = true;
+                        break;
+                    }
+                }
+            };
+            match message {
+                Message::Close => {
+                    outcome = Outcome::Closed;
+                    break;
+                }
+                Message::Input(data) => {
+                    let _ = outgoing.send(Frame::Input(data));
+                }
+                Message::Resize(size) => {
+                    self.spec.size = size;
+                    let _ = outgoing.send(Frame::Resize(size));
+                }
+                Message::Frame(from, _) | Message::Ended(from) if from != connection => {}
+                Message::Ended(_) => break,
+                Message::Frame(_, frame) => match frame {
+                    Frame::Welcome(welcome) => {
+                        if !self.started {
+                            self.shared.fresh.store(welcome.fresh, Ordering::SeqCst);
+                        }
+                        // On joining a session from its start, what the
+                        // agent no longer holds was not lost while this
+                        // link was down: it is simply older than is kept.
+                        if welcome.gap && self.started {
+                            // The agent no longer holds everything since we
+                            // were last connected. Say so in the terminal,
+                            // then carry on from what it does hold.
+                            let lost = welcome.offset.saturating_sub(self.offset);
+                            self.note(&format!(
+                                "hexcode: {} KB of earlier output was not kept while disconnected",
+                                lost.div_ceil(1024)
+                            ));
+                        }
+                        self.offset = welcome.offset;
+                        self.live_from = welcome.live_from;
+                        self.started = true;
+                        welcomed = true;
+                        self.set_problem(None);
+                        self.set_state(LinkState::Connected);
+                    }
+                    Frame::Output(mut data) => {
+                        // Split at the point where replay ends and live
+                        // output begins.
+                        let replayed = self
+                            .live_from
+                            .saturating_sub(self.offset)
+                            .min(data.len() as u64);
+                        self.offset += data.len() as u64;
+                        let live = data.split_off(replayed as usize);
+                        self.push(data, true);
+                        self.push(live, false);
+                    }
+                    Frame::Hook(notice) => {
+                        if notice.seq > self.hook_seq {
+                            self.hook_seq = notice.seq;
+                            if let Ok(mut hooks) = self.shared.hooks.lock() {
+                                hooks.push((Duration::from_millis(notice.age_ms), notice.payload));
+                            }
+                            (self.waker)();
+                        }
+                    }
+                    Frame::Exit { code } => {
+                        // Tell the agent the result arrived so it can go.
+                        let _ = outgoing.send(Frame::Kill);
+                        self.finish(code);
+                        outcome = Outcome::Finished;
+                        break;
+                    }
+                    Frame::Error(reason) => {
+                        self.set_problem(Some(reason.clone()));
+                        agent_said = true;
+                        if self.started || !self.spawn {
+                            // The session itself is gone (the machine
+                            // restarted, say); retrying cannot bring it back.
+                            self.note(&reason);
+                            self.finish(None);
+                            outcome = Outcome::Finished;
+                        }
+                        break;
+                    }
+                    _ => {}
+                },
+            }
+        }
+
+        // Hang up our side and give ssh a moment to finish on its own: its
+        // exit status says why the connection ended, and a request to end
+        // the session needs time to cross before the connection goes.
+        if matches!(outcome, Outcome::Closed)
+            && welcomed
+            && !self.shared.detached.load(Ordering::SeqCst)
+        {
+            let _ = outgoing.send(Frame::Kill);
+        }
+        drop(outgoing);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut status = None;
+        let mut exited = false;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(exit)) => {
+                    status = exit.code();
+                    exited = true;
+                    break;
+                }
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        if !exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+
+        match outcome {
+            // (A clean hang-up after our kill is not taken as the end of
+            // the session: the agent may have hung up on this connection
+            // for reasons of its own just before, with the kill never
+            // read. A closed session is always ended separately, which
+            // costs one more round trip and is told at once if it is gone.)
+            Outcome::Lost if !welcomed => {
+                if agent_unusable(status) {
+                    return Outcome::NoAgent;
+                }
+                // Never got through: say why. The agent's own words win
+                // over whatever ssh printed.
+                if !agent_said {
+                    let reason = complaint
+                        .lock()
+                        .ok()
+                        .and_then(|c| c.clone())
+                        .map(|said| explain(&said, &self.host, status == Some(255)));
+                    self.set_problem(reason.or_else(|| Some("could not connect".to_owned())));
+                }
+            }
+            _ => {}
+        }
+        outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OURS: &str = "aaaaaaaabbbbbbbb";
+
+    #[test]
+    fn a_machine_that_cannot_be_reached_says_what_to_do() {
+        let said = |text: &str| explain(text, "user@mini", true);
+        assert_eq!(
+            said("ssh: connect to host mini port 22: Connection refused\n"),
+            "Remote Login is off there (System Settings > General > Sharing)"
+        );
+        assert_eq!(
+            said("user@mini: Permission denied (publickey,password).\n"),
+            "no key login yet: run `ssh-copy-id user@mini` in a terminal"
+        );
+        assert_eq!(
+            said("No ED25519 host key is known for mini.\nHost key verification failed.\n"),
+            "unknown host key: run `ssh user@mini` in a terminal once, answer yes"
+        );
+        assert!(
+            said("@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @\nHost key verification failed.\n")
+                .starts_with("user@mini is not the machine it was")
+        );
+        assert_eq!(
+            said("ssh: connect to host mini port 22: Operation timed out\n"),
+            "no answer: is it awake and on this network?"
+        );
+        // Anything else is passed on in ssh's words, without its control
+        // characters; nothing at all is still an answer.
+        assert_eq!(
+            said("warning\nsomething \u{1b}[31modd\n"),
+            "something  [31modd"
+        );
+        assert_eq!(said(""), "ssh failed");
+        // The same words from somewhere else are not ssh's: a greeting on
+        // the way in, or the command that was run on the other machine.
+        assert_eq!(
+            said(
+                "idle sessions are timed out after 15 minutes\nToo many authentication failures\n"
+            ),
+            "Too many authentication failures"
+        );
+        assert_eq!(
+            explain(
+                "mkdir: /Users/u/.local/share: Permission denied\n",
+                "user@mini",
+                false
+            ),
+            "mkdir: /Users/u/.local/share: Permission denied"
+        );
+        assert_eq!(explain(&"x".repeat(5000), "user@mini", true).len(), 200);
+    }
+
+    #[test]
+    fn a_probe_reply_is_understood() {
+        let reply = "Last login: today\nhexcode-probe\nos macOS 15.5\narch arm64\nsessions 3\n\
+                     kind Darwin arm64\n\
+                     file hexcode-agent-1111111122222222\nfile hexcode-agent-0000000000000000\n";
+        let probe = Probe::parse(reply, OURS).unwrap();
+        assert!(!probe.current);
+        assert_eq!(probe.supported, cfg!(target_arch = "aarch64"));
+        // The newest file listed is the one installed.
+        assert_eq!(probe.installed.as_deref(), Some("1111111122222222"));
+        assert_eq!(probe.sessions, 3);
+        assert_eq!(probe.system, "macOS 15.5 arm64");
+    }
+
+    #[test]
+    fn a_probe_reply_with_our_agent_is_current() {
+        let reply = "hexcode-probe\nos macOS 15.5\narch arm64\nsessions 0\ncurrent\n\
+                     file hexcode-agent-1111111122222222\nfile hexcode-agent-aaaaaaaabbbbbbbb\n";
+        let probe = Probe::parse(reply, OURS).unwrap();
+        assert!(probe.current);
+        assert_eq!(probe.installed.as_deref(), Some(OURS));
+    }
+
+    #[test]
+    fn a_probe_reply_from_a_bare_machine_has_no_agent() {
+        // Leftovers of an upload, and other files, are not agents.
+        let reply = "hexcode-probe\nos Linux 6.1\narch x86_64\nkind Linux x86_64\nfile .upload.123\nfile notes\n";
+        let probe = Probe::parse(reply, OURS).unwrap();
+        assert!(!probe.current);
+        assert_eq!(probe.installed, None);
+        assert!(!probe.supported);
+        assert!(Probe::parse("something else entirely", OURS).is_none());
+    }
+}

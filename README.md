@@ -2,16 +2,21 @@
 
 <h1 align="center">HexCode</h1>
 
-<p align="center"><b>Run many Claude Code sessions at once, and see at a glance which ones need you.</b></p>
+<p align="center"><b>Run many Claude Code sessions at once, on this Mac and on remote Mac minis, and see at a glance which ones need you.</b></p>
 
 HexCode is a free, native macOS app for working with several
 [Claude Code](https://claude.com/claude-code) sessions side by side. One or
 two are shown at full size; all the others stay live in a stack at the side,
 glowing orange while they work and green when they are waiting for you.
 
-![HexCode with four sessions in three projects](docs/screenshot.png)
+**Sessions can run on remote Macs too.** Point HexCode at a Mac mini you
+reach over ssh and Claude Code runs there, in the same stack as your local
+sessions. It keeps working while your laptop sleeps or the app is shut, and
+is exactly where it was when you come back.
 
-<p align="center"><sub>The sessions in this picture are made up.</sub></p>
+![HexCode with four sessions in three projects, one of them running on a remote Mac mini](docs/screenshot.png)
+
+<p align="center"><sub>Four sessions; the one marked <b>mini</b> is running on another Mac. (The sessions in this picture are made up.)</sub></p>
 
 ## Install
 
@@ -27,15 +32,17 @@ that.
 
 - **Every session in view.** One or two sessions at full size, and a live
   preview of every session in a stack at the side, grouped by project.
+- **Runs Claude Code on remote Mac minis.** Start a session on any Mac you
+  reach over ssh. HexCode installs its own small agent there and keeps it up
+  to date; the session keeps working while your laptop sleeps or the app is
+  shut, and picks up exactly where it was when you come back.
+  [Setting one up](#sessions-on-another-mac) takes a few minutes.
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you. Cmd+J jumps to the session that has
   waited longest.
 - **Counts down the prompt cache.** The green glow shrinks as the
   conversation's cache runs out, so you can tell which session to answer
   first.
-- **Runs sessions on other Macs.** Start a session on a Mac you reach over
-  ssh, such as a Mac mini. It keeps working while your laptop sleeps or the
-  app is shut, and picks up exactly where it was when you come back.
 - **Remembers everything.** Quit and reopen, and your sessions are back in
   the same layout, each with its conversation.
 - **Finds past conversations.** Browse earlier conversations by project,
@@ -155,10 +162,16 @@ shows each machine, whether it can be reached, and if not, what to do.
 ## More
 
 - **[Guide](docs/guide.md)**: everything the app does, in detail.
-- **[Releases](https://github.com/RoyHP/hexcode/releases)**: every version,
-  with what changed in it.
+- **[Building and developing](docs/development.md)**: building from source,
+  releases, and how the parts work.
+- **[Changelog](changelog.txt)**: what changed in each release.
 
-This repository holds the releases. The source is not published here yet.
+To build it yourself you need Rust 1.90+ and Zig 0.15:
+
+```sh
+brew install zig@0.15
+cargo run --release
+```
 
 ## Not built yet
 

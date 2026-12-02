@@ -1,0 +1,431 @@
+//! The windowed application: one native window whose contents are drawn by
+//! the workspace.
+
+use std::{
+    process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
+
+use anyhow::{Context, Result, anyhow};
+use winit::{
+    application::ApplicationHandler,
+    dpi::LogicalSize,
+    event::{
+        ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent,
+    },
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
+    platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
+    window::{Window, WindowId},
+};
+
+use crate::{
+    gpu::{self, Gpu},
+    keymap,
+    session::{Mods, MouseButton},
+    workspace::{KeyOutcome, Launch, Options, Workspace},
+};
+
+/// Height of the transparent title bar the content must stay clear of.
+const TITLEBAR_POINTS: f32 = 28.0;
+
+#[derive(Debug)]
+enum UserEvent {
+    /// A background thread has output or a hook event for us.
+    Wake,
+}
+
+struct State {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    workspace: Workspace,
+    mods: Mods,
+    deadline: Option<Instant>,
+}
+
+struct App {
+    options: Options,
+    launches: Vec<Launch>,
+    /// Opened from the Dock rather than in some directory.
+    nowhere: bool,
+    proxy: EventLoopProxy<UserEvent>,
+    wake_pending: Arc<AtomicBool>,
+    state: Option<State>,
+    error: Option<anyhow::Error>,
+}
+
+pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool) -> Result<()> {
+    let event_loop = EventLoop::<UserEvent>::with_user_event()
+        .build()
+        .context("event loop")?;
+    let mut app = App {
+        options,
+        launches,
+        nowhere,
+        proxy: event_loop.create_proxy(),
+        wake_pending: Arc::new(AtomicBool::new(false)),
+        state: None,
+        error: None,
+    };
+    // Sessions on other machines that a previous run could not confirm
+    // ended are ended now.
+    if let Some(dir) = &app.options.state_dir {
+        crate::remote::end_leftover_sessions(
+            &app.options.ssh,
+            &dir.join(crate::workspace::ENDING_FILE),
+        );
+    }
+    event_loop.run_app(&mut app).context("run event loop")?;
+    // Closing sessions on other machines takes a network round trip; give
+    // those a moment rather than leaving them for the next launch.
+    app.state = None;
+    wait_for_endings();
+    match app.error {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// At exit, once: sessions being ended on other machines, and programs
+/// asked to stop here, get a moment to finish.
+fn wait_for_endings() {
+    static WAITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !WAITED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::remote::wait_for_endings(std::time::Duration::from_secs(4));
+        crate::pty::wait_for_children(std::time::Duration::from_secs(2));
+    }
+}
+
+fn clipboard_text() -> String {
+    // Without a UTF-8 locale (an app started from the Finder has none),
+    // pbpaste mangles non-ASCII text.
+    match Command::new("/usr/bin/pbpaste")
+        .env("LC_CTYPE", "UTF-8")
+        .output()
+    {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(e) => {
+            log::warn!("could not read clipboard: {e}");
+            String::new()
+        }
+    }
+}
+
+/// Put text on the system clipboard without holding up the UI.
+fn set_clipboard(text: String) {
+    std::thread::spawn(move || {
+        let child = Command::new("/usr/bin/pbcopy")
+            .env("LC_CTYPE", "UTF-8")
+            .stdin(std::process::Stdio::piped())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = std::io::Write::write_all(&mut stdin, text.as_bytes());
+                }
+                let _ = child.wait();
+            }
+            Err(e) => log::warn!("could not write clipboard: {e}"),
+        }
+    });
+}
+
+impl App {
+    fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<State> {
+        let attributes = Window::default_attributes()
+            // Told apart in the Dock and the window list.
+            .with_title(if cfg!(debug_assertions) {
+                "HexCode (dev)"
+            } else {
+                "HexCode"
+            })
+            .with_inner_size(LogicalSize::new(1500.0, 950.0))
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
+            .with_option_as_alt(if self.options.option_as_alt {
+                OptionAsAlt::Both
+            } else {
+                OptionAsAlt::None
+            });
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .context("create window")?,
+        );
+        window.set_ime_allowed(true);
+
+        let instance = gpu::instance();
+        let surface = instance
+            .create_surface(window.clone())
+            .context("create surface")?;
+        let gpu = Gpu::new(&instance, Some(&surface))?;
+
+        let size = window.inner_size();
+        let caps = surface.get_capabilities(&gpu.adapter);
+        // A non-sRGB format: colours are already sRGB-encoded and must reach
+        // the screen untouched.
+        let format = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
+            .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
+            .ok_or_else(|| anyhow!("no suitable surface format"))?;
+        let mut config = surface
+            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+            .ok_or_else(|| anyhow!("surface is not supported by the adapter"))?;
+        config.format = format;
+        config.color_space = wgpu::SurfaceColorSpace::Srgb;
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        surface.configure(&gpu.device, &config);
+
+        let scale = window.scale_factor() as f32;
+        let waker = {
+            let proxy = self.proxy.clone();
+            let pending = self.wake_pending.clone();
+            Arc::new(move || {
+                if !pending.swap(true, Ordering::SeqCst) {
+                    let _ = proxy.send_event(UserEvent::Wake);
+                }
+            })
+        };
+        let mut workspace = Workspace::new(
+            gpu,
+            format,
+            (config.width, config.height),
+            scale,
+            (TITLEBAR_POINTS * scale).round(),
+            waker,
+            self.options.clone(),
+        )?;
+        workspace.start(std::mem::take(&mut self.launches), self.nowhere)?;
+
+        Ok(State {
+            window,
+            surface,
+            config,
+            workspace,
+            mods: Mods::empty(),
+            deadline: None,
+        })
+    }
+
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
+        self.error = Some(error);
+        event_loop.exit();
+    }
+}
+
+impl State {
+    fn resize(&mut self) -> Result<()> {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface
+            .configure(&self.workspace.gpu().device, &self.config);
+        let scale = self.window.scale_factor() as f32;
+        self.workspace.set_viewport(
+            (size.width, size.height),
+            scale,
+            (TITLEBAR_POINTS * scale).round(),
+        )?;
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn redraw(&mut self) -> Result<()> {
+        use wgpu::CurrentSurfaceTexture as T;
+        let frame = match self.surface.get_current_texture() {
+            T::Success(frame) | T::Suboptimal(frame) => frame,
+            T::Outdated | T::Lost => {
+                self.surface
+                    .configure(&self.workspace.gpu().device, &self.config);
+                self.window.request_redraw();
+                return Ok(());
+            }
+            // Not visible right now; try again when something changes.
+            T::Timeout | T::Occluded => return Ok(()),
+            T::Validation => return Err(anyhow!("surface validation error")),
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let info = self.workspace.render(&view)?;
+        self.workspace.gpu().queue.present(frame);
+        self.deadline = info.deadline;
+        if info.animating {
+            self.window.request_redraw();
+        }
+        Ok(())
+    }
+}
+
+impl ApplicationHandler<UserEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state.is_some() {
+            return;
+        }
+        match self.create(event_loop) {
+            Ok(state) => {
+                state.window.request_redraw();
+                self.state = Some(state);
+            }
+            Err(e) => self.fail(event_loop, e),
+        }
+    }
+
+    fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
+        if matches!(cause, StartCause::ResumeTimeReached { .. })
+            && let Some(state) = &mut self.state
+        {
+            state.deadline = None;
+            state.window.request_redraw();
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        let UserEvent::Wake = event;
+        self.wake_pending.store(false, Ordering::SeqCst);
+        let Some(state) = &mut self.state else { return };
+        if state.workspace.pump() {
+            state.window.request_redraw();
+        }
+        if let Some(text) = state.workspace.take_clipboard() {
+            set_clipboard(text);
+        }
+        // An update that is ready goes in, and the new copy takes over.
+        if state.workspace.update_due() && state.workspace.apply_update() {
+            event_loop.exit();
+            return;
+        }
+        if state.workspace.finished() {
+            event_loop.exit();
+        }
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(state) = &mut self.state else { return };
+        let mut result = Ok(());
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                result = state.resize();
+            }
+            WindowEvent::RedrawRequested => result = state.redraw(),
+            // Frames are skipped while the window is covered; catch up when
+            // it shows again.
+            WindowEvent::Occluded(false) => state.window.request_redraw(),
+            WindowEvent::Focused(focused) => {
+                state.workspace.set_window_focused(focused);
+                state.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                state.mods = keymap::mods(modifiers.state());
+                state.workspace.set_mods(state.mods);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let input = keymap::key_input(&event, state.mods);
+                match state.workspace.key(&input) {
+                    KeyOutcome::Quit => event_loop.exit(),
+                    KeyOutcome::Paste => state.workspace.paste(&clipboard_text()),
+                    KeyOutcome::Handled => {}
+                }
+                state.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                state.workspace.text(&text);
+                state.window.request_redraw();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if state
+                    .workspace
+                    .mouse_move(position.x as f32, position.y as f32)
+                {
+                    state.window.request_redraw();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                state.workspace.mouse_left();
+                state.window.request_redraw();
+            }
+            WindowEvent::MouseInput {
+                state: pressed,
+                button,
+                ..
+            } => {
+                let button = match button {
+                    WinitButton::Left => Some(MouseButton::Left),
+                    WinitButton::Right => Some(MouseButton::Right),
+                    WinitButton::Middle => Some(MouseButton::Middle),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    state
+                        .workspace
+                        .mouse_button(button, pressed == ElementState::Pressed);
+                    state.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                // Positive wheel motion moves the content down, i.e. the
+                // view towards earlier lines.
+                let pixels = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * state.workspace.line_height(),
+                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
+                };
+                state.workspace.scroll(pixels);
+                state.window.request_redraw();
+            }
+            _ => {}
+        }
+        if let Some(state) = &mut self.state {
+            if state.workspace.finished() {
+                event_loop.exit();
+            }
+            if let Some(text) = state.workspace.take_clipboard() {
+                set_clipboard(text);
+            }
+            if state.workspace.update_due() && state.workspace.apply_update() {
+                event_loop.exit();
+            }
+            if let Some(path) = state.workspace.take_open_request() {
+                // Open in the user's default text editor.
+                if let Err(e) = Command::new("/usr/bin/open").arg("-t").arg(&path).spawn() {
+                    log::warn!("could not open {}: {e}", path.display());
+                }
+            }
+        }
+        if let Err(e) = result {
+            self.fail(event_loop, e);
+        }
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        // Sessions on other machines carry on, to be rejoined next time;
+        // the rest end with the workspace, which also removes the hook
+        // socket and settings files.
+        if let Some(state) = &mut self.state {
+            state.workspace.shutdown();
+        }
+        self.state = None;
+        // Quitting from the menu or the Dock ends the process without
+        // going back to `run`: sessions being ended on other machines get
+        // their moment here.
+        wait_for_endings();
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let deadline = self.state.as_ref().and_then(|s| s.deadline);
+        event_loop.set_control_flow(match deadline {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+}

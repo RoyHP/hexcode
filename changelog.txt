@@ -1,0 +1,85 @@
+HexCode changelog
+
+What changed in each release, newest first. Every release has an entry
+here: scripts/release.sh publishes the entry as the release's notes and
+refuses to release a version that has none.
+
+0.1.9 (2026-12-02)
+  A second look at the fixes in 0.1.8, and what it found.
+  - Closing a shell no longer runs a command that was typed but not entered. (The terminal's writer typed a newline as it closed.)
+  - A conversation resumed from the list of past conversations while a failed tile for it is still open is no longer brought back twice at the next start.
+  - A session that cannot be started at all (the program missing or not allowed to run) leaves a notice and stays remembered, instead of vanishing.
+  - A session put back to "working" after an Escape that seemed not to interrupt it goes to "waiting" when the working mark does go, rather than staying orange for good.
+  - Text from an input method, a paste, and a key held down are dropped along with other typing in the moment after the focused session ends. Enter held to close an ended tile no longer carries into the next session.
+  - Closing a session also stops a command running in its shell, and quitting gives programs that are stopping up to two seconds to finish. A tile closed long after its program ended no longer signals a process that may be someone else's by then.
+  - An update holds off while Claude is waiting on a permission prompt or a command started from the command line is running, and counts pastes and typing in panels as recent typing.
+  - A session started afresh because its conversation could not be resumed no longer wears the old conversation's title. A late status report no longer relights a tile whose program has ended.
+  - Cmd+J, once nothing is freshly waiting, goes down the stack through the sessions that waited longest ago instead of going back and forth between two.
+  - A damaged session list is put right once, not reported at every start.
+  - A session on another Mac that ends by itself, or is closed while connected, no longer leaves a note to end it again at every start. A closed session is always ended by asking the other Mac, never assumed ended.
+  - The advice for a Mac that cannot be reached is given only for what ssh itself says, not for the same words in a greeting or from a command run there, and long messages are cut.
+  - A machine's sessions looked for at a changed address are joined only if found running, never started there: under a name reused for another Mac that would have started a second copy. The new address is saved, and used when ending sessions with --fresh.
+  - A session whose first connection was lost before it was acknowledged is still known as newly started.
+  - Checking a machine no longer waits for ever on something left running by the other side after ssh has gone. Quitting never waits twice.
+
+0.1.8 (2026-12-02)
+  - The version is shown in the window's title bar, at its right end. The update tag stays with the other tags above the window, where it can be clicked.
+  - A click on a window that has only just come up, or on the other of two windows straight after moving to it, is no longer ignored for the first moments.
+  - While an update is on offer or downloading, the other tags shrink to their shortcuts rather than run over the window's title in a narrow window, and a long failure message is cut to fit. The progress bar is a darker green in its tag instead of a black notch.
+  - With two windows up, a new session's window grows in the column it lands in, and a window on its way in passes over the one already up rather than under it.
+  - In a narrow window, a project heading keeps its machine name readable and gives the project's name the room first.
+  - A download that stops arriving is given up on after a minute instead of hanging at its percentage.
+  - A session is never started in the wrong place. If its folder has gone (a removed worktree, a disk not plugged in), a notice takes its place, whichever way the session was opened; before, some ways started Claude Code in the home folder under the project's name.
+  - A conversation is no longer forgotten because Claude Code failed to start once, or because the other Mac restarted while the app was open. The session stays in the list and is resumed next time, until its tile is closed.
+  - A session found still running on another Mac and rejoined, which then ends, is shown as ended with its last output, rather than being replaced by a new empty session.
+  - Keys typed at a session as it ends no longer close its last output unread or land in the session that takes its place. A tile whose program has ended is closed with Enter or Escape.
+  - Closing a session asks its program to stop and gives it five seconds before killing it, so Claude Code can finish saving and stop its own helpers.
+  - A session that crashes no longer keeps its orange or green glow. One waiting on a permission prompt stays first in line for Cmd+J however long it has waited, and Cmd+J falls back to sessions whose glow has gone out.
+  - Escape or Ctrl+C that did not in fact interrupt Claude no longer leaves the session shown as waiting while it works.
+  - An update no longer restarts the app while a command is running in a shell, or within half a minute of typing.
+  - A Mac that is not ready to be connected to says what to do: Remote Login is off, no key login yet, its host key is not known, or it does not answer. A session started there with nobody logged in at its desktop says why Claude Code may ask to be signed in.
+  - Closing a session on another Mac and quitting straight away no longer leaves it running there unrecorded: the ending is written down at once and finished at the next start.
+  - A machine whose address is changed in the settings is looked for at the new address when its sessions are brought back.
+  - Checking a machine, listing its folders and its past conversations give up after 45 seconds instead of waiting for ever.
+  - Sessions started by this version can be rejoined by later versions that add to what the app and its agent say to each other.
+  - A long-running session on another Mac no longer opens with a false notice that output was lost.
+
+0.1.7 (2026-12-02)
+  - The close button on a preview in the side stack sits inside the preview's corner. It used to stick out over the project's + button above it, where a click meant for one could land on the other.
+
+0.1.6 (2026-12-02)
+  - Switching sessions is calmer. The window you are leaving stays where it is, set back a little, while the one you chose grows out of its preview on top of it; before, the two flew past each other. Going between one window and two happens at once, and the tags at the top right no longer blink during a switch.
+  - A download of an update shows a progress bar and a percentage, then says it is checking the download.
+  - The project headings in the side stack, with their + buttons, are larger, and so are the titles under the previews and above the windows.
+
+0.1.5 (2026-12-02)
+  - HexCode looks for a newer version every hour (it was every four), and first looks fifteen seconds after starting.
+
+0.1.4 (2026-12-02)
+  - Enter on a half-typed path no longer guesses. It starts in a folder only when that folder's name begins with what you typed (the one marked in green). If the letters are merely somewhere inside some names, Enter moves to the first of them and a second Enter starts there; before, it started in the first one at once. A file with the name you typed is reported rather than passed over for a similar folder.
+  - Tab in the directory field works as a shell's does: it completes as far as the matching names agree, then takes the suggestion. It no longer dives into the first folder when nothing is typed, and holding it down does nothing. The right arrow still takes the whole suggestion.
+  - The down arrow from the directory field goes to the first match, and up comes back. A double click on a match no longer also picks a folder inside it.
+  - Folder names with accents are completed however they are stored on disk. A trailing space or a doubled slash after ~ no longer breaks completion.
+  - On another machine, a typed path is always used exactly as typed.
+  - Typing a path reads each folder once rather than on every key.
+
+0.1.3 (2026-12-02)
+  - The version of HexCode is shown at the top right of the window. When an update is out it is offered right beside it, and now also before any session is open (it used to appear only once one was).
+
+0.1.2 (2026-12-02)
+  - The new-session panel completes a path as you type it. The folders inside the one typed so far that go with the letters after it are listed under the field, and the likeliest is suggested faintly after the cursor: Tab or the right arrow takes it, and you carry on typing inside it. Capitals do not matter, and letters from the middle of a name find it too. Enter on a path typed only part of the way starts in the folder that is marked.
+  - The previews at the side are drawn flat, no longer turned at an angle.
+
+0.1.1 (2026-12-02)
+  - HexCode no longer starts a Claude session unasked. With no sessions to
+    bring back from last time, it opens the new-session panel and asks
+    where to start: at the project you used most recently when opened from
+    the Dock, or at the current directory when started from a terminal.
+    Before, opening it from the Dock started a session in your home folder.
+  - Permission prompts that macOS shows because of a program running in a
+    session (reading your Music or Photos library, an external or network
+    disk, cloud storage, the local network) now say that is what is asking,
+    rather than naming only HexCode.
+
+0.1.0 (2026-12-02)
+  - First release.

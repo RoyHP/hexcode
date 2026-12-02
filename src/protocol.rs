@@ -1,0 +1,1162 @@
+//! The wire format between the app and the agent that keeps a session
+//! running on another machine.
+//!
+//! Messages travel over an SSH connection's standard streams (and a Unix
+//! socket on the far side), so the framing is binary-safe and
+//! self-delimiting: one type byte, a four-byte big-endian length, then the
+//! payload. This file is shared by both programs.
+
+use std::{
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+/// Largest payload either side accepts.
+pub const MAX_FRAME: usize = 4 * 1024 * 1024;
+
+/// Sent by the agent before its first frame. A login shell on the far
+/// machine may print a greeting first; the app skips everything up to this.
+pub const PREAMBLE: &[u8] = b"\x1eHEXCODE-AGENT-1\x1e\n";
+
+/// Read and discard bytes up to and including the [`PREAMBLE`]. Returns
+/// false if the stream ends (or runs too long) without it.
+pub fn skip_preamble(input: &mut impl Read) -> io::Result<bool> {
+    let mut matched = 0;
+    let mut byte = [0u8; 1];
+    for _ in 0..256 * 1024 {
+        if input.read(&mut byte)? == 0 {
+            return Ok(false);
+        }
+        if byte[0] == PREAMBLE[matched] {
+            matched += 1;
+            if matched == PREAMBLE.len() {
+                return Ok(true);
+            }
+        } else {
+            matched = usize::from(byte[0] == PREAMBLE[0]);
+        }
+    }
+    Ok(false)
+}
+
+/// Hook payload fields that drive session status. Hook helpers forward
+/// only these, so a payload's size (tool inputs can be megabytes) never
+/// matters.
+pub const HOOK_FIELDS: &[&str] = &[
+    "hook_event_name",
+    "notification_type",
+    "tool_name",
+    "source",
+    "agent_id",
+    "session_id",
+];
+
+/// The name under which a status-line update travels with the hook events.
+pub const STATUS_EVENT: &str = "StatusLine";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Frame {
+    /// App to agent, first: what the app already has and the window size.
+    Hello(Hello),
+    /// Agent to app, in reply.
+    Welcome(Welcome),
+    /// Terminal output from the session (agent to app).
+    Output(Vec<u8>),
+    /// Keyboard and mouse input for the session (app to agent).
+    Input(Vec<u8>),
+    Resize(Size),
+    /// A Claude Code hook event (agent to app).
+    Hook(HookNotice),
+    /// The session's process ended (agent to app).
+    Exit {
+        code: Option<u32>,
+    },
+    /// End the session (app to agent).
+    Kill,
+    /// The agent could not do what was asked.
+    Error(String),
+    /// A kind of frame this build does not know: one from a newer build of
+    /// the other side. It is skipped, so that a session started under one
+    /// version can still be joined by another.
+    Unknown(u8),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hello {
+    /// How many bytes of output the app has already processed.
+    pub offset: u64,
+    /// The last hook event the app has seen.
+    pub hook_seq: u64,
+    pub size: Size,
+    /// A number of the link's own, the same on each of its connections,
+    /// by which the agent knows the link that started the session from
+    /// another that joins it later. Zero from a build without one.
+    pub token: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Welcome {
+    /// Output resumes from this offset. Greater than the app's own offset
+    /// only if the agent no longer holds the bytes in between.
+    pub offset: u64,
+    /// Some output was lost; the agent has asked the program to repaint.
+    pub gap: bool,
+    /// How much output the session had produced when this connection was
+    /// made. Anything before it is a replay of the past: the program is no
+    /// longer waiting on answers to questions it asked back then.
+    pub live_from: u64,
+    /// This is the first connection the session has ever had: the app that
+    /// made it is the one that started the program, just now.
+    pub fresh: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HookNotice {
+    pub seq: u64,
+    /// How long ago the event happened, so a status seen after a reconnect
+    /// is dated from when it really changed.
+    pub age_ms: u64,
+    /// The slimmed hook payload, as JSON text.
+    pub payload: String,
+}
+
+fn size_json(size: Size) -> Value {
+    json!({ "cols": size.cols, "rows": size.rows, "pw": size.pixel_width, "ph": size.pixel_height })
+}
+
+fn size_from(value: &Value) -> Size {
+    let field = |name: &str| value.get(name).and_then(Value::as_u64).unwrap_or(0) as u16;
+    Size {
+        cols: field("cols").max(1),
+        rows: field("rows").max(1),
+        pixel_width: field("pw"),
+        pixel_height: field("ph"),
+    }
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
+}
+
+impl Frame {
+    fn encode(&self) -> (u8, Vec<u8>) {
+        let json = |value: Value| value.to_string().into_bytes();
+        match self {
+            Frame::Hello(h) => (
+                b'H',
+                json(json!({
+                    "offset": h.offset,
+                    "hook_seq": h.hook_seq,
+                    "size": size_json(h.size),
+                    "token": h.token,
+                })),
+            ),
+            Frame::Welcome(w) => (
+                b'W',
+                json(json!({
+                    "offset": w.offset,
+                    "gap": w.gap,
+                    "live_from": w.live_from,
+                    "fresh": w.fresh,
+                })),
+            ),
+            Frame::Output(data) => (b'O', data.clone()),
+            Frame::Input(data) => (b'I', data.clone()),
+            Frame::Resize(size) => (b'R', json(size_json(*size))),
+            Frame::Hook(n) => (
+                b'E',
+                json(json!({ "seq": n.seq, "age_ms": n.age_ms, "payload": n.payload })),
+            ),
+            Frame::Exit { code } => (b'X', json(json!({ "code": code }))),
+            Frame::Kill => (b'K', Vec::new()),
+            Frame::Unknown(kind) => (*kind, Vec::new()),
+            Frame::Error(message) => (b'!', message.clone().into_bytes()),
+        }
+    }
+
+    fn decode(kind: u8, payload: Vec<u8>) -> io::Result<Self> {
+        let parse = |payload: &[u8]| {
+            serde_json::from_slice::<Value>(payload).map_err(|_| invalid("malformed frame"))
+        };
+        let number = |v: &Value, name: &str| v.get(name).and_then(Value::as_u64).unwrap_or(0);
+        Ok(match kind {
+            b'H' => {
+                let v = parse(&payload)?;
+                Frame::Hello(Hello {
+                    offset: number(&v, "offset"),
+                    hook_seq: number(&v, "hook_seq"),
+                    size: size_from(v.get("size").unwrap_or(&Value::Null)),
+                    token: number(&v, "token"),
+                })
+            }
+            b'W' => {
+                let v = parse(&payload)?;
+                Frame::Welcome(Welcome {
+                    offset: number(&v, "offset"),
+                    gap: v.get("gap").and_then(Value::as_bool).unwrap_or(false),
+                    live_from: number(&v, "live_from"),
+                    fresh: v.get("fresh").and_then(Value::as_bool).unwrap_or(false),
+                })
+            }
+            b'O' => Frame::Output(payload),
+            b'I' => Frame::Input(payload),
+            b'R' => Frame::Resize(size_from(&parse(&payload)?)),
+            b'E' => {
+                let v = parse(&payload)?;
+                Frame::Hook(HookNotice {
+                    seq: number(&v, "seq"),
+                    age_ms: number(&v, "age_ms"),
+                    payload: v
+                        .get("payload")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                })
+            }
+            b'X' => {
+                let v = parse(&payload)?;
+                Frame::Exit {
+                    code: v.get("code").and_then(Value::as_u64).map(|c| c as u32),
+                }
+            }
+            b'K' => Frame::Kill,
+            b'!' => Frame::Error(String::from_utf8_lossy(&payload).into_owned()),
+            // Only a small one: a stream that has lost its place must
+            // fail, not be read as a run of large frames to skip.
+            other if payload.len() <= 64 * 1024 => Frame::Unknown(other),
+            _ => return Err(invalid("unknown frame type")),
+        })
+    }
+
+    pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
+        let (kind, payload) = self.encode();
+        // One buffer, one write: a frame must never be interleaved with
+        // another writer's.
+        let mut buffer = Vec::with_capacity(payload.len() + 5);
+        buffer.push(kind);
+        buffer.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        buffer.extend_from_slice(&payload);
+        out.write_all(&buffer)?;
+        out.flush()
+    }
+
+    /// Read one frame. `Ok(None)` means the stream ended cleanly between
+    /// frames.
+    pub fn read(input: &mut impl Read) -> io::Result<Option<Self>> {
+        let mut header = [0u8; 5];
+        match input.read(&mut header[..1])? {
+            0 => return Ok(None),
+            _ => input.read_exact(&mut header[1..])?,
+        }
+        let length = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
+        if length > MAX_FRAME {
+            return Err(invalid("frame too large"));
+        }
+        let mut payload = vec![0u8; length];
+        input.read_exact(&mut payload)?;
+        Self::decode(header[0], payload).map(Some)
+    }
+}
+
+/// Claude Code hook events that drive session status.
+pub const HOOK_EVENTS: &[&str] = &[
+    "SessionStart",
+    "SessionEnd",
+    "UserPromptSubmit",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "PermissionRequest",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "PreCompact",
+];
+
+/// Reduce the JSON Claude Code gives a status-line command to what the app
+/// shows, shaped like a hook event so it can travel the same way.
+pub fn slim_status(payload: &[u8]) -> Option<String> {
+    let full = serde_json::from_slice::<Value>(payload).ok()?;
+    let transcript = full.get("transcript_path").and_then(Value::as_str);
+    let plan_seen = transcript.map(|t| notes_file("plan", t));
+    let known = Known {
+        rc: transcript.and_then(|t| remote_control(Path::new(t), &rc_notes(t))),
+        ttl_pinned: ttl_pinned(&full),
+        subscribed: plan_seen.as_ref().is_some_and(|seen| seen.exists()),
+    };
+    // Remember a subscription once seen: the usage windows that give it
+    // away are not in every report (not after they reset, until the next
+    // answer), and their absence must not read as paying per token.
+    if !known.subscribed
+        && has_usage_windows(&full)
+        && let Some(seen) = &plan_seen
+    {
+        let _ = std::fs::write(seen, b"");
+    }
+    slim_status_at(payload, epoch_now(), known)
+}
+
+/// What the status helper knows beyond the report in hand.
+#[derive(Clone, Copy, Debug, Default)]
+struct Known {
+    /// Whether remote control is on, if the transcript has said.
+    rc: Option<bool>,
+    /// The cache lifetime was chosen by the user, so it says nothing about
+    /// who is paying.
+    ttl_pinned: bool,
+    /// Usage windows were reported earlier in this run of Claude Code.
+    subscribed: bool,
+}
+
+/// Usage windows are reported only to someone signed in with a
+/// subscription.
+fn has_usage_windows(full: &Value) -> bool {
+    ["five_hour", "seven_day"].iter().any(|window| {
+        full.get("rate_limits")
+            .and_then(|limits| limits.get(*window))
+            .is_some_and(|w| !w.is_null())
+    })
+}
+
+/// Whether the user has fixed how long the prompt cache lasts (in the
+/// environment or in settings), instead of leaving it to follow the billing.
+fn ttl_pinned(full: &Value) -> bool {
+    [
+        "FORCE_PROMPT_CACHING_5M",
+        "CLAUDE_CODE_PROMPT_CACHE_TTL",
+        "ENABLE_PROMPT_CACHING_1H",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+        || user_settings(full)
+            .iter()
+            .any(|settings| settings.get("promptCacheTtl").is_some_and(|v| !v.is_null()))
+}
+
+fn epoch_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+// ---- remote control -------------------------------------------------------
+//
+// Claude Code does not report whether remote control is on, but it writes a
+// line into the conversation's transcript each time it connects or is
+// disconnected, whether that was the `--remote-control` flag at the start or
+// `/remote-control` typed later. The status-line helper reads the transcript
+// for those lines: only what has been added since it last looked, and only
+// lines written by the run of Claude Code that is going now (a resumed
+// conversation's transcript still holds the lines of earlier runs).
+
+/// Where the helper keeps its place in a transcript between runs.
+fn rc_notes(transcript: &str) -> PathBuf {
+    notes_file("rc", transcript)
+}
+
+/// A file of the helper's own about one transcript, kept between runs.
+fn notes_file(kind: &str, transcript: &str) -> PathBuf {
+    let hash = transcript.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    });
+    std::env::temp_dir().join(format!("hexcode-{kind}-{hash:016x}"))
+}
+
+/// Keep the notes to one helper at a time. The status line and the hooks
+/// run side by side, and one writing back what it read before the other
+/// wrote would undo it. Held until the returned file is dropped.
+fn lock_notes(notes: &Path) -> Option<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(notes.with_extension("lock"))
+        .ok()?;
+    // SAFETY: flock on a descriptor that is open for the whole call.
+    (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)
+}
+
+/// A time as transcripts write it (UTC, to the second), which sorts as text.
+fn iso_time(epoch: u64) -> String {
+    let (days, secs) = (epoch / 86_400, epoch % 86_400);
+    // Days since 1970 to a calendar date (Howard Hinnant's algorithm).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
+fn write_rc_notes(notes: &Path, offset: u64, since: Option<&str>, rc: Option<bool>) {
+    let tmp = notes.with_extension(format!("{}.tmp", std::process::id()));
+    let text = json!({ "offset": offset, "since": since, "rc": rc }).to_string();
+    if std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, notes))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// A run of Claude Code is starting (a SessionStart hook): whatever its
+/// transcript says about remote control so far belongs to earlier runs.
+fn session_started(full: &serde_json::Map<String, Value>) {
+    if full.get("hook_event_name").and_then(Value::as_str) != Some("SessionStart")
+        // Compaction is not a new run: remote control stays as it was.
+        || full.get("source").and_then(Value::as_str) == Some("compact")
+    {
+        return;
+    }
+    let Some(transcript) = full.get("transcript_path").and_then(Value::as_str) else {
+        return;
+    };
+    let notes = rc_notes(transcript);
+    let _held = lock_notes(&notes);
+    let size = std::fs::metadata(transcript).map_or(0, |m| m.len());
+    // A moment's slack: the hook runs a little after the run began.
+    let since = iso_time(epoch_now().saturating_sub(5));
+    write_rc_notes(&notes, size, Some(&since), None);
+    // Nor is it known yet who pays for this run.
+    let _ = std::fs::remove_file(notes_file("plan", transcript));
+}
+
+/// Whether remote control is on, going by the transcript: `None` until
+/// this run of Claude Code has said either way.
+fn remote_control(transcript: &Path, notes: &Path) -> Option<bool> {
+    use std::io::{Seek, SeekFrom};
+    /// The most read in one go; a longer transcript is caught up over
+    /// several runs.
+    const CHUNK: u64 = 64 * 1024 * 1024;
+    let _held = lock_notes(notes);
+    let saved: Value = std::fs::read(notes)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(Value::Null);
+    let mut offset = saved.get("offset").and_then(Value::as_u64).unwrap_or(0);
+    let since = saved.get("since").and_then(Value::as_str);
+    let mut rc = saved.get("rc").and_then(Value::as_bool);
+    let before = (offset, rc);
+
+    let mut file = std::fs::File::open(transcript).ok()?;
+    let size = file.metadata().ok()?.len();
+    if size < offset {
+        // Rewritten from the start: read it all again.
+        offset = 0;
+    }
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut added = Vec::new();
+    file.take(CHUNK).read_to_end(&mut added).ok()?;
+    // Whole lines only: the last may still be being written. Unless it is
+    // a line longer than is ever read at once: that one is passed over
+    // (it is no notice of Claude Code's), or reading would stop here for
+    // good.
+    let whole = match added.iter().rposition(|&b| b == b'\n') {
+        Some(i) => i + 1,
+        None if added.len() as u64 >= CHUNK => added.len(),
+        None => 0,
+    };
+    for line in added[..whole].split(|&b| b == b'\n') {
+        let mentions = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
+        if !mentions(b"bridge_status") && !mentions(b"Remote Control disconnected") {
+            continue;
+        }
+        // Only Claude Code's own notices count, not a conversation that
+        // happens to talk about them.
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let field = |name: &str| entry.get(name).and_then(Value::as_str);
+        if field("type") != Some("system") {
+            continue;
+        }
+        if let (Some(since), Some(at)) = (since, field("timestamp"))
+            && at < since
+        {
+            continue;
+        }
+        let content = field("content").unwrap_or("");
+        if content.contains("Remote Control disconnected") {
+            // However it ended: the command, a lost connection, a move to
+            // another conversation. Claude Code words them all this way.
+            rc = Some(false);
+        } else if field("subtype") == Some("bridge_status") {
+            // Connected, or else some other state of the connection.
+            rc = Some(content.starts_with("/remote-control is active"));
+        }
+    }
+    offset += whole as u64;
+    if (offset, rc) != before {
+        write_rc_notes(notes, offset, since, rc);
+    }
+    rc
+}
+
+/// Set in the environment of the user's own status-line command.
+const STATUS_GUARD: &str = "HEXCODE_STATUS_LINE";
+
+/// How a session's usage is paid for: within a subscription plan, from
+/// usage credits on top of one, or per token (an API key or a cloud
+/// provider).
+pub const BILLING_PLAN: &str = "plan";
+pub const BILLING_CREDITS: &str = "credits";
+pub const BILLING_API: &str = "api";
+
+/// How often Claude Code is asked to run the status line when nothing
+/// else prompts it.
+const STATUS_REFRESH_SECS: u64 = 5;
+
+/// Longest time to a cache expiry that is believed.
+pub const CACHE_LEFT_MAX: u64 = 24 * 60 * 60;
+
+fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
+    let full: Value = serde_json::from_slice(payload).ok()?;
+    full.as_object()?;
+    let at = |path: &[&str]| {
+        path.iter()
+            .try_fold(&full, |v, key| v.get(*key))
+            .filter(|v| !v.is_null())
+            .cloned()
+    };
+    let mut slim = serde_json::Map::new();
+    slim.insert("hook_event_name".into(), json!(STATUS_EVENT));
+    for (name, path) in [
+        ("session_id", &["session_id"][..]),
+        ("session_name", &["session_name"]),
+        ("model", &["model", "display_name"]),
+        ("effort", &["effort", "level"]),
+        ("context", &["context_window", "used_percentage"]),
+        ("cost", &["cost", "total_cost_usd"]),
+        // A worktree session works in its worktree, not where it started.
+        ("dir", &["worktree", "path"]),
+        ("dir", &["workspace", "project_dir"]),
+    ] {
+        if !slim.contains_key(name)
+            && let Some(value) = at(path)
+        {
+            slim.insert(name.into(), value);
+        }
+    }
+    // The project the session belongs to: where it was started, or for a
+    // session in a worktree, the directory the worktree was made in. As a
+    // person would write it, so that it reads the same from any machine.
+    let project = at(&["worktree", "original_cwd"])
+        .or_else(|| at(&["workspace", "project_dir"]))
+        .and_then(|dir| dir.as_str().map(str::to_owned));
+    if let Some(dir) = project {
+        let project = crate::history::project_of(&dir);
+        slim.insert(
+            "project".into(),
+            json!(crate::dirs::display_path(std::path::Path::new(project))),
+        );
+    }
+    // Who pays. Claude Code does not say outright, but two things give it
+    // away. Usage windows are reported only to someone signed in with a
+    // subscription; and on a subscription the main conversation's cache
+    // lasts an hour while the plan covers the usage, five minutes once it
+    // is drawing on paid usage credits. Nothing is said until the main
+    // conversation has had an answer (when the cache figures appear):
+    // before that there is nothing to go on.
+    //
+    // A user who has fixed the cache's lifetime themselves has taken that
+    // second sign away. Then the windows have to do: credits are drawn on
+    // only once one of them is used up.
+    let subscribed = has_usage_windows(&full);
+    let used_up = ["five_hour", "seven_day"].iter().any(|window| {
+        at(&["rate_limits", window, "used_percentage"])
+            .and_then(|v| v.as_f64())
+            .is_some_and(|used| used >= 100.0)
+    });
+    let ttl = at(&["prompt_cache", "ttl"]);
+    let answered = at(&["prompt_cache"]).is_some();
+    let billing = match (subscribed, ttl.as_ref().and_then(Value::as_str)) {
+        (true, _) if known.ttl_pinned && used_up => Some(BILLING_CREDITS),
+        (true, _) if known.ttl_pinned => Some(BILLING_PLAN),
+        (true, Some("5m")) => Some(BILLING_CREDITS),
+        (true, _) => Some(BILLING_PLAN),
+        // The windows are not in every report of a subscriber's session.
+        (false, _) if answered && known.subscribed => Some(BILLING_PLAN),
+        (false, _) if answered => Some(BILLING_API),
+        (false, _) => None,
+    };
+    if let Some(billing) = billing {
+        slim.insert("billing".into(), json!(billing));
+    }
+    if let Some(rc) = known.rc {
+        slim.insert("rc".into(), json!(rc));
+    }
+    // When the prompt cache expires, as seconds from now: this machine's
+    // clock and the app's need not agree, but both can count seconds.
+    if let Some(expires) = at(&["prompt_cache", "expires_at"]).and_then(|v| v.as_f64()) {
+        let left = (expires - now as f64).clamp(0.0, CACHE_LEFT_MAX as f64);
+        slim.insert("cache_left".into(), json!(left as u64));
+    }
+    Some(Value::Object(slim).to_string())
+}
+
+/// The status-line command the user has set up for themselves, if any: ours
+/// takes its place in the session, so ours runs theirs and shows its output.
+/// Looked up on every run, so a change takes effect at once.
+fn user_status_command(payload: &[u8]) -> Option<String> {
+    let full: Value = serde_json::from_slice(payload).ok()?;
+    user_settings(&full).iter().find_map(|settings| {
+        let line = settings.get("statusLine")?;
+        (line.get("type").and_then(Value::as_str) == Some("command"))
+            .then(|| {
+                line.get("command")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten()
+            .filter(|command| !command.trim().is_empty())
+    })
+}
+
+/// The user's own Claude Code settings that apply to the session a report
+/// came from, most specific first.
+fn user_settings(full: &Value) -> Vec<Value> {
+    let project = full
+        .get("workspace")
+        .and_then(|w| w.get("project_dir"))
+        .and_then(Value::as_str)
+        .map(std::path::PathBuf::from);
+    // The user's own settings: where Claude Code itself looks for them.
+    let home = std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".claude"))
+        });
+    // Most specific first, as Claude Code itself resolves settings.
+    let files = [
+        project
+            .as_ref()
+            .map(|p| p.join(".claude/settings.local.json")),
+        project.as_ref().map(|p| p.join(".claude/settings.json")),
+        home.as_ref().map(|h| h.join("settings.json")),
+    ];
+    files
+        .into_iter()
+        .flatten()
+        .filter_map(|file| serde_json::from_slice(&std::fs::read(file).ok()?).ok())
+        .collect()
+}
+
+/// The body of the status-line command installed in each session: pass what
+/// Claude Code reports on to the app with `send`, then print whatever the
+/// user's own status line prints, so theirs still shows.
+pub fn run_status_line(send: impl FnOnce(&str)) {
+    use std::{
+        io::{Read, Seek, Write},
+        os::unix::{fs::OpenOptionsExt, process::CommandExt},
+    };
+    // Run by ourselves (the user's status line turned out to be this very
+    // command): stop here rather than go round for ever.
+    if std::env::var_os(STATUS_GUARD).is_some() {
+        return;
+    }
+    let mut payload = Vec::new();
+    if std::io::stdin()
+        .take(16 * 1024 * 1024)
+        .read_to_end(&mut payload)
+        .is_err()
+    {
+        return;
+    }
+    if let Some(slim) = slim_status(&payload) {
+        send(&slim);
+    }
+    let Some(command) = user_status_command(&payload) else {
+        return;
+    };
+    // Become the user's command rather than run it as a child: Claude Code
+    // stops a status line that is taking too long by killing this process,
+    // and a child would be left running. It reads what Claude Code sent
+    // from a file with no name.
+    let path = std::env::temp_dir().join(format!("hexcode-status-{}", std::process::id()));
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+    else {
+        return;
+    };
+    let _ = std::fs::remove_file(&path);
+    if file.write_all(&payload).is_err() || file.rewind().is_err() {
+        return;
+    }
+    // Only returns if it could not be run.
+    let _ = std::process::Command::new("/bin/sh")
+        .args(["-c", &command])
+        .env(STATUS_GUARD, "1")
+        .stdin(std::process::Stdio::from(file))
+        .exec();
+}
+
+/// Settings for `claude --settings` that run `command` on every status
+/// hook. The command receives the hook's JSON on standard input.
+pub fn hook_settings(command: &str, status_command: &str) -> String {
+    let entry = json!([{ "hooks": [{ "type": "command", "command": command, "timeout": 5 }] }]);
+    let hooks: serde_json::Map<String, Value> = HOOK_EVENTS
+        .iter()
+        .map(|name| ((*name).to_owned(), entry.clone()))
+        .collect();
+    serde_json::to_string_pretty(&json!({
+        "hooks": hooks,
+        // Also run every few seconds: some of what it reports changes with
+        // no event to prompt it (remote control connecting, a moment after
+        // the session starts or after `/remote-control`).
+        "statusLine": {
+            "type": "command",
+            "command": status_command,
+            "refreshInterval": STATUS_REFRESH_SECS,
+        },
+    }))
+    .unwrap_or_default()
+}
+
+/// Quote a string for a POSIX shell.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Reduce a hook's JSON payload to the fields in [`HOOK_FIELDS`]. Returns
+/// `None` if the payload is not a JSON object.
+pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
+    let Ok(Value::Object(full)) = serde_json::from_slice::<Value>(payload) else {
+        return None;
+    };
+    session_started(&full);
+    let slim: serde_json::Map<String, Value> = HOOK_FIELDS
+        .iter()
+        .filter_map(|name| full.get(*name).map(|v| ((*name).to_owned(), v.clone())))
+        .collect();
+    Some(Value::Object(slim).to_string())
+}
+
+/// What to run in a session on another machine. Sent once, when the session
+/// is first created.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteSpec {
+    /// Directory to start in; a leading `~` is the remote home.
+    pub dir: String,
+    /// Arguments for `claude`. Ignored for a shell.
+    pub args: Vec<String>,
+    /// Open a login shell instead of Claude Code.
+    pub shell: bool,
+    pub size: Size,
+}
+
+impl RemoteSpec {
+    pub fn to_json(&self) -> String {
+        json!({
+            "dir": self.dir,
+            "args": self.args,
+            "shell": self.shell,
+            "size": size_json(self.size),
+        })
+        .to_string()
+    }
+
+    pub fn from_json(text: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        Some(Self {
+            dir: v.get("dir")?.as_str()?.to_owned(),
+            args: v
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            shell: v.get("shell").and_then(Value::as_bool).unwrap_or(false),
+            size: size_from(v.get("size").unwrap_or(&Value::Null)),
+        })
+    }
+}
+
+/// Hex-encode bytes, for passing JSON through a remote shell's command
+/// line without any quoting concerns.
+pub fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(frame: Frame) {
+        let mut wire = Vec::new();
+        frame.write(&mut wire).unwrap();
+        let back = Frame::read(&mut wire.as_slice()).unwrap();
+        assert_eq!(back, Some(frame));
+    }
+
+    #[test]
+    fn frames_round_trip() {
+        let size = Size {
+            cols: 120,
+            rows: 40,
+            pixel_width: 1920,
+            pixel_height: 1200,
+        };
+        round_trip(Frame::Hello(Hello {
+            offset: 1 << 40,
+            hook_seq: 7,
+            size,
+            token: u64::MAX - 5,
+        }));
+        round_trip(Frame::Welcome(Welcome {
+            offset: 99,
+            gap: true,
+            live_from: 120,
+            fresh: true,
+        }));
+        // A kind of frame from a newer build is skipped, not an error; and
+        // a welcome from an older one, which says nothing of whether the
+        // session is new, is taken as joining one already running.
+        let mut wire: &[u8] = &[b'Z', 0, 0, 0, 2, b'{', b'}', b'K', 0, 0, 0, 0];
+        assert_eq!(Frame::read(&mut wire).unwrap(), Some(Frame::Unknown(b'Z')));
+        assert_eq!(Frame::read(&mut wire).unwrap(), Some(Frame::Kill));
+        let old = br#"{"offset":5,"gap":false,"live_from":9}"#;
+        let mut wire = vec![b'W', 0, 0, 0, old.len() as u8];
+        wire.extend_from_slice(old);
+        assert_eq!(
+            Frame::read(&mut wire.as_slice()).unwrap(),
+            Some(Frame::Welcome(Welcome {
+                offset: 5,
+                gap: false,
+                live_from: 9,
+                fresh: false,
+            }))
+        );
+        round_trip(Frame::Output(vec![0, 27, b'[', 255, b'\n']));
+        round_trip(Frame::Input(b"ls\r".to_vec()));
+        round_trip(Frame::Resize(size));
+        round_trip(Frame::Hook(HookNotice {
+            seq: 3,
+            age_ms: 42_000,
+            payload: r#"{"hook_event_name":"Stop"}"#.into(),
+        }));
+        round_trip(Frame::Exit { code: Some(3) });
+        round_trip(Frame::Exit { code: None });
+        round_trip(Frame::Kill);
+        round_trip(Frame::Error("no such session".into()));
+    }
+
+    #[test]
+    fn a_stream_of_frames_is_read_one_at_a_time() {
+        let mut wire = Vec::new();
+        Frame::Output(b"abc".to_vec()).write(&mut wire).unwrap();
+        Frame::Kill.write(&mut wire).unwrap();
+        let mut reader = wire.as_slice();
+        assert_eq!(
+            Frame::read(&mut reader).unwrap(),
+            Some(Frame::Output(b"abc".to_vec()))
+        );
+        assert_eq!(Frame::read(&mut reader).unwrap(), Some(Frame::Kill));
+        assert_eq!(Frame::read(&mut reader).unwrap(), None);
+    }
+
+    #[test]
+    fn truncated_and_oversized_frames_are_errors() {
+        let mut wire = Vec::new();
+        Frame::Output(b"abcdef".to_vec()).write(&mut wire).unwrap();
+        wire.truncate(wire.len() - 2);
+        assert!(Frame::read(&mut wire.as_slice()).is_err());
+
+        let huge = [b'O', 0xff, 0xff, 0xff, 0xff];
+        assert!(Frame::read(&mut huge.as_slice()).is_err());
+        // A known kind with a body that cannot be read is still an error.
+        assert!(Frame::read(&mut [b'W', 0, 0, 0, 1, b'x'].as_slice()).is_err());
+    }
+
+    #[test]
+    fn the_preamble_is_found_after_any_greeting() {
+        let mut wire = b"Welcome to mini!\nLast login: today\n\x1eHEXCODE".to_vec();
+        wire.extend_from_slice(PREAMBLE);
+        Frame::Kill.write(&mut wire).unwrap();
+        let mut reader = wire.as_slice();
+        assert!(skip_preamble(&mut reader).unwrap());
+        assert_eq!(Frame::read(&mut reader).unwrap(), Some(Frame::Kill));
+
+        assert!(!skip_preamble(&mut b"just a greeting, no agent\n".as_slice()).unwrap());
+    }
+
+    #[test]
+    fn hook_payloads_are_slimmed() {
+        let big = format!(
+            r#"{{"hook_event_name":"PermissionRequest","tool_name":"Write","tool_input":{{"content":"{}"}}}}"#,
+            "x".repeat(100_000)
+        );
+        let slim = slim_hook_payload(big.as_bytes()).unwrap();
+        assert!(slim.len() < 100);
+        assert!(slim.contains("PermissionRequest") && slim.contains("Write"));
+        assert_eq!(slim_hook_payload(b"not json"), None);
+    }
+
+    #[test]
+    fn specs_and_hex_round_trip() {
+        let spec = RemoteSpec {
+            dir: "~/repos/it's \"odd\"".into(),
+            args: vec!["--model".into(), "opus".into()],
+            shell: false,
+            size: Size {
+                cols: 80,
+                rows: 24,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        };
+        let hex = to_hex(spec.to_json().as_bytes());
+        assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(RemoteSpec::from_json(&from_hex(&hex).unwrap()), Some(spec));
+        assert_eq!(from_hex("abc"), None);
+        assert_eq!(from_hex("zz"), None);
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::*;
+
+    #[test]
+    fn a_status_update_is_reduced_to_what_is_shown() {
+        let full = br#"{"session_id":"abc","session_name":"Fix it","transcript_path":"/x",
+            "model":{"id":"claude-fable-5-2","display_name":"Fable 5.2"},"effort":{"level":"high"},
+            "workspace":{"current_dir":"/w/sub","project_dir":"/w"},
+            "cost":{"total_cost_usd":0.4122,"total_duration_ms":10081},
+            "context_window":{"used_percentage":5,"context_window_size":1000000},
+            "rate_limits":{"seven_day":{"used_percentage":52,"resets_at":1796205600}},
+            "prompt_cache":{"warm":true,"ttl":"1h","expires_at":1796189735}}"#;
+        let at = |now| -> Value {
+            serde_json::from_str(&slim_status_at(full, now, Known::default()).unwrap()).unwrap()
+        };
+        assert_eq!(
+            at(1_796_189_735 - 600),
+            json!({
+                "hook_event_name": "StatusLine", "session_id": "abc", "session_name": "Fix it",
+                "model": "Fable 5.2", "effort": "high", "context": 5, "cost": 0.4122,
+                "cache_left": 600, "dir": "/w", "project": "/w", "billing": "plan",
+            })
+        );
+        // Already expired, or absurdly far off: never negative, never huge.
+        assert_eq!(at(1_796_189_735 + 5)["cache_left"], 0);
+        assert_eq!(at(0)["cache_left"], CACHE_LEFT_MAX);
+        // Usage windows and an hour's cache: the plan is paying.
+        let billed = |extra: &str| -> Value {
+            let payload = format!(r#"{{"session_id":"abc"{extra}}}"#);
+            let slim: Value =
+                serde_json::from_str(&slim_status(payload.as_bytes()).unwrap()).unwrap();
+            slim["billing"].clone()
+        };
+        let windows = r#""rate_limits":{"seven_day":{"used_percentage":52}}"#;
+        assert_eq!(billed(""), Value::Null);
+        assert_eq!(billed(&format!(",{windows}")), "plan");
+        assert_eq!(
+            billed(&format!(r#",{windows},"prompt_cache":{{"ttl":"1h"}}"#)),
+            "plan"
+        );
+        // The cache dropped to five minutes: usage credits are paying.
+        assert_eq!(
+            billed(&format!(r#",{windows},"prompt_cache":{{"ttl":"5m"}}"#)),
+            "credits"
+        );
+        // An answer has come and no usage windows with it: paid per token.
+        assert_eq!(billed(r#","prompt_cache":{"ttl":"5m"}"#), "api");
+        assert_eq!(
+            billed(
+                r#","prompt_cache":{"ttl":"1h"},"rate_limits":{"spend_limit":{"used_percentage":3}}"#
+            ),
+            "api"
+        );
+        // Remote control, when known, is passed on.
+        let slim: Value = serde_json::from_str(
+            &slim_status_at(
+                full,
+                0,
+                Known {
+                    rc: Some(true),
+                    ..Known::default()
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(slim["rc"], true);
+        // A worktree session is where its worktree is.
+        let tree =
+            br#"{"workspace":{"project_dir":"/w"},"worktree":{"path":"/w/.claude/worktrees/x"}}"#;
+        let slim: Value = serde_json::from_str(&slim_status(tree).unwrap()).unwrap();
+        assert_eq!(slim["dir"], "/w/.claude/worktrees/x");
+        assert_eq!(slim["project"], "/w");
+        // Started again inside the worktree, it still belongs to the
+        // project the worktree was made in.
+        let inside = br#"{"workspace":{"project_dir":"/w/.claude/worktrees/x"}}"#;
+        let slim: Value = serde_json::from_str(&slim_status(inside).unwrap()).unwrap();
+        assert_eq!(slim["project"], "/w");
+        // Early in a session most of it is missing or null.
+        let early = br#"{"session_id":"abc","model":{"display_name":"Fable 5.2"},
+            "context_window":{"used_percentage":null},"prompt_cache":null}"#;
+        let slim: Value = serde_json::from_str(&slim_status(early).unwrap()).unwrap();
+        assert_eq!(
+            slim,
+            json!({ "hook_event_name": "StatusLine", "session_id": "abc", "model": "Fable 5.2" })
+        );
+        assert!(slim_status(b"not json").is_none());
+    }
+
+    #[test]
+    fn remote_control_is_read_from_the_transcript() {
+        let dir = std::env::temp_dir().join(format!("hexcode-rc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (transcript, notes) = (dir.join("t.jsonl"), dir.join("notes"));
+        let add = |text: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+        let active = |at: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"bridge_status","content":"/remote-control is active · Continue here","timestamp":"{at}"}}"#
+            ) + "\n"
+        };
+        let off = |at: &str| {
+            format!(
+                r#"{{"type":"system","subtype":"local_command","content":"<local-command-stdout>Remote Control disconnected.</local-command-stdout>","timestamp":"{at}"}}"#
+            ) + "\n"
+        };
+        // Nothing said yet.
+        add("{\"type\":\"user\",\"message\":\"hello\"}\n");
+        assert_eq!(remote_control(&transcript, &notes), None);
+        add(&active("2026-12-02T14:35:42.067Z"));
+        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        // Nothing new: still on, without reading it all again.
+        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        add(&off("2026-12-02T14:35:53.565Z"));
+        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        // Someone talking about it is not it happening; nor is a line that
+        // is still being written.
+        add("{\"type\":\"user\",\"message\":\"bridge_status /remote-control is active\"}\n");
+        add(active("2026-12-02T14:36:00.000Z").trim_end());
+        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        add("\n");
+        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        // A connection that was lost, or given up for another conversation,
+        // is not on: Claude Code says so in a notice of another kind.
+        add(
+            r#"{"type":"system","subtype":"informational","content":"Remote Control disconnected — sign-in expired — run /remote-control to reconnect","timestamp":"2026-12-02T14:37:00.000Z"}"#,
+        );
+        add("\n");
+        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        add(&active("2026-12-02T14:37:30.000Z"));
+        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        add(
+            r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout>Starting ultraplan\nRemote Control disconnected. Starting a cloud session</local-command-stdout>","timestamp":"2026-12-02T14:38:00.000Z"}"#,
+        );
+        add("\n");
+        assert_eq!(remote_control(&transcript, &notes), Some(false));
+
+        // A new run of Claude Code on the same conversation: what earlier
+        // runs said does not count, by position or by time.
+        let start = json!({
+            "hook_event_name": "SessionStart", "source": "resume",
+            "transcript_path": transcript.to_str().unwrap(),
+        });
+        session_started(start.as_object().unwrap());
+        let own = rc_notes(transcript.to_str().unwrap());
+        assert_eq!(remote_control(&transcript, &own), None);
+        add(&active("2020-01-01T00:00:00.000Z"));
+        assert_eq!(remote_control(&transcript, &own), None);
+        add(&active("2999-01-01T00:00:00.000Z"));
+        assert_eq!(remote_control(&transcript, &own), Some(true));
+        let _ = std::fs::remove_file(&own);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn who_pays_is_worked_out_from_what_is_reported() {
+        let billing = |report: &str, known: Known| -> Value {
+            let slim = slim_status_at(report.as_bytes(), 0, known).unwrap();
+            serde_json::from_str::<Value>(&slim).unwrap()["billing"].clone()
+        };
+        let plain = Known::default();
+        let windows = |used: u32, ttl: &str| {
+            format!(
+                r#"{{"rate_limits":{{"five_hour":{{"used_percentage":{used}}}}},"prompt_cache":{{"ttl":"{ttl}"}}}}"#
+            )
+        };
+        assert_eq!(billing(&windows(40, "1h"), plain), "plan");
+        assert_eq!(billing(&windows(100, "5m"), plain), "credits");
+        // A cache lifetime the user chose says nothing: then only a used-up
+        // window means credits.
+        let pinned = Known {
+            ttl_pinned: true,
+            ..plain
+        };
+        assert_eq!(billing(&windows(40, "5m"), pinned), "plan");
+        assert_eq!(billing(&windows(100, "1h"), pinned), "credits");
+        // No windows: paying per token, unless this run has shown them
+        // before; and nothing at all before the first answer.
+        let bare = r#"{"prompt_cache":{"ttl":"5m"}}"#;
+        assert_eq!(billing(bare, plain), "api");
+        let seen = Known {
+            subscribed: true,
+            ..plain
+        };
+        assert_eq!(billing(bare, seen), "plan");
+        assert_eq!(billing(r#"{"model":{}}"#, plain), Value::Null);
+    }
+
+    #[test]
+    fn times_are_written_as_transcripts_write_them() {
+        assert_eq!(iso_time(0), "1970-01-01T00:00:00");
+        assert_eq!(iso_time(1_796_222_142), "2026-12-02T14:35:42");
+        assert_eq!(iso_time(951_782_400), "2000-02-29T00:00:00");
+    }
+
+    #[test]
+    fn session_settings_install_hooks_and_a_status_line() {
+        let settings: Value = serde_json::from_str(&hook_settings("h", "s")).unwrap();
+        assert_eq!(settings["statusLine"]["command"], "s");
+        assert_eq!(settings["statusLine"]["refreshInterval"], 5);
+        assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "h");
+    }
+}

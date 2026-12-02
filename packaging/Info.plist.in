@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>@APP_NAME@</string>
+	<key>CFBundleName</key>
+	<string>@APP_NAME@</string>
+	<key>CFBundleExecutable</key>
+	<string>hexcode</string>
+	<key>CFBundleIconFile</key>
+	<string>icon</string>
+	<key>CFBundleIdentifier</key>
+	<string>@BUNDLE_ID@</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>@MIN_MACOS@</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to control another app.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use the microphone.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files on your Desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files in your Downloads folder.</string>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to read your Music folder. HexCode itself does not use it.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to read your Photos library. HexCode itself does not use it.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files on a removable disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files on a network disk.</string>
+	<key>NSFileProviderDomainUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to use files kept by a cloud storage app.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>A program running in one of your terminal sessions wants to reach a device on your local network.</string>
+</dict>
+</plist>

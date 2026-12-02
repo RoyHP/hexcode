@@ -1,7 +1,8 @@
 # Using HexCode
 
 Everything the app does, in detail. For the short version see the
-[README](../README.md).
+[README](../README.md); for building and how it works inside, see
+[development.md](development.md).
 
 ## The stack
 

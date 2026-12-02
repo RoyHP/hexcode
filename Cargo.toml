@@ -1,0 +1,34 @@
+[package]
+name = "hexcode"
+version = "0.1.9"
+edition = "2024"
+rust-version = "1.90"
+description = "Stage-Manager-style Metal workspace for multiple Claude Code terminal sessions"
+license-file = "LICENSE"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+cosmic-text = "0.19"
+glam = { version = "0.34", features = ["bytemuck"] }
+libc = "0.2"
+libghostty-vt = "0.2.2"
+log = "0.4"
+env_logger = "0.11"
+png = "0.18"
+serde_json = "1"
+unicode-normalization = "0.1"
+pollster = "1"
+portable-pty = "0.9"
+wgpu = { version = "30", default-features = false, features = ["metal", "wgsl"] }
+winit = "0.30"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"

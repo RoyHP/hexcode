@@ -1,0 +1,5 @@
+[env]
+# Build Ghostty's terminal core optimised in every profile. A debug build of
+# it parses output roughly a hundred times slower, which makes even dev
+# builds of the app unusable with chatty programs.
+LIBGHOSTTY_VT_SYS_OPTIMIZE = "ReleaseFast"
