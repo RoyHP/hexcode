@@ -875,7 +875,7 @@ const VERSION_TAG: usize = 5;
 /// then the everyday ones.
 const TAG_ORDER: [usize; 6] = [VERSION_TAG, UPDATE_TAG, 0, 1, 2, 3];
 const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
-const UPDATE_BAR: [u8; 3] = [0x12, 0x6e, 0x3c];
+const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
 /// What sessions are grouped by in the side stack: a directory on a
 /// machine.
@@ -2804,18 +2804,17 @@ impl Workspace {
                 .enumerate()
                 .map(|(x, c)| Cell {
                     x: x as u16,
-                    text: if c == ' ' {
-                        CellText::None
-                    } else {
-                        CellText::Char(c)
+                    // A download's bar is one line across the chip: the
+                    // part that has arrived in the ink of the words beside
+                    // it, the part still to come a faint track. (Drawn as
+                    // blocks, the dark part read as the hollow one, and
+                    // the bar seemed to empty as it filled.)
+                    text: match c {
+                        ' ' => CellText::None,
+                        '█' | '░' => CellText::Char('━'),
+                        c => CellText::Char(c),
                     },
-                    // A download's bar is a darker green in the chip, not
-                    // a hole the colour of what is behind it.
-                    fg: if matches!(c, '█' | '░') {
-                        UPDATE_BAR
-                    } else {
-                        fg
-                    },
+                    fg: if c == '░' { UPDATE_TRACK } else { fg },
                     bg: face,
                     flags: 0,
                     underline: UnderlineStyle::None,
@@ -2852,10 +2851,12 @@ impl Workspace {
         let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
         // An update is said whenever there is one, cut short if the window
         // is too narrow for all of it; the everyday tags make way for it.
-        let update: String = self
-            .updater
-            .as_ref()
-            .and_then(Updater::label)
+        let label = self.updater.as_ref().and_then(Updater::label);
+        // (A development build can be told what to say here, to picture a
+        // download without there being one.)
+        #[cfg(debug_assertions)]
+        let label = label.or_else(|| std::env::var("HEXCODE_UPDATE_LABEL").ok());
+        let update: String = label
             .map(|label| {
                 let most = room.saturating_sub(LABEL).max(12);
                 if label.chars().count() <= most {

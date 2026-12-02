@@ -5,7 +5,8 @@ here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
 0.1.10 (2026-12-02)
-  The first release built and published by GitHub (pushing a version tag does it) instead of from a developer's Mac. The app itself is as it was in 0.1.9.
+  The first release built and published by GitHub (pushing a version tag does it) instead of from a developer's Mac.
+  - The bar shown while an update downloads is now a line that grows from the left over a faint track. Drawn as blocks, the part that had arrived was the dark one, and the bar seemed to empty as it filled.
 
 0.1.9 (2026-12-02)
   A second look at the fixes in 0.1.8, and what it found.
