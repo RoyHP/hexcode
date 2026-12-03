@@ -2824,7 +2824,16 @@ impl Workspace {
     /// report (one comes every few seconds) is heard as its first: none
     /// is then taken for news, and the furthest on is believed.
     fn share_plan(&mut self) {
-        if self.usage.share(&self.options.config.same_plan) {
+        // By where each is reached, which a session knows whatever its
+        // machine has been called since it was started.
+        let config = &self.options.config;
+        let shared: Vec<String> = config
+            .machines
+            .iter()
+            .filter(|m| config.same_plan.contains(&m.name))
+            .map(|m| m.host.clone())
+            .collect();
+        if self.usage.share(&shared) {
             for slot in &mut self.slots {
                 slot.reported = false;
             }
@@ -5110,7 +5119,8 @@ impl Workspace {
             }
             // A subagent not heard of for a long time is forgotten: the
             // labels and the marker follow from the count, below.
-            slot.tracker.expire_agents(now);
+            // (One more frame then: what is lit goes by it too.)
+            animating |= slot.tracker.expire_agents(now);
             if let Some(expiry) = slot.tracker.agents_expiry() {
                 sooner(expiry);
             }
@@ -5556,8 +5566,8 @@ impl Workspace {
 
     /// Where the top of the bubble goes: just under the title bar, beside
     /// the pet's head. (In the title bar itself a click would move the
-    /// window instead of reaching the bubble.) It is up only briefly, so
-    /// it may lie over a title or the tags while it is.
+    /// window instead of reaching the bubble.) It may lie over a title or
+    /// the tags while it is up: a click on it takes it away.
     fn bubble_top(&self) -> f32 {
         self.top_inset + (2.0 * self.scale).round()
     }
@@ -7187,11 +7197,28 @@ impl Workspace {
             && self.drag.is_none()
             && !self.selecting
             && !self.mouse_captured;
-        if clear && idle {
+        if clear && idle && !self.under_sign(self.mouse) {
             self.active_point(self.mouse, false)
         } else {
             None
         }
+    }
+
+    /// Whether `at` is on the sign of no connection over the focused
+    /// window, or on its note: what they hide is not to be clicked.
+    fn under_sign(&self, at: Vec2) -> bool {
+        let Some(slot) = self.active.and_then(|id| self.slot(id)) else {
+            return false;
+        };
+        let Some(UnlinkedPane { sign, note }) = self.unlinked_pane_params(slot, self.active_pose())
+        else {
+            return false;
+        };
+        let on = |tile: &TileParams| {
+            let reach = tile.size / 2.0 + Vec2::splat(tile.border_width);
+            (at - tile.center.truncate()).abs().cmple(reach).all()
+        };
+        on(&sign) || note.is_some_and(|(under, ..)| on(&under))
     }
 
     /// Tell the terminals where the pointer is, as far as links go: the
@@ -8075,6 +8102,9 @@ impl Workspace {
                     }
                 };
                 let staying = self.staying(&change);
+                if saved.is_ok() {
+                    self.renamed(&change);
+                }
                 if let Some(panel) = &mut self.settings {
                     match saved {
                         Ok(problem) => {
@@ -8100,6 +8130,34 @@ impl Workspace {
                     }
                 }
             }
+        }
+    }
+
+    /// A machine given another name, where it is reached being the same,
+    /// is called that by the sessions open on it too.
+    fn renamed(&mut self, change: &crate::config::Change) {
+        let crate::config::Change::Machine {
+            was: Some(was),
+            now: Some(now),
+        } = change
+        else {
+            return;
+        };
+        if was.host != now.host || was.name == now.name {
+            return;
+        }
+        for slot in &mut self.slots {
+            if let Launch::Remote { machine, .. } = &mut slot.launch
+                && machine == was
+            {
+                machine.name.clone_from(&now.name);
+                self.state_dirty = true;
+            }
+        }
+        // (Its figures are heard again under the new name.)
+        self.usage.forget(&was.host);
+        for slot in &mut self.slots {
+            slot.reported = false;
         }
     }
 
@@ -8337,6 +8395,7 @@ impl Workspace {
             }
             launcher::Action::RemoveMachine(name) => {
                 self.options.config.machines.retain(|m| m.name != name);
+                self.options.config.same_plan.retain(|m| *m != name);
                 let saved = match &self.options.config_path {
                     Some(path) => Config::remove_machine(path, &name),
                     None => Ok(()),

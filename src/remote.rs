@@ -1344,7 +1344,13 @@ impl Worker {
                     // longer while that is being held back on purpose.
                     if matches!(child.try_wait(), Ok(Some(_))) {
                         let held_back = self.shared.pending.load(Ordering::SeqCst) > HIGH_WATER;
-                        if gone && !held_back {
+                        // (And one look more after that: the last of it is
+                        // on its way here when the holding back ends.)
+                        if held_back {
+                            gone = false;
+                            continue;
+                        }
+                        if gone {
                             break;
                         }
                         gone = true;

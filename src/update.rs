@@ -547,12 +547,13 @@ for try in 1 2 3 4 5; do
   fi
   sleep 1
 done
-[ -n "$3" ] && echo "the new copy could not be started: open it from Applications" >> "$3""#;
+[ -n "$3" ] && echo "$(/bin/date -u '+%Y-%m-%d %H:%M:%SZ') $4 the new copy could not be started: open it from Applications" >> "$3""#;
     Command::new("/bin/sh")
         .args(["-c", script, "sh"])
         .arg(std::process::id().to_string())
         .arg(app)
         .arg(log_file().filter(|_| !cfg!(test)).unwrap_or_default())
+        .arg(VERSION)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

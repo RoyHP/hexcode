@@ -73,6 +73,9 @@ impl Window {
         match (self.resets, held.resets) {
             (Some(new), Some(old)) if new > old + SAME_RESET => true,
             (Some(new), Some(old)) if old > new + SAME_RESET => false,
+            // One that does not say when it resets may be of any period:
+            // it is not taken over one that does.
+            (None, Some(_)) => false,
             _ => self.used > held.used,
         }
     }
@@ -131,8 +134,9 @@ impl Account {
 #[derive(Default)]
 pub struct Usage {
     accounts: Vec<Account>,
-    /// The machines signed in to this Mac's account, by name: there is
-    /// one set of figures for it and them, whichever they are heard from.
+    /// The machines signed in to this Mac's account, by where they are
+    /// reached (what is given to ssh): there is one set of figures for it
+    /// and them, whichever they are heard from.
     shared: Vec<String>,
 }
 
@@ -159,17 +163,41 @@ pub struct Gauge {
 }
 
 impl Usage {
-    /// Say which machines share this Mac's plan. Returns whether that is
-    /// a change: then everything heard so far is forgotten (which
-    /// machine's it was is no longer what it is kept by), and every
-    /// session is to be heard as for the first time.
+    /// Say which machines share this Mac's plan, by where each is
+    /// reached. Returns whether that is a change: then what was heard of
+    /// this Mac's plan, and from the machines that joined or left it, is
+    /// forgotten (which machine's it was is no longer what it is kept
+    /// by), and every session is to be heard as for the first time. The
+    /// figures of machines it makes no difference to are kept: one of
+    /// them may be out of reach, with nothing to say them again.
     pub fn share(&mut self, shared: &[String]) -> bool {
-        let changed = shared != self.shared;
+        let moved: Vec<&String> = shared
+            .iter()
+            .filter(|host| !self.shared.contains(host))
+            .chain(self.shared.iter().filter(|host| !shared.contains(host)))
+            .collect();
+        let changed = !moved.is_empty();
         if changed {
+            self.accounts.retain(|account| {
+                account
+                    .machine
+                    .as_ref()
+                    .is_some_and(|m| !moved.contains(&&m.host))
+            });
             self.shared = shared.to_vec();
-            self.accounts.clear();
         }
         changed
+    }
+
+    /// Forget what was heard from the machine reached at `host`, and of
+    /// this Mac's plan if that machine shares it: it goes by another name
+    /// now, and is heard again under that one.
+    pub fn forget(&mut self, host: &str) {
+        let shared = self.shared.iter().any(|h| h == host);
+        self.accounts.retain(|account| match &account.machine {
+            Some(machine) => machine.host != host,
+            None => !shared,
+        });
     }
 
     /// Take in the windows a session on `machine` reported at `at`, having
@@ -204,7 +232,7 @@ impl Usage {
         let shown = self.figures(now);
         let from = machine.map(|m| m.name.clone());
         // One plan is one account, wherever it is heard from.
-        let machine = machine.filter(|m| !self.shared.contains(&m.name));
+        let machine = machine.filter(|m| !self.shared.contains(&m.host));
         let key = |machine: Option<&Machine>| machine.map(|m| (m.name.clone(), m.host.clone()));
         let place = self
             .accounts
@@ -552,12 +580,25 @@ fn machine_name(reading: &Reading, short: bool) -> (String, Ink) {
     let all = if short {
         format!("{}+", cut(name, most))
     } else {
-        let mut all = name.to_owned();
-        for other in &reading.also {
+        // As many of the others as there is room to name in full, and
+        // the rest counted.
+        let room = most + SHARED_CELLS;
+        let mut all = cut(name, most);
+        for (at, other) in reading.also.iter().enumerate() {
+            let rest = reading.also.len() - at - 1;
+            let more = if rest > 0 {
+                format!(" +{rest}").len()
+            } else {
+                0
+            };
+            if text_cells(&all) + 3 + text_cells(other) + more > room {
+                all.push_str(&format!(" +{}", rest + 1));
+                break;
+            }
             all.push_str(" / ");
             all.push_str(other);
         }
-        cut(&all, most + SHARED_CELLS)
+        all
     };
     (all, ink)
 }
@@ -768,7 +809,7 @@ mod tests {
         assert_eq!(shown(&usage, t0), "this Mac week 15%    mini week 83%");
 
         // Told that they share a plan, everything starts over.
-        let both = ["mini".to_owned()];
+        let both = ["mini.local".to_owned()];
         assert!(usage.share(&both));
         assert!(!usage.share(&both));
         assert!(usage.readings(t0).is_empty());
@@ -849,11 +890,45 @@ mod tests {
         usage.take(Some(&studio), 3, None, &week(60, 200_000), later, later);
         assert_eq!(shown(&usage, later), "mini week 16%    studio week 60%");
 
-        // Told otherwise again, each is by itself once more.
+        // Told otherwise again, each is by itself once more. What the
+        // studio said is kept: nothing has changed for it, and it may
+        // not be there to say it again.
         assert!(usage.share(&[]));
+        assert_eq!(shown(&usage, later), "studio week 60%");
         usage.take(None, 1, None, &week(16, 400_000), later, later);
         usage.take(Some(&mini()), 2, None, &week(83, 90_000), later, later);
-        assert_eq!(shown(&usage, later), "this Mac week 16%    mini week 83%");
+        assert_eq!(
+            shown(&usage, later),
+            "this Mac week 16%    mini week 83%    studio week 60%"
+        );
+
+        // A figure that does not say when it resets is not taken over one
+        // that does, from a session heard for the first time.
+        let mut usage = Usage::default();
+        usage.share(&both);
+        usage.take(None, 1, None, &week(10, 500_000), t0, t0);
+        usage.take(
+            Some(&mini()),
+            2,
+            None,
+            &[limit("seven_day", 90, None)],
+            t0,
+            t0,
+        );
+        assert_eq!(shown(&usage, t0), "this Mac / mini week 10%");
+
+        // Names that do not all fit are counted, not cut in the middle.
+        let reading = Reading {
+            machine: None,
+            also: vec!["buildserver-01".into(), "studio".into(), "den".into()],
+            stale: false,
+            windows: Vec::new(),
+        };
+        assert_eq!(
+            machine_name(&reading, false).0,
+            "this Mac / buildserver-01 +2"
+        );
+        assert_eq!(machine_name(&reading, true).0, "this Mac+");
     }
 
     #[test]

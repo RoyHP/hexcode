@@ -4,12 +4,19 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.4.2 (2026-12-03)
+  Fixes to 0.4.1, found by reviewing it:
+  - A click on the sign of a lost connection, or on the line under it, no longer opens a link hidden beneath.
+  - Plan usage: giving a machine another name no longer takes its open sessions off this Mac's plan, and changing one machine's plan no longer forgets the figures of the others (one out of reach had nothing to say them again). A figure that does not say when it resets is not taken over one that does. Names of machines sharing a plan that do not all fit are counted (this Mac / mini +1), not cut in the middle.
+  - Settings: a machine's plan stays where it is on its row while a removal asks to be sure.
+  - A remote connection found gone is given a moment longer for the last of its output while that is being held back, and the update log's line for a copy that could not be started is dated like the others.
+
 0.4.1 (2026-12-03)
   - New: click a link in a terminal to open it in your browser, at once and with no modifier. Links a program marks (Claude Code marks every URL, however many rows it runs over) and web addresses written out in the text both work. Pointing at one underlines it and shows a hand; if a link's text is not where it goes, the real address is shown in the corner. Dragging from a link still selects, Shift+click never opens, and only web and mailto addresses are ever opened.
   - New: find in the terminal. Cmd+F opens a find bar that highlights every match on the screen and in the scrollback; Enter and Cmd+G step through them (Shift goes the other way), Cmd+E looks for the selection, Esc closes. In a program that takes over the whole screen, as Claude Code's fullscreen display does, only what is on screen can be searched, and the bar says so.
   - New: Macs signed in to one Claude plan show its usage once. In Settings (Cmd+,) each machine is on "its own plan" or "this Mac's plan"; the usage of this Mac and those on its plan is shown together (this Mac / mini), and is the newest figure heard from any of them, so a Mac you have not used for a while no longer shows the plan as it was when you last did.
   - A session on another Mac whose connection drops now says so where you are looking: an amber no-connection sign on its preview in the stack and on its window, with a line saying what is happening and why, until it is back. Meanwhile its glow is faint and steady, the stack's edge markers leave it out, and Cmd+J does not go to it first. A dropped connection is also noticed in cases where it was missed before.
-  - An update no longer restarts the app while a session's subagents are still at work, and such a session stays lit and counted as working for as long as they are, however long that is. Pixel cheers when they finish.
+  - An update no longer restarts the app while a session's subagents are still at work, and such a session stays lit and counted as working for as long as they are heard from. Pixel cheers when they finish.
   - Pixel speaks a little more often, every five to fifteen minutes where it was ten to twenty-five, and what it says stays up for thirty seconds, not ten. Its bubble goes when the app stops being the one in use, and no longer takes the first click when you come back.
   - Updates: the app looks for one ten seconds after starting. A leftover copy that could not be cleared away is tried again after the next update, and the log says so if the new copy could not be started.
 

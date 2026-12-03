@@ -1017,7 +1017,9 @@ impl Settings {
                         c.put(place_at, &shorten(&place, 17), color, 0);
                     }
                     Section::Machines => {
-                        let plan_at = remove_at - PLAN_CELLS;
+                        // (Where it is whatever the removal says: asked
+                        // to be sure, that takes its place for a moment.)
+                        let plan_at = right - " remove ".len() as u16 - PLAN_CELLS;
                         c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
                         c.put(30, &shorten(&second, usize::from(plan_at) - 32), DIM, 0);
                         // Whose Claude plan it is on: this Mac's, so that
@@ -1028,8 +1030,10 @@ impl Settings {
                         } else {
                             (" its own plan ", DIM)
                         };
-                        c.put(plan_at, plan, if open { color } else { DIM }, 0);
-                        if open {
+                        if !sure {
+                            c.put(plan_at, plan, if open { color } else { DIM }, 0);
+                        }
+                        if open && !sure {
                             let item = Item::Plan(index);
                             let end = plan_at + plan.len() as u16;
                             if let Some(bg) = self.face(item) {
@@ -1048,7 +1052,7 @@ impl Settings {
                 }
                 // (A machine's row ends where its plan begins.)
                 let entry_end = match section {
-                    Section::Machines => remove_at - PLAN_CELLS - 1,
+                    Section::Machines => right - " remove ".len() as u16 - PLAN_CELLS - 1,
                     _ => remove_at - 1,
                 };
                 if let Some(bg) = self.face(entry) {
