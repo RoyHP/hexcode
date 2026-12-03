@@ -456,11 +456,16 @@ pub fn install(
     let incoming = parent.join(format!(".{}.incoming-{pid}", name(&target)));
     let old = parent.join(format!(".{}.old-{pid}", name(bundle)));
     let _ = fs::remove_dir_all(&incoming);
+    // (Copying into what is left of an earlier try would mix the two.)
+    if incoming.symlink_metadata().is_ok() {
+        return Err("an earlier try left a copy that will not go".into());
+    }
     // Beside where it is going, so that taking its place is one step.
     let copied = run(
         "/usr/bin/ditto",
         &[&staged.to_string_lossy(), &incoming.to_string_lossy()],
     )
+    .map_err(|problem| format!("cannot copy the new app in ({problem})"))
     .and_then(|_| check(&incoming));
     if let Err(problem) = copied {
         // Nothing half-copied is left beside the app.
@@ -468,7 +473,10 @@ pub fn install(
         return Err(problem);
     }
     let done = |old: PathBuf| {
-        if let Ok(work) = work_dir() {
+        // (A test has no downloads, and leaves the user's alone.)
+        if !cfg!(test)
+            && let Ok(work) = work_dir()
+        {
             let _ = fs::remove_dir_all(work);
         }
         Ok((target.clone(), old))
@@ -511,6 +519,10 @@ pub fn install(
             Ok(()) => seen,
             Err(_) => old,
         };
+        note(&format!(
+            "the new app would not go in ({e}) and the old one would not go back: it is at {}",
+            left.display()
+        ));
         return Err(format!("the app was left as {}", name(&left)));
     }
     done(old)
@@ -525,6 +537,7 @@ pub fn relaunch(app: &Path) -> Result<(), String> {
     // once to start the new one.
     let script = r#"n=0
 while kill -0 "$1" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n + 1)); done
+sleep 0.5
 for try in 1 2 3 4 5; do
   /usr/bin/open "$2" && exit 0
   sleep 1
@@ -547,7 +560,10 @@ done"#;
 fn leftover(file_name: &str) -> Option<(&str, u32)> {
     let rest = file_name.strip_prefix('.')?;
     let (rest, pid) = rest.rsplit_once('-')?;
-    let pid = pid.parse().ok()?;
+    let pid = pid
+        .bytes()
+        .all(|digit| digit.is_ascii_digit())
+        .then(|| pid.parse().ok())??;
     let name = rest
         .strip_suffix(".old")
         .or_else(|| rest.strip_suffix(".incoming"))?;
@@ -684,7 +700,16 @@ fn log_with(before: &str, line: &str, now: u64) -> String {
         kept = &kept[from..];
         kept = kept.split_once('\n').map_or("", |(_, rest)| rest);
     }
-    let line: String = line.chars().filter(|c| !c.is_control()).collect();
+    // Nothing in a line can start another, or turn its text about.
+    let line: String = line
+        .chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}')
+                && !('\u{202a}'..='\u{202e}').contains(&c)
+                && !('\u{2066}'..='\u{2069}').contains(&c)
+        })
+        .collect();
     format!("{kept}{} {VERSION} {line}\n", stamp(now))
 }
 
@@ -1256,6 +1281,8 @@ mod tests {
             ".HexCode.app",
             ".x.old-1",
             ".x.app.new-1",
+            ".x.app.old-+1",
+            ".x.app.old-",
         ] {
             assert_eq!(leftover(not), None, "{not}");
         }
@@ -1282,7 +1309,7 @@ mod tests {
 
         // A line is one line whatever is in it, and a log grown large
         // loses its older half, not everything.
-        let line = log_with("", "one\ntwo", 0);
+        let line = log_with("", "one\n\u{2028}\u{202e}two", 0);
         assert_eq!(line.lines().count(), 1);
         assert!(line.starts_with("1970-01-01 00:00:00Z ") && line.ends_with(" onetwo\n"));
         let long = "an earlier line\n".repeat(LOG_LIMIT / 16 + 1);

@@ -355,7 +355,9 @@ Either allow HexCode under System Settings > Privacy & Security > App
 Management and click the tag again (the app may need restarting first), or
 download the new version from the releases page and drag it to Applications
 yourself. An update that fails leaves the version you have in place and
-running; the log says which step failed.
+running; the log says which step failed. (In the one case where it
+cannot, the tag says **the app was left as …**: the app is in Applications
+under that name, and renaming it back to HexCode.app puts things right.)
 
 ### "HexCode was prevented from modifying apps on your Mac"
 
