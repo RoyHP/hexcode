@@ -15,7 +15,7 @@ use anyhow::{Result, anyhow};
 use libghostty_vt::{
     RenderState, Terminal, TerminalOptions, fmt, focus, key, mouse, paste,
     render::{CellIterator, CursorVisualStyle, Dirty, RowIterator},
-    screen::{CellWide, Screen},
+    screen::{Cell as GridCell, CellContentTag, CellWide, GridRef, Screen},
     selection::{
         self,
         gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent},
@@ -33,6 +33,7 @@ pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};
 pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton};
 
 use crate::{
+    links::{self, Link},
     protocol::Size,
     pty::{Pty, SpawnSpec, Waker},
     remote::{Chunk, LinkState, RemoteLink},
@@ -344,6 +345,10 @@ pub struct Session {
     /// rewrites those cells, the selection is dropped rather than left
     /// highlighting (and copying) text nobody chose.
     selected_text: Option<String>,
+    /// The cell the pointer is on, while it is somewhere a link could be
+    /// clicked, and the link there. The link is underlined.
+    pointer_cell: Option<(u16, u16)>,
+    pointer_link: Option<Link>,
     shared: Rc<Shared>,
     grid: Grid,
     title: String,
@@ -510,6 +515,8 @@ impl Session {
             release_ev: ReleaseEvent::new().map_err(e)?,
             selected: false,
             selected_text: None,
+            pointer_cell: None,
+            pointer_link: None,
             shared,
             grid,
             title: String::new(),
@@ -714,6 +721,10 @@ impl Session {
             }
         }
         self.sync_since = None;
+        // What is under a pointer at rest may have changed with the text.
+        if self.pointer_cell.is_some() {
+            self.refresh_link();
+        }
         self.needs_frame = false;
 
         let e = |e| anyhow!("read render state: {e}");
@@ -761,6 +772,11 @@ impl Session {
             });
         }
 
+        // The link pointed at is underlined, all of it.
+        let linked = self
+            .pointer_link
+            .as_ref()
+            .map_or(&[][..], |link| &link.spans);
         if full || dirty == Dirty::Partial {
             let mut text = String::new();
             let mut rows = self.row_it.update(&snapshot).map_err(e)?;
@@ -847,6 +863,11 @@ impl Session {
                             CellText::None
                         };
 
+                        if underline == UnderlineStyle::None
+                            && linked.iter().any(|span| span.contains(y, x))
+                        {
+                            underline = UnderlineStyle::Single;
+                        }
                         let decorated = underline != UnderlineStyle::None
                             || flags & (cell_flags::STRIKE | cell_flags::OVERLINE) != 0;
                         if cell_text != CellText::None || bg.is_some() || decorated {
@@ -1129,6 +1150,189 @@ impl Session {
                 None
             }
         }
+    }
+
+    // ---- links ----------------------------------------------------------
+
+    /// The grid cell under a point in the terminal's texture, if the point
+    /// is on a cell at all (the border around the grid is not).
+    fn cell_under(&self, x: f32, y: f32) -> Option<(u16, u16)> {
+        let g = self.grid;
+        let col = ((x - g.pad as f32) / g.cell_w as f32).floor();
+        let row = ((y - g.pad as f32) / g.cell_h as f32).floor();
+        let inside = col >= 0.0 && row >= 0.0 && col < f32::from(g.cols) && row < f32::from(g.rows);
+        inside.then_some((col as u16, row as u16))
+    }
+
+    fn grid_ref(&self, x: u16, y: u16) -> Option<GridRef<'_>> {
+        let at = PointCoordinate { x, y: u32::from(y) };
+        self.term.grid_ref(Point::Viewport(at)).ok()
+    }
+
+    /// A row number as the link finder counts them, if it is on screen.
+    fn screen_row(&self, row: usize) -> Option<u16> {
+        u16::try_from(row).ok().filter(|row| *row < self.grid.rows)
+    }
+
+    /// Whether a cell carries the given hyperlink target. `buf` is room to
+    /// read the cell's own into: as long as the target, and no longer.
+    fn has_target(&self, x: u16, y: u16, target: &str, buf: &mut [u8]) -> bool {
+        let Some(at) = self.grid_ref(x, y) else {
+            return false;
+        };
+        at.cell()
+            .and_then(|cell| cell.has_hyperlink())
+            .unwrap_or(false)
+            && at
+                .hyperlink_uri(buf)
+                .is_ok_and(|len| buf.get(..len) == Some(target.as_bytes()))
+    }
+
+    /// Whether the text in a cell cannot be seen: it is styled invisible,
+    /// or in the colour of what is behind it. Such text is no part of a
+    /// link, which goes only where it can be read to go.
+    fn unseen(&self, at: &GridRef<'_>, cell: GridCell) -> bool {
+        if !cell.has_styling().unwrap_or(false) {
+            return false;
+        }
+        at.style().is_ok_and(|style| {
+            let same = match (style.fg_color, style.bg_color) {
+                (StyleColor::None, _) => false,
+                (StyleColor::Rgb(fg), StyleColor::None) => fg == DEFAULT_BG,
+                (fg, bg) => fg == bg,
+            };
+            style.invisible || same
+        })
+    }
+
+    /// The target of the hyperlink a program put on a cell (OSC 8), if it
+    /// put one there. One too long to be a link reads as none.
+    fn cell_target(&self, x: u16, y: u16) -> Option<String> {
+        let at = self.grid_ref(x, y)?;
+        if !at.cell().and_then(|cell| cell.has_hyperlink()).ok()? {
+            return None;
+        }
+        let mut buf = [0u8; links::MAX_TARGET];
+        let len = at.hyperlink_uri(&mut buf).ok()?;
+        let target = std::str::from_utf8(&buf[..len]).ok()?;
+        (!target.is_empty()).then(|| target.to_owned())
+    }
+
+    /// The stretches of a row whose cells carry the given target.
+    fn target_runs(&self, row: usize, target: &str) -> Option<Vec<(u16, u16)>> {
+        let y = self.screen_row(row)?;
+        let mut runs: Vec<(u16, u16)> = Vec::new();
+        let any = self
+            .grid_ref(0, y)?
+            .row()
+            .and_then(|row| row.has_hyperlink());
+        if !any.unwrap_or(true) {
+            return Some(runs);
+        }
+        let mut buf = vec![0u8; target.len()];
+        for x in 0..self.grid.cols {
+            if !self.has_target(x, y, target, &mut buf) {
+                continue;
+            }
+            match runs.last_mut() {
+                Some((_, end)) if *end == x => *end = x + 1,
+                _ => runs.push((x, x + 1)),
+            }
+        }
+        Some(runs)
+    }
+
+    /// A row of the screen as the link finder reads it.
+    fn row_text(&self, row: usize) -> Option<links::Row> {
+        let y = self.screen_row(row)?;
+        let mut cells = Vec::with_capacity(usize::from(self.grid.cols));
+        let mut wrapped = false;
+        for x in 0..self.grid.cols {
+            let at = self.grid_ref(x, y)?;
+            if x == 0 {
+                wrapped = at.row().and_then(|row| row.is_wrapped()).unwrap_or(false);
+            }
+            let cell = at.cell().ok()?;
+            cells.push(match cell.wide() {
+                Ok(CellWide::SpacerTail | CellWide::SpacerHead) => links::SPACER,
+                _ if !cell.has_text().unwrap_or(false) || self.unseen(&at, cell) => ' ',
+                // Several characters drawn as one: not what the first of
+                // them alone would say, and nothing a URL is written with.
+                _ if !matches!(cell.content_tag(), Ok(CellContentTag::Codepoint)) => '\u{fffd}',
+                _ => cell
+                    .codepoint()
+                    .ok()
+                    .and_then(char::from_u32)
+                    .unwrap_or(' '),
+            });
+        }
+        Some(links::Row { cells, wrapped })
+    }
+
+    /// The hyperlink a program declared on a cell, with all of its cells.
+    /// One that goes somewhere links never go is not a link.
+    fn hyperlink(&self, x: u16, y: u16) -> Option<Link> {
+        let target = self.cell_target(x, y).filter(|t| links::valid_target(t))?;
+        let spans = links::hyperlink_spans(usize::from(y), x, |row| self.target_runs(row, &target));
+        let shown: String = spans
+            .iter()
+            .filter_map(|span| {
+                let row = self.row_text(usize::from(span.row))?;
+                let cells = row
+                    .cells
+                    .get(usize::from(span.start)..usize::from(span.end))?;
+                Some(
+                    cells
+                        .iter()
+                        .filter(|c| **c != links::SPACER)
+                        .collect::<String>(),
+                )
+            })
+            .collect();
+        // A link with nothing to read is nothing anyone means to click.
+        (!shown.trim().is_empty()).then_some(Link {
+            target,
+            spans,
+            shown,
+        })
+    }
+
+    /// The link at a cell: one a program declared there, or else a URL
+    /// written out in the text.
+    fn find_link(&self, x: u16, y: u16) -> Option<Link> {
+        self.hyperlink(x, y)
+            .or_else(|| links::find(usize::from(y), usize::from(x), |row| self.row_text(row)))
+    }
+
+    /// Look again for the link under the pointer. Returns whether it is
+    /// another than before, in which case the terminal is redrawn.
+    fn refresh_link(&mut self) -> bool {
+        let link = self.pointer_cell.and_then(|(x, y)| self.find_link(x, y));
+        if link == self.pointer_link {
+            return false;
+        }
+        self.pointer_link = link;
+        self.needs_frame = true;
+        self.force_full = true;
+        true
+    }
+
+    /// Say where the pointer is, in the terminal's texture, or that it is
+    /// nowhere a link could be clicked. The link under it is looked for
+    /// when it reaches another cell (or anyway, if `fresh`). Returns
+    /// whether the link under it changed.
+    pub fn point_at(&mut self, at: Option<(f32, f32)>, fresh: bool) -> bool {
+        let cell = at.and_then(|(x, y)| self.cell_under(x, y));
+        if cell == self.pointer_cell && !(fresh && cell.is_some()) {
+            return false;
+        }
+        self.pointer_cell = cell;
+        self.refresh_link()
+    }
+
+    /// The link under the pointer.
+    pub fn pointer_link(&self) -> Option<&Link> {
+        self.pointer_link.as_ref()
     }
 
     /// Whether the running program asked for mouse events.

@@ -208,7 +208,8 @@ cargo run --release
 ## Not built yet
 
 - Notifications and a Dock badge when a session starts waiting.
-- Search in the scrollback (Cmd+F), and clickable links and file paths.
+- Search in the scrollback (Cmd+F), and opening file paths with a click
+  (links to web addresses do open with one).
 - Showing text an input method is still composing, and pasting images into
   sessions on remote Macs.
 

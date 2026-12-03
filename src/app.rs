@@ -2,7 +2,7 @@
 //! the workspace.
 
 use std::{
-    process::Command,
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -19,12 +19,12 @@ use winit::{
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
-    window::{Window, WindowId},
+    window::{CursorIcon, Window, WindowId},
 };
 
 use crate::{
     gpu::{self, Gpu},
-    keymap,
+    keymap, links,
     session::{Mods, MouseButton},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
@@ -45,6 +45,8 @@ struct State {
     workspace: Workspace,
     mods: Mods,
     deadline: Option<Instant>,
+    /// The pointer is shown as a pointing hand: it is on a link.
+    hand: bool,
 }
 
 struct App {
@@ -142,7 +144,7 @@ fn set_clipboard(text: String) {
     std::thread::spawn(move || {
         let child = Command::new("/usr/bin/pbcopy")
             .env("LC_CTYPE", "UTF-8")
-            .stdin(std::process::Stdio::piped())
+            .stdin(Stdio::piped())
             .spawn();
         match child {
             Ok(mut child) => {
@@ -152,6 +154,35 @@ fn set_clipboard(text: String) {
                 let _ = child.wait();
             }
             Err(e) => log::warn!("could not write clipboard: {e}"),
+        }
+    });
+}
+
+/// Open a link in the default browser (or mail program), without holding
+/// up the UI. The target is on screen because some program put it there,
+/// perhaps on another machine: it is checked once more, and handed to
+/// `open` as one argument, never through a shell. `-u` has it taken as a
+/// URL and nothing else: without it, `open` prefers a file whose path
+/// from the current directory spells the same thing.
+fn open_link(target: String) {
+    if !links::valid_target(&target) {
+        log::warn!("not opening a link that is not a web or mail address");
+        return;
+    }
+    std::thread::spawn(move || {
+        let child = Command::new("/usr/bin/open")
+            .arg("-u")
+            .arg(&target)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            Err(e) => log::warn!("could not open a link: {e}"),
         }
     });
 }
@@ -237,6 +268,7 @@ impl App {
             workspace,
             mods: Mods::empty(),
             deadline: None,
+            hand: false,
         })
     }
 
@@ -422,6 +454,19 @@ impl ApplicationHandler<UserEvent> for App {
             }
             if state.workspace.take_title_double_click() {
                 title_double_click(&state.window);
+            }
+            for target in state.workspace.take_links() {
+                open_link(target);
+            }
+            // On a link the pointer is a pointing hand.
+            let hand = state.workspace.over_link();
+            if hand != state.hand {
+                state.hand = hand;
+                state.window.set_cursor(if hand {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                });
             }
             if let Some(path) = state.workspace.take_open_request() {
                 // Open in the user's default text editor.

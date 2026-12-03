@@ -12,6 +12,7 @@ mod history;
 mod hooks;
 mod keymap;
 mod launcher;
+mod links;
 mod machines;
 mod pet;
 mod picker;
@@ -95,7 +96,7 @@ Testing (no window):
   --recent DIR         Offer DIR in the new-session panel (repeatable)
   --claude-bin PATH    Run PATH instead of claude
   --do STEP            wait:MS | text:S | paste:S | key:SPEC | click:X,Y |
-                       move:X,Y | drag:X1,Y1,X2,Y2 | press:X,Y | release |
+                       move:X,Y | drag:X1,Y1,X2,Y2 | press[:X,Y] | release | mods:SPEC |
                        scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |

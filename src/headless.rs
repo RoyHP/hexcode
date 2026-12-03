@@ -40,12 +40,10 @@ fn save_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Parse a key like `shift+enter` or `ctrl+c`.
-fn parse_key(spec: &str) -> Result<KeyInput> {
+/// Parse modifiers like `shift+cmd`; nothing at all is none of them.
+fn parse_mods(spec: &str) -> Result<Mods> {
     let mut mods = Mods::empty();
-    let mut parts: Vec<&str> = spec.split('+').collect();
-    let name = parts.pop().ok_or_else(|| anyhow!("empty key"))?;
-    for part in parts {
+    for part in spec.split('+').filter(|part| !part.is_empty()) {
         mods |= match part {
             "shift" => Mods::SHIFT,
             "ctrl" => Mods::CTRL,
@@ -54,6 +52,13 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
             other => bail!("unknown modifier '{other}'"),
         };
     }
+    Ok(mods)
+}
+
+/// Parse a key like `shift+enter` or `ctrl+c`.
+fn parse_key(spec: &str) -> Result<KeyInput> {
+    let (held, name) = spec.rsplit_once('+').unwrap_or(("", spec));
+    let mods = parse_mods(held)?;
     let (key, ch) = match name {
         "enter" => (Key::Enter, None),
         "tab" => (Key::Tab, None),
@@ -279,10 +284,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "press" => {
                 // press:<x>,<y> holds the button down there, for a drag in
                 // steps: press, move, wait, release.
-                let (x, y) = arg
-                    .split_once(',')
-                    .ok_or_else(|| anyhow!("press:<x>,<y>"))?;
-                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                // (With no place given, where the pointer is.)
+                if !arg.is_empty() {
+                    let (x, y) = arg
+                        .split_once(',')
+                        .ok_or_else(|| anyhow!("press[:<x>,<y>]"))?;
+                    workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                }
                 workspace.mouse_button(MouseButton::Left, true);
             }
             "release" => workspace.mouse_button(MouseButton::Left, false),
@@ -314,6 +322,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.mouse_button(MouseButton::Left, true);
                 workspace.mouse_button(MouseButton::Left, false);
             }
+            // press and release work the left button where the pointer is;
+            // mods:shift+cmd holds modifiers down for what follows (mods:
+            // lets them go).
+            "mods" => workspace.set_mods(parse_mods(arg)?),
             "shot" => {
                 run_for(&mut workspace, Duration::ZERO)?;
                 let rgba = gpu::read_texture(workspace.gpu(), &target)?;
@@ -362,6 +374,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 }
                 if workspace.take_title_double_click() {
                     println!("title bar: double-clicked");
+                }
+                // Links that were clicked. Tests never open one: nothing
+                // here starts a browser.
+                for target in workspace.take_links() {
+                    println!("opened: {target}");
                 }
             }
             other => bail!("unknown step '{other}'"),

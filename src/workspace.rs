@@ -21,6 +21,7 @@ use crate::{
     history,
     hooks::{Billing, HookEvent, HookServer, Limit, StatusInfo},
     launcher::{self, Choices, Launcher},
+    links::{self, Link},
     machines::{self, MachinesPanel},
     pet,
     picker::{self, Picker},
@@ -29,7 +30,7 @@ use crate::{
     remote::{self, LinkState, Machine, RemoteLink},
     session::{
         Cell, CellText, Frame, Grid, Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton,
-        MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
+        MouseInput, Session, SessionId, UnderlineStyle, cell_flags, char_cells,
     },
     settings::{self, Settings},
     snow,
@@ -66,6 +67,9 @@ const SWAP_GUARD: Duration = Duration::from_millis(400);
 /// points, are a double click.
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 const DOUBLE_CLICK_REACH: f32 = 4.0;
+/// A click this soon after the window came to the front is the click that
+/// brought it there, which was not aimed at a link.
+const FOCUS_GUARD: Duration = Duration::from_millis(300);
 /// How often the countdown on the active window's border is refreshed.
 const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// Tiles lower than this, in points, are labels and buttons, which snow
@@ -1436,6 +1440,17 @@ pub struct Workspace {
     /// The title bar was double-clicked; the host does what the system
     /// does for that.
     title_double_click: bool,
+    /// Presses on links in the focused terminal, kept back until they
+    /// turn out to be clicks or drags, and the session one was made in.
+    clicks: links::Clicks,
+    held_in: Option<SessionId>,
+    /// When the window last came to the front.
+    focused_at: Option<Instant>,
+    /// Links that were clicked, for the host to open.
+    links_out: Vec<String>,
+    /// Where the link pointed at really goes, shown in a corner of the
+    /// terminal when its text says something else.
+    link_note: Option<Label>,
     /// The key whose press closed a panel. While it is still held, its
     /// repeats belong to nobody: without this, holding Enter to start a
     /// session would also press Enter in it.
@@ -1811,6 +1826,31 @@ struct LauncherGpu {
     tile: TileGpu,
 }
 
+/// The cells of a small chip of text, and how many it takes.
+fn chip_cells(text: &str) -> (Vec<Cell>, u16) {
+    let mut x = 0;
+    let mut cells = Vec::new();
+    for c in text.chars() {
+        let width = char_cells(c);
+        cells.push(Cell {
+            x,
+            text: if c == ' ' {
+                CellText::None
+            } else {
+                CellText::Char(c)
+            },
+            fg: LABEL_COLOR,
+            // Darker than a terminal, which it lies on.
+            bg: Some(BUBBLE_FILL),
+            flags: if width == 2 { cell_flags::WIDE } else { 0 },
+            underline: UnderlineStyle::None,
+            underline_color: LABEL_COLOR,
+        });
+        x += width;
+    }
+    (cells, x)
+}
+
 fn find_in_path(program: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -1928,6 +1968,11 @@ impl Workspace {
             open_request: None,
             title_press: None,
             title_double_click: false,
+            clicks: links::Clicks::default(),
+            held_in: None,
+            focused_at: None,
+            links_out: Vec::new(),
+            link_note: None,
             swallow: None,
             launcher_gpu: None,
             launcher_dirty: false,
@@ -2251,6 +2296,7 @@ impl Workspace {
             return;
         }
         self.state_dirty = true;
+        self.clicks.cancel();
         let focused = self.window_focused;
         if let Some(old) = self.active_slot_mut() {
             old.session.set_focused(false);
@@ -4197,40 +4243,110 @@ impl Workspace {
             });
         }
 
-        // The usage readout: plain text like the version, in colours of
-        // its own.
-        let line = &self.readout.shown;
-        if line.is_empty() {
-            self.readout.label = None;
-            return;
+        'usage: {
+            // The usage readout: plain text like the version, in colours of
+            // its own.
+            let line = &self.readout.shown;
+            if line.is_empty() {
+                self.readout.label = None;
+                break 'usage;
+            }
+            let usage_grid = Grid {
+                cols: usage::width(line) as u16,
+                ..grid
+            };
+            if self
+                .readout
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text == *line && l.surface.grid() == usage_grid)
+            {
+                break 'usage;
+            }
+            let mut surface = self.term.create_surface(&self.gpu, usage_grid, true);
+            let frame = Frame {
+                rows: 1,
+                full: true,
+                changed: vec![(0, usage_cells(line))],
+                bg: BACKGROUND,
+                cursor: None,
+            };
+            self.term.draw(&self.gpu, encoder, &mut surface, frame);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            self.readout.label = Some(Label {
+                text: LabelKey::Usage(line.clone()),
+                surface,
+                tile,
+            });
         }
-        let usage_grid = Grid {
-            cols: usage::width(line) as u16,
-            ..grid
+        // Where the link pointed at goes, when its text does not say.
+        let Some(text) = self.link_note_wanted() else {
+            self.link_note = None;
+            return;
         };
         if self
-            .readout
-            .label
+            .link_note
             .as_ref()
-            .is_some_and(|l| l.text == *line && l.surface.grid() == usage_grid)
+            .is_some_and(|note| note.text == text)
         {
             return;
         }
-        let mut surface = self.term.create_surface(&self.gpu, usage_grid, true);
+        let (cells, cols) = chip_cells(&text);
+        let mut surface = self
+            .term
+            .create_surface(&self.gpu, Grid { cols, ..grid }, true);
         let frame = Frame {
             rows: 1,
             full: true,
-            changed: vec![(0, usage_cells(line))],
+            changed: vec![(0, cells)],
             bg: BACKGROUND,
             cursor: None,
         };
         self.term.draw(&self.gpu, encoder, &mut surface, frame);
         let tile = self.scene.create_tile(&self.gpu, &surface.view);
-        self.readout.label = Some(Label {
-            text: LabelKey::Usage(line.clone()),
+        self.link_note = Some(Label {
+            text: LabelKey::Tag(text),
             surface,
             tile,
         });
+    }
+
+    /// What the note about the link pointed at should say, if a note is
+    /// called for: the link's text is not its target.
+    fn link_note_wanted(&self) -> Option<String> {
+        let link = self.pointer_link().filter(|link| link.masked())?;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let room = (self.layout.tile.0 - 12.0 * self.scale) / cell.max(1.0);
+        // A blank cell either side of the words.
+        let room = (room as usize).clamp(8, 200) - 2;
+        Some(format!(" {} ", links::note(&link.target, room)))
+    }
+
+    /// Where the note about a link sits: in the bottom-left corner of the
+    /// focused terminal, or the top-left one when the pointer is down by
+    /// where the note would be.
+    fn link_note_params(&self) -> Option<(&Label, TileParams)> {
+        let note = self.link_note.as_ref()?;
+        let l = &self.layout;
+        let pose = self.active_pose();
+        let size =
+            Vec2::new(note.surface.width() as f32, note.surface.height() as f32) * l.label_scale;
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let inset = 6.0 * self.scale;
+        let bottom = pose.y + tile.y / 2.0 - inset - size.y / 2.0;
+        let top = pose.y - tile.y / 2.0 + inset + size.y / 2.0;
+        let crowded = self.mouse.y > bottom - 2.5 * size.y;
+        let center = Vec2::new(
+            pose.x - tile.x / 2.0 + inset + size.x / 2.0,
+            if crowded { top } else { bottom },
+        );
+        Some((
+            note,
+            TileParams {
+                radius: 4.0 * self.scale,
+                ..TileParams::plain(center.round().extend(0.0), size)
+            },
+        ))
     }
 
     /// The text of a tag above the focused window. In a narrow window the
@@ -4477,6 +4593,8 @@ impl Workspace {
         };
         self.readout.shown = self.usage_shown(&readings, room);
         let counting = self.readout.shown != self.readout.plain;
+        // So does text: another link, or none, may be under it now.
+        self.point_links(self.hover, false);
         let mut animating = drag_scrolls;
         let mut pulsing = false;
         let mut fresh_pulse = false;
@@ -4690,6 +4808,7 @@ impl Workspace {
             for mark in &mut self.scroll.marks {
                 mark.label = None;
             }
+            self.link_note = None;
             for slot in &mut self.slots {
                 slot.session.invalidate();
                 slot.label = None;
@@ -4814,6 +4933,9 @@ impl Workspace {
         }
         if let Some((readout, params)) = self.usage_params() {
             tiles.push((&readout.tile, params));
+        }
+        if let Some((note, params)) = self.link_note_params() {
+            tiles.push((&note.tile, params));
         }
         self.add_pet_bubble(&mut tiles);
         // A close button appears on whichever tile the pointer is over.
@@ -5325,6 +5447,9 @@ impl Workspace {
     }
 
     pub fn set_window_focused(&mut self, focused: bool) {
+        if focused && !self.window_focused {
+            self.focused_at = Some(Instant::now());
+        }
         self.window_focused = focused;
         if let Some(view) = &mut self.pet {
             view.life.set_focused(Instant::now(), focused);
@@ -5332,6 +5457,7 @@ impl Workspace {
         if !focused {
             // Whatever was held is let go where it is.
             self.drop_dragged();
+            self.clicks.cancel();
         }
         if let Some(slot) = self.active_slot_mut() {
             slot.session.set_focused(focused);
@@ -5994,6 +6120,25 @@ impl Workspace {
             }
             return true;
         }
+        // A press kept back on a link: still a click, or by now a drag.
+        let mut relinked = false;
+        if self.clicks.holding() {
+            if self.held_in != self.active {
+                self.clicks.cancel();
+            } else {
+                let hover = self.hover_at(self.mouse);
+                relinked = self.point_links(hover, false);
+                let link = self.pointer_link().cloned();
+                let slop = links::CLICK_SLOP * self.scale;
+                match self.clicks.moved(self.mouse.into(), slop, link.as_ref()) {
+                    links::Moved::Waiting => return woke || relinked,
+                    links::Moved::Deliver(from) => {
+                        self.terminal_press(MouseButton::Left, from.into(), false);
+                    }
+                    links::Moved::Free => {}
+                }
+            }
+        }
         let mods = self.mods;
         let button = self.mouse_held;
         if self.selecting {
@@ -6020,7 +6165,163 @@ impl Workspace {
         let hover = self.hover_at(self.mouse);
         let changed = hover != self.hover;
         self.hover = hover;
-        changed || woke
+        let linked = self.point_links(hover, false);
+        changed || woke || linked || relinked
+    }
+
+    // ---- links ---------------------------------------------------------
+
+    /// Where the pointer is in the focused terminal, if it is somewhere a
+    /// link could be clicked: on the terminal itself, with nothing lying
+    /// over it there and nothing being dragged.
+    fn link_point(&self, hover: Hover) -> Option<Vec2> {
+        let clear = match hover {
+            Hover::None => true,
+            Hover::PaneCorner(id) => Some(id) == self.active,
+            _ => false,
+        };
+        let idle = self.mouse_inside
+            && !self.panel_open()
+            && self.drag.is_none()
+            && !self.selecting
+            && !self.mouse_captured;
+        if clear && idle {
+            self.active_point(self.mouse, false)
+        } else {
+            None
+        }
+    }
+
+    /// Tell the terminals where the pointer is, as far as links go: the
+    /// focused one alone can have it. Returns whether the link under the
+    /// pointer changed. With `fresh`, the link is looked for again even if
+    /// the pointer has not moved.
+    fn point_links(&mut self, hover: Hover, fresh: bool) -> bool {
+        let at = self.link_point(hover).map(<(f32, f32)>::from);
+        let active = self.active;
+        let mut changed = false;
+        for slot in &mut self.slots {
+            let at = at.filter(|_| Some(slot.session.id) == active);
+            changed |= slot.session.point_at(at, fresh);
+        }
+        changed
+    }
+
+    /// The link under the pointer.
+    fn pointer_link(&self) -> Option<&Link> {
+        self.slot(self.active?)?.session.pointer_link()
+    }
+
+    /// The link under the pointer, as things are at this moment.
+    fn link_under_pointer(&mut self, fresh: bool) -> Option<Link> {
+        let hover = self.hover_at(self.mouse);
+        self.point_links(hover, fresh);
+        self.pointer_link().cloned()
+    }
+
+    /// Whether the pointer is on a link, to be shown as a pointing hand.
+    pub fn over_link(&self) -> bool {
+        self.pointer_link().is_some()
+    }
+
+    /// The links clicked since this was last asked, for the host to open.
+    pub fn take_links(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.links_out)
+    }
+
+    /// The left button went down in the focused terminal. On a link the
+    /// press is kept back, to see whether it is a click.
+    fn press_link(&mut self, button: MouseButton) -> links::Press {
+        if button != MouseButton::Left || self.active_point(self.mouse, false).is_none() {
+            return links::Press::Ordinary;
+        }
+        // The click that brings the window to the front opens nothing.
+        let now = Instant::now();
+        let arriving = self
+            .focused_at
+            .is_some_and(|at| now.duration_since(at) < FOCUS_GUARD);
+        let link = self.link_under_pointer(true).filter(|_| !arriving);
+        let shift = self.mods.contains(Mods::SHIFT);
+        let slop = links::CLICK_SLOP * self.scale;
+        let press = self
+            .clicks
+            .press(now, self.mouse.into(), slop, link.as_ref(), shift);
+        if press == links::Press::Held {
+            self.held_in = self.active;
+        }
+        press
+    }
+
+    /// The left button came up with a press kept back on a link. Returns
+    /// true if that was all there was to it: the link was clicked and is
+    /// to be opened, and nothing goes to the terminal.
+    fn release_link(&mut self) -> bool {
+        if self.held_in != self.active || self.panel_open() {
+            self.clicks.cancel();
+            return true;
+        }
+        let link = self.link_under_pointer(true);
+        let shift = self.mods.contains(Mods::SHIFT);
+        let slop = links::CLICK_SLOP * self.scale;
+        let now = Instant::now();
+        match self
+            .clicks
+            .release(now, self.mouse.into(), slop, link.as_ref(), shift)
+        {
+            links::Released::Open(target) => {
+                self.links_out.push(target);
+                true
+            }
+            links::Released::Deliver(from) => {
+                self.terminal_press(MouseButton::Left, from.into(), false);
+                false
+            }
+            links::Released::Free => false,
+        }
+    }
+
+    /// A press in the focused terminal, at a point in the window: it goes
+    /// to the program if that asked for the mouse, and otherwise starts a
+    /// selection. `twice` is for the second click of a double click whose
+    /// first was kept back: that one goes first, press and release.
+    fn terminal_press(&mut self, button: MouseButton, point: Vec2, twice: bool) {
+        let mods = self.mods;
+        let Some(local) = self.active_point(point, false) else {
+            return;
+        };
+        let Some(slot) = self.active_slot_mut() else {
+            return;
+        };
+        let press = MouseInput {
+            action: MouseAction::Press,
+            button: Some(button),
+            mods,
+            x: local.x,
+            y: local.y,
+        };
+        // The program gets the mouse if it asked for it; Shift overrides
+        // that so text can always be selected.
+        if links::to_program(slot.session.wants_mouse(), mods.contains(Mods::SHIFT)) {
+            if twice {
+                slot.session.mouse(press);
+                slot.session.mouse(MouseInput {
+                    action: MouseAction::Release,
+                    ..press
+                });
+            }
+            let sent = slot.session.mouse(press);
+            self.mouse_captured = sent;
+            if sent {
+                self.mouse_held = Some(button);
+            }
+        } else if button == MouseButton::Left {
+            if twice {
+                slot.session.select_press(local.x, local.y);
+                slot.session.select_release(local.x, local.y);
+            }
+            slot.session.select_press(local.x, local.y);
+            self.selecting = true;
+        }
     }
 
     /// The pointer left the window.
@@ -6112,6 +6413,11 @@ impl Workspace {
         // A click on the pet is its own business (see `click_stage`).
         if pressed && (self.panel_open() || self.hover_at(self.mouse) != Hover::Pet) {
             self.pet_input();
+        }
+        // A press kept back on a link is let go: a click on the link, which
+        // opens it and is nobody else's business, or not one after all.
+        if button == MouseButton::Left && !pressed && self.clicks.holding() && self.release_link() {
+            return;
         }
         if button == MouseButton::Left
             && !pressed
@@ -6213,35 +6519,22 @@ impl Workspace {
             return;
         }
         if pressed {
-            if button == MouseButton::Left && self.title_pressed() {
-                return;
-            }
-            if button == MouseButton::Left && self.click_stage() {
-                return;
-            }
-            if let Some(local) = self.active_point(self.mouse, false)
-                && let Some(slot) = self.active_slot_mut()
-            {
-                // The program gets the mouse if it asked for it; Shift
-                // overrides that so text can always be selected.
-                let to_program = slot.session.wants_mouse() && !mods.contains(Mods::SHIFT);
-                if to_program {
-                    let sent = slot.session.mouse(MouseInput {
-                        action: MouseAction::Press,
-                        button: Some(button),
-                        mods,
-                        x: local.x,
-                        y: local.y,
-                    });
-                    self.mouse_captured = sent;
-                    if sent {
-                        self.mouse_held = Some(button);
-                    }
-                } else if button == MouseButton::Left {
-                    slot.session.select_press(local.x, local.y);
-                    self.selecting = true;
+            if button == MouseButton::Left {
+                // A press still kept back had its release go astray.
+                self.clicks.cancel();
+                if self.title_pressed() {
+                    return;
+                }
+                if self.click_stage() {
+                    return;
                 }
             }
+            let twice = match self.press_link(button) {
+                links::Press::Held => return,
+                links::Press::Twice => true,
+                links::Press::Ordinary => false,
+            };
+            self.terminal_press(button, self.mouse, twice);
         } else if self.selecting && button == MouseButton::Left {
             self.selecting = false;
             if let Some(local) = self.active_point(self.mouse, true)
@@ -6576,6 +6869,7 @@ impl Workspace {
     fn panel_opened(&mut self) {
         self.launcher_dirty = true;
         self.hover = Hover::None;
+        self.clicks.cancel();
         self.mouse_captured = false;
         self.mouse_held = None;
         self.selecting = false;
@@ -7373,6 +7667,19 @@ impl Workspace {
                 line
             }))
             .chain(self.describe_usage())
+            .chain(self.pointer_link().map(|link| {
+                let cells: Vec<String> = link
+                    .spans
+                    .iter()
+                    .map(|span| format!("{}:{}-{}", span.row, span.start, span.end))
+                    .collect();
+                let shown = if link.masked() {
+                    format!(" shown as {:?}", link.shown)
+                } else {
+                    String::new()
+                };
+                format!("link: {}{shown} cells={}", link.target, cells.join(","))
+            }))
             .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
             .chain(self.settings.is_some().then(|| "settings: open".to_owned()))

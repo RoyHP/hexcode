@@ -240,6 +240,25 @@ running the ordinary `claude` command, with the kitty keyboard protocol
 select text (double-click a word, triple-click a line; hold Shift if the
 program has taken the mouse) and Cmd+C to copy.
 
+Click a link to open it in your browser. A link is text a program marked as
+one (as Claude Code does with every URL it prints, however many rows it
+runs over) or a web address written out in the text, `http://` or
+`https://`. Pointing at one underlines all of it and turns the pointer into
+a hand; when a link's text is not the address it goes to, the address is
+shown in the bottom-left corner of the terminal for as long as you point.
+The link opens when you let go, at once, and the click goes no further: a
+program that has taken the mouse is not told of it. Dragging from a link
+selects text as it would anywhere else, and so does a click with Shift
+held, which never opens anything. A double click opens the link once and
+then selects the word. The click that brings the window to the front opens
+nothing.
+
+Only web addresses (`http`, `https`) and `mailto:` addresses are ever
+opened, whatever a link claims to be; anything else is not treated as a
+link, and neither is an address with a user name in front of the host.
+Links work in the focused full-size window, and a session on another Mac
+opens its links on this one.
+
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
 
@@ -415,9 +434,8 @@ Planned, in rough order:
 
 - **Notifications when a session starts waiting**: a macOS notification and
   Dock badge while the app is in the background.
-- **Search and links**: Cmd+F in scrollback; clickable URLs and file paths
-  (the terminal core tracks hyperlinks, but detecting, underlining and
-  opening them is the app's job and is not written yet).
+- **Search and file paths**: Cmd+F in scrollback; opening a file path by
+  clicking it, as links to web addresses already are.
 
 Also missing: input-method preedit display, and image paste into sessions on
 other machines.

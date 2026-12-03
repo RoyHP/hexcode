@@ -95,6 +95,7 @@ yourself still runs and shows as before. Sessions that are not Claude
 | Path | Role |
 | --- | --- |
 | `src/pty.rs`, `src/session.rs` | Child process, terminal state, input, selection |
+| `src/links.rs` | Links: finding them in a terminal's text, which targets may be opened, what a click on one means |
 | `src/font.rs`, `src/sprite.rs` | Glyph rasterisation; drawn box and block characters |
 | `src/gpu/` | Glyph atlas, terminal-to-texture renderer, 3D scene compositor |
 | `src/stage.rs` | Status tracking, layout, animation |
@@ -123,4 +124,6 @@ hexcode --headless --exec 'printf "hello\n"; sleep 5' \
 
 `--do` steps can type, press keys, click, drag, scroll, inject hook events
 and save screenshots; see `hexcode --help`. `dump` says, among the rest, how
-the stack is laid out and how far it is scrolled.
+the stack is laid out and how far it is scrolled, the link under the
+pointer, and an `opened:` line for each link a click would have opened:
+offscreen, nothing is ever really opened.
