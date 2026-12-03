@@ -9,7 +9,7 @@ refuses to release a version that has none.
   - New: Macs signed in to one Claude plan show its usage once. In Settings (Cmd+,) each machine is on "its own plan" or "this Mac's plan"; the usage of this Mac and those on its plan is shown together (this Mac / mini), and is the newest figure heard from any of them, so a Mac you have not used for a while no longer shows the plan as it was when you last did.
   - A session on another Mac whose connection drops now says so where you are looking: an amber no-connection sign on its preview in the stack and on its window, with a line saying what is happening and why, until it is back. Meanwhile its glow is faint and steady, the stack's edge markers leave it out, and Cmd+J does not go to it first. A dropped connection is also noticed in cases where it was missed before.
   - An update no longer restarts the app while a session's subagents are still at work, and such a session stays lit and counted as working for as long as they are, however long that is. Pixel cheers when they finish.
-  - Pixel's bubble goes when the app stops being the one in use, and no longer takes the first click when you come back.
+  - Pixel speaks a little more often: every seven to eighteen minutes, where it was ten to twenty-five. Its bubble goes when the app stops being the one in use, and no longer takes the first click when you come back.
   - Updates: the app looks for one ten seconds after starting. A leftover copy that could not be cleared away is tried again after the next update, and the log says so if the new copy could not be started.
 
 0.3.1 (2026-12-03)

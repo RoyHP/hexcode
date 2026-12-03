@@ -60,7 +60,7 @@ const AWAY: Duration = Duration::from_secs(10 * 60);
 /// Never two lines closer together than this.
 const QUIET: Duration = Duration::from_secs(3 * 60);
 /// How long between lines that nobody asked for.
-const CHATTER: (Duration, Duration) = (Duration::from_secs(10 * 60), Duration::from_secs(25 * 60));
+const CHATTER: (Duration, Duration) = (Duration::from_secs(7 * 60), Duration::from_secs(18 * 60));
 /// How many of its last lines it does not say again.
 const REMEMBERED: usize = 12;
 /// A line is shown for this long, unless it is clicked away sooner.
@@ -1502,8 +1502,8 @@ mod tests {
             }
             was = from;
         });
-        // The greeting, then one every ten to twenty-five minutes.
-        assert!((5..=13).contains(&lines), "{lines} lines in two hours");
+        // The greeting, then one every seven to eighteen minutes.
+        assert!((7..=18).contains(&lines), "{lines} lines in two hours");
     }
 
     #[test]
