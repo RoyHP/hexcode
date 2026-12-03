@@ -127,9 +127,9 @@ every heading stays on screen.
 
 ## The terminal
 
-Each session is a real terminal (a PTY plus Ghostty's terminal core), so
-Claude Code runs exactly as it does in Ghostty: kitty keyboard protocol
-(Shift+Enter), synchronized output, mouse reporting, true colour. Drag to
+Each session is a real terminal (a PTY plus Ghostty's terminal core)
+running the ordinary `claude` command, with the kitty keyboard protocol
+(Shift+Enter), synchronized output, mouse reporting and true colour. Drag to
 select text (double-click a word, triple-click a line; hold Shift if the
 program has taken the mouse) and Cmd+C to copy.
 

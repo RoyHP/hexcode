@@ -4,10 +4,17 @@
 
 <p align="center"><b>One window for all your Claude Code sessions, on your Mac and on remote Macs. See at a glance which ones need you.</b></p>
 
-HexCode is a free, native macOS app that manages many
+HexCode is a free, native macOS app for running many
 [Claude Code](https://claude.com/claude-code) sessions at once. One or two
 are shown at full size; all the others stay live in a stack at the side,
 glowing orange while they work and green when they are waiting for you.
+
+**A real terminal, running the real Claude Code.** HexCode is a
+high-performance terminal emulator written in Rust. It uses Ghostty's
+terminal core ([libghostty](https://ghostty.org)) and draws on the GPU with
+Metal. Each session is the ordinary `claude` command in its own terminal:
+no browser, no web view, and no chat window rebuilt from Claude's output.
+What you see and type is the Claude Code CLI itself.
 
 **Local and remote sessions, side by side.** A session can run on your Mac
 or on any Mac you reach over ssh, such as a Mac mini. Remote sessions sit
@@ -55,8 +62,10 @@ that.
   covered by your plan.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session.
-- **A real terminal.** Shift+Enter, true colour, mouse support, and text
-  selection all work as they do in Ghostty.
+- **Full terminal support.** The kitty keyboard protocol (so Shift+Enter
+  works), true colour, mouse support, text selection, bracketed paste,
+  copying by programs (OSC 52), and synchronized output for flicker-free
+  redraws. It runs an ordinary shell too (Cmd+T).
 
 ## See it move
 
@@ -125,9 +134,10 @@ shows each machine, whether it can be reached, and if not, what to do.
 
 - **Rust, fully native.** No Electron and no web view: one small program
   that starts at once.
-- **Ghostty's terminal core.** The terminal is
-  [libghostty](https://ghostty.org), so Claude Code behaves exactly as it
-  does in Ghostty.
+- **Ghostty's terminal core.** What a program prints, and the keys and
+  mouse events it is sent, go through
+  [libghostty](https://ghostty.org), the core of the Ghostty terminal. The
+  window and the drawing are HexCode's own.
 - **Drawn on the GPU.** Every session is rendered with Metal (through
   [wgpu](https://wgpu.rs)) and the previews are the live sessions, not
   snapshots.
@@ -182,6 +192,8 @@ cargo run --release
 
 - Notifications and a Dock badge when a session starts waiting.
 - Search in the scrollback (Cmd+F), and clickable links and file paths.
+- Showing text an input method is still composing, and pasting images into
+  sessions on remote Macs.
 
 ## License
 
