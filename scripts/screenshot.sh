@@ -1,5 +1,6 @@
 #!/bin/sh
-# Make the picture in the README: docs/screenshot.png.
+# Make the pictures in the README: docs/screenshot.png, and docs/remote.png
+# (sessions on two other Macs, the connection to one of them lost).
 #
 # Nothing here is a real session. The app is run offscreen (no window) on a
 # made-up workspace, with a stand-in for Claude Code that prints a session's
@@ -12,6 +13,7 @@ cd "$(dirname "$0")/.."
 
 bin="$PWD/target/debug/hexcode"
 out="$PWD/docs/screenshot.png"
+out_remote="$PWD/docs/remote.png"
 [ -x "$bin" ] || { echo "build first: cargo build" >&2; exit 1; }
 command -v ffmpeg >/dev/null || { echo "ffmpeg is needed" >&2; exit 1; }
 lights="$PWD/scripts/lights.py"
@@ -19,24 +21,44 @@ lights="$PWD/scripts/lights.py"
 # In /tmp, not the long per-user temporary folder: the stand-in for another
 # Mac keeps sockets under here, and a socket's path may not be long.
 work=$(mktemp -d /tmp/hexshot.XXXXXX)
-trap 'rm -rf "$work"' EXIT
+# (Whatever the stand-ins leave running is ended too: it is all started
+# from under this folder, and found by its name.)
+trap 'pkill -f "$work/" 2>/dev/null || true; rm -rf "$work"' EXIT
 # Its real path: sessions are started in folders named in full.
 work=$(cd "$work" && pwd -P)
 mkdir -p "$work/bin" "$work/work/storefront" "$work/work/ios-app"
-# One session runs "on another Mac", which here is a folder: a stand-in for
-# ssh runs what it is asked to with that folder as its home.
-mkdir -p "$work/mini/work/billing-api"
+# Some sessions run "on another Mac", which here is a folder: a stand-in for
+# ssh runs what it is asked to with that folder as its home. There are two
+# such Macs, and the connection to one can be taken away: with a file
+# down-HOST there, the stand-in refuses like a Mac that cannot be reached.
+mkdir -p "$work/mini/work/billing-api" "$work/mini/work/docs-site" \
+  "$work/studio/work/search-indexer"
 # (Claude Code is started there through a login shell, which must find
 # nothing to ask a new user about.)
 : > "$work/mini/.zshrc"
+: > "$work/studio/.zshrc"
 cat > "$work/bin/ssh" <<SSH
 #!/bin/sh
 for last; do :; done
-export HOME="$work/mini" HEXCODE_AGENT_STATE="$work/mini/a" HEXCODE_AGENT_NO_LAUNCHD=1 PATH="$work/bin:\$PATH"
-cd "$work/mini" || exit 255
+host=mini
+for a; do case "\$a" in mini|studio) host="\$a";; esac; done
+if [ -e "$work/down-\$host" ]; then
+  echo "ssh: connect to host \$host port 22: Operation timed out" >&2
+  exit 255
+fi
+echo \$\$ >> "$work/ssh-pids-\$host"
+export HOME="$work/\$host" HEXCODE_AGENT_STATE="$work/\$host/a" HEXCODE_AGENT_NO_LAUNCHD=1 PATH="$work/bin:\$PATH"
+cd "$work/\$host" || exit 255
 exec /bin/sh -c "\$last"
 SSH
-chmod +x "$work/bin/ssh"
+# cut HOST: the connection to HOST goes, and stays gone.
+cat > "$work/bin/cut" <<CUT
+#!/bin/sh
+: > "$work/down-\$1"
+while read -r pid; do kill "\$pid" 2>/dev/null || true; done < "$work/ssh-pids-\$1"
+exit 0
+CUT
+chmod +x "$work/bin/ssh" "$work/bin/cut"
 export HOME="$work/home"
 mkdir -p "$HOME"
 # The picture is the same whatever the time of year: no snow.
@@ -57,12 +79,15 @@ case "$name-$id" in
   storefront-1) title="Fix cart total rounding"; ctx=38; model="Opus 5.5"; effort=high ;;
   storefront-*) title="Add gift-card checkout"; ctx=74; model="Opus 5.5"; effort=high ;;
   billing-api-*) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium ;;
+  docs-site-*) title="Update the API reference"; ctx=33; model="Sonnet 5.5"; effort=medium ;;
+  search-indexer-*) title="Rebuild the search index"; ctx=46; model="Opus 5.5"; effort=high ;;
   *) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high ;;
 esac
 # How much of the plan is used, and when the two windows reset: the same
-# for every session on one Mac. The other Mac has an account of its own.
+# for every session on one Mac. Each other Mac has an account of its own.
 case "$name" in
-  billing-api) five=3; week=71 ;;
+  billing-api|docs-site) five=3; week=71 ;;
+  search-indexer) five=41; week=18 ;;
   *) five=20; week=52 ;;
 esac
 now=$(date +%s)
@@ -125,10 +150,45 @@ T
   billing-api-*) cat <<T
 ${d}>${x} migrate the invoices table to the v2 schema, with a backfill
 
+${g}●${x} I'll write the migration first, then backfill in batches so the
+  table is never locked for long.
+
+${g}●${x} ${b}Update${x}(src/billing/invoice.rs)
+  ${d}⎿  Updated with 31 additions and 12 removals${x}
+     ${d}118${x} ${r}-   let total = lines.iter().map(|l| l.amount).sum();${x}
+     ${d}118${x} ${g}+   let total = lines.iter().map(Line::amount_v2).sum();${x}
+
 ${g}●${x} ${b}Bash${x}(cargo test -p billing migrations)
   ${d}⎿  test result: ok. 31 passed; 0 failed${x}
 
+${g}●${x} ${b}Bash${x}(cargo run -p billing --bin backfill -- --batch 5000)
+  ${d}⎿  batch 37 of 212 · 185,000 rows · 0 errors${x}
+
 ${o}✢${x} ${o}Backfilling in batches of 5,000…${x} ${d}(3m 12s · esc to interrupt)${x}
+T
+  ;;
+  docs-site-*) cat <<T
+${d}>${x} bring the API reference up to date with the v2 invoice fields
+
+${g}●${x} ${b}Update${x}(docs/api/invoices.md)
+  ${d}⎿  Updated with 58 additions and 21 removals${x}
+
+${g}●${x} The reference now covers the v2 fields, with an example for each.
+
+${c}Should the v1 fields stay on the page, marked as deprecated?${x}
+T
+  ;;
+  search-indexer-*) cat <<T
+${d}>${x} rebuild the search index with the new tokenizer and compare recall
+
+${g}●${x} ${b}Bash${x}(make index TOKENIZER=v3)
+  ${d}⎿  indexed 1,204,331 documents in 6m 41s${x}
+
+${g}●${x} ${b}Bash${x}(python eval/recall.py --against baseline)
+  ${d}⎿  recall@10  0.871 -> 0.903
+     recall@50  0.942 -> 0.957${x}
+
+${o}✢${x} ${o}Running the latency benchmark…${x} ${d}(1m 05s · esc to interrupt)${x}
 T
   ;;
   *) cat <<T
@@ -164,3 +224,22 @@ ffmpeg -loglevel error -y -i "$work/shot.png" \
   -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
   -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out"
 echo "wrote $out"
+
+# The second picture: sessions on two other Macs, side by side, with the
+# connection to one of them gone.
+"$bin" --headless --size 1440x900 --scale 2 --top-inset 28 --state "$work/state-remote" \
+  --claude-bin "$work/bin/claude" --ssh "$work/bin/ssh" \
+  --machine mini=mini --machine studio=studio \
+  storefront --remote "mini:$work/mini/work/billing-api" \
+  --remote "mini:$work/mini/work/docs-site" \
+  --remote "studio:$work/studio/work/search-indexer" \
+  --do wait:6000 \
+  --do hook:1:UserPromptSubmit --do hook:2:UserPromptSubmit --do hook:3:Stop \
+  --do hook:4:UserPromptSubmit --do age:3:120 \
+  --do activate:2 --do key:cmd+d --do wait:600 --do key:cmd+o --do activate:4 \
+  --do wait:1200 --do "sh:$work/bin/cut studio" --do wait:6000 \
+  --do move:700,860 --do wait:300 --do "shot:$work/remote.png" >/dev/null
+ffmpeg -loglevel error -y -i "$work/remote.png" \
+  -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
+  -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out_remote"
+echo "wrote $out_remote"

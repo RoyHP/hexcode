@@ -108,8 +108,15 @@ a recent project.
 ## Sessions on remote Macs
 
 A session can run on any other Apple silicon Mac, such as a Mac mini, and
-carry on there while your own Mac sleeps. Setting one up takes a few
-minutes, once.
+carry on there while your own Mac sleeps. Sessions on other Macs sit in
+the stack with the rest, each tagged with its machine. If the connection
+to one drops, its session stays where it is and says so, on its preview
+and on its window, until the connection is back; nothing running there is
+lost.
+
+![Sessions on two remote Macs side by side: one at work, the other with its connection lost and reconnecting](docs/remote.png)
+
+Setting one up takes a few minutes, once.
 
 **On the remote Mac:**
 
