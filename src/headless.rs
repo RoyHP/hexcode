@@ -455,8 +455,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // Nor an editor: what would have been run is said.
                 let (files, editor) = workspace.take_files();
                 for file in files {
-                    let is_dir = file.path.is_dir();
-                    let command = links::open_command(&file, is_dir, editor.as_deref(), "SHELL");
+                    let command = file.real().and_then(|(file, is_dir)| {
+                        links::open_command(&file, is_dir, editor.as_deref(), "SHELL")
+                    });
                     println!("opened file: {}", command.unwrap_or_default().join(" "));
                 }
             }

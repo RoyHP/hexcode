@@ -609,6 +609,22 @@ impl FileTarget {
         ))
     }
 
+    /// The file this comes to once every link on the way to it is
+    /// followed, and whether that is a folder. It is this that is opened:
+    /// what a file is (a picture to show, say) is told from its name, and
+    /// a link may be named as one thing and lead to another, a program
+    /// that opening would run.
+    pub fn real(&self) -> Option<(Self, bool)> {
+        let path = std::fs::canonicalize(&self.path).ok()?;
+        let is_dir = path.is_dir();
+        let real = Self {
+            path,
+            line: self.line,
+            column: self.column,
+        };
+        Some((real, is_dir))
+    }
+
     pub fn from_target(target: &str) -> Option<Self> {
         let mut parts = target.strip_prefix("file:")?.splitn(3, ':');
         let mut number = || parts.next()?.parse::<u32>().ok();
@@ -1039,6 +1055,32 @@ mod tests {
         ] {
             assert_eq!(FileTarget::from_target(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_link_named_as_a_picture_is_opened_as_what_it_leads_to() {
+        let dir = std::env::temp_dir().join(format!("hexcode-real-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        std::fs::write(dir.join("run.command"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink(dir.join("run.command"), dir.join("pic.png")).unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("folder.png")).unwrap();
+        let open = |name: &str| {
+            let file = FileTarget {
+                path: dir.join(name),
+                line: None,
+                column: None,
+            };
+            let (file, is_dir) = file.real()?;
+            open_command(&file, is_dir, None, "/bin/zsh")
+        };
+        let text = |file: &str| vec!["/usr/bin/open".to_owned(), "-t".to_owned(), file.to_owned()];
+        let script = dir.join("run.command");
+        assert_eq!(open("pic.png"), Some(text(script.to_str().unwrap())));
+        assert_eq!(open("folder.png").unwrap()[1], "-R");
+        assert_eq!(open("gone.png"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

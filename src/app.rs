@@ -214,8 +214,10 @@ fn open_link(target: String) {
 fn open_file(file: links::FileTarget, editor: Option<String>) {
     std::thread::spawn(move || {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
-        let is_dir = file.path.is_dir();
-        let Some(command) = links::open_command(&file, is_dir, editor.as_deref(), &shell) else {
+        let command = file.real().and_then(|(file, is_dir)| {
+            links::open_command(&file, is_dir, editor.as_deref(), &shell)
+        });
+        let Some(command) = command else {
             return;
         };
         let child = Command::new(&command[0])
