@@ -22,7 +22,7 @@ apart from the installed app's (see [Configuration](guide.md#configuration)).
 `.zip` of it and a `.dmg` to install from: open it and drag the app onto
 Applications. What the app is called, its bundle identifier and the GitHub
 repository its releases are published in are in `packaging/app.env`. On its
-own the script signs the app for this Mac only; with
+own the script signs the app for the Mac it is built on only; with
 `SIGN_IDENTITY="Developer ID Application"` it signs for distribution (with
 the hardened runtime), and with `NOTARY_PROFILE=<name>` as well it has Apple
 notarize the app and the disk image, using credentials saved once with
@@ -53,7 +53,7 @@ them.
 A download is only installed if its code signature satisfies the designated
 requirement of the copy that is running (the same Developer ID team and
 bundle identifier) and it is a newer version. So updates need no key of
-their own, a copy built from source or signed only for this Mac never
+their own, a copy built from source or signed only for one Mac never
 updates itself, and an update may change the app's name but not its bundle
 identifier. An app opened straight from its disk image, or from wherever it
 was downloaded to, cannot replace itself and says to move it to

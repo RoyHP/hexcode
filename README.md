@@ -2,21 +2,21 @@
 
 <h1 align="center">HexCode</h1>
 
-<p align="center"><b>Run many Claude Code sessions at once, on this Mac and on remote Mac minis, and see at a glance which ones need you.</b></p>
+<p align="center"><b>One window for all your Claude Code sessions, on your Mac and on remote Macs. See at a glance which ones need you.</b></p>
 
-HexCode is a free, native macOS app for working with several
-[Claude Code](https://claude.com/claude-code) sessions side by side. One or
-two are shown at full size; all the others stay live in a stack at the side,
+HexCode is a free, native macOS app that manages many
+[Claude Code](https://claude.com/claude-code) sessions at once. One or two
+are shown at full size; all the others stay live in a stack at the side,
 glowing orange while they work and green when they are waiting for you.
 
-**Sessions can run on remote Macs too.** Point HexCode at a Mac mini you
-reach over ssh and Claude Code runs there, in the same stack as your local
-sessions. It keeps working while your laptop sleeps or the app is shut, and
-is exactly where it was when you come back.
+**Local and remote sessions, side by side.** A session can run on your Mac
+or on any Mac you reach over ssh, such as a Mac mini. Remote sessions sit
+in the same stack as local ones, keep working while your Mac sleeps or the
+app is shut, and are exactly where they were when you come back.
 
 ![HexCode with four sessions in three projects, one of them running on a remote Mac mini](docs/screenshot.png)
 
-<p align="center"><sub>Four sessions; the one marked <b>mini</b> is running on another Mac. (The sessions in this picture are made up.)</sub></p>
+<p align="center"><sub>Four sessions; the one marked <b>mini</b> is running on a remote Mac. (The sessions in this picture are made up.)</sub></p>
 
 ## Install
 
@@ -32,11 +32,11 @@ that.
 
 - **Every session in view.** One or two sessions at full size, and a live
   preview of every session in a stack at the side, grouped by project.
-- **Runs Claude Code on remote Mac minis.** Start a session on any Mac you
-  reach over ssh. HexCode installs its own small agent there and keeps it up
-  to date; the session keeps working while your laptop sleeps or the app is
-  shut, and picks up exactly where it was when you come back.
-  [Setting one up](#sessions-on-another-mac) takes a few minutes.
+- **Manages sessions on remote Macs.** Start a session on any Mac you reach
+  over ssh, such as a Mac mini. HexCode installs its own small agent there
+  and keeps it up to date; the session keeps working while your Mac sleeps
+  or the app is shut, and picks up exactly where it was when you come back.
+  [Setting one up](#sessions-on-remote-macs) takes a few minutes.
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you. Cmd+J jumps to the session that has
   waited longest.
@@ -76,13 +76,13 @@ a recent project.
 
 <p align="center"><sub>The sessions in these are made up too.</sub></p>
 
-## Sessions on another Mac
+## Sessions on remote Macs
 
-A session can run on another Apple silicon Mac, such as a Mac mini, and
+A session can run on any other Apple silicon Mac, such as a Mac mini, and
 carry on there while your own Mac sleeps. Setting one up takes a few
 minutes, once.
 
-**On the other Mac:**
+**On the remote Mac:**
 
 1. Turn on **Remote Login**: System Settings > General > Sharing.
 2. Install Claude Code and sign in to it, at that Mac's own desktop.
@@ -90,8 +90,8 @@ minutes, once.
    restart). Claude Code keeps its sign-in in the Keychain, which is only
    open while you are logged in there.
 
-**On your Mac**, in a terminal, give your Mac a key the other one accepts.
-Use that Mac's user name, and its name or address on your network:
+**On your Mac**, in a terminal, give your Mac a key the remote one accepts.
+Use the remote Mac's user name, and its name or address on your network:
 
 ```sh
 ls ~/.ssh/id_ed25519.pub || ssh-keygen -t ed25519   # make a key if you have none
@@ -116,7 +116,7 @@ ssh user@mini.local true                            # should now ask for nothing
   type after `ssh` (an alias from `~/.ssh/config` works too). Keep whatever
   else is in the file.
 
-That is all. HexCode copies its own helper program to the other Mac the
+That is all. HexCode copies its own helper program to the remote Mac the
 first time it is needed, and again by itself whenever the app has been
 updated, so there is nothing to install or keep up to date there. Cmd+M
 shows each machine, whether it can be reached, and if not, what to do.
@@ -134,9 +134,9 @@ shows each machine, whether it can be reached, and if not, what to do.
 - **Claude Code's own hooks and status line.** Session status comes from
   Claude Code itself, not from reading the screen, and nothing is written
   to your Claude settings.
-- **Its own agent for other Macs.** The same program is copied over ssh and
-  keeps each remote session running; the link resumes from the exact byte
-  it had reached.
+- **Its own agent for remote Macs.** The same program is copied over ssh
+  and keeps each remote session running; the link resumes from the exact
+  byte it had reached.
 - **Signed and notarized.** Releases are signed with a Developer ID and
   notarized by Apple, and an update is installed only if it carries the
   same signature.
@@ -157,19 +157,23 @@ shows each machine, whether it can be reached, and if not, what to do.
 | Cmd+D | One window, or two side by side |
 | Cmd+R | Past conversations |
 | Cmd+P | Saved prompts |
-| Cmd+M | Other machines |
+| Cmd+M | Remote machines |
 
-## More
+## Documentation
 
 - **[Guide](docs/guide.md)**: everything the app does, in detail.
-- **[Building and developing](docs/development.md)**: building from source,
-  releases, and how the parts work.
+- **[Building and developing](docs/development.md)**: how the parts work,
+  and how releases are made.
 - **[Changelog](changelog.txt)**: what changed in each release.
 
-To build it yourself you need Rust 1.90+ and Zig 0.15:
+## Building from source
+
+You need a Mac with Apple silicon, Rust 1.90+ and Zig 0.15:
 
 ```sh
 brew install zig@0.15
+git clone https://github.com/RoyHP/hexcode.git
+cd hexcode
 cargo run --release
 ```
 

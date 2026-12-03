@@ -56,7 +56,7 @@ and effort. Two marks appear only when they apply:
 
 The **+** button under the stack (or Cmd+N) opens the new-session panel:
 
-- **Machine**: this Mac or a saved machine. "+ add machine" saves another
+- **Machine**: your Mac ("This Mac") or a saved machine. "+ add machine" saves another
   (a name, and what you would give `ssh`).
 - **Directory**: type a path, or type a few letters to search the lists
   below and press Enter to take the best match. A path is completed as you
@@ -116,7 +116,7 @@ started them): title, the worktree if it ran in one, and how long ago, most
 recent first. Type to search, Enter resumes the one chosen as a new session
 under that heading, and one that is already open is shown rather than opened
 twice. Cmd+R (or the "history" tag) opens the same panel on the list of
-projects with conversations, on this Mac or, with Tab, on a saved machine
+projects with conversations, on your Mac or, with Tab, on a saved machine
 (those whose directory still exists, leaving out temporary folders); a
 project there leads to its conversations. Of a large transcript only the
 two ends are read, so a long history lists at once. A conversation nobody
@@ -147,7 +147,7 @@ Setting a machine up, once:
 1. On the other Mac, turn on Remote Login (System Settings > General >
    Sharing), install Claude Code and sign in to it at that Mac's desktop,
    and stay logged in there.
-2. On this Mac, make key-based login work: `ssh-copy-id user@mini.local`
+2. On your Mac, make key-based login work: `ssh-copy-id user@mini.local`
    (after `ssh-keygen -t ed25519` if you have no key yet). It asks for the
    other Mac's password once. `ssh user@mini.local true` should then ask
    for nothing.
@@ -227,7 +227,7 @@ repository named in `packaging/app.env` (a small JSON file: the newest
 version and where its `.zip` is). The version you have is shown at the right
 of the title bar; when a newer one is out, a green **update to …** tag
 appears with the tags above the window. Click it and the update is downloaded and checked, and the app
-restarts into it as soon as nothing on this Mac would be cut short: no
+restarts into it as soon as nothing on your Mac would be cut short: no
 Claude session in the middle of working, no command running in a shell, and
 nothing typed in the last half minute (click again to restart at once). Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
