@@ -348,7 +348,7 @@ Enter, so it can be added to what you are already writing. Type to search;
 
 ## Updates
 
-An installed, distribution-signed copy keeps itself up to date. Fifteen
+An installed, distribution-signed copy keeps itself up to date. Ten
 seconds after starting, and every hour after that, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
 version and where its `.zip` is). The version you have is shown at the right

@@ -40,7 +40,7 @@ const BUNDLE_ID: Option<&str> = option_env!("HEXCODE_BUNDLE_ID");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long after starting the first look is taken, and how often after.
-const FIRST_LOOK: Duration = Duration::from_secs(15);
+const FIRST_LOOK: Duration = Duration::from_secs(10);
 const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// What a download's progress reads once it is all here and being unpacked
 /// and checked.
