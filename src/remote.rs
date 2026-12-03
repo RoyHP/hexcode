@@ -67,6 +67,9 @@ const BACKOFF: &[Duration] = &[
 ];
 /// How long to wait for the agent to answer once ssh is running.
 const WELCOME_DEADLINE: Duration = Duration::from_secs(20);
+/// How often a quiet connection's ssh is looked at, to see that it is
+/// still running.
+const ALIVE_CHECK: Duration = Duration::from_secs(1);
 /// Unread output beyond which no more is taken from the connection.
 const HIGH_WATER: usize = 8 * 1024 * 1024;
 /// Largest piece of input sent in one frame.
@@ -1315,22 +1318,43 @@ impl Worker {
         let mut agent_said = false;
         // Whether the agent was asked to end the session on this connection.
         let mut outcome = Outcome::Lost;
+        // Whether ssh was found to have gone with nothing said of it.
+        let mut gone = false;
 
         loop {
-            let message = if welcomed {
-                inbox.recv().unwrap_or(Message::Close)
+            // No answer in a reasonable time is a failed connection, not
+            // something to wait on for ever.
+            let left = if welcomed {
+                ALIVE_CHECK
             } else {
-                // No answer in a reasonable time is a failed connection,
-                // not something to wait on for ever.
-                let left = WELCOME_DEADLINE.saturating_sub(began.elapsed());
-                match inbox.recv_timeout(left) {
-                    Ok(message) => message,
-                    Err(RecvTimeoutError::Disconnected) => Message::Close,
-                    Err(RecvTimeoutError::Timeout) => {
+                WELCOME_DEADLINE.saturating_sub(began.elapsed())
+            };
+            let message = match inbox.recv_timeout(left.min(ALIVE_CHECK)) {
+                Ok(message) => message,
+                Err(RecvTimeoutError::Disconnected) => Message::Close,
+                Err(RecvTimeoutError::Timeout) => {
+                    // A connection that has gone is noticed by its output
+                    // coming to an end. That never happens while some
+                    // other program holds the same pipe open (one started
+                    // at the same instant can come by it), so whenever
+                    // nothing has arrived for a while, ssh itself is
+                    // looked at. Found gone, it is given until the next
+                    // look for the last of what it sent to be taken in
+                    // (the end of the session may be among it), and
+                    // longer while that is being held back on purpose.
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        let held_back = self.shared.pending.load(Ordering::SeqCst) > HIGH_WATER;
+                        if gone && !held_back {
+                            break;
+                        }
+                        gone = true;
+                    }
+                    if !welcomed && left <= ALIVE_CHECK {
                         self.set_problem(Some(format!("no answer from {}", self.host)));
                         agent_said = true;
                         break;
                     }
+                    continue;
                 }
             };
             match message {

@@ -101,7 +101,8 @@ Testing (no window):
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
-                       pet:CLIP | pet:say:TEXT | pet:click
+                       pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
+                       frames:MS
 ";
 
 /// The folder in `~/.config` holding the settings and the list of open

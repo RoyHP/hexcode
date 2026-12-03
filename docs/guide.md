@@ -74,7 +74,9 @@ bottom edge takes the stack along. Sessions that are waiting for you or
 working are never lost out of sight: a small marker at that edge counts them
 (`↓ 2 waiting · 1 working`, or just the numbers in green and orange where
 the stack is narrow), and a click on it scrolls to the nearest, the waiting
-ones first.
+ones first. (A session on another Mac whose connection is down is not
+counted until it is back: see
+[Sessions on other machines](#sessions-on-other-machines).)
 
 ## The pet
 
@@ -274,7 +276,8 @@ on others; `--option-as-alt on|off` overrides that.
 
 A session can run on another Mac reached over SSH (key-based login). Its
 label carries the machine's name on a coloured chip. Otherwise it behaves
-like a local one: same status auras, countdown and keys.
+like a local one: same status auras, countdown and keys. What it looks like
+while its connection is down is said further on.
 
 Setting a machine up, once:
 
@@ -304,13 +307,38 @@ date as well. Sessions already running stay under the agent that started
 them, and builds no session uses are cleared away after a week.
 
 The agent keeps the session running whatever happens to the network. If the
-connection drops,
-the chip turns amber and says so, the window dims, and the app reconnects on
-its own; when it is back, the terminal resumes from the exact byte it had
-reached, and any status changes that happened meanwhile arrive with their
-real times. Keys typed while disconnected are not sent. The agent keeps the
-last 8 MB of output; if more than that is produced while disconnected, the
-terminal says how much was skipped and resumes with what was kept.
+connection drops, the session stays where it is in the stack and says so:
+its chip turns amber, its preview and its window dim, and both carry a sign
+for no connection, an amber signal with a stroke through it. On the preview
+the sign is in the middle (above the subagents marker, where that is in the
+way). On the window it is larger, with a line under it that says what is
+happening and, once a try at reconnecting has failed, why (in a window too
+narrow for the line, the sign is alone):
+`connection to mini lost · reconnecting…`, and under that, say,
+`no answer: is it awake and on this network?`. The sign is only a sign: a
+click on it is a click on what is under it.
+
+The app reconnects on its own, trying again every few seconds for as long
+as it takes. The moment it is back the sign goes, the terminal resumes from
+the exact byte it had reached, and any status changes that happened
+meanwhile arrive with their real times. Keys typed while disconnected are
+not sent. The agent keeps the last 8 MB of output; if more than that is
+produced while disconnected, the terminal says how much was skipped and
+resumes with what was kept.
+
+Nothing can be done about a disconnected session from here, so it does not
+ask for attention meanwhile. Its aura is faint and steady, in the colour of
+what it was doing when last heard from (the countdown still runs); the
+markers at the edges of a scrolled stack do not count it; and Cmd+J does
+not go to it ahead of a session that has just begun to wait, only in its
+turn among those that have waited a long time. All of that is as before
+once it is back.
+
+A session being connected to for the first time has lost nothing, and
+while the first try is under way its chip says `connecting` and nothing
+more (a Mac that does not answer is given eight seconds). If that try
+fails, it carries the same sign, and the line on its window says
+`cannot connect to mini yet · still trying…` with the reason under it.
 
 Closing a remote session ends it on the other machine; quitting the app
 does not (see above), so Claude keeps working there while the app is shut,

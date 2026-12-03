@@ -125,5 +125,18 @@ hexcode --headless --exec 'printf "hello\n"; sleep 5' \
 `--do` steps can type, press keys, click, drag, scroll, inject hook events
 and save screenshots; see `hexcode --help`. `dump` says, among the rest, how
 the stack is laid out and how far it is scrolled, the link under the
-pointer, and an `opened:` line for each link a click would have opened:
-offscreen, nothing is ever really opened.
+pointer, an `opened:` line for each link a click would have opened
+(offscreen, nothing is ever really opened), and for a session on
+another machine what its connection is doing (`link=connected`,
+`connecting` or `reconnecting`) and whether the sign of no connection is
+on it (`mark=lost` or `unreached`, with where it goes on the preview and on
+the window, or `none`).
+
+Two steps are for what goes on around the app. `sh:COMMAND` runs a command
+between steps: with a stand-in for `ssh` like the one in
+`scripts/screenshot.sh`, a test can end the stand-in's processes and have
+it refuse new connections for a while, and the app then goes through a lost
+connection and its reconnecting exactly as it does with a real one.
+`frames:MS` runs for that long as the window does (a frame when something
+arrives, moves or is due, and none in between) and says how many frames
+were drawn, which is what a state costs to show.

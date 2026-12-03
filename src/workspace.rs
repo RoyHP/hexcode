@@ -138,6 +138,21 @@ const SESSIONS_FILE: &str = "sessions.json";
 const CHIP_REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
 const CHIP_OFFLINE: [u8; 3] = [0xff, 0xb4, 0x54];
 const CHIP_TEXT: [u8; 3] = [0x0c, 0x10, 0x18];
+/// What the sign of a connection that is down is drawn on, in the offline
+/// chip's colour: on a preview, on a window, and the line under it there.
+const UNLINKED_FACE: [u8; 3] = [0x12, 0x14, 0x19];
+/// The room around that line on what it is written on, in points: at its
+/// sides, and above and below.
+const UNLINKED_NOTE_PAD: Vec2 = Vec2::new(8.0, 5.0);
+/// How large that sign is, in points: on a preview half the preview's
+/// height, but no smaller and no larger than these; and on a window.
+const UNLINKED_LEAST: f32 = 16.0;
+const UNLINKED_MOST: f32 = 40.0;
+const UNLINKED_WINDOW: f32 = 64.0;
+/// How strongly a session glows while its connection is down. It is as it
+/// was when last heard from, and nothing can be done about it from here:
+/// its glow says so without calling for anyone.
+const OFFLINE_GLOW: f32 = 0.3;
 const TAG_FACE: [u8; 3] = [0x2a, 0x2f, 0x3a];
 /// How much the version in the title bar's row is dimmed. The usage
 /// readout beside it is as quiet, but for what is worth noticing in it.
@@ -284,6 +299,13 @@ struct Slot {
     /// number in words or alone, or failing room for that, a dot.
     agents_mark: Option<Label>,
     agents_dot: TileGpu,
+    /// The sign of a connection that is down: on its preview and on its
+    /// window, and the line under the one on its window with what that
+    /// line is written on.
+    unlinked: TileGpu,
+    unlinked_pane: TileGpu,
+    unlinked_note: Option<Label>,
+    unlinked_face: TileGpu,
     last_draw: Option<Instant>,
     launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
@@ -345,6 +367,32 @@ impl Slot {
         self.session
             .link()
             .is_some_and(|(state, _)| state != LinkState::Connected)
+    }
+
+    /// Why the session has the sign of no connection on its pictures, if
+    /// it has.
+    fn unlinked(&self) -> Option<Unlinked> {
+        // (One that has ended has no connection to miss.)
+        let (state, problem) = self.session.link().filter(|_| !self.exited)?;
+        Unlinked::of(state, problem.is_some())
+    }
+
+    /// What is said under that sign on the session's window.
+    fn unlinked_note(&self) -> Option<Vec<String>> {
+        let sign = self.unlinked()?;
+        let (_, problem) = self.session.link()?;
+        Some(sign.note(&self.machine()?.name, problem))
+    }
+
+    /// How much the session wants attention, as [`Tracker::rank`] has it.
+    /// One whose connection is down wants none: it is as it was when last
+    /// heard from, and nothing can be done about it until it is back.
+    fn rank(&self, now: Instant) -> u8 {
+        if self.offline() {
+            2
+        } else {
+            self.tracker.rank(now)
+        }
     }
 
     /// Take in a hook event or status-line update from the session, which
@@ -593,6 +641,83 @@ fn agents_text(count: usize) -> String {
         1 => "1 agent".to_owned(),
         count => format!("{count} agents"),
     }
+}
+
+/// Why a session on another machine has the sign of no connection on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unlinked {
+    /// The connection it had has dropped.
+    Lost,
+    /// It has never been connected to, and an attempt has failed.
+    Unreached,
+}
+
+/// How that sign is drawn over a session's full-size window: the sign,
+/// and under it what the line that says what is happening is written on,
+/// the line, and where the line goes. No line where none has been drawn.
+struct UnlinkedPane<'a> {
+    sign: TileParams,
+    note: Option<(TileParams, &'a Label, TileParams)>,
+}
+
+impl Unlinked {
+    /// What a session's pictures say of a connection in `state`, with or
+    /// without a known `problem`. A session being connected to for the
+    /// first time has lost nothing, and for the second or two that takes
+    /// there is nothing to say beyond its label's "connecting"; once an
+    /// attempt has failed, there is.
+    fn of(state: LinkState, problem: bool) -> Option<Self> {
+        match (state, problem) {
+            (LinkState::Reconnecting, _) => Some(Self::Lost),
+            (LinkState::Connecting, true) => Some(Self::Unreached),
+            (LinkState::Connecting, false) | (LinkState::Connected, _) => None,
+        }
+    }
+
+    /// What is said under the sign on a window: what is happening, and
+    /// under that the reason, if one is known.
+    fn note(self, machine: &str, problem: Option<String>) -> Vec<String> {
+        let doing = match self {
+            Self::Lost => format!("connection to {machine} lost · reconnecting…"),
+            Self::Unreached => format!("cannot connect to {machine} yet · still trying…"),
+        };
+        std::iter::once(doing).chain(problem).collect()
+    }
+}
+
+/// Where the sign of no connection goes on a preview of `preview` pixels,
+/// measured from the preview's centre, and how large it is: in the middle,
+/// half the preview's height across, but never so small that it cannot be
+/// read nor so large that it hides the screen behind it.
+///
+/// `marker` is the marker of running subagents in the preview's
+/// bottom-left corner, if there is one: where its centre is from the
+/// preview's, and its size. A sign that would touch it is made smaller,
+/// as far as it can still be read; failing that it goes in the middle of
+/// the room above the marker; and if there is no room worth having there
+/// either, it stays where it was, over the marker.
+fn unlinked_place(preview: Vec2, marker: Option<(Vec2, Vec2)>, scale: f32) -> (Vec2, f32) {
+    let short = preview.min_element().max(0.0);
+    let least = (UNLINKED_LEAST * scale).min(short);
+    let size = (short * 0.5)
+        .clamp(least, (UNLINKED_MOST * scale).max(least))
+        .round();
+    let Some((at, extent)) = marker else {
+        return (Vec2::ZERO, size);
+    };
+    let gap = scale;
+    // The largest sign in the middle that the marker is clear of.
+    let clear = ((at.abs() - extent / 2.0).max_element() - gap) * 2.0;
+    if clear >= least {
+        return (Vec2::ZERO, size.min(clear.floor()));
+    }
+    let top = -preview.y / 2.0;
+    let room = at.y - extent.y / 2.0 - gap - top;
+    let fitted = size.min(room * 0.76).round();
+    if fitted < least * 0.6 {
+        return (Vec2::ZERO, size);
+    }
+    (Vec2::new(0.0, (top + room / 2.0).round()), fitted)
 }
 
 /// How a preview says that its session has subagents running.
@@ -1707,6 +1832,93 @@ fn agents_mark_label(
     }
 }
 
+/// The cells of the lines under the sign of no connection on a window,
+/// `cols` wide, with nothing behind them: each line in the middle of its
+/// row, cut short if it is longer than the row, the first in the sign's
+/// colour.
+fn unlinked_note_rows(lines: &[String], cols: usize) -> Vec<Vec<Cell>> {
+    use crate::session::{char_cells, text_cells};
+    lines
+        .iter()
+        .enumerate()
+        .map(|(y, line)| {
+            // As much of it as there is room for, with a cell kept for
+            // the ellipsis if that is not all of it. Each character with
+            // where it starts, in cells, and how many it takes.
+            let fits = text_cells(line) <= cols;
+            let room = cols.saturating_sub(usize::from(!fits));
+            let mut used = 0;
+            let mut kept = Vec::new();
+            for c in line.chars() {
+                let width = usize::from(char_cells(c));
+                if used + width > room {
+                    break;
+                }
+                kept.push((used, c, width));
+                used += width;
+            }
+            if !fits && cols > 0 {
+                kept.push((used, '…', 1));
+                used += 1;
+            }
+            let start = (cols - used) / 2;
+            let (color, flags) = if y == 0 {
+                (CHIP_OFFLINE, cell_flags::BOLD)
+            } else {
+                (LABEL_COLOR, 0)
+            };
+            kept.into_iter()
+                .filter(|(_, c, _)| *c != ' ')
+                .map(|(x, c, width)| Cell {
+                    x: (start + x) as u16,
+                    text: CellText::Char(c),
+                    fg: color,
+                    bg: None,
+                    flags: if width == 2 {
+                        flags | cell_flags::WIDE
+                    } else {
+                        flags
+                    },
+                    underline: UnderlineStyle::None,
+                    underline_color: color,
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Draw those lines into a texture of their own.
+fn unlinked_note_label(
+    term: &mut TermRenderer,
+    gpu: &Gpu,
+    scene: &Scene,
+    encoder: &mut wgpu::CommandEncoder,
+    lines: &[String],
+    grid: Grid,
+) -> Label {
+    let changed = unlinked_note_rows(lines, usize::from(grid.cols))
+        .into_iter()
+        .take(usize::from(grid.rows))
+        .enumerate()
+        .map(|(y, cells)| (y as u16, cells))
+        .collect();
+    let mut surface = term.create_surface(gpu, grid, true);
+    let frame = Frame {
+        rows: grid.rows,
+        full: true,
+        changed,
+        bg: BACKGROUND,
+        cursor: None,
+    };
+    term.draw(gpu, encoder, &mut surface, frame);
+    let tile = scene.create_tile(gpu, &surface.view);
+    Label {
+        text: LabelKey::Tag(lines.join("\n")),
+        surface,
+        tile,
+    }
+}
+
 /// The pet, and what it is drawn with.
 struct PetView {
     life: pet::Pet,
@@ -2179,6 +2391,9 @@ impl Workspace {
         let close = self.scene.create_button(&self.gpu);
         let mark = self.scene.create_button(&self.gpu);
         let agents_dot = self.scene.create_button(&self.gpu);
+        let unlinked = self.scene.create_button(&self.gpu);
+        let unlinked_pane = self.scene.create_button(&self.gpu);
+        let unlinked_face = self.scene.create_button(&self.gpu);
         let now = Instant::now();
         // Its preview joins the stack under the others of its project, and
         // its window grows into place from slightly smaller.
@@ -2211,6 +2426,10 @@ impl Workspace {
             edge_gain: EDGE_GAIN,
             agents_mark: None,
             agents_dot,
+            unlinked,
+            unlinked_pane,
+            unlinked_note: None,
+            unlinked_face,
             last_draw: None,
             name: session_name(&launch),
             label: None,
@@ -2466,7 +2685,7 @@ impl Workspace {
             .filter(|s| {
                 self.column_of(s.session.id).is_none()
                     && !s.exited
-                    && s.tracker.rank(now) == 0
+                    && s.rank(now) == 0
                     && !s.tracker.waiting_on_agents()
             })
             .min_by_key(|s| s.tracker.since())
@@ -2631,7 +2850,9 @@ impl Workspace {
             .collect();
         for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
             let result = slot.session.pump();
-            changed |= result.changed && !hidden;
+            // (Its connection going or coming back is such a report: the
+            // markers at the stack's edges count it or leave it out.)
+            changed |= (result.changed && !hidden) || result.link_changed;
             more |= result.more;
             if result.clipboard.is_some() {
                 copied = result.clipboard;
@@ -3429,6 +3650,123 @@ impl Workspace {
         }
     }
 
+    /// The sign of no connection, `size` pixels across, with its centre
+    /// at `center`: on a dark face with rounded corners, so that it can be
+    /// read over whatever is on the screen behind it.
+    fn unlinked_params(&self, center: Vec3, size: f32) -> TileParams {
+        let [r, g, b] = CHIP_OFFLINE.map(|c| f32::from(c) / 255.0);
+        let face = UNLINKED_FACE.map(|c| f32::from(c) / 255.0);
+        TileParams {
+            radius: (size * 0.28).round(),
+            border_color: [r, g, b, 0.55],
+            border_width: (size * 0.04).round().max(self.scale.max(1.0)),
+            glow_radius: 8.0 * self.scale,
+            shadow: 0.8,
+            accent_color: [r, g, b],
+            icon: Icon::Unlinked,
+            fill: [face[0], face[1], face[2], 1.0],
+            ..TileParams::plain(center, Vec2::splat(size))
+        }
+    }
+
+    /// The sign on a session's preview while its connection is down, for
+    /// a preview at `pose`: in the middle of it, clear of the marker of
+    /// running subagents if it has one.
+    fn unlinked_mark_params(&self, slot: &Slot, pose: Pose) -> Option<TileParams> {
+        slot.unlinked()?;
+        let l = &self.layout;
+        let preview = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let at = Vec2::new(pose.x, pose.y);
+        let marker = self
+            .agents_mark_params(slot, pose)
+            .map(|(_, marker)| (marker.center.truncate() - at, marker.size));
+        let (offset, size) = unlinked_place(preview, marker, self.scale);
+        // (A preview of no size has no sign: there is nothing to draw it
+        // on, and a shape of no size cannot be worked out.)
+        (size >= 1.0).then(|| self.unlinked_params((at + offset).round().extend(pose.z), size))
+    }
+
+    /// The sign on a session's full-size window while its connection is
+    /// down, and the line under it that says what is happening, with what
+    /// that line is written on: together in the middle of the window.
+    /// They travel with the window, and fade as it shrinks back to its
+    /// preview, which has a sign of its own.
+    fn unlinked_pane_params<'a>(&self, slot: &'a Slot, pose: Pose) -> Option<UnlinkedPane<'a>> {
+        slot.unlinked()?;
+        let l = &self.layout;
+        let s = self.scale;
+        let span = (1.0 - l.stack_scale).max(0.001);
+        let t = ((pose.scale - l.stack_scale) / span).clamp(0.0, 1.0);
+        let opacity = t * t * t;
+        if opacity < 0.01 {
+            return None;
+        }
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let size = (UNLINKED_WINDOW * s * pose.scale)
+            .min(tile.min_element() * 0.4)
+            .round();
+        if size < 1.0 {
+            return None;
+        }
+        let gap = (10.0 * s * pose.scale).round();
+        let pad = (UNLINKED_NOTE_PAD * s * pose.scale).round();
+        // The line, where there is one and the window has room for it
+        // under the sign: a window too narrow or too low has the sign
+        // alone, and the label above it still says the rest.
+        let note = slot
+            .unlinked_note
+            .as_ref()
+            .map(|label| {
+                let extent = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+                    * l.label_scale
+                    * pose.scale;
+                let rows = f32::from(label.surface.grid().rows.max(1));
+                (label, extent, extent.y / rows)
+            })
+            .filter(|&(_, extent, _)| {
+                extent.x + 2.0 * pad.x <= tile.x - 2.0 * pad.x
+                    && size + gap + extent.y + 2.0 * pad.y <= tile.y - 2.0 * pad.y
+            });
+        // Sign and first line together are in the middle of the window:
+        // the reason, which comes a moment later as a second line, goes
+        // under them and moves nothing.
+        let centred = size + note.map_or(0.0, |(_, _, row)| gap + row + 2.0 * pad.y);
+        let whole = size + note.map_or(0.0, |(_, note, _)| gap + note.y + 2.0 * pad.y);
+        let top = pose.y - centred / 2.0;
+        let note = note.map(|(label, extent, _)| (label, extent));
+        let sign = TileParams {
+            opacity,
+            ..self.unlinked_params(
+                Vec2::new(pose.x, top + size / 2.0).round().extend(pose.z),
+                size,
+            )
+        };
+        let [r, g, b] = CHIP_OFFLINE.map(|c| f32::from(c) / 255.0);
+        let face = UNLINKED_FACE.map(|c| f32::from(c) / 255.0);
+        let note = note.map(|(label, extent)| {
+            let center = Vec2::new(pose.x, top + whole - pad.y - extent.y / 2.0)
+                .round()
+                .extend(pose.z);
+            let under = TileParams {
+                radius: (7.0 * s * pose.scale).round(),
+                border_color: [r, g, b, 0.4],
+                border_width: s.max(1.0),
+                glow_radius: 8.0 * s,
+                shadow: 0.8,
+                icon: Icon::Blank,
+                fill: [face[0], face[1], face[2], 1.0],
+                opacity,
+                ..TileParams::plain(center, extent + 2.0 * pad)
+            };
+            let words = TileParams {
+                opacity,
+                ..TileParams::plain(center, extent)
+            };
+            (under, label, words)
+        });
+        Some(UnlinkedPane { sign, note })
+    }
+
     fn badge_radius(&self) -> f32 {
         (11.0 * self.scale).round()
     }
@@ -3677,7 +4015,7 @@ impl Workspace {
         (0..self.stack.len())
             .filter(|&index| self.edge_beyond(index) == Some(edge))
             .filter_map(|index| {
-                let rank = self.slot(self.stack[index])?.tracker.rank(now);
+                let rank = self.slot(self.stack[index])?.rank(now);
                 (rank < 2).then_some((index, rank))
             })
             .collect()
@@ -4083,8 +4421,42 @@ impl Workspace {
             if !(id == active || id == second) {
                 if slot.pane.is_none() {
                     slot.pane_label = None;
+                    slot.unlinked_note = None;
                 }
                 continue;
+            }
+            // Over its window, while its connection is down: what is
+            // happening, in as many cells as the longest line takes and
+            // no more than fit across the window with room to spare. A
+            // window too narrow for a few words has the sign alone.
+            let wide_enough = beside_cols >= 14;
+            match slot.unlinked_note().filter(|_| wide_enough) {
+                Some(lines) => {
+                    let cells = |line: &String| crate::session::text_cells(line);
+                    let longest = lines.iter().map(cells).max().unwrap_or(0);
+                    let most = usize::from(beside_cols).saturating_sub(6).max(4);
+                    let grid = Grid {
+                        cols: longest.clamp(1, most) as u16,
+                        rows: lines.len() as u16,
+                        ..grid
+                    };
+                    let text = lines.join("\n");
+                    if !slot
+                        .unlinked_note
+                        .as_ref()
+                        .is_some_and(|l| l.text == text && l.surface.grid() == grid)
+                    {
+                        slot.unlinked_note = Some(unlinked_note_label(
+                            &mut self.term,
+                            &self.gpu,
+                            &self.scene,
+                            encoder,
+                            &lines,
+                            grid,
+                        ));
+                    }
+                }
+                None => slot.unlinked_note = None,
             }
             let grid = Grid {
                 cols: if id == active {
@@ -4701,7 +5073,18 @@ impl Workspace {
                 progress,
                 mut animated,
             } = slot.tracker.glow(now, clock);
-            if animated && panes.contains(&Some(slot.session.id)) {
+            if intensity > 0.0 && slot.offline() {
+                // What it was doing when its connection went, nobody can
+                // do anything about until it is back: no pulse calls for
+                // attention, and the glow is faint and steady. Only the
+                // countdown still moves, as on a window, where it can be
+                // seen.
+                if (animated || progress < 1.0) && !hidden {
+                    sooner(now + COUNTDOWN_INTERVAL);
+                }
+                intensity = intensity.min(OFFLINE_GLOW);
+                animated = false;
+            } else if animated && panes.contains(&Some(slot.session.id)) {
                 // The active window shows only a border tint, where the
                 // pulse cannot be seen: hold it steady and just refresh the
                 // countdown now and then instead of redrawing every frame.
@@ -4821,6 +5204,7 @@ impl Workspace {
                 slot.label = None;
                 slot.pane_label = None;
                 slot.agents_mark = None;
+                slot.unlinked_note = None;
             }
             animating = true;
         }
@@ -4851,6 +5235,9 @@ impl Workspace {
             tiles.push((&slot.tile, clipped(self.tile_params(slot, pose, false))));
             if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
                 tiles.push((marker, clipped(params)));
+            }
+            if let Some(params) = self.unlinked_mark_params(slot, pose) {
+                tiles.push((&slot.unlinked, clipped(params)));
             }
             if slot.mark_level > 0.01 {
                 marks.push((&slot.mark, clipped(self.mark_params(slot, pose))));
@@ -4896,6 +5283,9 @@ impl Workspace {
             if let Some(marker) = self.agents_mark_params(slot, pose) {
                 tiles.push(marker);
             }
+            if let Some(params) = self.unlinked_mark_params(slot, pose) {
+                tiles.push((&slot.unlinked, params));
+            }
             if slot.mark_level > 0.01 {
                 tiles.push((&slot.mark, self.mark_params(slot, pose)));
             }
@@ -4932,6 +5322,15 @@ impl Workspace {
                 tiles.push((&label.tile, params));
             }
             tiles.push((&slot.pane_tile, self.tile_params(slot, pose, true)));
+            // Over a window whose connection is down, and under whatever
+            // window lies over that one.
+            if let Some(UnlinkedPane { sign, note }) = self.unlinked_pane_params(slot, pose) {
+                tiles.push((&slot.unlinked_pane, sign));
+                if let Some((under, label, words)) = note {
+                    tiles.push((&slot.unlinked_face, under));
+                    tiles.push((&label.tile, words));
+                }
+            }
         }
         for index in 0..self.tags.len() {
             if let Some((tag, params)) = self.tag_params(index) {
@@ -5994,7 +6393,11 @@ impl Workspace {
                 | Key::Digit9 => UserKey::Confirm,
                 _ => UserKey::Other,
             };
-            slot.tracker.on_user_key(kind, now);
+            // A key typed while the connection is down is not sent, and
+            // so answers and interrupts nothing.
+            if !slot.offline() {
+                slot.tracker.on_user_key(kind, now);
+            }
         }
         slot.session.key(input);
         KeyOutcome::Handled
@@ -7637,9 +8040,52 @@ impl Workspace {
             })
             .chain(self.slots.iter().filter_map(|slot| {
                 let (state, problem) = slot.session.link()?;
+                // The sign of no connection: why it is up; how large and
+                // where it is on the preview and on the window, in
+                // points; and what is said under it on the window, if
+                // that has been drawn.
+                let s = self.scale;
+                let at = |p: TileParams| {
+                    format!("{:.0}@{:.0},{:.0}", p.size.x / s, p.center.x / s, p.center.y / s)
+                };
+                let sign = match slot.unlinked() {
+                    None => "none".to_owned(),
+                    Some(why) => {
+                        let preview = self
+                            .unlinked_mark_params(slot, slot.motion.pose())
+                            .map(|p| format!(" on_preview={}", at(p)));
+                        let window = slot
+                            .pane
+                            .as_ref()
+                            .and_then(|pane| self.unlinked_pane_params(slot, pane.pose()))
+                            .map(|pane| {
+                                let note = pane.note.and(slot.unlinked_note());
+                                format!(
+                                    " on_window={}{}",
+                                    at(pane.sign),
+                                    note.map(|lines| format!(" note={:?}", lines.join(" / ")))
+                                        .unwrap_or_default()
+                                )
+                            });
+                        format!(
+                            "{}{}{}",
+                            match why {
+                                Unlinked::Lost => "lost",
+                                Unlinked::Unreached => "unreached",
+                            },
+                            preview.unwrap_or_default(),
+                            window.unwrap_or_default(),
+                        )
+                    }
+                };
                 Some(format!(
-                    "session {}: link={state:?}{}",
+                    "session {}: link={} mark={sign}{}",
                     slot.session.id,
+                    match state {
+                        LinkState::Connecting => "connecting",
+                        LinkState::Connected => "connected",
+                        LinkState::Reconnecting => "reconnecting",
+                    },
                     problem.map(|p| format!(" problem={p:?}")).unwrap_or_default()
                 ))
             }))
@@ -8018,6 +8464,155 @@ mod label_tests {
             let (bottom, top) = (centre.y - size.y / 2.0, centre.y + size.y / 2.0);
             assert!(bottom >= 2.0 && top <= showing - 2.0, "{showing}: {size}");
             assert!(bottom <= AgentsMark::margin(full, scale));
+        }
+    }
+
+    #[test]
+    fn a_connection_that_is_down_is_marked_and_one_being_made_is_not() {
+        use LinkState::{Connected, Connecting, Reconnecting};
+        // Up, or being made for the first time: nothing to mark.
+        assert_eq!(Unlinked::of(Connected, false), None);
+        assert_eq!(Unlinked::of(Connected, true), None);
+        assert_eq!(Unlinked::of(Connecting, false), None);
+        // A first attempt that failed; and a connection that dropped,
+        // whether or not it is known why yet.
+        assert_eq!(Unlinked::of(Connecting, true), Some(Unlinked::Unreached));
+        assert_eq!(Unlinked::of(Reconnecting, false), Some(Unlinked::Lost));
+        assert_eq!(Unlinked::of(Reconnecting, true), Some(Unlinked::Lost));
+
+        // What is said on the window: what is happening, then why.
+        assert_eq!(
+            Unlinked::Lost.note("mini", None),
+            ["connection to mini lost · reconnecting…"]
+        );
+        assert_eq!(
+            Unlinked::Unreached.note("mini", Some("no answer".into())),
+            ["cannot connect to mini yet · still trying…", "no answer"]
+        );
+
+        // Each line is in the middle of its row, as it was said.
+        let lines = Unlinked::Lost.note("mini", Some("No answer: is it awake?".into()));
+        let rows = unlinked_note_rows(&lines, 41);
+        let text = |row: &[Cell]| {
+            let mut line = vec![' '; 41];
+            for cell in row {
+                if let CellText::Char(c) = cell.text {
+                    assert_eq!(line[usize::from(cell.x)], ' ', "two cells in one place");
+                    line[usize::from(cell.x)] = c;
+                }
+            }
+            line.into_iter().collect::<String>()
+        };
+        assert_eq!(text(&rows[0]), " connection to mini lost · reconnecting… ");
+        assert_eq!(text(&rows[1]), "         No answer: is it awake?         ");
+        assert!(
+            rows[0]
+                .iter()
+                .all(|c| c.fg == CHIP_OFFLINE && c.bg.is_none())
+        );
+        assert!(rows[1].iter().all(|c| c.fg == LABEL_COLOR));
+        // One too long for the row is cut short, and says that it is.
+        let rows = unlinked_note_rows(&lines, 12);
+        let cut: Vec<String> = rows.iter().map(|row| text(row)).collect();
+        assert_eq!(cut[0].trim_end(), "connection …");
+        assert_eq!(cut[1].trim_end(), "No answer: …");
+        // No room at all is no reason to fall over.
+        assert!(unlinked_note_rows(&lines, 0).iter().all(Vec::is_empty));
+        assert_eq!(unlinked_note_rows(&lines, 1)[0].len(), 1);
+        // Wide characters take two cells each, and none is cut in half.
+        let wide = Unlinked::Lost.note("ミニ", None);
+        let row = &unlinked_note_rows(&wide, 40)[0];
+        let at = |c: char| row.iter().find(|cell| cell.text == CellText::Char(c));
+        let (mi, ni, lost) = (at('ミ').unwrap(), at('ニ').unwrap(), at('l').unwrap());
+        assert_eq!((ni.x - mi.x, lost.x - ni.x), (2, 3));
+        assert!(mi.flags & cell_flags::WIDE != 0 && lost.flags & cell_flags::WIDE == 0);
+        assert_eq!(row.iter().map(|c| c.x).min(), Some(0));
+        // (With a cell left over, one that would take two is left out.)
+        for (cols, last) in [(16, 14), (17, 16)] {
+            let row = &unlinked_note_rows(&wide, cols)[0];
+            let end = row.iter().max_by_key(|c| c.x).unwrap();
+            assert_eq!((end.x, &end.text), (last, &CellText::Char('…')));
+            assert_eq!(
+                row.iter().any(|c| c.text == CellText::Char('ミ')),
+                cols == 17
+            );
+        }
+        let row = &unlinked_note_rows(&["ミニミニ".to_owned()], 4)[0];
+        assert_eq!(row.iter().map(|c| c.x).collect::<Vec<_>>(), [0, 2]);
+    }
+
+    #[test]
+    fn the_sign_of_no_connection_keeps_inside_its_preview_and_off_the_marker() {
+        let cell = Vec2::new(16.0, 34.0) * AGENTS_MARK_SCALE;
+        let (scale, button) = (2.0, 50.0);
+        let full = Vec2::new(280.0, 190.0);
+        // With nothing else on the preview it is in the middle, half the
+        // preview's height across: but no larger than is useful, and no
+        // smaller than can be read.
+        assert_eq!(unlinked_place(full, None, scale), (Vec2::ZERO, 80.0));
+        assert_eq!(unlinked_place(full * 0.5, None, scale), (Vec2::ZERO, 48.0));
+        assert_eq!(unlinked_place(full * 0.3, None, scale), (Vec2::ZERO, 32.0));
+        // A preview smaller than that is covered, and no more than covered.
+        let tiny = Vec2::new(40.0, 20.0);
+        assert_eq!(unlinked_place(tiny, None, scale), (Vec2::ZERO, 20.0));
+        assert_eq!(unlinked_place(Vec2::ZERO, None, scale), (Vec2::ZERO, 0.0));
+
+        // Where the marker of running subagents is, from the middle of its
+        // preview, and how large.
+        let marker_at = |count: usize, preview: Vec2, cell: Vec2, button: f32, scale: f32| {
+            let size = match AgentsMark::fitting(count, preview, preview.y, cell, button, scale) {
+                AgentsMark::Count(text) => Vec2::new(text.chars().count() as f32 * cell.x, cell.y),
+                AgentsMark::Dot => Vec2::splat(AgentsMark::dot(preview, preview.y, scale)),
+                AgentsMark::None => return None,
+            };
+            let from_corner = AgentsMark::offset(preview, preview.y, size, scale);
+            let centre = (from_corner - preview / 2.0) * Vec2::new(1.0, -1.0);
+            Some((centre, size))
+        };
+        let marker = |count: usize, preview: Vec2| marker_at(count, preview, cell, button, scale);
+        // Words under the middle of a preview: the sign moves up.
+        let (at, size) = unlinked_place(full * 0.55, marker(2, full * 0.55), scale);
+        assert!(at.x == 0.0 && at.y < 0.0 && size >= 32.0, "{at} {size}");
+        // A small marker well off in the corner of a wide one: the sign
+        // stays as it is. One that the sign would just touch: it stays in
+        // the middle, a little smaller.
+        let wide = Vec2::new(280.0, 100.0);
+        let corner = |x: f32| Some((Vec2::new(x, 30.0), Vec2::new(40.0, 27.0)));
+        assert_eq!(unlinked_place(wide, None, scale), (Vec2::ZERO, 50.0));
+        assert_eq!(
+            unlinked_place(wide, corner(-100.0), scale),
+            (Vec2::ZERO, 50.0)
+        );
+        assert_eq!(
+            unlinked_place(wide, corner(-45.0), scale),
+            (Vec2::ZERO, 46.0)
+        );
+
+        // At every size the stack uses (down to a third of this one, two
+        // to a row in a narrow window), with any marker or none, the sign
+        // is inside its preview, large enough to read, and off the marker.
+        // On a screen with a pixel to the point as well, where rounding
+        // counts for twice as much.
+        for (step, scale) in (66..=200).flat_map(|step| [(step, 2.0), (step, 1.0)]) {
+            let k = scale / 2.0;
+            let preview = full * k * (step as f32 / 200.0);
+            for count in [0, 2, 12, 64] {
+                let marker = marker_at(count, preview, cell * k, button * k, scale);
+                let (at, size) = unlinked_place(preview, marker, scale);
+                let reach = at.abs() + Vec2::splat(size / 2.0);
+                assert!(
+                    reach.x <= preview.x / 2.0 && reach.y <= preview.y / 2.0 + 0.5,
+                    "{preview}: {at} {size}"
+                );
+                assert!(size >= UNLINKED_LEAST * scale * 0.6, "{preview}: {size}");
+                if let Some((centre, extent)) = marker {
+                    let apart = (at - centre).abs() - extent / 2.0 - Vec2::splat(size / 2.0);
+                    assert!(
+                        apart.max_element() >= 0.0,
+                        "{preview}: {at} {size} on {centre} {extent}"
+                    );
+                }
+            }
         }
     }
 

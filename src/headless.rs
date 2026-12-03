@@ -362,6 +362,43 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     None => bail!("no active session to capture"),
                 }
             }
+            "sh" => {
+                // sh:<command> runs a command with sh and waits for it:
+                // for a test to change something around the app, such as
+                // cutting a stand-in connection to another machine.
+                let status = std::process::Command::new("/bin/sh")
+                    .args(["-c", arg])
+                    .stdin(std::process::Stdio::null())
+                    .status()
+                    .with_context(|| format!("run sh -c {arg:?}"))?;
+                if !status.success() {
+                    bail!("sh:{arg} failed ({status})");
+                }
+            }
+            "frames" => {
+                // frames:<ms> runs for that long as the window does: a
+                // frame when something arrives, while something moves, or
+                // when one is due, and none in between. Says how many
+                // were drawn, to see what a state costs to show.
+                let end = Instant::now() + Duration::from_millis(arg.parse()?);
+                let mut frames = 0u32;
+                let mut due = Some(Instant::now());
+                while Instant::now() < end {
+                    let arrived = workspace.pump();
+                    let now = Instant::now();
+                    if arrived || due.is_some_and(|at| at <= now) {
+                        let info = workspace.render(&view)?;
+                        frames += 1;
+                        due = if info.animating {
+                            Some(now + Duration::from_millis(16))
+                        } else {
+                            info.deadline
+                        };
+                    }
+                    thread::sleep(Duration::from_millis(4));
+                }
+                println!("frames: {frames} in {arg} ms");
+            }
             "dump" => {
                 for line in workspace.describe() {
                     println!("{line}");

@@ -23,6 +23,8 @@ struct Tile {
     // Icons 4 and 5 are a star with nothing behind it, in the fill's
     // colour: its outline, and filled in. Icons 6 and 7 are the fill alone,
     // fading away towards the bottom of the tile, and towards the top.
+    // Icon 8 is the fill with the sign for no connection on it, in the
+    // accent colour.
     fill: vec4<f32>,
     // What the border is tinted with where the glow remains: the glow's
     // colour, unless the edge says something else.
@@ -112,6 +114,17 @@ fn star(at: vec2<f32>, r: f32, inner: f32) -> f32 {
     return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
 }
 
+// Distance to an arc of radius `ra` and half thickness `rb` with round
+// ends, centred on the origin and opening upwards (with y up). `sc` is the
+// sine and cosine of half the angle it spans.
+fn arc(at: vec2<f32>, sc: vec2<f32>, ra: f32, rb: f32) -> f32 {
+    let p = vec2<f32>(abs(at.x), at.y);
+    if sc.y * p.x > sc.x * p.y {
+        return length(p - sc * ra) - rb;
+    }
+    return abs(length(p) - ra) - rb;
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let half = tile.content * 0.5;
@@ -121,7 +134,34 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let uv = in.local / tile.content + vec2<f32>(0.5);
     var color = textureSample(content_tex, content_sampler, uv);
-    if tile.icon > 5.5 {
+    if tile.icon > 7.5 {
+        // No connection: a dot with two arcs of signal fanning out above
+        // it, and a stroke through them from the top left, with the arcs
+        // cut back a little way from the stroke on either side. Sizes are
+        // parts of `r`, a little over half the tile; `px` is a pixel in
+        // those, and no line is thinner than a pixel and a half.
+        color = vec4<f32>(tile.fill.rgb * tile.fill.a, tile.fill.a);
+        // (A tile of no size is never drawn with this; the floor keeps
+        // the sums finite all the same.)
+        let r = max(min(half.x, half.y) * 1.12, 0.5);
+        let p = vec2<f32>(in.local.x, -in.local.y) / r;
+        let px = 1.0 / r;
+        let w = max(0.085, 0.75 * px);
+        let root = p - vec2<f32>(0.0, -0.42);
+        let fan = vec2<f32>(0.76604444, 0.64278761);
+        let signal = min(
+            length(root) - max(0.13, 1.2 * px),
+            min(arc(root, fan, 0.47, w), arc(root, fan, 0.86, w)),
+        );
+        let stroke = segment(p, vec2<f32>(-0.54, 0.56), vec2<f32>(0.50, -0.48)) - w;
+        let clear = stroke - max(0.09, px);
+        let soft = 0.75 * px;
+        let ink = max(
+            (1.0 - smoothstep(-soft, soft, signal)) * smoothstep(-soft, soft, clear),
+            1.0 - smoothstep(-soft, soft, stroke),
+        );
+        color = mix(color, vec4<f32>(tile.accent_color.rgb, 1.0), ink);
+    } else if tile.icon > 5.5 {
         // A fill that is whole at one edge and gone at the other.
         var left = 1.0 - uv.y;
         if tile.icon > 6.5 {

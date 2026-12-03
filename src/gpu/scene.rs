@@ -53,6 +53,9 @@ pub enum Icon {
     /// of the tile, or towards the top.
     FadeDown,
     FadeUp,
+    /// No connection: a dot with two arcs of signal fanning out above it,
+    /// struck through, in the accent colour on the fill.
+    Unlinked,
 }
 
 /// How to draw one tile this frame.
@@ -382,6 +385,7 @@ impl Scene {
                     Icon::StarFilled => 5.0,
                     Icon::FadeDown => 6.0,
                     Icon::FadeUp => 7.0,
+                    Icon::Unlinked => 8.0,
                 },
                 _pad: [0.0; 3],
             };

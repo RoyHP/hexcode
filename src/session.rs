@@ -305,6 +305,10 @@ pub struct Frame {
 pub struct PumpResult {
     /// Terminal state changed and a new frame should be drawn.
     pub changed: bool,
+    /// A session on another machine: its connection went or came back,
+    /// or the reason it is down changed. More than its own picture
+    /// depends on that.
+    pub link_changed: bool,
     /// The budget ran out; call `pump` again soon.
     pub more: bool,
     pub bell: bool,
@@ -649,6 +653,7 @@ impl Session {
             if state != self.link_state {
                 self.link_state = state;
                 result.changed = true;
+                result.link_changed = true;
             }
         }
 
