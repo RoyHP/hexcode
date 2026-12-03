@@ -89,8 +89,8 @@ at night), it naps. It wakes when you come back or click it. Click it and it
 does something: it is pleased, hops, waves or dances; click it many times
 quickly and it gets dizzy.
 
-Now and then (every seven to eighteen minutes) it says a short line in a
-small bubble beside it. A line stays up for ten seconds; a click on the
+Now and then (every five to fifteen minutes) it says a short line in a
+small bubble beside it. A line stays up for thirty seconds; a click on the
 bubble or on the pet makes it go. It never needs anything and never asks for anything. It stops while the
 app is not the one in use, and panels open over it. "Pet" in the settings
 turns it off. Its moods are kept in `pet.json` beside the list of open
