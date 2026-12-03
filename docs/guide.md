@@ -341,6 +341,30 @@ Claude session in the middle of working, no command running in a shell, and
 nothing typed in the last half minute (click again to restart at once). Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 
+The new copy takes the old one's place in a single step, so there is never
+a moment with no app in Applications. The old copy is kept beside it under
+a hidden name until the new version has started, which then removes it.
+What each update did, and anything that went wrong, is written to
+`~/Library/Logs/HexCode/update.log`.
+
+If the tag says **update failed: macOS blocked it**, macOS's App Management
+protection refused to let the app be replaced. Either allow HexCode under
+System Settings > Privacy & Security > App Management and click the tag
+again, or download the new version from the releases page and drag it to
+Applications yourself. Nothing is changed by an update that fails: the
+version you have carries on.
+
+### "HexCode was prevented from modifying apps on your Mac"
+
+macOS holds a terminal responsible for everything run in it. A command in
+one of your sessions that changes another app (upgrading apps with
+Homebrew, an installer, `xattr` or `codesign` run on an app, copying a
+build over an installed app) is therefore refused in HexCode's name, with
+this notification, until HexCode is allowed under System Settings >
+Privacy & Security > App Management. Allow it only if you want commands in
+your sessions to be able to change your apps; other terminals work the same
+way.
+
 ## Configuration
 
 Settings and the list of open sessions are in `~/.config/hexcode/`. A

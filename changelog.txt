@@ -10,6 +10,7 @@ refuses to release a version that has none.
   - The stack no longer piles previews on top of one another. When they do not all fit, the previews shrink together to about half size, then go two to a row under each project's heading, and after that the stack scrolls (two fingers or the wheel over it). It follows the active session, and a small marker at the top or bottom edge counts waiting and working sessions that are out of sight; click it to go to them.
   - New: previews say how many subagents a session still has running, and a session whose turn has ended while its subagents work on no longer looks like one waiting for you: its glow is dimmer and steady, with an orange edge. Cmd+J goes to sessions that are really waiting for you first.
   - Double-clicking the title bar now does what it does in other apps: the window fills the screen, and goes back at the next double click (or it minimizes or does nothing, if that is what you chose in System Settings).
+  - Updates are put in more carefully: the new copy takes the old one's place in a single step, the old copy is cleared away by the new version once it has started, and if macOS refuses to let the app be replaced the window says so plainly. What each update did is written to ~/Library/Logs/HexCode/update.log.
 
 0.2.1 (2026-12-03)
   - Favorites: click the star before a project's name in the stack and it fills in gold. Favorites are listed first, in gold, when you start a session, whichever machine they are on.

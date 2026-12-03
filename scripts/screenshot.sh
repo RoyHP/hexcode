@@ -153,6 +153,7 @@ cd "$work/work"
   storefront storefront ios-app --remote "mini:$work/mini/work/billing-api" \
   --do wait:4000 \
   --do hook:1:UserPromptSubmit --do hook:2:Stop --do hook:4:UserPromptSubmit \
+  --do hook:1:SubagentStart:a1 --do hook:1:SubagentStart:a2 \
   --do hook:3:Notification:permission_prompt \
   --do age:2:170 --do age:3:45 \
   --do move:42,82 --do click:42,82 --do move:700,500 \

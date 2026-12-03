@@ -18,7 +18,7 @@
 
 use std::{
     fs,
-    io::Read,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -27,7 +27,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde_json::Value;
@@ -380,8 +380,39 @@ fn stage_in(found: &Found, bundle: &Path, progress: &dyn Fn(u64)) -> Result<Path
     Ok(app)
 }
 
+/// What a step that the system refused is called. When macOS itself
+/// refuses (its App Management protection, which is what "not permitted"
+/// means in a folder this account can otherwise change), say so in words
+/// that fit the window's label; the guide says what to do about it.
+fn refusal(what: &str, e: &io::Error) -> String {
+    if e.kind() == io::ErrorKind::PermissionDenied {
+        "macOS blocked it: see Updates in the guide".into()
+    } else {
+        format!("{what}: {e}")
+    }
+}
+
+/// Make two things change places in one step, which a disk formatted as
+/// every Mac's own is can do: there is no moment at which either is
+/// missing.
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let (a, b) = (c(a)?, c(b)?);
+    // SAFETY: both are valid, NUL-terminated paths that outlive the call.
+    if unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Put a staged app in place of the running one. Returns where the app now
-/// is, and where the old one was moved aside to.
+/// is, and where the old one was moved aside to (the new app clears that
+/// away when it starts: see `sweep`).
 pub fn install(staged: &Path, bundle: &Path) -> Result<(PathBuf, PathBuf), String> {
     let parent = bundle.parent().ok_or("the app is not in a folder")?;
     let name = |path: &Path| {
@@ -406,32 +437,57 @@ pub fn install(staged: &Path, bundle: &Path) -> Result<(PathBuf, PathBuf), Strin
         "/usr/bin/ditto",
         &[&staged.to_string_lossy(), &incoming.to_string_lossy()],
     )?;
+    let done = |old: PathBuf| {
+        if let Ok(work) = work_dir() {
+            let _ = fs::remove_dir_all(work);
+        }
+        Ok((target.clone(), old))
+    };
+    // Keeping its name, the new app and the old change places in one
+    // step, so there is always an app where the app is. What is then
+    // under the new one's working name is the old one.
+    if target == bundle && exchange(&incoming, bundle).is_ok() {
+        return done(match fs::rename(&incoming, &old) {
+            Ok(()) => old,
+            Err(_) => incoming,
+        });
+    }
+    // Otherwise (a new name, or a disk that cannot do that) in two steps.
     if let Err(e) = fs::rename(bundle, &old) {
         let _ = fs::remove_dir_all(&incoming);
-        return Err(format!("cannot move the old app aside: {e}"));
+        return Err(refusal("cannot move the old app aside", &e));
     }
     if let Err(e) = fs::rename(&incoming, &target) {
-        // Back as it was.
-        let _ = fs::rename(&old, bundle);
         let _ = fs::remove_dir_all(&incoming);
-        return Err(format!("cannot put the new app in place: {e}"));
+        // Back as it was. Failing that, the app is never left under a
+        // name that cannot be seen without it being said where it is.
+        if fs::rename(&old, bundle).is_ok() {
+            return Err(refusal("cannot put the new app in place", &e));
+        }
+        let stem = bundle.file_stem().map_or_else(
+            || "app".to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let seen = parent.join(format!("{stem} (previous).app"));
+        let left = match fs::rename(&old, &seen) {
+            Ok(()) => seen,
+            Err(_) => old,
+        };
+        return Err(format!("the app was left as {}", name(&left)));
     }
-    if let Ok(work) = work_dir() {
-        let _ = fs::remove_dir_all(work);
-    }
-    Ok((target, old))
+    done(old)
 }
 
-/// Start the app again once this copy of it has gone, clearing away the
-/// old one. The caller is expected to quit straight after.
-pub fn relaunch(app: &Path, old: &Path) -> Result<(), String> {
+/// Start the app again once this copy of it has gone. The caller is
+/// expected to quit straight after. (The old copy is cleared away by the
+/// new app, not here: once this copy has gone, macOS has no app to hold
+/// what a script does to an app's files to, and may refuse it.)
+pub fn relaunch(app: &Path) -> Result<(), String> {
     let script = r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done
-rm -rf "$2"
-exec /usr/bin/open "$3""#;
+exec /usr/bin/open "$2""#;
     Command::new("/bin/sh")
         .args(["-c", script, "sh"])
         .arg(std::process::id().to_string())
-        .arg(old)
         .arg(app)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -439,6 +495,133 @@ exec /usr/bin/open "$3""#;
         .spawn()
         .map(drop)
         .map_err(|e| format!("cannot start the new app: {e}"))
+}
+
+/// What an update leaves beside the app for a moment: `.NAME.old-PID`,
+/// the copy that was replaced, and `.NAME.incoming-PID`, the copy on its
+/// way in. Returns the name and the number of whoever made it.
+fn leftover(file_name: &str) -> Option<(&str, u32)> {
+    let rest = file_name.strip_prefix('.')?;
+    let (rest, pid) = rest.rsplit_once('-')?;
+    let pid = pid.parse().ok()?;
+    let name = rest
+        .strip_suffix(".old")
+        .or_else(|| rest.strip_suffix(".incoming"))?;
+    name.ends_with(".app").then_some((name, pid))
+}
+
+/// The bundle identifier an app bundle says it has.
+fn bundle_id(bundle: &Path) -> Option<String> {
+    let plist = bundle.join("Contents/Info.plist");
+    let said = run(
+        "/usr/bin/plutil",
+        &[
+            "-extract",
+            "CFBundleIdentifier",
+            "raw",
+            "-o",
+            "-",
+            &plist.to_string_lossy(),
+        ],
+    )
+    .ok()?;
+    Some(String::from_utf8_lossy(&said).trim().to_owned())
+}
+
+/// Clear away what earlier updates left beside the app: copies of this
+/// app (by its name, or by its identifier if it was renamed) made by a
+/// copy that is no longer running. Returns what was removed and what
+/// could not be.
+pub fn sweep(bundle: &Path) -> Vec<(PathBuf, Result<(), String>)> {
+    let (Some(parent), Some(own)) = (bundle.parent(), bundle.file_name()) else {
+        return Vec::new();
+    };
+    let own = own.to_string_lossy();
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut swept = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let file_name = file_name.to_string_lossy();
+        let Some((name, pid)) = leftover(&file_name) else {
+            continue;
+        };
+        let path = entry.path();
+        // Whoever made it may be in the middle of an update of its own.
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            continue;
+        };
+        // SAFETY: signal 0 only asks whether there is such a process.
+        let gone = unsafe { libc::kill(pid, 0) } != 0
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        let ours = name == own
+            || BUNDLE_ID
+                .filter(|id| !id.is_empty())
+                .is_some_and(|id| bundle_id(&path).as_deref() == Some(id));
+        if gone && ours && path.is_dir() {
+            let removed = fs::remove_dir_all(&path).map_err(|e| e.to_string());
+            swept.push((path, removed));
+        }
+    }
+    swept
+}
+
+/// A moment as the log writes it: `2026-12-03 17:04:05Z`.
+fn stamp(since_1970: u64) -> String {
+    let (days, secs) = (since_1970 / 86_400, since_1970 % 86_400);
+    // Days to a date, counting from 1 March of year 0 (so that a leap
+    // day is the last of its year).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60
+    )
+}
+
+/// The log of what updates did and what went wrong, so that a failure can
+/// be looked into afterwards: `~/Library/Logs/HexCode/update.log`.
+fn log_file() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join("Library/Logs/HexCode/update.log"))
+}
+
+/// Add a line to that log. It starts over when it has grown large.
+fn note(line: &str) {
+    // Tests say nothing in the user's own log.
+    if cfg!(test) {
+        return;
+    }
+    let Some(path) = log_file() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let large = fs::metadata(&path).is_ok_and(|log| log.len() > 256 * 1024);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(!large)
+        .write(true)
+        .truncate(large)
+        .open(&path);
+    if let Ok(mut file) = file {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let line: String = line.chars().filter(|c| !c.is_control()).collect();
+        let _ = writeln!(file, "{} {VERSION} {line}", stamp(now));
+    }
 }
 
 /// Check, download, install and start again, saying what happens: what
@@ -454,6 +637,11 @@ pub fn run_now() -> Result<(), String> {
     let (app, old) = install(&staged, &bundle)?;
     println!("installed at {}", app.display());
     let _ = fs::remove_dir_all(old);
+    for (path, removed) in sweep(&app) {
+        if let Err(problem) = removed {
+            println!("could not remove {}: {problem}", path.display());
+        }
+    }
     Ok(())
 }
 
@@ -528,12 +716,34 @@ impl Updater {
         feed()?;
         let events = mpsc::channel();
         let (send, wake) = (events.0.clone(), waker.clone());
+        let installed = bundle.clone();
         thread::spawn(move || {
+            // What the update that started this copy left behind.
+            for (path, removed) in sweep(&installed) {
+                match removed {
+                    Ok(()) => note(&format!("removed the old copy {}", path.display())),
+                    Err(problem) => note(&format!(
+                        "could not remove the old copy {}: {problem}",
+                        path.display()
+                    )),
+                }
+            }
             thread::sleep(FIRST_LOOK);
+            // The log says when the answer changes, not every hour.
+            let mut said = None;
             loop {
                 let looked = check();
                 if let Err(problem) = &looked {
                     log::warn!("could not look for an update: {problem}");
+                }
+                let saying = match &looked {
+                    Ok(Some(found)) => format!("version {} is out", found.version),
+                    Ok(None) => "this is the newest version".to_owned(),
+                    Err(problem) => format!("could not look for an update: {problem}"),
+                };
+                if said.as_ref() != Some(&saying) {
+                    note(&saying);
+                    said = Some(saying);
                 }
                 if send.send(Event::Looked(looked)).is_err() {
                     return;
@@ -571,9 +781,19 @@ impl Updater {
                     _ => {}
                 },
                 Event::Looked(_) => {}
-                Event::Staged(found, Ok(app)) => self.state = State::Ready(found, app),
+                Event::Staged(found, Ok(app)) => {
+                    note(&format!(
+                        "version {} is downloaded and checked",
+                        found.version
+                    ));
+                    self.state = State::Ready(found, app);
+                }
                 Event::Staged(found, Err(problem)) => {
                     log::warn!("update to {} failed: {problem}", found.version);
+                    note(&format!(
+                        "downloading version {} failed: {problem}",
+                        found.version
+                    ));
                     self.now = false;
                     self.state = State::Failed(found, problem);
                 }
@@ -605,6 +825,7 @@ impl Updater {
     pub fn click(&mut self) {
         match self.state.clone() {
             State::Available(found) | State::Failed(found, _) => {
+                note(&format!("asked for version {}", found.version));
                 self.state = State::Fetching(found.clone());
                 self.arrived.store(0, Ordering::Relaxed);
                 self.shown = 0;
@@ -653,11 +874,27 @@ impl Updater {
         let State::Ready(found, app) = self.state.clone() else {
             return false;
         };
-        let done = install(&app, &self.bundle).and_then(|(app, old)| relaunch(&app, &old));
+        note(&format!(
+            "installing version {} over {}",
+            found.version,
+            self.bundle.display()
+        ));
+        let done = install(&app, &self.bundle).and_then(|(app, old)| {
+            note(&format!(
+                "installed at {}; the old copy is at {}",
+                app.display(),
+                old.display()
+            ));
+            relaunch(&app)
+        });
         match done {
             Ok(()) => true,
             Err(problem) => {
                 log::warn!("update to {} failed: {problem}", found.version);
+                note(&format!(
+                    "installing version {} failed: {problem}",
+                    found.version
+                ));
                 self.now = false;
                 self.state = State::Failed(found, problem);
                 false
@@ -841,5 +1078,80 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_an_update_left_behind_is_cleared_away_by_the_next_start() {
+        let dir = std::env::temp_dir().join(format!("hexcode-sweep-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let apps = dir.join("apps");
+        let make = |name: &str| {
+            fs::create_dir_all(apps.join(name).join("Contents")).unwrap();
+        };
+        // Nobody has this number: a copy that has gone made these.
+        let gone = 99_999_999;
+        let mine = std::process::id();
+        make("Some.app");
+        make(&format!(".Some.app.old-{gone}"));
+        make(&format!(".Some.app.incoming-{gone}"));
+        // Made by a copy that is still running (this one): left alone.
+        make(&format!(".Some.app.old-{mine}"));
+        // Not this app's, and not an update's leavings at all.
+        make(&format!(".Other.app.old-{gone}"));
+        make(".Some.app.old-notanumber");
+        make(".hidden");
+        fs::write(apps.join(format!(".Some.app.old-{}", gone + 1)), "a file").unwrap();
+
+        let mut swept: Vec<String> = sweep(&apps.join("Some.app"))
+            .into_iter()
+            .map(|(path, removed)| {
+                removed.unwrap();
+                path.file_name().unwrap().to_string_lossy().into_owned()
+            })
+            .collect();
+        swept.sort();
+        assert_eq!(
+            swept,
+            [
+                format!(".Some.app.incoming-{gone}"),
+                format!(".Some.app.old-{gone}")
+            ]
+        );
+        let mut left: Vec<String> = fs::read_dir(&apps)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 6, "{left:?}");
+        assert!(apps.join("Some.app").exists());
+
+        assert_eq!(leftover(".HexCode.app.old-123"), Some(("HexCode.app", 123)));
+        assert_eq!(leftover(".A-b.app.incoming-7"), Some(("A-b.app", 7)));
+        for not in [
+            "HexCode.app.old-1",
+            ".HexCode.app",
+            ".x.old-1",
+            ".x.app.new-1",
+        ] {
+            assert_eq!(leftover(not), None, "{not}");
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_log_dates_its_lines_and_a_refusal_by_macos_is_said_plainly() {
+        assert_eq!(stamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(stamp(951_782_400), "2000-02-29 00:00:00Z");
+        assert_eq!(stamp(1_796_317_445), "2026-12-03 17:04:05Z");
+        assert_eq!(stamp(4_102_444_799), "2099-12-31 23:59:59Z");
+
+        let blocked = io::Error::from_raw_os_error(libc::EPERM);
+        let said = refusal("cannot move the old app aside", &blocked);
+        assert!(said.starts_with("macOS blocked it"));
+        // All of it shows in the window's label.
+        assert!(said.chars().count() <= 44);
+        let other = io::Error::from_raw_os_error(libc::ENOSPC);
+        assert!(refusal("cannot move the old app aside", &other).starts_with("cannot move"));
     }
 }
