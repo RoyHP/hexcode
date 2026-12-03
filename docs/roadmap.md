@@ -4,16 +4,16 @@ What is planned for HexCode and how far along it is. Nothing here is a
 promise or has a date. What has shipped is in the
 [changelog](../changelog.txt).
 
-**Status:** *planned* (not started), *in progress* (with the version it is
-meant for), *done* (in the version named).
+**Status:** *planned* (not started), *in progress* or *built* (with the
+version it is meant for, not yet released), *done* (in the version named).
 
 ## The terminal
 
 | | Feature | Status | Notes |
 | --- | --- | --- | --- |
 | T1 | Text size from the keyboard | planned | Cmd+plus, Cmd+minus, and Cmd+0 to go back. The size can be set in the config file today. |
-| T2 | Drop a file or a screenshot on a session | in progress, for 0.5.1 | Types its path into the session, as other terminals do; Claude Code attaches a picture given that way. On a remote Mac the file has to be copied over first. |
-| T3 | Click a file path to open it | in progress, for 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here. |
+| T2 | Drop a file or a screenshot on a session | built, for 0.5.1 | Types its path into the session, as other terminals do; Claude Code attaches a picture given that way. On a remote Mac the file is copied over first. |
+| T3 | Click a file path to open it | built, for 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here. |
 | T4 | Typing with an input method | planned | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is not shown yet. |
 | T5 | Clear the screen and the scrollback | planned | Cmd+K. |
 | T6 | Ghostty's colours | planned | As with the font: use the theme Ghostty is set to, or one named in the config file. |

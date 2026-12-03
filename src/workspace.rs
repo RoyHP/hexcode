@@ -422,6 +422,27 @@ impl Slot {
         }
     }
 
+    /// The folders a path written in its terminal may be in, the likeliest
+    /// first: where Claude Code says it is working, and where the session
+    /// was started. None for a session on another machine, whose files are
+    /// not here.
+    fn file_bases(&self) -> Vec<PathBuf> {
+        if self.machine().is_some() {
+            return Vec::new();
+        }
+        let mut bases: Vec<PathBuf> = Vec::new();
+        let known = [
+            self.status.dir.as_deref().map(PathBuf::from),
+            self.launch.cwd(),
+        ];
+        for dir in known.into_iter().flatten() {
+            if dir.is_absolute() && !bases.contains(&dir) {
+                bases.push(dir);
+            }
+        }
+        bases
+    }
+
     /// Whether a remote session's connection is down.
     fn offline(&self) -> bool {
         self.session
@@ -1712,6 +1733,8 @@ pub struct Workspace {
     focused_at: Option<Instant>,
     /// Links that were clicked, for the host to open.
     links_out: Vec<String>,
+    /// Files whose paths were clicked, for the host to open.
+    files_out: Vec<links::FileTarget>,
     /// Where the link pointed at really goes, shown in a corner of the
     /// terminal when its text says something else.
     link_note: Option<Label>,
@@ -2334,6 +2357,7 @@ impl Workspace {
             held_in: None,
             focused_at: None,
             links_out: Vec::new(),
+            files_out: Vec::new(),
             link_note: None,
             find: None,
             find_last: String::new(),
@@ -7509,6 +7533,9 @@ impl Workspace {
         let mut changed = false;
         for slot in &mut self.slots {
             let at = at.filter(|_| Some(slot.session.id) == active);
+            if at.is_some() {
+                slot.session.set_file_bases(slot.file_bases());
+            }
             changed |= slot.session.point_at(at, fresh);
         }
         changed
@@ -7534,6 +7561,19 @@ impl Workspace {
     /// The links clicked since this was last asked, for the host to open.
     pub fn take_links(&mut self) -> Vec<String> {
         std::mem::take(&mut self.links_out)
+    }
+
+    /// The files whose paths were clicked since this was last asked, for
+    /// the host to open, and the editor to open them in if one is set.
+    pub fn take_files(&mut self) -> (Vec<links::FileTarget>, Option<String>) {
+        let files = std::mem::take(&mut self.files_out);
+        let editor = self
+            .options
+            .config
+            .editor
+            .clone()
+            .filter(|_| !files.is_empty());
+        (files, editor)
     }
 
     /// The left button went down in the focused terminal. On a link the
@@ -7576,7 +7616,10 @@ impl Workspace {
             .release(now, self.mouse.into(), slop, link.as_ref(), shift)
         {
             links::Released::Open(target) => {
-                self.links_out.push(target);
+                match links::FileTarget::from_target(&target) {
+                    Some(file) => self.files_out.push(file),
+                    None => self.links_out.push(target),
+                }
                 true
             }
             links::Released::Deliver(from) => {

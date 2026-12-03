@@ -82,7 +82,12 @@ that.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session.
 - **Find and links.** Cmd+F finds text on the screen and in the
-  scrollback and highlights every match; a click on a link opens it.
+  scrollback and highlights every match; a click on a link opens it, and
+  a click on a file's path (`src/main.rs:42`) opens the file in your
+  editor at that line.
+- **Drop files in.** Drag a file or a screenshot onto a session and its
+  path is typed there, which is how Claude Code is handed a picture. On a
+  remote Mac the file is copied over first.
 - **Full terminal support.** The kitty keyboard protocol (so Shift+Enter
   works), true colour, mouse support, text selection, bracketed paste,
   copying by programs (OSC 52), and synchronized output for flicker-free
@@ -228,10 +233,8 @@ cargo run --release
 ## Not built yet
 
 - Notifications and a Dock badge when a session starts waiting.
-- Opening file paths with a click (links to web addresses do open with
-  one).
 - Showing text an input method is still composing, and pasting images into
-  sessions on remote Macs.
+  sessions on remote Macs (dropping the picture's file on one works).
 
 ## License
 

@@ -215,6 +215,9 @@ pub struct Config {
     /// given, they are what Ghostty is set to, if it is on this Mac.
     pub font: Option<String>,
     pub font_size: Option<f32>,
+    /// What opens a file whose path is clicked in a terminal: an editor's
+    /// name, or a command. Not given, it is the system's text editor.
+    pub editor: Option<String>,
 }
 
 /// The font sizes there is any sense in, in points. (The largest is far
@@ -299,6 +302,7 @@ impl Default for Config {
             same_plan: Vec::new(),
             font: None,
             font_size: None,
+            editor: None,
         }
     }
 }
@@ -372,6 +376,9 @@ impl Config {
                 .get("font_size")
                 .and_then(Value::as_f64)
                 .and_then(font_size),
+            editor: text(value, "editor")
+                .map(|editor| editor.trim().to_owned())
+                .filter(|editor| !editor.is_empty()),
         }
     }
 
@@ -692,6 +699,27 @@ fn write_atomically(path: &Path, document: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_is_a_name_or_a_command() {
+        let editor = |value: Value| Config::from_json(&value).editor;
+        assert_eq!(
+            editor(json!({ "editor": " code " })).as_deref(),
+            Some("code")
+        );
+        assert_eq!(
+            editor(json!({ "editor": "ed +{line} {file}" })).as_deref(),
+            Some("ed +{line} {file}")
+        );
+        for nothing in [
+            json!({}),
+            json!({ "editor": "" }),
+            json!({ "editor": "  " }),
+            json!({ "editor": 3 }),
+        ] {
+            assert_eq!(editor(nothing), None);
+        }
+    }
 
     #[test]
     fn the_font_is_ghosttys_unless_the_settings_say() {

@@ -281,6 +281,37 @@ link, and neither is an address with a user name in front of the host.
 Links work in the focused full-size window, and a session on another Mac
 opens its links on this one.
 
+The path of a file is a link too, where the file is there: `src/main.rs`,
+`./docs`, `~/notes.txt`, `/etc/hosts`, and with the place in the file after
+it, `src/main.rs:42` or `src/main.rs:42:7`. A path that does not start at
+the top or at your home is looked for in the folder the session works in.
+Words that only look like a path, and name nothing, are not links. A click
+opens the file in the system's text editor, or in the one you name as
+`editor` in the [settings file](#configuration), at that line if the
+editor can be told one. A folder is shown in the Finder, and a picture, a
+PDF, a film or a sound in whatever shows those. A file is never run by a
+click, whatever kind it is. Paths are links only in sessions on this Mac:
+a path printed on another Mac names a file there.
+
+### Dropping files
+
+Drag a file, a folder or a screenshot from the Finder onto a session and
+its path is typed there, as if you had typed it: nothing is sent until you
+press Enter, and a name with spaces or other odd characters in it is typed
+so that it reads as one word. Several dropped together are typed one after
+another. Claude Code attaches a picture given to it this way. Drop on
+either window, or on a preview in the stack, and that session takes the
+keyboard.
+
+Dropped on a session on another Mac, a file is copied there first, and it
+is the copy's path that is typed; the session's title says `copying…`
+meanwhile, and why if it could not be done. The copies go in
+`~/.cache/hexcode/drops` on that Mac and are cleared out after a week.
+Folders are not copied, nor a file over 200 MB.
+
+A folder dropped on the new-session panel is put in as the directory to
+start in.
+
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
 
@@ -530,9 +561,20 @@ the installed app has open; its window is titled "HexCode (dev)".
   "snow": true,
   "pet": true,
   "font": "MesloLGS NF",
-  "font_size": 13
+  "font_size": 13,
+  "editor": "code"
 }
 ```
+
+`editor` is what opens a file whose path you click in a terminal. Give the
+command of an editor with a window of its own: `code`, `cursor`, `zed`,
+`subl`, `mate`, `bbedit`, `idea` and their like are known and are told the
+line. For any other, give the whole command, with `{file}`, `{line}` and
+`{column}` where those go (`myeditor --goto {file}:{line}`); with no
+`{file}` in it the file is put at the end. The command is found as your
+login shell would find it. Left out, files open in the system's text
+editor. An editor that runs in a terminal (vim, say) will not do here: it
+would be started with no terminal to draw in.
 
 `font` is the font the terminals are drawn in, by its family name (in any
 capitals), and `font_size` its size in points, from 4 to 72. Bold and
@@ -573,8 +615,6 @@ Planned, in rough order:
 
 - **Notifications when a session starts waiting**: a macOS notification and
   Dock badge while the app is in the background.
-- **File paths**: opening a file path by clicking it, as links to web
-  addresses already are.
 
 Also missing: input-method preedit display, and image paste into sessions on
-other machines.
+other machines (dropping the picture's file on one does work).

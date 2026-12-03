@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::{
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
+    links,
     protocol::{self, STATUS_EVENT},
     session::{Key, KeyAction, KeyInput, Mods, MouseButton},
     workspace::{KeyOutcome, Launch, Options, Workspace},
@@ -450,6 +451,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // here starts a browser.
                 for target in workspace.take_links() {
                     println!("opened: {target}");
+                }
+                // Nor an editor: what would have been run is said.
+                let (files, editor) = workspace.take_files();
+                for file in files {
+                    let is_dir = file.path.is_dir();
+                    let command = links::open_command(&file, is_dir, editor.as_deref(), "SHELL");
+                    println!("opened file: {}", command.unwrap_or_default().join(" "));
                 }
             }
             other => bail!("unknown step '{other}'"),

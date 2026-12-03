@@ -8,6 +8,7 @@
 
 use std::{
     collections::VecDeque,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -66,7 +67,13 @@ impl Link {
     /// Whether the text shown is something other than the target, so that
     /// the target has to be shown as well.
     pub fn masked(&self) -> bool {
-        self.shown.trim() != self.target
+        self.file().is_none() && self.shown.trim() != self.target
+    }
+
+    /// The file this is a link to, if it is one to a file and not to a
+    /// web or mail address.
+    pub fn file(&self) -> Option<FileTarget> {
+        FileTarget::from_target(&self.target)
     }
 }
 
@@ -569,6 +576,289 @@ impl Clicks {
     }
 }
 
+// ---- files -------------------------------------------------------------
+
+/// The longest path that is still looked for on disk, in characters.
+const MAX_PATH: usize = 1024;
+
+/// A file that a path written out in a terminal names, and the place in
+/// it, if the text said one (`src/main.rs:42:7`).
+///
+/// Unlike a web address this is never taken from what a program declares:
+/// only from text that names something there is on this Mac, in a session
+/// that runs on this Mac. As a link's target it is written in a form no
+/// program can declare (see [`valid_target`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTarget {
+    /// The file or folder, as a full path.
+    pub path: PathBuf,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+}
+
+impl FileTarget {
+    /// As the target of a [`Link`]. Not a web or mail address, so it is
+    /// never a valid target: nothing but [`FileTarget::from_target`] makes
+    /// anything of it.
+    pub fn to_target(&self) -> Option<String> {
+        let path = self.path.to_str()?;
+        Some(format!(
+            "file:{}:{}:{path}",
+            self.line.unwrap_or(0),
+            self.column.unwrap_or(0)
+        ))
+    }
+
+    pub fn from_target(target: &str) -> Option<Self> {
+        let mut parts = target.strip_prefix("file:")?.splitn(3, ':');
+        let mut number = || parts.next()?.parse::<u32>().ok();
+        let (line, column) = (number()?, number()?);
+        let path = parts.next().filter(|path| path.starts_with('/'))?;
+        Some(Self {
+            path: PathBuf::from(path),
+            line: (line > 0).then_some(line),
+            column: (column > 0).then_some(column),
+        })
+    }
+}
+
+/// A path as it is written in a terminal: the words, the place in the file
+/// that follows them if one does, and the cells of all of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathText {
+    /// The path as written: `src/main.rs`, `~/notes.txt`, `/etc/hosts`.
+    pub path: String,
+    pub line: Option<u32>,
+    pub column: Option<u32>,
+    pub spans: Vec<Span>,
+    /// What those cells show: the path, and the place after it.
+    pub shown: String,
+}
+
+/// Whether a character can be part of a path written out in text. Letters
+/// and digits of any script, and the punctuation file names commonly have;
+/// not spaces, quotes or brackets, which are what usually stands around a
+/// path. The colon is for the place that may follow (`:42`).
+fn path_char(c: char) -> bool {
+    c.is_alphanumeric() || "/._-~+@:#%$".contains(c)
+}
+
+/// What could be a path in the text at a cell: the run of path characters
+/// the cell is in, without what only stands before or after it, and with
+/// the place in the file taken off its end. Whether there is such a file
+/// is for the caller to find out; this only says the words have the look
+/// of one (a slash or a dot in them, and a letter).
+///
+/// As with [`find`], only one logical line is read: lines a program broke
+/// itself are never joined.
+pub fn find_path(
+    row: usize,
+    col: usize,
+    mut read: impl FnMut(usize) -> Option<Row>,
+) -> Option<PathText> {
+    let here = read(row)?;
+    if !here.cells.get(col).is_some_and(|c| path_char(*c)) {
+        return None;
+    }
+    let mut rows = VecDeque::from([(row, here)]);
+    while rows.len() < MAX_ROWS {
+        let first = rows.front()?.0;
+        match first.checked_sub(1).and_then(&mut read) {
+            Some(above) if above.wrapped => rows.push_front((first - 1, above)),
+            _ => break,
+        }
+    }
+    while rows.back()?.1.wrapped && rows.len() < 2 * MAX_ROWS {
+        let last = rows.back()?.0;
+        match read(last + 1) {
+            Some(below) => rows.push_back((last + 1, below)),
+            // It goes on where it cannot be read: what is seen of it may
+            // not be all of it.
+            None => return None,
+        }
+    }
+    let line: Vec<Piece> = rows
+        .iter()
+        .flat_map(|(row, text)| {
+            text.cells
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c != SPACER)
+                .map(|(col, &c)| Piece { c, row: *row, col })
+        })
+        .collect();
+    let pointer = line.iter().position(|p| p.row == row && p.col == col)?;
+    let mut start = pointer;
+    while start > 0 && path_char(line[start - 1].c) {
+        start -= 1;
+    }
+    let mut end = pointer + 1;
+    while end < line.len() && path_char(line[end].c) {
+        end += 1;
+    }
+    if end - start > MAX_PATH {
+        return None;
+    }
+    // What only stands before a path: the "@" a file is mentioned with.
+    while start < end && line[start].c == '@' {
+        start += 1;
+    }
+    // And after it: the punctuation of the sentence it is in.
+    while end > start && ".:#".contains(line[end - 1].c) {
+        end -= 1;
+    }
+    if !(start..end).contains(&pointer) {
+        return None;
+    }
+    let chars: Vec<char> = line[start..end].iter().map(|piece| piece.c).collect();
+    // The place in the file: one number or two at the end, each after a
+    // colon.
+    let number_at_end = |upto: usize| -> Option<(usize, u32)> {
+        let digits = chars[..upto]
+            .iter()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let from = upto - digits;
+        let after_colon = from > 0 && chars[from - 1] == ':';
+        let number: String = chars[from..upto].iter().collect();
+        (digits > 0 && after_colon).then(|| Some((from - 1, number.parse().ok()?)))?
+    };
+    let (mut stop, mut line_no, mut column) = (chars.len(), None, None);
+    if let Some((before, last)) = number_at_end(stop) {
+        match number_at_end(before) {
+            Some((before, first)) => (stop, line_no, column) = (before, Some(first), Some(last)),
+            None => (stop, line_no) = (before, Some(last)),
+        }
+    }
+    let path: String = chars[..stop].iter().collect();
+    let likely = (path.contains('/') || path.trim_matches('.').contains('.'))
+        && path.chars().any(char::is_alphabetic)
+        && !path.contains("://")
+        && !path.contains(':');
+    likely.then(|| PathText {
+        path,
+        line: line_no,
+        column,
+        spans: spans_of(&line[start..end]),
+        shown: chars.iter().collect(),
+    })
+}
+
+/// The files a path written in a terminal may mean, the likeliest first:
+/// as it stands if it is a full path, in the user's home if it starts with
+/// a tilde, and otherwise in each of the folders the session is known to
+/// work in. A path from a diff (`a/src/main.rs`) is tried without its
+/// first part as well.
+pub fn path_candidates(path: &str, home: Option<&Path>, bases: &[PathBuf]) -> Vec<PathBuf> {
+    if path.starts_with('/') {
+        return vec![PathBuf::from(path)];
+    }
+    if let Some(rest) = path.strip_prefix('~') {
+        return match (home, rest.strip_prefix('/')) {
+            (Some(home), Some(rest)) => vec![home.join(rest)],
+            (Some(home), None) if rest.is_empty() => vec![home.to_owned()],
+            _ => Vec::new(),
+        };
+    }
+    let mut found: Vec<PathBuf> = bases.iter().map(|base| base.join(path)).collect();
+    if let Some(rest) = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/")) {
+        found.extend(bases.iter().map(|base| base.join(rest)));
+    }
+    found
+}
+
+/// Kinds of file that are shown, not edited: pictures, documents, sound
+/// and film. Opening one in whatever the system shows it with runs
+/// nothing.
+const SHOWN_KINDS: [&str; 18] = [
+    "png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp", "ico", "pdf", "mov", "mp4",
+    "m4v", "mp3", "m4a", "wav", "aiff",
+];
+
+/// Editors known by name, and how each is told the place in a file.
+fn editor_words(editor: &str, file: &str, line: u32, column: u32) -> Option<Vec<String>> {
+    let name = Path::new(editor).file_name()?.to_str()?;
+    let place = format!("{file}:{line}:{column}");
+    let words: Vec<String> = match name {
+        "code" | "code-insiders" | "codium" | "cursor" | "windsurf" => {
+            vec!["-g".into(), place]
+        }
+        "zed" | "subl" | "smerge" => vec![place],
+        "mate" | "xed" => vec!["-l".into(), line.to_string(), file.into()],
+        "bbedit" => vec![format!("+{line}"), file.into()],
+        "idea" | "webstorm" | "pycharm" | "goland" | "clion" | "rustrover" | "rubymine"
+        | "phpstorm" => {
+            vec!["--line".into(), line.to_string(), file.into()]
+        }
+        _ => return None,
+    };
+    Some(std::iter::once(editor.to_owned()).chain(words).collect())
+}
+
+/// The command that opens a file a click named: a program and its
+/// arguments, to be run as they are (never through a shell that would read
+/// them again).
+///
+/// A folder is shown in the Finder, and a picture or the like in whatever
+/// shows those; neither runs anything. Everything else is text to edit: in
+/// `editor` if one is set, at the place in the file if the editor can be
+/// told one, and failing that in the system's own text editor. A file is
+/// never simply "opened", which would run one that can be run.
+///
+/// `editor` is a program's name (`code`, `zed`, `subl`...) or a command
+/// with `{file}`, `{line}` and `{column}` in it where those go; a command
+/// without `{file}` gets the file after it. It is looked for as the user's
+/// login shell would find it, so `shell` runs it.
+pub fn open_command(
+    file: &FileTarget,
+    is_dir: bool,
+    editor: Option<&str>,
+    shell: &str,
+) -> Option<Vec<String>> {
+    let path = file.path.to_str().filter(|path| path.starts_with('/'))?;
+    let open = |how: &[&str]| -> Option<Vec<String>> {
+        let words = std::iter::once("/usr/bin/open").chain(how.iter().copied());
+        Some(words.chain([path]).map(str::to_owned).collect())
+    };
+    if is_dir {
+        return open(&["-R"]);
+    }
+    let kind = file.path.extension().and_then(|kind| kind.to_str());
+    if kind.is_some_and(|kind| SHOWN_KINDS.contains(&kind.to_ascii_lowercase().as_str())) {
+        return open(&[]);
+    }
+    let words: Vec<&str> = editor
+        .map(str::split_whitespace)
+        .into_iter()
+        .flatten()
+        .collect();
+    let Some(&program) = words.first() else {
+        return open(&["-t"]);
+    };
+    let (line, column) = (file.line.unwrap_or(1), file.column.unwrap_or(1));
+    let command = match words.as_slice() {
+        [_] => editor_words(program, path, line, column)
+            .unwrap_or_else(|| vec![program.to_owned(), path.to_owned()]),
+        _ => {
+            // (The file last: its name may have the other two in it.)
+            let filled = |word: &str| {
+                word.replace("{line}", &line.to_string())
+                    .replace("{column}", &column.to_string())
+                    .replace("{file}", path)
+            };
+            let mut command: Vec<String> = words.iter().map(|word| filled(word)).collect();
+            if !words.iter().any(|word| word.contains("{file}")) {
+                command.push(path.to_owned());
+            }
+            command
+        }
+    };
+    // (`exec "$@"`: the words after it reach the program as they are.)
+    let run = [shell, "-l", "-i", "-c", "exec \"$@\"", "hexcode"];
+    Some(run.into_iter().map(str::to_owned).chain(command).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -606,6 +896,227 @@ mod tests {
 
     fn link_at(rows: &[Row], row: usize, col: usize) -> Option<Link> {
         find(row, col, |r| rows.get(r).cloned())
+    }
+
+    fn path_at(rows: &[Row], row: usize, col: usize) -> Option<PathText> {
+        find_path(row, col, |r| rows.get(r).cloned())
+    }
+
+    /// The path found by pointing at the middle of `needle` in a line.
+    fn path_in(line: &str, needle: &str) -> Option<(String, Option<u32>, Option<u32>)> {
+        let rows = screen(&[line]);
+        let col = col_of(line, needle) + needle.chars().count() / 2;
+        path_at(&rows, 0, col).map(|found| (found.path, found.line, found.column))
+    }
+
+    #[test]
+    fn a_path_written_out_is_found_with_its_place_in_the_file() {
+        let plain = |path: &str| Some((path.to_owned(), None, None));
+        assert_eq!(
+            path_in("see src/main.rs for it", "src/main.rs"),
+            plain("src/main.rs")
+        );
+        assert_eq!(
+            path_in("error at src/main.rs:42:7 here", "main"),
+            Some(("src/main.rs".to_owned(), Some(42), Some(7)))
+        );
+        assert_eq!(
+            path_in("at /w/a.py:9: oh", "/w/a.py"),
+            Some(("/w/a.py".to_owned(), Some(9), None))
+        );
+        // What stands around a path is not part of it.
+        assert_eq!(path_in("in (./src) too", "./src"), plain("./src"));
+        assert_eq!(
+            path_in("read \"~/notes.txt\".", "notes"),
+            plain("~/notes.txt")
+        );
+        assert_eq!(path_in("see README.md, then", "README"), plain("README.md"));
+        assert_eq!(path_in("and docs/pic.png.", "pic"), plain("docs/pic.png"));
+        assert_eq!(
+            path_in("read @src/main.rs now", "main"),
+            plain("src/main.rs")
+        );
+        assert_eq!(path_in("--- a/src/main.rs", "src"), plain("a/src/main.rs"));
+        assert_eq!(
+            path_in("\u{65e5}\u{672c}/\u{8a9e}.txt ok", "txt"),
+            plain("\u{65e5}\u{672c}/\u{8a9e}.txt")
+        );
+        // All of it is the link, the place included.
+        let line = "error at src/main.rs:42:7 here";
+        let found = path_at(&screen(&[line]), 0, 12).unwrap();
+        assert_eq!(found.shown, "src/main.rs:42:7");
+        assert_eq!(
+            found.spans,
+            vec![Span {
+                row: 0,
+                start: 9,
+                end: 25
+            }]
+        );
+        // Words without the look of a path are not one, and nor is a web
+        // address or a time of day.
+        for (line, at) in [
+            ("just words here", "words"),
+            ("version 1.2.3 of it", "1.2.3"),
+            ("at 12:30:15 today", "30"),
+            ("see https://example.com/a.rs", "example"),
+            ("... and so on", "..."),
+            ("a::b::c is rust", "b"),
+        ] {
+            assert_eq!(path_in(line, at), None, "{line}");
+        }
+        // Nothing is found between words.
+        assert_eq!(path_at(&screen(&["a.rs  b.rs"]), 0, 5), None);
+    }
+
+    #[test]
+    fn a_path_is_followed_over_the_rows_it_wraps_onto() {
+        let text = "error at some/long/path/to/src/main.rs:42 here";
+        let rows = wrap(text, 20);
+        for (row, col) in [(0, 12), (1, 3), (2, 0)] {
+            let found = path_at(&rows, row, col).unwrap();
+            assert_eq!(found.path, "some/long/path/to/src/main.rs");
+            assert_eq!(found.line, Some(42));
+            assert_eq!(found.spans.len(), 3);
+        }
+        // One that goes on off the screen may not be all there.
+        let mut cut = wrap("see some/long/path/to/src/main.rs", 20);
+        cut.truncate(1);
+        assert_eq!(path_at(&cut, 0, 8), None);
+        // Lines a program broke itself are never joined.
+        let rows = screen(&["see src/ma", "in.rs"]);
+        assert_eq!(path_at(&rows, 0, 6).unwrap().path, "src/ma");
+    }
+
+    #[test]
+    fn a_path_is_looked_for_where_the_session_works() {
+        let home = Path::new("/home/me");
+        let bases = [PathBuf::from("/w/sub"), PathBuf::from("/w")];
+        let at = |path: &str| path_candidates(path, Some(home), &bases);
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert_eq!(at("/etc/hosts"), paths(&["/etc/hosts"]));
+        assert_eq!(at("~/notes.txt"), paths(&["/home/me/notes.txt"]));
+        assert_eq!(at("~"), paths(&["/home/me"]));
+        // Someone else's home is not guessed at.
+        assert_eq!(at("~other/notes.txt"), paths(&[]));
+        assert_eq!(at("src/a.rs"), paths(&["/w/sub/src/a.rs", "/w/src/a.rs"]));
+        // A diff's "a/" and "b/": as written first, then without.
+        assert_eq!(
+            at("b/src/a.rs"),
+            paths(&[
+                "/w/sub/b/src/a.rs",
+                "/w/b/src/a.rs",
+                "/w/sub/src/a.rs",
+                "/w/src/a.rs"
+            ])
+        );
+        assert_eq!(path_candidates("~/x", None, &bases), paths(&[]));
+        assert_eq!(path_candidates("src/a.rs", Some(home), &[]), paths(&[]));
+    }
+
+    #[test]
+    fn a_file_link_is_nothing_a_program_can_declare() {
+        let file = FileTarget {
+            path: PathBuf::from("/w/it's: a file.rs"),
+            line: Some(42),
+            column: None,
+        };
+        let target = file.to_target().unwrap();
+        assert_eq!(target, "file:42:0:/w/it's: a file.rs");
+        assert_eq!(FileTarget::from_target(&target), Some(file));
+        // The targets a program may declare are web and mail addresses,
+        // and this is neither.
+        assert!(!valid_target(&target));
+        assert!(!valid_target("file:0:0:/etc/hosts"));
+        // And no web or mail address reads as a file.
+        for other in [
+            "https://example.com/file:1:1:/etc/hosts",
+            "mailto:file@example.com",
+            "file:///etc/hosts",
+            "file:1:1:relative/path",
+            "file:1:/etc/hosts",
+            "file:x:1:/etc/hosts",
+        ] {
+            assert_eq!(FileTarget::from_target(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_clicked_file_is_edited_or_shown_and_never_run() {
+        let file = |path: &str, line: Option<u32>, column: Option<u32>| FileTarget {
+            path: PathBuf::from(path),
+            line,
+            column,
+        };
+        let command = |file: &FileTarget, is_dir: bool, editor: Option<&str>| {
+            open_command(file, is_dir, editor, "/bin/zsh").map(|words| words.join(" "))
+        };
+        let script = file("/w/run.command", None, None);
+        let source = file("/w/src/main.rs", Some(42), Some(7));
+        // With no editor set: the system's text editor, whatever the file.
+        assert_eq!(
+            command(&script, false, None).unwrap(),
+            "/usr/bin/open -t /w/run.command"
+        );
+        assert_eq!(
+            command(&source, false, None).unwrap(),
+            "/usr/bin/open -t /w/src/main.rs"
+        );
+        // A folder is shown in the Finder (an app is a folder), a picture
+        // in what shows pictures; an editor makes no difference to those.
+        for editor in [None, Some("code")] {
+            assert_eq!(
+                command(&file("/w/Some.app", None, None), true, editor).unwrap(),
+                "/usr/bin/open -R /w/Some.app"
+            );
+            assert_eq!(
+                command(&file("/w/shot.PNG", None, None), false, editor).unwrap(),
+                "/usr/bin/open /w/shot.PNG"
+            );
+        }
+        // An editor known by name is told the place its own way.
+        let run = "/bin/zsh -l -i -c exec \"$@\" hexcode";
+        for (editor, words) in [
+            ("code", "code -g /w/src/main.rs:42:7"),
+            (
+                "/usr/local/bin/cursor",
+                "/usr/local/bin/cursor -g /w/src/main.rs:42:7",
+            ),
+            ("zed", "zed /w/src/main.rs:42:7"),
+            ("subl", "subl /w/src/main.rs:42:7"),
+            ("mate", "mate -l 42 /w/src/main.rs"),
+            ("bbedit", "bbedit +42 /w/src/main.rs"),
+            ("idea", "idea --line 42 /w/src/main.rs"),
+            // One that is not known gets the file.
+            ("someeditor", "someeditor /w/src/main.rs"),
+            // A command says where each goes, or gets the file at its end.
+            (
+                "ed --at {line},{column} --file={file}",
+                "ed --at 42,7 --file=/w/src/main.rs",
+            ),
+            ("nova open", "nova open /w/src/main.rs"),
+        ] {
+            assert_eq!(
+                command(&source, false, Some(editor)).unwrap(),
+                format!("{run} {words}")
+            );
+        }
+        // No place said: the start of the file.
+        assert_eq!(
+            command(&file("/w/a.rs", None, None), false, Some("code")).unwrap(),
+            format!("{run} code -g /w/a.rs:1:1")
+        );
+        // A file's name is one word to the editor, whatever is in it, and
+        // is nothing to the shell that finds the editor.
+        let odd = file("/w/it's $(rm -rf ~) {line}.rs", Some(3), None);
+        let words = open_command(&odd, false, Some("ed {file} +{line}"), "/bin/zsh").unwrap();
+        assert_eq!(words[4], "exec \"$@\"");
+        assert_eq!(&words[6..], ["ed", "/w/it's $(rm -rf ~) {line}.rs", "+3"]);
+        // Only a full path is ever opened.
+        assert_eq!(
+            command(&file("-a/Calculator", None, None), false, None),
+            None
+        );
     }
 
     /// The cell at which `needle` starts in `line`.

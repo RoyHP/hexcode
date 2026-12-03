@@ -109,7 +109,8 @@ Testing (no window):
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
-                       frames:MS | window:unfocused|focused|hidden|shown
+                       frames:MS | window:unfocused|focused|hidden|shown |
+                       drop:X,Y:PATH[|PATH...]
 ";
 
 /// The folder in `~/.config` holding the settings and the list of open

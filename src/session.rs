@@ -7,6 +7,7 @@
 
 use std::{
     cell::{Cell as StdCell, RefCell},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -368,6 +369,10 @@ pub struct Session {
     /// clicked, and the link there. The link is underlined.
     pointer_cell: Option<(u16, u16)>,
     pointer_link: Option<Link>,
+    /// The folders a path written in this terminal may be in, the
+    /// likeliest first. With none, no path in it is a link: its files are
+    /// on another machine.
+    file_bases: Vec<PathBuf>,
     shared: Rc<Shared>,
     grid: Grid,
     title: String,
@@ -538,6 +543,7 @@ impl Session {
             selected_text: None,
             pointer_cell: None,
             pointer_link: None,
+            file_bases: Vec::new(),
             shared,
             grid,
             title: String::new(),
@@ -1335,10 +1341,43 @@ impl Session {
     }
 
     /// The link at a cell: one a program declared there, or else a URL
-    /// written out in the text.
+    /// written out in the text, or else the path of a file there is.
     fn find_link(&self, x: u16, y: u16) -> Option<Link> {
         self.hyperlink(x, y)
             .or_else(|| links::find(usize::from(y), usize::from(x), |row| self.row_text(row)))
+            .or_else(|| self.file_link(x, y))
+    }
+
+    /// Say which folders a path written in this terminal may be in; none,
+    /// for a terminal whose files are not on this Mac.
+    pub fn set_file_bases(&mut self, bases: Vec<PathBuf>) {
+        if bases != self.file_bases {
+            self.file_bases = bases;
+        }
+    }
+
+    /// The file a path written at a cell names, if the words there are the
+    /// path of something that exists.
+    fn file_link(&self, x: u16, y: u16) -> Option<Link> {
+        if self.file_bases.is_empty() {
+            return None;
+        }
+        let text = links::find_path(usize::from(y), usize::from(x), |row| self.row_text(row))?;
+        let home = crate::dirs::home();
+        let path = links::path_candidates(&text.path, home.as_deref(), &self.file_bases)
+            .into_iter()
+            .find(|path| path.exists())?;
+        let target = links::FileTarget {
+            path,
+            line: text.line,
+            column: text.column,
+        }
+        .to_target()?;
+        Some(Link {
+            target,
+            spans: text.spans,
+            shown: text.shown,
+        })
     }
 
     /// Look again for the link under the pointer. Returns whether it is

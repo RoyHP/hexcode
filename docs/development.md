@@ -135,7 +135,8 @@ hexcode --headless --exec 'printf "hello\n"; sleep 5' \
 `--do` steps can type, press keys, click, drag, scroll, inject hook events
 and save screenshots; see `hexcode --help`. `dump` says, among the rest, how
 the stack is laid out and how far it is scrolled, the link under the
-pointer, an `opened:` line for each link a click would have opened
+pointer, an `opened:` line for each link a click would have opened and an
+`opened file:` line with the command for each file's path
 (offscreen, nothing is ever really opened), and for a session on
 another machine what its connection is doing (`link=connected`,
 `connecting` or `reconnecting`) and whether the sign of no connection is
@@ -147,6 +148,9 @@ between steps: with a stand-in for `ssh` like the one in
 `scripts/screenshot.sh`, a test can end the stand-in's processes and have
 it refuse new connections for a while, and the app then goes through a lost
 connection and its reconnecting exactly as it does with a real one.
+`drop:X,Y:PATH` is a file dropped at that point of the window (several
+with `|` between them; `drop::PATH` when the pointer's place is not known,
+which goes to the focused session).
 `window:unfocused` and `window:focused` are the window going out of use and
 coming back into it, and `window:hidden` and `window:shown` its being covered
 whole (or minimized) and seen again.

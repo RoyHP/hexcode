@@ -208,6 +208,32 @@ fn open_link(target: String) {
     });
 }
 
+/// Open a file whose path was clicked in a terminal, off the UI thread:
+/// in the editor that is set, or the system's (see
+/// [`links::open_command`], which never has a file run).
+fn open_file(file: links::FileTarget, editor: Option<String>) {
+    std::thread::spawn(move || {
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
+        let is_dir = file.path.is_dir();
+        let Some(command) = links::open_command(&file, is_dir, editor.as_deref(), &shell) else {
+            return;
+        };
+        let child = Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                let _ = child.wait();
+            }
+            Err(e) => log::warn!("could not open a file: {e}"),
+        }
+    });
+}
+
 impl App {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<State> {
         let attributes = Window::default_attributes()
@@ -666,6 +692,10 @@ impl ApplicationHandler<UserEvent> for App {
             }
             for target in state.workspace.take_links() {
                 open_link(target);
+            }
+            let (files, editor) = state.workspace.take_files();
+            for file in files {
+                open_file(file, editor.clone());
             }
             // On a link the pointer is a pointing hand.
             let hand = state.workspace.over_link();
