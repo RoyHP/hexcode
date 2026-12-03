@@ -2,14 +2,15 @@
 //! never covers a terminal, and the settings panel can turn it off.
 //!
 //! A flake's place is worked out from how long it has been snowing, so
-//! there is nothing to keep but that. Flakes move in whole steps of one of
-//! their own pixels, a few times a second: they look drawn by hand, and
-//! cost little.
+//! there is nothing to keep but that. The flakes are pixel drawings, but
+//! they glide: their places are not held to whole pixels.
 
 use std::time::{Duration, Instant};
 
 /// How often the flakes move.
-pub const TICK: Duration = Duration::from_millis(100);
+pub const TICK: Duration = Duration::from_millis(50);
+/// The longest step they take at once, after a pause.
+const LEAP: Duration = Duration::from_millis(200);
 /// One flake for this much of the window, in square points, up to a
 /// limit: with nothing in front of it, and in the strip beside a session.
 const OPEN_AREA: f32 = 26_000.0;
@@ -75,22 +76,19 @@ impl Clock {
         // After a pause (the window was covered) there is no jump.
         self.elapsed += last
             .map_or(Duration::ZERO, |last| now.duration_since(last))
-            .min(TICK * 2);
-        let into = self.elapsed.as_nanos() % TICK.as_nanos();
-        Some(now + TICK - Duration::from_nanos(into as u64))
+            .min(LEAP);
+        Some(now + TICK)
     }
 
-    /// Seconds, in whole ticks.
     fn seconds(&self) -> f64 {
-        let ticks = self.elapsed.as_nanos() / TICK.as_nanos();
-        ticks as f64 * TICK.as_secs_f64()
+        self.elapsed.as_secs_f64()
     }
 }
 
 /// One flake as it is now, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Flake {
-    /// Its top-left corner, on a whole pixel.
+    /// Its top-left corner.
     pub x: f32,
     pub y: f32,
     pub size: f32,
@@ -99,7 +97,14 @@ pub struct Flake {
 
 /// The size of a flake's pixels in physical pixels.
 fn pixel(scale: f32) -> u32 {
-    (1.5 * scale).round().max(1.0) as u32
+    (2.0 * scale).round().max(1.0) as u32
+}
+
+/// The width (and height) of a kind of flake in physical pixels. Its
+/// picture has a clear pixel all round, so that its edges stay even when
+/// it is drawn between whole pixels.
+fn extent(shape: usize, scale: f32) -> u32 {
+    SHAPES[shape].len() as u32 * pixel(scale) + 2
 }
 
 /// Where it snows, in physical pixels.
@@ -154,13 +159,20 @@ const fn shapes() -> usize {
 pub fn picture(shape: usize, scale: f32) -> (u32, Vec<u8>) {
     let rows = SHAPES[shape];
     let pixel = pixel(scale);
-    let size = rows.len() as u32 * pixel;
+    let size = extent(shape, scale);
+    let drawn = |x: u32, y: u32| {
+        // Outside the drawing there is nothing, the margin included.
+        let at = |n: u32| n.checked_sub(1).map(|n| (n / pixel) as usize);
+        at(y)
+            .and_then(|row| rows.get(row))
+            .zip(at(x))
+            .and_then(|(row, column)| row.as_bytes().get(column))
+            == Some(&b'#')
+    };
     let mut rgba = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
-        let row = rows[(y / pixel) as usize].as_bytes();
         for x in 0..size {
-            let drawn = row[(x / pixel) as usize] == b'#';
-            rgba.extend(if drawn {
+            rgba.extend(if drawn(x, y) {
                 [0xdc, 0xe8, 0xff, 0xff]
             } else {
                 [0; 4]
@@ -180,8 +192,7 @@ fn chance(index: usize, salt: u64) -> f64 {
 }
 
 pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Flake {
-    let pixel = f64::from(pixel(sky.scale));
-    let size = SHAPES[shape(index)].len() as f64 * pixel;
+    let size = f64::from(extent(shape(index), sky.scale));
     let width = match sky.strip {
         Some(strip) if index % STRAY != STRAY - 1 => strip,
         _ => sky.width,
@@ -198,10 +209,9 @@ pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Flake {
     let turn = chance(index, 3) * std::f64::consts::TAU;
     let sway = (clock.seconds() * (0.25 + 0.3 * chance(index, 4)) + turn).sin() * 7.0 * scale;
     let x = chance(index, 5 + trip as u64) * width + sway;
-    let step = |at: f64| ((at / pixel).floor() * pixel) as f32;
     Flake {
-        x: step(x),
-        y: step(y),
+        x: x as f32,
+        y: y as f32,
         size: size as f32,
         opacity: 0.16 + 0.24 * chance(index, 6) as f32,
     }
@@ -228,14 +238,15 @@ mod tests {
     }
 
     #[test]
-    fn flakes_fall_in_whole_pixel_steps_and_come_round_again() {
+    fn flakes_fall_smoothly_and_come_round_again() {
         let sky = sky(2400.0, 1500.0, Some(380.0));
         for index in 0..sky.count() {
             let mut lowest = f32::MIN;
             let mut came_round = false;
             for tenth in 0..3000 {
                 let at = flake(index, &after(f64::from(tenth) / 10.0), sky);
-                assert_eq!((at.x % 3.0, at.y % 3.0), (0.0, 0.0));
+                // A tenth of a second moves it no further than it falls.
+                assert!(lowest == f32::MIN || at.y < lowest || at.y - lowest < 4.1);
                 assert!(at.y >= -at.size - 3.0 && at.y <= 2.0 * FALL);
                 assert!(at.opacity <= 0.4);
                 // Most keep to the strip that can be seen, give or take
@@ -278,8 +289,7 @@ mod tests {
     fn it_stands_still_while_not_falling_and_does_not_jump_after() {
         let start = Instant::now();
         let mut clock = Clock::default();
-        let next = clock.advance(start, true).unwrap();
-        assert!(next > start && next <= start + TICK);
+        assert_eq!(clock.advance(start, true), Some(start + TICK));
         clock.advance(start + TICK, true);
         assert_eq!(clock.elapsed, TICK);
         assert_eq!(clock.advance(start + TICK * 50, false), None);
@@ -287,7 +297,7 @@ mod tests {
         assert_eq!(clock.elapsed, TICK);
         // A long gap counts as a short one.
         clock.advance(start + TICK * 990, true);
-        assert_eq!(clock.elapsed, TICK * 3);
+        assert_eq!(clock.elapsed, TICK + LEAP);
     }
 
     #[test]

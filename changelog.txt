@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.1.14 (2026-12-02)
+  - Snow: the flakes are a little larger and glide instead of moving in steps.
+
 0.1.13 (2026-12-02)
   - New: in November, December and January a little pixel snow falls behind the windows. It keeps clear of text, costs little, and stops while the app is not the one in use. Turn it off in Settings (Cmd+,) under Appearance.
 
