@@ -55,8 +55,14 @@ struct State {
     /// The pointer is shown as a pointing hand: it is on a link.
     hand: bool,
     /// Where the window is and how large, as last seen while it was an
-    /// ordinary window, and what of that the file already says.
+    /// ordinary window; how it was when it opened, which is no news (a
+    /// window opened away from its usual screen must not take that
+    /// screen's place in the file unless it is moved); and what the file
+    /// already says.
     place: Option<WindowPlace>,
+    place_opened: Option<WindowPlace>,
+    /// The window has been heard from since it opened.
+    place_settled: bool,
     place_saved: Option<WindowPlace>,
     place_written: Instant,
 }
@@ -226,6 +232,10 @@ impl App {
             Some((x, y)) => attributes.with_position(LogicalPosition::new(x, y)),
             None => attributes,
         };
+        // One that filled its screen does again, with the ordinary window
+        // above to go back to.
+        let zoomed = place.is_some_and(|p| p.zoomed);
+        let attributes = attributes.with_maximized(zoomed);
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -282,6 +292,23 @@ impl App {
         // Opened behind another app, it is told of no focus to lose.
         workspace.set_window_focused(window.has_focus());
 
+        // A second copy of the app reads the same place: it opens a little
+        // down and to the right, not exactly over the first.
+        if !workspace.remembers()
+            && place.is_some_and(|p| p.at.is_some() && !p.zoomed)
+            && let Ok(at) = window.outer_position()
+        {
+            let step = (f64::from(TITLEBAR_POINTS) * window.scale_factor()).round() as i32;
+            window.set_outer_position(winit::dpi::PhysicalPosition::new(at.x + step, at.y + step));
+        }
+        // The ordinary window as it opened: read from the window itself,
+        // or, of one that fills its screen, what was asked for.
+        let opened = if window.is_maximized() {
+            place.map(|p| WindowPlace { zoomed: true, ..p })
+        } else {
+            place_of(&window)
+        };
+
         Ok(State {
             window,
             surface,
@@ -290,7 +317,9 @@ impl App {
             mods: Mods::empty(),
             deadline: None,
             hand: false,
-            place: None,
+            place: opened,
+            place_opened: opened,
+            place_settled: false,
             place_saved: remembered,
             place_written: Instant::now(),
         })
@@ -306,52 +335,80 @@ impl App {
     }
 }
 
+/// A screen, in points.
+fn screen_of(monitor: winit::monitor::MonitorHandle) -> Screen {
+    let scale = monitor.scale_factor();
+    let at = monitor.position().to_logical::<f64>(scale);
+    let size = monitor.size().to_logical::<f64>(scale);
+    Screen {
+        x: at.x,
+        y: at.y,
+        width: size.width,
+        height: size.height,
+    }
+}
+
 /// The screens there are, in points.
 fn screens(event_loop: &ActiveEventLoop) -> Vec<Screen> {
-    let screen = |monitor: winit::monitor::MonitorHandle| {
-        let scale = monitor.scale_factor();
-        let at = monitor.position().to_logical::<f64>(scale);
-        let size = monitor.size().to_logical::<f64>(scale);
-        Screen {
-            x: at.x,
-            y: at.y,
-            width: size.width,
-            height: size.height,
-        }
-    };
     // The main one first: a window with no screen to go back to is sized
     // for that one.
     let main = event_loop.primary_monitor();
     let others = event_loop
         .available_monitors()
         .filter(|monitor| Some(monitor) != main.as_ref());
-    main.clone().into_iter().chain(others).map(screen).collect()
+    main.clone()
+        .into_iter()
+        .chain(others)
+        .map(screen_of)
+        .collect()
+}
+
+/// Where a window is, how large, and on which screen, in points.
+fn place_of(window: &Window) -> Option<WindowPlace> {
+    let scale = window.scale_factor();
+    let size = window.inner_size().to_logical::<f64>(scale);
+    if size.width < 1.0 || size.height < 1.0 {
+        return None;
+    }
+    // (The content fills the whole window, title bar and all, so its
+    // corner is the window's.)
+    let at = window.inner_position().ok().map(|at| {
+        let at = at.to_logical::<f64>(scale);
+        (at.x, at.y)
+    });
+    Some(WindowPlace {
+        width: size.width,
+        height: size.height,
+        at,
+        screen: window.current_monitor().map(screen_of),
+        zoomed: false,
+    })
 }
 
 impl State {
-    /// Note where the window is and how large. Not while it fills the
-    /// screen or is in the Dock: it is the ordinary window that is gone
-    /// back to.
+    /// Note where the window is and how large. It is the ordinary window
+    /// that is gone back to: nothing is noted in full screen, and of a
+    /// window made to fill its screen (zoomed) only that it was.
     fn note_place(&mut self) {
-        if self.window.fullscreen().is_some() || self.window.is_minimized() == Some(true) {
+        if self.window.fullscreen().is_some() {
             return;
         }
-        let scale = self.window.scale_factor();
-        let size = self.window.inner_size().to_logical::<f64>(scale);
-        if size.width < 1.0 || size.height < 1.0 {
-            return;
+        if self.window.is_maximized() {
+            if let Some(place) = &mut self.place {
+                place.zoomed = true;
+            }
+        } else if let Some(place) = place_of(&self.window) {
+            self.place = Some(place);
         }
-        // (The content fills the whole window, title bar and all, so its
-        // corner is the window's.)
-        let at = self.window.inner_position().ok().map(|at| {
-            let at = at.to_logical::<f64>(scale);
-            (at.x, at.y)
-        });
-        self.place = Some(WindowPlace {
-            width: size.width,
-            height: size.height,
-            at,
-        });
+        if !self.place_settled {
+            // The first word from a new window is of its opening, once
+            // the system has had its say about where it may be.
+            self.place_settled = true;
+            self.place_opened = self.place;
+        } else if self.place != self.place_opened {
+            // Moved: going back to where it opened is news from now on.
+            self.place_opened = None;
+        }
     }
 
     /// Write the window's place down if it has changed: at most once a
@@ -362,6 +419,7 @@ impl State {
             return;
         };
         if self.place_saved == Some(place)
+            || self.place_opened == Some(place)
             || !self.workspace.remembers()
             || (!now && self.place_written.elapsed() < PLACE_SAVE_EVERY)
         {

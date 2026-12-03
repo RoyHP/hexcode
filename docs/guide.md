@@ -167,10 +167,13 @@ screen (again to go back), as in other apps. If you chose **Minimize** or
 that instead.
 
 The window opens where it was last and at the size it had, after an update
-as after a quit. If the screen it was on is no longer there, it keeps its
-size (no larger than the screen it opens on) and opens in the middle of the
-main one. A window that filled the screen (the green button) comes back as
-the ordinary window it was before. Its place is kept in
+as after a quit. One that filled its screen from a double click on the title
+bar does so again, and goes back to the window it was before on the next. If
+the screen it was on is not there, or is not the size it was, the window
+keeps its size (no larger than the main screen) and opens in the middle of
+the main screen; its usual place is not forgotten for that unless you move
+or resize it there. A window in full screen (the green button) comes back
+as the ordinary window it was before. Its place is kept in
 `~/.config/hexcode/window.json`; remove that file to start from the first
 size again.
 

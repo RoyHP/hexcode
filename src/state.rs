@@ -254,8 +254,8 @@ impl SavedState {
 
 /// Smallest window worth going back to, in points.
 const LEAST_WINDOW: (f64, f64) = (480.0, 320.0);
-/// How much of the window's top edge must be on a screen for the window to
-/// go back where it was: enough of its title bar to take hold of.
+/// How much of the window's top edge must be on its screen for the window
+/// to go back where it was: enough of its title bar to take hold of.
 const HOLD: (f64, f64) = (120.0, 24.0);
 
 /// A screen, in points, in the coordinates windows are placed in.
@@ -267,43 +267,85 @@ pub struct Screen {
     pub height: f64,
 }
 
+impl Screen {
+    /// The same screen in the same place among the others.
+    fn same(&self, other: &Screen) -> bool {
+        let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+        near(self.x, other.x)
+            && near(self.y, other.y)
+            && near(self.width, other.width)
+            && near(self.height, other.height)
+    }
+}
+
 /// Where the window was and how large, in points, remembered between runs
 /// so that it opens as it was left: after an update above all, which
 /// restarts the app without being asked for anything.
+///
+/// This is the ordinary window. One that had been made to fill its screen
+/// (zoomed) is remembered as the window it would go back to, and that it
+/// was zoomed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WindowPlace {
     pub width: f64,
     pub height: f64,
-    /// Its top left corner. Not known when the file was written by hand
-    /// with a size only, or once `fitted` finds it off every screen.
+    /// Its top left corner, and the screen it was on: a corner means
+    /// something only on the screen it was measured on. Not known when the
+    /// file was written by hand with a size only, or once `fitted` finds
+    /// that screen gone.
     pub at: Option<(f64, f64)>,
+    pub screen: Option<Screen>,
+    pub zoomed: bool,
 }
 
 impl WindowPlace {
     pub fn to_json(self) -> Value {
-        let mut value = json!({ "version": 1, "width": self.width, "height": self.height });
+        let mut value = json!({
+            "version": 1,
+            "width": self.width,
+            "height": self.height,
+            "zoomed": self.zoomed,
+        });
         if let Some((x, y)) = self.at {
             value["x"] = json!(x);
             value["y"] = json!(y);
+        }
+        if let Some(screen) = self.screen {
+            value["screen"] = json!({
+                "x": screen.x,
+                "y": screen.y,
+                "width": screen.width,
+                "height": screen.height,
+            });
         }
         value
     }
 
     pub fn from_json(value: &Value) -> Option<Self> {
-        let number = |key: &str| {
-            value
-                .get(key)
-                .and_then(Value::as_f64)
-                .filter(|n| n.is_finite())
-        };
+        fn number(value: &Value, key: &str) -> Option<f64> {
+            value.get(key)?.as_f64().filter(|n| n.is_finite())
+        }
         if value.get("version").and_then(Value::as_u64) != Some(1) {
             return None;
         }
-        let (width, height) = (number("width")?, number("height")?);
+        let (width, height) = (number(value, "width")?, number(value, "height")?);
+        let screen = value.get("screen").and_then(|screen| {
+            Some(Screen {
+                x: number(screen, "x")?,
+                y: number(screen, "y")?,
+                width: number(screen, "width")?,
+                height: number(screen, "height")?,
+            })
+        });
         (width > 0.0 && height > 0.0).then(|| Self {
             width,
             height,
-            at: number("x").zip(number("y")),
+            at: number(value, "x").zip(number(value, "y")),
+            screen,
+            zoomed: value
+                .get("zoomed")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -319,36 +361,47 @@ impl WindowPlace {
         }
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         fs::write(&tmp, serde_json::to_string_pretty(&self.to_json())?)
-            .context("write the window's place")?;
-        fs::rename(&tmp, path)
+            .and_then(|()| fs::rename(&tmp, path))
             .inspect_err(|_| {
                 let _ = fs::remove_file(&tmp);
             })
-            .context("replace the window's place")
+            .context("write the window's place")
     }
 
-    /// The place as it can be used with the screens there are now, which
-    /// may not be the ones it was saved with (a display unplugged, a
-    /// laptop away from its desk). The window goes back where it was only
-    /// if enough of its top edge would be on a screen to take hold of;
-    /// otherwise it keeps its size and the system places it. It is never
-    /// larger than the screen it is on, nor too small to use.
+    /// The place as it can be used with the screens there are now (the
+    /// main one first), which may not be the ones it was saved with: a
+    /// display unplugged, a laptop away from its desk.
+    ///
+    /// The window goes back exactly where it was, hanging off an edge or
+    /// not, only if the screen it was on is still there, the same size and
+    /// in the same place among the others, and enough of the window's top
+    /// edge is on it to take hold of. A corner measured on one screen says
+    /// nothing good about another: there the window keeps its size, no
+    /// larger than the main screen, and the system places it. It is never
+    /// too small to use.
     pub fn fitted(self, screens: &[Screen]) -> Self {
         let held = |screen: &Screen, (x, y): (f64, f64)| {
             let across = (x + self.width).min(screen.x + screen.width) - x.max(screen.x);
             let down = (y + HOLD.1).min(screen.y + screen.height) - y.max(screen.y);
             across >= HOLD.0.min(self.width) && down >= HOLD.1
         };
-        let home = self
-            .at
-            .and_then(|at| screens.iter().find(|screen| held(screen, at)));
-        // With no screen to go back to, the first is the main one.
-        let within = home.or(screens.first());
-        let (most_w, most_h) = within.map_or((f64::MAX, f64::MAX), |s| (s.width, s.height));
+        let home = self.at.zip(self.screen).and_then(|(at, was)| {
+            screens
+                .iter()
+                .find(|screen| screen.same(&was) && held(screen, at))
+        });
+        let (most_w, most_h) = match (home, screens.first()) {
+            // Where it was, it is as large as it was: across two screens,
+            // if that is how it was left.
+            (Some(_), _) | (None, None) => (f64::MAX, f64::MAX),
+            (None, Some(main)) => (main.width, main.height),
+        };
         Self {
             width: self.width.min(most_w).max(LEAST_WINDOW.0),
             height: self.height.min(most_h).max(LEAST_WINDOW.1),
             at: self.at.filter(|_| home.is_some()),
+            screen: home.copied(),
+            zoomed: self.zoomed,
         }
     }
 }
@@ -422,9 +475,18 @@ mod tests {
             width: 1720.0,
             height: 1011.5,
             at: Some((-1800.0, 42.0)),
+            screen: Some(Screen {
+                x: -1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            }),
+            zoomed: true,
         };
         place.save(&file).unwrap();
         assert_eq!(WindowPlace::load(&file), Some(place));
+        // Nothing is left beside it.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         // A size alone is a place too; anything else is no place at all.
         let sized = json!({ "version": 1, "width": 900, "height": 600 });
         assert_eq!(
@@ -432,8 +494,17 @@ mod tests {
             Some(WindowPlace {
                 width: 900.0,
                 height: 600.0,
-                at: None
+                at: None,
+                screen: None,
+                zoomed: false
             })
+        );
+        // Half a corner, or half a screen, is none.
+        let halves = json!({ "version": 1, "width": 900, "height": 600, "x": 5,
+            "screen": { "x": 0, "y": 0, "width": 1512 } });
+        assert_eq!(
+            WindowPlace::from_json(&halves),
+            WindowPlace::from_json(&sized)
         );
         for bad in [
             json!({ "version": 2, "width": 900, "height": 600 }),
@@ -450,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn the_window_goes_back_only_where_it_can_be_reached() {
+    fn the_window_goes_back_only_to_the_screen_it_was_on() {
         let laptop = Screen {
             x: 0.0,
             y: 0.0,
@@ -464,54 +535,79 @@ mod tests {
             width: 1920.0,
             height: 1080.0,
         };
-        let place = |width, height, at| WindowPlace { width, height, at };
+        // A large display, the only one, with the laptop shut.
+        let desk = Screen {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
+        let place = |width, height, at, screen| WindowPlace {
+            width,
+            height,
+            at,
+            screen,
+            zoomed: false,
+        };
+        let sized = |width, height| place(width, height, None, None);
 
-        // On a screen that is still there: exactly as it was, also when it
-        // hangs off the side or the bottom.
-        let was = place(1500.0, 950.0, Some((6.0, 30.0)));
+        // Its screen is still there: exactly as it was, also when it hangs
+        // off the side or the bottom, or lies across two screens.
+        let was = place(1500.0, 950.0, Some((6.0, 30.0)), Some(laptop));
         assert_eq!(was.fitted(&[laptop]), was);
-        let on_side = place(1700.0, 1000.0, Some((-1900.0, 40.0)));
+        assert_eq!(was.fitted(&[laptop, side]), was);
+        let on_side = place(1700.0, 1000.0, Some((-1900.0, 40.0)), Some(side));
         assert_eq!(on_side.fitted(&[laptop, side]), on_side);
-        let hanging = place(1000.0, 700.0, Some((1300.0, 600.0)));
+        let hanging = place(1000.0, 700.0, Some((1300.0, 600.0)), Some(laptop));
         assert_eq!(hanging.fitted(&[laptop]), hanging);
+        let across = place(2400.0, 900.0, Some((-1000.0, 40.0)), Some(side));
+        assert_eq!(across.fitted(&[laptop, side]), across);
 
-        // Its display is gone: the size stays (no larger than the main
-        // screen) and the system finds it a place.
-        assert_eq!(on_side.fitted(&[laptop]), place(1512.0, 982.0, None));
-        // Too little of its top edge on any screen to take hold of.
+        // Its display is gone: the size stays, no larger than the main
+        // screen, and the system finds it a place.
+        assert_eq!(on_side.fitted(&[laptop]), sized(1512.0, 982.0));
+        assert_eq!(across.fitted(&[laptop]), sized(1512.0, 900.0));
+        // Left on a large display, opened on the laptop alone: the corner
+        // would be on this screen, but the window would hang off it.
+        let at_desk = place(1800.0, 1100.0, Some((380.0, 170.0)), Some(desk));
+        assert_eq!(at_desk.fitted(&[laptop]), sized(1512.0, 982.0));
+        assert_eq!(at_desk.fitted(&[desk]), at_desk);
+        // The same screen, moved to the other side of the main one.
+        let moved = Screen { x: 1512.0, ..side };
+        assert_eq!(on_side.fitted(&[laptop, moved]), sized(1512.0, 982.0));
+        // A corner with no word of the screen it was measured on.
         assert_eq!(
-            place(1000.0, 700.0, Some((1450.0, 100.0)))
-                .fitted(&[laptop])
-                .at,
-            None
+            place(1000.0, 700.0, Some((50.0, 50.0)), None).fitted(&[laptop]),
+            sized(1000.0, 700.0)
         );
+
+        // Too little of its top edge on its screen to take hold of.
+        for at in [
+            (1450.0, 100.0),
+            (100.0, 975.0),
+            (100.0, -500.0),
+            (-950.0, 100.0),
+        ] {
+            assert_eq!(
+                place(1000.0, 700.0, Some(at), Some(laptop)).fitted(&[laptop]),
+                sized(1000.0, 700.0),
+                "{at:?}"
+            );
+        }
+        // Smaller than is any use.
         assert_eq!(
-            place(1000.0, 700.0, Some((100.0, 975.0)))
-                .fitted(&[laptop])
-                .at,
-            None
-        );
-        assert_eq!(
-            place(1000.0, 700.0, Some((100.0, -500.0)))
-                .fitted(&[laptop])
-                .at,
-            None
-        );
-        // Larger than the screen it is on, and smaller than is any use.
-        assert_eq!(
-            place(3000.0, 2000.0, Some((0.0, 0.0))).fitted(&[laptop]),
-            place(1512.0, 982.0, Some((0.0, 0.0)))
-        );
-        assert_eq!(
-            place(10.0, 10.0, Some((50.0, 50.0))).fitted(&[laptop]),
-            place(480.0, 320.0, Some((50.0, 50.0)))
+            place(10.0, 10.0, Some((50.0, 50.0)), Some(laptop)).fitted(&[laptop]),
+            place(480.0, 320.0, Some((50.0, 50.0)), Some(laptop))
         );
         // No screens known: the size, and nothing said about where.
-        assert_eq!(was.fitted(&[]), place(1500.0, 950.0, None));
-        assert_eq!(
-            place(900.0, 600.0, None).fitted(&[laptop]),
-            place(900.0, 600.0, None)
-        );
+        assert_eq!(was.fitted(&[]), sized(1500.0, 950.0));
+        // That it filled its screen is kept whatever becomes of the rest.
+        let zoomed = WindowPlace {
+            zoomed: true,
+            ..on_side
+        };
+        assert!(zoomed.fitted(&[laptop]).zoomed);
+        assert!(zoomed.fitted(&[laptop, side]).zoomed);
     }
 
     #[test]
