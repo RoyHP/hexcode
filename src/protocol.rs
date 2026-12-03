@@ -529,6 +529,73 @@ const STATUS_REFRESH_SECS: u64 = 5;
 /// Longest time to a cache expiry that is believed.
 pub const CACHE_LEFT_MAX: u64 = 24 * 60 * 60;
 
+/// The most usage windows passed on from one report, the longest name one
+/// may have, and the longest time to a reset that is believed. The app
+/// holds what it is sent to the same limits.
+pub const LIMITS_MOST: usize = 8;
+pub const LIMIT_NAME_MAX: usize = 32;
+pub const LIMIT_RESET_MAX: u64 = 366 * 24 * 60 * 60;
+
+/// Whether a usage window's name is one to pass on: short, beginning with
+/// a letter or a digit, and made of nothing but those, `_`, `-` and `.`.
+pub fn limit_name_ok(name: &str) -> bool {
+    (1..=LIMIT_NAME_MAX).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_alphanumeric())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Where a usage window goes among the others: the five-hour one, the
+/// weekly one, then the rest by name.
+pub fn limit_rank(name: &str) -> (u8, &str) {
+    let rank = match name {
+        "five_hour" => 0,
+        "seven_day" => 1,
+        _ => 2,
+    };
+    (rank, name)
+}
+
+/// The usage windows of the account a report came from, as the app shows
+/// them: every entry of `rate_limits` that says how much is used, whatever
+/// it is called, so that a window Claude Code starts reporting some day
+/// needs nothing new here. A reset is given as seconds from now, as the
+/// cache's expiry is. A window whose reset has passed is left out: its
+/// figure is for a time that is over.
+fn usage_windows(full: &Value, now: u64) -> Vec<Value> {
+    let Some(limits) = full.get("rate_limits").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut windows: Vec<(&str, f64, Option<u64>)> = limits
+        .iter()
+        .filter(|(name, _)| limit_name_ok(name))
+        .filter_map(|(name, window)| {
+            let used = window.as_object()?.get("used_percentage")?.as_f64()?;
+            let left = match window.get("resets_at").and_then(Value::as_f64) {
+                Some(at) if at <= now as f64 => return None,
+                Some(at) => Some(((at - now as f64) as u64).min(LIMIT_RESET_MAX)),
+                None => None,
+            };
+            Some((name.as_str(), used.clamp(0.0, 100.0), left))
+        })
+        .collect();
+    windows.sort_by_key(|(name, ..)| limit_rank(name));
+    windows.truncate(LIMITS_MOST);
+    windows
+        .into_iter()
+        .map(|(name, used, left)| {
+            let mut window = serde_json::Map::new();
+            window.insert("name".into(), json!(name));
+            window.insert("used".into(), json!(used));
+            if let Some(left) = left {
+                window.insert("resets_in".into(), json!(left));
+            }
+            Value::Object(window)
+        })
+        .collect()
+}
+
 fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
     let full: Value = serde_json::from_slice(payload).ok()?;
     full.as_object()?;
@@ -610,6 +677,12 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
     if let Some(expires) = at(&["prompt_cache", "expires_at"]).and_then(|v| v.as_f64()) {
         let left = (expires - now as f64).clamp(0.0, CACHE_LEFT_MAX as f64);
         slim.insert("cache_left".into(), json!(left as u64));
+    }
+    // How much of the account's plan is used: the same for every session
+    // signed in to it, and shown once for each machine.
+    let limits = usage_windows(&full, now);
+    if !limits.is_empty() {
+        slim.insert("limits".into(), Value::Array(limits));
     }
     Some(Value::Object(slim).to_string())
 }
@@ -972,6 +1045,7 @@ mod status_tests {
                 "hook_event_name": "StatusLine", "session_id": "abc", "session_name": "Fix it",
                 "model": "Fable 5.2", "effort": "high", "context": 5, "cost": 0.4122,
                 "cache_left": 600, "dir": "/w", "project": "/w", "billing": "plan",
+                "limits": [{ "name": "seven_day", "used": 52.0, "resets_in": 16465 }],
             })
         );
         // Already expired, or absurdly far off: never negative, never huge.
@@ -1143,6 +1217,121 @@ mod status_tests {
         };
         assert_eq!(billing(bare, seen), "plan");
         assert_eq!(billing(r#"{"model":{}}"#, plain), Value::Null);
+    }
+
+    #[test]
+    fn usage_windows_are_passed_on_whatever_they_are_called() {
+        let now = 1_796_000_000;
+        let limits = |rate_limits: &str| -> Value {
+            let report = format!(r#"{{"session_id":"abc","rate_limits":{rate_limits}}}"#);
+            let slim = slim_status_at(report.as_bytes(), now, Known::default()).unwrap();
+            serde_json::from_str::<Value>(&slim).unwrap()["limits"].clone()
+        };
+        // The documented ones, in a fixed order however they came, with
+        // the reset as seconds from now; and one nobody has heard of yet.
+        assert_eq!(
+            limits(
+                r#"{"spend_limit":{"used_percentage":3,"resets_at":1796086400,"used_usd":1.5,
+                    "limit_usd":50,"period":"monthly"},
+                    "seven_day_opus":{"used_percentage":64.5,"resets_at":1796400000},
+                    "seven_day":{"used_percentage":52,"resets_at":1796400000},
+                    "five_hour":{"used_percentage":20,"resets_at":1796008040}}"#
+            ),
+            json!([
+                { "name": "five_hour", "used": 20.0, "resets_in": 8040 },
+                { "name": "seven_day", "used": 52.0, "resets_in": 400_000 },
+                { "name": "seven_day_opus", "used": 64.5, "resets_in": 400_000 },
+                { "name": "spend_limit", "used": 3.0, "resets_in": 86_400 },
+            ])
+        );
+        // None at all: nothing is said, rather than an empty list.
+        for none in [
+            "null",
+            "{}",
+            "[]",
+            "7",
+            r#""soon""#,
+            r#"{"five_hour":null}"#,
+        ] {
+            assert_eq!(limits(none), Value::Null, "{none}");
+        }
+        let bare = slim_status_at(br#"{"session_id":"abc"}"#, now, Known::default()).unwrap();
+        assert!(!bare.contains("limits"));
+        // Each window stands or falls by itself: one that is null, or does
+        // not say how much is used, is not there.
+        assert_eq!(
+            limits(
+                r#"{"five_hour":null,"seven_day":{"used_percentage":52},
+                    "a":{"resets_at":1796400000},"b":{"used_percentage":"20"},
+                    "c":{"used_percentage":null},"d":[20],"e":20}"#
+            ),
+            json!([{ "name": "seven_day", "used": 52.0 }])
+        );
+        // A reset that is not a time is not given. One that has passed
+        // takes its window with it: that figure is for a time that is over.
+        assert_eq!(
+            limits(
+                r#"{"five_hour":{"used_percentage":90,"resets_at":1795999999},
+                    "seven_day":{"used_percentage":52,"resets_at":"2026-12-09"},
+                    "spend_limit":{"used_percentage":3,"resets_at":1796000000}}"#
+            ),
+            json!([{ "name": "seven_day", "used": 52.0 }])
+        );
+    }
+
+    #[test]
+    fn usage_windows_from_a_hostile_report_are_kept_within_bounds() {
+        let now = 1_796_000_000;
+        let limits = |rate_limits: &str| -> Value {
+            let report = format!(r#"{{"rate_limits":{rate_limits}}}"#);
+            let slim = slim_status_at(report.as_bytes(), now, Known::default()).unwrap();
+            serde_json::from_str::<Value>(&slim).unwrap()["limits"].clone()
+        };
+        // Figures out of range, and a reset absurdly far off.
+        assert_eq!(
+            limits(
+                r#"{"five_hour":{"used_percentage":1e300,"resets_at":1e300},
+                    "seven_day":{"used_percentage":-40,"resets_at":99999999999999999999},
+                    "x":{"used_percentage":100.5,"resets_at":-1}}"#
+            ),
+            json!([
+                { "name": "five_hour", "used": 100.0, "resets_in": LIMIT_RESET_MAX },
+                { "name": "seven_day", "used": 0.0, "resets_in": LIMIT_RESET_MAX },
+            ])
+        );
+        // Names that are too long, empty, or not plain: escapes, spaces,
+        // other scripts, something that would pass for markup, nothing
+        // but punctuation.
+        let long = "w".repeat(LIMIT_NAME_MAX + 1);
+        let most = "w".repeat(LIMIT_NAME_MAX);
+        let named = limits(&format!(
+            r#"{{"{long}":{{"used_percentage":1}},"{most}":{{"used_percentage":2}},
+                "":{{"used_percentage":3}},"a\u001b[31mb":{{"used_percentage":4}},
+                "two words":{{"used_percentage":5}},"line\nbreak":{{"used_percentage":6}},
+                "semaine":{{"used_percentage":7}},"sémaine":{{"used_percentage":8}},
+                "<b>":{{"used_percentage":9}},"v2.opus-4":{{"used_percentage":10}},
+                "___":{{"used_percentage":11}},"-x":{{"used_percentage":12}}}}"#
+        ));
+        let names: Vec<&str> = named
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["semaine", "v2.opus-4", most.as_str()]);
+        // A thousand windows: the two everyone has, and the first few of
+        // the rest.
+        let many: String = (0..1000)
+            .map(|i| format!(r#""w{i:04}":{{"used_percentage":{}}},"#, i % 100))
+            .collect();
+        let crowd = limits(&format!(
+            r#"{{{many}"seven_day":{{"used_percentage":52}},"five_hour":{{"used_percentage":20}}}}"#
+        ));
+        let crowd = crowd.as_array().unwrap();
+        assert_eq!(crowd.len(), LIMITS_MOST);
+        assert_eq!(crowd[0]["name"], "five_hour");
+        assert_eq!(crowd[1]["name"], "seven_day");
+        assert_eq!(crowd[2]["name"], "w0000");
     }
 
     #[test]

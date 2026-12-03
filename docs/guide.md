@@ -72,6 +72,40 @@ and effort. Two marks appear only when they apply:
   credits, `API` when it is billed per token (an API key or a cloud
   provider). A session within its plan shows no cost at all.
 
+## Plan usage
+
+At the right of the title bar, just left of the version, is how much of
+your Claude subscription is used: `5h 20% · week 52%` is a fifth of the
+five-hour limit and about half of the weekly one. Every Mac with sessions
+has figures of its own, as it may be signed in to another account, so you
+can see a remote Mac's usage without logging in to it:
+`this Mac 5h 20% · week 52%    mini 5h 3% · week 71%`. A limit is amber
+from 80% and red from 95%. Point at a Mac's figures to see when each limit
+resets. In a narrow window the wording gets shorter (`5h 20 · wk 52`) and
+there may be no room to say when the limits reset; in a narrower one, Macs
+are left out and counted (`+1`).
+
+What the figures are, and are not:
+
+- They are what Claude Code reports to its status line, which it does only
+  for a Claude subscription. With an API key or a cloud provider there are
+  none, and nothing is shown.
+- They are as fresh as the last reply any session on that Mac received.
+  Claude Code learns them with each answer: there are none until a session
+  has had its first, and they stand still while every session on the Mac is
+  idle.
+- A Mac whose sessions have stopped reporting (they were closed, or the Mac
+  is out of reach) keeps its figures, dimmed after two minutes, until each
+  limit's reset time passes.
+- On a remote Mac, the sessions must have been started by a version of
+  HexCode that shows these figures. They come from a helper installed with
+  the agent, and sessions already running keep the helper they started
+  with.
+- There is no figure for each model, because Claude Code does not report
+  one. Whatever other limit it does report is shown beside these two, such
+  as `spend 3%` for a monthly spend limit.
+- One account for each Mac is assumed.
+
 ## Starting sessions
 
 The **+** button under the stack (or Cmd+N) opens the new-session panel:

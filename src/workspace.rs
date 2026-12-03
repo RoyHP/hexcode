@@ -6,7 +6,7 @@ use std::{
     path::PathBuf,
     sync::mpsc,
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::Result;
@@ -19,7 +19,7 @@ use crate::{
     font::Fonts,
     gpu::{Gpu, Icon, Scene, TermRenderer, TermSurface, TileParams, scene::TileGpu},
     history,
-    hooks::{Billing, HookEvent, HookServer, StatusInfo},
+    hooks::{Billing, HookEvent, HookServer, Limit, StatusInfo},
     launcher::{self, Choices, Launcher},
     machines::{self, MachinesPanel},
     pet,
@@ -36,6 +36,7 @@ use crate::{
     stage::{Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
     state::{self, Ownership, Saved, SavedState},
     update::Updater,
+    usage::{self, Usage},
 };
 
 /// Previews in the stack redraw at most this often; the active terminal
@@ -122,6 +123,15 @@ const CHIP_REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
 const CHIP_OFFLINE: [u8; 3] = [0xff, 0xb4, 0x54];
 const CHIP_TEXT: [u8; 3] = [0x0c, 0x10, 0x18];
 const TAG_FACE: [u8; 3] = [0x2a, 0x2f, 0x3a];
+/// How much the version in the title bar's row is dimmed. The usage
+/// readout beside it is as quiet, but for what is worth noticing in it.
+const VERSION_DIM: f32 = 0.45;
+/// The usage readout keeps this far, in points, from the window's left
+/// edge, where the window's own buttons are, and from the version.
+const TITLE_BUTTONS: f32 = 92.0;
+const USAGE_GAP: f32 = 8.0;
+/// How often the time to a reset is brought up to date while it is shown.
+const USAGE_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -285,6 +295,8 @@ struct Slot {
     project: String,
     /// It has just been found to belong to another project than thought.
     regroup: bool,
+    /// A status-line update has come from it since it was opened here.
+    reported: bool,
 }
 
 impl Slot {
@@ -385,6 +397,7 @@ impl Slot {
         }
         changed |= status.name != self.status.name || status.dir != self.status.dir;
         self.status = status.clone();
+        self.reported = true;
         changed
     }
 
@@ -576,6 +589,13 @@ enum LabelKey {
     Session(LabelText),
     Tag(String),
     Heading(HeadingText),
+    Usage(Vec<usage::Span>),
+}
+
+impl PartialEq<Vec<usage::Span>> for LabelKey {
+    fn eq(&self, other: &Vec<usage::Span>) -> bool {
+        matches!(self, Self::Usage(line) if line == other)
+    }
 }
 
 impl PartialEq<HeadingText> for LabelKey {
@@ -847,6 +867,59 @@ struct Label {
     text: LabelKey,
     surface: TermSurface,
     tile: TileGpu,
+}
+
+/// The usage readout in the title bar's row, left of the version: how
+/// much of each machine's subscription is used.
+#[derive(Default)]
+struct Readout {
+    /// What it says with nothing pointed at. The pointer is tested against
+    /// this, so that what is under it does not move when the text does.
+    plain: Vec<usage::Span>,
+    /// What it says now: the same, or while a machine is pointed at, when
+    /// that machine's windows reset.
+    shown: Vec<usage::Span>,
+    label: Option<Label>,
+}
+
+/// The colour of a piece of the usage readout. Its plain text is as quiet
+/// as the version beside it; a machine not heard from lately is dimmer.
+fn usage_color(ink: usage::Ink, stale: bool) -> [u8; 3] {
+    let (color, level) = match ink {
+        usage::Ink::Quiet => (LABEL_COLOR, 1.0 - VERSION_DIM),
+        usage::Ink::Here => (LABEL_COLOR, 0.4),
+        usage::Ink::Remote => (CHIP_REMOTE, 0.8),
+        usage::Ink::High => (METER_HIGH, 1.0),
+        usage::Ink::Full => (METER_FULL, 1.0),
+    };
+    let level = if stale { level * 0.55 } else { level };
+    color.map(|c| (f32::from(c) * level).round() as u8)
+}
+
+/// The cells of the usage readout.
+fn usage_cells(line: &[usage::Span]) -> Vec<Cell> {
+    use crate::session::char_cells;
+    let mut cells = Vec::new();
+    let mut x = 0u16;
+    for span in line {
+        let fg = usage_color(span.ink, span.stale);
+        for c in span.text.chars() {
+            let width = char_cells(c);
+            if c != ' ' {
+                cells.push(Cell {
+                    x,
+                    text: CellText::Char(c),
+                    fg,
+                    bg: None,
+                    flags: if width == 2 { cell_flags::WIDE } else { 0 },
+                    underline: UnderlineStyle::None,
+                    underline_color: fg,
+                });
+            }
+            x += width;
+        }
+    }
+    cells
 }
 
 /// What takes the place of a session whose directory is not there: a
@@ -1205,6 +1278,10 @@ pub struct Workspace {
     fleet_asked: u64,
     /// The clickable tags above the active window: prompts, layout.
     tags: [Option<Label>; 7],
+    /// How much of each machine's subscription is used, as its sessions
+    /// report it, and the readout of it at the top right.
+    usage: Usage,
+    readout: Readout,
     /// A file the host should open in the user's editor.
     open_request: Option<PathBuf>,
     /// The key whose press closed a panel. While it is still held, its
@@ -1387,6 +1464,35 @@ enum Hover {
     /// The pet above the stack, and its bubble.
     Pet,
     PetBubble,
+    /// A machine's figures in the usage readout, which say more while
+    /// pointed at. Not a button: a click there is nobody's.
+    Usage(usize),
+}
+
+/// Take in an event from a session, which happened at `at`: what it says
+/// of the session, and of the usage of the account the session's machine is
+/// signed in to. Returns whether something worth remembering across
+/// restarts changed, and whether anything on screen did.
+fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant) -> (bool, bool) {
+    let mut seen = false;
+    if let Some(status) = &event.status
+        && !slot.exited
+    {
+        // By the clock, not the stopwatch: a limit resets at a time of
+        // day, however long this Mac slept on the way there.
+        let now = SystemTime::now();
+        let age = Instant::now().saturating_duration_since(at);
+        seen = usage.take(
+            slot.machine(),
+            slot.session.id,
+            slot.reported.then_some(&slot.status.limits[..]),
+            &status.limits,
+            now.checked_sub(age).unwrap_or(now),
+            now,
+        );
+    }
+    let (dirty, shown) = slot.apply_seen(event, at);
+    (dirty, seen || shown)
 }
 
 struct LauncherGpu {
@@ -1495,6 +1601,8 @@ impl Workspace {
             fleet_installing: Vec::new(),
             fleet_asked: 0,
             tags: Default::default(),
+            usage: Usage::default(),
+            readout: Readout::default(),
             open_request: None,
             swallow: None,
             launcher_gpu: None,
@@ -1746,6 +1854,7 @@ impl Workspace {
             rc: false,
             project,
             regroup: false,
+            reported: false,
             launch,
         });
         if let (Some(wanted), Some(slot)) = (wanted, self.slots.last_mut()) {
@@ -2055,18 +2164,45 @@ impl Workspace {
     /// Take in an event from a session. Returns whether anything on
     /// screen changed with it.
     pub fn apply_hook(&mut self, event: &HookEvent) -> bool {
-        let now = Instant::now();
-        let Some(slot) = self.slot_mut(event.session) else {
+        self.apply_hook_at(event, Instant::now())
+    }
+
+    /// Take in an event from a session that happened at `at`.
+    fn apply_hook_at(&mut self, event: &HookEvent, at: Instant) -> bool {
+        let session = event.session;
+        let Some(slot) = self.slots.iter_mut().find(|s| s.session.id == session) else {
             return false;
         };
         let was = slot.tracker.status();
-        let (dirty, seen) = slot.apply_seen(event, now);
+        let (dirty, seen) = take_event(slot, &mut self.usage, event, at);
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
         if ended && let Some(view) = &mut self.pet {
             view.life.finished();
         }
         seen || ended
+    }
+
+    /// Have a session report usage windows as if in a status-line update
+    /// made `ago`, everything else in it being as the session last said.
+    /// For tests, which have no subscription to report on. Returns false
+    /// if there is no such session.
+    pub fn report_limits(&mut self, session: SessionId, limits: Vec<Limit>, ago: Duration) -> bool {
+        let Some(slot) = self.slot(session) else {
+            return false;
+        };
+        let event = HookEvent {
+            session,
+            name: protocol::STATUS_EVENT.to_owned(),
+            status: Some(StatusInfo {
+                limits,
+                ..slot.status.clone()
+            }),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        self.apply_hook_at(&event, now.checked_sub(ago).unwrap_or(now));
+        true
     }
 
     /// Process everything that arrived since the last call: child output,
@@ -2092,7 +2228,7 @@ impl Workspace {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.status();
-                    let (dirty, seen) = slot.apply_seen(&event, at);
+                    let (dirty, seen) = take_event(slot, &mut self.usage, &event, at);
                     ended |= ended_turn(was, &slot.tracker);
                     self.state_dirty |= dirty;
                     changed |= seen;
@@ -2333,6 +2469,7 @@ impl Workspace {
         }
         self.launcher_gpu = None;
         self.tags = Default::default();
+        self.readout.label = None;
         for heading in &mut self.headings {
             heading.label = None;
         }
@@ -2921,7 +3058,66 @@ impl Workspace {
         ) {
             return Hover::NewButton;
         }
-        self.pet_at(point).unwrap_or(Hover::None)
+        if let Some(pet) = self.pet_at(point) {
+            return pet;
+        }
+        // Last, as it is only read: whatever can be clicked comes first.
+        if let Some(index) = self.usage_at(point) {
+            return Hover::Usage(index);
+        }
+        Hover::None
+    }
+
+    /// Where the usage readout may go: the title bar's row, between the
+    /// window's own buttons at its left and the version at its right.
+    /// Returns its right edge and how many cells there is room for. With
+    /// no title bar there is no such row, and no readout.
+    fn usage_room(&self) -> Option<(f32, usize)> {
+        if self.top_inset <= 0.0 {
+            return None;
+        }
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let version = self.tag_text(VERSION_TAG).chars().count() as f32 * cell;
+        let right = self.viewport.0 as f32 - (10.0 + USAGE_GAP) * self.scale - version;
+        let left = TITLE_BUTTONS * self.scale;
+        Some((right, ((right - left) / cell.max(1.0)).max(0.0) as usize))
+    }
+
+    /// What the usage readout says in `room` cells: how much is used, or
+    /// while a machine is pointed at, when that machine's windows reset
+    /// (if that is known, and fits).
+    fn usage_shown(&self, readings: &[usage::Reading], room: usize) -> Vec<usage::Span> {
+        let resets = match self.hover {
+            Hover::Usage(index) => usage::resets_line(readings, index, room),
+            _ => Vec::new(),
+        };
+        if resets.is_empty() {
+            usage::line(readings, room)
+        } else {
+            resets
+        }
+    }
+
+    /// Where the usage readout is drawn: ending just left of the version,
+    /// on the same line.
+    fn usage_params(&self) -> Option<(&Label, TileParams)> {
+        let label = self.readout.label.as_ref()?;
+        let (right, _) = self.usage_room()?;
+        let size = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+            * self.layout.label_scale;
+        let center = Vec2::new(right - size.x / 2.0, self.top_inset / 2.0);
+        Some((label, TileParams::plain(center.round().extend(0.0), size)))
+    }
+
+    /// Which machine's figures in the usage readout a point is on.
+    fn usage_at(&self, point: Vec2) -> Option<usize> {
+        let (right, _) = self.usage_room()?;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let left = right - usage::width(&self.readout.plain) as f32 * cell;
+        let inside = (left..right).contains(&point.x) && (0.0..self.top_inset).contains(&point.y);
+        inside
+            .then(|| usage::reading_at(&self.readout.plain, ((point.x - left) / cell) as usize))
+            .flatten()
     }
 
     /// Render label textures that are missing or out of date.
@@ -3099,6 +3295,41 @@ impl Workspace {
                 tile,
             });
         }
+
+        // The usage readout: plain text like the version, in colours of
+        // its own.
+        let line = &self.readout.shown;
+        if line.is_empty() {
+            self.readout.label = None;
+            return;
+        }
+        let usage_grid = Grid {
+            cols: usage::width(line) as u16,
+            ..grid
+        };
+        if self
+            .readout
+            .label
+            .as_ref()
+            .is_some_and(|l| l.text == *line && l.surface.grid() == usage_grid)
+        {
+            return;
+        }
+        let mut surface = self.term.create_surface(&self.gpu, usage_grid, true);
+        let frame = Frame {
+            rows: 1,
+            full: true,
+            changed: vec![(0, usage_cells(line))],
+            bg: BACKGROUND,
+            cursor: None,
+        };
+        self.term.draw(&self.gpu, encoder, &mut surface, frame);
+        let tile = self.scene.create_tile(&self.gpu, &surface.view);
+        self.readout.label = Some(Label {
+            text: LabelKey::Usage(line.clone()),
+            surface,
+            tile,
+        });
     }
 
     /// The text of a tag above the focused window. In a narrow window the
@@ -3297,6 +3528,12 @@ impl Workspace {
             self.arrange();
         }
         self.retarget(now);
+        // The usage readout says as much as there is room for.
+        let today = SystemTime::now();
+        self.usage.tidy(today);
+        let readings = self.usage.readings(today);
+        let room = self.usage_room().map_or(0, |(_, cols)| cols);
+        self.readout.plain = usage::line(&readings, room);
         // Tiles move under a still pointer when the stack rearranges.
         let dragging = self.drag.is_some_and(|d| d.moved);
         self.hover = if self.mouse_inside && !self.panel_open() && !dragging {
@@ -3304,11 +3541,23 @@ impl Workspace {
         } else {
             Hover::None
         };
+        self.readout.shown = self.usage_shown(&readings, room);
+        let counting = self.readout.shown != self.readout.plain;
         let mut animating = false;
         let mut pulsing = false;
         let mut fresh_pulse = false;
         let mut deadline: Option<Instant> = None;
         let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+
+        // The readout changes by itself when a window resets or a machine
+        // has been quiet too long, and the time to a reset moves on while
+        // it is shown: a frame then, and none in between.
+        if let Some(at) = self.usage.next_change(today) {
+            sooner(now + at.duration_since(today).unwrap_or_default());
+        }
+        if counting {
+            sooner(now + USAGE_INTERVAL);
+        }
 
         if let Some(at) = self.let_it_snow(now) {
             sooner(at);
@@ -3436,6 +3685,7 @@ impl Workspace {
             self.launcher_dirty = true;
             // Glyph positions moved: every terminal and label must rebuild.
             self.tags = Default::default();
+            self.readout.label = None;
             for heading in &mut self.headings {
                 heading.label = None;
             }
@@ -3541,6 +3791,9 @@ impl Workspace {
                 tiles.push((&tag.tile, params));
             }
         }
+        if let Some((readout, params)) = self.usage_params() {
+            tiles.push((&readout.tile, params));
+        }
         // A close button appears on whichever tile the pointer is over.
         let (closing, pointed, pane) = match self.hover {
             Hover::Stack(id) => (Some(id), false, false),
@@ -3555,7 +3808,8 @@ impl Workspace {
             | Hover::HeadingStar(_)
             | Hover::HeadingAdd(_)
             | Hover::Pet
-            | Hover::PetBubble => (None, false, false),
+            | Hover::PetBubble
+            | Hover::Usage(_) => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
             && let Some(pose) = if pane {
@@ -3679,12 +3933,26 @@ impl Workspace {
         }
     }
 
+    /// Where the pet's bubble must end: well short of the far end of the
+    /// title bar, and of the usage readout when that reaches further in.
+    fn bubble_right(&self) -> f32 {
+        let kept = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        match self.usage_room() {
+            Some((right, _)) if !self.readout.plain.is_empty() => {
+                let readout = right - usage::width(&self.readout.plain) as f32 * cell;
+                kept.min(readout - 2.0 * USAGE_GAP * self.scale)
+            }
+            _ => kept,
+        }
+    }
+
     /// The room the pet has: how far it can walk, and how long a line its
     /// bubble can hold wherever it stands (so a line it says always fits
     /// to its right, well short of the far end of the title bar).
     fn pet_room(&self, place: &PetPlace) -> pet::Room {
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
-        let right = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
+        let right = self.bubble_right();
         let space = right - self.bubble_left(place, place.room) - 2.0 * BUBBLE_PAD.x * self.scale;
         let line = (space / cell.max(1.0)).floor().max(0.0) as usize;
         let lines = if line < 8 {
@@ -3718,12 +3986,13 @@ impl Workspace {
             .filter(|&cols| cols > 0)?;
         let size = self.bubble_size(cols, lines.len());
         let top = self.bubble_top(size.y)?;
-        Some((
-            lines,
-            Vec2::new(self.bubble_left(&place, look.x), top),
-            size,
-            shown,
-        ))
+        let left = self.bubble_left(&place, look.x);
+        // The readout may have grown since the line was said (it says
+        // more while pointed at): the bubble gives way to it.
+        if left + size.x > self.bubble_right() + 1.0 {
+            return None;
+        }
+        Some((lines, Vec2::new(left, top), size, shown))
     }
 
     /// Whether a point is on the pet (where it is drawn, not the clear
@@ -4750,7 +5019,8 @@ impl Workspace {
             .last_swap
             .is_some_and(|at| now.duration_since(at) < SWAP_GUARD);
         match hover {
-            Hover::None => return false,
+            // The usage readout is read, not pressed.
+            Hover::None | Hover::Usage(_) => return false,
             // Near the focused window's close button but not on it: the
             // click belongs to the terminal.
             Hover::PaneCorner(id) if Some(id) == self.active => return false,
@@ -5559,7 +5829,7 @@ impl Workspace {
             return Some((
                 tag,
                 TileParams {
-                    dim: 0.45,
+                    dim: VERSION_DIM,
                     ..TileParams::plain(center.round().extend(0.0), size)
                 },
             ));
@@ -5584,7 +5854,7 @@ impl Workspace {
             TileParams {
                 radius: 4.0 * self.scale,
                 dim: match (pointed, index) {
-                    (_, VERSION_TAG) => 0.45,
+                    (_, VERSION_TAG) => VERSION_DIM,
                     (true, _) => 0.0,
                     (false, UPDATE_TAG) => 0.08,
                     (false, _) => 0.3,
@@ -5872,6 +6142,29 @@ impl Workspace {
         self.clipboard_out.take()
     }
 
+    /// The usage readout, for diagnostics: the line it shows, then what
+    /// is known of each machine. Nothing if nothing is known.
+    fn describe_usage(&self) -> Vec<String> {
+        let readings = self.usage.readings(SystemTime::now());
+        if readings.is_empty() {
+            return Vec::new();
+        }
+        let shown = match self.usage_room() {
+            None => "(not shown: no title bar)".to_owned(),
+            Some((_, room)) => match self.usage_shown(&readings, room) {
+                line if line.is_empty() => "(not shown: no room)".to_owned(),
+                line => usage::text(&line),
+            },
+        };
+        std::iter::once(format!("usage: {shown}"))
+            .chain(
+                readings
+                    .iter()
+                    .map(|reading| format!("usage of {}", usage::describe(reading))),
+            )
+            .collect()
+    }
+
     /// One line per session describing its state, for diagnostics.
     pub fn describe(&self) -> Vec<String> {
         self.slots
@@ -5954,6 +6247,7 @@ impl Workspace {
                 }
                 line
             }))
+            .chain(self.describe_usage())
             .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
             .chain(self.settings.is_some().then(|| "settings: open".to_owned()))
@@ -6098,6 +6392,59 @@ mod label_tests {
         for in_stack in [true, false] {
             let (line, chip) = read(&label_rows(&text, 80, in_stack)[0]);
             assert!(chip.is_empty() && !line.contains('$'), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_usage_readout_is_quiet_but_for_what_is_nearly_used_up() {
+        let window = |name: &str, used| usage::Gauge {
+            name: name.into(),
+            used,
+            resets_in: None,
+        };
+        let readings = [
+            usage::Reading {
+                machine: None,
+                stale: false,
+                windows: vec![window("five_hour", 85), window("seven_day", 97)],
+            },
+            usage::Reading {
+                machine: Some("ミニ".into()),
+                stale: true,
+                windows: vec![window("five_hour", 3), window("seven_day", 96)],
+            },
+        ];
+        let line = usage::line(&readings, 80);
+        let cells = usage_cells(&line);
+        // Every cell in its place, within the width the texture is given:
+        // a name in wide characters takes two cells a character.
+        let (text, _) = read(&cells);
+        assert_eq!(text, "thisMac5h85%·week97%ミニ5h3%·week96%");
+        assert!(cells.iter().all(|c| usize::from(c.x) < usage::width(&line)));
+        assert_eq!(usage::width(&line), 26 + 4 + 21);
+        let color = |c: char| cells.iter().find(|cell| cell.text == CellText::Char(c));
+        let color = |c: char| color(c).map(|cell| cell.fg).unwrap();
+        // Amber from 80%, red from 95%; everything else as quiet as the
+        // version, this Mac's name quieter, another machine's in blue.
+        assert_eq!(color('8'), [0xf0, 0xa8, 0x4a]);
+        assert_eq!(color('9'), [0xff, 0x7a, 0x5c]);
+        let version = LABEL_COLOR.map(|c| (f32::from(c) * (1.0 - VERSION_DIM)).round() as u8);
+        assert_eq!(color('·'), version);
+        assert!(color('M') < version);
+        let lit = |ink| usage_color(ink, false);
+        let remote = lit(usage::Ink::Remote);
+        assert!(remote[2] > remote[0] && remote[2] > version[2]);
+        // A machine not heard from lately is dimmer in every colour.
+        assert_eq!(color('ミ'), usage_color(usage::Ink::Remote, true));
+        for ink in [
+            usage::Ink::Quiet,
+            usage::Ink::Here,
+            usage::Ink::Remote,
+            usage::Ink::High,
+            usage::Ink::Full,
+        ] {
+            let (lit, dim) = (lit(ink), usage_color(ink, true));
+            assert!(lit.iter().zip(dim).all(|(lit, dim)| dim < *lit), "{ink:?}");
         }
     }
 }

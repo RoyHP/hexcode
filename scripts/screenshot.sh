@@ -59,9 +59,18 @@ case "$name-$id" in
   billing-api-*) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium ;;
   *) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high ;;
 esac
+# How much of the plan is used, and when the two windows reset: the same
+# for every session on one Mac. The other Mac has an account of its own.
+case "$name" in
+  billing-api) five=3; week=71 ;;
+  *) five=20; week=52 ;;
+esac
+now=$(date +%s)
+five_at=$((now + 7800))
+week_at=$((now + 273600))
 report() {
-  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":20}},"prompt_cache":{"ttl":"1h"}}' \
-    "$id" "$title" "$model" "$effort" "$ctx" "$PWD" | sh -c "$cmd" >/dev/null 2>&1 || true
+  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"prompt_cache":{"ttl":"1h"}}' \
+    "$id" "$title" "$model" "$effort" "$ctx" "$PWD" "$five" "$five_at" "$week" "$week_at" | sh -c "$cmd" >/dev/null 2>&1 || true
 }
 b=$(printf '\033[1m'); d=$(printf '\033[2m'); x=$(printf '\033[0m')
 g=$(printf '\033[38;5;114m'); o=$(printf '\033[38;5;215m')

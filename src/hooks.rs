@@ -67,6 +67,55 @@ pub struct StatusInfo {
     pub billing: Option<Billing>,
     /// Whether remote control is on, once the session has said either way.
     pub rc: Option<bool>,
+    /// How much of the account's usage windows is used: none for a session
+    /// that has yet to have an answer, or is not on a subscription.
+    pub limits: Vec<Limit>,
+}
+
+/// One of an account's usage windows, as a session reported it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Limit {
+    /// What Claude Code calls it: `five_hour`, `seven_day`.
+    pub name: String,
+    /// How much of it is used, in percent.
+    pub used: u8,
+    /// How long until it resets, in seconds from when the report was made.
+    pub resets_in: Option<u64>,
+}
+
+impl Limit {
+    /// Read the windows of a report. It comes from another program, and
+    /// for a remote session from another machine: whatever is out of
+    /// bounds is left out or brought within them.
+    fn list(payload: &Value) -> Vec<Self> {
+        let Some(limits) = payload.get("limits").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut list: Vec<Self> = Vec::new();
+        for limit in limits {
+            let name = limit.get("name").and_then(Value::as_str);
+            let used = limit.get("used").and_then(Value::as_f64);
+            let (Some(name), Some(used)) = (name, used) else {
+                continue;
+            };
+            if !protocol::limit_name_ok(name) {
+                continue;
+            }
+            list.push(Self {
+                name: name.to_owned(),
+                used: used.clamp(0.0, 100.0).round() as u8,
+                resets_in: limit
+                    .get("resets_in")
+                    .and_then(Value::as_f64)
+                    .map(|v| v.clamp(0.0, protocol::LIMIT_RESET_MAX as f64) as u64),
+            });
+        }
+        // In the order they are shown, each said once (the first time).
+        list.sort_by(|a, b| protocol::limit_rank(&a.name).cmp(&protocol::limit_rank(&b.name)));
+        list.dedup_by(|later, first| later.name == first.name);
+        list.truncate(protocol::LIMITS_MOST);
+        list
+    }
 }
 
 /// How a session's usage is paid for.
@@ -101,6 +150,7 @@ impl StatusInfo {
                 _ => None,
             },
             rc: payload.get("rc").and_then(Value::as_bool),
+            limits: Limit::list(payload),
         }
     }
 }
@@ -310,7 +360,7 @@ mod tests {
     #[test]
     fn reads_a_status_update() {
         let msg = br#"4
-{"hook_event_name":"StatusLine","session_id":"abc","session_name":"Fix it","model":"Fable 5.2","effort":"high","context":5.4,"cost":0.4122,"cache_left":3000,"dir":"/w","project":"~/w","billing":"credits","rc":true}"#;
+{"hook_event_name":"StatusLine","session_id":"abc","session_name":"Fix it","model":"Fable 5.2","effort":"high","context":5.4,"cost":0.4122,"cache_left":3000,"dir":"/w","project":"~/w","billing":"credits","rc":true,"limits":[{"name":"seven_day","used":51.6,"resets_in":400000},{"name":"five_hour","used":20.0}]}"#;
         let event = HookEvent::parse(msg).unwrap();
         assert_eq!(event.claude_session.as_deref(), Some("abc"));
         assert_eq!(
@@ -326,8 +376,69 @@ mod tests {
                 project: Some("~/w".into()),
                 billing: Some(Billing::Credits),
                 rc: Some(true),
+                limits: vec![
+                    Limit {
+                        name: "five_hour".into(),
+                        used: 20,
+                        resets_in: None,
+                    },
+                    Limit {
+                        name: "seven_day".into(),
+                        used: 52,
+                        resets_in: Some(400_000),
+                    },
+                ],
             })
         );
+    }
+
+    #[test]
+    fn usage_windows_are_read_within_bounds() {
+        let limits = |limits: &str| -> Vec<Limit> {
+            let msg = format!(r#"{{"hook_event_name":"StatusLine","limits":{limits}}}"#);
+            let event = HookEvent::from_payload(1, msg.as_bytes()).unwrap();
+            event.status.unwrap().limits
+        };
+        // Not a list, or a list of other things: no windows.
+        for none in ["null", "{}", "7", r#"[1,"a",null,{}]"#, r#"[{"name":"x"}]"#] {
+            assert_eq!(limits(none), [], "{none}");
+        }
+        // Figures are brought into range, and names that are not plain,
+        // or said twice, are left out.
+        let long = "w".repeat(protocol::LIMIT_NAME_MAX + 1);
+        let read = limits(&format!(
+            r#"[{{"name":"b","used":1e300,"resets_in":1e300}},
+                {{"name":"a","used":-3,"resets_in":-9}},
+                {{"name":"a","used":50}},
+                {{"name":"{long}","used":50}},
+                {{"name":"a\u0007b","used":50}},
+                {{"name":"a b","used":50}},
+                {{"name":7,"used":50}},
+                {{"name":"c","used":"50"}}]"#
+        ));
+        let window = |name: &str, used, resets_in| Limit {
+            name: name.into(),
+            used,
+            resets_in,
+        };
+        assert_eq!(
+            read,
+            [
+                window("a", 0, Some(0)),
+                window("b", 100, Some(protocol::LIMIT_RESET_MAX)),
+            ]
+        );
+        // However many are sent, only so many are kept, the two everyone
+        // has first.
+        let many: String = (0..1000)
+            .map(|i| format!(r#"{{"name":"w{i:04}","used":{}}},"#, i % 100))
+            .collect();
+        let read = limits(&format!(
+            r#"[{many}{{"name":"seven_day","used":52}},{{"name":"five_hour","used":20}}]"#
+        ));
+        assert_eq!(read.len(), protocol::LIMITS_MOST);
+        assert_eq!(read[0], window("five_hour", 20, None));
+        assert_eq!(read[1], window("seven_day", 52, None));
     }
 
     #[test]

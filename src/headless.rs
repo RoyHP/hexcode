@@ -12,10 +12,12 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde_json::json;
 
 use crate::{
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
+    protocol::STATUS_EVENT,
     session::{Key, KeyAction, KeyInput, Mods, MouseButton},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
@@ -172,6 +174,50 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     .split_once(':')
                     .ok_or_else(|| anyhow!("age:<session>:<secs>"))?;
                 workspace.backdate(session.parse()?, Duration::from_secs_f32(secs.parse()?));
+            }
+            "limits" => {
+                // limits:<session>:<window>=<percent>[@<seconds to its
+                // reset>],…[:<seconds ago>] has the session report those
+                // usage windows, as Claude Code does for a subscription
+                // (none at all, as it does before its first answer). They
+                // are read as a report from the status-line helper is, so
+                // whatever is out of bounds is treated as it would be.
+                let mut parts = arg.splitn(3, ':');
+                let session = parts
+                    .next()
+                    .unwrap_or("")
+                    .parse()
+                    .context("limits session")?;
+                let windows = parts
+                    .next()
+                    .ok_or_else(|| anyhow!("limits needs windows"))?;
+                let limits = windows
+                    .split(',')
+                    .filter(|window| !window.is_empty())
+                    .map(|window| {
+                        let (name, used) = window
+                            .split_once('=')
+                            .ok_or_else(|| anyhow!("limits:<session>:<window>=<percent>,…"))?;
+                        let (used, left) = match used.split_once('@') {
+                            Some((used, left)) => (used, Some(left.parse::<f64>()?)),
+                            None => (used, None),
+                        };
+                        Ok(json!({ "name": name, "used": used.parse::<f64>()?, "resets_in": left }))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let report = json!({ "hook_event_name": STATUS_EVENT, "limits": limits });
+                let limits = HookEvent::from_payload(session, report.to_string().as_bytes())
+                    .and_then(|event| event.status)
+                    .map(|status| status.limits)
+                    .unwrap_or_default();
+                let ago = parts
+                    .next()
+                    .map(str::parse::<u64>)
+                    .transpose()?
+                    .unwrap_or(0);
+                if !workspace.report_limits(session, limits, Duration::from_secs(ago)) {
+                    bail!("limits: no session {session}");
+                }
             }
             "activate" => workspace.activate(arg.parse()?),
             // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it

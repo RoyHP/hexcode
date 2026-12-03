@@ -66,6 +66,13 @@ that.
 - **Labels that say something.** Each session shows its title, how full its
   context window is, its model and effort, and its cost when it is not
   covered by your plan.
+- **Shows how much of your plan is used.** At the top right: the share of
+  your Claude subscription's five-hour and weekly limits used so far, for
+  your Mac and for each remote Mac (which may be on another account),
+  without logging in to it. For subscriptions only, and as fresh as the
+  last reply a session on that Mac received; there is no figure for each
+  model, as Claude Code reports none.
+  [More in the guide](docs/guide.md#plan-usage).
 - **A small pet.** Pixel, a pixel creature above the stack, breathes,
   naps when you are away, cheers when a session finishes, and now and then
   says a short line. Turn it off in Settings.

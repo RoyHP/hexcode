@@ -101,6 +101,7 @@ yourself still runs and shows as before. Sessions that are not Claude
 | `src/launcher.rs`, `src/picker.rs`, `src/machines.rs`, `src/browser.rs` | The new-session panel; the prompt picker; the machines view; the browser of past conversations |
 | `src/config.rs`, `src/dirs.rs`, `src/history.rs` | The config file; finding recent directories and repositories; reading Claude Code's past conversations |
 | `src/state.rs` | The open sessions, remembered between runs |
+| `src/usage.rs` | How much of each machine's subscription is used, and the readout of it |
 | `src/update.rs` | Finding, checking and installing newer versions of the app |
 | `packaging/`, `scripts/` | The app bundle: name and identifier, icon, Info.plist, entitlements; building, signing, notarizing and publishing it |
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
