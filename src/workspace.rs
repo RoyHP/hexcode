@@ -65,6 +65,8 @@ const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// Tiles lower than this, in points, are labels and buttons, which snow
 /// keeps clear of.
 const SNOWLESS_HEIGHT: f32 = 40.0;
+/// The fewest cells a heading may be left with for a star to go before it.
+const STARRED_HEADING_CELLS: f32 = 9.0;
 /// The star of a project that is a favorite.
 const STAR_GOLD: [u8; 3] = [0xf5, 0xc5, 0x42];
 const BACKGROUND: [u8; 3] = [11, 12, 15];
@@ -2556,24 +2558,54 @@ impl Workspace {
     }
 
     /// How far a heading's name is set in, to leave room for its star.
+    /// In a column too narrow for both (a very large font), the name
+    /// matters more: there is no star, and no room is left for one.
     fn heading_inset(&self) -> f32 {
-        (self.layout.heading_h * 1.1).round()
+        let inset = (self.layout.heading_h * 1.1).round();
+        let cell = self.term.cell_metrics().width as f32 * self.layout.heading_scale;
+        if cell > 0.0 && (self.layout.preview_w - inset) / cell >= STARRED_HEADING_CELLS {
+            inset
+        } else {
+            0.0
+        }
+    }
+
+    /// A project as a favorite, if it can be one: it is in a folder with a
+    /// whole path, on this Mac or on a machine that is saved. A machine is
+    /// known by where it is as well as by its name, so that a session
+    /// opened before its machine was renamed still belongs to it.
+    fn favorite_of(&self, project: &ProjectKey) -> Option<Favorite> {
+        let machines = &self.options.config.machines;
+        let machine = match &project.machine {
+            None => None,
+            Some(machine) => Some(
+                machines
+                    .iter()
+                    .find(|m| *m == machine)
+                    .or_else(|| machines.iter().find(|m| m.host == machine.host))?
+                    .name
+                    .as_str(),
+            ),
+        };
+        let favorite = Favorite::new(machine, &project.dir);
+        favorite.problem().is_none().then_some(favorite)
     }
 
     /// Whether a project is one of the favorites.
     fn is_favorite(&self, project: &ProjectKey) -> bool {
-        let machine = project.machine.as_ref().map(|m| m.name.as_str());
-        self.options
-            .config
-            .favorites
-            .iter()
-            .any(|favorite| favorite.is(machine, &project.dir))
+        self.favorite_of(project)
+            .is_some_and(|favorite| self.options.config.favorites.contains(&favorite))
     }
 
     /// The star before a project's heading: an outline, filled in gold
     /// once the project is a favorite.
     fn heading_star_params(&self, index: usize, settled: bool) -> Option<TileParams> {
         let heading = self.headings.get(index)?;
+        // No star where there is no room for one, or nothing it could do.
+        if self.heading_inset() == 0.0 {
+            return None;
+        }
+        self.favorite_of(&heading.key)?;
         let side = self.layout.heading_h;
         let y = if settled {
             heading.y.target().y
@@ -2603,11 +2635,9 @@ impl Workspace {
             return;
         };
         let _ = self.reload_config();
-        let machine = project.machine.as_ref().map(|m| m.name.as_str());
-        let now = Favorite::new(machine, &project.dir);
-        if now.problem().is_some() {
+        let Some(now) = self.favorite_of(&project).map(Favorite::settled) else {
             return;
-        }
+        };
         let was = self.options.config.favorites.contains(&now);
         let change = if was {
             Change::Favorite {

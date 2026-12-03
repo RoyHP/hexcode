@@ -508,7 +508,13 @@ impl Settings {
                 (first, String::new())
             }
             Section::Favorites => {
-                let favorite = Favorite::new(Some(&second), &first);
+                // This Mac is no machine, said or left unsaid.
+                let second = if second.eq_ignore_ascii_case("this mac") {
+                    String::new()
+                } else {
+                    second
+                };
+                let favorite = Favorite::new(Some(&second), &first).settled();
                 if let Some(problem) = favorite.problem() {
                     return Err((problem.to_owned(), Item::First));
                 }
@@ -1303,6 +1309,11 @@ mod tests {
             assert_eq!(enter(&mut s), Action::None, "{folder}");
             assert!(text_of(&s.frame()).contains(why), "{folder}: {why}");
         }
+        // "This Mac" for the machine is the same as none.
+        let form = s.form.as_mut().unwrap();
+        (form.first, form.second) = (" ~/repos/app ".into(), "this mac".into());
+        assert_eq!(enter(&mut s), Action::None);
+        assert!(text_of(&s.frame()).contains("already a favorite"));
         let form = s.form.as_mut().unwrap();
         (form.first, form.second) = ("~/srv/".into(), "mini".into());
         let srv = Favorite::new(Some("mini"), "~/srv");

@@ -32,10 +32,7 @@ impl Favorite {
     /// A favorite as it is kept: however the folder was written, one
     /// folder is one favorite.
     pub fn new(machine: Option<&str>, dir: &str) -> Self {
-        let machine = machine
-            .map(str::trim)
-            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("this mac"));
-        let dir = dir.trim();
+        let machine = machine.filter(|name| !name.is_empty());
         let dir = match machine {
             // Only the other machine knows where its home is.
             Some(_) => dir.to_owned(),
@@ -52,6 +49,19 @@ impl Favorite {
         }
     }
 
+    /// The same favorite by the name its folder really has, when it is on
+    /// this Mac and can be found: a folder reached through a link, or
+    /// written in other capitals, is still that folder. This is how a
+    /// favorite is kept, since it is how a session's folder is known.
+    pub fn settled(mut self) -> Self {
+        if self.machine.is_none()
+            && let Ok(real) = expand_path(&self.dir).canonicalize()
+        {
+            self.dir = Self::new(None, &display_path(&real)).dir;
+        }
+        self
+    }
+
     /// As it is written in the file: a folder on this Mac is just its
     /// path.
     fn to_json(&self) -> Value {
@@ -61,15 +71,37 @@ impl Favorite {
         }
     }
 
+    /// Write it where an entry of the file is. An entry may hold more than
+    /// this version knows of, which is left as it was.
+    fn write_over(&self, old: &mut Value) {
+        let Some(entry) = old.as_object_mut() else {
+            *old = self.to_json();
+            return;
+        };
+        entry.insert("dir".into(), json!(self.dir));
+        match &self.machine {
+            Some(machine) => {
+                entry.insert("machine".into(), json!(machine));
+            }
+            None => {
+                entry.remove("machine");
+            }
+        }
+    }
+
     fn from_json(value: &Value) -> Option<Self> {
         let (machine, dir) = match value {
             Value::String(dir) => (None, dir.as_str()),
             other => (
-                other.get("machine").and_then(Value::as_str),
+                match other.get("machine") {
+                    None | Some(Value::Null) => None,
+                    // A machine that is not a name is nothing to go by.
+                    Some(name) => Some(name.as_str()?),
+                },
                 other.get("dir").and_then(Value::as_str)?,
             ),
         };
-        let favorite = Self::new(machine, dir);
+        let favorite = Self::new(machine, dir).settled();
         favorite.problem().is_none().then_some(favorite)
     }
 
@@ -149,7 +181,9 @@ pub fn machine_problem(
     if crate::session::text_cells(name) > 24 {
         return Some(("Keep the name to 24 characters".to_owned(), true));
     }
-    if taken(name) || name == "This Mac" {
+    // (In any capitals: it is also what a favorite's machine may be given
+    // as, to mean this one.)
+    if taken(name) || name.eq_ignore_ascii_case("this mac") {
         return Some((format!("There is already a machine called {name}"), true));
     }
     if host.is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace) {
@@ -387,17 +421,17 @@ impl Config {
             Change::Favorite { was, now } => edit(path, "favorites", |list| {
                 let is_old =
                     |v: &Value| was.is_some() && Favorite::from_json(v).as_ref() == was.as_ref();
-                match now {
-                    // Taken away, however many times it was written.
-                    None => list.retain(|v| !is_old(v)),
-                    Some(now) => replace(list, is_old, Some(now.to_json()), |old, now| {
-                        // An entry on another machine may hold more than
-                        // is being changed; one on this Mac is its path.
-                        match (old.as_object_mut(), now) {
-                            (Some(old), Value::Object(now)) => old.extend(now),
-                            (_, now) => *old = now,
-                        }
-                    }),
+                // However many times it was written it is one favorite:
+                // the first is the one changed, and the others go.
+                let mut met = false;
+                list.retain(|v| !is_old(v) || !std::mem::replace(&mut met, true));
+                match (list.iter().position(is_old), now) {
+                    (Some(at), Some(now)) => now.write_over(&mut list[at]),
+                    (Some(at), None) => {
+                        list.remove(at);
+                    }
+                    (None, Some(now)) => list.push(now.to_json()),
+                    (None, None) => {}
                 }
             }),
             Change::Root { was, now } => edit(path, "repo_roots", |list| {
@@ -784,7 +818,14 @@ mod tests {
         assert!(!config.favorites[2].is(None, "~/srv"));
         // On another machine a path is kept as it was written.
         assert_eq!(Favorite::new(Some("mini"), &whole).dir, whole);
-        assert_eq!(Favorite::new(Some(" This Mac "), "/").machine, None);
+        assert_eq!(Favorite::new(Some(""), "/").machine, None);
+        // A machine that is not a name, or a folder that is not text, is
+        // not a favorite; nor is one taken for another by its spaces.
+        let odd = Config::from_json(&json!({
+            "favorites": [{ "machine": 5, "dir": "~/odd" }, { "machine": null, "dir": "~/fine " }],
+        }));
+        assert_eq!(odd.favorites, [Favorite::new(None, "~/fine ")]);
+        assert!(machine_problem("this mac", "h", |_| false).is_some());
         assert_eq!(Favorite::new(None, "/").dir, "/");
     }
 
@@ -832,6 +873,55 @@ mod tests {
             json!([{ "machine": "mini", "dir": "~/www", "note": "kept" }, "not a path"])
         );
         assert_eq!(kept["snow"], false);
+        // Changed where it is written twice: one is left, and what else
+        // its entry held is kept, even when it moves to this Mac.
+        fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "favorites": [{ "dir": "~/repos/app", "note": "kept" }, "~/x", whole],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        Config::save(
+            &path,
+            &Change::Favorite {
+                was: Some(app.clone()),
+                now: Some(Favorite::new(None, "~/repos/site")),
+            },
+        )
+        .unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            kept["favorites"],
+            json!([{ "dir": "~/repos/site", "note": "kept" }, "~/x"])
+        );
+        fs::write(
+            &path,
+            r#"{"favorites": [{"machine": "mini", "dir": "~/srv", "note": "kept"}]}"#,
+        )
+        .unwrap();
+        Config::save(
+            &path,
+            &Change::Favorite {
+                was: Some(Favorite::new(Some("mini"), "~/srv")),
+                now: Some(Favorite::new(None, "~/srv")),
+            },
+        )
+        .unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            kept["favorites"],
+            json!([{ "dir": "~/srv", "note": "kept" }])
+        );
+
+        // A folder reached through a link is the folder it leads to.
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+        let linked = Favorite::new(None, &dir.join("link").display().to_string()).settled();
+        let straight = Favorite::new(None, &real.canonicalize().unwrap().display().to_string());
+        assert_eq!(linked, straight);
         // Added to a file that has no list of them yet.
         fs::write(&path, "{}").unwrap();
         Config::save(

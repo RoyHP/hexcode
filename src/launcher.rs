@@ -683,20 +683,25 @@ impl Launcher {
     /// rather than as a path.
     fn filter(&self) -> Option<String> {
         // With nothing listed (still loading, or the machine could not be
-        // asked) there is nothing to search: what is typed is a path.
+        // asked) there is nothing of the machine's to search: what is
+        // typed is a path, unless a favorite goes with it.
         self.listing()?;
+        self.search()
+    }
+
+    /// What is typed, when it reads as a few letters to look for rather
+    /// than as a path. The favorites are searched by it whatever the
+    /// machine has said.
+    fn search(&self) -> Option<String> {
         let text = self.dir.trim();
         let is_path = text.starts_with('/') || text.starts_with('~') || text.contains('/');
         (!self.pristine && !text.is_empty() && !is_path).then(|| text.to_lowercase())
     }
 
     /// Offer these favorites first. Those on a machine that is not listed
-    /// cannot be started in, and are left out.
+    /// cannot be started in, and are not shown.
     pub fn with_favorites(mut self, favorites: Vec<Favorite>) -> Self {
-        self.favorites = favorites
-            .into_iter()
-            .filter(|favorite| self.machine_of(favorite).is_some())
-            .collect();
+        self.favorites = favorites;
         self
     }
 
@@ -715,10 +720,11 @@ impl Launcher {
     /// The favorites that go with what is typed, and how many of them
     /// there is no room to show.
     fn favorites(&self) -> (Vec<Favorite>, usize) {
-        let filter = self.filter();
+        let filter = self.search();
         let matching: Vec<&Favorite> = self
             .favorites
             .iter()
+            .filter(|favorite| self.machine_of(favorite).is_some())
             .filter(|favorite| {
                 filter.as_ref().is_none_or(|f| {
                     favorite.dir.to_lowercase().contains(f)
@@ -1000,7 +1006,7 @@ impl Launcher {
     /// A favorite on another machine is taken only when nothing on this
     /// one matches.
     fn best_match(&self) -> Option<Item> {
-        self.filter()?;
+        self.search()?;
         let favorites = self.favorites().0;
         let here = |favorite: &Favorite| self.machine_of(favorite) == Some(self.machine);
         if let Some(at) = favorites.iter().position(here) {
@@ -1028,11 +1034,14 @@ impl Launcher {
         if let Some(dir) = self.item_dir(self.focus) {
             return Ok(dir);
         }
-        if self.filter().is_some() {
-            return self
-                .best_match()
-                .and_then(|item| self.item_dir(item))
-                .ok_or_else(|| format!("Nothing matches \"{}\"", self.dir.trim()));
+        if self.search().is_some() {
+            if let Some(dir) = self.best_match().and_then(|item| self.item_dir(item)) {
+                return Ok(dir);
+            }
+            // With nothing listed to search, what is typed is a path.
+            if self.filter().is_some() {
+                return Err(format!("Nothing matches \"{}\"", self.dir.trim()));
+            }
         }
         // A path typed part of the way: the match that is marked.
         if self.takes_match()
@@ -1783,7 +1792,7 @@ impl Launcher {
                     }
                 }
                 // (A search that found a favorite has found something.)
-                let found = self.filter().is_some() && !favorites.is_empty();
+                let found = self.search().is_some() && !favorites.is_empty();
                 if recents.is_empty() && repos.is_empty() && !found {
                     c.heading("Recent");
                     c.row();
@@ -2196,6 +2205,61 @@ mod tests {
         let mut l = launcher().with_favorites(favorites());
         l.text("min");
         assert_eq!(l.key(&press(Key::Enter)), remote("~/srv/site"));
+    }
+
+    #[test]
+    fn favorites_are_searched_whatever_the_machine_has_said() {
+        // The machine has not answered (or cannot): its favorite is still
+        // found by a few letters, and started in where it is.
+        let mut l = launcher().with_favorites(vec![
+            Favorite::new(Some("mini"), "~/srv/site"),
+            Favorite::new(None, "/sbin"),
+            Favorite::new(None, "/usr/lib"),
+        ]);
+        l.activate(Item::Machine(1));
+        l.text("srv");
+        let text = all_text(&mut l);
+        assert!(
+            text.contains("~/srv/site") && !text.contains("/sbin"),
+            "{text}"
+        );
+        assert_eq!(l.best_match(), Some(Item::Favorite(0)));
+        // What the focus is on stays what it was when the answer comes.
+        l.key(&press(Key::U).with_ctrl());
+        l.text("s");
+        l.focus = Item::Favorite(1);
+        let before = l.item_dir(l.focus);
+        l.set_listing(&machines().remove(0), Err("no answer".into()));
+        assert_eq!(
+            (l.item_dir(l.focus), before),
+            (Some("/sbin".into()), Some("/sbin".into()))
+        );
+        l.key(&press(Key::U).with_ctrl());
+        l.text("srv");
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Remote { dir, .. }) => assert_eq!(dir, "~/srv/site"),
+            other => panic!("expected a session on the other machine, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_removed_machine_takes_its_favorites_out_of_the_panel() {
+        let mut l = launcher().with_favorites(vec![Favorite::new(Some("mini"), "/usr/lib")]);
+        l.activate(Item::Machine(1));
+        assert_eq!(
+            l.activate(Item::RemoveMachine),
+            Action::RemoveMachine("mini".into())
+        );
+        l.text("lib");
+        assert!(!all_text(&mut l).contains("mini"));
+        assert_ne!(l.best_match(), Some(Item::Favorite(0)));
+        // One added in the panel has its favorites from then on.
+        let mut l = Launcher::new(Vec::new(), Listing::default(), None, Choices::default())
+            .with_favorites(vec![Favorite::new(Some("mini"), "~/srv")]);
+        assert!(!all_text(&mut l).contains("~/srv"));
+        l.machines = machines();
+        l.known.push(Known::Loading);
+        assert!(all_text(&mut l).contains("~/srv"));
     }
 
     #[test]
