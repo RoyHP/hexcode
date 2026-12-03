@@ -32,8 +32,7 @@ says what its session needs:
 A session's own turn can end while subagents it started are still running
 in the background. While a session has subagents running, its preview
 carries a small orange marker in its bottom-left corner with their number
-(`2 agents`; on a shrunken preview the number alone, then a dot, and
-nothing where too little of the preview shows), and the number is said
+(`2 agents`; on a shrunken preview the number alone, then a dot), and the number is said
 after the title in its labels where there is room. If the session is
 awaiting input meanwhile, its green aura is dimmer and steady and the
 preview's edge is orange: you can type to it, but it will carry on by

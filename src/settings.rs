@@ -118,7 +118,7 @@ enum Item {
     Cancel,
     /// Whether it snows: on or off.
     Snow,
-    /// Whether the pet lives at the foot of the stack: on or off.
+    /// Whether the pet lives above the stack: on or off.
     Pet,
     EditFile,
 }

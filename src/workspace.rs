@@ -1745,7 +1745,10 @@ fn unix_now() -> u64 {
 /// Whether a session's event ended a turn: it was working, and now waits
 /// for the user with no question open.
 fn ended_turn(was: Status, tracker: &Tracker) -> bool {
-    was == Status::Working && tracker.status() == Status::Awaiting && !tracker.asking()
+    was == Status::Working
+        && tracker.status() == Status::Awaiting
+        && !tracker.asking()
+        && !tracker.waiting_on_agents()
 }
 
 /// What the pointer is over.
@@ -3309,9 +3312,8 @@ impl Workspace {
     }
 
     /// Where that marker goes: inside the preview's bottom-left corner.
-    /// The close button is at the top right, the bar of a session on
-    /// screen is outside the left edge, and the bottom of a preview is
-    /// the part that still shows when the one above slides over it.
+    /// The close button is at the top right, and the bar of a session on
+    /// screen is outside the left edge.
     fn agents_mark_params<'a>(
         &self,
         slot: &'a Slot,
@@ -3617,7 +3619,12 @@ impl Workspace {
         (0..self.stack.len())
             .filter(|&index| self.edge_beyond(index) == Some(edge))
             .filter_map(|index| {
-                let rank = self.slot(self.stack[index])?.tracker.rank(now);
+                let tracker = &self.slot(self.stack[index])?.tracker;
+                // One whose subagents work on is at work, not waiting.
+                let rank = match tracker.rank(now) {
+                    0 if tracker.waiting_on_agents() => 1,
+                    rank => rank,
+                };
                 (rank < 2).then_some((index, rank))
             })
             .collect()
@@ -3755,6 +3762,11 @@ impl Workspace {
             })
             .collect();
 
+        // The pet's bubble lies over whatever it reaches, and the pet over
+        // the reach of the buttons beside it: they are asked first.
+        if let Some(pet) = self.pet_at(point) {
+            return pet;
+        }
         // Buttons win over what they sit on: close buttons, then the tags.
         for (id, slot, pose, _) in &panes {
             if point.distance(self.close_center(slot, *pose, true)) <= r {
@@ -3866,9 +3878,6 @@ impl Workspace {
             &Scene::corners(self.viewport, &self.new_button_params()),
         ) {
             return Hover::NewButton;
-        }
-        if let Some(pet) = self.pet_at(point) {
-            return pet;
         }
         // Last, as it is only read: whatever can be clicked comes first.
         if let Some(index) = self.usage_at(point) {
@@ -4574,7 +4583,7 @@ impl Workspace {
                 intensity = 0.8;
                 animated = false;
                 sooner(now + COUNTDOWN_INTERVAL);
-            } else if intensity > 0.0 && slot.tracker.waiting_on_agents() {
+            } else if intensity > 0.0 && slot.tracker.waiting_on_agents() && !hidden {
                 // Steady too, around a session whose subagents work on.
                 sooner(now + COUNTDOWN_INTERVAL);
             }
@@ -4971,6 +4980,11 @@ impl Workspace {
         let view = self.pet.as_ref()?;
         let place = self.pet_place()?;
         let look = view.life.look();
+        // Its time stands still while the window is not in use or a panel
+        // is open: nothing it said then is left lying over the window.
+        if !self.window_focused || self.panel_open() {
+            return None;
+        }
         let (text, shown) = look.bubble?;
         let room = self.pet_room(&place);
         let lines = pet::wrap(text, room.line.max(8));
@@ -4989,7 +5003,8 @@ impl Workspace {
     fn pet_at(&self, point: Vec2) -> Option<Hover> {
         let view = self.pet.as_ref()?;
         let place = self.pet_place()?;
-        if let Some((_, at, size, _)) = self.pet_bubble()
+        if let Some((_, at, size, shown)) = self.pet_bubble()
+            && shown > 0.2
             && point.cmpge(at).all()
             && point.cmplt(at + size).all()
         {
@@ -5067,12 +5082,18 @@ impl Workspace {
     /// What the sessions are doing, for the pet.
     fn pet_world(&self, now: Instant) -> pet::World {
         let live = || self.slots.iter().filter(|slot| !slot.exited);
-        let status = |status: Status| move |slot: &&Slot| slot.tracker.status() == status;
+        // A session whose subagents work on is at work, not waiting.
+        let working = |slot: &&Slot| {
+            slot.tracker.status() == Status::Working || slot.tracker.waiting_on_agents()
+        };
+        let waiting = |slot: &&Slot| {
+            slot.tracker.status() == Status::Awaiting && !slot.tracker.waiting_on_agents()
+        };
         pet::World {
             sessions: live().count(),
-            working: live().filter(status(Status::Working)).count(),
+            working: live().filter(working).count(),
             waiting: live()
-                .filter(status(Status::Awaiting))
+                .filter(waiting)
                 .map(|slot| now.saturating_duration_since(slot.tracker.since()))
                 .max(),
         }
@@ -6108,6 +6129,11 @@ impl Workspace {
             };
             return;
         }
+        // A double click on the title bar is one with a panel open too
+        // (the first click of it closes the panel, where it can be closed).
+        if pressed && button == MouseButton::Left && self.panel_open() {
+            self.title_pressed();
+        }
         if self.browser.is_some() {
             if pressed && button == MouseButton::Left {
                 // The second click of a double click lands on a list that
@@ -6814,7 +6840,12 @@ impl Workspace {
     /// here, so a double click is not seen by the system's own handling.)
     fn title_pressed(&mut self) -> bool {
         let at = self.mouse;
-        let empty = matches!(self.hover_at(at), Hover::None | Hover::Usage(_));
+        // With a panel open, whatever of the title bar is clear of it.
+        let empty = if self.panel_open() {
+            self.launcher_cell(at).is_none()
+        } else {
+            matches!(self.hover_at(at), Hover::None | Hover::Usage(_))
+        };
         if !(empty && self.mouse_inside && (0.0..self.top_inset).contains(&at.y)) {
             self.title_press = None;
             return false;

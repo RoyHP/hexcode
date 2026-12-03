@@ -120,6 +120,10 @@ fn clipboard_text() -> String {
 /// System Settings, which is to fill the screen (and to go back, the
 /// second time) unless they chose to minimize or to do nothing.
 fn title_double_click(window: &Window) {
+    // A window that fills the screen already has no title bar to speak of.
+    if window.fullscreen().is_some() {
+        return;
+    }
     let chosen = Command::new("/usr/bin/defaults")
         .args(["read", "-g", "AppleActionOnDoubleClick"])
         .output()

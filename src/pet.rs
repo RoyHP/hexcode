@@ -1,4 +1,4 @@
-//! A small pixel creature that lives at the foot of the stack. Most of the
+//! A small pixel creature that lives above the stack. Most of the
 //! time it stands there breathing. Now and then it blinks, looks about,
 //! walks a few steps, sits, yawns, naps when the app has been left alone,
 //! and says a short line. It reacts to being clicked and to what the

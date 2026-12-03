@@ -146,7 +146,7 @@ pub enum Change {
     },
     /// Whether it snows.
     Snow(bool),
-    /// Whether the pet lives at the foot of the stack.
+    /// Whether the pet lives above the stack.
     Pet(bool),
 }
 
@@ -204,7 +204,7 @@ pub struct Config {
     pub favorites: Vec<Favorite>,
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
-    /// Whether the small pixel pet lives at the foot of the stack.
+    /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
 }
 
