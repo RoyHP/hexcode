@@ -57,6 +57,13 @@ fn parse_mods(spec: &str) -> Result<Mods> {
 
 /// Parse a key like `shift+enter` or `ctrl+c`.
 fn parse_key(spec: &str) -> Result<KeyInput> {
+    // `:repeat` or `:release` after the key: the press held, or let go.
+    let (spec, action) = match spec.split_once(':') {
+        None => (spec, KeyAction::Press),
+        Some((spec, "repeat")) => (spec, KeyAction::Repeat),
+        Some((spec, "release")) => (spec, KeyAction::Release),
+        Some((_, other)) => bail!("a key is pressed, or :repeat or :release, not '{other}'"),
+    };
     let (held, name) = spec.rsplit_once('+').unwrap_or(("", spec));
     let mods = parse_mods(held)?;
     let (key, ch) = match name {
@@ -88,8 +95,9 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
     Ok(KeyInput {
         key,
         mods,
-        action: KeyAction::Press,
-        text,
+        action,
+        // (Letting a key go types nothing.)
+        text: text.filter(|_| action != KeyAction::Release),
         unshifted: ch,
         consumed_mods: if shifted && ch.is_some_and(|c| c.is_alphabetic()) {
             Mods::SHIFT
@@ -187,6 +195,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "wait" => run_for(&mut workspace, Duration::from_millis(arg.parse()?))?,
             "text" => workspace.text(arg),
             "paste" => workspace.paste(arg),
+            "find" => workspace.find(arg),
             "key" => {
                 let input = parse_key(arg)?;
                 if workspace.key(&input) == KeyOutcome::Quit {

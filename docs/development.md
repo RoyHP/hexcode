@@ -96,6 +96,7 @@ yourself still runs and shows as before. Sessions that are not Claude
 | --- | --- |
 | `src/pty.rs`, `src/session.rs` | Child process, terminal state, input, selection |
 | `src/links.rs` | Links: finding them in a terminal's text, which targets may be opened, what a click on one means |
+| `src/search.rs` | Find in the terminal: how text is matched, which cells a match covers, stepping, the find bar's field and what it says (reading the terminal and keeping the current match is in `src/session.rs`) |
 | `src/font.rs`, `src/sprite.rs` | Glyph rasterisation; drawn box and block characters |
 | `src/gpu/` | Glyph atlas, terminal-to-texture renderer, 3D scene compositor |
 | `src/stage.rs` | Status tracking, layout, animation |
@@ -114,8 +115,8 @@ yourself still runs and shows as before. Sessions that are not Claude
 
 ## Testing
 
-`cargo test` covers the status, layout, animation, panel, protocol and
-box-drawing logic. Rendering and terminal behaviour are checked offscreen:
+`cargo test` covers the status, layout, animation, panel, protocol, search
+and box-drawing logic. Rendering and terminal behaviour are checked offscreen:
 
 ```sh
 hexcode --headless --exec 'printf "hello\n"; sleep 5' \
@@ -140,3 +141,19 @@ connection and its reconnecting exactly as it does with a real one.
 `frames:MS` runs for that long as the window does (a frame when something
 arrives, moves or is due, and none in between) and says how many frames
 were drawn, which is what a state costs to show.
+
+`find:TEXT` looks for TEXT in the focused window as if it had been typed
+into the find bar (`find:` alone closes the bar), and `key:` steps drive
+the bar as the keyboard does; `key:escape:repeat` and `key:escape:release`
+are the same key held and let go. While the bar is open `dump` has a
+`search:` line (the query; `scope=scrollback` or `scope=screen`; how many
+matches; the current one, counted from the newest, and the row and column
+it starts at from the top of scrollback; the rows on screen; how many
+stretches are highlighted there and the first few as `row:from-to`, the
+current match's starred) and a `search bar:` line (what the bar says,
+where it is and where its buttons are, in points, for `click:`). The
+highlights are drawn over the window rather than into the terminal's
+picture, so `texture:` does not show them and `shot:` does. `dump` also
+has a `frame:` line: whether the last frame asked for another at once
+(`animating`), and otherwise how long after it the next is due (`wake`),
+which is how to check that something open and idle costs no frames.

@@ -272,6 +272,65 @@ opens its links on this one.
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
 
+### Search
+
+Cmd+F opens a find bar in the top right corner of the focused window. Type,
+and every place the text occurs is lit in yellow, in everything the
+terminal holds: what is on screen and all of its scrollback. The bar says
+how many there are (`41 matches`).
+
+Enter goes to a match: the newest one on screen or, if none is there, the
+nearest above. It is lit in orange, and the bar says which it is, counted
+from the newest (`3 of 41`). Enter again goes to the one before it, and so
+on back; after the oldest comes the newest again. Shift+Enter goes the
+other way. Cmd+G and Cmd+Shift+G do the same, as do the up and down arrow
+keys and the arrows on the bar. What you are looking at moves only when you
+step, and then only if the match is not already on screen, or is under the
+bar.
+
+Esc closes the bar; so do Cmd+W and the cross on it. While the bar is open
+it has the keyboard: what you type, paste (one line of it) or compose goes
+into it, and none of it reaches the session, Esc included. Nor do keys
+pressed with Ctrl: to interrupt a program with Ctrl+C, close the bar
+first. Cmd+F again selects what is in the bar, so that typing replaces it;
+Cmd+Backspace empties it. Cmd+E looks for the text selected in the
+terminal. The other
+Cmd shortcuts do what they always do, and so does the mouse: links open
+with a click, and text can be selected (what is selected shows through the
+highlights). The next time the bar is opened it offers what was last
+looked for, and Cmd+G with the bar closed opens it and goes straight to a
+match.
+
+Matching is literal: there are no patterns. Capital and small letters from
+A to Z count as the same (`needle` finds `Needle`); anything else has to be
+the same, character for character, so an `é` typed as one character does
+not find an `e` followed by a combining accent. A match may run from the
+end of one row onto the next where the terminal wrapped a long line, but
+not over a line break: a program that breaks its own lines, as Claude Code
+does with a long paragraph, has made separate lines of them. Blanks at the
+end of a line are not found. At most the newest 100,000 matches are
+counted (`100000+ matches`), and the bar takes 256 characters.
+
+As the program prints, the highlights are right in every frame, the count
+catches up within a tenth of a second, and the match you went to stays the
+same match, renumbered as newer ones arrive. It stays the same one when
+the window changes width and the text is wrapped anew. When its text is
+cleared away, written over, or falls out of the scrollback, no match is
+the current one until you step again.
+
+The search belongs to the session in the focused window. Showing another
+session there, moving focus to the other window with Cmd+O, or closing the
+session ends it, and so does a window too narrow to hold the bar. The
+previews in the stack are never highlighted.
+
+A full-screen program (an editor, a pager, Claude Code when it draws the
+whole screen itself) keeps no scrollback in the terminal, so there is only
+what is on screen to search: the bar then says `screen only`. For a Claude
+Code session it adds a line naming Claude Code's own search of the
+conversation (Ctrl+O, then `/`); that search is Claude Code's, not
+HexCode's. When such a program starts or ends while the bar is open, the
+search starts again in what is now there.
+
 ## Sessions on other machines
 
 A session can run on another Mac reached over SSH (key-based login). Its
@@ -381,6 +440,9 @@ Enter, so it can be added to what you are already writing. Type to search;
 | Cmd+R | Past conversations by project, to resume one |
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
 | Cmd+C / Cmd+V | Copy the selection / paste |
+| Cmd+F | Find in the terminal (see [Search](#search)) |
+| Cmd+G / Cmd+Shift+G | Go to the match before / after |
+| Cmd+E | Find the selected text |
 
 ## Updates
 
@@ -472,8 +534,8 @@ Planned, in rough order:
 
 - **Notifications when a session starts waiting**: a macOS notification and
   Dock badge while the app is in the background.
-- **Search and file paths**: Cmd+F in scrollback; opening a file path by
-  clicking it, as links to web addresses already are.
+- **File paths**: opening a file path by clicking it, as links to web
+  addresses already are.
 
 Also missing: input-method preedit display, and image paste into sessions on
 other machines.

@@ -28,9 +28,11 @@ use crate::{
     protocol::{self, RemoteSpec},
     pty::{SpawnSpec, Waker},
     remote::{self, LinkState, Machine, RemoteLink},
+    search::{self, Needle},
     session::{
-        Cell, CellText, Frame, Grid, Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton,
-        MouseInput, Session, SessionId, UnderlineStyle, cell_flags, char_cells,
+        Cell, CellText, Cursor, CursorShape, Frame, Grid, Key, KeyAction, KeyInput, Mods,
+        MouseAction, MouseButton, MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
+        char_cells, is_modifier,
     },
     settings::{self, Settings},
     snow,
@@ -163,6 +165,10 @@ const TITLE_BUTTONS: f32 = 92.0;
 const USAGE_GAP: f32 = 8.0;
 /// How often the time to a reset is brought up to date while it is shown.
 const USAGE_INTERVAL: Duration = Duration::from_secs(60);
+/// The find bar keeps this far, in points, from the top and the sides of
+/// the window it is in; and there is this much around its words.
+const FIND_INSET: f32 = 6.0;
+const FIND_PAD: f32 = 5.0;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -1457,6 +1463,22 @@ fn session_name(launch: &Launch) -> String {
     }
 }
 
+/// The find bar, while it is open. It belongs to the session in the
+/// focused window and has the keyboard; when another session takes that
+/// window's place, or focus goes to the other window, the search is over.
+struct Find {
+    session: SessionId,
+    input: search::Input,
+    /// The bar as it was last drawn, and the picture of it.
+    bar: Option<(search::Bar, TermSurface, TileGpu)>,
+    /// The highlights: a picture of their own, the size of the terminal's
+    /// and see-through but for them, drawn over the window alone. (The
+    /// preview in the stack is the terminal's picture, and stays as the
+    /// program drew it.) And whether there are any in it.
+    marks: Option<(TermSurface, TileGpu)>,
+    marked: bool,
+}
+
 pub struct Workspace {
     gpu: Gpu,
     term: TermRenderer,
@@ -1494,6 +1516,8 @@ pub struct Workspace {
     next_id: SessionId,
     epoch: Instant,
     last_frame: Option<Instant>,
+    /// What the last frame said about the next one, for diagnostics.
+    last_info: Option<FrameInfo>,
     mouse: Vec2,
     mods: Mods,
     /// A button press was forwarded to the active session and its release
@@ -1576,6 +1600,13 @@ pub struct Workspace {
     /// Where the link pointed at really goes, shown in a corner of the
     /// terminal when its text says something else.
     link_note: Option<Label>,
+    /// The find bar, while it is open, and what was last looked for.
+    find: Option<Find>,
+    find_last: String,
+    /// The keys that went down in the find bar and have not come up yet.
+    /// They come up in nobody's hands, wherever the bar has got to by
+    /// then: the session never heard that they went down.
+    find_held: Vec<Key>,
     /// The key whose press closed a panel. While it is still held, its
     /// repeats belong to nobody: without this, holding Enter to start a
     /// session would also press Enter in it.
@@ -2003,6 +2034,8 @@ enum Hover {
     Usage(usize),
     /// The marker at the top (0) or bottom (1) edge of a scrolled stack.
     EdgeMark(usize),
+    /// The find bar: its field or one of its buttons.
+    Find(search::Part),
 }
 
 /// Take in an event from a session, which happened at `at`: what it says
@@ -2142,6 +2175,7 @@ impl Workspace {
             next_id: 1,
             epoch: Instant::now(),
             last_frame: None,
+            last_info: None,
             mouse: Vec2::ZERO,
             mods: Mods::empty(),
             mouse_captured: false,
@@ -2183,6 +2217,9 @@ impl Workspace {
             focused_at: None,
             links_out: Vec::new(),
             link_note: None,
+            find: None,
+            find_last: String::new(),
+            find_held: Vec::new(),
             swallow: None,
             launcher_gpu: None,
             launcher_dirty: false,
@@ -2534,6 +2571,7 @@ impl Workspace {
         if let Some(slot) = self.slot_mut(id) {
             slot.session.set_focused(focused);
         }
+        self.find_follow();
     }
 
     /// Switch between one full-size window and two side by side.
@@ -2772,6 +2810,7 @@ impl Workspace {
             }
         }
         self.fill_second();
+        self.find_follow();
     }
 
     /// Take in an event from a session. Returns whether anything on
@@ -3113,6 +3152,10 @@ impl Workspace {
         self.launcher_gpu = None;
         self.tags = Default::default();
         self.readout.label = None;
+        if let Some(find) = &mut self.find {
+            find.bar = None;
+            find.marks = None;
+        }
         for heading in &mut self.headings {
             heading.label = None;
         }
@@ -4158,6 +4201,10 @@ impl Workspace {
         if let Some(pet) = self.pet_at(point) {
             return pet;
         }
+        // The find bar lies over the window it is in.
+        if let Some(part) = self.find_at(point) {
+            return Hover::Find(part);
+        }
         // Buttons win over what they sit on: close buttons, then the tags.
         for (id, slot, pose, _) in &panes {
             if point.distance(self.close_center(slot, *pose, true)) <= r {
@@ -4925,6 +4972,7 @@ impl Workspace {
             .map_or(0.0, |t| now.duration_since(t).as_secs_f32());
         self.last_frame = Some(now);
         let clock = now.duration_since(self.epoch).as_secs_f32();
+        self.find_follow();
 
         // A session that turned out to belong to another project moves
         // under that project's heading.
@@ -5139,6 +5187,15 @@ impl Workspace {
             }
         }
 
+        // What is being looked for is looked for again in what has been
+        // printed since, now or in a moment.
+        if let Some(find) = &self.find
+            && let Some(slot) = self.slots.iter_mut().find(|s| s.session.id == find.session)
+            && let Some(at) = slot.session.search_tick(now)
+        {
+            sooner(at);
+        }
+
         // Redraw terminal textures whose content changed.
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let atlas_before = self.term.atlas_generation();
@@ -5182,6 +5239,7 @@ impl Workspace {
         }
         self.count_edge_marks(now);
         self.draw_labels(&mut encoder);
+        self.draw_find(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
         if self.term.atlas_generation() != atlas_before {
@@ -5199,6 +5257,10 @@ impl Workspace {
                 mark.label = None;
             }
             self.link_note = None;
+            if let Some(find) = &mut self.find {
+                find.bar = None;
+                find.marks = None;
+            }
             for slot in &mut self.slots {
                 slot.session.invalidate();
                 slot.label = None;
@@ -5321,7 +5383,26 @@ impl Workspace {
             if up && let Some((label, params)) = self.pane_label_params(slot, pose) {
                 tiles.push((&label.tile, params));
             }
-            tiles.push((&slot.pane_tile, self.tile_params(slot, pose, true)));
+            let window = self.tile_params(slot, pose, true);
+            tiles.push((&slot.pane_tile, window));
+            // What was found is lit over the window, and goes where it
+            // goes.
+            if up
+                && let Some(find) = &self.find
+                && find.session == slot.session.id
+                && find.marked
+                && let Some((marks, tile)) = &find.marks
+                && marks.has_content()
+            {
+                tiles.push((
+                    tile,
+                    TileParams {
+                        radius: window.radius,
+                        dim: window.dim,
+                        ..TileParams::plain(window.center, window.size)
+                    },
+                ));
+            }
             // Over a window whose connection is down, and under whatever
             // window lies over that one.
             if let Some(UnlinkedPane { sign, note }) = self.unlinked_pane_params(slot, pose) {
@@ -5340,6 +5421,11 @@ impl Workspace {
         if let Some((readout, params)) = self.usage_params() {
             tiles.push((&readout.tile, params));
         }
+        if let Some((bar, params)) = self.find_params() {
+            tiles.push((bar, params));
+        }
+        // (Over the bar, if it reaches it: where a link goes is said for
+        // as long as the link is pointed at, and must be readable.)
         if let Some((note, params)) = self.link_note_params() {
             tiles.push((&note.tile, params));
         }
@@ -5360,7 +5446,8 @@ impl Workspace {
             | Hover::Pet
             | Hover::PetBubble
             | Hover::Usage(_)
-            | Hover::EdgeMark(_) => (None, false, false),
+            | Hover::EdgeMark(_)
+            | Hover::Find(_) => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
             && let Some(pose) = if pane {
@@ -5412,10 +5499,12 @@ impl Workspace {
         if !self.slots.iter().zip(&hidden).all(pictured) {
             sooner(now + Duration::from_millis(16));
         }
-        Ok(FrameInfo {
+        let info = FrameInfo {
             animating,
             deadline,
-        })
+        };
+        self.last_info = Some(info);
+        Ok(info)
     }
 
     // ---- the pet -------------------------------------------------------
@@ -6152,10 +6241,33 @@ impl Workspace {
                 _ => return KeyOutcome::Handled,
             }
         }
+        // A key that went down in the find bar: letting it go is no news
+        // to anyone, and held on after the bar has closed (Escape, which
+        // interrupts Claude; Enter) it types nothing.
+        if let Some(held) = self.find_held.iter().position(|key| *key == input.key) {
+            match input.action {
+                // Down again: it came up while nobody was looking.
+                KeyAction::Press => {
+                    self.find_held.swap_remove(held);
+                }
+                KeyAction::Release => {
+                    self.find_held.swap_remove(held);
+                    return KeyOutcome::Handled;
+                }
+                _ if self.find.is_none() => return KeyOutcome::Handled,
+                _ => {}
+            }
+        }
         if self.panel_open() {
             let outcome = self.panel_key(input);
             if !self.panel_open() && input.action == KeyAction::Press {
                 self.swallow = Some(input.key);
+            }
+            return outcome;
+        }
+        if let Some(outcome) = self.find_key(input) {
+            if input.action == KeyAction::Press && !self.find_held.contains(&input.key) {
+                self.find_held.push(input.key);
             }
             return outcome;
         }
@@ -6305,6 +6417,9 @@ impl Workspace {
                 Key::M => self.open_machines(),
                 Key::R => self.open_browser(None),
                 Key::Comma => self.open_settings(),
+                Key::F => self.find_open(),
+                Key::G => self.find_again(!shift),
+                Key::E => self.find_selection(),
                 Key::D => self.toggle_split(),
                 Key::O => self.focus_other(),
                 Key::T => self.new_session_like_active(true),
@@ -6443,6 +6558,9 @@ impl Workspace {
             self.launcher_dirty = true;
             return;
         }
+        if self.find_typed(text) {
+            return;
+        }
         if let Some(slot) = self.active_slot_mut() {
             slot.session.text(text);
         }
@@ -6479,9 +6597,485 @@ impl Workspace {
             self.launcher_dirty = true;
             return;
         }
+        // Something to look for: the bar takes one line of it.
+        if self.find_typed(text) {
+            return;
+        }
         if let Some(slot) = self.active_slot_mut() {
             slot.session.paste(text);
         }
+    }
+
+    // ---- find ------------------------------------------------------------
+
+    /// The bar goes with its session: once that is no longer the one in
+    /// the focused window, or is gone, the search is over. So it is when
+    /// the window has no room for a bar at all: one that cannot be seen
+    /// must not go on taking what is typed.
+    fn find_follow(&mut self) {
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|find| Some(find.session) != self.active || !self.find_room())
+        {
+            self.find_close();
+        }
+    }
+
+    /// Whether the focused window is wide enough for a find bar.
+    fn find_room(&self) -> bool {
+        self.find_grid(&search::Status::default(), 1).is_some()
+    }
+
+    fn find_close(&mut self) {
+        let Some(find) = self.find.take() else {
+            return;
+        };
+        self.find_remember(find.input.text());
+        if let Some(slot) = self.slot_mut(find.session) {
+            slot.session.search_set(None);
+        }
+        if matches!(self.hover, Hover::Find(_)) {
+            self.hover = Hover::None;
+        }
+    }
+
+    /// What was looked for is what the bar offers the next time it is
+    /// opened: what it said when it was closed or a match was gone to,
+    /// not every letter on the way there.
+    fn find_remember(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.find_last = text.to_owned();
+        }
+    }
+
+    /// The bar for the session in the focused window, opened if it is not
+    /// open: with what was last looked for in it, to begin with.
+    fn find_bar(&mut self) -> Option<&mut Find> {
+        self.find_follow();
+        let session = self.active?;
+        if self.find.is_none() {
+            if !self.find_room() {
+                return None;
+            }
+            let mut input = search::Input::default();
+            input.set(&self.find_last);
+            self.find = Some(Find {
+                session,
+                input,
+                bar: None,
+                marks: None,
+                marked: false,
+            });
+        }
+        self.find.as_mut()
+    }
+
+    /// Have the session look for what the bar now says.
+    fn find_apply(&mut self) {
+        let Some(find) = &self.find else { return };
+        let (session, needle) = (find.session, Needle::new(find.input.text()));
+        if let Some(slot) = self.slot_mut(session) {
+            slot.session.search_set(needle);
+        }
+    }
+
+    /// Open the find bar, or if it is open, select what is in it: either
+    /// way, what is typed next is what is looked for.
+    pub fn find_open(&mut self) {
+        if let Some(find) = self.find_bar() {
+            find.input.select_all();
+        }
+        self.find_apply();
+    }
+
+    /// Look for `text` in the focused window, as if it had been typed
+    /// into the bar; for nothing at all, close the bar.
+    pub fn find(&mut self, text: &str) {
+        if text.is_empty() {
+            self.find_close();
+            return;
+        }
+        if let Some(find) = self.find_bar() {
+            find.input.set(text);
+        }
+        self.find_apply();
+    }
+
+    /// Go to the next older match, or the next newer one.
+    fn find_step(&mut self, older: bool) {
+        let Some(find) = &self.find else { return };
+        let (session, text) = (find.session, find.input.text().to_owned());
+        self.find_remember(&text);
+        let covered = self.find_covers();
+        if let Some(slot) = self.slot_mut(session) {
+            slot.session.search_step(older, covered);
+        }
+    }
+
+    /// The part of the focused window's terminal that the find bar lies
+    /// over: so many rows at the top, from such a column on. A match gone
+    /// to is brought out from under it.
+    fn find_covers(&self) -> Option<(u16, u16)> {
+        let status = self.find_status()?;
+        let grid = self.find_grid(&status, 1)?;
+        let bar = search::bar(&self.find.as_ref()?.input, &status, grid.cols, None);
+        let size = Vec2::new(
+            f32::from(grid.cols) * grid.cell_w as f32,
+            bar.rows.len() as f32 * grid.cell_h as f32,
+        ) + 2.0 * grid.pad as f32;
+        let corner = self.find_corner(size);
+        // Where the terminal's first cell is.
+        let pose = self.active_pose();
+        let cells = self.layout.grid;
+        let origin = Vec2::new(
+            pose.x - self.layout.tile.0 / 2.0,
+            pose.y - self.layout.tile.1 / 2.0,
+        ) + Vec2::splat(cells.pad as f32);
+        let rows = ((corner.y + size.y - origin.y) / cells.cell_h.max(1) as f32).ceil();
+        let from = ((corner.x - origin.x) / cells.cell_w.max(1) as f32).floor();
+        Some((rows.max(0.0) as u16, from.max(0.0) as u16))
+    }
+
+    /// With the bar closed, look for what was last looked for and go to
+    /// the nearest match.
+    fn find_again(&mut self, older: bool) {
+        self.find_open();
+        self.find_step(older);
+    }
+
+    /// Look for the text that is selected in the focused window: one line
+    /// of it.
+    fn find_selection(&mut self) {
+        let text = self
+            .active_slot_mut()
+            .and_then(|slot| slot.session.selection_text());
+        let Some(line) = text.as_deref().and_then(|text| text.lines().next()) else {
+            return;
+        };
+        let line = line.trim().to_owned();
+        if line.is_empty() {
+            return;
+        }
+        if let Some(find) = self.find_bar() {
+            find.input.set(&line);
+            find.input.select_all();
+        }
+        self.find_apply();
+    }
+
+    /// Text for the find bar, if it is open: typed, pasted or composed.
+    /// Returns whether the bar took it.
+    fn find_typed(&mut self, text: &str) -> bool {
+        self.find_follow();
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        if find.input.insert(text) {
+            self.find_apply();
+        }
+        true
+    }
+
+    /// A key while the find bar is open. The bar has the keyboard: what
+    /// is typed is looked for, and nothing typed reaches the session.
+    /// Returns None for a shortcut that is not the bar's own, which does
+    /// what it always does.
+    fn find_key(&mut self, input: &KeyInput) -> Option<KeyOutcome> {
+        self.find_follow();
+        self.find.as_ref()?;
+        let pressed = input.action == KeyAction::Press;
+        // A key let go here went down before the bar was open (one that
+        // went down in the bar never gets this far): whoever heard it go
+        // down hears it come up.
+        if input.action == KeyAction::Release {
+            return None;
+        }
+        let shift = input.mods.contains(Mods::SHIFT);
+        if input.mods.contains(Mods::SUPER) {
+            match input.key {
+                Key::G => self.find_step(!shift),
+                Key::F | Key::A if pressed => self.find_open(),
+                Key::E if pressed => self.find_selection(),
+                // The bar is what is closed, not the session under it.
+                Key::W if pressed => self.find_close(),
+                Key::Backspace => {
+                    if self.find.as_mut().is_some_and(|find| find.input.clear()) {
+                        self.find_apply();
+                    }
+                }
+                Key::V if pressed => return Some(KeyOutcome::Paste),
+                Key::F | Key::A | Key::E | Key::W | Key::V => {}
+                _ => return None,
+            }
+            if pressed {
+                self.last_key = Some(Instant::now());
+            }
+            return Some(KeyOutcome::Handled);
+        }
+        // A key held since before the bar was open is not typing in it.
+        if is_modifier(input.key) || !(pressed || self.find_held.contains(&input.key)) {
+            return Some(KeyOutcome::Handled);
+        }
+        self.last_key = Some(Instant::now());
+        let ctrl = input.mods.contains(Mods::CTRL);
+        // Where Option is Alt, a key pressed with it is a command for the
+        // program and not something to look for.
+        let alt = input.mods.contains(Mods::ALT) && self.options.option_as_alt;
+        match input.key {
+            // (The rest of this press of Escape, its repeats and its
+            // release, is nobody's: see `key`.)
+            Key::Escape if pressed => self.find_close(),
+            Key::Escape => {}
+            Key::Enter | Key::NumpadEnter => self.find_step(!shift),
+            Key::ArrowUp => self.find_step(true),
+            Key::ArrowDown => self.find_step(false),
+            Key::Backspace => {
+                if self
+                    .find
+                    .as_mut()
+                    .is_some_and(|find| find.input.backspace())
+                {
+                    self.find_apply();
+                }
+            }
+            Key::U if ctrl => {
+                if self.find.as_mut().is_some_and(|find| find.input.clear()) {
+                    self.find_apply();
+                }
+            }
+            _ => {
+                if !ctrl
+                    && !alt
+                    && let Some(text) = &input.text
+                {
+                    self.find_typed(text);
+                }
+            }
+        }
+        Some(KeyOutcome::Handled)
+    }
+
+    /// What the find bar says beside what is looked for.
+    fn find_status(&self) -> Option<search::Status> {
+        let slot = self.slot(self.find.as_ref()?.session)?;
+        let found = slot.session.search_found();
+        Some(search::Status {
+            total: found.map(|found| (found.total, found.more)),
+            current: found.and_then(|found| found.current),
+            screen_only: slot.session.full_screen(),
+            claude: slot.is_claude(),
+        })
+    }
+
+    /// The find bar's grid: as many cells across as there is room for in
+    /// the window, up to what it needs. None in no room at all.
+    fn find_grid(&self, status: &search::Status, rows: u16) -> Option<Grid> {
+        let cell = self.term.cell_metrics();
+        let pad = (FIND_PAD * self.scale).round();
+        let taken = self.badge_radius() + 2.0 * FIND_INSET * self.scale + 2.0 * pad;
+        let room = (self.layout.tile.0 - taken) / cell.width.max(1) as f32;
+        Some(Grid {
+            cols: search::bar_cols(room.max(0.0) as usize, status)?,
+            rows,
+            cell_w: cell.width,
+            cell_h: cell.height,
+            pad: pad as u32,
+        })
+    }
+
+    /// The top-left corner of a find bar of the given size: in the top
+    /// right of the focused window, clear of the window's close button.
+    fn find_corner(&self, size: Vec2) -> Vec2 {
+        let pose = self.active_pose();
+        let tile = Vec2::new(self.layout.tile.0, self.layout.tile.1);
+        let inset = FIND_INSET * self.scale;
+        Vec2::new(
+            pose.x + tile.x / 2.0 - self.badge_radius() - inset - size.x,
+            pose.y - tile.y / 2.0 + inset,
+        )
+        .round()
+    }
+
+    /// Where the find bar is drawn.
+    fn find_params(&self) -> Option<(&TileGpu, TileParams)> {
+        let find = self.find.as_ref()?;
+        let (_, surface, tile) = find.bar.as_ref()?;
+        if Some(find.session) != self.active {
+            return None;
+        }
+        let size = Vec2::new(surface.width() as f32, surface.height() as f32);
+        let center = self.find_corner(size) + size / 2.0;
+        Some((
+            tile,
+            TileParams {
+                radius: BUBBLE_RADIUS * self.scale,
+                border_color: [1.0, 1.0, 1.0, BUBBLE_EDGE],
+                border_width: self.scale.max(1.0),
+                glow_radius: 10.0 * self.scale,
+                shadow: 0.9,
+                ..TileParams::plain(center.extend(0.0), size)
+            },
+        ))
+    }
+
+    /// Which part of the find bar a point is on.
+    fn find_at(&self, point: Vec2) -> Option<search::Part> {
+        let find = self.find.as_ref()?;
+        let (bar, surface, _) = find.bar.as_ref()?;
+        if Some(find.session) != self.active {
+            return None;
+        }
+        let size = Vec2::new(surface.width() as f32, surface.height() as f32);
+        let local = point - self.find_corner(size);
+        if !(local.cmpge(Vec2::ZERO).all() && local.cmplt(size).all()) {
+            return None;
+        }
+        let grid = surface.grid();
+        let cell = (local - Vec2::splat(grid.pad as f32))
+            / Vec2::new(grid.cell_w as f32, grid.cell_h as f32);
+        let col = cell.x.floor().clamp(0.0, f32::from(grid.cols - 1)) as u16;
+        let row = cell.y.floor().clamp(0.0, f32::from(grid.rows - 1)) as u16;
+        Some(bar.part_at(col, row))
+    }
+
+    /// Draw the find bar, if what it says has changed, and the highlights,
+    /// if they have.
+    fn draw_find(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let Some(status) = self.find_status() else {
+            return;
+        };
+        let pointed = match self.hover {
+            Hover::Find(part) => Some(part),
+            _ => None,
+        };
+        let wide = self.find_grid(&status, 1);
+        let Some(find) = &mut self.find else { return };
+        match wide {
+            None => find.bar = None,
+            Some(grid) => {
+                let bar = search::bar(&find.input, &status, grid.cols, pointed);
+                let grid = Grid {
+                    rows: bar.rows.len() as u16,
+                    ..grid
+                };
+                let same = |(drawn, surface, _): &(search::Bar, TermSurface, TileGpu)| {
+                    *drawn == bar && surface.grid() == grid
+                };
+                if !find.bar.as_ref().is_some_and(same) {
+                    let frame = Frame {
+                        rows: grid.rows,
+                        full: true,
+                        changed: (0..).zip(bar.rows.iter().cloned()).collect(),
+                        bg: search::BAR_FILL,
+                        cursor: Some(Cursor {
+                            x: bar.cursor,
+                            y: 0,
+                            shape: CursorShape::Bar,
+                            color: LABEL_COLOR,
+                        }),
+                    };
+                    // The picture is kept while it is the right size.
+                    let (mut surface, tile) = match find.bar.take() {
+                        Some((_, surface, tile)) if surface.grid() == grid => (surface, tile),
+                        _ => {
+                            let surface = self.term.create_surface(&self.gpu, grid, false);
+                            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+                            (surface, tile)
+                        }
+                    };
+                    self.term.draw(&self.gpu, encoder, &mut surface, frame);
+                    find.bar = Some((bar, surface, tile));
+                }
+            }
+        }
+        let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|slot| slot.session.id == find.session)
+        else {
+            return;
+        };
+        let grid = slot.surface.grid();
+        if !find
+            .marks
+            .as_ref()
+            .is_some_and(|(marks, _)| marks.grid() == grid)
+        {
+            let marks = self.term.create_surface(&self.gpu, grid, true);
+            let tile = self.scene.create_tile(&self.gpu, &marks.view);
+            find.marks = Some((marks, tile));
+            slot.session.invalidate_marks();
+        }
+        match (slot.session.take_marks(), &mut find.marks) {
+            (Some(frame), Some((marks, _))) => {
+                find.marked = !frame.changed.is_empty();
+                self.term.draw(&self.gpu, encoder, marks, frame);
+            }
+            // Nothing is being looked for: there is nothing to light.
+            (None, _) if slot.session.search_found().is_none() => find.marked = false,
+            _ => {}
+        }
+    }
+
+    /// The find bar, for diagnostics: the search itself, then what the
+    /// bar says, where it is and where its buttons are, in points.
+    fn describe_find(&self) -> Vec<String> {
+        let Some(find) = &self.find else {
+            return Vec::new();
+        };
+        let Some(slot) = self.slot(find.session) else {
+            return Vec::new();
+        };
+        let search = slot.session.search_describe().unwrap_or_else(|| {
+            let scope = if slot.session.full_screen() {
+                "screen"
+            } else {
+                "scrollback"
+            };
+            format!("query=\"\" scope={scope} matches=none")
+        });
+        let mut lines = vec![format!("search: session {} {search}", find.session)];
+        let status = self.find_status().unwrap_or_default();
+        let Some(grid) = self.find_grid(&status, 1) else {
+            lines.push("search bar: no room for it".to_owned());
+            return lines;
+        };
+        let bar = search::bar(&find.input, &status, grid.cols, None);
+        let pad = grid.pad as f32;
+        let size = Vec2::new(
+            f32::from(grid.cols) * grid.cell_w as f32,
+            bar.rows.len() as f32 * grid.cell_h as f32,
+        ) + 2.0 * pad;
+        let corner = self.find_corner(size);
+        let s = self.scale;
+        let said: Vec<String> = (0..bar.rows.len())
+            .map(|row| format!("{:?}", bar.text(row)))
+            .collect();
+        let mut line = format!(
+            "search bar: {} at={:.0},{:.0} size={:.0}x{:.0}",
+            said.join(" / "),
+            corner.x / s,
+            corner.y / s,
+            size.x / s,
+            size.y / s,
+        );
+        let middle = corner.y + pad + grid.cell_h as f32 / 2.0;
+        for (name, part) in [
+            ("older", search::Part::Older),
+            ("newer", search::Part::Newer),
+            ("close", search::Part::Close),
+        ] {
+            if let Some(cells) = bar.middle_of(part) {
+                let x = corner.x + pad + cells * grid.cell_w as f32;
+                line.push_str(&format!(" {name}={:.0},{:.0}", x / s, middle / s));
+            }
+        }
+        if find.input.selected() {
+            line.push_str(" (all selected)");
+        }
+        lines.push(line);
+        lines
     }
 
     /// Position within the active terminal's texture, if the pointer is on
@@ -6790,6 +7384,12 @@ impl Workspace {
                     view.life.dismiss();
                 }
             }
+            // A click on the bar is the bar's: nothing under it is
+            // clicked, and nothing selected.
+            Hover::Find(search::Part::Field) => {}
+            Hover::Find(search::Part::Older) => self.find_step(true),
+            Hover::Find(search::Part::Newer) => self.find_step(false),
+            Hover::Find(search::Part::Close) => self.find_close(),
             Hover::Stack(_) | Hover::StackClose(_) if settling => {}
             // Pressed, not yet clicked: this may be the start of a drag to
             // another place in the stack. Letting go decides.
@@ -8131,6 +8731,15 @@ impl Workspace {
                     String::new()
                 };
                 format!("link: {}{shown} cells={}", link.target, cells.join(","))
+            }))
+            .chain(self.describe_find())
+            // Whether frames are being drawn one after another, and if
+            // not, how long after the last one the next is due.
+            .chain(self.last_info.zip(self.last_frame).map(|(info, drawn)| {
+                let wake = info.deadline.map_or("none".to_owned(), |at| {
+                    format!("{}ms", at.saturating_duration_since(drawn).as_millis())
+                });
+                format!("frame: animating={} wake={wake}", info.animating)
             }))
             .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))

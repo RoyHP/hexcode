@@ -182,6 +182,7 @@ shows each machine, whether it can be reached, and if not, what to do.
 | Cmd+J | Jump to the session that has waited longest |
 | Cmd+1 … Cmd+9 | Show that session at full size |
 | Cmd+D | One window, or two side by side |
+| Cmd+F | Find in the terminal and its scrollback |
 | Cmd+R | Past conversations |
 | Cmd+P | Saved prompts |
 | Cmd+M | Remote machines |
@@ -208,8 +209,8 @@ cargo run --release
 ## Not built yet
 
 - Notifications and a Dock badge when a session starts waiting.
-- Search in the scrollback (Cmd+F), and opening file paths with a click
-  (links to web addresses do open with one).
+- Opening file paths with a click (links to web addresses do open with
+  one).
 - Showing text an input method is still composing, and pasting images into
   sessions on remote Macs.
 

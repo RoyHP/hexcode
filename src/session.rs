@@ -15,16 +15,16 @@ use anyhow::{Result, anyhow};
 use libghostty_vt::{
     RenderState, Terminal, TerminalOptions, fmt, focus, key, mouse, paste,
     render::{CellIterator, CursorVisualStyle, Dirty, RowIterator},
-    screen::{Cell as GridCell, CellContentTag, CellWide, GridRef, Screen},
+    screen::{Cell as GridCell, CellContentTag, CellWide, GridRef, Screen, TrackedGridRef},
     selection::{
-        self,
+        self, Selection,
         gesture::{DragEvent, Geometry, Gesture, PressEvent, ReleaseEvent},
     },
     style::{RgbColor, StyleColor, Underline},
     terminal::{
         ClipboardLocation, ColorScheme, ConformanceLevel, DeviceAttributeFeature, DeviceAttributes,
-        DeviceType, Mode, Point, PointCoordinate, PrimaryDeviceAttributes, ScrollViewport,
-        SecondaryDeviceAttributes, SizeReportSize, TertiaryDeviceAttributes,
+        DeviceType, Mode, Point, PointCoordinate, PointSpace, PrimaryDeviceAttributes,
+        ScrollViewport, SecondaryDeviceAttributes, SizeReportSize, TertiaryDeviceAttributes,
     },
 };
 use portable_pty::PtySize;
@@ -33,10 +33,11 @@ pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};
 pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton};
 
 use crate::{
-    links::{self, Link},
+    links::{self, Link, Span},
     protocol::Size,
     pty::{Pty, SpawnSpec, Waker},
     remote::{Chunk, LinkState, RemoteLink},
+    search::{self, Match, Needle, ViewRow},
 };
 
 /// Where a session's program runs.
@@ -105,6 +106,15 @@ const PUMP_BUDGET: usize = 2 * 1024 * 1024;
 const QUICK_EXIT: Duration = Duration::from_secs(3);
 /// Scrollback budget per session. libghostty takes this in bytes, not lines.
 const SCROLLBACK_BYTES: usize = 10 * 1024 * 1024;
+/// While something is being looked for and the program prints, the count
+/// of matches is brought up to date this often and no oftener: all the
+/// text is read again each time. (The highlights are worked out with
+/// every frame, from what is on screen.)
+const SEARCH_SETTLE: Duration = Duration::from_millis(100);
+/// How many rows of a wrapped line are read above what is on screen, to
+/// find where the line starts, and below it, to find where a match ends.
+const SEARCH_ROWS_ABOVE: usize = 256;
+const SEARCH_ROWS_BELOW: usize = 64;
 
 const DEFAULT_BG: RgbColor = RgbColor {
     r: 0x28,
@@ -331,6 +341,11 @@ struct Shared {
 pub struct Session {
     pub id: SessionId,
     backend: Backend,
+    /// What is being looked for in the terminal, while something is.
+    /// (Before the terminal, so that it goes first.)
+    search: Option<Search>,
+    /// Goes up whenever what the terminal holds may have changed.
+    content: u64,
     term: Terminal<'static, 'static>,
     render_state: RenderState<'static>,
     row_it: RowIterator<'static>,
@@ -505,6 +520,8 @@ impl Session {
             id,
             backend,
             link_state: None,
+            search: None,
+            content: 0,
             term,
             render_state: RenderState::new().map_err(e)?,
             row_it: RowIterator::new().map_err(e)?,
@@ -675,6 +692,7 @@ impl Session {
         }
         if result.changed {
             self.needs_frame = true;
+            self.content += 1;
             // The program may have redrawn what was selected.
             if self.selected_text.is_some() && self.selection_text() != self.selected_text {
                 self.clear_selection();
@@ -700,6 +718,7 @@ impl Session {
         self.backend.resize(grid);
         self.needs_frame = true;
         self.force_full = true;
+        self.content += 1;
     }
 
     /// Ask for every row in the next frame (e.g. after the renderer lost its
@@ -707,6 +726,7 @@ impl Session {
     pub fn invalidate(&mut self) {
         self.needs_frame = true;
         self.force_full = true;
+        self.invalidate_marks();
     }
 
     /// Collect what changed since the last frame.
@@ -782,11 +802,19 @@ impl Session {
             .pointer_link
             .as_ref()
             .map_or(&[][..], |link| &link.spans);
-        if full || dirty == Dirty::Partial {
+        // While something is looked for, what is selected in each row is
+        // noted too: a selection shows through the highlights.
+        let marking = self.search.is_some();
+        let mut selected_cols: Vec<Option<(u16, u16)>> = Vec::new();
+        if full || dirty == Dirty::Partial || marking {
             let mut text = String::new();
             let mut rows = self.row_it.update(&snapshot).map_err(e)?;
             let mut y: u16 = 0;
             while let Some(row) = rows.next() {
+                if marking {
+                    let range = row.selection().ok().flatten();
+                    selected_cols.push(range.map(|range| (range.start_x, range.end_x + 1)));
+                }
                 if full || row.dirty().map_err(e)? {
                     let mut cells = Vec::new();
                     let mut cell_iter = self.cell_it.update(row).map_err(e)?;
@@ -895,6 +923,10 @@ impl Session {
             }
         }
         snapshot.set_dirty(Dirty::Clean).map_err(e)?;
+        if let Some(search) = &mut self.search {
+            let cursor = frame.cursor.map(|cursor| (cursor.x, cursor.y));
+            search.mark(&self.term, self.grid, cursor, &selected_cols, linked);
+        }
         Ok(Some(frame))
     }
 
@@ -1404,5 +1436,1054 @@ impl Session {
                 .scroll_viewport(ScrollViewport::Delta(lines as isize));
             self.needs_frame = true;
         }
+    }
+}
+
+// ---- find ---------------------------------------------------------------
+
+fn screen_point(x: u16, row: usize) -> Point {
+    Point::Screen(PointCoordinate { x, y: row as u32 })
+}
+
+/// The row at the top of what is on screen, counted from the top of
+/// scrollback, and how many rows are on screen.
+fn viewport(term: &Terminal<'_, '_>) -> (usize, usize) {
+    term.scrollbar()
+        .map_or((0, 0), |bar| (bar.offset as usize, bar.len as usize))
+}
+
+fn wrapped_at(term: &Terminal<'_, '_>, row: usize) -> bool {
+    term.grid_ref(screen_point(0, row))
+        .and_then(|at| at.row())
+        .and_then(|row| row.is_wrapped())
+        .unwrap_or(false)
+}
+
+/// Whether a cell holds nothing at all: no text, and no part of a wide
+/// character either.
+fn blank_at(term: &Terminal<'_, '_>, x: u16, row: usize) -> bool {
+    term.grid_ref(screen_point(x, row))
+        .and_then(|at| at.cell())
+        .is_ok_and(|cell| {
+            !cell.has_text().unwrap_or(false)
+                && !matches!(
+                    cell.wide(),
+                    Ok(CellWide::SpacerTail | CellWide::SpacerHead | CellWide::Wide)
+                )
+        })
+}
+
+/// A row of the screen that is up (counted from the top of its
+/// scrollback) as the highlighter reads it, cell by cell. None if there is
+/// no such row.
+fn read_row(term: &Terminal<'_, '_>, cols: u16, row: usize) -> Option<ViewRow> {
+    let mut view = ViewRow::default();
+    let mut buf = ['\0'; 16];
+    for x in 0..cols {
+        let at = term.grid_ref(screen_point(x, row)).ok()?;
+        if x == 0 {
+            view.wrapped = at.row().and_then(|row| row.is_wrapped()).unwrap_or(false);
+        }
+        let cell = at.cell().ok()?;
+        let width = match cell.wide() {
+            Ok(CellWide::SpacerTail | CellWide::SpacerHead) => continue,
+            Ok(CellWide::Wide) => 2,
+            _ => 1,
+        };
+        if !cell.has_text().unwrap_or(false) {
+            view.push(' ', x, 1);
+            continue;
+        }
+        match at.graphemes(&mut buf) {
+            Ok(len) => buf[..len].iter().for_each(|c| view.push(*c, x, width)),
+            // More characters in one cell than there was room for.
+            Err(libghostty_vt::Error::OutOfSpace { required }) => {
+                let mut more = vec!['\0'; required];
+                let len = at.graphemes(&mut more).unwrap_or(0);
+                more[..len].iter().for_each(|c| view.push(*c, x, width));
+            }
+            Err(_) => view.push('\u{fffd}', x, width),
+        }
+    }
+    Some(view)
+}
+
+/// Everything the screen that is up holds, scrollback and all, read in
+/// one go: reading it cell by cell would take a quarter of a second.
+#[derive(Default)]
+struct Pages {
+    /// The text of every row, a line break after each but the last, ASCII
+    /// letters lowered for searching.
+    text: String,
+    /// Where each row's text is in it. (The terminal leaves blank rows at
+    /// the end out: there may be fewer of these than rows.)
+    lines: Vec<std::ops::Range<usize>>,
+    /// Whether each row is wrapped onto the next.
+    wrapped: Vec<bool>,
+}
+
+impl Pages {
+    fn read(term: &Terminal<'_, '_>, cols: u16) -> Self {
+        let total = term.total_rows().unwrap_or(0);
+        if total == 0 || cols == 0 {
+            return Self::default();
+        }
+        let ends = term
+            .grid_ref(screen_point(0, 0))
+            .and_then(|first| Ok((first, term.grid_ref(screen_point(cols - 1, total - 1))?)));
+        let bytes = ends.and_then(|(first, last)| {
+            let all = Selection::new(first, last, false);
+            let options = selection::FormatOptions::new()
+                .with_emit_format(fmt::Format::Plain)
+                .with_unwrap(false)
+                .with_trim(false)
+                .with_selection(&all);
+            let bytes = term.format_selection_alloc(None, options)?;
+            Ok(bytes.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+        });
+        let mut text = match bytes {
+            Ok(text) => text.unwrap_or_default(),
+            Err(e) => {
+                log::warn!("could not read the terminal's text: {e}");
+                String::new()
+            }
+        };
+        search::fold(&mut text);
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for (at, byte) in text.bytes().enumerate() {
+            if byte == b'\n' {
+                lines.push(start..at);
+                start = at + 1;
+            }
+        }
+        lines.push(start..text.len());
+        lines.resize(total, 0..0);
+        let wrapped: Vec<bool> = (0..total).map(|row| wrapped_at(term, row)).collect();
+        // The terminal leaves the blank cells at the end of a row out,
+        // and in a row that is wrapped onto the next they count: they lie
+        // between its text and the next row's. (A row is wrapped when it
+        // was written to the end, as a rule; this is one whose end was
+        // rubbed out afterwards, or a window that got narrower.) Such a
+        // row is read cell by cell, as the highlighter reads it.
+        for row in (0..total).filter(|row| wrapped[*row]) {
+            if blank_at(term, cols - 1, row)
+                && let Some(view) = read_row(term, cols, row)
+            {
+                let start = text.len();
+                text.push_str(&view.text);
+                search::fold(&mut text[start..]);
+                lines[row] = start..text.len();
+            }
+        }
+        Self {
+            text,
+            lines,
+            wrapped,
+        }
+    }
+
+    fn rows(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.wrapped.iter().enumerate().map(|(row, wrapped)| {
+            let text = self
+                .lines
+                .get(row)
+                .map_or("", |line| &self.text[line.clone()]);
+            (text.trim_end_matches('\r'), *wrapped)
+        })
+    }
+}
+
+/// What is being looked for in a terminal, and what was found.
+///
+/// There are two parts to it. Every match in everything the terminal
+/// holds, for the count and for going from one to the next, comes from
+/// the terminal's whole text, read again when it has changed (and then no
+/// oftener than [`SEARCH_SETTLE`]). The highlights come from the cells on
+/// screen, read with each frame, so they are never a frame behind.
+struct Search {
+    needle: Needle,
+    pages: Pages,
+    /// What the text was read from: the session's content as it then
+    /// was, on this screen, at this time.
+    stamp: u64,
+    screen: Screen,
+    read_at: Instant,
+    /// Every match, oldest first; at most the newest [`search::MAX_MATCHES`]
+    /// of them, and whether there were more.
+    matches: Vec<Match>,
+    more: bool,
+    /// The one Enter last went to, and the cell it starts in: the
+    /// terminal keeps that up to date as text scrolls, is reflowed, or
+    /// falls out of scrollback.
+    current: Option<usize>,
+    anchor: Option<TrackedGridRef>,
+    /// The highlights on screen: the cells to draw over each row that has
+    /// any, whether they are still to be handed over for drawing, and the
+    /// stretches they make, the current match's marked.
+    marks: Vec<(u16, Vec<Cell>)>,
+    marks_dirty: bool,
+    shown: Vec<(Span, bool)>,
+}
+
+impl Search {
+    fn new(needle: Needle, now: Instant) -> Self {
+        Self {
+            needle,
+            pages: Pages::default(),
+            stamp: 0,
+            screen: Screen::Primary,
+            read_at: now,
+            matches: Vec::new(),
+            more: false,
+            current: None,
+            anchor: None,
+            marks: Vec::new(),
+            marks_dirty: true,
+            shown: Vec::new(),
+        }
+    }
+
+    /// Whether the text it has is not the text the terminal now holds.
+    fn stale(&self, term: &Terminal<'_, '_>, stamp: u64) -> bool {
+        self.stamp != stamp || term.active_screen().is_ok_and(|up| up != self.screen)
+    }
+
+    /// Find the matches again, in text read again if `reread`, and keep
+    /// the current one current.
+    fn refresh(
+        &mut self,
+        term: &mut Terminal<'_, '_>,
+        cols: u16,
+        stamp: u64,
+        reread: bool,
+        now: Instant,
+    ) {
+        let screen = term.active_screen().unwrap_or(Screen::Primary);
+        if screen != self.screen {
+            // A full-screen program came or went: this is other text
+            // altogether, and the search starts again in it.
+            self.screen = screen;
+            self.forget_current();
+        }
+        if reread {
+            self.pages = Pages::read(term, cols);
+            self.stamp = stamp;
+            self.read_at = now;
+        }
+        let was = self.was(term, cols);
+        let mut matches = search::find(&self.needle, self.pages.rows());
+        self.more = matches.len() > search::MAX_MATCHES;
+        if self.more {
+            matches.drain(..matches.len() - search::MAX_MATCHES);
+        }
+        self.matches = matches;
+        self.current = search::replace(&self.matches, was);
+        self.anchor_current(term, cols);
+    }
+
+    fn forget_current(&mut self) {
+        self.current = None;
+        self.anchor = None;
+    }
+
+    /// Where the current match is now, by the cell it started in: None
+    /// if there was none, or that cell has gone (scrolled out of what
+    /// the terminal keeps).
+    fn was(&self, term: &Terminal<'_, '_>, cols: u16) -> Option<Match> {
+        self.current?;
+        let at = self.anchor.as_ref()?.point(PointSpace::Screen).ok()??;
+        let start = read_row(term, cols, at.y as usize)?.offset_of(at.x);
+        Some(Match { row: at.y, start })
+    }
+
+    /// Have the terminal keep track of the cell the current match starts
+    /// in. If that cannot be done there is no current match.
+    fn anchor_current(&mut self, term: &mut Terminal<'_, '_>, cols: u16) {
+        let point = self
+            .current
+            .and_then(|current| self.matches.get(current))
+            .and_then(|found| {
+                let row = found.row as usize;
+                let col = read_row(term, cols, row)?.col_of(found.start)?;
+                Some(screen_point(col, row))
+            });
+        let kept = match (point, &mut self.anchor) {
+            (None, _) => false,
+            (Some(point), Some(anchor)) => anchor.set(term, point).is_ok(),
+            (Some(point), anchor @ None) => {
+                *anchor = term.track_grid_ref(point).ok();
+                anchor.is_some()
+            }
+        };
+        if !kept {
+            self.forget_current();
+        }
+    }
+
+    /// Go to the next older match, or the next newer one, and bring it
+    /// on screen if it is not there. The first step goes to the nearest
+    /// match that way from what is on screen. `covered` is the part of
+    /// the screen something lies over (the find bar): that many rows at
+    /// the top, from that column on. A match under it is not on screen.
+    fn step(
+        &mut self,
+        term: &mut Terminal<'_, '_>,
+        cols: u16,
+        older: bool,
+        covered: Option<(u16, u16)>,
+    ) {
+        let (top, len) = viewport(term);
+        let next = match self.current {
+            Some(current) if current < self.matches.len() => {
+                Some(search::next_step(self.matches.len(), current, older))
+            }
+            _ => search::first_step(&self.matches, top as u32, (top + len) as u32, older),
+        };
+        let Some(next) = next else { return };
+        self.current = Some(next);
+        self.anchor_current(term, cols);
+        let row = self.matches[next].row as usize;
+        if self.current.is_none() {
+            return;
+        }
+        let hidden = covered.is_some_and(|(rows, from)| {
+            let end = self
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.point(PointSpace::Screen).ok().flatten())
+                .map_or(cols, |at| at.x.saturating_add(self.needle.cells()));
+            row < top + usize::from(rows) && end > from
+        });
+        if hidden || !(top..top + len).contains(&row) {
+            // A third of the way down, with what led up to it above.
+            term.scroll_viewport(ScrollViewport::Row(row.saturating_sub(len / 3)));
+        }
+    }
+
+    /// Work out the highlights for what is on screen now. A cell that is
+    /// selected, or under the cursor, is left as it is.
+    fn mark(
+        &mut self,
+        term: &Terminal<'_, '_>,
+        grid: Grid,
+        cursor: Option<(u16, u16)>,
+        selected: &[Option<(u16, u16)>],
+        linked: &[Span],
+    ) {
+        let height = usize::from(grid.rows);
+        let (top, _) = viewport(term);
+        let total = term.total_rows().unwrap_or(0);
+        // The line the top row is part of may have started above it, and
+        // matches are counted from where a line starts.
+        let mut first = top;
+        while first > 0 && top - first < SEARCH_ROWS_ABOVE && wrapped_at(term, first - 1) {
+            first -= 1;
+        }
+        let mut rows: Vec<ViewRow> = (first..(top + height).min(total))
+            .map_while(|row| read_row(term, grid.cols, row))
+            .collect();
+        // A match that starts on the bottom row may end below it.
+        for _ in 0..SEARCH_ROWS_BELOW {
+            if !rows.last().is_some_and(|row| row.wrapped) {
+                break;
+            }
+            match read_row(term, grid.cols, first + rows.len()) {
+                Some(row) => rows.push(row),
+                None => break,
+            }
+        }
+        let folded: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let mut text = row.text.clone();
+                search::fold(&mut text);
+                text
+            })
+            .collect();
+        let found = search::find(
+            &self.needle,
+            folded
+                .iter()
+                .zip(&rows)
+                .map(|(text, row)| (text.as_str(), row.wrapped)),
+        );
+        // The current match is the one that starts in the cell kept track
+        // of, if that cell is on the screen that is up.
+        let current = self
+            .current
+            .and(self.anchor.as_ref())
+            .filter(|_| term.active_screen().is_ok_and(|up| up == self.screen))
+            .and_then(|anchor| anchor.point(PointSpace::Screen).ok().flatten());
+        let mut shown = Vec::new();
+        let mut marks: Vec<Vec<Cell>> = vec![Vec::new(); height];
+        for found in found {
+            let spans = search::spans(&rows, found, self.needle.chars());
+            let is_current = spans.first().zip(current).is_some_and(|(head, at)| {
+                at.x == head.start && at.y as usize == first + usize::from(head.row)
+            });
+            let bg = if is_current {
+                search::CURRENT_BG
+            } else {
+                search::MATCH_BG
+            };
+            for span in spans {
+                let view = &rows[usize::from(span.row)];
+                let Some(y) = (first + usize::from(span.row))
+                    .checked_sub(top)
+                    .filter(|y| *y < height)
+                else {
+                    continue;
+                };
+                let y = y as u16;
+                shown.push((Span { row: y, ..span }, is_current));
+                let chosen = selected.get(usize::from(y)).copied().flatten();
+                let mut at = view.offset_of(span.start) as usize;
+                while let Some(&(x, width)) = view.cells.get(at).filter(|cell| cell.0 < span.end) {
+                    // Everything the cell holds: one character as a rule.
+                    let end = at
+                        + view.cells[at..]
+                            .iter()
+                            .take_while(|cell| cell.0 == x)
+                            .count();
+                    let text: String = view.text.chars().skip(at).take(end - at).collect();
+                    at = end;
+                    let in_selection = chosen.is_some_and(|(from, to)| (from..to).contains(&x));
+                    if in_selection || cursor == Some((x, y)) {
+                        continue;
+                    }
+                    let mut chars = text.chars();
+                    let text = match (chars.next(), chars.next()) {
+                        (Some(' '), None) | (None, _) => CellText::None,
+                        (Some(c), None) => CellText::Char(c),
+                        _ => CellText::Cluster(text.as_str().into()),
+                    };
+                    let underline = if linked.iter().any(|link| link.contains(y, x)) {
+                        UnderlineStyle::Single
+                    } else {
+                        UnderlineStyle::None
+                    };
+                    marks[usize::from(y)].push(Cell {
+                        x,
+                        text,
+                        fg: search::MATCH_FG,
+                        bg: Some(bg),
+                        flags: if width == 2 { cell_flags::WIDE } else { 0 },
+                        underline,
+                        underline_color: search::MATCH_FG,
+                    });
+                }
+            }
+        }
+        let marks: Vec<(u16, Vec<Cell>)> = marks
+            .into_iter()
+            .enumerate()
+            .filter(|(_, cells)| !cells.is_empty())
+            .map(|(y, cells)| (y as u16, cells))
+            .collect();
+        self.shown = shown;
+        if marks != self.marks {
+            self.marks = marks;
+            self.marks_dirty = true;
+        }
+    }
+
+    /// The current match, counted from the newest (which is 1).
+    fn current_number(&self) -> Option<usize> {
+        self.current.map(|current| self.matches.len() - current)
+    }
+}
+
+/// What a search has found so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    /// How many matches there are, and whether there are more than that.
+    pub total: usize,
+    pub more: bool,
+    /// The current one, the newest being 1.
+    pub current: Option<usize>,
+}
+
+impl Session {
+    /// Look for something in the terminal, or for something else, or
+    /// (`None`) stop looking. Looking for something else starts again
+    /// with no match the current one.
+    pub fn search_set(&mut self, needle: Option<Needle>) {
+        let now = Instant::now();
+        let cols = self.grid.cols;
+        match (needle, &mut self.search) {
+            (None, None) => return,
+            (None, search) => *search = None,
+            (Some(needle), Some(search)) => {
+                if search.needle == needle {
+                    return;
+                }
+                search.needle = needle;
+                search.forget_current();
+                // What was lit was lit for something else. (The frame
+                // that lights the new may be a while coming: a program
+                // can hold the screen while it draws.)
+                search.marks.clear();
+                search.shown.clear();
+                search.marks_dirty = true;
+                let reread = search.stale(&self.term, self.content);
+                search.refresh(&mut self.term, cols, self.content, reread, now);
+            }
+            (Some(needle), search @ None) => {
+                let mut new = Search::new(needle, now);
+                new.refresh(&mut self.term, cols, self.content, true, now);
+                *search = Some(new);
+            }
+        }
+        self.needs_frame = true;
+    }
+
+    /// Bring the search up to date with what the program has printed
+    /// since, if it is time to. Returns when to ask again, if the text
+    /// has changed and it is not yet time.
+    pub fn search_tick(&mut self, now: Instant) -> Option<Instant> {
+        let search = self.search.as_mut()?;
+        if !search.stale(&self.term, self.content) {
+            return None;
+        }
+        // Another screen is not waited for: nothing found is on it.
+        let switched = self
+            .term
+            .active_screen()
+            .is_ok_and(|up| up != search.screen);
+        let due = search.read_at + SEARCH_SETTLE;
+        if !switched && now < due {
+            return Some(due);
+        }
+        search.refresh(&mut self.term, self.grid.cols, self.content, true, now);
+        self.needs_frame = true;
+        None
+    }
+
+    /// Go to the next older match, or the next newer one. `covered`: the
+    /// rows at the top of the terminal, and the column from which, that
+    /// something lies over.
+    pub fn search_step(&mut self, older: bool, covered: Option<(u16, u16)>) {
+        let Some(search) = &mut self.search else {
+            return;
+        };
+        let cols = self.grid.cols;
+        // Stepping goes by what is there now, not by what was a moment ago.
+        if search.stale(&self.term, self.content) {
+            search.refresh(&mut self.term, cols, self.content, true, Instant::now());
+        }
+        search.step(&mut self.term, cols, older, covered);
+        self.needs_frame = true;
+    }
+
+    /// What the search has found, if something is being looked for.
+    pub fn search_found(&self) -> Option<Found> {
+        self.search.as_ref().map(|search| Found {
+            total: search.matches.len(),
+            more: search.more,
+            current: search.current_number(),
+        })
+    }
+
+    /// Whether a full-screen program has the terminal: then there is only
+    /// what is on screen, and no scrollback to search.
+    pub fn full_screen(&self) -> bool {
+        self.term
+            .active_screen()
+            .is_ok_and(|up| up == Screen::Alternate)
+    }
+
+    /// The highlights to draw over the terminal, if they have changed
+    /// since they were last taken: a frame of their own, every row that
+    /// has any in it. They are not part of the terminal's own picture, so
+    /// that the preview in the stack, which is that picture, stays clean.
+    pub fn take_marks(&mut self) -> Option<Frame> {
+        let search = self.search.as_mut().filter(|search| search.marks_dirty)?;
+        search.marks_dirty = false;
+        Some(Frame {
+            rows: self.grid.rows,
+            full: true,
+            changed: search.marks.clone(),
+            bg: rgb(DEFAULT_BG),
+            cursor: None,
+        })
+    }
+
+    /// Have the highlights handed over again (their picture was lost).
+    pub fn invalidate_marks(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.marks_dirty = true;
+        }
+    }
+
+    /// The search, for diagnostics: what is looked for, where, how many
+    /// there are, the current one (counted from the newest, and its row
+    /// and column from the top of scrollback), the rows on screen, and
+    /// the cells highlighted there (`row:from-to`, the current one's
+    /// starred).
+    pub fn search_describe(&self) -> Option<String> {
+        let search = self.search.as_ref()?;
+        let (top, len) = viewport(&self.term);
+        let scope = if self.full_screen() {
+            "screen"
+        } else {
+            "scrollback"
+        };
+        let total = format!(
+            "{}{}",
+            search.matches.len(),
+            if search.more { "+" } else { "" }
+        );
+        let current = search.current_number().map_or("none".to_owned(), |number| {
+            let at = search
+                .anchor
+                .as_ref()
+                .and_then(|anchor| anchor.point(PointSpace::Screen).ok().flatten())
+                .map_or("?".to_owned(), |at| format!("{}:{}", at.y, at.x));
+            format!("{number}/{total} at={at}")
+        });
+        // The first few, and the current one's wherever they are.
+        const LISTED: usize = 12;
+        let shown: Vec<String> = search
+            .shown
+            .iter()
+            .enumerate()
+            .filter(|(at, (_, current))| *at < LISTED || *current)
+            .map(|(_, (span, current))| {
+                let star = if *current { "*" } else { "" };
+                format!("{}:{}-{}{star}", span.row, span.start, span.end)
+            })
+            .collect();
+        Some(format!(
+            "query={:?} scope={scope} matches={total} current={current} viewport={top}..{} \
+             shown={} [{}]",
+            search.needle.text(),
+            (top + len).saturating_sub(1),
+            search.shown.len(),
+            shown.join(","),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal(cols: u16, rows: u16) -> Terminal<'static, 'static> {
+        let mut term = Terminal::new(TerminalOptions {
+            cols,
+            rows,
+            max_scrollback: 1 << 20,
+        })
+        .unwrap();
+        term.resize(cols, rows, 8, 16).unwrap();
+        term
+    }
+
+    fn grid(cols: u16, rows: u16) -> Grid {
+        Grid {
+            cols,
+            rows,
+            cell_w: 8,
+            cell_h: 16,
+            pad: 0,
+        }
+    }
+
+    fn looking(term: &mut Terminal<'_, '_>, cols: u16, text: &str) -> Search {
+        let now = Instant::now();
+        let mut search = Search::new(Needle::new(text).unwrap(), now);
+        search.refresh(term, cols, 1, true, now);
+        search
+    }
+
+    /// The match Enter last went to: its row and column from the top of
+    /// scrollback.
+    fn current(search: &Search) -> Option<(u32, u16)> {
+        search.current?;
+        let at = search.anchor.as_ref()?.point(PointSpace::Screen).ok()??;
+        Some((at.y, at.x))
+    }
+
+    fn marked(search: &mut Search, term: &Terminal<'_, '_>, cols: u16, rows: u16) -> Vec<String> {
+        search.mark(term, grid(cols, rows), None, &[], &[]);
+        search
+            .shown
+            .iter()
+            .map(|(span, current)| {
+                let star = if *current { "*" } else { "" };
+                format!("{}:{}-{}{star}", span.row, span.start, span.end)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_text_read_in_one_go_is_the_text_in_the_cells() {
+        let mut term = terminal(20, 6);
+        term.vt_write(b"plain\r\n");
+        term.vt_write("a line long enough to be wrapped onto the next row\r\n".as_bytes());
+        term.vt_write("wide 日本語 and e\u{301} and 👍🏽 and 🇯🇵 here\r\n".as_bytes());
+        // A wrapped row whose end was rubbed out afterwards.
+        term.vt_write(b"0123456789012345678901234\x1b[A\x1b[10G\x1b[K\x1b[B\r\n");
+        term.vt_write(b"\ttabbed\tover\r\n\r\n\r\nlast");
+        for n in 0..40 {
+            term.vt_write(format!("row {n} of the scrollback Needle\r\n").as_bytes());
+        }
+        let pages = Pages::read(&term, 20);
+        let total = term.total_rows().unwrap();
+        assert_eq!(pages.wrapped.len(), total);
+        assert!(total > 40);
+        assert!(agree(&term, 20) >= 3);
+    }
+
+    /// Check that every row reads the same in one go as cell by cell (a
+    /// row wrapped onto the next to the last cell, any other but for the
+    /// blanks at its end), and say how many rows are wrapped.
+    fn agree(term: &Terminal<'_, '_>, cols: u16) -> usize {
+        let pages = Pages::read(term, cols);
+        assert_eq!(pages.wrapped.len(), term.total_rows().unwrap());
+        let mut wrapped = 0;
+        for (row, (text, wraps)) in pages.rows().enumerate() {
+            let view = read_row(term, cols, row).unwrap();
+            let mut cells = view.text.clone();
+            search::fold(&mut cells);
+            assert_eq!(wraps, view.wrapped, "row {row}");
+            if wraps {
+                assert_eq!(text, cells, "row {row}");
+            } else {
+                assert_eq!(text.trim_end(), cells.trim_end(), "row {row}");
+            }
+            wrapped += usize::from(wraps);
+        }
+        wrapped
+    }
+
+    #[test]
+    fn a_wrapped_row_with_its_end_rubbed_out_is_read_as_it_is_lit() {
+        let mut term = terminal(20, 6);
+        // Written to the end and on, then the first row erased and
+        // written shorter: it is still wrapped onto the second.
+        term.vt_write(b"01234567890123456789bar tail\x1b[A\r\x1b[2Kfoo\r\n\n");
+        assert_eq!(agree(&term, 20), 1);
+        let mut search = looking(&mut term, 20, "foobar");
+        assert!(search.matches.is_empty());
+        assert!(marked(&mut search, &term, 20, 6).is_empty());
+        let mut search = looking(&mut term, 20, "foo ");
+        assert_eq!(search.matches, [Match { row: 0, start: 0 }]);
+        assert_eq!(marked(&mut search, &term, 20, 6), ["0:0-4"]);
+        // Erased in a colour, and then the window made narrower.
+        let mut term = terminal(20, 30);
+        term.vt_write(b"left side\x1b[44m\x1b[K\x1b[0m\r\nnext\r\n");
+        term.vt_write(b"a\x1b[15Cb and more\r\n");
+        for cols in [7, 12, 5, 20] {
+            term.resize(cols, 30, 8, 16).unwrap();
+            agree(&term, cols);
+            let mut search = looking(&mut term, cols, "side ");
+            let lit = marked(&mut search, &term, cols, 30);
+            assert_eq!(search.matches.is_empty(), lit.is_empty(), "{cols}: {lit:?}");
+        }
+    }
+
+    #[test]
+    fn a_match_under_the_bar_is_brought_out_from_under_it() {
+        let mut term = terminal(20, 6);
+        for n in 0..30 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        // The bar lies over the top two rows from column 5 on.
+        let covered = Some((2, 5));
+        let mut search = looking(&mut term, 20, "needle");
+        assert_eq!(viewport(&term), (25, 6));
+        for _ in 0..4 {
+            search.step(&mut term, 20, true, covered);
+        }
+        // Rows 29 down to 27 are in the open; row 26 is under the bar.
+        assert_eq!(current(&search), Some((26, 3)));
+        assert_eq!(viewport(&term), (24, 6));
+        // One that ends before the bar begins is in the open.
+        let mut search = looking(&mut term, 20, "2");
+        term.scroll_viewport(ScrollViewport::Row(20));
+        search.step(&mut term, 20, false, covered);
+        assert_eq!(current(&search), Some((20, 0)));
+        assert_eq!(viewport(&term), (20, 6));
+    }
+
+    #[test]
+    fn a_match_is_found_across_a_wrap_and_lit_on_both_rows() {
+        let mut term = terminal(10, 4);
+        term.vt_write(b"abcdefgNEEDLE xyz\r\nneedle");
+        let mut search = looking(&mut term, 10, "needle");
+        assert_eq!(
+            search.matches,
+            [Match { row: 0, start: 7 }, Match { row: 2, start: 0 }]
+        );
+        assert_eq!(
+            marked(&mut search, &term, 10, 4),
+            ["0:7-10", "1:0-3", "2:0-6"]
+        );
+        // The highlights are cells of their own, in black on the colour.
+        let (y, cells) = &search.marks[0];
+        assert_eq!((*y, cells.len()), (0, 3));
+        assert_eq!(cells[0].x, 7);
+        assert_eq!(cells[0].text, CellText::Char('N'));
+        assert_eq!(cells[0].bg, Some(search::MATCH_BG));
+        assert_eq!(cells[0].fg, search::MATCH_FG);
+    }
+
+    #[test]
+    fn a_match_that_starts_above_what_is_on_screen_is_lit_where_it_shows() {
+        let mut term = terminal(10, 3);
+        term.vt_write(b"abcdefgNEEDLE\r\n1\r\n2\r\n3");
+        // The first row has gone into scrollback; the rest of the word is
+        // at the top of what is on screen.
+        let mut search = looking(&mut term, 10, "needle");
+        assert_eq!(viewport(&term), (2, 3));
+        term.scroll_viewport(ScrollViewport::Delta(-1));
+        assert_eq!(marked(&mut search, &term, 10, 3), ["0:0-3"]);
+        term.scroll_viewport(ScrollViewport::Top);
+        assert_eq!(marked(&mut search, &term, 10, 3), ["0:7-10", "1:0-3"]);
+    }
+
+    #[test]
+    fn wide_and_joined_characters_are_lit_by_the_cell() {
+        let mut term = terminal(30, 3);
+        term.vt_write("日本語 cafe\u{301} 👍🏽 ok".as_bytes());
+        let mut search = looking(&mut term, 30, "本語");
+        assert_eq!(marked(&mut search, &term, 30, 3), ["0:2-6"]);
+        let (_, cells) = &search.marks[0];
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].flags & cell_flags::WIDE, cell_flags::WIDE);
+        assert_eq!(cells[0].text, CellText::Char('本'));
+        // The accent is part of the cell its letter is in.
+        let mut search = looking(&mut term, 30, "CAFE\u{301}");
+        assert_eq!(marked(&mut search, &term, 30, 3), ["0:7-11"]);
+        let (_, cells) = &search.marks[0];
+        assert_eq!(cells[3].text, CellText::Cluster("e\u{301}".into()));
+        let mut search = looking(&mut term, 30, "ok");
+        assert_eq!(search.matches.len(), 1);
+        let shown = marked(&mut search, &term, 30, 3);
+        assert_eq!(shown.len(), 1);
+        // Found by the cells in the same place as by the text read whole.
+        let col = read_row(&term, 30, 0)
+            .unwrap()
+            .col_of(search.matches[0].start)
+            .unwrap();
+        assert_eq!(shown[0], format!("0:{col}-{}", col + 2));
+    }
+
+    #[test]
+    fn what_is_selected_or_under_the_cursor_is_not_lit() {
+        let mut term = terminal(20, 2);
+        term.vt_write(b"needle needle");
+        let mut search = looking(&mut term, 20, "needle");
+        search.mark(&term, grid(20, 2), Some((8, 0)), &[Some((0, 3)), None], &[]);
+        let (_, cells) = &search.marks[0];
+        let lit: Vec<u16> = cells.iter().map(|cell| cell.x).collect();
+        assert_eq!(lit, [3, 4, 5, 7, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn stepping_goes_from_the_newest_back_and_round() {
+        let mut term = terminal(20, 4);
+        for n in 0..30 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        let mut search = looking(&mut term, 20, "needle");
+        assert_eq!(search.matches.len(), 30);
+        assert_eq!(search.current_number(), None);
+        // Thirty rows and an empty one: rows 27 to 30 are on screen.
+        assert_eq!(viewport(&term), (27, 4));
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), Some(1));
+        assert_eq!(current(&search), Some((29, 3)));
+        assert_eq!(viewport(&term), (27, 4));
+        assert_eq!(
+            marked(&mut search, &term, 20, 4),
+            ["0:3-9", "1:3-9", "2:3-9*"]
+        );
+        for _ in 0..3 {
+            search.step(&mut term, 20, true, None);
+        }
+        // Out of sight: brought to a third of the way down.
+        assert_eq!(search.current_number(), Some(4));
+        assert_eq!(current(&search), Some((26, 3)));
+        assert_eq!(viewport(&term), (25, 4));
+        // And newer again, round past the newest to the oldest.
+        for _ in 0..4 {
+            search.step(&mut term, 20, false, None);
+        }
+        assert_eq!(search.current_number(), Some(30));
+        assert_eq!(current(&search), Some((0, 2)));
+        assert_eq!(viewport(&term), (0, 4));
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), Some(1));
+    }
+
+    #[test]
+    fn the_first_step_goes_from_what_is_on_screen() {
+        let mut term = terminal(20, 4);
+        for n in 0..30 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        term.scroll_viewport(ScrollViewport::Row(10));
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        // The newest of those on screen, which stays where it is.
+        assert_eq!(current(&search).map(|at| at.0), Some(13));
+        assert_eq!(viewport(&term), (10, 4));
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, false, None);
+        assert_eq!(current(&search).map(|at| at.0), Some(10));
+    }
+
+    #[test]
+    fn the_current_match_stays_the_same_one_as_more_is_printed() {
+        let mut term = terminal(20, 4);
+        for n in 0..10 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        search.step(&mut term, 20, true, None);
+        assert_eq!(
+            (search.current_number(), current(&search)),
+            (Some(2), Some((8, 2)))
+        );
+        for n in 0..5 {
+            term.vt_write(format!("more {n} needle\r\n").as_bytes());
+        }
+        search.refresh(&mut term, 20, 2, true, Instant::now());
+        assert_eq!(search.matches.len(), 15);
+        assert_eq!(
+            (search.current_number(), current(&search)),
+            (Some(7), Some((8, 2)))
+        );
+    }
+
+    #[test]
+    fn the_current_match_stays_the_same_one_when_the_window_is_another_width() {
+        let mut term = terminal(20, 4);
+        for n in 0..10 {
+            term.vt_write(format!("row {n} has a needle in it\r\n").as_bytes());
+        }
+        let mut search = looking(&mut term, 20, "needle");
+        for _ in 0..3 {
+            search.step(&mut term, 20, true, None);
+        }
+        assert_eq!(search.current_number(), Some(3));
+        let before = search.matches.len();
+        term.resize(9, 4, 8, 16).unwrap();
+        search.refresh(&mut term, 9, 2, true, Instant::now());
+        assert_eq!(search.matches.len(), before);
+        assert_eq!(search.current_number(), Some(3));
+        // It is where the terminal put the cell it started in.
+        let at = current(&search).unwrap();
+        let found = search.matches[search.current.unwrap()];
+        assert_eq!(found.row, at.0);
+        assert_eq!(
+            read_row(&term, 9, at.0 as usize)
+                .unwrap()
+                .col_of(found.start),
+            Some(at.1)
+        );
+        term.resize(40, 4, 8, 16).unwrap();
+        search.refresh(&mut term, 40, 3, true, Instant::now());
+        assert_eq!(
+            (search.matches.len(), search.current_number()),
+            (before, Some(3))
+        );
+    }
+
+    #[test]
+    fn a_full_screen_program_is_searched_by_itself() {
+        let mut term = terminal(20, 4);
+        for n in 0..10 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.matches.len(), 10);
+        term.vt_write(b"\x1b[?1049h\x1b[2J\x1b[Hone needle here");
+        assert!(search.stale(&term, 1));
+        search.refresh(&mut term, 20, 2, true, Instant::now());
+        assert_eq!(search.matches, [Match { row: 0, start: 4 }]);
+        assert_eq!(search.current_number(), None);
+        assert_eq!(marked(&mut search, &term, 20, 4), ["0:4-10"]);
+        search.step(&mut term, 20, true, None);
+        assert_eq!(current(&search), Some((0, 4)));
+        // And when it has gone, what was there before is searched again.
+        term.vt_write(b"\x1b[?1049l");
+        assert!(search.stale(&term, 2));
+        search.refresh(&mut term, 20, 3, true, Instant::now());
+        assert_eq!(search.matches.len(), 10);
+        assert_eq!(search.current_number(), None);
+        assert!(
+            marked(&mut search, &term, 20, 4)
+                .iter()
+                .all(|span| !span.ends_with('*'))
+        );
+    }
+
+    #[test]
+    fn when_the_text_is_cleared_away_nothing_is_current() {
+        let mut term = terminal(20, 4);
+        for n in 0..10 {
+            term.vt_write(format!("{n} needle\r\n").as_bytes());
+        }
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        term.vt_write(b"\x1b[2J\x1b[3J\x1b[H");
+        search.refresh(&mut term, 20, 2, true, Instant::now());
+        assert!(search.matches.is_empty());
+        assert_eq!(search.current_number(), None);
+        assert!(marked(&mut search, &term, 20, 4).is_empty());
+        assert!(search.marks.is_empty());
+        // And stepping with nothing to step to does nothing.
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), None);
+        // What is printed after that was never gone to.
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), None);
+        term.vt_write(b"a needle\r\n");
+        search.refresh(&mut term, 20, 3, true, Instant::now());
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), Some(1));
+        term.vt_write(b"\x1b[2J\x1b[3J\x1b[Hmore needle\r\nand a needle\r\n");
+        search.refresh(&mut term, 20, 4, true, Instant::now());
+        assert_eq!(search.matches.len(), 2);
+        assert_eq!(search.current_number(), None);
+        // Nor after the terminal was set back to how it started.
+        search.step(&mut term, 20, true, None);
+        term.vt_write(b"\x1bcfresh needle\r\n");
+        search.refresh(&mut term, 20, 5, true, Instant::now());
+        assert_eq!((search.matches.len(), search.current_number()), (1, None));
+    }
+
+    #[test]
+    fn rows_that_fall_out_of_scrollback_take_their_matches_with_them() {
+        let mut term = Terminal::new(TerminalOptions {
+            cols: 20,
+            rows: 4,
+            max_scrollback: 4096,
+        })
+        .unwrap();
+        term.resize(20, 4, 8, 16).unwrap();
+        term.vt_write(b"first needle\r\n");
+        let mut search = looking(&mut term, 20, "needle");
+        search.step(&mut term, 20, true, None);
+        assert_eq!(search.current_number(), Some(1));
+        let mut stamp = 1;
+        // Until the first row is gone.
+        while read_row(&term, 20, 0).is_some_and(|row| row.text.starts_with("first")) {
+            for n in 0..200 {
+                term.vt_write(format!("filler {n}\r\n").as_bytes());
+            }
+            stamp += 1;
+            search.refresh(&mut term, 20, stamp, true, Instant::now());
+            assert!(stamp < 2000, "the scrollback never filled");
+        }
+        assert!(search.matches.is_empty());
+        assert_eq!(search.current_number(), None);
     }
 }

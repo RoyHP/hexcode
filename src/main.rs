@@ -19,6 +19,7 @@ mod picker;
 mod protocol;
 mod pty;
 mod remote;
+mod search;
 mod session;
 mod settings;
 mod snow;
@@ -68,6 +69,8 @@ Keys:
   Cmd+W  close the active one    Cmd+J  jump to the longest-waiting session
   Cmd+P  canned prompts          Cmd+C  copy the selection
   Cmd+D  one window or two       Cmd+O  focus the other window
+  Cmd+F  find in the terminal    Cmd+G  next match (Shift: the other way)
+  Cmd+E  find what is selected
   Cmd+M  machines: status and agent updates
   Cmd+R  past conversations, by project, to resume one
   Cmd+,  settings: machines, repository folders, prompts, snow, the pet
@@ -95,7 +98,8 @@ Testing (no window):
   --ssh PATH           ssh program to use
   --recent DIR         Offer DIR in the new-session panel (repeatable)
   --claude-bin PATH    Run PATH instead of claude
-  --do STEP            wait:MS | text:S | paste:S | key:SPEC | click:X,Y |
+  --do STEP            wait:MS | text:S | paste:S | find:S |
+                       key:SPEC[:repeat|:release] | click:X,Y |
                        move:X,Y | drag:X1,Y1,X2,Y2 | press[:X,Y] | release | mods:SPEC |
                        scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
