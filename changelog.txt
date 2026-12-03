@@ -4,6 +4,13 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.4.1 (2026-12-03)
+  - New: click a link in a terminal to open it in your browser, at once and with no modifier. Links a program marks (Claude Code marks every URL, however many rows it runs over) and web addresses written out in the text both work. Pointing at one underlines it and shows a hand; if a link's text is not where it goes, the real address is shown in the corner. Dragging from a link still selects, Shift+click never opens, and only web and mailto addresses are ever opened.
+  - New: Macs signed in to one Claude plan show its usage once. In Settings (Cmd+,) each machine is on "its own plan" or "this Mac's plan"; the usage of this Mac and those on its plan is shown together (this Mac / mini), and is the newest figure heard from any of them, so a Mac you have not used for a while no longer shows the plan as it was when you last did.
+  - An update no longer restarts the app while a session's subagents are still at work, and such a session stays lit and counted as working for as long as they are, however long that is. Pixel cheers when they finish.
+  - Pixel's bubble goes when the app stops being the one in use, and no longer takes the first click when you come back.
+  - Updates: the app looks for one ten seconds after starting. A leftover copy that could not be cleared away is tried again after the next update, and the log says so if the new copy could not be started.
+
 0.3.1 (2026-12-03)
   - New: Pixel, a small pixel creature, lives above the stack. It breathes, blinks, wanders a few steps, naps when the app has been left alone, and cheers when a session finishes. Now and then it says a short line in a bubble beside it; click the bubble to dismiss it. Click Pixel and it does something. It stops while the app is not the one in use. Turn it off in Settings (Cmd+,) under Appearance.
   - New: how much of your Claude subscription is used, at the top right beside the version: the five-hour and weekly limits, for this Mac and for every remote Mac with sessions (each may be on another account), so you can see a remote Mac's usage without logging in to it. Amber from 80%, red from 95%; point at a Mac's figures to see when each limit resets. Only for subscriptions; the figures are as fresh as the last reply a session on that Mac received, and a remote Mac's sessions must be started by this version or later to report them.
