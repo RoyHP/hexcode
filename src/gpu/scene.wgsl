@@ -21,7 +21,8 @@ struct Tile {
     // Buttons: a flat fill instead of the texture, with an icon drawn on
     // it (1 = plus, 2 = cross, 3 = nothing). Icon 0 is an ordinary tile.
     // Icons 4 and 5 are a star with nothing behind it, in the fill's
-    // colour: its outline, and filled in.
+    // colour: its outline, and filled in. Icons 6 and 7 are the fill alone,
+    // fading away towards the bottom of the tile, and towards the top.
     fill: vec4<f32>,
     icon: f32,
     _pad0: f32,
@@ -117,7 +118,15 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let uv = in.local / tile.content + vec2<f32>(0.5);
     var color = textureSample(content_tex, content_sampler, uv);
-    if tile.icon > 3.5 {
+    if tile.icon > 5.5 {
+        // A fill that is whole at one edge and gone at the other.
+        var left = 1.0 - uv.y;
+        if tile.icon > 6.5 {
+            left = uv.y;
+        }
+        let cover = tile.fill.a * smoothstep(0.0, 1.0, left);
+        color = vec4<f32>(tile.fill.rgb * cover, cover);
+    } else if tile.icon > 3.5 {
         // A star, a little below centre so that it sits level with text.
         let r = min(half.x, half.y) * 0.62;
         let edge = star(vec2<f32>(in.local.x, r * 0.08 - in.local.y), r, 0.46);

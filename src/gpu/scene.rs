@@ -48,6 +48,10 @@ pub enum Icon {
     /// and filled in.
     Star,
     StarFilled,
+    /// A fill with nothing drawn on it that fades away towards the bottom
+    /// of the tile, or towards the top.
+    FadeDown,
+    FadeUp,
 }
 
 /// How to draw one tile this frame.
@@ -74,6 +78,10 @@ pub struct TileParams {
     /// Buttons only: the symbol, and the colour behind it.
     pub icon: Icon,
     pub fill: [f32; 4],
+    /// Rows of the picture the tile is kept to, if not all of them: the
+    /// first, and the one after the last. Whatever of the tile, its glow
+    /// and its shadow is outside them is not drawn.
+    pub clip: Option<(f32, f32)>,
 }
 
 impl TileParams {
@@ -94,7 +102,19 @@ impl TileParams {
             accent: 0.0,
             icon: Icon::None,
             fill: [0.0; 4],
+            clip: None,
         }
+    }
+
+    /// The rows of a picture `height` high that the tile may be drawn in:
+    /// the first and how many. None at all if it is kept out of every one.
+    fn rows(&self, height: u32) -> Option<(u32, u32)> {
+        let Some((top, bottom)) = self.clip else {
+            return Some((0, height));
+        };
+        let top = top.round().clamp(0.0, height as f32) as u32;
+        let bottom = bottom.round().clamp(0.0, height as f32) as u32;
+        (bottom > top).then(|| (top, bottom - top))
     }
 }
 
@@ -355,6 +375,8 @@ impl Scene {
                     Icon::Blank => 3.0,
                     Icon::Star => 4.0,
                     Icon::StarFilled => 5.0,
+                    Icon::FadeDown => 6.0,
+                    Icon::FadeUp => 7.0,
                 },
                 _pad: [0.0; 3],
             };
@@ -381,7 +403,17 @@ impl Scene {
             ..Default::default()
         });
         pass.set_pipeline(&self.pipeline);
-        for (tile, _) in tiles {
+        // A tile kept to some rows of the picture is cut off at them by
+        // the scissor rectangle, which stays as it is until it changes.
+        let mut rows = (0, viewport.1);
+        for (tile, p) in tiles {
+            let Some(wanted) = p.rows(viewport.1) else {
+                continue;
+            };
+            if wanted != rows {
+                rows = wanted;
+                pass.set_scissor_rect(0, rows.0, viewport.0, rows.1);
+            }
             pass.set_bind_group(0, &tile.bind_group, &[]);
             pass.draw(0..4, 0..1);
         }

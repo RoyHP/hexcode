@@ -243,6 +243,36 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.mouse_move(x2, y2);
                 workspace.mouse_button(MouseButton::Left, false);
             }
+            "press" => {
+                // press:<x>,<y> holds the button down there, for a drag in
+                // steps: press, move, wait, release.
+                let (x, y) = arg
+                    .split_once(',')
+                    .ok_or_else(|| anyhow!("press:<x>,<y>"))?;
+                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                workspace.mouse_button(MouseButton::Left, true);
+            }
+            "release" => workspace.mouse_button(MouseButton::Left, false),
+            "scroll" | "wheel" => {
+                // scroll:<x>,<y>,<dy> scrolls what is at a point by so many
+                // points, as two fingers on a trackpad do (positive is
+                // towards the bottom); wheel:<x>,<y>,<n> turns a mouse
+                // wheel there by so many notches.
+                let n: Vec<f32> = arg
+                    .split(',')
+                    .map(str::parse)
+                    .collect::<std::result::Result<_, _>>()
+                    .with_context(|| format!("{verb}:<x>,<y>,<amount>"))?;
+                let [x, y, amount] = n[..] else {
+                    bail!("{verb}:<x>,<y>,<amount>");
+                };
+                workspace.mouse_move(x * scale, y * scale);
+                if verb == "scroll" {
+                    workspace.scroll(amount * scale);
+                } else {
+                    workspace.wheel(amount);
+                }
+            }
             "click" => {
                 let (x, y) = arg
                     .split_once(',')

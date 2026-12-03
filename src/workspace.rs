@@ -79,11 +79,10 @@ const PET_PIXEL: f32 = 2.0;
 /// title bar, end at about this x and this y, in points (with a little to
 /// spare across).
 const WINDOW_BUTTONS: Vec2 = Vec2::new(72.0, 22.0);
-/// The pet's bubble starts this many art pixels right of its body. It keeps
-/// this many points clear of the right edge of the window, where the
-/// version and the like are shown.
+/// The pet's bubble starts this many art pixels right of its body, and
+/// keeps this many points clear of the right edge of the window.
 const BUBBLE_GAP: i32 = 1;
-const BUBBLE_KEEP_RIGHT: f32 = 340.0;
+const BUBBLE_KEEP_RIGHT: f32 = 12.0;
 /// Space around the words in the bubble, in points; its corners; and its
 /// colours, a little lighter than the background.
 const BUBBLE_PAD: Vec2 = Vec2::new(6.0, 3.0);
@@ -739,9 +738,10 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
     if in_stack {
         // What sets it apart and its title, and at the right end of the
         // line: remote control if it is on, the cost if the session is
-        // being paid for, the meter. When they do not all fit, the meter
-        // goes, then the remote control mark; the cost stays, whatever
-        // else has to give.
+        // being paid for, the meter. When they do not all fit (under a
+        // preview half the usual width, say), the remote control mark
+        // goes, then the meter; the cost stays, whatever else has to
+        // give. The title is cut short, with an ellipsis, to what is left.
         let mut right: Vec<(&str, [u8; 3], bool)> = Vec::new();
         if text.rc {
             right.push((RC_MARK, RC_COLOR, false));
@@ -755,10 +755,18 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
         let width = |right: &[(&str, [u8; 3], bool)]| -> usize {
             right.iter().map(|(t, ..)| text_cells(t) + 1).sum()
         };
-        while x + 4 + width(&right) > cols {
-            let Some(goes) = right.iter().rposition(|(_, _, chip)| !chip) else {
-                break;
+        while let Some(goes) = right.iter().position(|(_, _, chip)| !chip) {
+            // The mark makes way while the title has less than a word or
+            // two; the meter only when the title would have next to
+            // nothing.
+            let least = match right[goes].0 {
+                RC_MARK => 8,
+                _ if cols < 12 => 3,
+                _ => 4,
             };
+            if x + least + width(&right) <= cols {
+                break;
+            }
             right.remove(goes);
         }
         let room = cols.saturating_sub(x + width(&right));
@@ -1210,6 +1218,12 @@ pub struct Workspace {
     /// in it, top first.
     rows: StackRows,
     headings: Vec<Heading>,
+    /// For each entry of the stack, the heading it is under and whether it
+    /// is in the first row under it.
+    sections: Vec<(usize, bool)>,
+    /// How far a stack too tall to be seen whole has been scrolled, and
+    /// what shows and tells of that.
+    scroll: StackScroll,
     viewport: (u32, u32),
     scale: f32,
     /// Space at the top reserved for the window's title bar.
@@ -1326,16 +1340,126 @@ enum FleetReply {
     Updated(Machine, Result<(), String>),
 }
 
-/// What the pointer is over.
 /// A press on a stack entry that has not been let go.
 #[derive(Clone, Copy, Debug)]
 struct StackDrag {
     id: SessionId,
-    /// Where it was pressed, and how far that was below the entry's centre.
+    /// Where it was pressed, and how far that was from the entry's centre.
     from: Vec2,
-    grab: f32,
+    grab: Vec2,
     /// The pointer has gone far enough for this to be a drag, not a click.
     moved: bool,
+}
+
+/// The scrolling of a stack that is taller than what can be seen of it.
+struct StackScroll {
+    /// How far down it has been scrolled, in pixels.
+    offset: f32,
+    /// The active session the stack was last scrolled to show: when
+    /// another becomes active, by whatever means, it is shown in turn.
+    followed: Option<SessionId>,
+    /// Whether the active session was in full view when last looked: if
+    /// so it is kept there when the stack is rearranged.
+    shown: bool,
+    /// The strips its rows fade away under at the top and the bottom, and
+    /// the markers there for sessions out of sight that have something to
+    /// say.
+    fades: [TileGpu; 2],
+    marks: [EdgeMark; 2],
+    /// The line that shows how far down it is, and when it last moved.
+    bar: TileGpu,
+    moved: Option<Instant>,
+}
+
+/// A marker at the top or bottom edge of a scrolled stack: how many of the
+/// sessions out of sight beyond it are waiting for an answer, and how many
+/// are working.
+#[derive(Default)]
+struct EdgeMark {
+    waiting: usize,
+    working: usize,
+    label: Option<Label>,
+}
+
+/// The glows of the stack, as marker text: waiting for an answer, working.
+const WAITING_COLOR: [u8; 3] = [0x4c, 0xe0, 0x82];
+const WORKING_COLOR: [u8; 3] = [0xf0, 0xa8, 0x4a];
+/// How much of an edge the rows of a scrolled stack fade away under, in
+/// points, where there are more beyond it.
+const FADE_HEIGHT: f32 = 16.0;
+/// A session is brought this far inside the edges when the stack scrolls
+/// to show it, in points: clear of the fade and of a marker.
+const REVEAL_MARGIN: f32 = 24.0;
+/// How far one notch of a mouse wheel scrolls the stack, in points.
+const WHEEL_STEP: f32 = 56.0;
+/// A preview dragged within this of an edge scrolls the stack, in points,
+/// at up to this many points a second.
+const DRAG_SCROLL_ZONE: f32 = 36.0;
+const DRAG_SCROLL_SPEED: f32 = 420.0;
+/// How long the line that shows the stack's place stays after it last
+/// scrolled, and how long it takes to fade.
+const BAR_STAYS: Duration = Duration::from_millis(700);
+const BAR_FADES: Duration = Duration::from_millis(300);
+
+/// The cells of a marker at an edge of the stack, `cols` wide at most: an
+/// arrow and the numbers waiting and working, in their colours, on a chip.
+/// The words go when there is no room for them.
+fn edge_mark_cells(up: bool, waiting: usize, working: usize, cols: usize) -> Vec<Cell> {
+    let arrow = if up { "↑" } else { "↓" };
+    let parts = |words: bool| {
+        let mut parts: Vec<(String, [u8; 3])> = Vec::new();
+        for (count, word, color) in [
+            (waiting, "waiting", WAITING_COLOR),
+            (working, "working", WORKING_COLOR),
+        ] {
+            if count == 0 {
+                continue;
+            }
+            match parts.len() {
+                0 => parts.push((format!(" {arrow} "), color)),
+                _ => parts.push((" · ".to_owned(), TITLE_COLOR)),
+            }
+            let text = if words {
+                format!("{count} {word}")
+            } else {
+                count.to_string()
+            };
+            parts.push((text, color));
+        }
+        parts.push((" ".to_owned(), TITLE_COLOR));
+        parts
+    };
+    let width = |parts: &[(String, [u8; 3])]| -> usize {
+        parts.iter().map(|(text, _)| text.chars().count()).sum()
+    };
+    let mut chosen = parts(true);
+    if width(&chosen) > cols {
+        chosen = parts(false);
+    }
+    let mut cells = Vec::new();
+    let mut x = 0;
+    for (text, color) in &chosen {
+        for c in text.chars() {
+            if x >= cols {
+                break;
+            }
+            cells.push(Cell {
+                x: x as u16,
+                text: if c == ' ' {
+                    CellText::None
+                } else {
+                    CellText::Char(c)
+                },
+                fg: *color,
+                bg: Some(TAG_FACE),
+                flags: cell_flags::BOLD,
+                underline: UnderlineStyle::None,
+                underline_color: *color,
+            });
+            x += 1;
+        }
+    }
+    cells
 }
 
 /// A window that is being replaced holds its place, just as it is, until
@@ -1344,10 +1468,10 @@ struct StackDrag {
 /// of its preview, and goes back.
 const LEAVING_FROM: f32 = 0.9;
 
-/// Where a preview rests in the side stack, given how far down it is.
-fn stack_home(layout: &Layout, y: f32, dim: f32) -> Pose {
+/// Where a preview rests in the side stack, given where its centre is.
+fn stack_home(layout: &Layout, (x, y): (f32, f32), dim: f32) -> Pose {
     Pose {
-        x: layout.stack_x,
+        x,
         y,
         z: 0.0,
         scale: layout.stack_scale,
@@ -1443,6 +1567,7 @@ fn ended_turn(was: Status, tracker: &Tracker) -> bool {
     was == Status::Working && tracker.status() == Status::Awaiting && !tracker.asking()
 }
 
+/// What the pointer is over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     None,
@@ -1467,6 +1592,8 @@ enum Hover {
     /// A machine's figures in the usage readout, which say more while
     /// pointed at. Not a button: a click there is nobody's.
     Usage(usize),
+    /// The marker at the top (0) or bottom (1) edge of a scrolled stack.
+    EdgeMark(usize),
 }
 
 /// Take in an event from a session, which happened at `at`: what it says
@@ -1541,6 +1668,15 @@ impl Workspace {
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
+        let scroll = StackScroll {
+            offset: 0.0,
+            followed: None,
+            shown: true,
+            fades: [scene.create_button(&gpu), scene.create_button(&gpu)],
+            marks: Default::default(),
+            bar: scene.create_button(&gpu),
+            moved: None,
+        };
         let hooks = HookServer::start(waker.clone())?;
         let layout = Layout::new(viewport, scale, top_inset, term.cell_metrics(), 1);
         let owner = options.state_dir.as_deref().and_then(Ownership::claim);
@@ -1563,6 +1699,8 @@ impl Workspace {
             stack: Vec::new(),
             rows: layout.stack_rows(&[]),
             headings: Vec::new(),
+            sections: Vec::new(),
+            scroll,
             viewport,
             scale,
             top_inset,
@@ -1814,7 +1952,8 @@ impl Workspace {
         let now = Instant::now();
         // Its preview joins the stack under the others of its project, and
         // its window grows into place from slightly smaller.
-        let motion = Motion::at(stack_home(&self.layout, self.rows.end, 0.0));
+        let under = (self.layout.stack_x, self.rows.end);
+        let motion = Motion::at(stack_home(&self.layout, under, 0.0));
         let project = project
             .or_else(|| saved.and_then(|saved| saved.project.clone()))
             .unwrap_or_else(|| launch_project(saved.map_or(&launch, |saved| &saved.launch)));
@@ -1867,8 +2006,8 @@ impl Workspace {
         self.arrange();
         // It starts where it belongs, rather than sliding there.
         let place = self.stack.iter().position(|&s| s == id);
-        if let Some(y) = place.and_then(|at| self.rows.entries.get(at).copied()) {
-            let home = stack_home(&self.layout, y, 0.0);
+        if let Some(at) = place.and_then(|at| self.entry_home(at)) {
+            let home = stack_home(&self.layout, at, 0.0);
             if let Some(slot) = self.slot_mut(id) {
                 slot.motion = Motion::at(home);
             }
@@ -2031,9 +2170,13 @@ impl Workspace {
         if let Some(id) = first {
             self.activate(id);
         }
-        // Nothing flies into place at launch.
+        // Nothing flies into place at launch, and the stack starts no
+        // further down than shows the session that is up.
         let now = Instant::now();
+        self.scroll.offset = 0.0;
+        self.scroll.followed = None;
         self.retarget(now);
+        self.scroll.moved = None;
         for slot in &mut self.slots {
             slot.snap();
         }
@@ -2214,9 +2357,16 @@ impl Workspace {
         let mut exited = Vec::new();
         let mut retry = Vec::new();
         let mut ended = false;
-        for slot in &mut self.slots {
+        // What a session scrolled out of the stack prints is not drawn, so
+        // it is no reason to draw; what it reports about itself is.
+        let hidden: Vec<bool> = self
+            .slots
+            .iter()
+            .map(|slot| self.out_of_sight(slot))
+            .collect();
+        for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
             let result = slot.session.pump();
-            changed |= result.changed;
+            changed |= result.changed && !hidden;
             more |= result.more;
             if result.clipboard.is_some() {
                 copied = result.clipboard;
@@ -2473,6 +2623,9 @@ impl Workspace {
         for heading in &mut self.headings {
             heading.label = None;
         }
+        for mark in &mut self.scroll.marks {
+            mark.label = None;
+        }
         self.arrange();
         // A new size is not something to slide into.
         for heading in &mut self.headings {
@@ -2512,6 +2665,26 @@ impl Workspace {
         let sizes: Vec<usize> = groups.iter().map(|group| group.1.len()).collect();
         self.rows = self.layout.stack_rows(&sizes);
         self.layout.stack_scale = self.rows.scale;
+        let columns = self.rows.columns.max(1);
+        self.sections = sizes
+            .iter()
+            .enumerate()
+            .flat_map(|(heading, &members)| (0..members).map(move |m| (heading, m < columns)))
+            .collect();
+        // The stack stays scrolled as far as it was, if it still goes that
+        // far, and goes on showing the active session if it did. (While an
+        // entry is being dragged, the stack is left where the hand has it.)
+        self.scroll.offset = self.scroll.offset.clamp(0.0, self.rows.overflow());
+        let active = self
+            .active
+            .and_then(|active| self.stack.iter().position(|&id| id == active));
+        if self.scroll.shown
+            && lead.is_none()
+            && let Some(offset) = active.and_then(|at| self.offset_showing(at))
+        {
+            self.scroll.offset = offset;
+        }
+        let scrolled = self.scroll.offset;
 
         // Two projects of the same name on one machine are told apart by
         // the folders they are in.
@@ -2544,6 +2717,7 @@ impl Workspace {
             dim: 0.0,
         };
         for (((key, ..), text), &y) in groups.into_iter().zip(texts).zip(&self.rows.headings) {
+            let y = y - scrolled;
             let heading = match old.iter().position(|heading| heading.key == key) {
                 Some(at) => {
                     let mut heading = old.swap_remove(at);
@@ -2564,39 +2738,196 @@ impl Workspace {
         }
     }
 
+    /// Where a stack entry's preview rests in the window, with the stack
+    /// scrolled as it is.
+    fn entry_home(&self, index: usize) -> Option<(f32, f32)> {
+        let (x, y) = *self.rows.entries.get(index)?;
+        Some((x, y - self.scroll.offset))
+    }
+
+    /// The rows of the window the stack is kept to, while it is too tall
+    /// to be seen whole.
+    fn stack_clip(&self) -> Option<(f32, f32)> {
+        (self.rows.overflow() > 0.0).then_some(self.rows.view)
+    }
+
+    /// How far the glow of a preview in the stack reaches: less where two
+    /// are side by side, so that neither glows over the other.
+    fn stack_glow(&self) -> f32 {
+        if self.rows.columns > 1 {
+            self.layout.pair_gap
+        } else {
+            30.0 * self.scale
+        }
+    }
+
+    /// Whether anything of a preview at `pose` can be seen in the stack:
+    /// the preview, its glow or its label.
+    fn stack_shows(&self, pose: Pose) -> bool {
+        let Some((top, bottom)) = self.stack_clip() else {
+            return true;
+        };
+        let l = &self.layout;
+        let half = l.tile.1 * pose.scale / 2.0;
+        let under = self.stack_glow().max(l.label_gap + l.stack_label_h);
+        pose.y + half + under > top && pose.y - half - self.stack_glow() < bottom
+    }
+
+    /// Whether a session's preview is out of sight: scrolled out of the
+    /// stack, with no window of its own up or on its way. Nothing of such
+    /// a session is drawn, so nothing of it need be kept up to date.
+    fn out_of_sight(&self, slot: &Slot) -> bool {
+        slot.pane.is_none()
+            && self.column_of(slot.session.id).is_none()
+            && !self.stack_shows(slot.motion.pose())
+    }
+
+    /// Whether a point is where the stack can be seen and pointed at.
+    fn in_stack_view(&self, y: f32) -> bool {
+        self.stack_clip()
+            .is_none_or(|(top, bottom)| y >= top && y < bottom)
+    }
+
+    /// What must be seen of a stack entry for it to be in full view, top
+    /// and bottom, before any scrolling: its preview and its label, and
+    /// its project's heading if it is in the first row under it.
+    fn entry_span(&self, index: usize) -> Option<(f32, f32)> {
+        let (_, y) = *self.rows.entries.get(index)?;
+        let l = &self.layout;
+        let half = l.tile.1 * self.rows.scale / 2.0;
+        let heading = match self.sections.get(index) {
+            Some(&(heading, true)) => self.rows.headings.get(heading),
+            _ => None,
+        };
+        let top = heading.map_or(y - half, |at| at - l.heading_h / 2.0);
+        Some((top, y + half + l.label_gap + l.stack_label_h))
+    }
+
+    /// How far the stack has to be scrolled for an entry to be in full
+    /// view, clear of the fades at its edges: the nearest such place to
+    /// where it is now.
+    fn offset_showing(&self, index: usize) -> Option<f32> {
+        let (top, bottom) = self.entry_span(index)?;
+        let (view_top, view_bottom) = self.rows.view;
+        let margin = (REVEAL_MARGIN * self.scale).round();
+        // No further than leaves its top in view, and no less far than
+        // brings its bottom in. Too tall for both, it shows its top.
+        let most = top - view_top - margin;
+        let least = (bottom - view_bottom + margin).min(most);
+        let offset = self.scroll.offset.clamp(least, most);
+        Some(offset.clamp(0.0, self.rows.overflow()))
+    }
+
+    /// Whether the active session is in full view in the stack.
+    fn active_shown(&self) -> bool {
+        self.active
+            .and_then(|active| self.stack.iter().position(|&id| id == active))
+            .and_then(|at| self.offset_showing(at))
+            .is_none_or(|offset| (offset - self.scroll.offset).abs() < 0.5)
+    }
+
+    /// Scroll the stack to `offset`, or as near as it goes. With `at_once`
+    /// everything in it moves there with the fingers; otherwise it slides
+    /// there. Returns whether it moved.
+    fn scroll_stack_to(&mut self, offset: f32, at_once: bool) -> bool {
+        let offset = offset.clamp(0.0, self.rows.overflow());
+        let by = offset - self.scroll.offset;
+        if by == 0.0 {
+            return false;
+        }
+        self.scroll.offset = offset;
+        self.scroll.moved = Some(Instant::now());
+        if at_once {
+            for slot in &mut self.slots {
+                slot.motion.shift(-by);
+            }
+            for heading in &mut self.headings {
+                heading.y.shift(-by);
+            }
+        }
+        true
+    }
+
+    /// Scroll the stack the least distance that brings a session into
+    /// full view.
+    fn reveal(&mut self, id: SessionId) {
+        let at = self.stack.iter().position(|&entry| entry == id);
+        if let Some(offset) = at.and_then(|at| self.offset_showing(at)) {
+            self.scroll_stack_to(offset, false);
+        }
+    }
+
+    /// Where the entry being dragged is held: with the pointer, within the
+    /// stack and what can be seen of it.
+    fn held_at(&self, drag: StackDrag) -> Vec2 {
+        let at = self.mouse - drag.grab;
+        let entries = &self.rows.entries;
+        let Some((&first, &last)) = entries.first().zip(entries.last()) else {
+            return at;
+        };
+        let scrolled = self.scroll.offset;
+        let reach = self.layout.preview_h() / 2.0;
+        let (mut top, mut bottom) = (first.1 - scrolled - reach, last.1 - scrolled + reach);
+        if let Some((from, to)) = self.stack_clip() {
+            // (Its label too: that is not cut off at the edge as the
+            // others are, and must not lie over the button.)
+            let label = self.layout.label_gap + self.layout.stack_label_h;
+            top = top.max(from + reach);
+            bottom = bottom.min(to - reach - label).max(top);
+        }
+        // From side to side it goes only as far as there are places.
+        let (left, right) = entries
+            .iter()
+            .fold((first.0, first.0), |(l, r), at| (l.min(at.0), r.max(at.0)));
+        Vec2::new(at.x.clamp(left, right), at.y.clamp(top, bottom.max(top)))
+    }
+
     /// Set where every preview and every window is heading.
     fn retarget(&mut self, now: Instant) {
+        // The stack follows the active session: whenever another becomes
+        // active, by whatever means, it scrolls to show that one.
+        if self.scroll.followed != self.active {
+            self.scroll.followed = self.active;
+            if let Some(id) = self.active {
+                self.reveal(id);
+            }
+        }
+        self.scroll.shown = self.active_shown();
         let layout = self.layout;
         let panes = [self.pane_pose(0), self.pane_pose(1)];
         let (active, split) = (self.active, self.split);
+        let scrolled = self.scroll.offset;
+        for (heading, &y) in self.headings.iter_mut().zip(&self.rows.headings) {
+            let mut rest = heading.y.target();
+            rest.y = y - scrolled;
+            heading.y.set_target(rest);
+        }
         // The entry being dragged is wherever it is held, within the stack.
-        let held = self.drag.filter(|d| d.moved).map(|d| {
-            let top = self.rows.entries.first().copied().unwrap_or(0.0);
-            let bottom = self.rows.entries.last().copied().unwrap_or(top);
-            let reach = layout.preview_h() / 2.0;
-            let y = (self.mouse.y - d.grab).clamp(top - reach, bottom + reach);
-            (d.id, y)
-        });
-        let places: Vec<(f32, Option<usize>)> = self
+        let held = self
+            .drag
+            .filter(|d| d.moved)
+            .map(|d| (d.id, self.held_at(d)));
+        let places: Vec<((f32, f32), Option<usize>)> = self
             .slots
             .iter()
             .map(|s| {
                 let id = s.session.id;
                 let index = self.stack.iter().position(|&e| e == id).unwrap_or(0);
-                let y = self.rows.entries.get(index).copied().unwrap_or(0.0);
-                (y, self.column_of(id))
+                let at = self.entry_home(index).unwrap_or((layout.stack_x, 0.0));
+                (at, self.column_of(id))
             })
             .collect();
-        for (slot, (y, column)) in self.slots.iter_mut().zip(places) {
+        for (slot, (at, column)) in self.slots.iter_mut().zip(places) {
             let id = slot.session.id;
             // Sessions on screen and sessions with something to say are at
             // full strength; the rest are set back.
             let lit = column.is_some() || slot.tracker.rank(now) < 2;
-            let home = stack_home(&layout, y, if lit { 0.0 } else { 0.22 });
+            let home = stack_home(&layout, at, if lit { 0.0 } else { 0.22 });
             match held {
-                Some((dragged, y)) if dragged == id => {
+                Some((dragged, at)) if dragged == id => {
                     slot.motion = Motion::at(Pose {
-                        y,
+                        x: at.x,
+                        y: at.y,
                         dim: 0.0,
                         ..home
                     });
@@ -2660,9 +2991,18 @@ impl Workspace {
         let s = self.scale;
         let corners = Scene::corners(self.viewport, &self.tile_params(slot, pose, false));
         let (top, bottom) = (corners[0], corners[3]);
-        let width = (4.0 * s).round().max(2.0);
+        // Two to a row, the mark of the right-hand preview has the space
+        // between the two to itself: a narrower bar, in the middle of it,
+        // and the same for the left-hand one.
+        let pairs = self.rows.columns > 1;
+        let width = (if pairs { 3.0 } else { 4.0 } * s).round().max(2.0);
+        let apart = if pairs {
+            self.layout.pair_gap / 2.0
+        } else {
+            9.0 * s + width / 2.0
+        };
         let height = ((bottom.y - top.y).abs() * 0.62).max(12.0 * s).round();
-        let x = (top.x.min(bottom.x) - 9.0 * s - width / 2.0).max(width);
+        let x = (top.x.min(bottom.x) - apart).max(width);
         TileParams {
             radius: width / 2.0,
             icon: Icon::Blank,
@@ -2704,7 +3044,7 @@ impl Workspace {
                 glow[2],
                 if is_active { 0.0 } else { slot.glow_level },
             ],
-            glow_radius: 30.0 * s,
+            glow_radius: if pane { 30.0 * s } else { self.stack_glow() },
             opacity: 1.0,
             // A remote session whose connection is down shows its last
             // screen, visibly set back.
@@ -2718,6 +3058,7 @@ impl Workspace {
             accent: (slot.glow_level * 1.4).min(0.9),
             icon: Icon::None,
             fill: [0.0; 4],
+            clip: None,
         }
     }
 
@@ -2948,6 +3289,151 @@ impl Workspace {
         })
     }
 
+    /// Which edge of a scrolled stack an entry is out of sight beyond: the
+    /// top (0) or the bottom (1). An entry counts as in sight while half
+    /// of its preview is.
+    fn edge_beyond(&self, index: usize) -> Option<usize> {
+        let (top, bottom) = self.stack_clip()?;
+        let (_, y) = self.entry_home(index)?;
+        if y < top {
+            Some(0)
+        } else if y >= bottom {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// The entries of the stack beyond one of its edges that are waiting
+    /// for an answer (0) or working (1), with which of the two.
+    fn beyond_edge(&self, edge: usize, now: Instant) -> Vec<(usize, u8)> {
+        (0..self.stack.len())
+            .filter(|&index| self.edge_beyond(index) == Some(edge))
+            .filter_map(|index| {
+                let rank = self.slot(self.stack[index])?.tracker.rank(now);
+                (rank < 2).then_some((index, rank))
+            })
+            .collect()
+    }
+
+    /// Count what the markers at the edges of the stack have to say.
+    fn count_edge_marks(&mut self, now: Instant) {
+        for edge in 0..self.scroll.marks.len() {
+            let beyond = self.beyond_edge(edge, now);
+            let waiting = beyond.iter().filter(|(_, rank)| *rank == 0).count();
+            let mark = &mut self.scroll.marks[edge];
+            mark.waiting = waiting;
+            mark.working = beyond.len() - waiting;
+        }
+    }
+
+    /// Scroll to the nearest session beyond an edge of the stack that has
+    /// something to say: one that is waiting, if any is.
+    fn show_beyond(&mut self, edge: usize) {
+        let beyond = self.beyond_edge(edge, Instant::now());
+        let nearest = |rank: u8| {
+            let mut of = beyond.iter().filter(|at| at.1 == rank).map(|at| at.0);
+            if edge == 0 { of.next_back() } else { of.next() }
+        };
+        if let Some(offset) = nearest(0)
+            .or_else(|| nearest(1))
+            .and_then(|index| self.offset_showing(index))
+        {
+            self.scroll_stack_to(offset, false);
+        }
+    }
+
+    /// The marker at the top (0) or bottom (1) edge of a scrolled stack,
+    /// if sessions out of sight beyond it are waiting or working: a small
+    /// chip that says how many, and scrolls to them when clicked.
+    fn edge_mark_params(&self, edge: usize) -> Option<(&Label, TileParams)> {
+        let (top, bottom) = self.stack_clip()?;
+        let mark = self.scroll.marks.get(edge)?;
+        if mark.waiting + mark.working == 0 {
+            return None;
+        }
+        let label = mark.label.as_ref()?;
+        let l = &self.layout;
+        let size =
+            Vec2::new(label.surface.width() as f32, label.surface.height() as f32) * l.label_scale;
+        let inset = (5.0 * self.scale).round() + size.y / 2.0;
+        let y = if edge == 0 {
+            top + inset
+        } else {
+            bottom - inset
+        };
+        let pointed = self.hover == Hover::EdgeMark(edge);
+        Some((
+            label,
+            TileParams {
+                radius: size.y / 2.0,
+                border_color: [1.0, 1.0, 1.0, if pointed { 0.45 } else { 0.16 }],
+                border_width: self.scale.max(1.0),
+                glow_radius: 8.0 * self.scale,
+                shadow: 0.8,
+                dim: if pointed { 0.0 } else { 0.12 },
+                ..TileParams::plain(Vec2::new(l.stack_x, y).round().extend(0.0), size)
+            },
+        ))
+    }
+
+    /// The strip at the top (0) or bottom (1) edge of a scrolled stack
+    /// that its rows fade away under, where there are more beyond: the
+    /// background's colour, whole at the edge and gone a little way in.
+    fn fade_params(&self, edge: usize) -> Option<TileParams> {
+        let (top, bottom) = self.stack_clip()?;
+        let height = (FADE_HEIGHT * self.scale).round();
+        let scrolled = self.scroll.offset;
+        let beyond = if edge == 0 {
+            scrolled
+        } else {
+            self.rows.overflow() - scrolled
+        };
+        if beyond <= 0.0 {
+            return None;
+        }
+        // As wide as anything in the stack reaches, glows included.
+        let l = &self.layout;
+        let width = l.preview_left + l.preview_w + 30.0 * self.scale;
+        let y = if edge == 0 {
+            top + height / 2.0
+        } else {
+            bottom - height / 2.0
+        };
+        let [r, g, b] = BACKGROUND.map(|c| f32::from(c) / 255.0);
+        Some(TileParams {
+            icon: if edge == 0 {
+                Icon::FadeDown
+            } else {
+                Icon::FadeUp
+            },
+            // It comes in as the first rows go under it.
+            fill: [r, g, b, (beyond / height).min(1.0)],
+            ..TileParams::plain(Vec3::new(width / 2.0, y, 0.0), Vec2::new(width, height))
+        })
+    }
+
+    /// The line at the left of a scrolled stack that shows how far down
+    /// it is. It is there while the stack scrolls and fades soon after;
+    /// `strength` is how much of it is left.
+    fn scroll_bar_params(&self, strength: f32) -> Option<TileParams> {
+        let (top, bottom) = self.stack_clip()?;
+        let (view, over) = (bottom - top, self.rows.overflow());
+        let s = self.scale;
+        let length = (view * view / self.rows.content.max(1.0)).max(16.0 * s);
+        let y = top + (view - length).max(0.0) * (self.scroll.offset / over) + length / 2.0;
+        let width = (2.0 * s).round().max(1.0);
+        Some(TileParams {
+            radius: width / 2.0,
+            icon: Icon::Blank,
+            fill: [1.0, 1.0, 1.0, 0.34 * strength],
+            ..TileParams::plain(
+                Vec3::new((5.0 * s).round(), y.round(), 0.0),
+                Vec2::new(width, length.round()),
+            )
+        })
+    }
+
     /// What is under a point, buttons first.
     fn hover_at(&self, point: Vec2) -> Hover {
         let r = self.badge_radius();
@@ -2977,6 +3463,16 @@ impl Workspace {
                 return Hover::Tag(index);
             }
         }
+        for edge in 0..self.scroll.marks.len() {
+            if let Some((_, params)) = self.edge_mark_params(edge)
+                && point_in_quad(point, &Scene::corners(self.viewport, &params))
+            {
+                return Hover::EdgeMark(edge);
+            }
+        }
+        // Of a stack that is scrolled, only what can be seen can be
+        // pointed at.
+        let in_stack = self.in_stack_view(point.y);
         // Only the stack entry under the pointer shows a close button, so
         // only that one can be pressed.
         let shown = match self.hover {
@@ -2984,6 +3480,7 @@ impl Workspace {
             _ => None,
         };
         if let Some(slot) = shown.and_then(|id| self.slot(id))
+            && in_stack
             && self.stack.contains(&slot.session.id)
             && point.distance(self.close_center(slot, slot.motion.target(), false)) <= r
         {
@@ -3009,11 +3506,14 @@ impl Workspace {
 
         // Headings: the star and the button at the ends (with a little
         // room around them, as they are small), then the name.
-        for index in 0..self.headings.len() {
+        let headings = if in_stack { self.headings.len() } else { 0 };
+        for index in 0..headings {
+            // (A button half out of sight is not one to press.)
             if let Some(star) = self.heading_star_params(index, true) {
                 let reach = star.size.x * 0.7;
                 if (point.x - star.center.x).abs() <= reach
                     && (point.y - star.center.y).abs() <= reach
+                    && self.in_stack_view(star.center.y)
                 {
                     return Hover::HeadingStar(index);
                 }
@@ -3024,6 +3524,7 @@ impl Workspace {
             let reach = button.size.x * 0.9;
             if (point.x - button.center.x).abs() <= reach
                 && (point.y - button.center.y).abs() <= reach
+                && self.in_stack_view(button.center.y)
             {
                 return Hover::HeadingAdd(index);
             }
@@ -3033,7 +3534,7 @@ impl Workspace {
                 return Hover::Heading(index);
             }
         }
-        for &id in &self.stack {
+        for &id in self.stack.iter().filter(|_| in_stack) {
             let Some(slot) = self.slot(id) else { continue };
             // Where the entry is heading, so clicks land on what the stack
             // will show once it stops moving.
@@ -3045,7 +3546,8 @@ impl Workspace {
                     // Only the part of the label under the preview counts: the
                     // label's texture is wider than a narrow preview.
                     let corners = Scene::corners(self.viewport, &params);
-                    let right = self.layout.preview_left + self.layout.preview_w;
+                    let left = pose.x - self.layout.tile.0 * pose.scale / 2.0 - self.rows.lead;
+                    let right = left + self.rows.cell_w;
                     point_in_quad(point, &corners) && point.x <= right
                 });
             if point_in_quad(point, &quad) || on_label {
@@ -3125,7 +3627,13 @@ impl Workspace {
         let cell = self.term.cell_metrics();
         let cell_w = cell.width as f32 * self.layout.label_scale;
         let columns = |width: f32| (width / cell_w).floor().clamp(4.0, 200.0) as u16;
-        let stack_cols = columns(self.layout.preview_w);
+        // Two to a row, a label has the width of its own preview and not
+        // a cell more: nothing may reach into the place beside it.
+        let stack_cols = if self.rows.columns > 1 {
+            (self.rows.cell_w / cell_w).floor().clamp(1.0, 200.0) as u16
+        } else {
+            columns(self.rows.cell_w)
+        };
         // A full-size window has room for the whole title: its width, less
         // the tags that share the strip above the focused one.
         let tags: f32 = (0..self.tags.len())
@@ -3228,6 +3736,43 @@ impl Workspace {
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
             heading.label = Some(Label {
                 text: LabelKey::Heading(heading.text.clone()),
+                surface,
+                tile,
+            });
+        }
+
+        // The markers at the edges of a scrolled stack.
+        let most = usize::from(columns(self.layout.preview_w));
+        for (edge, mark) in self.scroll.marks.iter_mut().enumerate() {
+            if mark.waiting + mark.working == 0 {
+                mark.label = None;
+                continue;
+            }
+            let cells = edge_mark_cells(edge == 0, mark.waiting, mark.working, most);
+            let text = format!("{edge}:{}:{}", mark.waiting, mark.working);
+            let mark_grid = Grid {
+                cols: cells.len() as u16,
+                ..grid
+            };
+            if mark
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text == text && l.surface.grid() == mark_grid)
+            {
+                continue;
+            }
+            let mut surface = self.term.create_surface(&self.gpu, mark_grid, true);
+            let frame = Frame {
+                rows: 1,
+                full: true,
+                changed: vec![(0, cells)],
+                bg: BACKGROUND,
+                cursor: None,
+            };
+            self.term.draw(&self.gpu, encoder, &mut surface, frame);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            mark.label = Some(Label {
+                text: LabelKey::Tag(text),
                 surface,
                 tile,
             });
@@ -3395,9 +3940,9 @@ impl Workspace {
         let size =
             Vec2::new(label.surface.width() as f32, label.surface.height() as f32) * l.label_scale;
         let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
-        // The label keeps to the column, which is wider than the preview
-        // when the windows are tall and narrow.
-        let column = pose.x - tile.x.max(l.preview_w) / 2.0 + size.x / 2.0;
+        // The label starts at the left of the preview's place, which is
+        // wider than the preview when the windows are tall and narrow.
+        let column = pose.x - tile.x / 2.0 - self.rows.lead + size.x / 2.0;
         let center = Vec2::new(column, pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0)
             .round()
             .extend(pose.z);
@@ -3484,10 +4029,21 @@ impl Workspace {
         let low = [l.heading_h, l.label_h, l.stack_label_h, l.button_h]
             .into_iter()
             .fold(SNOWLESS_HEIGHT * self.scale, |low, h| low.max(h * 1.2));
+        // Of a tile that is cut off at the edge of a scrolled stack, only
+        // the part that is drawn counts: there is nothing to keep clear
+        // of where it is not.
         let clear: Vec<(Vec2, Vec2)> = tiles
             .iter()
             .filter(|(_, p)| p.size.y < low)
-            .map(|(_, p)| (p.center.truncate(), p.size))
+            .filter_map(|(_, p)| {
+                let half = p.size.y / 2.0;
+                let (from, to) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+                let (top, bottom) = ((p.center.y - half).max(from), (p.center.y + half).min(to));
+                (bottom > top).then(|| {
+                    let center = Vec2::new(p.center.x, (top + bottom) / 2.0);
+                    (center, Vec2::new(p.size.x, bottom - top))
+                })
+            })
             .collect();
         let sky = self.sky();
         let flakes = self.snow.iter().enumerate().filter_map(|(index, tile)| {
@@ -3527,6 +4083,28 @@ impl Workspace {
             }
             self.arrange();
         }
+        // A preview dragged to the top or bottom of a scrolled stack takes
+        // the stack with it, slowly, so that it can be dropped anywhere.
+        let mut drag_scrolls = false;
+        if let Some(drag) = self.drag.filter(|d| d.moved)
+            && let Some((top, bottom)) = self.stack_clip()
+        {
+            let zone = DRAG_SCROLL_ZONE * self.scale;
+            let y = self.mouse.y;
+            let push = ((y - (bottom - zone)) / zone).clamp(0.0, 1.0)
+                - ((top + zone - y) / zone).clamp(0.0, 1.0);
+            let by = push * DRAG_SCROLL_SPEED * self.scale * dt.min(0.05);
+            if self.scroll_stack_to(self.scroll.offset + by, true) {
+                self.place_dragged(drag);
+            }
+            // It goes on for as long as there is further to go that way.
+            let further = if push > 0.0 {
+                self.rows.overflow() - self.scroll.offset
+            } else {
+                self.scroll.offset
+            };
+            drag_scrolls = push != 0.0 && further > 0.0;
+        }
         self.retarget(now);
         // The usage readout says as much as there is room for.
         let today = SystemTime::now();
@@ -3543,11 +4121,38 @@ impl Workspace {
         };
         self.readout.shown = self.usage_shown(&readings, room);
         let counting = self.readout.shown != self.readout.plain;
-        let mut animating = false;
+        let mut animating = drag_scrolls;
         let mut pulsing = false;
         let mut fresh_pulse = false;
         let mut deadline: Option<Instant> = None;
         let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+        // The line that shows how far a stack is scrolled stays a moment
+        // after it last moved, then fades.
+        let bar = match self
+            .scroll
+            .moved
+            .map(|at| now.saturating_duration_since(at))
+        {
+            Some(age) if age < BAR_STAYS => {
+                sooner(now + (BAR_STAYS - age));
+                Some(1.0)
+            }
+            Some(age) if age < BAR_STAYS + BAR_FADES => {
+                animating = true;
+                Some(1.0 - (age - BAR_STAYS).as_secs_f32() / BAR_FADES.as_secs_f32())
+            }
+            _ => {
+                self.scroll.moved = None;
+                None
+            }
+        };
+        // Sessions scrolled out of the stack are not drawn, and nothing
+        // is done to keep them fit to be: their pulse, their picture.
+        let hidden: Vec<bool> = self
+            .slots
+            .iter()
+            .map(|slot| self.out_of_sight(slot))
+            .collect();
 
         // The readout changes by itself when a window resets or a machine
         // has been quiet too long, and the time to a reset moves on while
@@ -3582,7 +4187,7 @@ impl Workspace {
             .iter()
             .filter(|slot| panes.contains(&Some(slot.session.id)))
             .all(|slot| slot.pane.as_ref().is_none_or(Motion::settled));
-        for slot in &mut self.slots {
+        for (slot, &hidden) in self.slots.iter_mut().zip(&hidden) {
             animating |= slot.motion.step(dt);
             let shown = panes.contains(&Some(slot.session.id));
             if !shown && arrived && slot.pane.as_ref().is_some_and(Motion::settled) {
@@ -3616,6 +4221,8 @@ impl Workspace {
                 animated = false;
                 sooner(now + COUNTDOWN_INTERVAL);
             }
+            // A pulse nobody can see is not worth a frame.
+            animated &= !hidden;
             pulsing |= animated;
             fresh_pulse |= animated && now.duration_since(slot.tracker.since()) < PULSE_FRESH;
             slot.glow_progress = progress;
@@ -3630,7 +4237,7 @@ impl Workspace {
                 }
             }
             let diff = intensity - slot.glow_level;
-            if animated || diff.abs() < 0.01 {
+            if animated || hidden || diff.abs() < 0.01 {
                 slot.glow_level = intensity;
             } else {
                 slot.glow_level += diff * ease.max(0.05);
@@ -3646,7 +4253,13 @@ impl Workspace {
         // Redraw terminal textures whose content changed.
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let atlas_before = self.term.atlas_generation();
-        for slot in &mut self.slots {
+        // (Looked at again: what has just come into sight is drawn now.)
+        let hidden: Vec<bool> = self
+            .slots
+            .iter()
+            .map(|slot| self.out_of_sight(slot))
+            .collect();
+        for (slot, _) in self.slots.iter_mut().zip(&hidden).filter(|(_, h)| !**h) {
             if !slot.session.needs_frame() {
                 continue;
             }
@@ -3678,6 +4291,7 @@ impl Workspace {
                 .draw(&self.gpu, &mut encoder, &mut slot.surface, frame);
             slot.last_draw = Some(now);
         }
+        self.count_edge_marks(now);
         self.draw_labels(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
@@ -3692,6 +4306,9 @@ impl Workspace {
             if let Some(view) = &mut self.pet {
                 view.words = None;
             }
+            for mark in &mut self.scroll.marks {
+                mark.label = None;
+            }
             for slot in &mut self.slots {
                 slot.session.invalidate();
                 slot.label = None;
@@ -3701,47 +4318,65 @@ impl Workspace {
         }
 
         // The stack first, lower entries beneath higher ones, then the
-        // headings, and the entry being dragged above them all; then the
-        // full-size windows, those still on their way beneath those in
-        // place.
+        // marks beside them and the headings: all of it kept to what can
+        // be seen of a stack that scrolls, and nothing drawn that is out
+        // of sight. Over that, what a scrolled stack shows at its edges,
+        // and the entry being dragged above them all; then the full-size
+        // windows, those still on their way beneath those in place.
         let held = self.drag.filter(|d| d.moved).map(|d| d.id);
+        let clip = self.stack_clip();
+        let clipped = |params: TileParams| TileParams { clip, ..params };
         let mut tiles: Vec<(&TileGpu, TileParams)> = Vec::new();
         // The pet is behind everything but the snow: whatever passes over
         // it goes in front.
         self.add_pet(&mut tiles);
-        let stacked = self
-            .stack
-            .iter()
-            .rev()
-            .filter(|&&id| Some(id) != held)
-            .map(|id| (id, false))
-            .chain(
-                self.stack
-                    .iter()
-                    .filter(|&&id| Some(id) == held)
-                    .map(|id| (id, true)),
-            );
-        let mut headings: Vec<(&TileGpu, TileParams)> = Vec::new();
-        for (index, heading) in self.headings.iter().enumerate() {
-            if let Some((label, params)) = self.heading_params(index, false) {
-                headings.push((&label.tile, params));
-            }
-            if let Some(params) = self.heading_star_params(index, false) {
-                headings.push((&heading.star, params));
-            }
-            if let Some(params) = self.heading_add_params(index, false) {
-                headings.push((&heading.add, params));
-            }
-        }
-        for (slot, dragged) in
-            stacked.filter_map(|(&id, dragged)| self.slot(id).map(|slot| (slot, dragged)))
-        {
-            if dragged {
-                tiles.append(&mut headings);
-            }
-            if !slot.surface.has_content() {
+        let mut marks: Vec<(&TileGpu, TileParams)> = Vec::new();
+        let resting = self.stack.iter().rev().filter(|&&id| Some(id) != held);
+        for slot in resting.filter_map(|&id| self.slot(id)) {
+            let pose = slot.motion.pose();
+            if !slot.surface.has_content() || !self.stack_shows(pose) {
                 continue;
             }
+            if let Some((label, params)) = self.stack_label_params(slot, pose) {
+                tiles.push((&label.tile, clipped(params)));
+            }
+            tiles.push((&slot.tile, clipped(self.tile_params(slot, pose, false))));
+            if slot.mark_level > 0.01 {
+                marks.push((&slot.mark, clipped(self.mark_params(slot, pose))));
+            }
+        }
+        tiles.append(&mut marks);
+        for (index, heading) in self.headings.iter().enumerate() {
+            let (y, reach) = (heading.y.pose().y, self.layout.heading_h);
+            if clip.is_some_and(|(top, bottom)| y + reach < top || y - reach > bottom) {
+                continue;
+            }
+            if let Some((label, params)) = self.heading_params(index, false) {
+                tiles.push((&label.tile, clipped(params)));
+            }
+            if let Some(params) = self.heading_star_params(index, false) {
+                tiles.push((&heading.star, clipped(params)));
+            }
+            if let Some(params) = self.heading_add_params(index, false) {
+                tiles.push((&heading.add, clipped(params)));
+            }
+        }
+        for (edge, fade) in self.scroll.fades.iter().enumerate() {
+            if let Some(params) = self.fade_params(edge) {
+                tiles.push((fade, params));
+            }
+        }
+        for edge in 0..self.scroll.marks.len() {
+            if let Some((label, params)) = self.edge_mark_params(edge) {
+                tiles.push((&label.tile, params));
+            }
+        }
+        if let Some(params) = bar.and_then(|strength| self.scroll_bar_params(strength)) {
+            tiles.push((&self.scroll.bar, params));
+        }
+        if let Some(slot) = held.and_then(|id| self.slot(id))
+            && slot.surface.has_content()
+        {
             let pose = slot.motion.pose();
             if let Some((label, params)) = self.stack_label_params(slot, pose) {
                 tiles.push((&label.tile, params));
@@ -3751,8 +4386,6 @@ impl Workspace {
                 tiles.push((&slot.mark, self.mark_params(slot, pose)));
             }
         }
-        // (Already in, beneath the entry being dragged, if one is.)
-        tiles.append(&mut headings);
         // The button under the stack is part of the stack: a window on
         // its way out of it passes over the button, not under.
         tiles.push((&self.new_button, self.new_button_params()));
@@ -3794,6 +4427,7 @@ impl Workspace {
         if let Some((readout, params)) = self.usage_params() {
             tiles.push((&readout.tile, params));
         }
+        self.add_pet_bubble(&mut tiles);
         // A close button appears on whichever tile the pointer is over.
         let (closing, pointed, pane) = match self.hover {
             Hover::Stack(id) => (Some(id), false, false),
@@ -3809,7 +4443,8 @@ impl Workspace {
             | Hover::HeadingAdd(_)
             | Hover::Pet
             | Hover::PetBubble
-            | Hover::Usage(_) => (None, false, false),
+            | Hover::Usage(_)
+            | Hover::EdgeMark(_) => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
             && let Some(pose) = if pane {
@@ -3819,7 +4454,9 @@ impl Workspace {
             }
         {
             let params = self.close_params(slot, pose, pane, pointed);
-            tiles.push((&slot.close, params));
+            // A preview's button is cut off where the preview is.
+            let clip = if pane { None } else { clip };
+            tiles.push((&slot.close, TileParams { clip, ..params }));
         }
         self.add_snow(&mut tiles);
         if let Some(panel) = self.launcher_tiles() {
@@ -3853,7 +4490,10 @@ impl Workspace {
         if self.state_dirty {
             sooner(now + Duration::from_secs(1));
         }
-        if self.slots.iter().any(|s| !s.surface.has_content()) {
+        // (One out of sight has no picture because none has been asked of
+        // it, and is not waited for.)
+        let pictured = |(slot, hidden): (&Slot, &bool)| *hidden || slot.surface.has_content();
+        if !self.slots.iter().zip(&hidden).all(pictured) {
             sooner(now + Duration::from_millis(16));
         }
         Ok(FrameInfo {
@@ -3909,16 +4549,12 @@ impl Workspace {
         (text + 2.0 * BUBBLE_PAD * self.scale).round()
     }
 
-    /// Where the top of a bubble this high goes: in the strip of the title
-    /// bar, above the row of titles and tags over the windows. None if it
-    /// does not fit there.
-    fn bubble_top(&self, height: f32) -> Option<f32> {
-        let l = &self.layout;
-        let floor = l.centers[0].1 - l.tile.1 / 2.0 - l.label_gap - l.label_h - 2.0 * self.scale;
-        let top = ((self.top_inset - height) / 2.0)
-            .round()
-            .max((2.0 * self.scale).round());
-        (top + height <= floor).then_some(top)
+    /// Where the top of the bubble goes: just under the title bar, beside
+    /// the pet's head. (In the title bar itself a click would move the
+    /// window instead of reaching the bubble.) It is up only briefly, so
+    /// it may lie over a title or the tags while it is.
+    fn bubble_top(&self) -> f32 {
+        self.top_inset + (2.0 * self.scale).round()
     }
 
     /// Where the bubble starts, for the pet standing at `x`: just right of
@@ -3933,36 +4569,16 @@ impl Workspace {
         }
     }
 
-    /// Where the pet's bubble must end: well short of the far end of the
-    /// title bar, and of the usage readout when that reaches further in.
-    fn bubble_right(&self) -> f32 {
-        let kept = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
-        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
-        match self.usage_room() {
-            Some((right, _)) if !self.readout.plain.is_empty() => {
-                let readout = right - usage::width(&self.readout.plain) as f32 * cell;
-                kept.min(readout - 2.0 * USAGE_GAP * self.scale)
-            }
-            _ => kept,
-        }
-    }
-
     /// The room the pet has: how far it can walk, and how long a line its
     /// bubble can hold wherever it stands (so a line it says always fits
     /// to its right, well short of the far end of the title bar).
     fn pet_room(&self, place: &PetPlace) -> pet::Room {
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
-        let right = self.bubble_right();
+        let right = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
         let space = right - self.bubble_left(place, place.room) - 2.0 * BUBBLE_PAD.x * self.scale;
         let line = (space / cell.max(1.0)).floor().max(0.0) as usize;
-        let lines = if line < 8 {
-            0
-        } else {
-            (1..=3)
-                .rev()
-                .find(|&lines| self.bubble_top(self.bubble_size(1, lines).y).is_some())
-                .unwrap_or(0)
-        };
+        // A line is wrapped only in a window too narrow for it.
+        let lines = if line < 8 { 0 } else { 3 };
         pet::Room {
             width: place.room,
             line,
@@ -3985,14 +4601,8 @@ impl Workspace {
             .max()
             .filter(|&cols| cols > 0)?;
         let size = self.bubble_size(cols, lines.len());
-        let top = self.bubble_top(size.y)?;
         let left = self.bubble_left(&place, look.x);
-        // The readout may have grown since the line was said (it says
-        // more while pointed at): the bubble gives way to it.
-        if left + size.x > self.bubble_right() + 1.0 {
-            return None;
-        }
-        Some((lines, Vec2::new(left, top), size, shown))
+        Some((lines, Vec2::new(left, self.bubble_top()), size, shown))
     }
 
     /// Whether a point is on the pet (where it is drawn, not the clear
@@ -4208,8 +4818,7 @@ impl Workspace {
         });
     }
 
-    /// The pet, at 2 points to an art pixel on whole pixels, and its
-    /// bubble with its tail.
+    /// The pet, at 2 points to an art pixel on whole pixels.
     fn add_pet<'a>(&'a self, tiles: &mut Vec<(&'a TileGpu, TileParams)>) {
         let (Some(view), Some(place)) = (&self.pet, self.pet_place()) else {
             return;
@@ -4221,6 +4830,14 @@ impl Workspace {
             &view.sprite,
             TileParams::plain((corner + size / 2.0).extend(0.0), size),
         ));
+    }
+
+    /// The pet's bubble with its tail: over the titles and tags it may lie
+    /// across while it is up.
+    fn add_pet_bubble<'a>(&'a self, tiles: &mut Vec<(&'a TileGpu, TileParams)>) {
+        let Some(view) = &self.pet else {
+            return;
+        };
         let (Some((_, at, size, shown)), Some(words)) = (self.pet_bubble(), &view.words) else {
             return;
         };
@@ -4336,8 +4953,13 @@ impl Workspace {
     /// Put the entry being dragged at the place in the stack nearest to
     /// where it is held.
     fn place_dragged(&mut self, drag: StackDrag) {
-        let y = self.mouse.y - drag.grab;
-        let distance = |i: usize| (self.rows.entries[i] - y).abs();
+        // Two to a row, the nearest place may be to the side: the order
+        // is the one the sessions always have, along each row in turn.
+        let held = self.held_at(drag);
+        let distance = |i: usize| {
+            self.entry_home(i)
+                .map_or(f32::MAX, |(x, y)| held.distance(Vec2::new(x, y)))
+        };
         let nearest =
             (0..self.rows.entries.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
         let from = self.stack.iter().position(|&s| s == drag.id);
@@ -5062,14 +5684,16 @@ impl Workspace {
             Hover::Stack(_) | Hover::StackClose(_) if settling => {}
             // Pressed, not yet clicked: this may be the start of a drag to
             // another place in the stack. Letting go decides.
+            Hover::EdgeMark(edge) => self.show_beyond(edge),
             Hover::Stack(id) => {
-                let home = self
-                    .slot(id)
-                    .map_or(self.mouse.y, |slot| slot.motion.target().y);
+                let home = self.slot(id).map_or(self.mouse, |slot| {
+                    let at = slot.motion.target();
+                    Vec2::new(at.x, at.y)
+                });
                 self.drag = Some(StackDrag {
                     id,
                     from: self.mouse,
-                    grab: self.mouse.y - home,
+                    grab: self.mouse - home,
                     moved: false,
                 });
                 self.drag_order = self.stack.clone();
@@ -6100,8 +6724,26 @@ impl Workspace {
         Some([(&self.backdrop, backdrop), (&gpu.tile, panel)])
     }
 
+    /// Whether the pointer is over the column the stack is in.
+    fn over_stack(&self) -> bool {
+        self.mouse_inside && self.mouse.x < self.layout.stack_w
+    }
+
+    /// A mouse wheel turned by so many notches; positive moves towards
+    /// the bottom. Over the stack each notch is a step the stack slides
+    /// by; anywhere else it is three lines of the terminal.
+    pub fn wheel(&mut self, notches: f32) {
+        if !self.panel_open() && self.over_stack() {
+            let step = WHEEL_STEP * self.scale;
+            self.scroll_stack_to(self.scroll.offset + notches * step, false);
+            return;
+        }
+        self.scroll(notches * 3.0 * self.line_height());
+    }
+
     /// Scroll by a distance in physical pixels; positive moves towards the
-    /// bottom of the terminal.
+    /// bottom of the terminal, or of the stack if the pointer is over
+    /// that.
     pub fn scroll(&mut self, pixels: f32) {
         self.pet_input();
         if let Some(panel) = &mut self.browser {
@@ -6118,6 +6760,12 @@ impl Workspace {
             return;
         }
         if self.panel_open() {
+            return;
+        }
+        // Over the stack, the stack scrolls, with the fingers; a terminal
+        // never does.
+        if self.over_stack() {
+            self.scroll_stack_to(self.scroll.offset + pixels, true);
             return;
         }
         let mods = self.mods;
@@ -6163,6 +6811,39 @@ impl Workspace {
                     .map(|reading| format!("usage of {}", usage::describe(reading))),
             )
             .collect()
+    }
+
+    /// How the stack is laid out and scrolled, for diagnostics: distances
+    /// in points, and the sessions that can be seen in it.
+    fn describe_stack(&self) -> String {
+        let (rows, s) = (&self.rows, self.scale);
+        let share = rows.scale / self.layout.stack_scale_full;
+        let stage = match (rows.columns, rows.overflow() > 0.0) {
+            (2, false) => "two columns",
+            (2, true) => "two columns scrolling",
+            (_, true) => "one column scrolling",
+            (_, false) if share < 1.0 => "one column shrunk",
+            (_, false) => "one column full",
+        };
+        let in_view: Vec<String> = (0..self.stack.len())
+            .filter(|&index| self.edge_beyond(index).is_none())
+            .map(|index| self.stack[index].to_string())
+            .collect();
+        let marks: Vec<String> = self
+            .scroll
+            .marks
+            .iter()
+            .map(|mark| format!("{}+{}", mark.waiting, mark.working))
+            .collect();
+        format!(
+            "stack: stage={stage:?} scale={share:.2} scroll={:.1} of {:.1} content={:.1} viewport={:.1} in_view={} beyond(waiting+working)={}",
+            self.scroll.offset / s,
+            rows.overflow() / s,
+            rows.content / s,
+            (rows.view.1 - rows.view.0) / s,
+            in_view.join(","),
+            marks.join("/"),
+        )
     }
 
     /// One line per session describing its state, for diagnostics.
@@ -6234,6 +6915,7 @@ impl Workspace {
                     heading.key.dir,
                 )
             }))
+            .chain(std::iter::once(self.describe_stack()))
             .chain(self.updater.as_ref().and_then(Updater::label).map(|label| {
                 format!(
                     "update:{label}{}",
@@ -6348,8 +7030,8 @@ mod label_tests {
             "{line:?}"
         );
         assert!(line.contains("RC") && line.contains("45%"));
-        // Less: the meter goes first, then the mark; the title is still
-        // there in part.
+        // Less, and with a cost that has to stay: the mark goes, then the
+        // meter; the title is still there in part.
         let (line, chip) = read(&label_rows(&text, 16, true)[0]);
         assert!(line.starts_with('F') && !line.contains("45%"), "{line:?}");
         assert!(chip.contains("$12.34"));
@@ -6381,6 +7063,70 @@ mod label_tests {
         let (line, chip) = read(&label_rows(&text, 24, false)[0]);
         assert!(line.starts_with("hexcode"), "{line:?}");
         assert!(chip.contains("$12.34") && !chip.contains("credits"));
+    }
+
+    #[test]
+    fn a_label_half_as_wide_keeps_the_meter_and_cuts_the_title() {
+        // Two previews to a row leave each label eight cells or so.
+        let text = LabelText {
+            chip: None,
+            paid: None,
+            ..paid_text()
+        };
+        for cols in 8..=14 {
+            let row = &label_rows(&text, cols, true)[0];
+            // Nothing reaches into the place beside it.
+            assert!(row.iter().all(|c| usize::from(c.x) < cols));
+            let (line, _) = read(row);
+            // The mark has gone, the meter has not, and the title is cut
+            // short with an ellipsis.
+            assert!(line.ends_with("45%") && !line.contains("RC"), "{line:?}");
+            assert!(line.starts_with('F') && line.contains('…'), "{line:?}");
+        }
+        // A full context window is said even in the least room.
+        let full = LabelText {
+            context: Some(100),
+            ..text.clone()
+        };
+        let (line, _) = read(&label_rows(&full, 8, true)[0]);
+        assert!(line.starts_with('F') && line.ends_with("100%"), "{line:?}");
+        // With room for a word or two of the title, the mark is back.
+        let (line, _) = read(&label_rows(&text, 15, true)[0]);
+        assert!(line.contains("RC") && line.ends_with("45%"), "{line:?}");
+    }
+
+    #[test]
+    fn an_edge_marker_says_who_is_out_of_sight_in_the_room_it_has() {
+        let text = |cells: &[Cell]| -> String {
+            cells
+                .iter()
+                .map(|c| match &c.text {
+                    CellText::Char(c) => *c,
+                    _ => ' ',
+                })
+                .collect()
+        };
+        // Both kinds, in words, each in its own colour.
+        let cells = edge_mark_cells(false, 2, 1, 30);
+        assert_eq!(text(&cells), " ↓ 2 waiting · 1 working ");
+        let color = |c: char| cells.iter().find(|cell| cell.text == CellText::Char(c));
+        assert_eq!(color('2').map(|c| c.fg), Some(WAITING_COLOR));
+        assert_eq!(color('1').map(|c| c.fg), Some(WORKING_COLOR));
+        // In a narrow column the colours say it, with the numbers.
+        assert_eq!(text(&edge_mark_cells(false, 2, 1, 17)), " ↓ 2 · 1 ");
+        // Only what there is: one kind, at the top.
+        assert_eq!(text(&edge_mark_cells(true, 3, 0, 17)), " ↑ 3 waiting ");
+        let cells = edge_mark_cells(true, 0, 12, 17);
+        assert_eq!(text(&cells), " ↑ 12 working ");
+        assert!(
+            cells
+                .iter()
+                .all(|c| c.fg == WORKING_COLOR || c.fg == TITLE_COLOR)
+        );
+        // Never wider than it may be.
+        for cols in 0..30 {
+            assert!(edge_mark_cells(false, 120, 45, cols).len() <= cols);
+        }
     }
 
     #[test]

@@ -121,5 +121,6 @@ hexcode --headless --exec 'printf "hello\n"; sleep 5' \
   --do wait:500 --do shot:/tmp/out.png
 ```
 
-`--do` steps can type, press keys, click, drag, inject hook events and save
-screenshots; see `hexcode --help`.
+`--do` steps can type, press keys, click, drag, scroll, inject hook events
+and save screenshots; see `hexcode --help`. `dump` says, among the rest, how
+the stack is laid out and how far it is scrolled.

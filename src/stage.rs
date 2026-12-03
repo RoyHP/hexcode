@@ -316,10 +316,18 @@ pub struct Layout {
     /// column both are the same.
     pub centers: [(f32, f32); 2],
     /// Centre x of the side stack and the scale of its previews: as they
-    /// are now, and at their largest (they shrink when the stack is full).
+    /// are now, at their largest, and two to a row (they shrink when the
+    /// stack is full, down to the size at which two go side by side).
     pub stack_x: f32,
     pub stack_scale: f32,
     pub stack_scale_full: f32,
+    pub stack_scale_pair: f32,
+    /// Width of the column the stack is in, from the window's left edge;
+    /// the width each of two previews in a row has, and the space between
+    /// the two.
+    pub stack_w: f32,
+    pub pair_w: f32,
+    pub pair_gap: f32,
     /// Left edge and width of a preview, for placing its label.
     pub preview_left: f32,
     pub preview_w: f32,
@@ -335,10 +343,33 @@ pub struct Layout {
     pub heading_h: f32,
     /// Height of the new-session button under the stack.
     pub button_h: f32,
+    /// Where the stack starts, and where its last label may end for the
+    /// button to come under it at the usual distance.
     stack_top: f32,
     stack_bottom: f32,
+    /// How far down a stack that scrolls can be seen: to just above the
+    /// button.
+    stack_view_bottom: f32,
     stack_gap: f32,
+    /// The height a preview would have, two to a row, if terminals were
+    /// not made of whole rows and columns. It follows the window's size
+    /// smoothly, where the real height goes in small steps.
+    pair_h_smooth: f32,
 }
+
+/// How much of itself the space between two projects keeps in a full
+/// stack, and the space between two sessions of one project.
+const PROJECT_GAP_TIGHT: f32 = 0.6;
+const ENTRY_GAP_TIGHT: f32 = 0.45;
+/// The space between two previews in a row, in points: room for the mark
+/// beside the right-hand one, and for a little glow.
+const PAIR_GAP: f32 = 14.0;
+/// Room between what can be seen of a scrolling stack and the button under
+/// it, in points.
+const BUTTON_CLEAR: f32 = 8.0;
+/// In one column, previews may be this much under the size they have two
+/// to a row: see `Layout::stack_rows`.
+const FLOOR_SLACK: f32 = 0.9;
 
 /// How large labels are drawn, against the terminal's own text: the titles
 /// and tags above a window and the titles under the previews; and the
@@ -399,7 +430,15 @@ impl Layout {
         let stack_gap = (22.0 * scale).round();
         // Previews fill the column's width unless that would make them
         // taller than is useful (narrow tiles, as in the two-column layout).
-        let stack_scale = (preview_w / tile_w).min(preview_w * 0.72 / tile_h).min(1.0);
+        let fit =
+            |width: f32, tile: (f32, f32)| (width / tile.0).min(width * 0.72 / tile.1).min(1.0);
+        let stack_scale = fit(preview_w, (tile_w, tile_h));
+        // Two to a row, with a space between them.
+        let pair_gap = (PAIR_GAP * scale).round();
+        let pair_w = ((preview_w - pair_gap) / 2.0).floor().max(1.0);
+        let stack_top = top_margin + (22.0 * scale).round();
+        // The top of the button when it is at the foot of the column.
+        let foot = h - margin - (10.0 * scale).round() - button_h;
         Self {
             grid,
             tile: (tile_w, tile_h),
@@ -407,6 +446,10 @@ impl Layout {
             stack_x: inset_left + preview_w / 2.0,
             stack_scale,
             stack_scale_full: stack_scale,
+            stack_scale_pair: fit(pair_w, (tile_w, tile_h)),
+            stack_w,
+            pair_w,
+            pair_gap,
             preview_left: inset_left,
             preview_w,
             label_scale: LABEL_SCALE,
@@ -416,10 +459,12 @@ impl Layout {
             heading_scale: HEADING_SCALE,
             heading_h: (cell.height as f32 * HEADING_SCALE).round(),
             button_h,
-            stack_top: top_margin + (22.0 * scale).round(),
+            stack_top,
             // The button always has room below the last entry.
-            stack_bottom: h - margin - (10.0 * scale).round() - button_h - stack_gap,
+            stack_bottom: foot - stack_gap,
+            stack_view_bottom: (foot - (BUTTON_CLEAR * scale).round()).max(stack_top),
             stack_gap,
+            pair_h_smooth: area_h * fit(pair_w, (column_w, area_h)),
         }
     }
 
@@ -443,95 +488,143 @@ impl Layout {
     /// each project has, top first. Each project has a heading with its
     /// previews under it.
     ///
-    /// Previews are spaced out while they fit. When they do not, those of
-    /// one project slide under one another, each still showing a strip of
-    /// itself and its label; a project's last preview is never covered, as
-    /// the next heading comes under it. When even that is not enough, all
-    /// the previews are made smaller; past that, the strips go. With more
-    /// projects than there is room for even so, the previews shrink to
-    /// little more than marks, and at the last everything closes up: it
-    /// always ends on the screen.
+    /// previews under it, and each preview its label. Nothing ever lies
+    /// over anything else.
+    ///
+    /// While it all fits, previews are full size, one under another, and
+    /// spaced out. When it does not, the spaces close up a little, then
+    /// all the previews are made smaller together, down to the size at
+    /// which two go side by side. Past that they do go side by side: each
+    /// project's sessions two to a row under its heading, in their order,
+    /// an odd one alone at the left of the last row. When even that is
+    /// not enough the stack is taller than what can be seen of it, and
+    /// scrolls: the rows are given as they are before any scrolling.
+    ///
+    /// Which of these it is depends only on what there is to show and on
+    /// the room: nothing about the stack changes the room it has. Whether
+    /// one column will do is decided on a height for the previews that
+    /// follows the window's size smoothly (see `pair_h_smooth`), so that a
+    /// window being resized goes over to two columns once, and not back
+    /// and forth as its terminals gain a row at a time. The real previews
+    /// may be a shade taller than that; in one column they then go a
+    /// little under their smallest size (`FLOOR_SLACK`) to fit.
     pub fn stack_rows(&self, groups: &[usize]) -> StackRows {
-        /// How much of a covered preview still shows, at the least.
-        const STRIP: f32 = 0.3;
-        /// Previews are not made smaller than this share of full size
-        /// while covering them more would do...
-        const SMALLEST: f32 = 0.3;
-        /// ...and never smaller than this.
-        const TINIEST: f32 = 0.1;
         let count = groups.len() as f32;
         let sessions: usize = groups.iter().sum();
-        let covered = sessions.saturating_sub(groups.len()) as f32;
         let label = self.label_gap + self.stack_label_h;
         let heading = self.heading_h + self.label_gap;
-        let gaps = (count - 1.0).max(0.0) * self.stack_gap;
         let room = (self.stack_bottom - self.stack_top).max(0.0);
-        // What takes room whatever size the previews are, and how much
-        // preview there is at the closest spacing.
-        let fixed = count * heading + gaps + sessions as f32 * label;
-        let previews = self.tile.1 * (count + covered * STRIP);
-        let full = self.stack_scale_full;
-        let mut scale = if previews > 0.0 && fixed + previews * full > room {
-            ((room - fixed) / previews).clamp(full * SMALLEST, full)
-        } else {
-            full
+        let (full, pair) = (
+            self.stack_scale_full,
+            self.stack_scale_pair.min(self.stack_scale_full),
+        );
+        // The space between projects and between the rows of one project:
+        // from full (`tight` 0) to as close as they go (1).
+        let gaps = |tight: f32| {
+            let closed = |keeps: f32| self.stack_gap * (1.0 - (1.0 - keeps) * tight);
+            (closed(PROJECT_GAP_TIGHT), closed(ENTRY_GAP_TIGHT))
         };
-        let closest = self.label_gap;
-        let step = if covered > 0.0 {
-            let entry = self.tile.1 * scale + label;
-            let free = room - count * (heading + entry) - gaps;
-            (free / covered).clamp(closest, entry + self.stack_gap)
-        } else {
-            0.0
+        // The height of it all, `columns` previews to a row, each of them
+        // `preview` high.
+        let height = |columns: usize, preview: f32, tight: f32| {
+            let (project, entry) = gaps(tight);
+            let rows = |members: &usize| members.div_ceil(columns) as f32;
+            count * heading
+                + (count - 1.0).max(0.0) * project
+                + groups.iter().map(|n| (rows(n) - 1.0).max(0.0)).sum::<f32>() * entry
+                + groups.iter().map(rows).sum::<f32>() * (preview + label)
         };
-        // Too many projects for that: what each one always shows (its
-        // heading, one whole preview and a label) has to get smaller.
-        let needed = |scale: f32| count * (heading + self.tile.1 * scale + label) + gaps;
-        if count > 0.0 && needed(scale) + covered * step > room {
-            let preview = (room - needed(0.0) - covered * closest) / count;
-            scale = (preview / self.tile.1).clamp(full * TINIEST, scale);
-        }
-        let preview = self.tile.1 * scale;
-        let entry = preview + label;
+        let tile = self.tile.1;
+        let columns = if height(1, self.pair_h_smooth, 1.0) <= room {
+            1
+        } else {
+            2
+        };
+        // In two columns the previews are the one size; in one they are
+        // as large as fits.
+        let (smallest, largest) = if columns == 1 {
+            (pair * FLOOR_SLACK, full)
+        } else {
+            (pair, pair)
+        };
+        let (loose, close) = (
+            height(columns, tile * largest, 0.0),
+            height(columns, tile * largest, 1.0),
+        );
+        let (scale, tight) = if loose <= room {
+            (largest, 0.0)
+        } else if close <= room {
+            (largest, (loose - room) / (loose - close).max(f32::EPSILON))
+        } else if sessions > 0 {
+            let fits = (room - height(columns, 0.0, 1.0)) / (sessions as f32 * tile);
+            (fits.clamp(smallest, largest), 1.0)
+        } else {
+            (largest, 1.0)
+        };
+        let (project_gap, entry_gap) = gaps(tight);
+        let preview = tile * scale;
+        // Each preview has a place as wide as the column, or as half of
+        // it. A preview made smaller keeps its left edge where it was, so
+        // that it stays over the start of its label.
+        let width = self.tile.0 * scale;
+        let (cell_w, lefts, lead) = if columns == 1 {
+            let lead = (self.preview_w - self.tile.0 * full).max(0.0) / 2.0;
+            (self.preview_w, [self.preview_left; 2], lead)
+        } else {
+            let right = self.preview_left + self.pair_w + self.pair_gap;
+            let lead = (self.pair_w - width).max(0.0) / 2.0;
+            (self.pair_w, [self.preview_left, right], lead)
+        };
 
-        // The top of each heading and preview, then squeezed together if
-        // they still run past the bottom.
-        let mut heading_tops = Vec::with_capacity(groups.len());
-        let mut entry_tops = Vec::with_capacity(sessions);
+        let mut headings = Vec::with_capacity(groups.len());
+        let mut entries = Vec::with_capacity(sessions);
         let mut y = 0.0;
         for (index, &members) in groups.iter().enumerate() {
             if index > 0 {
-                y += self.stack_gap;
+                y += project_gap;
             }
-            heading_tops.push(y);
+            headings.push(self.stack_top + y + self.heading_h / 2.0);
             y += heading;
             for member in 0..members {
-                entry_tops.push(y);
-                y += if member + 1 < members { step } else { entry };
+                let column = member % columns;
+                if column == 0 && member > 0 {
+                    y += preview + label + entry_gap;
+                }
+                entries.push((
+                    lefts[column] + lead + width / 2.0,
+                    self.stack_top + y + preview / 2.0,
+                ));
+            }
+            if members > 0 {
+                y += preview + label;
             }
         }
-        let last = entry_tops.last().copied().unwrap_or(0.0);
-        let squeeze = if y > room && last > 0.0 {
-            ((room - entry).max(0.0) / last).min(1.0)
-        } else {
-            1.0
-        };
-        let end = if sessions > 0 {
-            last * squeeze + entry + self.stack_gap
-        } else {
-            0.0
-        };
+        // (Half a pixel over is only the arithmetic.)
+        let scrolls = y > room + 0.5;
         StackRows {
-            headings: heading_tops
-                .iter()
-                .map(|top| self.stack_top + top * squeeze + self.heading_h / 2.0)
-                .collect(),
-            entries: entry_tops
-                .iter()
-                .map(|top| self.stack_top + top * squeeze + preview / 2.0)
-                .collect(),
+            headings,
+            entries,
             scale,
-            end: self.stack_top + end,
+            columns,
+            cell_w,
+            lead,
+            // The button follows the stack down to the foot of the column,
+            // and stays there.
+            end: if scrolls {
+                self.stack_bottom + self.stack_gap
+            } else if y > 0.0 {
+                self.stack_top + y + self.stack_gap
+            } else {
+                self.stack_top
+            },
+            view: (self.stack_top, self.stack_view_bottom),
+            // Scrolled to its end, a stack's last label is where the last
+            // label of one that just fits is.
+            content: if scrolls {
+                y + (self.stack_view_bottom - self.stack_bottom).max(0.0)
+            } else {
+                y
+            },
         }
     }
 }
@@ -539,14 +632,37 @@ impl Layout {
 /// Where the rows of the side stack are.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StackRows {
-    /// Centre y of each project's heading.
+    /// Centre y of each project's heading, before any scrolling.
     pub headings: Vec<f32>,
-    /// Centre y of each preview, in the order of the stack.
-    pub entries: Vec<f32>,
+    /// Centre of each preview, in the order of the stack, likewise.
+    pub entries: Vec<(f32, f32)>,
     /// The scale of the previews.
     pub scale: f32,
+    /// How many previews there are to a row, one or two; the width of the
+    /// place each has to itself, and how far in from the left of its place
+    /// a preview's own left edge is.
+    pub columns: usize,
+    pub cell_w: f32,
+    pub lead: f32,
     /// Where whatever comes under the stack starts.
     pub end: f32,
+    /// The top and bottom of the part of the column the rows are seen in.
+    pub view: (f32, f32),
+    /// The height of all the rows together. Where this is more than there
+    /// is to see them in, the stack scrolls.
+    pub content: f32,
+}
+
+impl StackRows {
+    /// How far the stack can be scrolled: nothing, when all of it fits.
+    pub fn overflow(&self) -> f32 {
+        let over = self.content - (self.view.1 - self.view.0);
+        if self.content > 0.0 && over > 0.5 {
+            over
+        } else {
+            0.0
+        }
+    }
 }
 
 /// Animated placement of a tile.
@@ -613,6 +729,13 @@ impl Motion {
         self.current = self.target;
         self.velocity = [0.0; 5];
         self.settled = true;
+    }
+
+    /// Move it down by `dy`, and where it is going with it: what it is
+    /// part of has been scrolled, and it goes along at once.
+    pub fn shift(&mut self, dy: f32) {
+        self.current[1] += dy;
+        self.target[1] += dy;
     }
 
     pub fn pose(&self) -> Pose {
@@ -938,64 +1061,309 @@ mod tests {
         assert!(two.preview_h() <= two.preview_w * 0.72 + 1.0);
     }
 
-    #[test]
-    fn stack_spreads_then_overlaps() {
-        let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 1);
-        let full = l.preview_h();
-        let label = l.label_gap + l.stack_label_h;
-        // A few entries keep their natural spacing and size.
-        let rows = l.stack_rows(&[3]);
-        assert_eq!(rows.scale, l.stack_scale_full);
-        assert!(rows.entries[1] - rows.entries[0] > full + label);
-        assert!(rows.headings[0] + l.heading_h / 2.0 < rows.entries[0] - full / 2.0);
-        // Many compress, and shrink, so the last still fits in the window.
-        let rows = l.stack_rows(&[30]);
-        let preview = l.tile.1 * rows.scale;
-        assert!(rows.scale < l.stack_scale_full);
-        assert!(rows.entries[29] + preview / 2.0 + label <= 2000.0);
-        assert!(rows.entries[1] - rows.entries[0] < preview);
+    /// Which way a stack is laid out.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Stage {
+        Full,
+        Shrunk,
+        Pairs,
+        Scrolling,
     }
 
-    #[test]
-    fn each_project_has_a_heading_over_its_previews() {
-        let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 1);
-        let label = l.label_gap + l.stack_label_h;
-        for groups in [vec![2, 3, 1], vec![1; 6], vec![4, 4, 4], vec![9, 1]] {
-            let rows = l.stack_rows(&groups);
-            let sessions: usize = groups.iter().sum();
-            assert_eq!(rows.headings.len(), groups.len());
-            assert_eq!(rows.entries.len(), sessions);
-            let preview = l.tile.1 * rows.scale;
-            let mut first = 0;
-            for (group, &members) in groups.iter().enumerate() {
-                let last = first + members - 1;
-                // The heading is clear of its first preview...
-                let heading = rows.headings[group];
-                assert!(heading + l.heading_h / 2.0 <= rows.entries[first] - preview / 2.0);
-                // ...and of the label under the project before, whose last
-                // preview is never covered.
-                if group > 0 {
-                    let above = rows.entries[first - 1] + preview / 2.0 + label;
-                    assert!(heading - l.heading_h / 2.0 >= above, "{groups:?}");
-                }
-                // Within a project each preview shows at least a strip of
-                // itself and its label.
-                for pair in rows.entries[first..=last].windows(2) {
-                    assert!(pair[1] - pair[0] >= preview * 0.29 + label, "{groups:?}");
-                }
-                first += members;
-            }
-            // And it all fits.
-            assert!(rows.end + l.button_h <= 2000.0, "{groups:?}");
+    fn stage(l: &Layout, rows: &StackRows) -> Stage {
+        match (rows.columns, rows.overflow() > 0.0) {
+            (1, false) if rows.scale == l.stack_scale_full => Stage::Full,
+            (1, false) => Stage::Shrunk,
+            (_, false) => Stage::Pairs,
+            (_, true) => Stage::Scrolling,
         }
-        // Nothing open: nothing to place, and the button is at the top.
-        let rows = l.stack_rows(&[]);
-        assert!(rows.headings.is_empty() && rows.entries.is_empty());
-        assert_eq!(rows.scale, l.stack_scale_full);
+    }
+
+    /// Left, top, right and bottom of a rectangle.
+    type Rect = [f32; 4];
+
+    fn overlap(a: &Rect, b: &Rect) -> bool {
+        // (A hair of slack for the arithmetic.)
+        let slack = 0.01;
+        a[0] < b[2] - slack && b[0] < a[2] - slack && a[1] < b[3] - slack && b[1] < a[3] - slack
+    }
+
+    /// The place each preview takes with its label under it, and each
+    /// heading.
+    fn places(l: &Layout, rows: &StackRows) -> (Vec<Rect>, Vec<Rect>) {
+        let preview = l.tile.1 * rows.scale;
+        let label = l.label_gap + l.stack_label_h;
+        let entries = rows
+            .entries
+            .iter()
+            .map(|&(x, y)| {
+                let left = x - l.tile.0 * rows.scale / 2.0 - rows.lead;
+                let (top, bottom) = (y - preview / 2.0, y + preview / 2.0 + label);
+                [left, top, left + rows.cell_w, bottom]
+            })
+            .collect();
+        let headings = rows
+            .headings
+            .iter()
+            .map(|&y| {
+                let half = l.heading_h / 2.0;
+                [
+                    l.preview_left,
+                    y - half,
+                    l.preview_left + l.preview_w,
+                    y + half,
+                ]
+            })
+            .collect();
+        (entries, headings)
+    }
+
+    /// Everything that holds of a stack however it is laid out.
+    fn check(l: &Layout, groups: &[usize], height: f32) -> StackRows {
+        let rows = l.stack_rows(groups);
+        let what = format!("{groups:?} in {height}");
+        let sessions: usize = groups.iter().sum();
+        assert_eq!(rows.headings.len(), groups.len(), "{what}");
+        assert_eq!(rows.entries.len(), sessions, "{what}");
+        let (entries, headings) = places(l, &rows);
+        // Nothing lies over anything else, either way.
+        let all: Vec<&Rect> = entries.iter().chain(&headings).collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert!(!overlap(a, b), "{what}: {a:?} over {b:?}");
+            }
+        }
+        // A preview is no wider than the place it has, and everything
+        // keeps to the column.
+        assert!(l.tile.0 * rows.scale <= rows.cell_w + 0.01, "{what}");
+        for place in &all {
+            assert!(place[0] >= l.preview_left - 0.01, "{what}");
+            assert!(place[2] <= l.preview_left + l.preview_w + 0.01, "{what}");
+            assert!(place[1] >= l.stack_top - 0.01, "{what}");
+        }
+        // Each project's heading is over its own sessions and under the
+        // project before; its sessions go left to right, then down.
+        let mut first = 0;
+        for (group, &members) in groups.iter().enumerate() {
+            let heading = &headings[group];
+            if first > 0 {
+                assert!(heading[1] >= entries[first - 1][3], "{what}");
+            }
+            for member in 0..members {
+                let place = &entries[first + member];
+                assert!(place[1] >= heading[3], "{what}");
+                let (column, row) = (member % rows.columns, member / rows.columns);
+                let start = &entries[first + row * rows.columns];
+                assert_eq!(place[1], start[1], "{what}: a row is level");
+                if column > 0 {
+                    assert!(place[0] >= entries[first + member - 1][2], "{what}");
+                } else {
+                    let left = (place[0] - l.preview_left).abs();
+                    assert!(left < 0.01, "{what}: rows start at the left");
+                    if row > 0 {
+                        assert!(place[1] >= entries[first + member - 1][3], "{what}");
+                    }
+                }
+            }
+            first += members;
+        }
+        // The size of the previews: the one size two to a row, and in one
+        // column no smaller than that (but for the slack).
+        let pair = l.stack_scale_pair;
+        match rows.columns {
+            1 => assert!(
+                rows.scale >= pair * FLOOR_SLACK && rows.scale <= l.stack_scale_full,
+                "{what}"
+            ),
+            2 => assert_eq!(rows.scale, pair, "{what}"),
+            other => panic!("{what}: {other} columns"),
+        }
+        // The height is that of what there is, and the button is on the
+        // screen under it.
+        let bottom = entries
+            .iter()
+            .map(|place| place[3])
+            .fold(l.stack_top, f32::max);
+        let over = rows.overflow();
+        if over > 0.0 {
+            assert!((bottom - over - l.stack_bottom).abs() < 0.01, "{what}");
+            assert_eq!(rows.end, l.stack_bottom + l.stack_gap, "{what}");
+            assert!(rows.view.1 <= rows.end, "{what}");
+        } else {
+            assert!(
+                (rows.content - (bottom - l.stack_top)).abs() < 0.01,
+                "{what}"
+            );
+            assert!(bottom <= l.stack_bottom + 0.5, "{what}");
+            assert!(rows.end >= bottom, "{what}");
+        }
+        assert_eq!(rows.view.0, l.stack_top);
+        assert!(rows.end + l.button_h <= height, "{what}");
+        rows
     }
 
     #[test]
-    fn new_session_button_follows_the_stack_and_stays_on_screen() {
+    fn nothing_in_the_stack_overlaps_whatever_is_open() {
+        for size in [
+            (3200, 2000),
+            (2880, 1600),
+            (2000, 1040),
+            (1200, 750),
+            (1200, 500),
+        ] {
+            for scale in [1.0, 2.0] {
+                let l = Layout::new(size, scale, 28.0 * scale, metrics(), 1);
+                // One project with more and more sessions; more and more
+                // projects with one each; and mixes of the two.
+                check(&l, &[], size.1 as f32);
+                for n in 1..=40 {
+                    check(&l, &[n], size.1 as f32);
+                    check(&l, &vec![1; n], size.1 as f32);
+                    check(&l, &vec![3; n], size.1 as f32);
+                    check(&l, &[n, 1, 2], size.1 as f32);
+                    check(&l, &[1, n, 5, 2], size.1 as f32);
+                }
+            }
+        }
+        // And with two windows up, whose previews are tall and narrow.
+        let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 2);
+        for n in 1..=40 {
+            check(&l, &[n, 2], 2000.0);
+        }
+    }
+
+    #[test]
+    fn a_few_sessions_are_full_size_and_spaced_out() {
+        let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 1);
+        let rows = check(&l, &[3], 2000.0);
+        assert_eq!(stage(&l, &rows), Stage::Full);
+        let label = l.label_gap + l.stack_label_h;
+        let (first, second) = (rows.entries[0], rows.entries[1]);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        assert!(near(first.0, l.stack_x) && near(second.0, l.stack_x));
+        assert!(near(
+            second.1 - first.1,
+            l.preview_h() + label + l.stack_gap
+        ));
+        // The button comes under them at the same distance.
+        let last = rows.entries[2].1 + l.preview_h() / 2.0 + label;
+        assert!(near(rows.end, last + l.stack_gap));
+        // Nothing open: nothing to place, and the button is at the top.
+        let rows = check(&l, &[], 2000.0);
+        assert!(rows.headings.is_empty() && rows.entries.is_empty());
+        assert_eq!(stage(&l, &rows), Stage::Full);
+        assert_eq!((rows.end, rows.content), (l.stack_top, 0.0));
+    }
+
+    #[test]
+    fn a_fuller_stack_shrinks_then_pairs_up_then_scrolls() {
+        for size in [(3200, 2000), (2400, 1500), (2000, 1040)] {
+            let l = Layout::new(size, 2.0, 56.0, metrics(), 1);
+            for shape in 0..3 {
+                let groups = |n: usize| match shape {
+                    0 => vec![n],
+                    1 => vec![2; n],
+                    _ => vec![n, 2, 1],
+                };
+                // With more sessions the stack only ever goes on to the
+                // next way of fitting them, and it goes through them all.
+                let stages: Vec<Stage> = (1..=60)
+                    .map(|n| stage(&l, &check(&l, &groups(n), size.1 as f32)))
+                    .collect();
+                assert!(stages.is_sorted(), "{size:?} {shape}: {stages:?}");
+                // (Three projects are too many to start at full size in
+                // the smallest of these windows.)
+                let first = if shape == 2 {
+                    Stage::Shrunk
+                } else {
+                    Stage::Full
+                };
+                for wanted in [first, Stage::Shrunk, Stage::Pairs, Stage::Scrolling] {
+                    assert!(stages.contains(&wanted), "{size:?} {shape}: no {wanted:?}");
+                }
+                // Two columns come after one of smaller previews, which
+                // were never under the size they have two to a row (but
+                // for the slack).
+                let at = stages.iter().position(|s| *s == Stage::Pairs).unwrap();
+                assert_eq!(stages[at - 1], Stage::Shrunk);
+                for n in 1..=at {
+                    let scale = l.stack_rows(&groups(n)).scale;
+                    assert!(
+                        scale >= l.stack_scale_pair * FLOOR_SLACK,
+                        "{size:?} {shape}"
+                    );
+                }
+            }
+            // Projects of one session each gain nothing from a second
+            // column: when they no longer fit in one, the stack scrolls,
+            // laid out like any other that does.
+            let stages: Vec<Stage> = (1..=60)
+                .map(|n| stage(&l, &check(&l, &vec![1; n], size.1 as f32)))
+                .collect();
+            assert!(stages.is_sorted() && !stages.contains(&Stage::Pairs));
+            assert_eq!(l.stack_rows(&[1; 60]).columns, 2);
+        }
+    }
+
+    #[test]
+    fn previews_are_never_smaller_than_two_to_a_row() {
+        let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 1);
+        // Two of them and the space between fill the width one has alone.
+        let pair = l.tile.0 * l.stack_scale_pair;
+        assert!(2.0 * pair + l.pair_gap <= l.preview_w);
+        assert!(2.0 * pair + l.pair_gap > l.preview_w - 2.0);
+        let share = l.stack_scale_pair / l.stack_scale_full;
+        assert!((0.42..0.5).contains(&share), "{share}");
+        // However many there are, that is the size they stay.
+        for n in [20, 60, 200] {
+            let rows = check(&l, &[n], 2000.0);
+            assert_eq!((rows.columns, rows.scale), (2, l.stack_scale_pair));
+            assert_eq!(stage(&l, &rows), Stage::Scrolling);
+        }
+    }
+
+    #[test]
+    fn two_to_a_row_keeps_the_order_and_puts_an_odd_one_at_the_left() {
+        let l = Layout::new((2000, 1040), 2.0, 0.0, metrics(), 1);
+        let rows = check(&l, &[5, 1, 2], 1040.0);
+        assert_eq!(rows.columns, 2);
+        let (left, right) = (rows.entries[0].0, rows.entries[1].0);
+        assert_eq!(left, l.preview_left + l.pair_w / 2.0);
+        assert_eq!(right, left + l.pair_w + l.pair_gap);
+        // Five: two rows of two, and the fifth alone at the left.
+        let xs: Vec<f32> = rows.entries.iter().map(|at| at.0).collect();
+        assert_eq!(xs, [left, right, left, right, left, left, left, right]);
+        let ys: Vec<f32> = rows.entries.iter().map(|at| at.1).collect();
+        assert!(ys[0] == ys[1] && ys[2] == ys[3] && ys[6] == ys[7]);
+        assert!(ys[1] < ys[2] && ys[3] < ys[4] && ys[4] < ys[5] && ys[5] < ys[6]);
+        // A project with one session is laid out like the rest, and its
+        // heading is still the width of the column.
+        assert!(rows.headings[1] > ys[4] && rows.headings[1] < ys[5]);
+    }
+
+    #[test]
+    fn a_stack_too_tall_to_see_says_how_tall_it_is() {
+        let l = Layout::new((2000, 1040), 2.0, 0.0, metrics(), 1);
+        let label = l.label_gap + l.stack_label_h;
+        let heading = l.heading_h + l.label_gap;
+        let preview = l.tile.1 * l.stack_scale_pair;
+        // Twenty projects of three: two rows each, as close as they go.
+        let rows = check(&l, &[3; 20], 1040.0);
+        assert_eq!(stage(&l, &rows), Stage::Scrolling);
+        let section = heading + 2.0 * (preview + label) + l.stack_gap * ENTRY_GAP_TIGHT;
+        let all = 20.0 * section + 19.0 * l.stack_gap * PROJECT_GAP_TIGHT;
+        let room = l.stack_bottom - l.stack_top;
+        assert!((rows.overflow() - (all - room)).abs() < 0.1);
+        // What is seen of it ends just above the button, which is at the
+        // foot of the column.
+        assert_eq!(rows.view, (l.stack_top, l.stack_view_bottom));
+        assert!(rows.view.1 > l.stack_bottom && rows.view.1 < rows.end);
+        let (_, y) = l.button_center(rows.end);
+        assert!(y + l.button_h / 2.0 <= 1040.0);
+    }
+
+    #[test]
+    fn the_button_follows_the_stack_down_to_the_foot_and_stays_there() {
         let l = Layout::new((3200, 2000), 2.0, 0.0, metrics(), 1);
         // With nothing stacked it sits at the top of the column.
         let (_, empty) = l.button_center(l.stack_rows(&[]).end);
@@ -1003,27 +1371,45 @@ mod tests {
         // It moves down as entries are added...
         let rows = l.stack_rows(&[3]);
         let (_, three) = l.button_center(rows.end);
-        assert!(three > rows.entries[2] + l.preview_h() / 2.0);
-        // ...and still fits when the stack is packed tight.
-        let (_, many) = l.button_center(l.stack_rows(&[30]).end);
-        assert!(many + l.button_h / 2.0 <= 2000.0);
-        // However many projects there are, and whatever the window.
-        for size in [(3200, 2000), (2880, 1600), (1200, 500)] {
-            let l = Layout::new(size, 2.0, 0.0, metrics(), 1);
-            for groups in [
-                vec![1; 8],
-                vec![1; 12],
-                vec![1; 40],
-                vec![3; 15],
-                vec![30, 1, 1],
-            ] {
-                let rows = l.stack_rows(&groups);
-                let (_, y) = l.button_center(rows.end);
-                assert!(y + l.button_h / 2.0 <= size.1 as f32, "{size:?} {groups:?}");
-                // In order, top to bottom, and none above the top.
-                assert!(rows.entries.windows(2).all(|pair| pair[0] <= pair[1]));
-                assert!(rows.headings.windows(2).all(|pair| pair[0] <= pair[1]));
-                assert!(rows.headings[0] >= l.stack_top);
+        assert!(three > rows.entries[2].1 + l.preview_h() / 2.0);
+        // ...and no further than the foot of the column, where it is
+        // while the stack scrolls. (On the way it goes back up once, when
+        // the stack goes over to two columns and is half as tall.)
+        let foot = l.stack_bottom + l.stack_gap + l.button_h / 2.0;
+        let mut last = empty;
+        for n in 1..=60 {
+            let rows = l.stack_rows(&[n]);
+            let (_, y) = l.button_center(rows.end);
+            assert!(y <= foot && y + l.button_h / 2.0 <= 2000.0, "{n}");
+            assert!(rows.overflow() == 0.0 || y == foot, "{n}");
+            assert!(y >= last || rows.columns == 2, "{n}");
+            last = y;
+        }
+        assert_eq!(last, foot);
+    }
+
+    #[test]
+    fn a_window_being_resized_changes_columns_once() {
+        // The room grows a pixel at a time while the terminals, and with
+        // them the previews, grow a row at a time. The stack must not go
+        // back and forth between one column and two on the way.
+        for groups in [vec![6], vec![9], vec![4, 3, 2], vec![1; 7], vec![12]] {
+            for width in [2000, 2400, 3200] {
+                let columns: Vec<usize> = (700..2600)
+                    .map(|height| {
+                        let l = Layout::new((width, height), 2.0, 56.0, metrics(), 1);
+                        l.stack_rows(&groups).columns
+                    })
+                    .collect();
+                let changes = columns.windows(2).filter(|pair| pair[0] != pair[1]).count();
+                assert!(
+                    changes <= 1,
+                    "{groups:?} at {width} wide: {changes} changes"
+                );
+                // The same again gives the same: it is decided by what
+                // there is and the room alone.
+                let l = Layout::new((width, 1500), 2.0, 56.0, metrics(), 1);
+                assert_eq!(l.stack_rows(&groups), l.stack_rows(&groups));
             }
         }
     }

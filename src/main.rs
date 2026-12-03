@@ -95,7 +95,9 @@ Testing (no window):
   --recent DIR         Offer DIR in the new-session panel (repeatable)
   --claude-bin PATH    Run PATH instead of claude
   --do STEP            wait:MS | text:S | paste:S | key:SPEC | click:X,Y |
-                       move:X,Y | drag:X1,Y1,X2,Y2 | activate:ID | hook:ID:EVENT[:TYPE] | age:ID:SECS |
+                       move:X,Y | drag:X1,Y1,X2,Y2 | press:X,Y | release |
+                       scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
+                       activate:ID | hook:ID:EVENT[:TYPE] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click

@@ -377,12 +377,13 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 // Positive wheel motion moves the content down, i.e. the
-                // view towards earlier lines.
-                let pixels = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y * 3.0 * state.workspace.line_height(),
-                    MouseScrollDelta::PixelDelta(p) => -p.y as f32,
-                };
-                state.workspace.scroll(pixels);
+                // view towards earlier lines. A trackpad says how far in
+                // pixels, a wheel in notches; the workspace sends either
+                // to what the pointer is over: a terminal, or the stack.
+                match delta {
+                    MouseScrollDelta::LineDelta(_, y) => state.workspace.wheel(-y),
+                    MouseScrollDelta::PixelDelta(p) => state.workspace.scroll(-p.y as f32),
+                }
                 state.window.request_redraw();
             }
             _ => {}

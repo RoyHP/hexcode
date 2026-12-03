@@ -35,6 +35,25 @@ full-size window) shows a close button. A session that ends cleanly closes
 its tile; one that fails stays on screen with its last output until you
 press a key.
 
+Previews never lie over one another. When there are more sessions than the
+stack has room for, it makes room in three steps:
+
+1. The previews get smaller, all together, down to about half size.
+2. They go two to a row: each project's sessions side by side under its
+   heading, in the same order as before, read left to right and then down.
+   Dragging, Cmd+1 … Cmd+9 and Cmd+J all follow that order. Labels are
+   shorter here: the title is cut, and the context meter stays.
+3. The stack scrolls, with two fingers or the mouse wheel while the pointer
+   is over it. The **+** button stays at the foot.
+
+A scrolled stack follows you: whichever session becomes active, by a click
+or a shortcut, is brought into view, and a preview dragged to the top or
+bottom edge takes the stack along. Sessions that are waiting for you or
+working are never lost out of sight: a small marker at that edge counts them
+(`↓ 2 waiting · 1 working`, or just the numbers in green and orange where
+the stack is narrow), and a click on it scrolls to the nearest, the waiting
+ones first.
+
 ## The pet
 
 Pixel, a small pixel creature, lives above the stack, just over the first
@@ -43,11 +62,12 @@ blinks, looks around, takes a few steps along the column, sits down or
 yawns. It cheers when a session finishes, and it works alongside sessions
 that are working. If nobody touches the app for a few minutes (sooner late
 at night), it naps. It wakes when you come back or click it. Click it and it
-is pleased; click it many times quickly and it gets dizzy.
+does something: it is pleased, hops, waves or dances; click it many times
+quickly and it gets dizzy.
 
-Every few minutes it says a short line in a small bubble in the title bar,
-to its right. A line stays up for a few seconds; clicking the pet makes it
-go. It never needs anything and never asks for anything. It stops while the
+Now and then (every ten to twenty-five minutes) it says a short line in a
+small bubble beside it. A line stays up for ten seconds; a click on the
+bubble or on the pet makes it go. It never needs anything and never asks for anything. It stops while the
 app is not the one in use, and panels open over it. "Pet" in the settings
 turns it off. Its moods are kept in `pet.json` beside the list of open
 sessions.
@@ -180,9 +200,7 @@ projects with conversations, on your Mac or, with Tab, on a saved machine
 project there leads to its conversations. Of a large transcript only the
 two ends are read, so a long history lists at once. A conversation nobody
 named goes by the first thing asked in it, and a worktree's conversation is
-offered only while the worktree is still there to resume in. With more
-projects open than the stack has room for, its previews shrink so that
-every heading stays on screen.
+offered only while the worktree is still there to resume in.
 
 ## The terminal
 

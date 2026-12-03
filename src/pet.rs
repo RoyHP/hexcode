@@ -58,16 +58,22 @@ const STILL_AFTER: Duration = Duration::from_secs(15 * 60);
 /// No input for this long counts as being away.
 const AWAY: Duration = Duration::from_secs(10 * 60);
 /// Never two lines closer together than this.
-const QUIET: Duration = Duration::from_secs(45);
+const QUIET: Duration = Duration::from_secs(3 * 60);
 /// How long between lines that nobody asked for.
-const CHATTER: (Duration, Duration) = (Duration::from_secs(4 * 60), Duration::from_secs(10 * 60));
+const CHATTER: (Duration, Duration) = (Duration::from_secs(10 * 60), Duration::from_secs(25 * 60));
 /// How many of its last lines it does not say again.
 const REMEMBERED: usize = 12;
-/// A line is shown for this long, plus a little for each character, up to
-/// the most.
-const SHOWN: Duration = Duration::from_millis(2500);
-const SHOWN_PER_CHAR: Duration = Duration::from_millis(70);
-const SHOWN_MOST: Duration = Duration::from_secs(8);
+/// A line is shown for this long, unless it is clicked away sooner.
+const SHOWN: Duration = Duration::from_secs(10);
+/// What it may do when clicked, and how likely each is.
+const CLICKED: [(&str, u32); 6] = [
+    ("pet", 4),
+    ("hop", 2),
+    ("wave", 2),
+    ("dance", 2),
+    ("cheer", 1),
+    ("think", 1),
+];
 /// The bubble fades in and out over this long, a frame at a time.
 const FADE: Duration = Duration::from_millis(120);
 const FADE_FRAME: Duration = Duration::from_millis(16);
@@ -386,8 +392,8 @@ fn clip(name: &str) -> usize {
 }
 
 /// How long a line stays up.
-fn shown_for(text: &str) -> Duration {
-    (SHOWN + SHOWN_PER_CHAR * text.chars().count() as u32).min(SHOWN_MOST)
+fn shown_for(_text: &str) -> Duration {
+    SHOWN
 }
 
 pub struct Pet {
@@ -932,8 +938,9 @@ impl Pet {
         }
     }
 
-    /// It was clicked: it wakes, or is pleased, or after many clicks in a
-    /// row is dizzy. A bubble it had goes.
+    /// It was clicked: it wakes, or does one of the things it does when it
+    /// is pleased, or after many clicks in a row is dizzy. A bubble it had
+    /// goes.
     pub fn click(&mut self, now: Instant) {
         self.bubble = None;
         if self.input(now) {
@@ -948,8 +955,9 @@ impl Pet {
             self.say(When::Dizzy, 0.6);
         } else {
             self.moods.lift(0.06);
-            self.once("pet", Then::Stand);
-            self.say(When::Petted, 0.3);
+            let clip = self.rng.pick(&CLICKED).unwrap_or("pet");
+            self.once(clip, Then::Stand);
+            self.say(When::Petted, 0.2);
         }
     }
 
@@ -967,7 +975,7 @@ impl Pet {
         self.moods.lift(0.08);
         let busy = matches!(self.doing, Doing::Once { .. }) && {
             let name = art::CLIPS.get(self.clip).map_or("", |clip| clip.name);
-            ["pet", "cheer", "dizzy", "wave", "wake"].contains(&name)
+            ["pet", "cheer", "dizzy", "wave", "wake", "hop", "dance"].contains(&name)
         };
         if self.sleeping() || busy {
             return;
@@ -1479,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn unasked_it_speaks_only_every_few_minutes() {
+    fn unasked_it_speaks_only_now_and_then() {
         let mut life = Life::new(21);
         let mut lines = 0;
         let mut was = None;
@@ -1491,8 +1499,8 @@ mod tests {
             }
             was = from;
         });
-        // The greeting, then one every four to ten minutes.
-        assert!((12..=32).contains(&lines), "{lines} lines in two hours");
+        // The greeting, then one every ten to twenty-five minutes.
+        assert!((5..=13).contains(&lines), "{lines} lines in two hours");
     }
 
     #[test]
@@ -1502,7 +1510,7 @@ mod tests {
         let (text, shown) = life.pet.look().bubble.unwrap();
         assert_eq!(shown, 0.0);
         let up = shown_for(text);
-        assert!(up >= Duration::from_millis(2500) && up <= SHOWN_MOST);
+        assert_eq!(up, SHOWN);
         // While it fades in, the app is woken every frame.
         let next = life.pet.tick(life.now, Some(ROOM)).unwrap();
         assert_eq!(next - life.now, FADE_FRAME);
@@ -1525,7 +1533,7 @@ mod tests {
         life.pet.show("Hello there.");
         life.pet.click(life.now);
         assert_ne!(life.pet.look().bubble.map(|b| b.0), Some("Hello there."));
-        assert_eq!(life.clip(), "pet");
+        assert!(CLICKED.iter().any(|(clip, _)| *clip == life.clip()));
     }
 
     #[test]
@@ -1542,12 +1550,14 @@ mod tests {
 
         for click in 0..DIZZY_CLICKS {
             life.pet.click(life.now);
-            let expected = if click + 1 < DIZZY_CLICKS {
-                "pet"
+            if click + 1 < DIZZY_CLICKS {
+                assert!(
+                    CLICKED.iter().any(|(clip, _)| *clip == life.clip()),
+                    "click {click}"
+                );
             } else {
-                "dizzy"
-            };
-            assert_eq!(life.clip(), expected, "click {click}");
+                assert_eq!(life.clip(), "dizzy", "click {click}");
+            }
             life.run(Duration::from_millis(200), Some(ROOM), |_, _| {});
         }
     }
@@ -1634,7 +1644,8 @@ mod tests {
     #[test]
     fn coming_back_after_a_while_is_noticed() {
         let mut life = Life::new(8);
-        life.run(Duration::from_secs(60), Some(ROOM), |pet, now| {
+        // (Long enough since its greeting for it to speak again.)
+        life.run(QUIET + Duration::from_secs(60), Some(ROOM), |pet, now| {
             pet.input(now);
         });
         // Away, with the window in the background: it waits as it was.
