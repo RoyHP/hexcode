@@ -21,7 +21,31 @@ pub const PALETTE: &[(char, [u8; 3])] = &[
     ('c', [0x9c, 0xc7, 0xff]), // z's
     ('g', [0x58, 0x60, 0x73]), // laptop
     ('n', [0x5f, 0xd1, 0x8a]), // laptop light
+    ('h', [0xd9, 0x3b, 0x3f]), // hat
+    ('a', [0x9e, 0x24, 0x33]), // hat, shade
 ];
+
+/// The hat it wears in the months it snows: red, with a white brim and a
+/// bobble on the end that hangs down beside its head. It is not part of
+/// any frame; it is put on each, wherever the head is in that one, facing
+/// right as the frames do.
+pub const HAT: [&str; 8] = [
+    "..........kkkk..........",
+    "........kkhhhhkk........",
+    ".......khhhhhhhakk......",
+    "......khhhhhhhhaaakk....",
+    ".....kwwwwwwwwwwwwkaak..",
+    ".....kwwwwwwwwwwwlkwwk..",
+    ".....kkkkkkkkkkkkkkwwk..",
+    "...................kk...",
+];
+/// The row of the hat that lies on the top row of the head: the rows above
+/// it are above the head, and it and those below take the place of what
+/// is there (the hat is pulled down a little).
+pub const HAT_BASE: usize = 5;
+/// The head the hat was drawn for: the first and last column of its top
+/// row.
+pub const HAT_HEAD: (usize, usize) = (7, 16);
 
 /// One picture: HEIGHT rows of exactly WIDTH characters (ASCII only).
 pub type Frame = [&'static str; HEIGHT];

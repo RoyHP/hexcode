@@ -87,7 +87,8 @@ yawns. It cheers when a session finishes, and it works alongside sessions
 that are working. If nobody touches the app for a few minutes (sooner late
 at night), it naps. It wakes when you come back or click it. Click it and it
 does something: it is pleased, hops, waves or dances; click it many times
-quickly and it gets dizzy.
+quickly and it gets dizzy. In the months it snows (November to January) it
+wears a red hat.
 
 Now and then (every five to fifteen minutes) it says a short line in a
 small bubble above it, in the title bar, where it covers nothing. It walks a few steps now and then. A line stays up for thirty seconds; a click on the

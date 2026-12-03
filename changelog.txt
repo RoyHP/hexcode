@@ -5,6 +5,7 @@ here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
 0.4.3 (2026-12-03)
+  - Pixel wears a red hat with a white brim in the months it snows: November, December and January.
   - The window opens where it was last and at the size it had, after an update as after a quit, and filling its screen if it did. If the screen it was on is not there, it keeps its size and opens in the middle of the main screen. (The update that brings this in still opens at the first size once: the version before it kept no note of the window.)
 
 0.4.2 (2026-12-03)

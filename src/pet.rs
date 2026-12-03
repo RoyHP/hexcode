@@ -195,7 +195,7 @@ impl Calendar {
         }
     }
 
-    fn winter(&self) -> bool {
+    pub fn winter(&self) -> bool {
         matches!(self.month, 11 | 12 | 1)
     }
 
@@ -250,6 +250,8 @@ pub struct Look<'a> {
     /// (it faces left).
     pub frame: usize,
     pub mirrored: bool,
+    /// It has its hat on: it is one of the months it snows.
+    pub hat: bool,
     /// How far into its room it stands, in art pixels from the left.
     pub x: i32,
     /// What it is saying, if anything, and how much the bubble shows (it
@@ -1038,6 +1040,7 @@ impl Pet {
         Look {
             frame,
             mirrored: self.left,
+            hat: self.calendar.winter(),
             x: self.x,
             bubble,
         }
@@ -1077,17 +1080,64 @@ fn colour(c: u8) -> Option<[u8; 3]> {
 }
 
 /// The character of a frame at an art pixel, as it is drawn (mirrored or
-/// not); '.' outside it.
-fn pixel(frame: usize, mirrored: bool, x: usize, y: usize) -> u8 {
+/// not, with its hat or without); '.' outside it.
+fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
     if x >= WIDTH || y >= HEIGHT {
         return b'.';
     }
     let x = if mirrored { WIDTH - 1 - x } else { x };
-    art::FRAMES
+    let drawn = art::FRAMES
         .get(frame)
         .and_then(|rows| rows[y].as_bytes().get(x).copied())
-        .unwrap_or(b'.')
+        .unwrap_or(b'.');
+    if !hat {
+        return drawn;
+    }
+    let Some((top, shift)) = head(frame) else {
+        return drawn;
+    };
+    // Above the head the hat is behind whatever the frame has there (a
+    // heart, a "!", an arm thrown up); on the head it is in front.
+    let on_head = y >= top;
+    if drawn != b'.' && !on_head {
+        return drawn;
+    }
+    let worn = (y + art::HAT_BASE)
+        .checked_sub(top)
+        .and_then(|row| art::HAT.get(row))
+        .zip(x.checked_add_signed(-shift))
+        .and_then(|(row, x)| row.as_bytes().get(x).copied())
+        .unwrap_or(b'.');
+    if worn == b'.' { drawn } else { worn }
 }
+
+/// Where the head is in a frame, for the hat: the row of its top edge, and
+/// how far to the right of the head the hat was drawn for it is. The top
+/// edge is the first run of outline wide enough to be nothing else.
+fn head(frame: usize) -> Option<(usize, isize)> {
+    static HEADS: std::sync::OnceLock<Vec<Option<(usize, isize)>>> = std::sync::OnceLock::new();
+    let heads = HEADS.get_or_init(|| {
+        art::FRAMES
+            .iter()
+            .map(|rows| {
+                rows.iter().enumerate().find_map(|(y, row)| {
+                    let row = row.as_bytes();
+                    let first = row
+                        .windows(HEAD_EDGE)
+                        .position(|w| w.iter().all(|&c| c == b'k'))?;
+                    let last = first + row[first..].iter().take_while(|&&c| c == b'k').count() - 1;
+                    let (was_first, was_last) = art::HAT_HEAD;
+                    let twice = (first + last) as isize - (was_first + was_last) as isize;
+                    Some((y, twice.div_euclid(2)))
+                })
+            })
+            .collect()
+    });
+    heads.get(frame).copied().flatten()
+}
+
+/// The fewest outline pixels in a row that make the top edge of its head.
+const HEAD_EDGE: usize = 5;
 
 /// Where its body is in its pictures, going by the standing ones (the
 /// idle clip) facing either way: the first column right of it, and its top
@@ -1102,7 +1152,7 @@ pub fn body() -> (usize, usize) {
         for &(frame, _) in steps {
             for y in 0..HEIGHT {
                 for x in 0..WIDTH {
-                    if colour(pixel(frame, false, x, y)).is_some() {
+                    if colour(pixel(frame, false, false, x, y)).is_some() {
                         right = right.max(x + 1).max(WIDTH - x);
                         top = top.min(y);
                     }
@@ -1119,11 +1169,11 @@ pub fn body() -> (usize, usize) {
 
 /// A frame as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
 /// around it.
-pub fn picture(frame: usize, mirrored: bool) -> Vec<u8> {
+pub fn picture(frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            rgba.extend(match colour(pixel(frame, mirrored, x, y)) {
+            rgba.extend(match colour(pixel(frame, mirrored, hat, x, y)) {
                 Some([r, g, b]) => [r, g, b, 0xff],
                 None => [0; 4],
             });
@@ -1134,11 +1184,13 @@ pub fn picture(frame: usize, mirrored: bool) -> Vec<u8> {
 
 /// Whether there is something drawn at or right beside an art pixel: what
 /// a click on it lands on.
-pub fn solid(frame: usize, mirrored: bool, x: i32, y: i32) -> bool {
+pub fn solid(frame: usize, mirrored: bool, hat: bool, x: i32, y: i32) -> bool {
     (-1..=1).any(|dy| {
         (-1..=1).any(|dx| {
             let (x, y) = (x + dx, y + dy);
-            x >= 0 && y >= 0 && colour(pixel(frame, mirrored, x as usize, y as usize)).is_some()
+            x >= 0
+                && y >= 0
+                && colour(pixel(frame, mirrored, hat, x as usize, y as usize)).is_some()
         })
     })
 }
@@ -1302,6 +1354,116 @@ mod tests {
     }
 
     #[test]
+    fn it_wears_its_hat_in_the_months_it_snows_and_the_hat_fits_every_frame() {
+        let mut pet = Pet::new(1, Instant::now(), None, 1_000_000);
+        for month in 1..=12 {
+            let calendar = Calendar {
+                month,
+                ..Calendar::fixed()
+            };
+            pet.observe(World::default(), calendar);
+            assert_eq!(
+                pet.look().hat,
+                matches!(month, 11 | 12 | 1),
+                "month {month}"
+            );
+        }
+
+        let hat_colours = |frame, mirrored, hat| -> Vec<(usize, usize)> {
+            (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .filter(|&(x, y)| matches!(pixel(frame, mirrored, hat, x, y), b'h' | b'a'))
+                .collect()
+        };
+        let red = art::HAT
+            .iter()
+            .flat_map(|row| row.bytes())
+            .filter(|c| matches!(c, b'h' | b'a'))
+            .count();
+        assert!(art::HAT.iter().all(|row| row.len() == WIDTH));
+        for frame in 0..art::FRAMES.len() {
+            // No frame has the hat's colours of its own, and none shows
+            // without the hat.
+            assert!(hat_colours(frame, false, false).is_empty(), "frame {frame}");
+            // Every frame has a head, with room above it and beside it for
+            // the whole hat: none of it is cut off by the picture's edge.
+            let (top, shift) = head(frame).unwrap_or_else(|| panic!("frame {frame}: no head"));
+            assert!(top >= art::HAT_BASE, "frame {frame}: no room above");
+            assert!(
+                top + art::HAT.len() - art::HAT_BASE <= HEIGHT,
+                "frame {frame}"
+            );
+            for row in art::HAT {
+                let first = row.bytes().position(|c| c != b'.').unwrap() as isize;
+                let last = row.bytes().rposition(|c| c != b'.').unwrap() as isize;
+                assert!(
+                    first + shift >= 0 && last + shift < WIDTH as isize,
+                    "frame {frame}"
+                );
+            }
+            // All of its red shows unless something of the frame's own is
+            // in front of it, which is never much.
+            let worn = hat_colours(frame, false, true);
+            assert!(
+                worn.len() + 6 >= red,
+                "frame {frame}: {} of {red}",
+                worn.len()
+            );
+            // Facing the other way, the hat does too.
+            let mut turned: Vec<_> = hat_colours(frame, true, true)
+                .into_iter()
+                .map(|(x, y)| (WIDTH - 1 - x, y))
+                .collect();
+            turned.sort_unstable();
+            let mut worn = worn;
+            worn.sort_unstable();
+            assert_eq!(turned, worn, "frame {frame}");
+            // Its eyes are never under it.
+            let eyes = |hat| {
+                (0..HEIGHT)
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .filter(|&(x, y)| pixel(frame, false, hat, x, y) == b'e')
+                    .count()
+            };
+            assert_eq!(eyes(true), eyes(false), "frame {frame}");
+        }
+
+        // For looking at the art: every frame, with the hat and without, as
+        // a picture (a PPM file) at the path given.
+        if let Some(path) = std::env::var_os("HEXCODE_PET_SHEET") {
+            const ACROSS: usize = 10;
+            const ZOOM: usize = 6;
+            let cell = (WIDTH + 2) * ZOOM;
+            let down = art::FRAMES.len().div_ceil(ACROSS) * 2;
+            let (wide, high) = (ACROSS * cell, down * cell);
+            let mut sheet = vec![[0x12u8, 0x14, 0x1a]; wide * high];
+            for frame in 0..art::FRAMES.len() {
+                for hat in [false, true] {
+                    let rgba = picture(frame, false, hat);
+                    let left = (frame % ACROSS) * cell + ZOOM;
+                    let top = (frame / ACROSS * 2 + usize::from(hat)) * cell + ZOOM;
+                    for (i, px) in rgba
+                        .chunks_exact(4)
+                        .enumerate()
+                        .filter(|(_, px)| px[3] != 0)
+                    {
+                        let (x, y) = (i % WIDTH, i / WIDTH);
+                        for dy in 0..ZOOM {
+                            for dx in 0..ZOOM {
+                                let at = (top + y * ZOOM + dy) * wide + left + x * ZOOM + dx;
+                                sheet[at] = [px[0], px[1], px[2]];
+                            }
+                        }
+                    }
+                }
+            }
+            let mut bytes = format!("P6 {wide} {high} 255\n").into_bytes();
+            bytes.extend(sheet.iter().flatten());
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
     fn every_frame_and_every_step_is_sound() {
         assert!(art::PALETTE.len() <= 16);
         for (name, _) in art::PALETTE {
@@ -1321,7 +1483,7 @@ mod tests {
                     );
                 }
             }
-            let rgba = picture(index, true);
+            let rgba = picture(index, true, false);
             assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
         }
         for clip in art::CLIPS {
@@ -1702,15 +1864,15 @@ mod tests {
     #[test]
     fn a_click_lands_only_on_the_drawn_part() {
         // There is see-through headroom above the body.
-        assert!((0..WIDTH as i32).any(|x| !solid(0, false, x, 0)));
+        assert!((0..WIDTH as i32).any(|x| !solid(0, false, false, x, 0)));
         let (right, top) = body();
         assert!(right <= WIDTH && top < HEIGHT);
         let (x, y) = (0..WIDTH as i32)
             .flat_map(|x| (0..HEIGHT as i32).map(move |y| (x, y)))
-            .find(|&(x, y)| colour(pixel(0, false, x as usize, y as usize)).is_some())
+            .find(|&(x, y)| colour(pixel(0, false, false, x as usize, y as usize)).is_some())
             .unwrap();
-        assert!(solid(0, false, x, y));
-        assert!(solid(0, true, WIDTH as i32 - 1 - x, y));
+        assert!(solid(0, false, false, x, y));
+        assert!(solid(0, true, false, WIDTH as i32 - 1 - x, y));
     }
 
     #[test]

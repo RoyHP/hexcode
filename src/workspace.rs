@@ -1971,7 +1971,7 @@ struct PetView {
     sprite: TileGpu,
     pixels: wgpu::Texture,
     /// The picture in the texture now: which frame, and whether mirrored.
-    drawn: Option<(usize, bool)>,
+    drawn: Option<(usize, bool, bool)>,
     /// Its bubble: the words, the box behind them and the tail.
     words: Option<Label>,
     bubble: TileGpu,
@@ -5679,8 +5679,15 @@ impl Workspace {
             && local
                 .cmplt(Vec2::new(pet::WIDTH as f32, pet::HEIGHT as f32))
                 .all();
-        (inside && pet::solid(look.frame, look.mirrored, local.x as i32, local.y as i32))
-            .then_some(Hover::Pet)
+        (inside
+            && pet::solid(
+                look.frame,
+                look.mirrored,
+                look.hat,
+                local.x as i32,
+                local.y as i32,
+            ))
+        .then_some(Hover::Pet)
     }
 
     /// The file the pet's moods are kept in, if this copy of the app keeps
@@ -5814,12 +5821,12 @@ impl Workspace {
             return;
         };
         let look = view.life.look();
-        let picture = (look.frame, look.mirrored);
+        let picture = (look.frame, look.mirrored, look.hat);
         if view.drawn != Some(picture) {
             Scene::write_pixels(
                 &self.gpu,
                 &view.pixels,
-                &pet::picture(look.frame, look.mirrored),
+                &pet::picture(look.frame, look.mirrored, look.hat),
             );
             view.drawn = Some(picture);
         }
@@ -5968,7 +5975,7 @@ impl Workspace {
         let middle = Vec2::new(pet::WIDTH as f32 / 2.0, pet::HEIGHT as f32 * 0.7);
         let (x, y) = (0..pet::WIDTH as i32)
             .flat_map(|x| (0..pet::HEIGHT as i32).map(move |y| (x, y)))
-            .filter(|&(x, y)| pet::solid(look.frame, look.mirrored, x, y))
+            .filter(|&(x, y)| pet::solid(look.frame, look.mirrored, look.hat, x, y))
             .min_by(|a, b| {
                 let far = |(x, y): (i32, i32)| Vec2::new(x as f32, y as f32).distance(middle);
                 far(*a).total_cmp(&far(*b))
