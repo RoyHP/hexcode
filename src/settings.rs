@@ -93,6 +93,8 @@ enum Item {
     Second,
     Save,
     Cancel,
+    /// Whether it snows: on or off.
+    Snow,
     EditFile,
 }
 
@@ -306,6 +308,11 @@ impl Settings {
         self.note = None;
         self.confirm = None;
         let (section, now) = match change {
+            // Its place in the panel stays the same.
+            Change::Snow(_) => {
+                self.settle();
+                return;
+            }
             Change::Machine { now, .. } => (
                 Section::Machines,
                 now.as_ref().map(|m| (m.name.clone(), m.host.clone())),
@@ -557,6 +564,10 @@ impl Settings {
                 }
                 Action::None
             }
+            Item::Snow => {
+                self.focus = item;
+                Action::Change(Change::Snow(!self.config.snow))
+            }
             Item::EditFile => Action::EditFile,
         }
     }
@@ -580,7 +591,7 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.push(Item::EditFile);
+        order.extend([Item::Snow, Item::EditFile]);
         order
     }
 
@@ -930,6 +941,32 @@ impl Settings {
 
         c.row();
         c.row();
+        let end = c.put(3, "Appearance", DIM, 0);
+        c.put(end + 2, "how the window looks", DIM, cell_flags::ITALIC);
+        c.row();
+        let open = self.form.is_none();
+        let (state, color) = if self.config.snow {
+            ("on", ACCENT)
+        } else {
+            ("off", DIM)
+        };
+        c.put(4, "Snow", if open { FG } else { DIM }, cell_flags::BOLD);
+        c.put(30, "a few pixel flakes, November to January", DIM, 0);
+        c.put(
+            right - 1 - state.len() as u16,
+            state,
+            color,
+            cell_flags::BOLD,
+        );
+        if open {
+            if let Some(bg) = self.face(Item::Snow) {
+                c.band(2, right, bg);
+            }
+            c.hit(2..right, Item::Snow);
+        }
+
+        c.row();
+        c.row();
         let end = c.put(3, " edit the file itself ", DIM, 0);
         if self.form.is_none() {
             if let Some(bg) = self.face(Item::EditFile) {
@@ -982,6 +1019,7 @@ mod tests {
                 name: "Review".into(),
                 text: "Review this change for bugs.".into(),
             }],
+            snow: true,
         };
         Settings::new(config, "~/.config/hexcode/config.json".into())
     }
@@ -1162,6 +1200,26 @@ mod tests {
             s.activate(Item::Remove(Section::Prompts, 0)),
             Action::Change(Change::Prompt { now: None, .. })
         ));
+    }
+
+    #[test]
+    fn snow_is_switched_off_and_on() {
+        let mut s = settings();
+        for on in [false, true] {
+            s.focus = Item::Snow;
+            assert_eq!(enter(&mut s), Action::Change(Change::Snow(on)));
+            assert_eq!(s.config.snow, on);
+            assert_eq!(s.focus, Item::Snow);
+        }
+        // By mouse, and not while a form is open.
+        let (col, row) = where_is(&mut s, Item::Snow);
+        s.focus = Item::Add(Section::Machines);
+        let clicked = s.click(col, row);
+        assert_eq!(made(&mut s, clicked), Action::Change(Change::Snow(false)));
+        // The keys carry on from where the click was.
+        assert_eq!(enter(&mut s), Action::Change(Change::Snow(true)));
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Snow), Action::None);
     }
 
     #[test]

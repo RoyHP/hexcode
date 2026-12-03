@@ -19,6 +19,7 @@ mod pty;
 mod remote;
 mod session;
 mod settings;
+mod snow;
 mod sprite;
 mod stage;
 mod state;
@@ -66,7 +67,7 @@ Keys:
   Cmd+D  one window or two       Cmd+O  focus the other window
   Cmd+M  machines: status and agent updates
   Cmd+R  past conversations, by project, to resume one
-  Cmd+,  settings: machines, repository folders and prompts
+  Cmd+,  settings: machines, repository folders, prompts, snow
   Cmd+1..9  show that stack entry at full size
   Drag a preview in the stack to move it (and its project with it)
   Click a project's name in the stack for its past conversations; the

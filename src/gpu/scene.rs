@@ -189,6 +189,37 @@ impl Scene {
         TileGpu { buffer, bind_group }
     }
 
+    /// A tile showing a small fixed picture, `size` pixels square (RGBA,
+    /// see-through or solid).
+    pub fn create_picture(&self, gpu: &Gpu, size: u32, rgba: &[u8]) -> TileGpu {
+        let extent = wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        };
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("picture"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size * 4),
+                rows_per_image: None,
+            },
+            extent,
+        );
+        self.create_tile(gpu, &texture.create_view(&Default::default()))
+    }
+
     /// Camera that maps the z = 0 plane to pixel coordinates.
     fn view_projection(width: f32, height: f32) -> Mat4 {
         let distance = (height / 2.0) / (FOV_Y / 2.0).tan();

@@ -246,7 +246,8 @@ the installed app has open; its window is titled "HexCode (dev)".
 {
   "machines": [{ "name": "mini", "host": "mini" }],
   "repo_roots": ["~/repos"],
-  "prompts": [{ "name": "Review", "text": "Review this change for bugs." }]
+  "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
+  "snow": true
 }
 ```
 
@@ -260,7 +261,9 @@ Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
-know. If the file cannot be saved, the form stays open with what you
+know. "Snow" turns on and off the few pixel flakes that fall behind the
+windows in November, December and January; they never cover text, and they stop while the app is not the one
+in use. If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
 

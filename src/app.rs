@@ -205,6 +205,8 @@ impl App {
             self.options.clone(),
         )?;
         workspace.start(std::mem::take(&mut self.launches), self.nowhere)?;
+        // Opened behind another app, it is told of no focus to lose.
+        workspace.set_window_focused(window.has_focus());
 
         Ok(State {
             window,

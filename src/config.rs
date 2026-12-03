@@ -34,6 +34,8 @@ pub enum Change {
         was: Option<Prompt>,
         now: Option<Prompt>,
     },
+    /// Whether it snows.
+    Snow(bool),
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -84,6 +86,8 @@ pub struct Config {
     /// Folders whose subdirectories are offered when starting a session.
     pub repo_roots: Vec<String>,
     pub prompts: Vec<Prompt>,
+    /// Whether pixel snow falls behind the windows.
+    pub snow: bool,
 }
 
 impl Default for Config {
@@ -92,6 +96,7 @@ impl Default for Config {
             machines: Vec::new(),
             repo_roots: vec!["~/repos".to_owned()],
             prompts: Vec::new(),
+            snow: true,
         }
     }
 }
@@ -135,6 +140,10 @@ impl Config {
                     })
                 })
                 .collect(),
+            snow: value
+                .get("snow")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.snow),
         }
     }
 
@@ -214,6 +223,7 @@ impl Config {
                 now.clone(),
                 |old, now| *old = now,
             ),
+            Change::Snow(on) => self.snow = *on,
         }
     }
 
@@ -268,16 +278,21 @@ impl Config {
                     set,
                 );
             }),
+            Change::Snow(on) => edit_document(path, |document, _| {
+                document["snow"] = json!(on);
+                Ok(())
+            }),
         }
     }
 }
 
-/// Change one list in the file as it is on disk now.
+/// Change the file as it is on disk now. `change` is given what the file
+/// holds, and the file's name for saying what is wrong with it.
 ///
 /// A file that exists but cannot be parsed is never overwritten: the user
 /// is probably in the middle of editing it, and replacing it would destroy
 /// their work.
-fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<()> {
+fn edit_document(path: &Path, change: impl FnOnce(&mut Value, &str) -> Result<()>) -> Result<()> {
     // The file is named in short, and what happened comes first: these
     // are read in a line of a panel.
     let file = path.file_name().map_or_else(
@@ -295,6 +310,23 @@ fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<
         }
         Err(e) => return Err(e).with_context(|| format!("read {}", path.display())),
     };
+    change(&mut document, &file)?;
+    write_atomically(path, &document)
+}
+
+/// Change one list in the file.
+fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<()> {
+    edit_document(path, |document, file| {
+        edit_list(document, file, key, change)
+    })
+}
+
+fn edit_list(
+    document: &mut Value,
+    file: &str,
+    key: &str,
+    change: impl FnOnce(&mut Vec<Value>),
+) -> Result<()> {
     // Something else under that name is the user's to sort out, not to be
     // replaced by a list.
     if document
@@ -316,7 +348,7 @@ fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<
     };
     change(&mut list);
     document[key] = Value::Array(list);
-    write_atomically(path, &document)
+    Ok(())
 }
 
 /// Write the whole file or none of it: a crash part-way must not leave a
@@ -517,6 +549,8 @@ mod tests {
                 was: Some(prompt("B", "two")),
                 now: None,
             },
+            Change::Snow(true),
+            Change::Snow(false),
         ];
         for change in &changes {
             config.apply(change);
@@ -532,6 +566,7 @@ mod tests {
             vec!["~/code".to_owned(), "~/work".to_owned()]
         );
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
+        assert!(!config.snow && Config::from_json(&json!({})).snow);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
         // What else an entry held is still there after it was changed.

@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.1.13 (2026-12-02)
+  - New: in November, December and January a little pixel snow falls behind the windows. It keeps clear of text, costs little, and stops while the app is not the one in use. Turn it off in Settings (Cmd+,) under Appearance.
+
 0.1.12 (2026-12-02)
   Fixes to the settings panel added in 0.1.11, found by reviewing it:
   - A change or removal always lands on the entry it was asked of. Before, removing one entry while another was open in the form could save over a third, and of two machines with the same name the first was changed whichever was meant. While a form is open, nothing else in the panel answers.

@@ -31,6 +31,7 @@ use crate::{
         MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
     },
     settings::{self, Settings},
+    snow,
     stage::{Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
     state::{self, Ownership, Saved, SavedState},
     update::Updater,
@@ -61,6 +62,9 @@ const TYPED_LATELY: Duration = Duration::from_secs(30);
 const SWAP_GUARD: Duration = Duration::from_millis(400);
 /// How often the countdown on the active window's border is refreshed.
 const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
+/// Tiles lower than this, in points, are labels and buttons, which snow
+/// keeps clear of.
+const SNOWLESS_HEIGHT: f32 = 40.0;
 const BACKGROUND: [u8; 3] = [11, 12, 15];
 const LABEL_COLOR: [u8; 3] = [0xc8, 0xcc, 0xd4];
 /// The session's title, beside its name.
@@ -1121,6 +1125,10 @@ pub struct Workspace {
     last_swap: Option<Instant>,
     scroll_accum: f32,
     window_focused: bool,
+    /// How long it has been snowing, and a tile for each flake (none while
+    /// it is turned off).
+    snow_clock: snow::Clock,
+    snow: Vec<TileGpu>,
     /// What the pointer is over, for showing and clicking buttons.
     hover: Hover,
     mouse_inside: bool,
@@ -1366,6 +1374,8 @@ impl Workspace {
             last_swap: None,
             scroll_accum: 0.0,
             window_focused: true,
+            snow_clock: snow::Clock::default(),
+            snow: Vec::new(),
             hover: Hover::None,
             mouse_inside: false,
             new_button,
@@ -2167,6 +2177,8 @@ impl Workspace {
                 self.options.font_size * scale,
             )?;
             self.term = TermRenderer::new(&self.gpu, fonts);
+            // The flakes' pixels are another size too.
+            self.snow.clear();
         }
         self.viewport = viewport;
         self.scale = scale;
@@ -2952,6 +2964,74 @@ impl Workspace {
         ))
     }
 
+    /// Where it snows: mostly in what the sessions do not cover.
+    fn sky(&self) -> snow::Sky {
+        let l = &self.layout;
+        snow::Sky {
+            width: self.viewport.0 as f32,
+            height: self.viewport.1 as f32,
+            strip: self.active.map(|_| l.centers[0].0 - l.tile.0 / 2.0),
+            scale: self.scale,
+        }
+    }
+
+    /// Make as many flakes as the window has room for; returns when they
+    /// next move, if they are falling.
+    fn let_it_snow(&mut self, now: Instant) -> Option<Instant> {
+        let wanted = if self.options.config.snow && snow::in_season() {
+            self.sky().count()
+        } else {
+            0
+        };
+        self.snow.truncate(wanted);
+        for index in self.snow.len()..wanted {
+            let (size, rgba) = snow::picture(snow::shape(index), self.scale);
+            self.snow
+                .push(self.scene.create_picture(&self.gpu, size, &rgba));
+        }
+        // A window not in use is left alone: the flakes hang where they are.
+        self.snow_clock
+            .advance(now, wanted > 0 && self.window_focused)
+    }
+
+    /// Put the snow behind the tiles there are. Labels and buttons can be
+    /// seen through, so a flake that meets one is left out: nothing to be
+    /// read has specks in it.
+    fn add_snow<'a>(&'a self, tiles: &mut Vec<(&'a TileGpu, TileParams)>) {
+        if self.snow.is_empty() {
+            return;
+        }
+        // A large font makes labels taller.
+        let l = &self.layout;
+        let low = [l.heading_h, l.label_h, l.stack_label_h, l.button_h]
+            .into_iter()
+            .fold(SNOWLESS_HEIGHT * self.scale, |low, h| low.max(h * 1.2));
+        let clear: Vec<(Vec2, Vec2)> = tiles
+            .iter()
+            .filter(|(_, p)| p.size.y < low)
+            .map(|(_, p)| (p.center.truncate(), p.size))
+            .collect();
+        let sky = self.sky();
+        let flakes = self.snow.iter().enumerate().filter_map(|(index, tile)| {
+            let flake = snow::flake(index, &self.snow_clock, sky);
+            if flake.y >= sky.height || flake.x >= sky.width {
+                return None;
+            }
+            let size = Vec2::splat(flake.size);
+            let center = Vec2::new(flake.x, flake.y) + size / 2.0;
+            let hidden = clear.iter().any(|(at, extent)| {
+                let apart = (center - *at).abs() * 2.0;
+                apart.x < extent.x + size.x && apart.y < extent.y + size.y
+            });
+            let params = TileParams {
+                opacity: flake.opacity,
+                ..TileParams::plain(center.extend(0.0), size)
+            };
+            (!hidden).then_some((tile, params))
+        });
+        tiles.splice(0..0, flakes);
+    }
+
     /// Draw everything into `target`.
     pub fn render(&mut self, target: &wgpu::TextureView) -> Result<FrameInfo> {
         let now = Instant::now();
@@ -2983,6 +3063,9 @@ impl Workspace {
         let mut deadline: Option<Instant> = None;
         let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
 
+        if let Some(at) = self.let_it_snow(now) {
+            sooner(at);
+        }
         let ease = 1.0 - (-dt * 9.0).exp();
         let panes = [self.active, if self.split { self.second } else { None }];
         for heading in &mut self.headings {
@@ -3221,6 +3304,7 @@ impl Workspace {
             let params = self.close_params(slot, pose, pane, pointed);
             tiles.push((&slot.close, params));
         }
+        self.add_snow(&mut tiles);
         if let Some(panel) = self.launcher_tiles() {
             tiles.extend(panel);
         }
