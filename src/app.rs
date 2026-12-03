@@ -7,13 +7,13 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::{LogicalPosition, LogicalSize},
     event::{
         ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent,
     },
@@ -26,11 +26,18 @@ use crate::{
     gpu::{self, Gpu},
     keymap, links,
     session::{Mods, MouseButton},
+    state::{Screen, WindowPlace},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
 
 /// Height of the transparent title bar the content must stay clear of.
 const TITLEBAR_POINTS: f32 = 28.0;
+/// The window as it first opens, in points.
+const FIRST_SIZE: (f64, f64) = (1500.0, 950.0);
+/// The file, beside the session list, remembering where the window was.
+const WINDOW_FILE: &str = "window.json";
+/// A window being dragged or resized is written down this often at most.
+const PLACE_SAVE_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 enum UserEvent {
@@ -47,6 +54,11 @@ struct State {
     deadline: Option<Instant>,
     /// The pointer is shown as a pointing hand: it is on a link.
     hand: bool,
+    /// Where the window is and how large, as last seen while it was an
+    /// ordinary window, and what of that the file already says.
+    place: Option<WindowPlace>,
+    place_saved: Option<WindowPlace>,
+    place_written: Instant,
 }
 
 struct App {
@@ -196,7 +208,6 @@ impl App {
             } else {
                 "HexCode"
             })
-            .with_inner_size(LogicalSize::new(1500.0, 950.0))
             .with_titlebar_transparent(true)
             .with_fullsize_content_view(true)
             .with_title_hidden(true)
@@ -205,6 +216,16 @@ impl App {
             } else {
                 OptionAsAlt::None
             });
+        // It opens where it was left and as large, if that still makes
+        // sense on the screens there are.
+        let remembered = self.window_file().and_then(|file| WindowPlace::load(&file));
+        let place = remembered.map(|place| place.fitted(&screens(event_loop)));
+        let (width, height) = place.map_or(FIRST_SIZE, |p| (p.width, p.height));
+        let attributes = attributes.with_inner_size(LogicalSize::new(width, height));
+        let attributes = match place.and_then(|p| p.at) {
+            Some((x, y)) => attributes.with_position(LogicalPosition::new(x, y)),
+            None => attributes,
+        };
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
@@ -269,7 +290,14 @@ impl App {
             mods: Mods::empty(),
             deadline: None,
             hand: false,
+            place: None,
+            place_saved: remembered,
+            place_written: Instant::now(),
         })
+    }
+
+    fn window_file(&self) -> Option<std::path::PathBuf> {
+        Some(self.options.state_dir.as_ref()?.join(WINDOW_FILE))
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
@@ -278,7 +306,74 @@ impl App {
     }
 }
 
+/// The screens there are, in points.
+fn screens(event_loop: &ActiveEventLoop) -> Vec<Screen> {
+    let screen = |monitor: winit::monitor::MonitorHandle| {
+        let scale = monitor.scale_factor();
+        let at = monitor.position().to_logical::<f64>(scale);
+        let size = monitor.size().to_logical::<f64>(scale);
+        Screen {
+            x: at.x,
+            y: at.y,
+            width: size.width,
+            height: size.height,
+        }
+    };
+    // The main one first: a window with no screen to go back to is sized
+    // for that one.
+    let main = event_loop.primary_monitor();
+    let others = event_loop
+        .available_monitors()
+        .filter(|monitor| Some(monitor) != main.as_ref());
+    main.clone().into_iter().chain(others).map(screen).collect()
+}
+
 impl State {
+    /// Note where the window is and how large. Not while it fills the
+    /// screen or is in the Dock: it is the ordinary window that is gone
+    /// back to.
+    fn note_place(&mut self) {
+        if self.window.fullscreen().is_some() || self.window.is_minimized() == Some(true) {
+            return;
+        }
+        let scale = self.window.scale_factor();
+        let size = self.window.inner_size().to_logical::<f64>(scale);
+        if size.width < 1.0 || size.height < 1.0 {
+            return;
+        }
+        // (The content fills the whole window, title bar and all, so its
+        // corner is the window's.)
+        let at = self.window.inner_position().ok().map(|at| {
+            let at = at.to_logical::<f64>(scale);
+            (at.x, at.y)
+        });
+        self.place = Some(WindowPlace {
+            width: size.width,
+            height: size.height,
+            at,
+        });
+    }
+
+    /// Write the window's place down if it has changed: at most once a
+    /// second while it is being dragged about, and at once when `now`.
+    /// Only the copy of the app that remembers the sessions does.
+    fn keep_place(&mut self, file: Option<&std::path::Path>, now: bool) {
+        let (Some(place), Some(file)) = (self.place, file) else {
+            return;
+        };
+        if self.place_saved == Some(place)
+            || !self.workspace.remembers()
+            || (!now && self.place_written.elapsed() < PLACE_SAVE_EVERY)
+        {
+            return;
+        }
+        self.place_written = Instant::now();
+        match place.save(file) {
+            Ok(()) => self.place_saved = Some(place),
+            Err(e) => log::warn!("could not save the window's place: {e:#}"),
+        }
+    }
+
     fn resize(&mut self) -> Result<()> {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -367,13 +462,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let file = self.window_file();
         let Some(state) = &mut self.state else { return };
         let mut result = Ok(());
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 result = state.resize();
+                state.note_place();
             }
+            WindowEvent::Moved(_) => state.note_place(),
             WindowEvent::RedrawRequested => result = state.redraw(),
             // Frames are skipped while the window is covered; catch up when
             // it shows again.
@@ -448,6 +546,7 @@ impl ApplicationHandler<UserEvent> for App {
             _ => {}
         }
         if let Some(state) = &mut self.state {
+            state.keep_place(file.as_deref(), false);
             if state.workspace.finished() {
                 event_loop.exit();
             }
@@ -489,7 +588,9 @@ impl ApplicationHandler<UserEvent> for App {
         // Sessions on other machines carry on, to be rejoined next time;
         // the rest end with the workspace, which also removes the hook
         // socket and settings files.
+        let file = self.window_file();
         if let Some(state) = &mut self.state {
+            state.keep_place(file.as_deref(), true);
             state.workspace.shutdown();
         }
         self.state = None;

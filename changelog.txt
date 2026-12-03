@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.4.3 (2026-12-03)
+  - The window opens where it was last and at the size it had, after an update as after a quit. If the screen it was on is gone, it keeps its size and opens in the middle of the main screen.
+
 0.4.2 (2026-12-03)
   Fixes to 0.4.1, found by reviewing it:
   - A click on the sign of a lost connection, or on the line under it, no longer opens a link hidden beneath.

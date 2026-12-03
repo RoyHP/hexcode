@@ -252,6 +252,107 @@ impl SavedState {
     }
 }
 
+/// Smallest window worth going back to, in points.
+const LEAST_WINDOW: (f64, f64) = (480.0, 320.0);
+/// How much of the window's top edge must be on a screen for the window to
+/// go back where it was: enough of its title bar to take hold of.
+const HOLD: (f64, f64) = (120.0, 24.0);
+
+/// A screen, in points, in the coordinates windows are placed in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Screen {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Where the window was and how large, in points, remembered between runs
+/// so that it opens as it was left: after an update above all, which
+/// restarts the app without being asked for anything.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlace {
+    pub width: f64,
+    pub height: f64,
+    /// Its top left corner. Not known when the file was written by hand
+    /// with a size only, or once `fitted` finds it off every screen.
+    pub at: Option<(f64, f64)>,
+}
+
+impl WindowPlace {
+    pub fn to_json(self) -> Value {
+        let mut value = json!({ "version": 1, "width": self.width, "height": self.height });
+        if let Some((x, y)) = self.at {
+            value["x"] = json!(x);
+            value["y"] = json!(y);
+        }
+        value
+    }
+
+    pub fn from_json(value: &Value) -> Option<Self> {
+        let number = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_f64)
+                .filter(|n| n.is_finite())
+        };
+        if value.get("version").and_then(Value::as_u64) != Some(1) {
+            return None;
+        }
+        let (width, height) = (number("width")?, number("height")?);
+        (width > 0.0 && height > 0.0).then(|| Self {
+            width,
+            height,
+            at: number("x").zip(number("y")),
+        })
+    }
+
+    /// What the last run left, if it left anything that can be read.
+    pub fn load(path: &Path) -> Option<Self> {
+        let bytes = fs::read(path).ok()?;
+        Self::from_json(&serde_json::from_slice::<Value>(&bytes).ok()?)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).context("create the state directory")?;
+        }
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+        fs::write(&tmp, serde_json::to_string_pretty(&self.to_json())?)
+            .context("write the window's place")?;
+        fs::rename(&tmp, path)
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })
+            .context("replace the window's place")
+    }
+
+    /// The place as it can be used with the screens there are now, which
+    /// may not be the ones it was saved with (a display unplugged, a
+    /// laptop away from its desk). The window goes back where it was only
+    /// if enough of its top edge would be on a screen to take hold of;
+    /// otherwise it keeps its size and the system places it. It is never
+    /// larger than the screen it is on, nor too small to use.
+    pub fn fitted(self, screens: &[Screen]) -> Self {
+        let held = |screen: &Screen, (x, y): (f64, f64)| {
+            let across = (x + self.width).min(screen.x + screen.width) - x.max(screen.x);
+            let down = (y + HOLD.1).min(screen.y + screen.height) - y.max(screen.y);
+            across >= HOLD.0.min(self.width) && down >= HOLD.1
+        };
+        let home = self
+            .at
+            .and_then(|at| screens.iter().find(|screen| held(screen, at)));
+        // With no screen to go back to, the first is the main one.
+        let within = home.or(screens.first());
+        let (most_w, most_h) = within.map_or((f64::MAX, f64::MAX), |s| (s.width, s.height));
+        Self {
+            width: self.width.min(most_w).max(LEAST_WINDOW.0),
+            height: self.height.min(most_h).max(LEAST_WINDOW.1),
+            at: self.at.filter(|_| home.is_some()),
+        }
+    }
+}
+
 /// Proof that this is the one running copy of the app that remembers its
 /// sessions. A second copy started alongside must not restore the same
 /// sessions (two would fight over each one) nor overwrite the list.
@@ -311,6 +412,106 @@ mod tests {
             active: true,
             second: false,
         }
+    }
+
+    #[test]
+    fn the_windows_place_survives_a_round_trip() {
+        let dir = std::env::temp_dir().join(format!("hexcode-window-{}", std::process::id()));
+        let file = dir.join("window.json");
+        let place = WindowPlace {
+            width: 1720.0,
+            height: 1011.5,
+            at: Some((-1800.0, 42.0)),
+        };
+        place.save(&file).unwrap();
+        assert_eq!(WindowPlace::load(&file), Some(place));
+        // A size alone is a place too; anything else is no place at all.
+        let sized = json!({ "version": 1, "width": 900, "height": 600 });
+        assert_eq!(
+            WindowPlace::from_json(&sized),
+            Some(WindowPlace {
+                width: 900.0,
+                height: 600.0,
+                at: None
+            })
+        );
+        for bad in [
+            json!({ "version": 2, "width": 900, "height": 600 }),
+            json!({ "version": 1, "width": 0, "height": 600 }),
+            json!({ "version": 1, "width": "wide", "height": 600 }),
+            json!({ "version": 1, "height": 600 }),
+        ] {
+            assert_eq!(WindowPlace::from_json(&bad), None, "{bad}");
+        }
+        fs::write(&file, "not json").unwrap();
+        assert_eq!(WindowPlace::load(&file), None);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(WindowPlace::load(&file), None);
+    }
+
+    #[test]
+    fn the_window_goes_back_only_where_it_can_be_reached() {
+        let laptop = Screen {
+            x: 0.0,
+            y: 0.0,
+            width: 1512.0,
+            height: 982.0,
+        };
+        // A second display to the left of the main one.
+        let side = Screen {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let place = |width, height, at| WindowPlace { width, height, at };
+
+        // On a screen that is still there: exactly as it was, also when it
+        // hangs off the side or the bottom.
+        let was = place(1500.0, 950.0, Some((6.0, 30.0)));
+        assert_eq!(was.fitted(&[laptop]), was);
+        let on_side = place(1700.0, 1000.0, Some((-1900.0, 40.0)));
+        assert_eq!(on_side.fitted(&[laptop, side]), on_side);
+        let hanging = place(1000.0, 700.0, Some((1300.0, 600.0)));
+        assert_eq!(hanging.fitted(&[laptop]), hanging);
+
+        // Its display is gone: the size stays (no larger than the main
+        // screen) and the system finds it a place.
+        assert_eq!(on_side.fitted(&[laptop]), place(1512.0, 982.0, None));
+        // Too little of its top edge on any screen to take hold of.
+        assert_eq!(
+            place(1000.0, 700.0, Some((1450.0, 100.0)))
+                .fitted(&[laptop])
+                .at,
+            None
+        );
+        assert_eq!(
+            place(1000.0, 700.0, Some((100.0, 975.0)))
+                .fitted(&[laptop])
+                .at,
+            None
+        );
+        assert_eq!(
+            place(1000.0, 700.0, Some((100.0, -500.0)))
+                .fitted(&[laptop])
+                .at,
+            None
+        );
+        // Larger than the screen it is on, and smaller than is any use.
+        assert_eq!(
+            place(3000.0, 2000.0, Some((0.0, 0.0))).fitted(&[laptop]),
+            place(1512.0, 982.0, Some((0.0, 0.0)))
+        );
+        assert_eq!(
+            place(10.0, 10.0, Some((50.0, 50.0))).fitted(&[laptop]),
+            place(480.0, 320.0, Some((50.0, 50.0)))
+        );
+        // No screens known: the size, and nothing said about where.
+        assert_eq!(was.fitted(&[]), place(1500.0, 950.0, None));
+        assert_eq!(
+            place(900.0, 600.0, None).fitted(&[laptop]),
+            place(900.0, 600.0, None)
+        );
     }
 
     #[test]

@@ -5720,6 +5720,12 @@ impl Workspace {
         }
     }
 
+    /// This is the copy of the app that remembers things between runs: the
+    /// first, when two run at once.
+    pub fn remembers(&self) -> bool {
+        self.owner.is_some()
+    }
+
     /// Write down the pet's moods: now with `force`, otherwise only if
     /// that has not been done for a while. Only the copy of the app that
     /// remembers the sessions does, and never a pet for tests.

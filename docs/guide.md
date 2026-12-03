@@ -166,6 +166,14 @@ screen (again to go back), as in other apps. If you chose **Minimize** or
 **Do Nothing** for a title bar's double click in System Settings, it does
 that instead.
 
+The window opens where it was last and at the size it had, after an update
+as after a quit. If the screen it was on is no longer there, it keeps its
+size (no larger than the screen it opens on) and opens in the middle of the
+main one. A window that filled the screen (the green button) comes back as
+the ordinary window it was before. Its place is kept in
+`~/.config/hexcode/window.json`; remove that file to start from the first
+size again.
+
 ## Starting sessions
 
 The **+** button under the stack (or Cmd+N) opens the new-session panel:
