@@ -30,6 +30,8 @@ work=${HEXCODE_DEMO_DIR:-$(mktemp -d)}
 # and shows them as ~/repos/…, not as a path through a link.
 work=$(cd "$work" && pwd -P)
 export HOME="$work/home"
+# The films are the same whatever the time of year: no snow.
+export HEXCODE_MONTH=6
 repos="$HOME/repos"
 mkdir -p "$work/bin"
 for name in storefront billing-api ios-app infra docs-site design-system; do
@@ -223,12 +225,15 @@ if [ "$want" = all ] || [ "$want" = split ]; then
   make demo-split storefront storefront billing-api ios-app
 fi
 
-# Starting a session: the panel, and a path completed as it is typed.
+# Starting a session: a favorite, the panel, and a path completed as it is
+# typed.
 if [ "$want" = all ] || [ "$want" = new ]; then
   : > "$steps"
   step wait:1800 hook:1:UserPromptSubmit hook:2:Stop age:2:60 wait:500
   film 900
-  step key:cmd+n; film 1600
+  # The star by a project makes it a favorite, offered first in the panel.
+  step move:42,82 click:42,82 move:600,420; film 1100
+  step key:cmd+n; film 1900
   typed "~/repos/de"; film 900
   step key:tab; film 900
   step key:enter; film 2600

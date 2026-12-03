@@ -44,6 +44,10 @@ pub enum Icon {
     Cross,
     /// A flat fill with no symbol.
     Blank,
+    /// A star in the fill's colour with nothing behind it: its outline,
+    /// and filled in.
+    Star,
+    StarFilled,
 }
 
 /// How to draw one tile this frame.
@@ -290,6 +294,8 @@ impl Scene {
                     Icon::Plus => 1.0,
                     Icon::Cross => 2.0,
                     Icon::Blank => 3.0,
+                    Icon::Star => 4.0,
+                    Icon::StarFilled => 5.0,
                 },
                 _pad: [0.0; 3],
             };

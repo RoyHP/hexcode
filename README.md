@@ -59,9 +59,10 @@ that.
   the same layout, each with its conversation.
 - **Finds past conversations.** Browse earlier conversations by project,
   search them, and resume one with Enter.
-- **Starts a session quickly.** Recent folders, your repositories, paths
-  completed as you type, and Claude Code's options (model, effort,
-  permission mode, worktree, remote control), remembered for next time.
+- **Starts a session quickly.** Your favorites, recent folders, your
+  repositories, paths completed as you type, and Claude Code's options
+  (model, effort, permission mode, worktree, remote control), remembered
+  for next time. Click the star by a project to make it a favorite.
 - **Labels that say something.** Each session shows its title, how full its
   context window is, its model and effort, and its cost when it is not
   covered by your plan.

@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.2.1 (2026-12-03)
+  - Favorites: click the star before a project's name in the stack and it fills in gold. Favorites are listed first, in gold, when you start a session, whichever machine they are on.
+  - Settings has a Favorites list, to add, change and remove them directly. They are kept in config.json with everything else.
+
 0.1.15 (2026-12-02)
   - Snow: the flakes move in steps again, ten times a second, as they first did. They keep their larger size.
 

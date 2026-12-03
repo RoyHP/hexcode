@@ -5,7 +5,8 @@
 # made-up workspace, with a stand-in for Claude Code that prints a session's
 # worth of text and reports a title, model and context use the way Claude
 # Code does. The three buttons a real window has at its top left are painted
-# on afterwards. Needs a debug build (cargo build), python3 and ffmpeg.
+# on afterwards, and the star by one project is clicked to make it a
+# favorite. Needs a debug build (cargo build), python3 and ffmpeg.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -38,6 +39,8 @@ SSH
 chmod +x "$work/bin/ssh"
 export HOME="$work/home"
 mkdir -p "$HOME"
+# The picture is the same whatever the time of year: no snow.
+export HEXCODE_MONTH=6
 
 cat > "$work/bin/claude" <<'CLAUDE'
 #!/bin/sh
@@ -143,6 +146,7 @@ cd "$work/work"
   --do hook:1:UserPromptSubmit --do hook:2:Stop --do hook:4:UserPromptSubmit \
   --do hook:3:Notification:permission_prompt \
   --do age:2:170 --do age:3:45 \
+  --do move:42,82 --do click:42,82 --do move:700,500 \
   --do wait:3500 --do "shot:$work/shot.png" \
   --do activate:4 --do key:cmd+w --do wait:2500 >/dev/null
 python3 "$lights" "$work/lights.rgba" 2

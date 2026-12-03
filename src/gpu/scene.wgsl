@@ -20,6 +20,8 @@ struct Tile {
     accent: f32,
     // Buttons: a flat fill instead of the texture, with an icon drawn on
     // it (1 = plus, 2 = cross, 3 = nothing). Icon 0 is an ordinary tile.
+    // Icons 4 and 5 are a star with nothing behind it, in the fill's
+    // colour: its outline, and filled in.
     fill: vec4<f32>,
     icon: f32,
     _pad0: f32,
@@ -91,6 +93,21 @@ fn segment(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
     return length(pa - ba * h);
 }
 
+// Distance to the edge of a five-pointed star of outer radius `r`, one
+// point up (with y up), negative inside. `inner` is how far in the notches
+// between the points reach, as a part of `r`.
+fn star(at: vec2<f32>, r: f32, inner: f32) -> f32 {
+    let k1 = vec2<f32>(0.809016994375, -0.587785252292);
+    let k2 = vec2<f32>(-k1.x, k1.y);
+    var p = vec2<f32>(abs(at.x), at.y);
+    p = p - 2.0 * max(dot(k1, p), 0.0) * k1;
+    p = p - 2.0 * max(dot(k2, p), 0.0) * k2;
+    p = vec2<f32>(abs(p.x), p.y - r);
+    let ba = inner * vec2<f32>(-k1.y, k1.x) - vec2<f32>(0.0, 1.0);
+    let h = clamp(dot(p, ba) / dot(ba, ba), 0.0, r);
+    return length(p - ba * h) * sign(p.y * ba.x - p.x * ba.y);
+}
+
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let half = tile.content * 0.5;
@@ -100,7 +117,18 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
     let uv = in.local / tile.content + vec2<f32>(0.5);
     var color = textureSample(content_tex, content_sampler, uv);
-    if tile.icon > 0.5 {
+    if tile.icon > 3.5 {
+        // A star, a little below centre so that it sits level with text.
+        let r = min(half.x, half.y) * 0.62;
+        let edge = star(vec2<f32>(in.local.x, r * 0.08 - in.local.y), r, 0.46);
+        let line = max(r * 0.15, 1.0);
+        var ink = 1.0 - smoothstep(-0.6, 0.6, edge);
+        if tile.icon < 4.5 {
+            // Only its outline: a line just inside the edge.
+            ink = 1.0 - smoothstep(-0.6, 0.6, abs(edge + line * 0.5) - line * 0.5);
+        }
+        color = vec4<f32>(tile.fill.rgb, 1.0) * (tile.fill.a * ink);
+    } else if tile.icon > 0.5 {
         color = vec4<f32>(tile.fill.rgb * tile.fill.a, tile.fill.a);
         // Two crossed strokes; the cross is the plus turned 45 degrees.
         var q = in.local;

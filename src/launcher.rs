@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
+    config::Favorite,
     dirs::{Listing, display_path, expand_path},
     remote::Machine,
     session::{
@@ -28,6 +29,7 @@ use crate::{
 /// Width of the panel in cells.
 pub const COLS: u16 = 104;
 const RECENT_COLUMNS: usize = 3;
+const FAVORITE_ROWS: usize = 3;
 const RECENT_ROWS: usize = 2;
 const REPO_COLUMNS: usize = 4;
 const REPO_ROWS: usize = 3;
@@ -51,6 +53,9 @@ const SOFT: [u8; 3] = [0xb4, 0xba, 0xc6];
 const DIM: [u8; 3] = [0x7f, 0x87, 0x96];
 const ACCENT: [u8; 3] = [0x4c, 0xe0, 0x82];
 const REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
+/// Favorites: a light gold, and the one that is chosen.
+const GOLD: [u8; 3] = [0xe6, 0xcf, 0x8e];
+const GOLD_CHOSEN: [u8; 3] = [0xff, 0xd3, 0x54];
 const WARN: [u8; 3] = [0xff, 0x7a, 0x5c];
 const FOCUS_BG: [u8; 3] = [0x33, 0x3a, 0x48];
 const HOVER_BG: [u8; 3] = [0x27, 0x2c, 0x37];
@@ -76,6 +81,8 @@ pub enum Item {
     Dir,
     /// A directory that what is typed could be completed to.
     Match(usize),
+    /// A favorite folder, of those shown.
+    Favorite(usize),
     Recent(usize),
     /// A directory under a parent folder: (folder, entry).
     Repo(usize, usize),
@@ -310,6 +317,8 @@ pub struct Launcher {
     accepted: Option<Instant>,
     /// The add-machine form, when open.
     form: Option<Form>,
+    /// The folders marked as favorites, on whichever machine.
+    favorites: Vec<Favorite>,
     hits: Vec<Hit>,
     pads: Vec<Hit>,
 }
@@ -489,6 +498,7 @@ impl Launcher {
             scan: None,
             accepted: None,
             form: None,
+            favorites: Vec::new(),
             hits: Vec::new(),
             pads: Vec::new(),
         }
@@ -680,6 +690,75 @@ impl Launcher {
         (!self.pristine && !text.is_empty() && !is_path).then(|| text.to_lowercase())
     }
 
+    /// Offer these favorites first. Those on a machine that is not listed
+    /// cannot be started in, and are left out.
+    pub fn with_favorites(mut self, favorites: Vec<Favorite>) -> Self {
+        self.favorites = favorites
+            .into_iter()
+            .filter(|favorite| self.machine_of(favorite).is_some())
+            .collect();
+        self
+    }
+
+    /// Which machine a favorite is on, as the panel numbers them.
+    fn machine_of(&self, favorite: &Favorite) -> Option<usize> {
+        match &favorite.machine {
+            None => Some(0),
+            Some(name) => self
+                .machines
+                .iter()
+                .position(|m| m.name == *name)
+                .map(|at| at + 1),
+        }
+    }
+
+    /// The favorites that go with what is typed, and how many of them
+    /// there is no room to show.
+    fn favorites(&self) -> (Vec<Favorite>, usize) {
+        let filter = self.filter();
+        let matching: Vec<&Favorite> = self
+            .favorites
+            .iter()
+            .filter(|favorite| {
+                filter.as_ref().is_none_or(|f| {
+                    favorite.dir.to_lowercase().contains(f)
+                        || favorite
+                            .machine
+                            .as_ref()
+                            .is_some_and(|name| name.to_lowercase().contains(f))
+                })
+            })
+            .collect();
+        let shown: Vec<Favorite> = matching
+            .iter()
+            .take(RECENT_COLUMNS * FAVORITE_ROWS)
+            .map(|favorite| (*favorite).clone())
+            .collect();
+        let hidden = matching.len() - shown.len();
+        (shown, hidden)
+    }
+
+    /// Go to a favorite: its machine, and its folder in the field.
+    fn take_favorite(&mut self, index: usize) -> Action {
+        let Some(favorite) = self.favorites().0.get(index).cloned() else {
+            return Action::None;
+        };
+        let Some(machine) = self.machine_of(&favorite) else {
+            return Action::None;
+        };
+        let action = if machine == self.machine {
+            Action::None
+        } else {
+            self.select_machine(machine)
+        };
+        self.dir = favorite.dir;
+        self.pristine = false;
+        self.note = None;
+        self.focus = Item::Dir;
+        self.refresh();
+        action
+    }
+
     fn recents(&self) -> Vec<String> {
         let filter = self.filter();
         self.listing()
@@ -726,6 +805,7 @@ impl Launcher {
                 let (parent, _) = self.typing()?;
                 Some(format!("{parent}{}", self.matches.get(i)?))
             }
+            Item::Favorite(i) => self.favorites().0.get(i).map(|f| f.dir.clone()),
             Item::Recent(i) => self.recents().get(i).cloned(),
             Item::Repo(root, i) => {
                 let repos = self.repos();
@@ -884,6 +964,7 @@ impl Launcher {
                 }
                 return Action::None;
             }
+            Item::Favorite(i) => return self.take_favorite(i),
             Item::Recent(_) | Item::Repo(..) => {
                 // Choosing fills the field; the lists go back to showing
                 // everything.
@@ -915,13 +996,21 @@ impl Launcher {
     }
 
     /// What Enter would start in while a search is typed: the first match
-    /// as shown, recent directories before repositories.
+    /// as shown, favorites before recent directories before repositories.
+    /// A favorite on another machine is taken only when nothing on this
+    /// one matches.
     fn best_match(&self) -> Option<Item> {
         self.filter()?;
-        if !self.recents().is_empty() {
+        let favorites = self.favorites().0;
+        let here = |favorite: &Favorite| self.machine_of(favorite) == Some(self.machine);
+        if let Some(at) = favorites.iter().position(here) {
+            Some(Item::Favorite(at))
+        } else if !self.recents().is_empty() {
             Some(Item::Recent(0))
         } else if !self.repos().is_empty() {
             Some(Item::Repo(0, 0))
+        } else if !favorites.is_empty() {
+            Some(Item::Favorite(0))
         } else {
             None
         }
@@ -955,6 +1044,27 @@ impl Launcher {
     }
 
     fn start(&mut self, shell: bool) -> Action {
+        // A favorite on another machine is started there: the one the
+        // focus is on, or the one a search came down to.
+        let picked = match self.focus {
+            Item::Favorite(index) => Some(index),
+            focus if self.item_dir(focus).is_none() => match self.best_match() {
+                Some(Item::Favorite(index)) => Some(index),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(index) = picked
+            && let Some(favorite) = self.favorites().0.get(index).cloned()
+            && let Some(machine) = self.machine_of(&favorite)
+            && machine != self.machine
+        {
+            self.machine = machine;
+            self.dir = favorite.dir;
+            self.pristine = false;
+            self.note = None;
+            self.focus = Item::Dir;
+        }
         // Look again: the disk may have changed since the last key.
         self.scan = None;
         self.refresh();
@@ -1365,6 +1475,32 @@ impl Launcher {
         c.hit(x..x + width, item);
     }
 
+    /// A favorite on the current row: its machine, if not this Mac, and
+    /// its folder in gold.
+    fn favorite_entry(&self, c: &mut Canvas, x: u16, width: u16, favorite: &Favorite, item: Item) {
+        let here = self.machine_of(favorite) == Some(self.machine);
+        let best = self.focus == Item::Dir && self.best_match() == Some(item);
+        let chosen = best || (here && favorite.dir == self.dir.trim().trim_end_matches('/'));
+        let mut at = x + 1;
+        let mut room = usize::from(width).saturating_sub(3);
+        if let Some(name) = &favorite.machine {
+            // The machine gives way to the folder when both do not fit.
+            let name = fit_head(name, (room / 3).max(4));
+            at = c.put(at, &name, REMOTE, 0) + 1;
+            room = room.saturating_sub(text_cells(&name) + 1);
+        }
+        c.put(
+            at,
+            &fit_tail(&favorite.dir, room),
+            if chosen { GOLD_CHOSEN } else { GOLD },
+            if chosen { cell_flags::BOLD } else { 0 },
+        );
+        if let Some(bg) = self.highlight(item).or(best.then_some(HOVER_BG)) {
+            c.band(x, x + width, bg);
+        }
+        c.hit(x..x + width, item);
+    }
+
     fn build(&self) -> (Canvas, Option<Cursor>) {
         let mut c = Canvas {
             rows: Vec::new(),
@@ -1544,6 +1680,29 @@ impl Launcher {
             }
         }
 
+        // The favorites, wherever they are: they are the user's own list,
+        // not something a machine has to be asked for.
+        let (favorites, hidden) = self.favorites();
+        if !favorites.is_empty() {
+            c.heading("Favorites");
+            if hidden > 0 {
+                c.put(
+                    14,
+                    &format!("+{hidden} more — type to search"),
+                    DIM,
+                    cell_flags::ITALIC,
+                );
+            }
+            let width = (usize::from(right) - 3) / RECENT_COLUMNS;
+            for (i, favorite) in favorites.iter().enumerate() {
+                if i % RECENT_COLUMNS == 0 {
+                    c.row();
+                }
+                let x = 3 + ((i % RECENT_COLUMNS) * width) as u16;
+                self.favorite_entry(&mut c, x, width as u16 - 1, favorite, Item::Favorite(i));
+            }
+        }
+
         // What the machine offers.
         match self.known.get(self.machine) {
             Some(Known::Loading | Known::NotAsked) => {
@@ -1623,7 +1782,9 @@ impl Launcher {
                         );
                     }
                 }
-                if recents.is_empty() && repos.is_empty() {
+                // (A search that found a favorite has found something.)
+                let found = self.filter().is_some() && !favorites.is_empty();
+                if recents.is_empty() && repos.is_empty() && !found {
                     c.heading("Recent");
                     c.row();
                     let text = if self.filter().is_some() {
@@ -1944,6 +2105,113 @@ mod tests {
                 .as_ref()
                 .is_some_and(|(text, _)| text.contains("No such directory"))
         );
+    }
+
+    fn favorites() -> Vec<Favorite> {
+        vec![
+            Favorite::new(None, "/sbin"),
+            Favorite::new(Some("mini"), "~/srv/site"),
+            // Its machine is gone: there is nowhere to start it.
+            Favorite::new(Some("attic"), "~/old"),
+        ]
+    }
+
+    #[test]
+    fn favorites_are_listed_first_and_fill_the_field() {
+        let mut l = launcher().with_favorites(favorites());
+        let text = all_text(&mut l);
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle}: {text}"))
+        };
+        assert!(at("Favorites") < at("/sbin") && at("~/srv/site") < at("Recent"));
+        assert!(!text.contains("~/old"));
+        // In gold, with the machine of one that is elsewhere before it.
+        let (col, row) = find(&mut l, "mini ~/srv/site");
+        let frame = l.frame();
+        let cell = |x: u16| {
+            let cells = &frame.changed[usize::from(row)].1;
+            cells.iter().find(|c| c.x == x).unwrap().fg
+        };
+        assert_eq!((cell(col), cell(col + 5)), (REMOTE, GOLD));
+
+        // From the field, down reaches them before the recent ones.
+        l.key(&press(Key::ArrowDown));
+        assert!(matches!(l.focus, Item::Favorite(_)));
+        l.key(&press(Key::ArrowDown));
+        assert!(matches!(l.focus, Item::Recent(_)));
+
+        let (col, row) = find(&mut l, "/sbin");
+        assert_eq!(l.click(col, row), Action::None);
+        assert_eq!(
+            (l.dir.as_str(), l.focus, l.machine),
+            ("/sbin", Item::Dir, 0)
+        );
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Claude { cwd, .. }) => {
+                assert_eq!(cwd, Some(PathBuf::from("/sbin").canonicalize().unwrap()));
+            }
+            other => panic!("expected a session to start, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_favorite_on_another_machine_goes_there() {
+        // Clicked: the machine is chosen and asked for its directories.
+        let mut l = launcher().with_favorites(favorites());
+        let (col, row) = find(&mut l, "~/srv/site");
+        assert_eq!(l.click(col, row), Action::LoadListing(machines().remove(0)));
+        assert_eq!(
+            (l.dir.as_str(), l.focus, l.machine),
+            ("~/srv/site", Item::Dir, 1)
+        );
+        let remote = |dir: &str| {
+            Action::Start(Launch::Remote {
+                machine: machines().remove(0),
+                dir: dir.into(),
+                args: Vec::new(),
+                shell: false,
+            })
+        };
+        assert_eq!(l.key(&press(Key::Enter)), remote("~/srv/site"));
+        // It is still offered from there, and so is the one on this Mac.
+        let (col, row) = find(&mut l, "/sbin");
+        l.click(col, row);
+        assert_eq!((l.dir.as_str(), l.machine), ("/sbin", 0));
+
+        // Started from the keys alone, without stopping at the field.
+        let mut l = launcher().with_favorites(favorites());
+        l.focus = Item::Favorite(1);
+        assert_eq!(l.key(&press(Key::Enter)), remote("~/srv/site"));
+
+        // A search takes what this Mac has first, and a favorite that is
+        // elsewhere only when nothing here matches.
+        let mut l = launcher().with_favorites(favorites());
+        l.text("s");
+        assert_eq!(l.best_match(), Some(Item::Favorite(0)));
+        l.text("ite");
+        assert_eq!(l.best_match(), Some(Item::Favorite(0)));
+        assert!(!all_text(&mut l).contains("nothing matches"));
+        assert_eq!(l.key(&press(Key::Enter)), remote("~/srv/site"));
+        let mut l = launcher().with_favorites(favorites());
+        l.text("min");
+        assert_eq!(l.key(&press(Key::Enter)), remote("~/srv/site"));
+    }
+
+    #[test]
+    fn only_so_many_favorites_are_shown_and_a_search_finds_the_rest() {
+        let many = (1..=12)
+            .map(|n| Favorite::new(None, &format!("~/work/project-{n}")))
+            .collect();
+        let mut l = launcher().with_favorites(many);
+        let text = all_text(&mut l);
+        assert!(
+            text.contains("+3 more") && !text.contains("project-10"),
+            "{text}"
+        );
+        l.text("project-12");
+        assert!(all_text(&mut l).contains("~/work/project-12"));
+        assert_eq!(l.best_match(), Some(Item::Favorite(0)));
     }
 
     #[test]

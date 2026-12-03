@@ -1,19 +1,93 @@
 //! The user's configuration file, `~/.config/hexcode/config.json`:
 //! machines to run sessions on, folders whose repositories are offered for
-//! new sessions, and canned prompts.
+//! new sessions, favorite folders, and canned prompts.
 
 use std::{fs, path::Path};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-use crate::remote::Machine;
+use crate::{
+    dirs::{display_path, expand_path},
+    remote::Machine,
+};
 
 /// A piece of text that can be typed into any session on request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
     pub name: String,
     pub text: String,
+}
+
+/// A folder marked to be offered first when starting a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Favorite {
+    /// The name of the machine it is on, if not this Mac.
+    pub machine: Option<String>,
+    /// As a person would write it, with `~` for home.
+    pub dir: String,
+}
+
+impl Favorite {
+    /// A favorite as it is kept: however the folder was written, one
+    /// folder is one favorite.
+    pub fn new(machine: Option<&str>, dir: &str) -> Self {
+        let machine = machine
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && !name.eq_ignore_ascii_case("this mac"));
+        let dir = dir.trim();
+        let dir = match machine {
+            // Only the other machine knows where its home is.
+            Some(_) => dir.to_owned(),
+            None => display_path(&expand_path(dir)),
+        };
+        let cut = dir.trim_end_matches('/');
+        Self {
+            machine: machine.map(str::to_owned),
+            dir: if cut.is_empty() && !dir.is_empty() {
+                "/".to_owned()
+            } else {
+                cut.to_owned()
+            },
+        }
+    }
+
+    /// As it is written in the file: a folder on this Mac is just its
+    /// path.
+    fn to_json(&self) -> Value {
+        match &self.machine {
+            Some(machine) => json!({ "machine": machine, "dir": self.dir }),
+            None => json!(self.dir),
+        }
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let (machine, dir) = match value {
+            Value::String(dir) => (None, dir.as_str()),
+            other => (
+                other.get("machine").and_then(Value::as_str),
+                other.get("dir").and_then(Value::as_str)?,
+            ),
+        };
+        let favorite = Self::new(machine, dir);
+        favorite.problem().is_none().then_some(favorite)
+    }
+
+    /// What is wrong with it, if anything.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.dir.is_empty() {
+            Some("Give a folder, such as ~/repos/app")
+        } else if !self.dir.starts_with('/') && !self.dir.starts_with('~') {
+            Some("Give the whole path, such as ~/repos/app")
+        } else {
+            None
+        }
+    }
+
+    /// Whether this is the given folder on the given machine.
+    pub fn is(&self, machine: Option<&str>, dir: &str) -> bool {
+        *self == Self::new(machine, dir)
+    }
 }
 
 /// One change made in the settings panel: something added (`was` nothing),
@@ -33,6 +107,10 @@ pub enum Change {
     Prompt {
         was: Option<Prompt>,
         now: Option<Prompt>,
+    },
+    Favorite {
+        was: Option<Favorite>,
+        now: Option<Favorite>,
     },
     /// Whether it snows.
     Snow(bool),
@@ -86,6 +164,8 @@ pub struct Config {
     /// Folders whose subdirectories are offered when starting a session.
     pub repo_roots: Vec<String>,
     pub prompts: Vec<Prompt>,
+    /// Folders offered first when starting a session.
+    pub favorites: Vec<Favorite>,
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
 }
@@ -96,6 +176,7 @@ impl Default for Config {
             machines: Vec::new(),
             repo_roots: vec!["~/repos".to_owned()],
             prompts: Vec::new(),
+            favorites: Vec::new(),
             snow: true,
         }
     }
@@ -140,6 +221,16 @@ impl Config {
                     })
                 })
                 .collect(),
+            favorites: {
+                // Written twice, a folder is still one favorite.
+                let mut favorites: Vec<Favorite> = Vec::new();
+                for favorite in list("favorites").iter().filter_map(Favorite::from_json) {
+                    if !favorites.contains(&favorite) {
+                        favorites.push(favorite);
+                    }
+                }
+                favorites
+            },
             snow: value
                 .get("snow")
                 .and_then(Value::as_bool)
@@ -205,12 +296,34 @@ impl Config {
     /// Make a change from the settings panel to the settings in memory.
     pub fn apply(&mut self, change: &Change) {
         match change {
-            Change::Machine { was, now } => replace(
-                &mut self.machines,
-                |m| was.as_ref() == Some(m),
-                now.clone(),
-                |old, now| *old = now,
-            ),
+            Change::Machine { was, now } => {
+                replace(
+                    &mut self.machines,
+                    |m| was.as_ref() == Some(m),
+                    now.clone(),
+                    |old, now| *old = now,
+                );
+                // Its favorites follow a machine to its new name.
+                if let (Some(was), Some(now)) = (was, now) {
+                    for favorite in &mut self.favorites {
+                        if favorite.machine.as_deref() == Some(&was.name) {
+                            favorite.machine = Some(now.name.clone());
+                        }
+                    }
+                }
+            }
+            Change::Favorite { was, now } => {
+                match (was, now) {
+                    // Taken away, however many times it was written.
+                    (Some(was), None) => self.favorites.retain(|f| f != was),
+                    _ => replace(
+                        &mut self.favorites,
+                        |f| was.as_ref() == Some(f),
+                        now.clone(),
+                        |old, now| *old = now,
+                    ),
+                }
+            }
             Change::Root { was, now } => replace(
                 &mut self.repo_roots,
                 |r| was.as_ref() == Some(r),
@@ -240,21 +353,52 @@ impl Config {
             }
         }
         match change {
-            Change::Machine { was, now } => edit(path, "machines", |list| {
-                replace(
-                    list,
-                    |m| {
-                        // As when read: with no host, the name is the host.
-                        was.as_ref().is_some_and(|was| {
-                            let name = text(m, "name");
-                            name.as_ref() == Some(&was.name)
-                                && text(m, "host").or(name).as_ref() == Some(&was.host)
-                        })
-                    },
-                    now.as_ref()
-                        .map(|m| json!({ "name": m.name, "host": m.host })),
-                    set,
-                );
+            Change::Machine { was, now } => edit_document(path, |document, file| {
+                edit_list(document, file, "machines", |list| {
+                    replace(
+                        list,
+                        |m| {
+                            // As when read: with no host, the name is the host.
+                            was.as_ref().is_some_and(|was| {
+                                let name = text(m, "name");
+                                name.as_ref() == Some(&was.name)
+                                    && text(m, "host").or(name).as_ref() == Some(&was.host)
+                            })
+                        },
+                        now.as_ref()
+                            .map(|m| json!({ "name": m.name, "host": m.host })),
+                        set,
+                    );
+                })?;
+                // Its favorites follow a machine to its new name.
+                if let (Some(was), Some(now)) = (was, now)
+                    && was.name != now.name
+                    && let Some(favorites) =
+                        document.get_mut("favorites").and_then(Value::as_array_mut)
+                {
+                    for favorite in favorites {
+                        if text(favorite, "machine").as_ref() == Some(&was.name) {
+                            favorite["machine"] = json!(now.name);
+                        }
+                    }
+                }
+                Ok(())
+            }),
+            Change::Favorite { was, now } => edit(path, "favorites", |list| {
+                let is_old =
+                    |v: &Value| was.is_some() && Favorite::from_json(v).as_ref() == was.as_ref();
+                match now {
+                    // Taken away, however many times it was written.
+                    None => list.retain(|v| !is_old(v)),
+                    Some(now) => replace(list, is_old, Some(now.to_json()), |old, now| {
+                        // An entry on another machine may hold more than
+                        // is being changed; one on this Mac is its path.
+                        match (old.as_object_mut(), now) {
+                            (Some(old), Value::Object(now)) => old.extend(now),
+                            (_, now) => *old = now,
+                        }
+                    }),
+                }
             }),
             Change::Root { was, now } => edit(path, "repo_roots", |list| {
                 replace(
@@ -551,6 +695,27 @@ mod tests {
             },
             Change::Snow(true),
             Change::Snow(false),
+            Change::Favorite {
+                was: None,
+                now: Some(Favorite::new(None, "~/code/app/")),
+            },
+            Change::Favorite {
+                was: None,
+                now: Some(Favorite::new(Some("den"), "~/srv")),
+            },
+            Change::Favorite {
+                was: Some(Favorite::new(None, "~/code/app")),
+                now: Some(Favorite::new(None, "~/code/site")),
+            },
+            // A machine's favorites go by its new name.
+            Change::Machine {
+                was: Some(machine("den", "d")),
+                now: Some(machine("attic", "d")),
+            },
+            Change::Favorite {
+                was: Some(Favorite::new(None, "~/code/site")),
+                now: None,
+            },
         ];
         for change in &changes {
             config.apply(change);
@@ -559,7 +724,11 @@ mod tests {
         }
         assert_eq!(
             config.machines,
-            vec![machine("mini", "a.lan"), machine("den", "d")]
+            vec![machine("mini", "a.lan"), machine("attic", "d")]
+        );
+        assert_eq!(
+            config.favorites,
+            vec![Favorite::new(Some("attic"), "~/srv")]
         );
         assert_eq!(
             config.repo_roots,
@@ -581,6 +750,99 @@ mod tests {
         let refused = Config::save(&path, &changes[0]).unwrap_err().to_string();
         assert!(refused.starts_with("not saved: config.json"), "{refused}");
         assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn favorites_are_read_however_they_are_written() {
+        let home = crate::dirs::display_path(&expand_path("~"));
+        assert_eq!(home, "~");
+        let whole = expand_path("~/repos/app").display().to_string();
+        let config = Config::from_json(&json!({
+            "favorites": [
+                "~/repos/app",
+                whole,
+                "~/repos/app/",
+                { "dir": "~/repos/site" },
+                { "machine": "mini", "dir": "~/srv/", "note": "kept" },
+                { "machine": "mini" },
+                "relative/path",
+                "",
+                7,
+            ],
+        }));
+        assert_eq!(
+            config.favorites,
+            [
+                Favorite::new(None, "~/repos/app"),
+                Favorite::new(None, "~/repos/site"),
+                Favorite::new(Some("mini"), "~/srv"),
+            ]
+        );
+        assert!(config.favorites[0].is(None, &whole));
+        assert!(config.favorites[2].is(Some("mini"), "~/srv/"));
+        assert!(!config.favorites[2].is(None, "~/srv"));
+        // On another machine a path is kept as it was written.
+        assert_eq!(Favorite::new(Some("mini"), &whole).dir, whole);
+        assert_eq!(Favorite::new(Some(" This Mac "), "/").machine, None);
+        assert_eq!(Favorite::new(None, "/").dir, "/");
+    }
+
+    #[test]
+    fn a_favorite_is_removed_wherever_it_is_written_and_others_are_kept() {
+        let dir = std::env::temp_dir().join(format!("hexcode-config-fav-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let whole = expand_path("~/repos/app").display().to_string();
+        fs::write(
+            &path,
+            serde_json::to_string(&json!({
+                "favorites": [
+                    "~/repos/app",
+                    { "machine": "mini", "dir": "~/srv", "note": "kept" },
+                    whole,
+                    "not a path",
+                ],
+                "snow": false,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let app = Favorite::new(None, "~/repos/app");
+        Config::save(
+            &path,
+            &Change::Favorite {
+                was: Some(app.clone()),
+                now: None,
+            },
+        )
+        .unwrap();
+        Config::save(
+            &path,
+            &Change::Favorite {
+                was: Some(Favorite::new(Some("mini"), "~/srv")),
+                now: Some(Favorite::new(Some("mini"), "~/www")),
+            },
+        )
+        .unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            kept["favorites"],
+            json!([{ "machine": "mini", "dir": "~/www", "note": "kept" }, "not a path"])
+        );
+        assert_eq!(kept["snow"], false);
+        // Added to a file that has no list of them yet.
+        fs::write(&path, "{}").unwrap();
+        Config::save(
+            &path,
+            &Change::Favorite {
+                was: None,
+                now: Some(app.clone()),
+            },
+        )
+        .unwrap();
+        assert_eq!(Config::load(&path).0.favorites, [app]);
         let _ = fs::remove_dir_all(&dir);
     }
 

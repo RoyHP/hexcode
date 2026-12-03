@@ -14,7 +14,7 @@ use glam::{Vec2, Vec3};
 
 use crate::{
     browser::{self, Browser},
-    config::Config,
+    config::{Change, Config, Favorite},
     dirs::{Listing, display_path, expand_path},
     font::Fonts,
     gpu::{Gpu, Icon, Scene, TermRenderer, TermSurface, TileParams, scene::TileGpu},
@@ -65,6 +65,8 @@ const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// Tiles lower than this, in points, are labels and buttons, which snow
 /// keeps clear of.
 const SNOWLESS_HEIGHT: f32 = 40.0;
+/// The star of a project that is a favorite.
+const STAR_GOLD: [u8; 3] = [0xf5, 0xc5, 0x42];
 const BACKGROUND: [u8; 3] = [11, 12, 15];
 const LABEL_COLOR: [u8; 3] = [0xc8, 0xcc, 0xd4];
 /// The session's title, beside its name.
@@ -935,13 +937,14 @@ struct HeadingText {
     name: String,
 }
 
-/// The heading over a project's sessions in the stack: its name, which
-/// opens its past conversations, and a button that starts another session
-/// in it.
+/// The heading over a project's sessions in the stack: a star that makes
+/// the project a favorite, its name, which opens its past conversations,
+/// and a button that starts another session in it.
 struct Heading {
     key: ProjectKey,
     text: HeadingText,
     label: Option<Label>,
+    star: TileGpu,
     add: TileGpu,
     /// Where it is, on its way to where it belongs.
     y: Motion,
@@ -1283,9 +1286,10 @@ enum Hover {
     NewButton,
     /// One of the tags above the active window: prompts, layout.
     Tag(usize),
-    /// The heading over a project's sessions in the stack, and the button
-    /// at its end.
+    /// The heading over a project's sessions in the stack, the star
+    /// before it and the button at its end.
     Heading(usize),
+    HeadingStar(usize),
     HeadingAdd(usize),
 }
 
@@ -2301,6 +2305,7 @@ impl Workspace {
                     key,
                     text,
                     label: None,
+                    star: self.scene.create_button(&self.gpu),
                     add: self.scene.create_button(&self.gpu),
                     y: Motion::at(rest(y)),
                 },
@@ -2537,7 +2542,7 @@ impl Workspace {
         } else {
             heading.y.pose().y
         };
-        let center = Vec2::new(l.preview_left + size.x / 2.0, y)
+        let center = Vec2::new(l.preview_left + self.heading_inset() + size.x / 2.0, y)
             .round()
             .extend(0.0);
         let pointed = self.hover == Hover::Heading(index);
@@ -2548,6 +2553,98 @@ impl Workspace {
                 ..TileParams::plain(center, size)
             },
         ))
+    }
+
+    /// How far a heading's name is set in, to leave room for its star.
+    fn heading_inset(&self) -> f32 {
+        (self.layout.heading_h * 1.1).round()
+    }
+
+    /// Whether a project is one of the favorites.
+    fn is_favorite(&self, project: &ProjectKey) -> bool {
+        let machine = project.machine.as_ref().map(|m| m.name.as_str());
+        self.options
+            .config
+            .favorites
+            .iter()
+            .any(|favorite| favorite.is(machine, &project.dir))
+    }
+
+    /// The star before a project's heading: an outline, filled in gold
+    /// once the project is a favorite.
+    fn heading_star_params(&self, index: usize, settled: bool) -> Option<TileParams> {
+        let heading = self.headings.get(index)?;
+        let side = self.layout.heading_h;
+        let y = if settled {
+            heading.y.target().y
+        } else {
+            heading.y.pose().y
+        };
+        let center = Vec2::new(self.layout.preview_left + side / 2.0, y).round();
+        let pointed = self.hover == Hover::HeadingStar(index);
+        let [r, g, b] = STAR_GOLD.map(|c| f32::from(c) / 255.0);
+        let (icon, fill) = match (self.is_favorite(&heading.key), pointed) {
+            (true, true) => (Icon::StarFilled, [1.0, 0.88, 0.45, 1.0]),
+            (true, false) => (Icon::StarFilled, [r, g, b, 1.0]),
+            (false, true) => (Icon::Star, [r, g, b, 1.0]),
+            (false, false) => (Icon::Star, [1.0, 1.0, 1.0, 0.34]),
+        };
+        Some(TileParams {
+            icon,
+            fill,
+            ..TileParams::plain(center.extend(0.0), Vec2::splat(side))
+        })
+    }
+
+    /// Make a project a favorite, or no longer one. The file is changed as
+    /// it is on disk now.
+    fn toggle_favorite(&mut self, index: usize) {
+        let Some(project) = self.headings.get(index).map(|heading| heading.key.clone()) else {
+            return;
+        };
+        let _ = self.reload_config();
+        let machine = project.machine.as_ref().map(|m| m.name.as_str());
+        let now = Favorite::new(machine, &project.dir);
+        if now.problem().is_some() {
+            return;
+        }
+        let was = self.options.config.favorites.contains(&now);
+        let change = if was {
+            Change::Favorite {
+                was: Some(now),
+                now: None,
+            }
+        } else {
+            Change::Favorite {
+                was: None,
+                now: Some(now),
+            }
+        };
+        let saved = match self.options.config_path.clone() {
+            Some(path) => Config::save(&path, &change),
+            None => Ok(()),
+        };
+        match saved {
+            Ok(()) => {
+                // What the file says now, or failing that what was asked.
+                if self.options.config_path.is_none() || self.reload_config().is_some() {
+                    self.options.config.apply(&change);
+                }
+            }
+            // The settings panel is where a file that cannot be changed
+            // is shown and put right.
+            Err(e) => {
+                let problem = format!("{e:#}");
+                self.open_settings();
+                if let Some(panel) = &mut self.settings {
+                    panel.set_note(if problem.starts_with("not saved") {
+                        problem
+                    } else {
+                        format!("not saved: {problem}")
+                    });
+                }
+            }
+        }
     }
 
     /// The button at the end of a project's heading: another session in
@@ -2632,9 +2729,17 @@ impl Workspace {
             };
         }
 
-        // Headings: the button at the end (with a little room around it,
-        // as it is small), then the name.
+        // Headings: the star and the button at the ends (with a little
+        // room around them, as they are small), then the name.
         for index in 0..self.headings.len() {
+            if let Some(star) = self.heading_star_params(index, true) {
+                let reach = star.size.x * 0.7;
+                if (point.x - star.center.x).abs() <= reach
+                    && (point.y - star.center.y).abs() <= reach
+                {
+                    return Hover::HeadingStar(index);
+                }
+            }
             let Some(button) = self.heading_add_params(index, true) else {
                 continue;
             };
@@ -2752,10 +2857,11 @@ impl Workspace {
                 ));
             }
         }
-        // Headings are drawn larger than labels, so fewer cells fit.
+        // Headings are drawn larger than labels, so fewer cells fit; and
+        // each has a star before it.
         let heading_w = cell.width as f32 * self.layout.heading_scale;
         let grid = Grid {
-            cols: (self.layout.preview_w / heading_w)
+            cols: ((self.layout.preview_w - self.heading_inset()) / heading_w)
                 .floor()
                 .clamp(4.0, 200.0) as u16,
             rows: 1,
@@ -3219,6 +3325,9 @@ impl Workspace {
             if let Some((label, params)) = self.heading_params(index, false) {
                 headings.push((&label.tile, params));
             }
+            if let Some(params) = self.heading_star_params(index, false) {
+                headings.push((&heading.star, params));
+            }
             if let Some(params) = self.heading_add_params(index, false) {
                 headings.push((&heading.add, params));
             }
@@ -3292,6 +3401,7 @@ impl Workspace {
             | Hover::Tag(_)
             | Hover::Pane(_)
             | Hover::Heading(_)
+            | Hover::HeadingStar(_)
             | Hover::HeadingAdd(_) => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
@@ -4077,6 +4187,7 @@ impl Workspace {
                 let project = self.headings.get(index).map(|heading| heading.key.clone());
                 self.open_browser(project);
             }
+            Hover::HeadingStar(index) => self.toggle_favorite(index),
             Hover::HeadingAdd(index) => {
                 if let Some(project) = self.headings.get(index).map(|heading| heading.key.clone()) {
                     self.new_session_in(&project);
@@ -4922,12 +5033,15 @@ impl Workspace {
         self.settings = None;
         self.browser = None;
         self.fleet = None;
-        self.launcher = Some(Launcher::new(
-            self.options.config.machines.clone(),
-            local,
-            current.as_deref(),
-            choices,
-        ));
+        self.launcher = Some(
+            Launcher::new(
+                self.options.config.machines.clone(),
+                local,
+                current.as_deref(),
+                choices,
+            )
+            .with_favorites(self.options.config.favorites.clone()),
+        );
         if let (Some(problem), Some(panel)) = (problem, &mut self.launcher) {
             panel.set_note(problem, true);
         }

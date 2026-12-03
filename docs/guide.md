@@ -10,7 +10,10 @@ One session (or two, side by side) is shown at full size. Every session,
 those included, has a live preview in a stack at the
 side. The stack is grouped by project: each directory with sessions open
 has a heading, with its sessions under it (a session in one of Claude Code's
-worktrees belongs to the project the worktree was made in). Within that the
+worktrees belongs to the project the worktree was made in). The star before
+a heading makes that project a favorite: click it and it fills in gold, and
+the project is offered first whenever you start a session; click it again
+to take it off the list. Within that the
 stack keeps the order things were opened in, so a session is always where
 you left it; drag a preview up or down to move it, and past another project
 to move its whole project. A bar beside a preview marks a session that is on
@@ -72,6 +75,11 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   moves to the first that contains it and a second Enter starts there. On
   another machine only the folders listed below are completed, and a path
   is always used as typed.
+- **Favorites**, in gold: the projects you have starred in the stack (or
+  listed in Settings), whichever machine they are on. One on another
+  machine has that machine's name before it, and choosing it switches to
+  that machine. At most nine are shown; type a few letters to find the
+  rest.
 - **Recent** directories, and a grid of the repositories inside your usual
   parent folders. Click one to choose it.
 - **Options**, each mapping to a `claude` flag: remote control, skipping
@@ -217,7 +225,7 @@ Enter, so it can be added to what you are already writing. Type to search;
 | Cmd+P | Canned prompts |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+R | Past conversations by project, to resume one |
-| Cmd+, | Settings: machines, repository folders and prompts |
+| Cmd+, | Settings: machines, repository folders, favorites and prompts |
 | Cmd+C / Cmd+V | Copy the selection / paste |
 
 ## Updates
@@ -246,6 +254,7 @@ the installed app has open; its window is titled "HexCode (dev)".
 {
   "machines": [{ "name": "mini", "host": "mini" }],
   "repo_roots": ["~/repos"],
+  "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
   "snow": true
 }
@@ -253,10 +262,13 @@ the installed app has open; its window is titled "HexCode (dev)".
 
 `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
 `user@host`). `repo_roots` are the folders whose subdirectories the panel
-offers, on whichever machine is selected.
+offers, on whichever machine is selected. `favorites` are the folders
+offered first: a path for one on this Mac, or a machine's name and a path
+for one elsewhere.
 
 Cmd+, (or the "settings" tag) opens the same file as a panel: the
-machines, repository folders and prompts in it, each with its own list.
+machines, repository folders, favorites and prompts in it, each with its
+own list.
 Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as

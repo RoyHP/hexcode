@@ -1,5 +1,6 @@
 //! The settings panel: what the config file holds (machines, the folders
-//! repositories are looked for in, and canned prompts), to look at and
+//! repositories are looked for in, favorite folders, and canned prompts),
+//! to look at and
 //! change without opening the file.
 //!
 //! Like the other panels, this is plain state laid out as terminal cells;
@@ -8,7 +9,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    config::{Change, Config, Prompt, machine_problem},
+    config::{Change, Config, Favorite, Prompt, machine_problem},
     launcher::{fit_head, fit_tail},
     remote::Machine,
     session::{
@@ -30,6 +31,7 @@ const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
 const DIM: [u8; 3] = [0x7f, 0x87, 0x96];
 const ACCENT: [u8; 3] = [0x4c, 0xe0, 0x82];
 const WARN: [u8; 3] = [0xff, 0x7a, 0x5c];
+const REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
 const FOCUS_BG: [u8; 3] = [0x33, 0x3a, 0x48];
 const HOVER_BG: [u8; 3] = [0x27, 0x2c, 0x37];
 const FIELD_BG: [u8; 3] = [0x12, 0x14, 0x19];
@@ -39,16 +41,23 @@ const FIELD_BG: [u8; 3] = [0x12, 0x14, 0x19];
 pub enum Section {
     Machines,
     Roots,
+    Favorites,
     Prompts,
 }
 
-const SECTIONS: [Section; 3] = [Section::Machines, Section::Roots, Section::Prompts];
+const SECTIONS: [Section; 4] = [
+    Section::Machines,
+    Section::Roots,
+    Section::Favorites,
+    Section::Prompts,
+];
 
 impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Machines => "Machines",
             Self::Roots => "Repository folders",
+            Self::Favorites => "Favorites",
             Self::Prompts => "Prompts",
         }
     }
@@ -57,6 +66,9 @@ impl Section {
         match self {
             Self::Machines => "other Macs to run sessions on, reached over ssh",
             Self::Roots => "the folders inside these are offered when starting a session",
+            Self::Favorites => {
+                "folders offered first when starting a session (the star by a project)"
+            }
             Self::Prompts => "text typed into a session on request (⌘P)",
         }
     }
@@ -65,6 +77,7 @@ impl Section {
         match self {
             Self::Machines => " + add machine ",
             Self::Roots => " + add folder ",
+            Self::Favorites => " + add favorite ",
             Self::Prompts => " + add prompt ",
         }
     }
@@ -73,11 +86,21 @@ impl Section {
         self as usize
     }
 
+    /// How wide its first field is when there are two: a name is short, a
+    /// folder is not.
+    fn first_width(self, room: u16) -> u16 {
+        match self {
+            Self::Favorites => room.saturating_sub(32).max(24),
+            _ => 24,
+        }
+    }
+
     /// What its one or two fields are called.
     fn fields(self) -> (&'static str, Option<&'static str>) {
         match self {
             Self::Machines => ("Name", Some("SSH host")),
             Self::Roots => ("Folder", None),
+            Self::Favorites => ("Folder", Some("Machine")),
             Self::Prompts => ("Name", Some("Text")),
         }
     }
@@ -136,7 +159,7 @@ pub struct Settings {
     confirm: Option<(Item, Instant)>,
     note: Option<String>,
     /// The first entry in sight, of each kind.
-    top: [usize; 3],
+    top: [usize; SECTIONS.len()],
     hits: Vec<Hit>,
     /// The room above and below text fields: a click there is one on the
     /// field, but no stop of its own when moving with the keys.
@@ -173,6 +196,13 @@ fn change(
             was: was.map(|(folder, _)| folder),
             now: now.map(|(folder, _)| folder),
         },
+        Section::Favorites => {
+            let favorite = |(dir, machine): (String, String)| Favorite::new(Some(&machine), &dir);
+            Change::Favorite {
+                was: was.map(favorite),
+                now: now.map(favorite),
+            }
+        }
         Section::Prompts => {
             let prompt = |(name, text): (String, String)| Prompt { name, text };
             Change::Prompt {
@@ -289,7 +319,7 @@ impl Settings {
             form: None,
             confirm: None,
             note: None,
-            top: [0; 3],
+            top: [0; SECTIONS.len()],
             hits: Vec::new(),
             pads: Vec::new(),
         }
@@ -320,6 +350,11 @@ impl Settings {
             Change::Root { now, .. } => (
                 Section::Roots,
                 now.as_ref().map(|folder| (folder.clone(), String::new())),
+            ),
+            Change::Favorite { now, .. } => (
+                Section::Favorites,
+                now.as_ref()
+                    .map(|f| (f.dir.clone(), f.machine.clone().unwrap_or_default())),
             ),
             Change::Prompt { now, .. } => (
                 Section::Prompts,
@@ -379,6 +414,7 @@ impl Settings {
         match section {
             Section::Machines => self.config.machines.len(),
             Section::Roots => self.config.repo_roots.len(),
+            Section::Favorites => self.config.favorites.len(),
             Section::Prompts => self.config.prompts.len(),
         }
     }
@@ -391,6 +427,13 @@ impl Settings {
                 (machine.name.clone(), machine.host.clone())
             }
             Section::Roots => (self.config.repo_roots.get(index)?.clone(), String::new()),
+            Section::Favorites => {
+                let favorite = self.config.favorites.get(index)?;
+                (
+                    favorite.dir.clone(),
+                    favorite.machine.clone().unwrap_or_default(),
+                )
+            }
             Section::Prompts => {
                 let prompt = self.config.prompts.get(index)?;
                 (prompt.name.clone(), prompt.text.clone())
@@ -463,6 +506,28 @@ impl Settings {
                     return Err((format!("{first} is already listed"), Item::First));
                 }
                 (first, String::new())
+            }
+            Section::Favorites => {
+                let favorite = Favorite::new(Some(&second), &first);
+                if let Some(problem) = favorite.problem() {
+                    return Err((problem.to_owned(), Item::First));
+                }
+                // A machine is named as the list above names it.
+                if let Some(name) = &favorite.machine
+                    && !self.config.machines.iter().any(|m| m.name == *name)
+                {
+                    return Err((format!("There is no machine called {name}"), Item::Second));
+                }
+                let same = old
+                    .as_ref()
+                    .is_some_and(|(dir, machine)| favorite.is(Some(machine), dir));
+                if !same && self.config.favorites.contains(&favorite) {
+                    return Err((
+                        format!("{} is already a favorite", favorite.dir),
+                        Item::First,
+                    ));
+                }
+                (favorite.dir, favorite.machine.unwrap_or_default())
             }
             Section::Prompts => {
                 if second.is_empty() {
@@ -791,7 +856,7 @@ impl Settings {
         let first_at = 5 + first.len() as u16;
         let spans: Vec<(std::ops::Range<u16>, Item, &str, &str)> = match second {
             Some(second) => {
-                let split = first_at + 24;
+                let split = first_at + form.section.first_width(right - first_at);
                 let second_at = split + 3 + second.len() as u16;
                 vec![
                     (first_at..split, Item::First, first, form.first.as_str()),
@@ -893,6 +958,20 @@ impl Settings {
                 match section {
                     Section::Roots => {
                         c.put(4, &shorten(&first, usize::from(remove_at) - 6), name_fg, 0);
+                    }
+                    Section::Favorites => {
+                        // Where it is comes last: most are on this Mac.
+                        let known = self.config.machines.iter().any(|m| m.name == second);
+                        let (place, color) = if second.is_empty() {
+                            ("this Mac".to_owned(), DIM)
+                        } else if known {
+                            (second.clone(), REMOTE)
+                        } else {
+                            (format!("{second}?"), WARN)
+                        };
+                        let place_at = remove_at - 18;
+                        c.put(4, &shorten(&first, usize::from(place_at) - 6), name_fg, 0);
+                        c.put(place_at, &shorten(&place, 17), color, 0);
                     }
                     Section::Machines | Section::Prompts => {
                         c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
@@ -1019,6 +1098,7 @@ mod tests {
                 name: "Review".into(),
                 text: "Review this change for bugs.".into(),
             }],
+            favorites: vec![Favorite::new(None, "~/repos/app")],
             snow: true,
         };
         Settings::new(config, "~/.config/hexcode/config.json".into())
@@ -1203,6 +1283,63 @@ mod tests {
     }
 
     #[test]
+    fn favorites_are_added_changed_and_removed() {
+        let mut s = settings();
+        let text = text_of(&s.frame());
+        assert!(
+            text.contains("~/repos/app") && text.contains("this Mac"),
+            "{text}"
+        );
+        s.activate(Item::Add(Section::Favorites));
+        // A folder is a whole path, said once, on a machine there is.
+        for (folder, machine, why) in [
+            ("", "", "Give a folder"),
+            ("site", "", "whole path"),
+            ("~/repos/app/", "", "already a favorite"),
+            ("~/srv", "attic", "no machine called attic"),
+        ] {
+            let form = s.form.as_mut().unwrap();
+            (form.first, form.second) = (folder.into(), machine.into());
+            assert_eq!(enter(&mut s), Action::None, "{folder}");
+            assert!(text_of(&s.frame()).contains(why), "{folder}: {why}");
+        }
+        let form = s.form.as_mut().unwrap();
+        (form.first, form.second) = ("~/srv/".into(), "mini".into());
+        let srv = Favorite::new(Some("mini"), "~/srv");
+        assert_eq!(
+            enter(&mut s),
+            Action::Change(Change::Favorite {
+                was: None,
+                now: Some(srv.clone()),
+            })
+        );
+        assert_eq!(s.config.favorites.len(), 2);
+        // Changed: to this Mac, by leaving the machine out.
+        s.activate(Item::Entry(Section::Favorites, 1));
+        s.key(&press(Key::Tab));
+        s.form.as_mut().unwrap().second.clear();
+        assert_eq!(
+            enter(&mut s),
+            Action::Change(Change::Favorite {
+                was: Some(srv),
+                now: Some(Favorite::new(None, "~/srv")),
+            })
+        );
+        assert_eq!(s.focus, Item::Entry(Section::Favorites, 1));
+        // Saved as it is, nothing is written.
+        enter(&mut s);
+        assert_eq!(enter(&mut s), Action::None);
+        s.activate(Item::Remove(Section::Favorites, 0));
+        assert_eq!(
+            s.activate(Item::Remove(Section::Favorites, 0)),
+            Action::Change(Change::Favorite {
+                was: Some(Favorite::new(None, "~/repos/app")),
+                now: None,
+            })
+        );
+    }
+
+    #[test]
     fn snow_is_switched_off_and_on() {
         let mut s = settings();
         for on in [false, true] {
@@ -1297,7 +1434,7 @@ mod tests {
         assert!(s.hits.iter().any(|hit| hit.item == s.focus));
         // One added is seen at once.
         s.focus = Item::Add(Section::Machines);
-        s.top = [0; 3];
+        s.top = [0; SECTIONS.len()];
         enter(&mut s);
         s.text("newest");
         enter(&mut s);
