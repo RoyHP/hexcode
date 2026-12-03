@@ -2561,8 +2561,21 @@ impl Workspace {
         self.apply_hook_at(event, Instant::now())
     }
 
+    /// Keep the usage figures as the settings say plans are shared. When
+    /// that has changed the figures start over, and each session's next
+    /// report (one comes every few seconds) is heard as its first: none
+    /// is then taken for news, and the furthest on is believed.
+    fn share_plan(&mut self) {
+        if self.usage.share(&self.options.config.same_plan) {
+            for slot in &mut self.slots {
+                slot.reported = false;
+            }
+        }
+    }
+
     /// Take in an event from a session that happened at `at`.
     fn apply_hook_at(&mut self, event: &HookEvent, at: Instant) -> bool {
+        self.share_plan();
         let session = event.session;
         let Some(slot) = self.slots.iter_mut().find(|s| s.session.id == session) else {
             return false;
@@ -2608,6 +2621,7 @@ impl Workspace {
         let mut exited = Vec::new();
         let mut retry = Vec::new();
         let mut ended = false;
+        self.share_plan();
         // What a session scrolled out of the stack prints is not drawn, so
         // it is no reason to draw; what it reports about itself is.
         let hidden: Vec<bool> = self
@@ -8029,11 +8043,13 @@ mod label_tests {
         let readings = [
             usage::Reading {
                 machine: None,
+                also: Vec::new(),
                 stale: false,
                 windows: vec![window("five_hour", 85), window("seven_day", 97)],
             },
             usage::Reading {
                 machine: Some("ミニ".into()),
+                also: Vec::new(),
                 stale: true,
                 windows: vec![window("five_hour", 3), window("seven_day", 96)],
             },

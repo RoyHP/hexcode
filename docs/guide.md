@@ -127,6 +127,14 @@ resets. In a narrow window the wording gets shorter (`5h 20 · wk 52`) and
 there may be no room to say when the limits reset; in a narrower one, Macs
 are left out and counted (`+1`).
 
+If another Mac is signed in to the same Claude plan as this one, say so
+in the settings (Cmd+,): each machine there is on "its own plan" until
+you click that, or press Enter on it, to make it "this Mac's plan". The
+usage is then shown once for both, `this Mac / mini 5h 20% · week 52%`,
+and is the newest figure heard from either: a Mac you have not used for
+a while no longer shows the plan as it was when you last did. A Mac on
+an account of its own is left as it is, and keeps its own figures.
+
 What the figures are, and are not:
 
 - They are what Claude Code reports to its status line, which it does only
@@ -399,7 +407,7 @@ the installed app has open; its window is titled "HexCode (dev)".
 
 ```json
 {
-  "machines": [{ "name": "mini", "host": "mini" }],
+  "machines": [{ "name": "mini", "host": "mini", "same_plan": true }],
   "repo_roots": ["~/repos"],
   "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
@@ -408,7 +416,8 @@ the installed app has open; its window is titled "HexCode (dev)".
 }
 ```
 
-`host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
+`same_plan` says a machine is signed in to this Mac's Claude plan (see
+[Plan usage](#plan-usage)). `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
 `user@host`). `repo_roots` are the folders whose subdirectories the panel
 offers, on whichever machine is selected. `favorites` are the folders
 offered first: a path for one on this Mac, or a machine's name and a path
@@ -424,7 +433,8 @@ it was, down to settings inside an entry that this version does not
 know. "Snow" turns on and off the few pixel flakes that fall behind the
 windows in November, December and January; they never cover text, and they stop while the app is not the one
 in use. "Pet" turns the small pixel creature above the stack on and off
-(see [The pet](#the-pet)). If the file cannot be saved, the form stays open with what you
+(see [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
+or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
 

@@ -6,6 +6,11 @@
 //! is taken to be signed in to one account: so they are kept per machine,
 //! and shown once for each, at the top right of the window.
 //!
+//! Machines signed in to one and the same account would each show it, and
+//! the one used least lately would show it as it was: told that they
+//! share this Mac's plan (see [`Usage::share`]), the figures of all of
+//! them are kept as one account's, and shown once.
+//!
 //! A session learns the figures only when Claude answers it, and goes on
 //! repeating the last it heard every few seconds. Of two sessions on one
 //! machine, the one that has just had an answer is right and the other is
@@ -38,6 +43,8 @@ const FULL: u8 = 95;
 /// full wording and in the short one.
 const MACHINE_CELLS: (usize, usize) = (16, 8);
 const WINDOW_CELLS: (usize, usize) = (14, 8);
+/// How much longer the names of machines sharing a plan may be together.
+const SHARED_CELLS: usize = 12;
 
 /// One usage window of an account, as last heard.
 #[derive(Clone, Debug)]
@@ -78,12 +85,44 @@ struct Account {
     windows: Vec<Window>,
     /// When a session there last reported any windows.
     heard: SystemTime,
+    /// The machines it has been heard from, and when each last was: more
+    /// than one only when they share a plan.
+    members: Vec<(Option<String>, SystemTime)>,
 }
 
 impl Account {
     fn stale(&self, now: SystemTime) -> bool {
         now.duration_since(self.heard)
             .is_ok_and(|quiet| quiet >= STALE)
+    }
+
+    /// Whose figures these are: the machine they go by, and the others
+    /// sharing them. Of several, those heard from lately; a machine with
+    /// no session reporting any more is not named for figures that have
+    /// moved on without it.
+    fn names(&self, now: SystemTime) -> (Option<String>, Vec<String>) {
+        let quiet =
+            |heard: &SystemTime| now.duration_since(*heard).is_ok_and(|quiet| quiet >= STALE);
+        let mut names: Vec<&Option<String>> = self
+            .members
+            .iter()
+            .filter(|(_, heard)| !quiet(heard))
+            .map(|(name, _)| name)
+            .collect();
+        if names.is_empty() {
+            // All quiet: the one heard from last.
+            names.extend(
+                self.members
+                    .iter()
+                    .max_by_key(|(_, heard)| *heard)
+                    .map(|(name, _)| name),
+            );
+        }
+        let mut names = names.into_iter().cloned();
+        match names.next() {
+            Some(first) => (first, names.flatten().collect()),
+            None => (self.machine.as_ref().map(|m| m.name.clone()), Vec::new()),
+        }
     }
 }
 
@@ -92,6 +131,9 @@ impl Account {
 #[derive(Default)]
 pub struct Usage {
     accounts: Vec<Account>,
+    /// The machines signed in to this Mac's account, by name: there is
+    /// one set of figures for it and them, whichever they are heard from.
+    shared: Vec<String>,
 }
 
 /// What the readout says about one machine.
@@ -99,6 +141,9 @@ pub struct Usage {
 pub struct Reading {
     /// The machine's name; none for this Mac.
     pub machine: Option<String>,
+    /// The other machines these are the figures of as well: those sharing
+    /// the plan, and lately heard from.
+    pub also: Vec<String>,
     /// Nothing has been heard from it for a while.
     pub stale: bool,
     pub windows: Vec<Gauge>,
@@ -114,6 +159,19 @@ pub struct Gauge {
 }
 
 impl Usage {
+    /// Say which machines share this Mac's plan. Returns whether that is
+    /// a change: then everything heard so far is forgotten (which
+    /// machine's it was is no longer what it is kept by), and every
+    /// session is to be heard as for the first time.
+    pub fn share(&mut self, shared: &[String]) -> bool {
+        let changed = shared != self.shared;
+        if changed {
+            self.shared = shared.to_vec();
+            self.accounts.clear();
+        }
+        changed
+    }
+
     /// Take in the windows a session on `machine` reported at `at`, having
     /// said `before` in its last report (`None` if this is the first word
     /// from it since it was opened here). Returns whether what the readout
@@ -144,6 +202,9 @@ impl Usage {
             return false;
         }
         let shown = self.figures(now);
+        let from = machine.map(|m| m.name.clone());
+        // One plan is one account, wherever it is heard from.
+        let machine = machine.filter(|m| !self.shared.contains(&m.name));
         let key = |machine: Option<&Machine>| machine.map(|m| (m.name.clone(), m.host.clone()));
         let place = self
             .accounts
@@ -159,6 +220,7 @@ impl Usage {
                         machine: machine.cloned(),
                         windows: Vec::new(),
                         heard: at,
+                        members: Vec::new(),
                     },
                 );
                 place
@@ -166,6 +228,14 @@ impl Usage {
         let account = &mut self.accounts[place];
         // (Nothing was heard later than now: the clock has been set back.)
         account.heard = account.heard.max(at).min(now);
+        match account.members.iter_mut().find(|(name, _)| *name == from) {
+            Some((_, heard)) => *heard = (*heard).max(at).min(now),
+            None => {
+                account.members.push((from, at.min(now)));
+                // This Mac first, the others by name.
+                account.members.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+        }
         account
             .windows
             .retain(|held| held.from != session || limits.iter().any(|l| l.name == held.name));
@@ -220,9 +290,12 @@ impl Usage {
         self.accounts
             .iter()
             .flat_map(|account| {
-                let quiet = account.heard + STALE;
+                // (Each machine of several going quiet changes the name.)
+                let quiet = account.members.iter().map(|(_, heard)| *heard + STALE);
                 let ends = account.windows.iter().map(Window::ends);
-                std::iter::once(quiet).chain(ends)
+                std::iter::once(account.heard + STALE)
+                    .chain(quiet)
+                    .chain(ends)
             })
             .filter(|at| *at > now)
             .min()
@@ -232,8 +305,13 @@ impl Usage {
     pub fn readings(&self, now: SystemTime) -> Vec<Reading> {
         self.accounts
             .iter()
-            .map(|account| Reading {
-                machine: account.machine.as_ref().map(|m| m.name.clone()),
+            .map(|account| {
+                let (machine, also) = account.names(now);
+                (account, machine, also)
+            })
+            .map(|(account, machine, also)| Reading {
+                machine,
+                also,
                 stale: account.stale(now),
                 windows: account
                     .windows
@@ -386,7 +464,7 @@ pub fn describe(reading: &Reading) -> String {
         .collect();
     format!(
         "{}{}: {}",
-        reading.machine.as_deref().unwrap_or("this Mac"),
+        machine_name(reading, false).0,
         if reading.stale { " (quiet)" } else { "" },
         windows.join("; ")
     )
@@ -395,7 +473,10 @@ pub fn describe(reading: &Reading) -> String {
 /// Whether machines are named in the readout: not when this Mac is the
 /// only one there is anything to say about.
 fn named(readings: &[Reading]) -> bool {
-    readings.len() > 1 || readings.iter().any(|reading| reading.machine.is_some())
+    readings.len() > 1
+        || readings
+            .iter()
+            .any(|reading| reading.machine.is_some() || !reading.also.is_empty())
 }
 
 /// The readout for the first `kept` machines, in full or in short.
@@ -459,10 +540,26 @@ fn machine_name(reading: &Reading, short: bool) -> (String, Ink) {
     } else {
         MACHINE_CELLS.0
     };
-    match &reading.machine {
-        Some(name) => (cut(name, most), Ink::Remote),
-        None => ("this Mac".to_owned(), Ink::Here),
+    let (name, ink) = match &reading.machine {
+        Some(name) => (name.as_str(), Ink::Remote),
+        None => ("this Mac", Ink::Here),
+    };
+    if reading.also.is_empty() {
+        return (cut(name, most), ink);
     }
+    // One plan on several machines: all of them, where there is room to
+    // say which.
+    let all = if short {
+        format!("{}+", cut(name, most))
+    } else {
+        let mut all = name.to_owned();
+        for other in &reading.also {
+            all.push_str(" / ");
+            all.push_str(other);
+        }
+        cut(&all, most + SHARED_CELLS)
+    };
+    (all, ink)
 }
 
 /// What a window is called in the readout. The ones known today have
@@ -557,6 +654,7 @@ mod tests {
     fn reading(machine: Option<&str>, windows: &[(&str, u8)]) -> Reading {
         Reading {
             machine: machine.map(str::to_owned),
+            also: Vec::new(),
             stale: false,
             windows: windows
                 .iter()
@@ -657,6 +755,105 @@ mod tests {
         assert!(!usage.take(None, 2, Some(&[]), &[], at(500), at(500)));
         assert!(usage.take(None, 2, Some(&[]), &pair(5, 19), at(505), at(505)));
         assert_eq!(shown(&usage, at(505)), "5h 5% · week 19%");
+    }
+
+    #[test]
+    fn machines_sharing_a_plan_are_one_reading() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let week = |used, resets_in| vec![limit("seven_day", used, Some(resets_in))];
+        let mut usage = Usage::default();
+        // Each by itself, they disagree: the mini was last used long ago.
+        usage.take(None, 1, None, &week(15, 500_000), t0, t0);
+        usage.take(Some(&mini()), 2, None, &week(83, 90_000), t0, t0);
+        assert_eq!(shown(&usage, t0), "this Mac week 15%    mini week 83%");
+
+        // Told that they share a plan, everything starts over.
+        let both = ["mini".to_owned()];
+        assert!(usage.share(&both));
+        assert!(!usage.share(&both));
+        assert!(usage.readings(t0).is_empty());
+        // What the mini still says is of a week that was ended early: the
+        // one that ends later is the one that is running.
+        usage.take(Some(&mini()), 2, None, &week(83, 90_000), t0, t0);
+        assert_eq!(shown(&usage, t0), "mini week 83%");
+        usage.take(None, 1, None, &week(15, 500_000), t0, t0);
+        assert_eq!(shown(&usage, t0), "this Mac / mini week 15%");
+        // Repeating itself, the mini changes nothing, in either order.
+        let t1 = t0 + Duration::from_secs(5);
+        assert!(!usage.take(
+            Some(&mini()),
+            2,
+            Some(&week(83, 90_000)),
+            &week(83, 89_995),
+            t1,
+            t1
+        ));
+        assert_eq!(shown(&usage, t1), "this Mac / mini week 15%");
+        let readings = usage.readings(t1);
+        assert_eq!(readings.len(), 1);
+        assert_eq!(
+            (&readings[0].machine, &readings[0].also[..]),
+            (&None, &["mini".to_owned()][..])
+        );
+        // In a narrow window it is all of them, in a word.
+        assert_eq!(text(&wording(&readings, true, 1)), "this Mac+ wk 15");
+
+        // Used there, the mini has news: it is the same account's.
+        let t2 = t1 + Duration::from_secs(5);
+        assert!(usage.take(
+            Some(&mini()),
+            2,
+            Some(&week(83, 89_995)),
+            &week(16, 499_990),
+            t2,
+            t2
+        ));
+        assert_eq!(shown(&usage, t2), "this Mac / mini week 16%");
+        // In one week the higher figure is the later, whoever says it.
+        let mut same = Usage::default();
+        same.share(&both);
+        same.take(None, 1, None, &week(15, 500_000), t0, t0);
+        same.take(Some(&mini()), 2, None, &week(40, 500_000), t0, t0);
+        assert_eq!(shown(&same, t0), "this Mac / mini week 40%");
+
+        // A machine with nothing reporting any more is no longer named,
+        // and the readout is told when that will be.
+        usage.take(
+            None,
+            1,
+            Some(&week(15, 500_000)),
+            &week(16, 499_000),
+            t2 + STALE,
+            t2 + STALE,
+        );
+        assert_eq!(usage.next_change(t2), Some(t2 + STALE));
+        assert_eq!(shown(&usage, t2 + STALE), "week 16%");
+        // Heard from the mini alone, the figures go by its name.
+        let later = t2 + STALE * 3;
+        usage.take(
+            Some(&mini()),
+            2,
+            Some(&week(16, 499_990)),
+            &week(16, 400_000),
+            later,
+            later,
+        );
+        assert_eq!(shown(&usage, later), "mini week 16%");
+
+        // Told otherwise again, each is by itself once more.
+        // A machine not said to share it is by itself all along.
+        let studio = Machine {
+            name: "studio".into(),
+            host: "studio".into(),
+        };
+        usage.take(Some(&studio), 3, None, &week(60, 200_000), later, later);
+        assert_eq!(shown(&usage, later), "mini week 16%    studio week 60%");
+
+        // Told otherwise again, each is by itself once more.
+        assert!(usage.share(&[]));
+        usage.take(None, 1, None, &week(16, 400_000), later, later);
+        usage.take(Some(&mini()), 2, None, &week(83, 90_000), later, later);
+        assert_eq!(shown(&usage, later), "this Mac week 16%    mini week 83%");
     }
 
     #[test]

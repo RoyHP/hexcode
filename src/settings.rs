@@ -120,6 +120,8 @@ enum Item {
     Snow,
     /// Whether the pet lives above the stack: on or off.
     Pet,
+    /// Whether a machine is on this Mac's Claude plan: yes or no.
+    Plan(usize),
     EditFile,
 }
 
@@ -132,6 +134,9 @@ pub enum Action {
     /// Open the config file for editing.
     EditFile,
 }
+
+/// The room a machine's plan takes on its row, before its removal.
+const PLAN_CELLS: u16 = 19;
 
 /// The entry being added or changed. While it is open nothing else in the
 /// panel answers: the list it came from stays as it was.
@@ -341,7 +346,7 @@ impl Settings {
         self.confirm = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
-            Change::Snow(_) | Change::Pet(_) => {
+            Change::Snow(_) | Change::Pet(_) | Change::Plan { .. } => {
                 self.settle();
                 return;
             }
@@ -396,6 +401,7 @@ impl Settings {
             (Item::Entry(section, index) | Item::Remove(section, index), _) => {
                 Some((section, index))
             }
+            (Item::Plan(index), _) => Some((Section::Machines, index)),
             (_, Some(form)) => form
                 .editing
                 .as_ref()
@@ -645,6 +651,16 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Pet(!self.config.pet))
             }
+            Item::Plan(index) => {
+                self.focus = item;
+                match self.config.machines.get(index) {
+                    Some(machine) => Action::Change(Change::Plan {
+                        machine: machine.name.clone(),
+                        same: !self.config.same_plan.contains(&machine.name),
+                    }),
+                    None => Action::None,
+                }
+            }
             Item::EditFile => Action::EditFile,
         }
     }
@@ -664,7 +680,11 @@ impl Settings {
         let mut order = Vec::new();
         for section in SECTIONS {
             for index in 0..self.count(section) {
-                order.extend([Item::Entry(section, index), Item::Remove(section, index)]);
+                order.push(Item::Entry(section, index));
+                if section == Section::Machines {
+                    order.push(Item::Plan(index));
+                }
+                order.push(Item::Remove(section, index));
             }
             order.push(Item::Add(section));
         }
@@ -678,9 +698,15 @@ impl Settings {
         let mut order = self.order();
         let mut from = self.focus;
         if !everywhere {
-            order.retain(|item| !matches!(item, Item::Remove(..) | Item::Second | Item::Cancel));
+            order.retain(|item| {
+                !matches!(
+                    item,
+                    Item::Remove(..) | Item::Plan(_) | Item::Second | Item::Cancel
+                )
+            });
             from = match from {
                 Item::Remove(section, index) => Item::Entry(section, index),
+                Item::Plan(index) => Item::Entry(Section::Machines, index),
                 Item::Second => Item::First,
                 Item::Cancel => Item::Save,
                 other => other,
@@ -697,6 +723,11 @@ impl Settings {
     /// Move the focus along its row.
     fn sideways(&mut self, right: bool) {
         self.focus = match (self.focus, right) {
+            // A machine has its plan between its name and its removal.
+            (Item::Entry(Section::Machines, index), true) => Item::Plan(index),
+            (Item::Plan(index), true) => Item::Remove(Section::Machines, index),
+            (Item::Plan(index), false) => Item::Entry(Section::Machines, index),
+            (Item::Remove(Section::Machines, index), false) => Item::Plan(index),
             (Item::Entry(section, index), true) => Item::Remove(section, index),
             (Item::Remove(section, index), false) => Item::Entry(section, index),
             (Item::Save, true) => Item::Cancel,
@@ -985,7 +1016,29 @@ impl Settings {
                         c.put(4, &shorten(&first, usize::from(place_at) - 6), name_fg, 0);
                         c.put(place_at, &shorten(&place, 17), color, 0);
                     }
-                    Section::Machines | Section::Prompts => {
+                    Section::Machines => {
+                        let plan_at = remove_at - PLAN_CELLS;
+                        c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
+                        c.put(30, &shorten(&second, usize::from(plan_at) - 32), DIM, 0);
+                        // Whose Claude plan it is on: this Mac's, so that
+                        // the usage of both is shown once, or its own.
+                        let same = self.config.same_plan.contains(&first);
+                        let (plan, color) = if same {
+                            (" this Mac's plan ", ACCENT)
+                        } else {
+                            (" its own plan ", DIM)
+                        };
+                        c.put(plan_at, plan, if open { color } else { DIM }, 0);
+                        if open {
+                            let item = Item::Plan(index);
+                            let end = plan_at + plan.len() as u16;
+                            if let Some(bg) = self.face(item) {
+                                c.band(plan_at, end, bg);
+                            }
+                            c.hit(plan_at..end, item);
+                        }
+                    }
+                    Section::Prompts => {
                         c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
                         c.put(30, &shorten(&second, usize::from(remove_at) - 32), DIM, 0);
                     }
@@ -993,10 +1046,15 @@ impl Settings {
                 if !open {
                     continue;
                 }
+                // (A machine's row ends where its plan begins.)
+                let entry_end = match section {
+                    Section::Machines => remove_at - PLAN_CELLS - 1,
+                    _ => remove_at - 1,
+                };
                 if let Some(bg) = self.face(entry) {
-                    c.band(2, remove_at - 1, bg);
+                    c.band(2, entry_end, bg);
                 }
-                c.hit(2..remove_at - 1, entry);
+                c.hit(2..entry_end, entry);
                 c.put(remove_at, label, if sure { WARN } else { DIM }, 0);
                 if let Some(bg) = self.face(remove) {
                     c.band(remove_at, right, bg);
@@ -1091,7 +1149,7 @@ impl Settings {
         let keys = if self.form.is_some() {
             "tab next · enter save · esc cancel"
         } else {
-            "↑↓ move · enter change · → remove · esc close"
+            "↑↓ move · enter change · → plan, remove · esc close"
         };
         c.put(3, keys, DIM, 0);
         c.row();
@@ -1128,6 +1186,7 @@ mod tests {
             favorites: vec![Favorite::new(None, "~/repos/app")],
             snow: true,
             pet: true,
+            same_plan: Vec::new(),
         };
         Settings::new(config, "~/.config/hexcode/config.json".into())
     }
@@ -1251,6 +1310,31 @@ mod tests {
         enter(&mut s);
         assert_eq!(enter(&mut s), Action::None);
         assert!(s.form.is_none());
+
+        // Right of its name is the plan it is on: its own, or this Mac's.
+        s.key(&press(Key::ArrowRight));
+        assert_eq!(s.focus, Item::Plan(1));
+        assert!(text_of(&s.frame()).contains("its own plan"));
+        let shared = Change::Plan {
+            machine: "studio".into(),
+            same: true,
+        };
+        assert_eq!(enter(&mut s), Action::Change(shared));
+        assert_eq!(s.focus, Item::Plan(1));
+        assert!(text_of(&s.frame()).contains("this Mac's plan"));
+        // A click there says the other, and Left goes back to the name.
+        let (col, row) = where_is(&mut s, Item::Plan(1));
+        let clicked = s.click(col, row);
+        assert_eq!(
+            made(&mut s, clicked),
+            Action::Change(Change::Plan {
+                machine: "studio".into(),
+                same: false,
+            })
+        );
+        s.key(&press(Key::ArrowLeft));
+        assert_eq!(s.focus, Item::Entry(Section::Machines, 1));
+        s.key(&press(Key::ArrowRight));
 
         // Removing asks to be asked twice, and a key held down asks once.
         s.key(&press(Key::ArrowRight));

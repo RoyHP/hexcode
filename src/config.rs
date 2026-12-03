@@ -148,6 +148,8 @@ pub enum Change {
     Snow(bool),
     /// Whether the pet lives above the stack.
     Pet(bool),
+    /// Whether a machine is signed in to this Mac's Claude plan.
+    Plan { machine: String, same: bool },
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -206,6 +208,9 @@ pub struct Config {
     pub snow: bool,
     /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
+    /// The machines signed in to the same Claude plan as this Mac, by
+    /// name: its usage is shown once, for this Mac and all of them.
+    pub same_plan: Vec<String>,
 }
 
 impl Default for Config {
@@ -217,6 +222,7 @@ impl Default for Config {
             favorites: Vec::new(),
             snow: true,
             pet: true,
+            same_plan: Vec::new(),
         }
     }
 }
@@ -278,6 +284,11 @@ impl Config {
                 .get("pet")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.pet),
+            same_plan: list("machines")
+                .iter()
+                .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
+                .filter_map(|m| text(m, "name"))
+                .collect(),
         }
     }
 
@@ -354,6 +365,14 @@ impl Config {
                         }
                     }
                 }
+                // So does the plan it is on, which goes when it does.
+                if let Some(was) = was {
+                    let shared = self.same_plan.contains(&was.name);
+                    self.same_plan.retain(|name| *name != was.name);
+                    if let (true, Some(now)) = (shared, now) {
+                        self.same_plan.push(now.name.clone());
+                    }
+                }
             }
             Change::Favorite { was, now } => {
                 match (was, now) {
@@ -381,6 +400,12 @@ impl Config {
             ),
             Change::Snow(on) => self.snow = *on,
             Change::Pet(on) => self.pet = *on,
+            Change::Plan { machine, same } => {
+                self.same_plan.retain(|name| name != machine);
+                if *same {
+                    self.same_plan.push(machine.clone());
+                }
+            }
         }
     }
 
@@ -473,6 +498,21 @@ impl Config {
             Change::Pet(on) => edit_document(path, |document, _| {
                 document["pet"] = json!(on);
                 Ok(())
+            }),
+            // Kept in the machine's own entry, so that it goes where the
+            // entry goes: renamed with it, and gone with it.
+            Change::Plan { machine, same } => edit(path, "machines", |list| {
+                for entry in list.iter_mut() {
+                    if text(entry, "name").as_ref() == Some(machine)
+                        && let Some(entry) = entry.as_object_mut()
+                    {
+                        if *same {
+                            entry.insert("same_plan".into(), json!(true));
+                        } else {
+                            entry.remove("same_plan");
+                        }
+                    }
+                }
             }),
         }
     }
@@ -744,6 +784,10 @@ mod tests {
             Change::Snow(true),
             Change::Snow(false),
             Change::Pet(false),
+            Change::Plan {
+                machine: "den".into(),
+                same: true,
+            },
             Change::Pet(true),
             Change::Pet(false),
             Change::Favorite {
