@@ -29,6 +29,29 @@ says what its session needs:
 - **Working**: an orange aura.
 - **Idle**: dimmed.
 
+A session's own turn can end while subagents it started are still running
+in the background. While a session has subagents running, its preview
+carries a small orange marker in its bottom-left corner with their number
+(`2 agents`; on a shrunken preview the number alone, then a dot, and
+nothing where too little of the preview shows), and the number is said
+after the title in its labels where there is room. If the session is
+awaiting input meanwhile, its green aura is dimmer and steady and the
+preview's edge is orange: you can type to it, but it will carry on by
+itself when the subagents report, and Cmd+J goes to it only when no other
+session is waiting. (Not so while a subagent is asking you for permission:
+that is a question for you, and nothing is dimmed or put last.)
+
+The number is as good as what Claude Code reports. It follows each
+subagent's start and stop, and is put right at the end of each of the
+session's turns, when Claude Code lists what is still running. A subagent
+with no word of it for fifteen minutes is forgotten until it is heard from
+again, whether it ended unreported or is only busy with one long step.
+When Escape interrupts a turn, the subagents the turn was waiting for end
+with it, so each is counted again only once it does something. A session
+on another Mac that was started before this version does not say when its
+subagents start and stop: its number is known only from the end of each
+turn, until the session is restarted.
+
 Clicking a preview shows that session at full size, in place of the focused
 window; nothing in the stack moves. Hovering a preview (or the top-right corner of a
 full-size window) shows a close button. A session that ends cleanly closes

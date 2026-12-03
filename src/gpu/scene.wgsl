@@ -16,7 +16,7 @@ struct Tile {
     shadow: f32,
     // Fraction of the perimeter the glow still covers (1 = all of it).
     progress: f32,
-    // How strongly the border takes the glow colour.
+    // How strongly the border takes the accent colour.
     accent: f32,
     // Buttons: a flat fill instead of the texture, with an icon drawn on
     // it (1 = plus, 2 = cross, 3 = nothing). Icon 0 is an ordinary tile.
@@ -24,6 +24,9 @@ struct Tile {
     // colour: its outline, and filled in. Icons 6 and 7 are the fill alone,
     // fading away towards the bottom of the tile, and towards the top.
     fill: vec4<f32>,
+    // What the border is tinted with where the glow remains: the glow's
+    // colour, unless the edge says something else.
+    accent_color: vec4<f32>,
     icon: f32,
     _pad0: f32,
     _pad1: f32,
@@ -172,7 +175,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
     // Border ring just inside the edge, tinted where the glow remains.
     let tint = tile.accent * remaining;
-    let border_rgb = mix(tile.border_color.rgb, tile.glow_color.rgb, tint);
+    let border_rgb = mix(tile.border_color.rgb, tile.accent_color.rgb, tint);
     let border_a = mix(tile.border_color.a, 1.0, tint);
     let ring = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, abs(d + tile.border_width * 0.5) - tile.border_width * 0.5))
         * border_a;

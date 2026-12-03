@@ -39,6 +39,14 @@ pub struct HookEvent {
     pub source: Option<String>,
     /// The event came from inside a subagent rather than the main loop.
     pub from_subagent: bool,
+    /// Which subagent that was (or, for `SubagentStart` and `SubagentStop`,
+    /// which one started or stopped), and what kind of agent it is.
+    pub agent_id: Option<String>,
+    pub agent_type: Option<String>,
+    /// `Stop` and `SubagentStop`, when Claude Code lists the session's
+    /// background tasks: the subagents among them that are still running,
+    /// by id (empty for one listed without).
+    pub subagents: Option<Vec<String>>,
     /// Claude Code's own id for the conversation, for resuming it later.
     pub claude_session: Option<String>,
     /// A status-line update rather than a hook event proper.
@@ -174,6 +182,9 @@ impl HookEvent {
         let field = |name: &str| payload.get(name).and_then(Value::as_str).map(str::to_owned);
         let name = field("hook_event_name")?;
         let status = (name == protocol::STATUS_EVENT).then(|| StatusInfo::from_json(&payload));
+        // Ids are only ever compared, and are kept for as long as the
+        // subagent runs: none needs to be long.
+        let short = |name: &str| field(name).map(|text| protocol::clip_agent_id(&text));
         Some(Self {
             session,
             claude_session: field("session_id"),
@@ -183,6 +194,9 @@ impl HookEvent {
             tool_name: field("tool_name"),
             source: field("source"),
             from_subagent: payload.get("agent_id").is_some_and(|v| !v.is_null()),
+            agent_id: short("agent_id").filter(|id| !id.is_empty()),
+            agent_type: short("agent_type"),
+            subagents: payload.as_object().and_then(protocol::running_subagents),
         })
     }
 }
@@ -355,6 +369,83 @@ mod tests {
         assert!(event.from_subagent);
         assert_eq!(event.tool_name.as_deref(), Some("Bash"));
         assert_eq!(event.status, None);
+    }
+
+    #[test]
+    fn reads_which_subagent_and_which_are_still_running() {
+        let msg = br#"3
+{"hook_event_name":"SubagentStart","agent_id":"agent-abc123","agent_type":"Explore"}"#;
+        let event = HookEvent::parse(msg).unwrap();
+        assert!(event.from_subagent);
+        assert_eq!(event.agent_id.as_deref(), Some("agent-abc123"));
+        assert_eq!(event.agent_type.as_deref(), Some("Explore"));
+        assert_eq!(event.subagents, None);
+
+        // The main loop stopping, with two subagents and a shell command
+        // still going in the background.
+        let msg = br#"3
+{"hook_event_name":"Stop","stop_hook_active":false,"background_tasks":[
+  {"id":"t1","type":"subagent","status":"running","description":"look","agent_type":"Explore"},
+  {"id":"t2","type":"shell","status":"running","command":"tail -f log"},
+  {"id":"t3","type":"subagent","status":"running"}],"session_crons":[]}"#;
+        let event = HookEvent::parse(msg).unwrap();
+        assert!(!event.from_subagent);
+        assert_eq!(event.agent_id, None);
+        assert_eq!(event.subagents, Some(vec!["t1".into(), "t3".into()]));
+        // Nothing in the background is said too; saying nothing is not.
+        let msg = b"3\n{\"hook_event_name\":\"Stop\",\"background_tasks\":[]}";
+        assert_eq!(HookEvent::parse(msg).unwrap().subagents, Some(Vec::new()));
+        let msg = b"3\n{\"hook_event_name\":\"Stop\"}";
+        assert_eq!(HookEvent::parse(msg).unwrap().subagents, None);
+
+        // One of Claude Code's own helpers stopping names no kind of agent.
+        let msg =
+            b"3\n{\"hook_event_name\":\"SubagentStop\",\"agent_id\":\"x\",\"agent_type\":\"\"}";
+        assert_eq!(
+            HookEvent::parse(msg).unwrap().agent_type.as_deref(),
+            Some("")
+        );
+    }
+
+    #[test]
+    fn what_a_hook_says_of_subagents_is_bounded_and_need_not_be_right() {
+        // An id far too long is cut, on a character boundary.
+        let long = format!(
+            "1\n{{\"hook_event_name\":\"PreToolUse\",\"agent_id\":\"{}\",\"agent_type\":\"{}\"}}",
+            "é".repeat(10_000),
+            "t".repeat(10_000),
+        );
+        let event = HookEvent::parse(long.as_bytes()).unwrap();
+        let id = event.agent_id.unwrap();
+        assert_eq!(id.chars().count(), protocol::AGENT_ID_MAX);
+        assert_eq!(event.agent_type.unwrap().len(), protocol::AGENT_ID_MAX);
+
+        // Of the wrong type: still from a subagent, but nobody's by name.
+        for id in ["7", "[\"a\"]", "{\"id\":\"a\"}", "true", "\"\""] {
+            let msg = format!(
+                "1\n{{\"hook_event_name\":\"PreToolUse\",\"agent_id\":{id},\"agent_type\":7,\"background_tasks\":7}}"
+            );
+            let event = HookEvent::parse(msg.as_bytes()).unwrap();
+            assert!(event.from_subagent, "{id}");
+            assert_eq!(event.agent_id, None, "{id}");
+            assert_eq!(event.agent_type, None);
+            assert_eq!(event.subagents, None);
+        }
+        // No subagent at all.
+        let msg = b"1\n{\"hook_event_name\":\"PreToolUse\",\"agent_id\":null}";
+        let event = HookEvent::parse(msg).unwrap();
+        assert!(!event.from_subagent && event.agent_id.is_none());
+
+        // A list of tasks beyond all reason is read as far as it need be.
+        let tasks: Vec<String> = (0..20_000)
+            .map(|n| format!("{{\"id\":\"{n}\",\"type\":\"subagent\"}}"))
+            .collect();
+        let msg = format!(
+            "1\n{{\"hook_event_name\":\"Stop\",\"background_tasks\":[{}]}}",
+            tasks.join(",")
+        );
+        let event = HookEvent::parse(msg.as_bytes()).unwrap();
+        assert_eq!(event.subagents.unwrap().len(), protocol::AGENT_TASKS_MAX);
     }
 
     #[test]

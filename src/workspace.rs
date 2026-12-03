@@ -33,7 +33,7 @@ use crate::{
     },
     settings::{self, Settings},
     snow,
-    stage::{Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
+    stage::{AGENT_SILENCE, Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
     state::{self, Ownership, Saved, SavedState},
     update::Updater,
     usage::{self, Usage},
@@ -117,6 +117,15 @@ const RC_MARK: &str = "RC";
 const RC_COLOR: [u8; 3] = [0x4e, 0xc9, 0x6f];
 /// A session whose usage is being paid for beyond a subscription plan.
 const PAID_COLOR: [u8; 3] = [0xff, 0x45, 0x45];
+/// How many subagents a session has running, on its preview and in its
+/// labels: the colour of work going on.
+const AGENTS_COLOR: [u8; 3] = [0xf0, 0xa8, 0x4a];
+/// What that is written on, on a preview.
+const AGENTS_FACE: [u8; 3] = [0x12, 0x14, 0x19];
+/// How large it is written there, against the terminal's own text.
+const AGENTS_MARK_SCALE: f32 = 0.8;
+/// How much more strongly than its glow a tile's edge is tinted.
+const EDGE_GAIN: f32 = 1.4;
 /// Remote sessions that could not be confirmed ended, to end at next launch.
 pub const ENDING_FILE: &str = "ending.json";
 /// The sessions open when the app last ran, in the state directory.
@@ -263,6 +272,14 @@ struct Slot {
     glow_color: [f32; 3],
     glow_level: f32,
     glow_progress: f32,
+    /// The colour its edge takes within the glow, and how much more
+    /// strongly than the glow it is drawn.
+    edge_color: [f32; 3],
+    edge_gain: f32,
+    /// The marker on its preview while it has subagents running: their
+    /// number in words or alone, or failing room for that, a dot.
+    agents_mark: Option<Label>,
+    agents_dot: TileGpu,
     last_draw: Option<Instant>,
     launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
@@ -343,6 +360,7 @@ impl Slot {
                 slot.label_text(),
                 slot.tracker.status(),
                 slot.tracker.glow_expiry(),
+                slot.tracker.waiting_on_agents(),
             )
         };
         let before = shown(self);
@@ -510,6 +528,7 @@ impl Slot {
             details: status_details(&self.status),
             paid: self.paid(),
             rc: self.rc,
+            agents: self.tracker.agents(),
         };
         let Some(machine) = self.machine() else {
             return text;
@@ -560,6 +579,100 @@ struct LabelText {
     paid: Option<(String, String)>,
     /// Remote control is on.
     rc: bool,
+    /// How many subagents the session has running.
+    agents: usize,
+}
+
+/// A number of running subagents, in words.
+fn agents_text(count: usize) -> String {
+    match count {
+        1 => "1 agent".to_owned(),
+        count => format!("{count} agents"),
+    }
+}
+
+/// How a preview says that its session has subagents running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AgentsMark {
+    /// Their number on a small dark pill, in words (`2 agents`) or, on a
+    /// preview with no room for that, alone.
+    Count(String),
+    /// A preview too small for any number: a dot.
+    Dot,
+    /// Too small even for that, or nothing to say.
+    None,
+}
+
+impl AgentsMark {
+    /// The fullest form there is room for on a preview of `preview`
+    /// pixels, where a cell of the pill's text takes `cell` pixels. The
+    /// marker sits in the bottom-left corner. It never takes more than the
+    /// lower half of the preview, nor comes closer to its sides than the
+    /// margin it keeps from its corner, nor reaches into the top-right
+    /// `button` pixels, where the close button appears.
+    ///
+    /// In a crowded stack only the bottom of a preview shows, `showing`
+    /// pixels of it, under the label of the preview above: the marker
+    /// stays within that, a little clear of the label.
+    fn fitting(
+        count: usize,
+        preview: Vec2,
+        showing: f32,
+        cell: Vec2,
+        button: f32,
+        scale: f32,
+    ) -> Self {
+        if count == 0 {
+            return Self::None;
+        }
+        let margin = Self::margin(preview, scale);
+        let fits = |size: Vec2| {
+            let clear =
+                preview.y - margin - size.y >= button || margin + size.x <= preview.x - button;
+            let shows = size.y + 2.0 * Self::pad(preview, scale) <= showing;
+            size.x <= preview.x - 2.0 * margin && size.y <= preview.y * 0.5 && shows && clear
+        };
+        let words = format!(" {} ", agents_text(count));
+        let number = format!(" {count} ");
+        for text in [words, number] {
+            if fits(Vec2::new(text.chars().count() as f32 * cell.x, cell.y)) {
+                return Self::Count(text);
+            }
+        }
+        let dot = Self::dot(preview, showing, scale);
+        if dot >= 4.0 * scale && fits(Vec2::splat(dot)) {
+            Self::Dot
+        } else {
+            Self::None
+        }
+    }
+
+    /// How far inside the preview's corner the marker sits.
+    fn margin(preview: Vec2, scale: f32) -> f32 {
+        (5.0 * scale).min(preview.y * 0.12).round()
+    }
+
+    /// The least it keeps clear of what lies over the rest of its preview.
+    fn pad(preview: Vec2, scale: f32) -> f32 {
+        Self::margin(preview, scale).min(2.0 * scale)
+    }
+
+    /// How large the dot is: smaller where less of the preview shows.
+    fn dot(preview: Vec2, showing: f32, scale: f32) -> f32 {
+        let usual = (preview.y * 0.3).clamp(5.0 * scale, 8.0 * scale);
+        let room = showing - 2.0 * Self::pad(preview, scale);
+        usual.min(room).round()
+    }
+
+    /// Where the centre of a marker of `size` pixels is, to the right of
+    /// and up from its preview's bottom-left corner: in by the margin, or
+    /// where too little of the preview shows for that, halfway up what
+    /// does.
+    fn offset(preview: Vec2, showing: f32, size: Vec2, scale: f32) -> Vec2 {
+        let margin = Self::margin(preview, scale);
+        let rise = margin.min(((showing - size.y) / 2.0).floor()).max(0.0);
+        Vec2::new(margin + size.x / 2.0, rise + size.y / 2.0)
+    }
 }
 
 impl LabelText {
@@ -738,6 +851,14 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
     } else {
         TITLE_COLOR
     };
+    // How many subagents are running is said after everything else on the
+    // left, and only where all of that fits beside it: it is the first
+    // thing to go.
+    let agents = agents_text(text.agents);
+    let agents_fit = |runs: &[(&str, [u8; 3])], room: usize| {
+        let needed: usize = runs.iter().map(|(t, _)| text_cells(t)).sum();
+        text.agents > 0 && needed + text_cells(DOT) + text_cells(&agents) <= room
+    };
 
     if in_stack {
         // What sets it apart and its title, and at the right end of the
@@ -793,6 +914,10 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
             // Nothing to call it yet but its project.
             None if runs.is_empty() => runs.push((&text.name, TITLE_COLOR)),
             None => {}
+        }
+        if agents_fit(&runs, room) {
+            runs.push((DOT, TITLE_COLOR));
+            runs.push((&agents, AGENTS_COLOR));
         }
         write(&mut first, x, room, &runs);
         let mut at = cols.saturating_sub(width(&right).saturating_sub(1));
@@ -854,6 +979,10 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
     if let Some(title) = &text.title {
         runs.push((DOT, TITLE_COLOR));
         runs.push((title, title_color));
+    }
+    if agents_fit(&runs, room) {
+        runs.push((DOT, TITLE_COLOR));
+        runs.push((&agents, AGENTS_COLOR));
     }
     write(&mut first, x, room, &runs);
     let mut at = cols.saturating_sub(right_cells);
@@ -1520,6 +1649,49 @@ fn session_label(
     }
 }
 
+/// Draw the count of a session's running subagents, as it goes on its
+/// preview, into a texture of its own.
+fn agents_mark_label(
+    term: &mut TermRenderer,
+    gpu: &Gpu,
+    scene: &Scene,
+    encoder: &mut wgpu::CommandEncoder,
+    text: String,
+    grid: Grid,
+) -> Label {
+    let cells = text
+        .chars()
+        .enumerate()
+        .map(|(x, c)| Cell {
+            x: x as u16,
+            text: match c {
+                ' ' => CellText::None,
+                c => CellText::Char(c),
+            },
+            fg: AGENTS_COLOR,
+            bg: Some(AGENTS_FACE),
+            flags: cell_flags::BOLD,
+            underline: UnderlineStyle::None,
+            underline_color: AGENTS_COLOR,
+        })
+        .collect();
+    let mut surface = term.create_surface(gpu, grid, true);
+    let frame = Frame {
+        rows: 1,
+        full: true,
+        changed: vec![(0, cells)],
+        bg: BACKGROUND,
+        cursor: None,
+    };
+    term.draw(gpu, encoder, &mut surface, frame);
+    let tile = scene.create_tile(gpu, &surface.view);
+    Label {
+        text: LabelKey::Tag(text),
+        surface,
+        tile,
+    }
+}
+
 /// The pet, and what it is drawn with.
 struct PetView {
     life: pet::Pet,
@@ -1960,6 +2132,7 @@ impl Workspace {
         let pane_tile = self.scene.create_tile(&self.gpu, &surface.view);
         let close = self.scene.create_button(&self.gpu);
         let mark = self.scene.create_button(&self.gpu);
+        let agents_dot = self.scene.create_button(&self.gpu);
         let now = Instant::now();
         // Its preview joins the stack under the others of its project, and
         // its window grows into place from slightly smaller.
@@ -1988,6 +2161,10 @@ impl Workspace {
             glow_color: [0.0; 3],
             glow_level: 0.0,
             glow_progress: 1.0,
+            edge_color: [0.0; 3],
+            edge_gain: EDGE_GAIN,
+            agents_mark: None,
+            agents_dot,
             last_draw: None,
             name: session_name(&launch),
             label: None,
@@ -2231,38 +2408,54 @@ impl Workspace {
 
     /// Jump to the session that has been waiting for input the longest.
     pub fn activate_next_awaiting(&mut self) {
+        // Those waiting for the user come before those whose own turn has
+        // ended while their subagents work on: these will carry on by
+        // themselves, and are only gone to when nothing else waits.
         let now = Instant::now();
         // One not already on screen: those need no finding.
         let fresh = self
             .slots
             .iter()
             .filter(|s| {
-                self.column_of(s.session.id).is_none() && !s.exited && s.tracker.rank(now) == 0
+                self.column_of(s.session.id).is_none()
+                    && !s.exited
+                    && s.tracker.rank(now) == 0
+                    && !s.tracker.waiting_on_agents()
             })
             .min_by_key(|s| s.tracker.since())
             .map(|s| s.session.id);
         // Failing one that is freshly waiting, the next down the stack of
         // those that have waited so long their glow has gone out: taking
         // the longest-waiting each time would go back and forth between
-        // two of them.
-        let next = fresh.or_else(|| {
-            let from = self
-                .active
-                .and_then(|active| self.stack.iter().position(|&id| id == active))
-                .map_or(0, |at| at + 1);
-            let count = self.stack.len();
-            (0..count)
-                .map(|step| self.stack[(from + step) % count])
-                .find(|&id| {
-                    self.column_of(id).is_none()
-                        && self
-                            .slot(id)
-                            .is_some_and(|s| !s.exited && s.tracker.status() == Status::Awaiting)
-                })
-        });
+        // two of them. So it would between those waiting on subagents,
+        // which are not answered when gone to: they too are taken in turn.
+        let next = fresh
+            .or_else(|| self.next_awaiting(false))
+            .or_else(|| self.next_awaiting(true));
         if let Some(id) = next {
             self.activate(id);
         }
+    }
+
+    /// The next down the stack, from the active session, of the sessions
+    /// waiting for input and not on screen: of those with subagents still
+    /// running (`on_agents`), or of the others.
+    fn next_awaiting(&self, on_agents: bool) -> Option<SessionId> {
+        let from = self
+            .active
+            .and_then(|active| self.stack.iter().position(|&id| id == active))
+            .map_or(0, |at| at + 1);
+        let count = self.stack.len();
+        (0..count)
+            .map(|step| self.stack[(from + step) % count])
+            .find(|&id| {
+                self.column_of(id).is_none()
+                    && self.slot(id).is_some_and(|s| {
+                        !s.exited
+                            && s.tracker.status() == Status::Awaiting
+                            && s.tracker.waiting_on_agents() == on_agents
+                    })
+            })
     }
 
     pub fn close_active(&mut self) {
@@ -2393,6 +2586,12 @@ impl Workspace {
                     ended |= ended_turn(was, &slot.tracker);
                     self.state_dirty |= dirty;
                     changed |= seen;
+                    // Events come in the order they happened, so after one
+                    // this old there is no subagent heard of since. (The
+                    // clock may not go back far enough to date it.)
+                    if age >= AGENT_SILENCE {
+                        changed |= slot.tracker.forget_agents();
+                    }
                 }
             }
             // A key that looked like an interrupt was not one if the
@@ -2627,6 +2826,7 @@ impl Workspace {
             slot.last_draw = None;
             slot.label = None;
             slot.pane_label = None;
+            slot.agents_mark = None;
         }
         self.launcher_gpu = None;
         self.tags = Default::default();
@@ -3066,10 +3266,106 @@ impl Workspace {
             },
             shadow: 1.0,
             progress: slot.glow_progress,
-            accent: (slot.glow_level * 1.4).min(0.9),
+            // A preview's edge can say something its glow does not (that
+            // subagents are still at work); a window's is the glow's.
+            accent: if pane {
+                (slot.glow_level * EDGE_GAIN).min(0.9)
+            } else {
+                (slot.glow_level * slot.edge_gain).min(0.9)
+            },
+            accent_color: if pane { glow } else { slot.edge_color },
             icon: Icon::None,
             fill: [0.0; 4],
             clip: None,
+        }
+    }
+
+    /// The marker on a session's preview while it has subagents running,
+    /// for a preview the size the stack's are (or are about to be).
+    fn agents_mark(&self, slot: &Slot) -> AgentsMark {
+        let l = &self.layout;
+        let cell = self.term.cell_metrics();
+        AgentsMark::fitting(
+            slot.tracker.agents(),
+            Vec2::new(l.tile.0, l.tile.1) * l.stack_scale,
+            self.preview_showing(slot.session.id),
+            Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE,
+            self.close_reach(),
+            self.scale,
+        )
+    }
+
+    /// How much of a session's preview shows, measured up from its bottom
+    /// edge: all of it, since previews in the stack never lie over one
+    /// another.
+    fn preview_showing(&self, _id: SessionId) -> f32 {
+        self.layout.tile.1 * self.layout.stack_scale
+    }
+
+    /// How far into a preview, from its top-right corner, its close button
+    /// reaches.
+    fn close_reach(&self) -> f32 {
+        2.0 * self.badge_radius() + 3.0 * self.scale
+    }
+
+    /// Where that marker goes: inside the preview's bottom-left corner.
+    /// The close button is at the top right, the bar of a session on
+    /// screen is outside the left edge, and the bottom of a preview is
+    /// the part that still shows when the one above slides over it.
+    fn agents_mark_params<'a>(
+        &self,
+        slot: &'a Slot,
+        pose: Pose,
+    ) -> Option<(&'a TileGpu, TileParams)> {
+        let l = &self.layout;
+        let s = self.scale;
+        // A preview on its way to a smaller size takes its marker down
+        // with it, so that it is never larger than fits.
+        let shrink = (pose.scale / l.stack_scale.max(0.001)).min(1.0);
+        let tile = Vec2::new(l.tile.0, l.tile.1);
+        let settled = tile * l.stack_scale;
+        let showing = self.preview_showing(slot.session.id);
+        let corner = Vec2::new(pose.x, pose.y) + tile * pose.scale * Vec2::new(-0.5, 0.5);
+        // Its size in a settled preview, to where and how large it is now.
+        let place = |size: Vec2| {
+            let offset = AgentsMark::offset(settled, showing, size, s) * shrink;
+            let centre = corner + offset * Vec2::new(1.0, -1.0);
+            TileParams::plain(centre.round().extend(pose.z), size * shrink)
+        };
+        let color = AGENTS_COLOR.map(|c| f32::from(c) / 255.0);
+        match self.agents_mark(slot) {
+            AgentsMark::Count(text) => {
+                let label = slot.agents_mark.as_ref().filter(|l| l.text == text)?;
+                let size = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+                    * AGENTS_MARK_SCALE;
+                Some((
+                    &label.tile,
+                    TileParams {
+                        radius: size.y * shrink / 2.0,
+                        border_color: [color[0], color[1], color[2], 0.7],
+                        border_width: s.max(1.0),
+                        dim: pose.dim,
+                        ..place(size)
+                    },
+                ))
+            }
+            AgentsMark::Dot => {
+                let size = Vec2::splat(AgentsMark::dot(settled, showing, s));
+                let face = AGENTS_FACE.map(|c| f32::from(c) / 255.0);
+                Some((
+                    &slot.agents_dot,
+                    TileParams {
+                        radius: size.y * shrink / 2.0,
+                        border_color: [face[0], face[1], face[2], 1.0],
+                        border_width: s.max(1.0),
+                        icon: Icon::Blank,
+                        fill: [color[0], color[1], color[2], 1.0],
+                        dim: pose.dim,
+                        ..place(size)
+                    },
+                ))
+            }
+            AgentsMark::None => None,
         }
     }
 
@@ -3086,7 +3382,7 @@ impl Workspace {
             // A preview's button sits inside its corner, clear of the
             // project heading above it and the button at that heading's
             // end, which is right over the corner.
-            let inset = self.badge_radius() + 3.0 * self.scale;
+            let inset = self.close_reach() - self.badge_radius();
             return Vec2::new(corner.x - inset, corner.y + inset);
         }
         Vec2::new(
@@ -3655,7 +3951,15 @@ impl Workspace {
         let tile_w = self.layout.tile.0;
         let focused_cols = columns(tile_w - tags - margin);
         let beside_cols = columns(tile_w - margin);
-        for slot in &mut self.slots {
+        let preview = Vec2::new(tile_w, self.layout.tile.1) * self.layout.stack_scale;
+        let mark_cell = Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE;
+        let close_reach = self.close_reach();
+        let showing: Vec<f32> = self
+            .slots
+            .iter()
+            .map(|slot| self.preview_showing(slot.session.id))
+            .collect();
+        for (slot, showing) in self.slots.iter_mut().zip(showing) {
             let id = Some(slot.session.id);
             let text = slot.label_text();
             // Under its preview, always.
@@ -3680,6 +3984,38 @@ impl Workspace {
                     grid,
                     true,
                 ));
+            }
+            // On its preview, while it has subagents running: how many.
+            let mark = AgentsMark::fitting(
+                text.agents,
+                preview,
+                showing,
+                mark_cell,
+                close_reach,
+                self.scale,
+            );
+            match mark {
+                AgentsMark::Count(count) => {
+                    let grid = Grid {
+                        cols: count.chars().count() as u16,
+                        ..grid
+                    };
+                    if !slot
+                        .agents_mark
+                        .as_ref()
+                        .is_some_and(|l| l.text == count && l.surface.grid() == grid)
+                    {
+                        slot.agents_mark = Some(agents_mark_label(
+                            &mut self.term,
+                            &self.gpu,
+                            &self.scene,
+                            encoder,
+                            count,
+                            grid,
+                        ));
+                    }
+                }
+                AgentsMark::Dot | AgentsMark::None => slot.agents_mark = None,
             }
             // Above its window, while it has one.
             if !(id == active || id == second) {
@@ -4218,8 +4554,15 @@ impl Workspace {
                 slot.mark_level += diff * ease.max(0.05);
                 animating = true;
             }
+            // A subagent not heard of for a long time is forgotten: the
+            // labels and the marker follow from the count, below.
+            slot.tracker.expire_agents(now);
+            if let Some(expiry) = slot.tracker.agents_expiry() {
+                sooner(expiry);
+            }
             let Glow {
                 color,
+                edge,
                 mut intensity,
                 progress,
                 mut animated,
@@ -4231,6 +4574,9 @@ impl Workspace {
                 intensity = 0.8;
                 animated = false;
                 sooner(now + COUNTDOWN_INTERVAL);
+            } else if intensity > 0.0 && slot.tracker.waiting_on_agents() {
+                // Steady too, around a session whose subagents work on.
+                sooner(now + COUNTDOWN_INTERVAL);
             }
             // A pulse nobody can see is not worth a frame.
             animated &= !hidden;
@@ -4238,13 +4584,28 @@ impl Workspace {
             fresh_pulse |= animated && now.duration_since(slot.tracker.since()) < PULSE_FRESH;
             slot.glow_progress = progress;
             if intensity > 0.0 {
+                // An edge in a colour of its own is drawn at full strength,
+                // however faint the glow around it.
+                let gain = if edge == color { EDGE_GAIN } else { 3.0 };
                 // Take the colour at once when lighting up from dark, so a
                 // new glow never fades in through the previous colour.
                 if slot.glow_level < 0.02 {
                     slot.glow_color = color;
+                    slot.edge_color = edge;
+                    slot.edge_gain = gain;
                 }
                 for (current, target) in slot.glow_color.iter_mut().zip(color) {
                     *current += (target - *current) * ease;
+                }
+                for (current, target) in slot.edge_color.iter_mut().zip(edge) {
+                    *current += (target - *current) * ease;
+                }
+                let diff = gain - slot.edge_gain;
+                if diff.abs() < 0.01 {
+                    slot.edge_gain = gain;
+                } else {
+                    slot.edge_gain += diff * ease.max(0.05);
+                    animating = true;
                 }
             }
             let diff = intensity - slot.glow_level;
@@ -4324,6 +4685,7 @@ impl Workspace {
                 slot.session.invalidate();
                 slot.label = None;
                 slot.pane_label = None;
+                slot.agents_mark = None;
             }
             animating = true;
         }
@@ -4352,6 +4714,9 @@ impl Workspace {
                 tiles.push((&label.tile, clipped(params)));
             }
             tiles.push((&slot.tile, clipped(self.tile_params(slot, pose, false))));
+            if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
+                tiles.push((marker, clipped(params)));
+            }
             if slot.mark_level > 0.01 {
                 marks.push((&slot.mark, clipped(self.mark_params(slot, pose))));
             }
@@ -4393,6 +4758,9 @@ impl Workspace {
                 tiles.push((&label.tile, params));
             }
             tiles.push((&slot.tile, self.tile_params(slot, pose, false)));
+            if let Some(marker) = self.agents_mark_params(slot, pose) {
+                tiles.push(marker);
+            }
             if slot.mark_level > 0.01 {
                 tiles.push((&slot.mark, self.mark_params(slot, pose)));
             }
@@ -6927,7 +7295,8 @@ impl Workspace {
                 };
                 let cwd = slot.launch.cwd().map(|p| p.display().to_string()).unwrap_or_default();
                 format!(
-                    "session {id}: {place} status={status} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}",
+                    "session {id}: {place} status={status} agents={} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}",
+                    slot.tracker.agents(),
                     grid.cols,
                     grid.rows,
                     slot.session.kitty_keyboard_flags(),
@@ -7014,6 +7383,7 @@ mod label_tests {
             details: vec!["Fable 5.2 · high".into(), "Fable 5.2".into()],
             paid: Some((" credits $12.34 ".into(), " $12.34 ".into())),
             rc: true,
+            agents: 0,
         }
     }
 
@@ -7169,6 +7539,141 @@ mod label_tests {
         // Never wider than it may be.
         for cols in 0..30 {
             assert!(edge_mark_cells(false, 120, 45, cols).len() <= cols);
+        }
+    }
+
+    #[test]
+    fn running_subagents_are_said_where_there_is_room_and_go_first() {
+        let text = LabelText {
+            chip: None,
+            agents: 2,
+            ..paid_text()
+        };
+        for in_stack in [true, false] {
+            // Room for everything: after the title, in so many words.
+            let (line, _) = read(&label_rows(&text, 100, in_stack)[0]);
+            assert!(line.contains("Fixtheloginbug·2agents"), "{line:?}");
+            let colored = label_rows(&text, 100, in_stack)[0]
+                .iter()
+                .filter(|c| c.fg == AGENTS_COLOR)
+                .count();
+            assert_eq!(colored, "2agents".len());
+            // At every width, either all of it is there or none of it,
+            // and it never costs the title a letter: the title is cut
+            // short only once the count has gone.
+            for cols in 12..=120 {
+                let rows = label_rows(&text, cols, in_stack);
+                assert!(rows.iter().flatten().all(|c| usize::from(c.x) < cols));
+                let (line, chip) = read(&rows[0]);
+                assert!(chip.contains("$12.34"), "{cols}: {chip:?}");
+                let said = line.contains("2agents");
+                assert_eq!(said, line.contains("agent"), "{cols}: {line:?}");
+                if said {
+                    assert!(line.contains("Fixtheloginbug"), "{cols}: {line:?}");
+                }
+            }
+            let (narrow, _) = read(&label_rows(&text, 24, in_stack)[0]);
+            assert!(!narrow.contains("agent"), "{narrow:?}");
+            // One is not "1 agents", and none is not said at all.
+            let one = LabelText {
+                agents: 1,
+                ..text.clone()
+            };
+            let (line, _) = read(&label_rows(&one, 100, in_stack)[0]);
+            assert!(
+                line.contains("·1agent") && !line.contains("agents"),
+                "{line:?}"
+            );
+            let none = LabelText {
+                agents: 0,
+                ..text.clone()
+            };
+            let (line, _) = read(&label_rows(&none, 100, in_stack)[0]);
+            assert!(!line.contains("agent"), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn the_marker_on_a_preview_shrinks_with_it_and_stays_inside() {
+        let cell = Vec2::new(16.0, 34.0) * AGENTS_MARK_SCALE;
+        let (scale, button) = (2.0, 50.0);
+        let mark = |count: usize, preview: Vec2| {
+            AgentsMark::fitting(count, preview, preview.y, cell, button, scale)
+        };
+        // A preview at its full size says it in words.
+        let full = Vec2::new(280.0, 190.0);
+        assert_eq!(mark(2, full), AgentsMark::Count(" 2 agents ".into()));
+        assert_eq!(mark(1, full), AgentsMark::Count(" 1 agent ".into()));
+        assert_eq!(mark(0, full), AgentsMark::None);
+        // Smaller ones give the number alone, then a dot, then nothing.
+        assert_eq!(mark(2, full * 0.46), AgentsMark::Count(" 2 ".into()));
+        assert_eq!(mark(2, full * 0.3), AgentsMark::Dot);
+        assert_eq!(mark(2, full * 0.1), AgentsMark::None);
+        // More of them than fit in words are still counted.
+        assert_eq!(
+            mark(64, Vec2::new(140.0, 95.0)),
+            AgentsMark::Count(" 64 ".into())
+        );
+
+        // At every size the marker is inside its preview, in the lower
+        // half, and clear of the corner where the close button appears.
+        let mut forms = Vec::new();
+        for step in 1..=200 {
+            let preview = full * (step as f32 / 200.0);
+            let form = mark(12, preview);
+            let size = match &form {
+                AgentsMark::Count(text) => Vec2::new(text.chars().count() as f32 * cell.x, cell.y),
+                AgentsMark::Dot => Vec2::splat(AgentsMark::dot(preview, preview.y, scale)),
+                AgentsMark::None => Vec2::ZERO,
+            };
+            if form != AgentsMark::None {
+                let margin = AgentsMark::margin(preview, scale);
+                assert!(margin > 0.0 && size.x > 0.0);
+                assert!(size.x + 2.0 * margin <= preview.x, "{preview}: {form:?}");
+                assert!(size.y <= preview.y / 2.0, "{preview}: {form:?}");
+                let below = preview.y - margin - size.y >= button;
+                let beside = margin + size.x <= preview.x - button;
+                assert!(below || beside, "{preview}: {form:?}");
+            }
+            if forms.last() != Some(&form) {
+                forms.push(form);
+            }
+        }
+        // Growing, it only ever says more.
+        assert_eq!(
+            forms,
+            [
+                AgentsMark::None,
+                AgentsMark::Dot,
+                AgentsMark::Count(" 12 ".into()),
+                AgentsMark::Count(" 12 agents ".into()),
+            ]
+        );
+
+        // Under another preview, with only its bottom showing, the marker
+        // keeps to the part that shows, clear of the label lying over the
+        // rest: smaller, and gone before it would be written over.
+        let covered = |showing: f32| AgentsMark::fitting(2, full, showing, cell, button, scale);
+        let pill = cell.y + 2.0 * AgentsMark::pad(full, scale);
+        assert_eq!(covered(pill), AgentsMark::Count(" 2 agents ".into()));
+        assert_eq!(covered(pill - 1.0), AgentsMark::Dot);
+        assert_eq!(AgentsMark::dot(full, pill - 1.0, scale), 16.0);
+        assert_eq!(covered(20.0), AgentsMark::Dot);
+        assert_eq!(AgentsMark::dot(full, 20.0, scale), 12.0);
+        assert_eq!(covered(15.0), AgentsMark::None);
+        assert_eq!(covered(0.0), AgentsMark::None);
+        // Whatever shows, it lies wholly within it.
+        for showing in 1..=190 {
+            let showing = showing as f32;
+            let size = match covered(showing) {
+                AgentsMark::Count(text) => Vec2::new(text.chars().count() as f32 * cell.x, cell.y),
+                AgentsMark::Dot => Vec2::splat(AgentsMark::dot(full, showing, scale)),
+                AgentsMark::None => continue,
+            };
+            let centre = AgentsMark::offset(full, showing, size, scale);
+            let (bottom, top) = (centre.y - size.y / 2.0, centre.y + size.y / 2.0);
+            assert!(bottom >= 2.0 && top <= showing - 2.0, "{showing}: {size}");
+            assert!(bottom <= AgentsMark::margin(full, scale));
         }
     }
 

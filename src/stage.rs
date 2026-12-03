@@ -5,7 +5,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::{font::CellMetrics, hooks::HookEvent, session::Grid};
+use crate::{font::CellMetrics, hooks::HookEvent, protocol, session::Grid};
 
 /// How long an awaiting session keeps its green glow. Matches the prompt
 /// cache lifetime: past this, answering costs a full cache rewrite and
@@ -15,9 +15,21 @@ pub const AWAITING_GLOW: Duration = Duration::from_secs(5 * 60);
 /// showing that it works before the key is taken not to have been one.
 const INTERRUPT_SETTLES: Duration = Duration::from_millis(1500);
 const PULSE_PERIOD: f32 = 1.8;
+/// How long a subagent is taken to be running with no word of it. Claude
+/// Code does not promise to say when one ends (it may be killed, or die
+/// with its session), and one that is thinking can be silent for minutes;
+/// past this it is forgotten, until it is heard from again.
+pub const AGENT_SILENCE: Duration = Duration::from_secs(15 * 60);
+/// The most subagents kept track of in one session: several times what
+/// Claude Code runs at once, unless told to run more.
+const MAX_AGENTS: usize = 64;
 
 pub const GREEN: [f32; 3] = [0.20, 0.95, 0.45];
 pub const ORANGE: [f32; 3] = [1.00, 0.55, 0.10];
+/// How strong the green glow is, and it is steady, around a session whose
+/// turn has ended while its subagents work on: well under the pulse of one
+/// that waits for the user (0.62 to 1).
+const WAITING_ON_AGENTS_GLOW: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -60,12 +72,246 @@ pub struct Tracker {
     /// When a key was taken to have interrupted a running turn, which no
     /// hook confirms. Cleared by the next thing known for certain.
     interrupted: Option<Instant>,
+    /// The subagents it has running, which go on when its own turn ends.
+    agents: Agents,
+}
+
+/// A subagent taken to be running.
+#[derive(Clone, Debug)]
+struct Agent {
+    /// Claude Code's id for it; `None` if a list of running tasks named
+    /// it without one.
+    id: Option<String>,
+    /// Known only from a list of running tasks, whose ids may or may not
+    /// be the ones a subagent's own events carry.
+    listed: bool,
+    /// When it was last heard from, or last listed as running.
+    seen: Instant,
+    /// The turn it may have been part of looks to have been interrupted.
+    /// That ends whatever the turn was waiting for, and nothing says so:
+    /// it is not counted until it is heard from again.
+    doubted: bool,
+}
+
+impl Agent {
+    /// One known by its own word.
+    fn heard(id: &str, now: Instant) -> Self {
+        Self {
+            id: Some(id.to_owned()),
+            listed: false,
+            seen: now,
+            doubted: false,
+        }
+    }
+}
+
+/// The subagents of one session that are taken to be running.
+///
+/// Claude Code says when a subagent starts and stops, every event from
+/// inside one names it, and when the main turn ends there is (usually) a
+/// list of what is still running in the background. None of these is
+/// promised to be complete, so each corrects the others: an event from a
+/// subagent not known of adds it, the list at the end of a turn replaces
+/// whatever was believed, and one not heard of for [`AGENT_SILENCE`] is
+/// dropped.
+#[derive(Clone, Debug, Default)]
+struct Agents {
+    running: Vec<Agent>,
+    /// An id in a list of running tasks has been seen to be the id of a
+    /// subagent's own events. Until then the two are not taken to be the
+    /// same, and a list is trusted for how many are running, not which.
+    ids_agree: bool,
+    /// The session has said that a subagent started or stopped. One that
+    /// never does (it was set up by an older version of this program, or
+    /// its Claude Code has no such events) would not say when a subagent
+    /// seen at work had finished, so none is counted for being seen.
+    reports: bool,
+    /// The kind of agent the session itself runs as, if it has said.
+    /// Claude Code's own helpers go by the same name.
+    own_type: Option<String>,
+}
+
+impl Agents {
+    /// How many are running, as far as is known.
+    fn count(&self) -> usize {
+        self.running.iter().filter(|agent| !agent.doubted).count()
+    }
+
+    fn find(&mut self, id: &str) -> Option<&mut Agent> {
+        self.running
+            .iter_mut()
+            .find(|agent| agent.id.as_deref() == Some(id))
+    }
+
+    /// One known only from a list, which an event from a subagent not
+    /// known by its own id may be about.
+    fn unclaimed(&self) -> Option<usize> {
+        if self.ids_agree {
+            return None;
+        }
+        self.running.iter().position(|agent| agent.listed)
+    }
+
+    /// A subagent started, or did something. `started` is its own start:
+    /// then, if it is not known, it is new.
+    fn heard(&mut self, id: &str, started: bool, now: Instant) {
+        let unclaimed = self.unclaimed().filter(|_| !started);
+        if let Some(agent) = self.find(id) {
+            // (Events from another machine can arrive dated out of order.)
+            agent.seen = agent.seen.max(now);
+            agent.doubted = false;
+            // Listed under the id its events carry: the ids are the same.
+            let was_listed = std::mem::take(&mut agent.listed);
+            self.ids_agree |= was_listed;
+        } else if let Some(at) = unclaimed {
+            // Listed under another id, as far as can be told: it is one
+            // of those already counted.
+            self.running[at] = Agent::heard(id, self.running[at].seen.max(now));
+        } else if self.reports && self.running.len() < MAX_AGENTS {
+            self.running.push(Agent::heard(id, now));
+        }
+    }
+
+    /// A subagent stopped. If it is not known by its id and `listed` is
+    /// set, it is taken to be one of those known only from a list.
+    fn stopped(&mut self, id: &str, listed: bool) {
+        if let Some(at) = self
+            .running
+            .iter()
+            .position(|agent| agent.id.as_deref() == Some(id))
+        {
+            self.running.remove(at);
+        } else if listed && let Some(at) = self.unclaimed() {
+            self.running.remove(at);
+        }
+    }
+
+    /// The main turn ended with these subagents listed as still running.
+    /// Whatever ran in the foreground has finished by now, so this is all
+    /// of them: any other that was believed to be running is not.
+    fn reconcile(&mut self, listed: &[String], now: Instant) {
+        let mut before = std::mem::take(&mut self.running);
+        for id in listed.iter().take(MAX_AGENTS) {
+            let id = Some(id.as_str()).filter(|id| !id.is_empty());
+            let known = id.and_then(|id| {
+                before
+                    .iter()
+                    .position(|agent| agent.id.as_deref() == Some(id))
+            });
+            let agent = match known {
+                Some(at) => {
+                    let agent = before.swap_remove(at);
+                    self.ids_agree |= !agent.listed;
+                    Agent {
+                        seen: agent.seen.max(now),
+                        doubted: false,
+                        ..agent
+                    }
+                }
+                None => Agent {
+                    id: id.map(str::to_owned),
+                    listed: true,
+                    seen: now,
+                    doubted: false,
+                },
+            };
+            self.running.push(agent);
+        }
+    }
+
+    /// A list of running tasks made while the main turn goes on. It may
+    /// leave out what runs in the foreground and include one just now
+    /// stopping, so it is only taken as word of those it names.
+    fn confirm(&mut self, listed: &[String], now: Instant) {
+        for id in listed.iter().filter(|id| !id.is_empty()) {
+            if let Some(agent) = self.find(id) {
+                agent.seen = agent.seen.max(now);
+                agent.doubted = false;
+                let own = !agent.listed;
+                self.ids_agree |= own;
+            }
+        }
+    }
+
+    /// The session's turn looks to have been interrupted (`doubted`), or
+    /// turns out not to have been. An interrupted turn takes with it the
+    /// subagents it was waiting for, while those in the background go on,
+    /// and no event tells the two apart: each is counted again when it is
+    /// next heard from.
+    fn doubt(&mut self, doubted: bool) {
+        for agent in &mut self.running {
+            agent.doubted = doubted;
+        }
+    }
+
+    /// Forget those not heard of for too long. Returns whether any went.
+    fn expire(&mut self, now: Instant) -> bool {
+        let before = self.running.len();
+        self.running
+            .retain(|agent| now.saturating_duration_since(agent.seen) < AGENT_SILENCE);
+        self.running.len() != before
+    }
+
+    fn on_hook(&mut self, event: &HookEvent, now: Instant) {
+        self.expire(now);
+        let id = event.agent_id.as_deref();
+        let kind = event.agent_type.as_deref();
+        let name = event.name.as_str();
+        // From a subagent that cannot be told from any other: no word of
+        // any one of them, nor of the session itself.
+        if event.from_subagent && id.is_none() {
+            return;
+        }
+        if id.is_some() {
+            self.reports |= matches!(name, "SubagentStart" | "SubagentStop");
+        } else if let Some(kind) = kind.filter(|kind| !kind.is_empty())
+            && self.own_type.as_deref() != Some(kind)
+        {
+            self.own_type = Some(kind.to_owned());
+        }
+        // Claude Code's own helpers (prompt suggestions, side questions)
+        // are subagents too, of which only the end is told. They name no
+        // kind of agent, or the session's own. One that names none is not
+        // counted, and nor is the kind whose start and end are never
+        // reported.
+        let counted = !matches!(kind, Some("" | protocol::UNREPORTED_AGENT));
+        let helper = kind.is_some() && kind == self.own_type.as_deref();
+        match (name, id) {
+            // A conversation that starts afresh, or ends, takes its
+            // subagents with it. Compaction is neither.
+            ("SessionStart", None) if event.source.as_deref() != Some("compact") => {
+                self.running.clear();
+                if kind.is_none() {
+                    self.own_type = None;
+                }
+            }
+            ("SessionEnd", None) => self.running.clear(),
+            ("SubagentStop", Some(id)) => {
+                self.stopped(id, counted && !helper);
+                if let Some(listed) = &event.subagents {
+                    self.confirm(listed, now);
+                }
+            }
+            ("Stop", None) => {
+                if let Some(listed) = &event.subagents {
+                    self.reconcile(listed, now);
+                }
+            }
+            // An ending of some kind, which is no sign of life.
+            ("Stop" | "StopFailure" | "SessionEnd", Some(_)) => {}
+            (name, Some(id)) if counted => self.heard(id, name == "SubagentStart", now),
+            _ => {}
+        }
+    }
 }
 
 /// What glow a tile should show right now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glow {
     pub color: [f32; 3],
+    /// The colour of the tile's edge within the glow: the glow's own,
+    /// unless the two say different things.
+    pub edge: [f32; 3],
     pub intensity: f32,
     /// Fraction of the tile's edge the glow covers. An awaiting glow counts
     /// down its five minutes by retracting around the edge.
@@ -77,6 +323,7 @@ pub struct Glow {
 impl Glow {
     pub const NONE: Self = Self {
         color: [0.0; 3],
+        edge: [0.0; 3],
         intensity: 0.0,
         progress: 1.0,
         animated: false,
@@ -92,11 +339,44 @@ impl Tracker {
             before_compact: None,
             cache_expiry: None,
             interrupted: None,
+            agents: Agents::default(),
         }
     }
 
     pub fn status(&self) -> Status {
         self.status
+    }
+
+    /// How many subagents the session has running, as far as is known.
+    pub fn agents(&self) -> usize {
+        self.agents.count()
+    }
+
+    /// Forget subagents not heard of for [`AGENT_SILENCE`]. Returns whether
+    /// any went.
+    pub fn expire_agents(&mut self, now: Instant) -> bool {
+        self.agents.expire(now)
+    }
+
+    /// Forget every subagent: all that is known of them is too old to go
+    /// by. Returns whether there were any.
+    pub fn forget_agents(&mut self) -> bool {
+        let any = !self.agents.running.is_empty();
+        self.agents.running.clear();
+        any
+    }
+
+    /// When the next subagent will be forgotten, if no more is heard of it.
+    pub fn agents_expiry(&self) -> Option<Instant> {
+        let oldest = self.agents.running.iter().map(|agent| agent.seen).min()?;
+        Some(oldest + AGENT_SILENCE)
+    }
+
+    /// The session's own turn has ended, but its subagents are still at
+    /// work: it will carry on by itself when they report. Not so while it
+    /// has a question open, which only the user can answer.
+    pub fn waiting_on_agents(&self) -> bool {
+        self.status == Status::Awaiting && self.prompt.is_none() && self.agents() > 0
     }
 
     fn set(&mut self, status: Status, now: Instant) {
@@ -111,6 +391,7 @@ impl Tracker {
 
     /// Apply a hook event. Returns true if the status changed.
     pub fn on_hook(&mut self, event: &HookEvent, now: Instant) -> bool {
+        self.agents.on_hook(event, now);
         let before = self.status;
         let tool = event.tool_name.as_deref();
         match event.name.as_str() {
@@ -192,6 +473,7 @@ impl Tracker {
             (Status::Working, _, UserKey::Cancel) => {
                 self.set(Status::Awaiting, now);
                 self.interrupted = Some(now);
+                self.agents.doubt(true);
             }
             _ => {}
         }
@@ -214,6 +496,7 @@ impl Tracker {
                 self.status = Status::Working;
                 self.since = now;
                 self.prompt = None;
+                self.agents.doubt(false);
                 true
             }
             _ => false,
@@ -227,6 +510,7 @@ impl Tracker {
     pub fn seen_idle(&mut self, now: Instant) -> bool {
         if self.status == Status::Working && self.interrupted.is_some() {
             self.set(Status::Awaiting, now);
+            self.agents.doubt(true);
             return true;
         }
         false
@@ -237,9 +521,13 @@ impl Tracker {
         self.status == Status::Awaiting && self.prompt.is_some()
     }
 
-    /// Move the start of the current status into the past.
+    /// Move the start of the current status into the past, and with it the
+    /// last word of each subagent.
     pub fn backdate(&mut self, by: Duration) {
         self.since = self.since.checked_sub(by).unwrap_or(self.since);
+        for agent in &mut self.agents.running {
+            agent.seen = agent.seen.checked_sub(by).unwrap_or(agent.seen);
+        }
     }
 
     /// Say when the session's prompt cache expires (`None`: not known).
@@ -282,6 +570,7 @@ impl Tracker {
         match self.status {
             Status::Working => Glow {
                 color: ORANGE,
+                edge: ORANGE,
                 intensity: 0.75,
                 progress: 1.0,
                 animated: false,
@@ -292,11 +581,25 @@ impl Tracker {
                 let whole = end
                     .saturating_duration_since(self.since)
                     .max(Duration::from_secs(1));
+                let progress = (left.as_secs_f32() / whole.as_secs_f32()).clamp(0.0, 1.0);
+                if self.waiting_on_agents() {
+                    // It can be answered, but is not waiting to be: the
+                    // green is there without calling for anyone, inside
+                    // an edge in the colour of work going on.
+                    return Glow {
+                        color: GREEN,
+                        edge: ORANGE,
+                        intensity: WAITING_ON_AGENTS_GLOW,
+                        progress,
+                        animated: false,
+                    };
+                }
                 let pulse = 0.5 + 0.5 * (clock * std::f32::consts::TAU / PULSE_PERIOD).sin();
                 Glow {
                     color: GREEN,
+                    edge: GREEN,
                     intensity: 0.62 + 0.38 * pulse,
-                    progress: (left.as_secs_f32() / whole.as_secs_f32()).clamp(0.0, 1.0),
+                    progress,
                     animated: true,
                 }
             }
@@ -1018,6 +1321,634 @@ mod tests {
         t.on_hook(&event("PreCompact", None), t0);
         t.on_hook(&compacted, t0);
         assert_eq!(t.status(), Status::Working);
+    }
+
+    /// An event from inside a subagent, or about one starting or stopping.
+    fn agent_event(name: &str, id: &str) -> HookEvent {
+        HookEvent {
+            session: 1,
+            name: name.into(),
+            tool_name: name.ends_with("ToolUse").then(|| "Bash".into()),
+            from_subagent: true,
+            agent_id: Some(id.into()),
+            agent_type: Some("general-purpose".into()),
+            ..Default::default()
+        }
+    }
+
+    /// The main turn ending with these subagents listed as still running.
+    fn stop_listing(ids: &[&str]) -> HookEvent {
+        HookEvent {
+            subagents: Some(ids.iter().map(|id| (*id).to_owned()).collect()),
+            ..event("Stop", None)
+        }
+    }
+
+    #[test]
+    fn subagents_are_counted_from_start_to_stop() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        assert_eq!(t.agents(), 0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        t.on_hook(&agent_event("SubagentStart", "b"), t0);
+        assert_eq!(t.agents(), 2);
+        // What they do is word of them, not of more of them.
+        t.on_hook(&agent_event("PreToolUse", "a"), t0);
+        t.on_hook(&agent_event("PostToolUse", "a"), t0);
+        assert_eq!(t.agents(), 2);
+        t.on_hook(&agent_event("SubagentStop", "a"), t0);
+        assert_eq!(t.agents(), 1);
+        // One that was never counted stopping takes nothing away.
+        t.on_hook(&agent_event("SubagentStop", "a"), t0);
+        t.on_hook(&agent_event("SubagentStop", "z"), t0);
+        assert_eq!(t.agents(), 1);
+        t.on_hook(&agent_event("SubagentStop", "b"), t0);
+        assert_eq!(t.agents(), 0);
+        assert_eq!(t.agents_expiry(), None);
+    }
+
+    #[test]
+    fn a_subagent_that_starts_again_is_still_one() {
+        // A teammate starts afresh with every message it handles, and a
+        // subagent that is resumed starts a second time.
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        for _ in 0..5 {
+            t.on_hook(&agent_event("SubagentStart", "mate"), t0);
+            t.on_hook(&agent_event("PreToolUse", "mate"), t0);
+        }
+        assert_eq!(t.agents(), 1);
+        t.on_hook(&agent_event("SubagentStop", "mate"), t0);
+        assert_eq!(t.agents(), 0);
+        // Stopped, then resumed: running again.
+        t.on_hook(&agent_event("SubagentStart", "mate"), t0);
+        assert_eq!(t.agents(), 1);
+    }
+
+    #[test]
+    fn a_subagent_first_seen_at_work_is_counted() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "earlier"), t0);
+        t.on_hook(&agent_event("SubagentStop", "earlier"), t0);
+        // Its start was missed (the app joined the session later).
+        t.on_hook(&agent_event("PostToolUse", "late"), t0);
+        assert_eq!(t.agents(), 1);
+        t.on_hook(&agent_event("PreToolUse", "late"), t0);
+        assert_eq!(t.agents(), 1);
+        t.on_hook(&agent_event("SubagentStop", "late"), t0);
+        assert_eq!(t.agents(), 0);
+        // An event from a subagent that does not say which is nobody's.
+        t.on_hook(&tool_event("PreToolUse", "Bash", true), t0);
+        assert_eq!(t.agents(), 0);
+        // An ending is no sign of life.
+        for name in ["Stop", "StopFailure", "SessionEnd", "SubagentStop"] {
+            t.on_hook(&agent_event(name, "gone"), t0);
+            assert_eq!(t.agents(), 0, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_never_says_when_subagents_stop_is_counted_from_its_lists() {
+        // A session on another machine, set up before subagents were asked
+        // about: it says what they do, but not that they start or stop.
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        // Six of them, one after another: none is running by the end, and
+        // nothing would ever say so.
+        for id in ["a", "b", "c", "d", "e", "f"] {
+            t.on_hook(&agent_event("PreToolUse", id), t0);
+            t.on_hook(&agent_event("PostToolUse", id), t0);
+        }
+        assert_eq!(t.agents(), 0);
+        // The end of its turn still says how many are left...
+        t.on_hook(&stop_listing(&["task-1", "task-2"]), t0);
+        assert_eq!(t.agents(), 2);
+        assert!(t.waiting_on_agents());
+        // ...their work is word of those, not of more...
+        for id in ["g", "h", "i"] {
+            t.on_hook(&agent_event("PreToolUse", id), t0);
+        }
+        assert_eq!(t.agents(), 2);
+        // ...and the next list puts it right again.
+        t.on_hook(&stop_listing(&[]), t0);
+        assert_eq!(t.agents(), 0);
+        // Once it has said that one stopped, it is taken to say so always.
+        t.on_hook(&agent_event("SubagentStop", "i"), t0);
+        t.on_hook(&agent_event("PreToolUse", "j"), t0);
+        assert_eq!(t.agents(), 1);
+    }
+
+    #[test]
+    fn an_interrupted_turn_leaves_its_subagents_in_doubt() {
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&agent_event("SubagentStart", "waited-for"), t0);
+        t.on_hook(&agent_event("SubagentStart", "background"), t0);
+        assert_eq!(t.agents(), 2);
+        // Escape ends the turn and the subagent it was waiting for, and
+        // no event says either. The session waits for the user: it must
+        // not look as if it waited for a subagent that is gone.
+        t.on_user_key(UserKey::Cancel, t0);
+        assert_eq!(t.status(), Status::Awaiting);
+        assert_eq!(t.agents(), 0);
+        assert!(!t.waiting_on_agents());
+        // The one in the background goes on, and is counted when it says so.
+        t.on_hook(&agent_event("PostToolUse", "background"), t0 + minute);
+        assert_eq!(t.agents(), 1);
+        assert!(t.waiting_on_agents());
+        // The other is never heard from again, and is forgotten in time.
+        assert!(t.expire_agents(t0 + AGENT_SILENCE));
+        assert_eq!(t.agents(), 1);
+        assert_eq!(t.agents_expiry(), Some(t0 + minute + AGENT_SILENCE));
+
+        // A key that turns out not to have interrupted anything takes
+        // nothing away for long...
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        t.on_user_key(UserKey::Cancel, t0);
+        assert_eq!(t.agents(), 0);
+        assert!(t.seen_working(t0 + INTERRUPT_SETTLES));
+        assert_eq!(t.agents(), 1);
+        // ...unless the interrupt was only slow to show.
+        assert!(t.seen_idle(t0 + 2 * INTERRUPT_SETTLES));
+        assert_eq!(t.agents(), 0);
+        // A list that names one in doubt settles it.
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&stop_listing(&["a"]), t0);
+        assert_eq!(t.agents(), 1);
+    }
+
+    #[test]
+    fn a_helper_of_a_session_that_runs_as_an_agent_is_not_one_of_its_subagents() {
+        let t0 = Instant::now();
+        // A session started as some agent says so in its own events.
+        let own = |name: &str| HookEvent {
+            agent_type: Some("reviewer".into()),
+            ..event(name, None)
+        };
+        let of_kind = |name: &str, id: &str, kind: &str| HookEvent {
+            agent_type: Some(kind.into()),
+            ..agent_event(name, id)
+        };
+        let mut t = Tracker::new(t0);
+        t.on_hook(&own("UserPromptSubmit"), t0);
+        assert_eq!(t.agents(), 0);
+        let listing = HookEvent {
+            subagents: Some(vec!["task-1".into()]),
+            ..own("Stop")
+        };
+        t.on_hook(&listing, t0);
+        assert_eq!(t.agents(), 1);
+        // Claude Code's own helper stops after the turn, under the
+        // session's kind of agent: it is not the subagent that was listed.
+        t.on_hook(&of_kind("SubagentStop", "helper", "reviewer"), t0);
+        assert_eq!(t.agents(), 1);
+        // A subagent of another kind stopping is.
+        t.on_hook(&of_kind("SubagentStop", "s", "general-purpose"), t0);
+        assert_eq!(t.agents(), 0);
+        // And a subagent of the session's own kind is still counted from
+        // its start to its stop.
+        t.on_hook(&of_kind("SubagentStart", "r", "reviewer"), t0);
+        assert_eq!(t.agents(), 1);
+        t.on_hook(&of_kind("SubagentStop", "r", "reviewer"), t0);
+        assert_eq!(t.agents(), 0);
+    }
+
+    #[test]
+    fn a_subagent_never_seen_to_stop_is_forgotten() {
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "quiet"), t0);
+        t.on_hook(&agent_event("SubagentStart", "busy"), t0);
+        assert_eq!(t.agents_expiry(), Some(t0 + AGENT_SILENCE));
+        // One of them goes on being heard from; the other was killed, and
+        // nothing says so.
+        t.on_hook(&agent_event("PreToolUse", "busy"), t0 + 10 * minute);
+        assert!(!t.expire_agents(t0 + AGENT_SILENCE - Duration::from_secs(1)));
+        assert_eq!(t.agents(), 2);
+        assert!(t.expire_agents(t0 + AGENT_SILENCE));
+        assert_eq!(t.agents(), 1);
+        assert_eq!(t.agents_expiry(), Some(t0 + 10 * minute + AGENT_SILENCE));
+        // The next event does the forgetting too, whatever it is.
+        t.on_hook(&event("UserPromptSubmit", None), t0 + 40 * minute);
+        assert_eq!(t.agents(), 0);
+        // Forgotten is not gone for good: if it speaks again, it is back.
+        t.on_hook(&agent_event("PreToolUse", "quiet"), t0 + 41 * minute);
+        assert_eq!(t.agents(), 1);
+
+        // Events from a session on another machine come with their age:
+        // one from long ago is not word of a subagent running now.
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "old"), t0);
+        assert_eq!(t.agents(), 1);
+        assert!(t.expire_agents(t0 + 60 * minute));
+        // And pretending time has passed ages subagents with the rest.
+        t.on_hook(&agent_event("SubagentStart", "new"), t0 + 60 * minute);
+        t.backdate(AGENT_SILENCE);
+        assert!(t.expire_agents(t0 + 60 * minute));
+        assert_eq!(t.agents(), 0);
+    }
+
+    #[test]
+    fn the_end_of_a_turn_says_which_subagents_are_left() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        for id in ["a", "b", "waited-for"] {
+            t.on_hook(&agent_event("SubagentStart", id), t0);
+        }
+        assert_eq!(t.agents(), 3);
+        // The list confirms two; the third ran in the foreground and was
+        // interrupted, which nothing reported.
+        t.on_hook(&stop_listing(&["a", "b"]), t0);
+        assert_eq!(t.agents(), 2);
+        // The ids are the subagents' own: each still stops by its own.
+        t.on_hook(&agent_event("SubagentStop", "a"), t0);
+        assert_eq!(t.agents(), 1);
+        // A list can raise the count: one whose start was never seen.
+        t.on_hook(&stop_listing(&["b", "unseen"]), t0);
+        assert_eq!(t.agents(), 2);
+        t.on_hook(&agent_event("PreToolUse", "unseen"), t0);
+        assert_eq!(t.agents(), 2);
+        t.on_hook(&agent_event("SubagentStop", "unseen"), t0);
+        assert_eq!(t.agents(), 1);
+        // No list at all (Claude Code could not make one) changes nothing.
+        t.on_hook(&event("Stop", None), t0);
+        assert_eq!(t.agents(), 1);
+        // A list with nothing in it is the end of them all.
+        t.on_hook(&stop_listing(&[]), t0);
+        assert_eq!(t.agents(), 0);
+    }
+
+    #[test]
+    fn a_list_keeps_those_it_names_from_being_forgotten() {
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "thinker"), t0);
+        // Silent for a long time, but each turn's end lists it as running.
+        t.on_hook(&stop_listing(&["thinker"]), t0 + 14 * minute);
+        assert!(!t.expire_agents(t0 + 20 * minute));
+        assert_eq!(t.agents(), 1);
+        assert_eq!(t.agents_expiry(), Some(t0 + 14 * minute + AGENT_SILENCE));
+        // Older word of it, arriving late, does not make that sooner.
+        t.on_hook(&agent_event("PreToolUse", "thinker"), t0 + 5 * minute);
+        assert_eq!(t.agents_expiry(), Some(t0 + 14 * minute + AGENT_SILENCE));
+    }
+
+    #[test]
+    fn a_list_made_mid_turn_only_confirms() {
+        let t0 = Instant::now();
+        let minute = Duration::from_secs(60);
+        let mut t = Tracker::new(t0);
+        for id in ["a", "b", "c"] {
+            t.on_hook(&agent_event("SubagentStart", id), t0);
+        }
+        // One stops while the turn goes on. The list that comes with it
+        // may still hold the one stopping, and need not hold those the
+        // turn is waiting for: it neither adds nor takes away.
+        let stopping = HookEvent {
+            subagents: Some(vec!["a".into(), "b".into(), "other".into()]),
+            ..agent_event("SubagentStop", "a")
+        };
+        t.on_hook(&stopping, t0 + 10 * minute);
+        assert_eq!(t.agents(), 2);
+        // But the one it names has been heard of.
+        assert!(t.expire_agents(t0 + AGENT_SILENCE));
+        assert_eq!(t.agents(), 1);
+        assert_eq!(t.agents_expiry(), Some(t0 + 10 * minute + AGENT_SILENCE));
+    }
+
+    #[test]
+    fn a_list_with_ids_of_its_own_is_trusted_for_the_count() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        // Three were seen to start; one of them has ended unreported.
+        for id in ["a", "b", "ended"] {
+            t.on_hook(&agent_event("SubagentStart", id), t0);
+        }
+        // The list names its tasks otherwise than the subagents name
+        // themselves: two are running, whichever they are. Not five, and
+        // not none.
+        t.on_hook(&stop_listing(&["task-1", "task-2"]), t0);
+        assert_eq!(t.agents(), 2);
+        // Their own events are about those two, not two more.
+        t.on_hook(&agent_event("PreToolUse", "a"), t0);
+        t.on_hook(&agent_event("PostToolUse", "a"), t0);
+        t.on_hook(&agent_event("PreToolUse", "b"), t0);
+        assert_eq!(t.agents(), 2);
+        // A new one starting is one more.
+        t.on_hook(&agent_event("SubagentStart", "c"), t0);
+        assert_eq!(t.agents(), 3);
+        for (id, left) in [("a", 2), ("b", 1), ("c", 0)] {
+            t.on_hook(&agent_event("SubagentStop", id), t0);
+            assert_eq!(t.agents(), left, "{id}");
+        }
+
+        // One stopping before it did anything else is one of those listed.
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        t.on_hook(&agent_event("SubagentStart", "b"), t0);
+        t.on_hook(&stop_listing(&["task-1", "task-2"]), t0);
+        t.on_hook(&agent_event("SubagentStop", "b"), t0);
+        assert_eq!(t.agents(), 1);
+        // Not so one of Claude Code's own helpers, which stop after every
+        // turn and were never counted.
+        let helper = HookEvent {
+            agent_type: Some(String::new()),
+            ..agent_event("SubagentStop", "helper")
+        };
+        t.on_hook(&helper, t0);
+        assert_eq!(t.agents(), 1);
+        // The next list is taken at its word again, and may name none or
+        // name some without any id.
+        t.on_hook(&stop_listing(&["task-1", "", ""]), t0);
+        assert_eq!(t.agents(), 3);
+        t.on_hook(&stop_listing(&[]), t0);
+        assert_eq!(t.agents(), 0);
+    }
+
+    #[test]
+    fn once_ids_are_seen_to_agree_they_are_matched_strictly() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        // The list names `a` as its events do, and one more.
+        t.on_hook(&stop_listing(&["a", "b"]), t0);
+        assert_eq!(t.agents(), 2);
+        // So a stop for some other id is not about `b`...
+        t.on_hook(&agent_event("SubagentStop", "stranger"), t0);
+        assert_eq!(t.agents(), 2);
+        // ...and work by some other id is a third subagent.
+        t.on_hook(&agent_event("PreToolUse", "c"), t0);
+        assert_eq!(t.agents(), 3);
+        t.on_hook(&agent_event("SubagentStop", "b"), t0);
+        t.on_hook(&agent_event("SubagentStop", "c"), t0);
+        assert_eq!(t.agents(), 1);
+
+        // Seen the other way round: listed first, heard from after.
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStop", "earlier"), t0);
+        t.on_hook(&stop_listing(&["x", "y"]), t0);
+        t.on_hook(&agent_event("PreToolUse", "x"), t0);
+        assert_eq!(t.agents(), 2);
+        t.on_hook(&agent_event("PreToolUse", "z"), t0);
+        assert_eq!(t.agents(), 3);
+    }
+
+    #[test]
+    fn a_new_conversation_has_no_subagents() {
+        let t0 = Instant::now();
+        let started = |source: &str| HookEvent {
+            source: Some(source.into()),
+            ..event("SessionStart", None)
+        };
+        for source in ["startup", "clear", "resume", "fork"] {
+            let mut t = Tracker::new(t0);
+            t.on_hook(&agent_event("SubagentStart", "a"), t0);
+            t.on_hook(&stop_listing(&["a", "b"]), t0);
+            assert_eq!(t.agents(), 2);
+            t.on_hook(&started(source), t0);
+            assert_eq!(t.agents(), 0, "{source}");
+        }
+        let mut t = Tracker::new(t0);
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        // Compaction leaves them running.
+        t.on_hook(&event("PreCompact", None), t0);
+        t.on_hook(&started("compact"), t0);
+        assert_eq!(t.agents(), 1);
+        // The session ending does not.
+        t.on_hook(&event("SessionEnd", None), t0);
+        assert_eq!(t.agents(), 0);
+    }
+
+    #[test]
+    fn subagents_that_are_not_reported_are_not_counted() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        let of_type = |name: &str, kind: &str| HookEvent {
+            agent_type: Some(kind.into()),
+            ..agent_event(name, "x")
+        };
+        t.on_hook(&agent_event("SubagentStop", "earlier"), t0);
+        // The subagent that fetches web pages is never seen to stop.
+        t.on_hook(&of_type("PreToolUse", "web-fetch"), t0);
+        t.on_hook(&of_type("PostToolUse", "web-fetch"), t0);
+        // Claude Code's own helpers name no kind of agent.
+        t.on_hook(&of_type("PreToolUse", ""), t0);
+        assert_eq!(t.agents(), 0);
+        // A subagent that just does not say what kind it is is counted.
+        let unnamed = HookEvent {
+            agent_type: None,
+            ..agent_event("PreToolUse", "y")
+        };
+        t.on_hook(&unnamed, t0);
+        assert_eq!(t.agents(), 1);
+    }
+
+    #[test]
+    fn a_flood_of_subagents_is_bounded() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        for n in 0..10_000 {
+            t.on_hook(&agent_event("SubagentStart", &format!("agent-{n}")), t0);
+        }
+        assert_eq!(t.agents(), MAX_AGENTS);
+        // Those counted still stop; those that were not are not missed.
+        t.on_hook(&agent_event("SubagentStop", "agent-0"), t0);
+        t.on_hook(&agent_event("SubagentStop", "agent-9999"), t0);
+        assert_eq!(t.agents(), MAX_AGENTS - 1);
+        let ids: Vec<String> = (0..10_000).map(|n| format!("task-{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        t.on_hook(&stop_listing(&ids), t0);
+        assert_eq!(t.agents(), MAX_AGENTS);
+        // The same id over and over is one subagent.
+        t.on_hook(&stop_listing(&[]), t0);
+        for _ in 0..1000 {
+            t.on_hook(&agent_event("SubagentStart", "again"), t0);
+            t.on_hook(&agent_event("PreToolUse", "again"), t0);
+        }
+        assert_eq!(t.agents(), 1);
+    }
+
+    /// Many made-up sessions: subagents start, work and stop at random,
+    /// some waited for by the main turn and some not, and now and then the
+    /// turn ends. `lossy` loses one event in five on the way. `same_ids`
+    /// is whether the list at the end of a turn names subagents as their
+    /// own events do. `check` is given the tracker, how many subagents
+    /// are really running, and whether a turn has just ended.
+    fn made_up_sessions(same_ids: bool, lossy: bool, check: impl Fn(&Tracker, usize, bool)) {
+        let t0 = Instant::now();
+        for seed in 0..200u64 {
+            let mut state = seed * 2 + 1;
+            let mut random = |below: usize| {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (state >> 33) as usize % below
+            };
+            let mut t = Tracker::new(t0);
+            // Running subagents: their number, and whether waited for.
+            let mut running: Vec<(usize, bool)> = Vec::new();
+            let mut started = 0;
+            for _ in 0..300 {
+                // What this step sends: one subagent's event, which may be
+                // lost on the way.
+                let send = |t: &mut Tracker, name: &str, id: usize, lost: bool| {
+                    if !lost {
+                        t.on_hook(&agent_event(name, &id.to_string()), t0);
+                    }
+                };
+                let pick = random(running.len().max(1));
+                let lost = lossy && random(5) == 0;
+                let mut ended = false;
+                match random(8) {
+                    0 | 1 if running.len() < 12 => {
+                        started += 1;
+                        running.push((started, random(3) == 0));
+                        send(&mut t, "SubagentStart", started, lost);
+                    }
+                    2 | 3 if !running.is_empty() => {
+                        let (id, _) = running.remove(pick);
+                        send(&mut t, "SubagentStop", id, lost);
+                    }
+                    4 => {
+                        // The turn ends: what it waited for has finished.
+                        for (id, _) in running.iter().filter(|(_, waited)| *waited) {
+                            send(&mut t, "SubagentStop", *id, lossy && random(5) == 0);
+                        }
+                        running.retain(|(_, waited)| !waited);
+                        let ids: Vec<String> = running
+                            .iter()
+                            .map(|(id, _)| match same_ids {
+                                true => id.to_string(),
+                                false => format!("task-{id}"),
+                            })
+                            .collect();
+                        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                        // The word that a turn ended always arrives here:
+                        // it is what puts right whatever was lost.
+                        t.on_hook(&stop_listing(&ids), t0);
+                        ended = true;
+                    }
+                    _ if !running.is_empty() => send(&mut t, "PostToolUse", running[pick].0, lost),
+                    _ => {}
+                }
+                assert!(t.agents() <= MAX_AGENTS);
+                check(&t, running.len(), ended);
+            }
+        }
+    }
+
+    #[test]
+    fn the_count_is_right_whenever_every_event_arrives() {
+        for same_ids in [true, false] {
+            made_up_sessions(same_ids, false, |t, running, _| {
+                assert_eq!(t.agents(), running, "same ids: {same_ids}");
+            });
+        }
+    }
+
+    #[test]
+    fn the_count_is_put_right_at_the_end_of_each_turn_whatever_was_lost() {
+        for same_ids in [true, false] {
+            made_up_sessions(same_ids, true, |t, running, ended| {
+                if ended {
+                    assert_eq!(t.agents(), running, "same ids: {same_ids}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn subagents_change_nothing_about_the_status() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        // Before the session has said anything of itself.
+        assert!(!t.on_hook(&agent_event("SubagentStart", "a"), t0));
+        assert!(!t.on_hook(&agent_event("SubagentStop", "a"), t0));
+        assert_eq!(t.status(), Status::Unknown);
+
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        assert!(!t.on_hook(&agent_event("SubagentStart", "a"), t0));
+        assert!(!t.on_hook(&agent_event("SubagentStart", "b"), t0));
+        assert_eq!(t.status(), Status::Working);
+        assert_eq!(t.glow(t0, 0.0).color, ORANGE);
+        assert!(!t.waiting_on_agents());
+
+        // The turn ends with both still running: the user's turn, as ever.
+        assert!(t.on_hook(&stop_listing(&["a", "b"]), t0));
+        assert_eq!(t.status(), Status::Awaiting);
+        assert_eq!(t.rank(t0), 0);
+        assert_eq!(t.glow_expiry(), Some(t0 + AWAITING_GLOW));
+        let later = t0 + Duration::from_secs(60);
+        for change in [
+            agent_event("PreToolUse", "a"),
+            agent_event("PostToolUse", "a"),
+            agent_event("SubagentStart", "c"),
+            agent_event("SubagentStop", "a"),
+            agent_event("SubagentStop", "b"),
+            agent_event("SubagentStop", "c"),
+        ] {
+            assert!(!t.on_hook(&change, later), "{}", change.name);
+            assert_eq!(t.status(), Status::Awaiting);
+        }
+        // Nor have they restarted the clock on the wait.
+        assert_eq!(t.since(), t0);
+        assert_eq!(t.glow_expiry(), Some(t0 + AWAITING_GLOW));
+        // The main loop taking up again, when they report, is work.
+        t.on_hook(&tool_event("PreToolUse", "Read", false), later);
+        assert_eq!(t.status(), Status::Working);
+    }
+
+    #[test]
+    fn waiting_with_subagents_at_work_does_not_look_like_waiting() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&agent_event("SubagentStart", "a"), t0);
+        // Working: orange all over, subagents or no.
+        let working = t.glow(t0, 0.0);
+        assert_eq!((working.color, working.edge), (ORANGE, ORANGE));
+
+        t.on_hook(&stop_listing(&["a"]), t0);
+        assert!(t.waiting_on_agents());
+        let glow = t.glow(t0, 0.0);
+        // Green still, since it can be answered, but dimmer than the pulse
+        // ever gets, steady, and with the edge of a session at work.
+        assert_eq!((glow.color, glow.edge), (GREEN, ORANGE));
+        assert!(!glow.animated);
+        assert!(glow.intensity < 0.62);
+        assert_eq!(glow.intensity, t.glow(t0, 0.45).intensity);
+        // It counts down like any other.
+        let halfway = t0 + AWAITING_GLOW / 2;
+        assert!((t.glow(halfway, 0.0).progress - 0.5).abs() < 1e-3);
+        assert_eq!(t.rank(halfway), 0);
+        assert_eq!(t.glow(t0 + AWAITING_GLOW * 2, 0.0), Glow::NONE);
+
+        // A subagent asking permission is a question for the user: that
+        // is waiting, whatever else is running.
+        t.on_hook(&agent_event("PermissionRequest", "a"), t0);
+        assert!(t.asking() && !t.waiting_on_agents());
+        let asking = t.glow(t0, 0.0);
+        assert_eq!((asking.color, asking.edge), (GREEN, GREEN));
+        assert!(asking.animated);
+        // Turned down: back to waiting on the subagent.
+        t.on_user_key(UserKey::Cancel, t0);
+        assert!(t.waiting_on_agents());
+
+        // The last of them done: plain waiting.
+        t.on_hook(&agent_event("SubagentStop", "a"), t0);
+        assert!(!t.waiting_on_agents());
+        let plain = t.glow(t0, 0.0);
+        assert_eq!((plain.color, plain.edge), (GREEN, GREEN));
+        assert!(plain.animated);
     }
 
     fn metrics() -> CellMetrics {

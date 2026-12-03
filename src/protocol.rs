@@ -50,8 +50,18 @@ pub const HOOK_FIELDS: &[&str] = &[
     "tool_name",
     "source",
     "agent_id",
+    "agent_type",
     "session_id",
 ];
+
+/// The longest id of a subagent that is kept, in characters, and the most
+/// running subagents taken from one list of background tasks. What a hook
+/// says is cut to these wherever it is read: a session on another machine
+/// can send anything.
+pub const AGENT_ID_MAX: usize = 64;
+pub const AGENT_TASKS_MAX: usize = 64;
+/// How far into a list of background tasks to look for them.
+const TASKS_READ_MAX: usize = 1024;
 
 /// The name under which a status-line update travels with the hook events.
 pub const STATUS_EVENT: &str = "StatusLine";
@@ -281,6 +291,8 @@ pub const HOOK_EVENTS: &[&str] = &[
     "Stop",
     "StopFailure",
     "PreCompact",
+    "SubagentStart",
+    "SubagentStop",
 ];
 
 /// Reduce the JSON Claude Code gives a status-line command to what the app
@@ -822,11 +834,85 @@ pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
         return None;
     };
     session_started(&full);
-    let slim: serde_json::Map<String, Value> = HOOK_FIELDS
+    let mut slim: serde_json::Map<String, Value> = HOOK_FIELDS
         .iter()
         .filter_map(|name| full.get(*name).map(|v| ((*name).to_owned(), v.clone())))
         .collect();
+    // Of the background tasks, only the subagents still running, and only
+    // their ids: the list can be long, and each task carries a description.
+    if let Some(running) = running_subagents(&full) {
+        let tasks: Vec<Value> = running
+            .iter()
+            .map(|id| json!({ "id": id, "type": SUBAGENT_TASK }))
+            .collect();
+        slim.insert(BACKGROUND_TASKS.into(), Value::Array(tasks));
+    }
     Some(Value::Object(slim).to_string())
+}
+
+/// The field of a `Stop` or `SubagentStop` hook that lists what the session
+/// still has running in the background, and what a subagent is called there.
+const BACKGROUND_TASKS: &str = "background_tasks";
+const SUBAGENT_TASK: &str = "subagent";
+/// What a listed task's status may say if it is over. Claude Code documents
+/// only `running`, so these are guesses at the words it would use.
+const TASK_OVER: [&str; 14] = [
+    "completed",
+    "complete",
+    "done",
+    "finished",
+    "succeeded",
+    "failed",
+    "error",
+    "killed",
+    "cancelled",
+    "canceled",
+    "stopped",
+    "interrupted",
+    "aborted",
+    "timeout",
+];
+/// A kind of subagent whose start and end Claude Code does not report to
+/// hooks like ours (it fetches a web page, and is waited for). Its tool
+/// calls are no reason to start counting it, and nor is its being listed:
+/// it would never be seen to end.
+pub const UNREPORTED_AGENT: &str = "web-fetch";
+
+/// A subagent's id or kind as it is kept: no longer than [`AGENT_ID_MAX`].
+pub fn clip_agent_id(id: &str) -> String {
+    id.chars().take(AGENT_ID_MAX).collect()
+}
+
+/// The subagents a hook's list of background tasks shows as still running,
+/// by id (empty for one listed without). `None` if the hook has no such
+/// list, which is not the same as a list with no subagents in it. Reads a
+/// hook's own JSON and what [`slim_hook_payload`] makes of it alike.
+pub fn running_subagents(payload: &serde_json::Map<String, Value>) -> Option<Vec<String>> {
+    let tasks = payload.get(BACKGROUND_TASKS)?.as_array()?;
+    let text = |task: &Value, name: &str| -> String {
+        let value = task.get(name).and_then(Value::as_str).unwrap_or("");
+        clip_agent_id(value)
+    };
+    let mut running: Vec<String> = Vec::new();
+    for task in tasks.iter().take(TASKS_READ_MAX) {
+        // The list is of tasks in flight; one that says it is over all the
+        // same is not counted.
+        let over = TASK_OVER.contains(&text(task, "status").to_ascii_lowercase().as_str());
+        let unreported = text(task, "agent_type") == UNREPORTED_AGENT;
+        if !text(task, "type").eq_ignore_ascii_case(SUBAGENT_TASK) || over || unreported {
+            continue;
+        }
+        let id = text(task, "id");
+        // One subagent is not counted twice for being listed twice.
+        if !id.is_empty() && running.contains(&id) {
+            continue;
+        }
+        running.push(id);
+        if running.len() == AGENT_TASKS_MAX {
+            break;
+        }
+    }
+    Some(running)
 }
 
 /// What to run in a session on another machine. Sent once, when the session
@@ -1000,6 +1086,116 @@ mod tests {
         assert!(slim.len() < 100);
         assert!(slim.contains("PermissionRequest") && slim.contains("Write"));
         assert_eq!(slim_hook_payload(b"not json"), None);
+    }
+
+    #[test]
+    fn subagent_hooks_are_subscribed_to() {
+        let settings: Value = serde_json::from_str(&hook_settings("h", "s")).unwrap();
+        for event in ["SubagentStart", "SubagentStop"] {
+            assert_eq!(settings["hooks"][event][0]["hooks"][0]["command"], "h");
+        }
+    }
+
+    fn object(text: &str) -> serde_json::Map<String, Value> {
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn a_slimmed_payload_keeps_who_and_which_subagents_are_running() {
+        let full = format!(
+            r#"{{"hook_event_name":"SubagentStop","agent_id":"a1","agent_type":"Explore",
+                "last_assistant_message":"{}","agent_transcript_path":"/somewhere",
+                "background_tasks":[
+                  {{"id":"t1","type":"subagent","status":"running","description":"{}","agent_type":"Explore"}},
+                  {{"id":"t2","type":"shell","status":"running","command":"tail -f log"}},
+                  {{"id":"t3","type":"subagent","status":"completed"}},
+                  {{"id":"t4","type":"Subagent"}}
+                ],"session_crons":[{{"id":"c1","prompt":"check"}}]}}"#,
+            "x".repeat(50_000),
+            "y".repeat(1000),
+        );
+        let slim = slim_hook_payload(full.as_bytes()).unwrap();
+        assert!(slim.len() < 300, "{}", slim.len());
+        let slim = object(&slim);
+        assert_eq!(slim["agent_id"], "a1");
+        assert_eq!(slim["agent_type"], "Explore");
+        assert!(!slim.contains_key("last_assistant_message"));
+        assert!(!slim.contains_key("session_crons"));
+        // The same subagents are read from the slimmed list as from the
+        // whole one: those still running, whatever else is.
+        let running = vec!["t1".to_owned(), "t4".to_owned()];
+        assert_eq!(running_subagents(&object(&full)), Some(running.clone()));
+        assert_eq!(running_subagents(&slim), Some(running));
+    }
+
+    #[test]
+    fn no_list_of_tasks_is_not_an_empty_one() {
+        let none = object(r#"{"hook_event_name":"Stop"}"#);
+        assert_eq!(running_subagents(&none), None);
+        let slim = slim_hook_payload(br#"{"hook_event_name":"Stop"}"#).unwrap();
+        assert!(!slim.contains("background_tasks"));
+
+        let empty = br#"{"hook_event_name":"Stop","background_tasks":[]}"#;
+        let slim = object(&slim_hook_payload(empty).unwrap());
+        assert_eq!(running_subagents(&slim), Some(Vec::new()));
+        // Only other kinds of task: no subagents, which is still an answer.
+        let shells = object(r#"{"background_tasks":[{"id":"t1","type":"shell"}]}"#);
+        assert_eq!(running_subagents(&shells), Some(Vec::new()));
+        // Nor is a subagent that says it is over one that is running, nor
+        // the kind that is never seen to end.
+        let over = object(
+            r#"{"background_tasks":[
+                {"id":"a","type":"subagent","status":"Completed"},
+                {"id":"b","type":"subagent","status":"interrupted"},
+                {"id":"c","type":"subagent","status":"running","agent_type":"web-fetch"},
+                {"id":"d","type":"subagent","status":"running","agent_type":"Explore"},
+                {"id":"e","type":"subagent","status":"starting"},
+                {"id":"f","type":"subagent"}]}"#,
+        );
+        let left = ["d", "e", "f"].map(String::from).to_vec();
+        assert_eq!(running_subagents(&over), Some(left));
+        // Not a list at all: as good as absent.
+        for odd in [
+            r#"{"background_tasks":"all"}"#,
+            r#"{"background_tasks":{"id":"t"}}"#,
+            r#"{"background_tasks":null}"#,
+        ] {
+            assert_eq!(running_subagents(&object(odd)), None);
+            let slim = slim_hook_payload(odd.as_bytes()).unwrap();
+            assert!(!slim.contains("background_tasks"), "{slim}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_list_of_tasks_is_cut_down() {
+        // Far more subagents than any session runs, with ids far longer.
+        let tasks: Vec<Value> = (0..5000)
+            .map(|n| json!({ "id": format!("{n}-{}", "é".repeat(500)), "type": "subagent" }))
+            .collect();
+        let full = json!({ "hook_event_name": "Stop", "background_tasks": tasks }).to_string();
+        let slim = slim_hook_payload(full.as_bytes()).unwrap();
+        assert!(slim.len() < 16 * 1024, "{}", slim.len());
+        let running = running_subagents(&object(&slim)).unwrap();
+        assert_eq!(running.len(), AGENT_TASKS_MAX);
+        assert!(running.iter().all(|id| id.chars().count() == AGENT_ID_MAX));
+
+        // Entries that are not what they should be are passed over, or
+        // counted without an id; the same id twice is one subagent.
+        let odd = object(
+            r#"{"background_tasks":[7,null,"subagent",[],{"type":7},{"id":"a","type":"subagent"},
+                {"id":["a"],"type":"subagent","status":3},{"id":"a","type":"subagent"},
+                {"type":"subagent"},{"type":"subagent"}]}"#,
+        );
+        let ids = ["a", "", "", ""].map(str::to_owned).to_vec();
+        assert_eq!(running_subagents(&odd), Some(ids));
+
+        // A subagent behind a great many other tasks is not looked for
+        // for ever.
+        let mut tasks = vec![json!({ "type": "shell" }); TASKS_READ_MAX];
+        tasks.push(json!({ "id": "late", "type": "subagent" }));
+        let buried = json!({ "background_tasks": tasks });
+        let buried = buried.as_object().unwrap();
+        assert_eq!(running_subagents(buried), Some(Vec::new()));
     }
 
     #[test]

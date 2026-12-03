@@ -50,8 +50,9 @@ that.
   or the app is shut, and picks up exactly where it was when you come back.
   [Setting one up](#sessions-on-remote-macs) takes a few minutes.
 - **Shows who needs you.** A preview glows orange while Claude is working
-  and green when it is waiting for you. Cmd+J jumps to the session that has
-  waited longest.
+  and green when it is waiting for you, and says how many subagents the
+  session still has running. Cmd+J jumps to the session that has waited
+  longest.
 - **Counts down the prompt cache.** The green glow shrinks as the
   conversation's cache runs out, so you can tell which session to answer
   first.

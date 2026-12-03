@@ -17,7 +17,7 @@ use serde_json::json;
 use crate::{
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
-    protocol::STATUS_EVENT,
+    protocol::{self, STATUS_EVENT},
     session::{Key, KeyAction, KeyInput, Mods, MouseButton},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
@@ -94,6 +94,39 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
     })
 }
 
+/// The JSON Claude Code would give a hook for the step
+/// `hook:<session>:<event>[:<detail>]`. What the detail is depends on the
+/// event: a `Notification`'s type; for `Stop`, the ids of the subagents
+/// its list of background tasks shows as running, with commas between
+/// (`Stop:` is a list with none in it, `Stop` alone no list at all); for
+/// any other event, the id of the subagent it comes from, or for
+/// `SubagentStart` and `SubagentStop`, of the one that starts or stops.
+fn hook_payload(name: &str, detail: Option<&str>) -> String {
+    let mut payload = json!({ "hook_event_name": name });
+    match (name, detail) {
+        ("Notification", Some(kind)) => payload["notification_type"] = json!(kind),
+        ("Stop", Some(ids)) => {
+            let running: Vec<_> = ids
+                .split(',')
+                .filter(|id| !id.is_empty())
+                .map(|id| json!({ "id": id, "type": "subagent", "status": "running" }))
+                .collect();
+            // Something else in the background, which is no subagent.
+            let shell = json!({ "id": "sh", "type": "shell", "status": "running" });
+            payload["background_tasks"] = running.into_iter().chain([shell]).collect();
+        }
+        (_, Some(agent)) => {
+            payload["agent_id"] = json!(agent);
+            payload["agent_type"] = json!("general-purpose");
+            if name.ends_with("ToolUse") {
+                payload["tool_name"] = json!("Bash");
+            }
+        }
+        (_, None) => {}
+    }
+    payload.to_string()
+}
+
 pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Config) -> Result<()> {
     let instance = gpu::instance();
     let gpu = Gpu::new(&instance, None)?;
@@ -156,16 +189,16 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 }
             }
             "hook" => {
-                // hook:<session>:<event>[:<notification type>]
+                // hook:<session>:<event>[:<detail>]
                 let mut parts = arg.splitn(3, ':');
                 let session = parts.next().unwrap_or("").parse().context("hook session")?;
                 let name = parts.next().ok_or_else(|| anyhow!("hook needs an event"))?;
-                workspace.apply_hook(&HookEvent {
-                    session,
-                    name: name.to_owned(),
-                    notification_type: parts.next().map(str::to_owned),
-                    ..Default::default()
-                });
+                let payload = hook_payload(name, parts.next());
+                // By the way a real hook's word comes: cut down, then read.
+                let event = protocol::slim_hook_payload(payload.as_bytes())
+                    .and_then(|slim| HookEvent::from_payload(session, slim.as_bytes()))
+                    .ok_or_else(|| anyhow!("hook '{arg}' is no event"))?;
+                workspace.apply_hook(&event);
             }
             "age" => {
                 // age:<session>:<seconds> pretends the session entered its

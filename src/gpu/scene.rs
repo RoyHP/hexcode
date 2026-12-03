@@ -31,6 +31,7 @@ struct TileUniform {
     progress: f32,
     accent: f32,
     fill: [f32; 4],
+    accent_color: [f32; 4],
     icon: f32,
     _pad: [f32; 3],
 }
@@ -73,8 +74,10 @@ pub struct TileParams {
     pub shadow: f32,
     /// Fraction of the perimeter the glow and border tint still cover.
     pub progress: f32,
-    /// How strongly the border takes the glow colour, 0 to 1.
+    /// How strongly the border takes on a colour of its own, 0 to 1, and
+    /// that colour: the glow's, as a rule.
     pub accent: f32,
+    pub accent_color: [f32; 3],
     /// Buttons only: the symbol, and the colour behind it.
     pub icon: Icon,
     pub fill: [f32; 4],
@@ -100,6 +103,7 @@ impl TileParams {
             shadow: 0.0,
             progress: 1.0,
             accent: 0.0,
+            accent_color: [0.0; 3],
             icon: Icon::None,
             fill: [0.0; 4],
             clip: None,
@@ -368,6 +372,7 @@ impl Scene {
                 progress: p.progress,
                 accent: p.accent,
                 fill: p.fill,
+                accent_color: [p.accent_color[0], p.accent_color[1], p.accent_color[2], 0.0],
                 icon: match p.icon {
                     Icon::None => 0.0,
                     Icon::Plus => 1.0,
