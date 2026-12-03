@@ -341,18 +341,21 @@ Claude session in the middle of working, no command running in a shell, and
 nothing typed in the last half minute (click again to restart at once). Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 
-The new copy takes the old one's place in a single step, so there is never
-a moment with no app in Applications. The old copy is kept beside it under
-a hidden name until the new version has started, which then removes it.
-What each update did, and anything that went wrong, is written to
-`~/Library/Logs/HexCode/update.log`.
+The new copy is checked once more where it lies beside the app, and then
+the two change places in a single step, so that there is no moment with no
+app in Applications (on a disk that cannot do that, or when an update
+renames the app, it is done in two steps as before). The old copy is kept
+beside the new one under a hidden name until the new version has started,
+which then removes it. What each update did, and anything that went wrong,
+is written to `~/Library/Logs/HexCode/update.log`.
 
-If the tag says **update failed: macOS blocked it**, macOS's App Management
-protection refused to let the app be replaced. Either allow HexCode under
-System Settings > Privacy & Security > App Management and click the tag
-again, or download the new version from the releases page and drag it to
-Applications yourself. Nothing is changed by an update that fails: the
-version you have carries on.
+If the tag says **update failed: macOS blocked it**, macOS refused to let
+the app be replaced, most likely through its App Management protection.
+Either allow HexCode under System Settings > Privacy & Security > App
+Management and click the tag again (the app may need restarting first), or
+download the new version from the releases page and drag it to Applications
+yourself. An update that fails leaves the version you have in place and
+running; the log says which step failed.
 
 ### "HexCode was prevented from modifying apps on your Mac"
 
