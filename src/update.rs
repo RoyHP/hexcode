@@ -539,13 +539,20 @@ pub fn relaunch(app: &Path) -> Result<(), String> {
 while kill -0 "$1" 2>/dev/null && [ "$n" -lt 300 ]; do sleep 0.2; n=$((n + 1)); done
 sleep 0.5
 for try in 1 2 3 4 5; do
-  /usr/bin/open "$2" && exit 0
+  # (A copy that would not go must not be taken for the new one.)
+  if kill -0 "$1" 2>/dev/null; then
+    /usr/bin/open -n "$2" && exit 0
+  else
+    /usr/bin/open "$2" && exit 0
+  fi
   sleep 1
-done"#;
+done
+[ -n "$3" ] && echo "the new copy could not be started: open it from Applications" >> "$3""#;
     Command::new("/bin/sh")
         .args(["-c", script, "sh"])
         .arg(std::process::id().to_string())
         .arg(app)
+        .arg(log_file().filter(|_| !cfg!(test)).unwrap_or_default())
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -608,10 +615,15 @@ pub fn sweep(bundle: &Path) -> Vec<(PathBuf, Result<(), String>)> {
     };
     // What could not be removed before is not tried at every start.
     let given_up = given_up();
-    let before = given_up
+    // (Each with the version that gave up on it: a later one tries again.)
+    let mut before: String = given_up
         .as_ref()
         .and_then(|list| fs::read_to_string(list).ok())
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with(&format!("{VERSION}\t")))
+        .map(|line| format!("{line}\n"))
+        .collect();
     let mut swept = Vec::new();
     for entry in entries.flatten() {
         let file_name = entry.file_name();
@@ -631,7 +643,10 @@ pub fn sweep(bundle: &Path) -> Vec<(PathBuf, Result<(), String>)> {
             || BUNDLE_ID
                 .filter(|id| !id.is_empty())
                 .is_some_and(|id| bundle_id(&path).as_deref() == Some(id));
-        let tried = before.lines().any(|line| Path::new(line) == path);
+        let tried = before
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .any(|(_, tried)| Path::new(tried) == path);
         if gone && ours && !tried && path != bundle && path.is_dir() {
             let removed = fs::remove_dir_all(&path).map_err(|e| e.to_string());
             if removed.is_err()
@@ -640,7 +655,8 @@ pub fn sweep(bundle: &Path) -> Vec<(PathBuf, Result<(), String>)> {
                 if let Some(dir) = list.parent() {
                     let _ = fs::create_dir_all(dir);
                 }
-                let _ = fs::write(list, format!("{before}{}\n", path.display()));
+                before.push_str(&format!("{VERSION}\t{}\n", path.display()));
+                let _ = fs::write(list, &before);
             }
             swept.push((path, removed));
         }
@@ -1020,6 +1036,11 @@ impl Updater {
             }
             Err(problem) => {
                 log::warn!("update to {} failed: {problem}", found.version);
+                // What was downloaded is not kept: another try fetches it
+                // again.
+                if let Ok(work) = work_dir() {
+                    let _ = fs::remove_dir_all(work);
+                }
                 note(&format!(
                     "installing version {} failed: {problem}",
                     found.version

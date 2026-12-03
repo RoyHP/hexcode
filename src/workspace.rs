@@ -1757,13 +1757,11 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Whether a session's event ended a turn: it was working, and now waits
-/// for the user with no question open.
-fn ended_turn(was: Status, tracker: &Tracker) -> bool {
-    was == Status::Working
-        && tracker.status() == Status::Awaiting
-        && !tracker.asking()
-        && !tracker.waiting_on_agents()
+/// Whether a session's event ended its work: it was busy (in a turn of its
+/// own, or waiting for its subagents), and now waits for the user with no
+/// question open.
+fn ended_turn(was_busy: bool, tracker: &Tracker) -> bool {
+    was_busy && tracker.status() == Status::Awaiting && !tracker.asking() && !tracker.busy()
 }
 
 /// What the pointer is over.
@@ -2569,7 +2567,7 @@ impl Workspace {
         let Some(slot) = self.slots.iter_mut().find(|s| s.session.id == session) else {
             return false;
         };
-        let was = slot.tracker.status();
+        let was = slot.tracker.busy();
         let (dirty, seen) = take_event(slot, &mut self.usage, event, at);
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
@@ -2630,7 +2628,7 @@ impl Workspace {
             for (age, payload) in result.hooks {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
-                    let was = slot.tracker.status();
+                    let was = slot.tracker.busy();
                     let (dirty, seen) = take_event(slot, &mut self.usage, &event, at);
                     ended |= ended_turn(was, &slot.tracker);
                     self.state_dirty |= dirty;
@@ -3665,12 +3663,7 @@ impl Workspace {
         (0..self.stack.len())
             .filter(|&index| self.edge_beyond(index) == Some(edge))
             .filter_map(|index| {
-                let tracker = &self.slot(self.stack[index])?.tracker;
-                // One whose subagents work on is at work, not waiting.
-                let rank = match tracker.rank(now) {
-                    0 if tracker.waiting_on_agents() => 1,
-                    rank => rank,
-                };
+                let rank = self.slot(self.stack[index])?.tracker.rank(now);
                 (rank < 2).then_some((index, rank))
             })
             .collect()
@@ -5205,9 +5198,7 @@ impl Workspace {
     fn pet_world(&self, now: Instant) -> pet::World {
         let live = || self.slots.iter().filter(|slot| !slot.exited);
         // A session whose subagents work on is at work, not waiting.
-        let working = |slot: &&Slot| {
-            slot.tracker.status() == Status::Working || slot.tracker.waiting_on_agents()
-        };
+        let working = |slot: &&Slot| slot.tracker.busy();
         let waiting = |slot: &&Slot| {
             slot.tracker.status() == Status::Awaiting && !slot.tracker.waiting_on_agents()
         };
@@ -6808,7 +6799,8 @@ impl Workspace {
                     && if slot.is_claude() {
                         // In the middle of a turn, or of a question that
                         // belongs to one.
-                        slot.tracker.status() == Status::Working || slot.tracker.asking()
+                        // (Or its subagents are, which would be ended too.)
+                        slot.tracker.busy() || slot.tracker.asking()
                     } else {
                         // A command given on the command line is not
                         // remembered: restarting would lose it outright.

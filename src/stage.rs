@@ -553,11 +553,20 @@ impl Tracker {
     /// is working, 2 is neither.
     pub fn rank(&self, now: Instant) -> u8 {
         match self.status {
+            // One whose subagents work on is at work, for as long as they
+            // do: it will carry on by itself.
+            Status::Awaiting if self.waiting_on_agents() => 1,
             // A question left open is waited on however long it has been.
             Status::Awaiting if self.prompt.is_some() || self.awaiting_fresh(now) => 0,
             Status::Working => 1,
             _ => 2,
         }
+    }
+
+    /// Whether work is going on in the session: its own turn, or that of
+    /// subagents it is waiting for.
+    pub fn busy(&self) -> bool {
+        self.status == Status::Working || self.waiting_on_agents()
     }
 
     /// When this session entered its current status: the one that has
@@ -1882,10 +1891,12 @@ mod tests {
         assert_eq!(t.glow(t0, 0.0).color, ORANGE);
         assert!(!t.waiting_on_agents());
 
-        // The turn ends with both still running: the user's turn, as ever.
+        // The turn ends with both still running: the user's turn, as ever,
+        // though it counts as at work while they are.
         assert!(t.on_hook(&stop_listing(&["a", "b"]), t0));
         assert_eq!(t.status(), Status::Awaiting);
-        assert_eq!(t.rank(t0), 0);
+        assert_eq!(t.rank(t0), 1);
+        assert!(t.busy());
         assert_eq!(t.glow_expiry(), Some(t0 + AWAITING_GLOW));
         let later = t0 + Duration::from_secs(60);
         for change in [
@@ -1929,8 +1940,10 @@ mod tests {
         // It counts down like any other.
         let halfway = t0 + AWAITING_GLOW / 2;
         assert!((t.glow(halfway, 0.0).progress - 0.5).abs() < 1e-3);
-        assert_eq!(t.rank(halfway), 0);
+        assert_eq!(t.rank(halfway), 1);
         assert_eq!(t.glow(t0 + AWAITING_GLOW * 2, 0.0), Glow::NONE);
+        // It is at work for as long as they are, glow or no glow.
+        assert_eq!(t.rank(t0 + AWAITING_GLOW * 2), 1);
 
         // A subagent asking permission is a question for the user: that
         // is waiting, whatever else is running.

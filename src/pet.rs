@@ -502,6 +502,9 @@ impl Pet {
     /// needs to be drawn.
     pub fn tick(&mut self, now: Instant, room: Option<Room>) -> Option<Instant> {
         let Some(room) = room else {
+            // What it was saying is not kept for later: by then it is
+            // about something long past.
+            self.dismiss();
             self.last = None;
             return None;
         };
@@ -1566,8 +1569,11 @@ mod tests {
     fn it_stands_still_while_not_shown() {
         let mut life = Life::new(9);
         life.run(Duration::from_secs(2), Some(ROOM), |_, _| {});
-        let before = (life.pet.clock, life.pet.look().frame, life.pet.clip);
+        // (What it was saying goes when it stops being shown.)
+        assert!(life.pet.look().bubble.is_some());
         assert_eq!(life.pet.tick(life.now, None), None);
+        assert!(life.pet.look().bubble.is_none());
+        let before = (life.pet.clock, life.pet.look().frame, life.pet.clip);
         life.now += Duration::from_secs(600);
         assert_eq!(life.pet.tick(life.now, None), None);
         assert_eq!(
