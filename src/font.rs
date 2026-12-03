@@ -101,12 +101,67 @@ pub struct Fonts {
     system: FontSystem,
     swash: SwashCache,
     family: String,
+    faces: Faces,
     size_px: f32,
     metrics: CellMetrics,
     buffer: Buffer,
     /// Text-presentation fallback family per character (`None` = no plain
     /// font has it).
     symbol_fonts: HashMap<char, Option<&'static str>>,
+}
+
+/// Which faces a family has besides the regular one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Faces {
+    bold: bool,
+    italic: bool,
+    bold_italic: bool,
+}
+
+impl Faces {
+    /// The face to draw bold or italic text with: the one asked for if the
+    /// family has it, and otherwise the nearest it has (bold before
+    /// italic), down to the regular one.
+    fn nearest(self, bold: bool, italic: bool) -> (bool, bool) {
+        match (bold, italic) {
+            (true, true) if self.bold_italic => (true, true),
+            (true, true) if self.bold => (true, false),
+            (true, true) => (false, self.italic),
+            (true, false) => (self.bold, false),
+            (false, true) => (false, self.italic),
+            (false, false) => (false, false),
+        }
+    }
+}
+
+/// The glyph a family gives for a letter in one of its faces, if the
+/// family has that face and the letter in it: none if the letter came out
+/// of some other font, as it does when the family has no such face.
+fn own_glyph(
+    system: &mut FontSystem,
+    buffer: &mut Buffer,
+    family: &str,
+    bold: bool,
+    italic: bool,
+) -> Option<cosmic_text::LayoutGlyph> {
+    let mut attrs = Attrs::new().family(Family::Name(family));
+    if bold {
+        attrs = attrs.weight(Weight::BOLD);
+    }
+    if italic {
+        attrs = attrs.style(Style::Italic);
+    }
+    buffer.set_text("M", &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(system, false);
+    let glyph = buffer
+        .layout_runs()
+        .next()
+        .and_then(|run| run.glyphs.first().cloned())?;
+    let face = system.db().face(glyph.font_id)?;
+    face.families
+        .iter()
+        .any(|(name, _)| name == family)
+        .then_some(glyph)
 }
 
 impl Fonts {
@@ -121,29 +176,41 @@ impl Fonts {
     /// pixels.
     pub fn new(preferred: &[&str], size_px: f32) -> Result<Self> {
         let mut system = FontSystem::new();
-        let family = preferred
+        let mut buffer = Buffer::new(&mut system, Metrics::new(size_px, size_px * 2.0));
+        // The first family wanted that is installed and has letters of its
+        // own. It goes by the name the font itself has: asked for in other
+        // capitals it is found all the same, but only its own spelling
+        // gets its glyphs. One with no regular face, or with symbols and
+        // no letters, would have every character drawn from some other
+        // font, of another width: it is passed over.
+        let mut found = None;
+        for name in preferred
             .iter()
             .copied()
             .chain(DEFAULT_FAMILIES.iter().copied())
-            .find(|name| {
-                system
-                    .db()
-                    .faces()
-                    .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
-            })
-            .ok_or_else(|| anyhow!("no usable monospace font found"))?
-            .to_owned();
+        {
+            let name = name.trim();
+            let own = system.db().faces().find_map(|face| {
+                let named = |(n, _): &(String, _)| n.eq_ignore_ascii_case(name);
+                face.families
+                    .iter()
+                    .find(|f| named(f))
+                    .map(|(n, _)| n.clone())
+            });
+            let Some(family) = own else { continue };
+            if let Some(glyph) = own_glyph(&mut system, &mut buffer, &family, false, false) {
+                found = Some((family, glyph));
+                break;
+            }
+        }
+        let (family, glyph) = found.ok_or_else(|| anyhow!("no usable monospace font found"))?;
+        // Bold and italic are drawn only with faces the family has: asked
+        // for a weight it lacks, the text would come from another font.
+        let bold = own_glyph(&mut system, &mut buffer, &family, true, false).is_some();
+        let italic = own_glyph(&mut system, &mut buffer, &family, false, true).is_some();
+        let bold_italic = own_glyph(&mut system, &mut buffer, &family, true, true).is_some();
 
         // Measure with the regular face: advance of 'M' and the line metrics.
-        let mut buffer = Buffer::new(&mut system, Metrics::new(size_px, size_px * 2.0));
-        let attrs = Attrs::new().family(Family::Name(&family));
-        buffer.set_text("M", &attrs, Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut system, false);
-        let glyph = buffer
-            .layout_runs()
-            .next()
-            .and_then(|run| run.glyphs.first().cloned())
-            .ok_or_else(|| anyhow!("font '{family}' has no glyph for 'M'"))?;
         let font = system
             .get_font(glyph.font_id, glyph.font_weight)
             .ok_or_else(|| anyhow!("font '{family}' could not be loaded"))?;
@@ -170,6 +237,11 @@ impl Fonts {
             system,
             swash: SwashCache::new(),
             family,
+            faces: Faces {
+                bold,
+                italic,
+                bold_italic,
+            },
             size_px,
             metrics,
             buffer,
@@ -204,7 +276,8 @@ impl Fonts {
     /// if nothing is visible.
     pub fn rasterize(&mut self, text: &str, bold: bool, italic: bool) -> Vec<RasterGlyph> {
         let family = self.family.clone();
-        let glyphs = self.rasterize_with(text, &family, bold, italic);
+        let (own_bold, own_italic) = self.faces.nearest(bold, italic);
+        let glyphs = self.rasterize_with(text, &family, own_bold, own_italic);
 
         // A lone text-presentation character that came back as a colour
         // bitmap was taken from the emoji font; look for a plain glyph.

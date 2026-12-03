@@ -217,16 +217,24 @@ pub struct Config {
     pub font_size: Option<f32>,
 }
 
-/// The font sizes there is any sense in, in points.
-pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 4.0..=200.0;
+/// The font sizes there is any sense in, in points. (The largest is far
+/// below what a panel can still be drawn at: a panel is a hundred cells
+/// across, and a picture can only be so wide.)
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 4.0..=72.0;
+
+/// A font size as it is used: one outside what there is sense in is the
+/// nearest that is in; one that is no size at all is none.
+fn font_size(size: f64) -> Option<f32> {
+    (size.is_finite() && size > 0.0)
+        .then(|| (size as f32).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()))
+}
 
 /// The font Ghostty is set to on this Mac, and its size: what the terminals
 /// here are drawn in unless told otherwise, so that the two look alike to
 /// someone who uses both. Either may be missing; both are when Ghostty has
 /// no settings file.
 ///
-/// Its files are read in the order it reads them, a later one having the
-/// last word: `config` and `config.ghostty` in `ghostty` under the XDG
+/// Its files are read in the order it reads them, as one: `config` and `config.ghostty` in `ghostty` under the XDG
 /// config folder, then the same two under Application Support. Files they
 /// include (`config-file`) are not followed.
 pub fn ghostty_font(home: &Path, xdg_config: Option<&Path>) -> (Option<String>, Option<f32>) {
@@ -247,13 +255,11 @@ pub fn ghostty_font(home: &Path, xdg_config: Option<&Path>) -> (Option<String>, 
 }
 
 /// Take the font and its size from the text of a Ghostty settings file,
-/// over what earlier files said. Of several `font-family` lines the first
-/// is the font and the rest stand in for characters it lacks; an empty one
-/// starts the list again.
+/// added to what earlier files said. Of all the `font-family` lines, in
+/// all the files, the first is the font and the rest stand in for
+/// characters it lacks; an empty one starts the list again. The last
+/// `font-size` is the size, and an empty one is Ghostty's own again.
 fn ghostty_settings(text: &str, found: &mut (Option<String>, Option<f32>)) {
-    // Within one file the first family counts, but any in this file
-    // replaces what an earlier file said.
-    let mut family_here = false;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('#') {
@@ -268,16 +274,11 @@ fn ghostty_settings(text: &str, found: &mut (Option<String>, Option<f32>)) {
             .and_then(|v| v.strip_suffix('"'))
             .unwrap_or(value);
         match key.trim() {
-            "font-family" if value.is_empty() => {
-                found.0 = None;
-                family_here = false;
-            }
-            "font-family" if !family_here => {
-                found.0 = Some(value.to_owned());
-                family_here = true;
-            }
+            "font-family" if value.is_empty() => found.0 = None,
+            "font-family" if found.0.is_none() => found.0 = Some(value.to_owned()),
+            "font-size" if value.is_empty() => found.1 = None,
             "font-size" => {
-                if let Some(size) = value.parse().ok().filter(|size| FONT_SIZES.contains(size)) {
+                if let Some(size) = value.parse().ok().and_then(font_size) {
                     found.1 = Some(size);
                 }
             }
@@ -364,12 +365,13 @@ impl Config {
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
                 .filter_map(|m| text(m, "name"))
                 .collect(),
-            font: text(value, "font").filter(|name| !name.trim().is_empty()),
+            font: text(value, "font")
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty()),
             font_size: value
                 .get("font_size")
                 .and_then(Value::as_f64)
-                .map(|size| size as f32)
-                .filter(|size| FONT_SIZES.contains(size)),
+                .and_then(font_size),
         }
     }
 
@@ -694,18 +696,22 @@ mod tests {
     #[test]
     fn the_font_is_ghosttys_unless_the_settings_say() {
         // The settings' own: a name, and a size there is sense in.
-        let config = Config::from_json(&json!({ "font": "Monaco", "font_size": 14.5 }));
+        let config = Config::from_json(&json!({ "font": " Monaco ", "font_size": 14.5 }));
         assert_eq!(config.font.as_deref(), Some("Monaco"));
         assert_eq!(config.font_size, Some(14.5));
         for nothing in [
             json!({}),
             json!({ "font": "  ", "font_size": 0 }),
             json!({ "font": 12, "font_size": "big" }),
-            json!({ "font_size": 1000 }),
+            json!({ "font_size": -3 }),
         ] {
             let config = Config::from_json(&nothing);
             assert_eq!((config.font, config.font_size), (None, None), "{nothing}");
         }
+
+        // A size beyond what can be drawn is the nearest that can.
+        let size = |size: f64| Config::from_json(&json!({ "font_size": size })).font_size;
+        assert_eq!((size(1000.0), size(1.0)), (Some(72.0), Some(4.0)));
 
         // One of Ghostty's files: the first family is the font, the rest
         // stand in for what it lacks.
@@ -731,6 +737,8 @@ mod tests {
             read("font-size = huge\nfont-size = 0\nkeybind = a=b\n"),
             (None, None)
         );
+        assert_eq!(read("font-size = 15\nfont-size =\n"), (None, None));
+        assert_eq!(read("font-size = 500\n"), (None, Some(72.0)));
 
         // Its files in the order it reads them: the later has the last
         // word on what it speaks of, and on nothing else.
@@ -746,7 +754,17 @@ mod tests {
             ghostty_font(&home, None),
             (Some("First".to_owned()), Some(12.0))
         );
-        fs::write(support.join("config.ghostty"), "font-family = Last\n").unwrap();
+        // A family named in a later file stands in for what the first
+        // lacks, as it would later in the same file; a size there is the
+        // size.
+        let later = support.join("config.ghostty");
+        fs::write(&later, "font-family = Later\nfont-size = 15\n").unwrap();
+        assert_eq!(
+            ghostty_font(&home, None),
+            (Some("First".to_owned()), Some(15.0))
+        );
+        // Unless the list is started again there.
+        fs::write(&later, "font-family =\nfont-family = Last\n").unwrap();
         assert_eq!(
             ghostty_font(&home, None),
             (Some("Last".to_owned()), Some(12.0))

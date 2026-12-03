@@ -198,7 +198,7 @@ fn main() -> Result<()> {
             "--font-size" => {
                 let size: f32 = value("--font-size")?.parse().context("--font-size")?;
                 if !config::FONT_SIZES.contains(&size) {
-                    bail!("--font-size must be between 4 and 200");
+                    bail!("--font-size must be between 4 and 72");
                 }
                 options.font_size = Some(size);
             }

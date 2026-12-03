@@ -1093,12 +1093,19 @@ fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
     if !hat {
         return drawn;
     }
-    let Some((top, shift)) = head(frame) else {
+    let Some(Head {
+        top,
+        shift,
+        first,
+        last,
+    }) = head(frame)
+    else {
         return drawn;
     };
-    // Above the head the hat is behind whatever the frame has there (a
-    // heart, a "!", an arm thrown up); on the head it is in front.
-    let on_head = y >= top;
+    // On the head the hat is in front. Above the head and beside it, it
+    // is behind whatever the frame has there: a heart, a "!", an arm
+    // thrown up.
+    let on_head = y >= top && (first.saturating_sub(1)..=last + 1).contains(&x);
     if drawn != b'.' && !on_head {
         return drawn;
     }
@@ -1111,11 +1118,21 @@ fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
     if worn == b'.' { drawn } else { worn }
 }
 
-/// Where the head is in a frame, for the hat: the row of its top edge, and
-/// how far to the right of the head the hat was drawn for it is. The top
-/// edge is the first run of outline wide enough to be nothing else.
-fn head(frame: usize) -> Option<(usize, isize)> {
-    static HEADS: std::sync::OnceLock<Vec<Option<(usize, isize)>>> = std::sync::OnceLock::new();
+/// Where the head is in a frame, for the hat: the row of its top edge, the
+/// first and last column of that edge, and how far to the right of the
+/// head the hat was drawn for it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Head {
+    top: usize,
+    shift: isize,
+    first: usize,
+    last: usize,
+}
+
+/// The head in a frame. Its top edge is the first run of outline wide
+/// enough to be nothing else.
+fn head(frame: usize) -> Option<Head> {
+    static HEADS: std::sync::OnceLock<Vec<Option<Head>>> = std::sync::OnceLock::new();
     let heads = HEADS.get_or_init(|| {
         art::FRAMES
             .iter()
@@ -1128,7 +1145,12 @@ fn head(frame: usize) -> Option<(usize, isize)> {
                     let last = first + row[first..].iter().take_while(|&&c| c == b'k').count() - 1;
                     let (was_first, was_last) = art::HAT_HEAD;
                     let twice = (first + last) as isize - (was_first + was_last) as isize;
-                    Some((y, twice.div_euclid(2)))
+                    Some(Head {
+                        top: y,
+                        shift: twice.div_euclid(2),
+                        first,
+                        last,
+                    })
                 })
             })
             .collect()
@@ -1387,7 +1409,8 @@ mod tests {
             assert!(hat_colours(frame, false, false).is_empty(), "frame {frame}");
             // Every frame has a head, with room above it and beside it for
             // the whole hat: none of it is cut off by the picture's edge.
-            let (top, shift) = head(frame).unwrap_or_else(|| panic!("frame {frame}: no head"));
+            let Head { top, shift, .. } =
+                head(frame).unwrap_or_else(|| panic!("frame {frame}: no head"));
             assert!(top >= art::HAT_BASE, "frame {frame}: no room above");
             assert!(
                 top + art::HAT.len() - art::HAT_BASE <= HEIGHT,
