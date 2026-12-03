@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.1.15 (2026-12-02)
+  - Snow: the flakes move in steps again, ten times a second, as they first did. They keep their larger size.
+
 0.1.14 (2026-12-02)
   - Snow: the flakes are a little larger and glide instead of moving in steps.
 
