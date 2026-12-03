@@ -48,6 +48,7 @@ that.
   over ssh, such as a Mac mini. HexCode installs its own small agent there
   and keeps it up to date; the session keeps working while your Mac sleeps
   or the app is shut, and picks up exactly where it was when you come back.
+  If the connection drops, the session says so until it is back.
   [Setting one up](#sessions-on-remote-macs) takes a few minutes.
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you, and says how many subagents the
@@ -69,8 +70,8 @@ that.
   covered by your plan.
 - **Shows how much of your plan is used.** At the top right: the share of
   your Claude subscription's five-hour and weekly limits used so far, for
-  your Mac and for each remote Mac (which may be on another account),
-  without logging in to it. For subscriptions only, and as fresh as the
+  your Mac and for each remote Mac (which may be on another account, or
+  share yours and be shown with it), without logging in to it. For subscriptions only, and as fresh as the
   last reply a session on that Mac received; there is no figure for each
   model, as Claude Code reports none.
   [More in the guide](docs/guide.md#plan-usage).
@@ -79,6 +80,8 @@ that.
   says a short line. Turn it off in Settings.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session.
+- **Find and links.** Cmd+F finds text on the screen and in the
+  scrollback and highlights every match; a click on a link opens it.
 - **Full terminal support.** The kitty keyboard protocol (so Shift+Enter
   works), true colour, mouse support, text selection, bracketed paste,
   copying by programs (OSC 52), and synchronized output for flicker-free
