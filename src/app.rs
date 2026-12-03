@@ -377,7 +377,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::RedrawRequested => result = state.redraw(),
             // Frames are skipped while the window is covered; catch up when
             // it shows again.
-            WindowEvent::Occluded(false) => state.window.request_redraw(),
+            WindowEvent::Occluded(covered) => {
+                state.workspace.set_window_visible(!covered);
+                if !covered {
+                    state.window.request_redraw();
+                }
+            }
             WindowEvent::Focused(focused) => {
                 state.workspace.set_window_focused(focused);
                 state.window.request_redraw();

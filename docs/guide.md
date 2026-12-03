@@ -90,9 +90,9 @@ does something: it is pleased, hops, waves or dances; click it many times
 quickly and it gets dizzy.
 
 Now and then (every five to fifteen minutes) it says a short line in a
-small bubble above it, in the title bar, where it covers nothing. (It walks a few steps now and then, in the left half of the stack's width.) A line stays up for thirty seconds; a click on the
-bubble or on the pet makes it go. It never needs anything and never asks for anything. It stops while the
-app is not the one in use, and panels open over it. "Pet" in the settings
+small bubble above it, in the title bar, where it covers nothing. It walks a few steps now and then. A line stays up for thirty seconds; a click on the
+bubble or on the pet makes it go. It never needs anything and never asks for anything. It carries on while
+the app is not the one in use, as long as the window can be seen, and stops while it is covered or minimized, and while a panel is open over it. "Pet" in the settings
 turns it off. Its moods are kept in `pet.json` beside the list of open
 sessions.
 
@@ -521,8 +521,7 @@ arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
 know. "Snow" turns on and off the few pixel flakes that fall behind the
-windows in November, December and January; they never cover text, and they stop while the app is not the one
-in use. "Pet" turns the small pixel creature above the stack on and off
+windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off
 (see [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go

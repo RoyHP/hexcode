@@ -8,7 +8,8 @@ refuses to release a version that has none.
   Fixes to 0.4.1, found by reviewing it:
   - A click on the sign of a lost connection, or on the line under it, no longer opens a link hidden beneath.
   - Plan usage: giving a machine another name no longer takes its open sessions off this Mac's plan, and changing one machine's plan no longer forgets the figures of the others (one out of reach had nothing to say them again). A figure that does not say when it resets is not taken over one that does. Names of machines sharing a plan that do not all fit are counted (this Mac / mini +1), not cut in the middle.
-  - Pixel's bubble is in the title bar now, above Pixel, with its tail coming down to it: up for thirty seconds, it no longer lies over the session's title or the tags. Pixel keeps to the left half of the stack's width, which leaves what it says more room.
+  - Pixel's bubble is in the title bar now, above Pixel, with its tail coming down to it: up for thirty seconds, it no longer lies over the session's title or the tags.
+  - Pixel and the snow carry on while HexCode is not the app in use, as long as its window can be seen; they stop while it is covered or minimized.
   - Settings: a machine's plan stays where it is on its row while a removal asks to be sure.
   - A remote connection found gone is given a moment longer for the last of its output while that is being held back, and the update log's line for a copy that could not be started is dated like the others.
 

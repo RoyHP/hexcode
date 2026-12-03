@@ -267,6 +267,16 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 }
             }
             "activate" => workspace.activate(arg.parse()?),
+            // The window going out of use and coming back into it
+            // (another app is in front), and out of sight and back
+            // (covered whole, or minimized).
+            "window" => match arg {
+                "unfocused" => workspace.set_window_focused(false),
+                "focused" => workspace.set_window_focused(true),
+                "hidden" => workspace.set_window_visible(false),
+                "shown" => workspace.set_window_visible(true),
+                _ => bail!("window:unfocused|focused|hidden|shown"),
+            },
             // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it
             // say something, and pet:click clicks it.
             "pet" => workspace.pet_command(arg)?,

@@ -497,7 +497,7 @@ impl Pet {
     }
 
     /// Let time pass. `room` is where it is this frame, or `None` while it
-    /// is not shown (no room for it, the window not in use, a panel over
+    /// is not shown (no room for it, the window out of sight, a panel over
     /// it): then it stands still, and needs nothing. Returns when it next
     /// needs to be drawn.
     pub fn tick(&mut self, now: Instant, room: Option<Room>) -> Option<Instant> {

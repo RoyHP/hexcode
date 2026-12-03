@@ -1547,6 +1547,10 @@ pub struct Workspace {
     last_swap: Option<Instant>,
     scroll_accum: f32,
     window_focused: bool,
+    /// The window can be seen: it is not covered whole, minimized, or on
+    /// another desktop. What moves only to be looked at (the pet, the
+    /// snow) moves while it can, in use or not.
+    window_visible: bool,
     /// How long it has been snowing, and a tile for each flake (none while
     /// it is turned off).
     snow_clock: snow::Clock,
@@ -2197,6 +2201,7 @@ impl Workspace {
             last_swap: None,
             scroll_accum: 0.0,
             window_focused: true,
+            window_visible: true,
             snow_clock: snow::Clock::default(),
             snow: Vec::new(),
             pet: None,
@@ -4930,9 +4935,10 @@ impl Workspace {
             self.snow
                 .push(self.scene.create_picture(&self.gpu, size, &rgba));
         }
-        // A window not in use is left alone: the flakes hang where they are.
+        // A window that cannot be seen is left alone: the flakes hang
+        // where they are.
         self.snow_clock
-            .advance(now, wanted > 0 && self.window_focused)
+            .advance(now, wanted > 0 && self.window_visible)
     }
 
     /// Put the snow behind the tiles there are. Labels and buttons can be
@@ -5554,11 +5560,8 @@ impl Workspace {
         if titled && top < WINDOW_BUTTONS.y * self.scale {
             left = left.max((WINDOW_BUTTONS.x * self.scale).round());
         }
-        // It keeps to the left half of the stack's width, its middle never
-        // right of the stack's: what it says starts above its head, and
-        // has the more room the further left that is.
-        let middle = l.preview_left + l.preview_w / 2.0;
-        let room = ((middle - left) / pixel).floor() as i32 - pet::WIDTH as i32 / 2 - 1;
+        let room =
+            ((l.preview_left + l.preview_w - left) / pixel).floor() as i32 - pet::WIDTH as i32;
         Some(PetPlace {
             left,
             top,
@@ -5639,9 +5642,9 @@ impl Workspace {
         let view = self.pet.as_ref()?;
         let place = self.pet_place()?;
         let look = view.life.look();
-        // Its time stands still while the window is not in use or a panel
+        // Its time stands still while the window cannot be seen or a panel
         // is open: nothing it said then is left lying over the window.
-        if !self.window_focused || self.panel_open() {
+        if !self.window_visible || self.panel_open() {
             return None;
         }
         let (text, shown) = look.bubble?;
@@ -5757,7 +5760,7 @@ impl Workspace {
     }
 
     /// Bring the pet in or put it away, as the setting says, and let its
-    /// time pass. Its time stands still while the window is not in use, a
+    /// time pass. Its time stands still while the window cannot be seen, a
     /// panel is over it, or there is no room for it. Returns when it next
     /// needs drawing.
     fn tend_pet(&mut self, now: Instant) -> Option<Instant> {
@@ -5779,7 +5782,7 @@ impl Workspace {
         };
         let room = self
             .pet_place()
-            .filter(|_| self.window_focused && !self.panel_open())
+            .filter(|_| self.window_visible && !self.panel_open())
             .map(|place| self.pet_room(&place));
         let view = self.pet.as_mut()?;
         view.life.observe(world, calendar);
@@ -5979,6 +5982,11 @@ impl Workspace {
 
     pub fn set_mods(&mut self, mods: Mods) {
         self.mods = mods;
+    }
+
+    /// The window has come into sight, or gone out of it.
+    pub fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
     }
 
     pub fn set_window_focused(&mut self, focused: bool) {

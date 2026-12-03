@@ -138,6 +138,9 @@ between steps: with a stand-in for `ssh` like the one in
 `scripts/screenshot.sh`, a test can end the stand-in's processes and have
 it refuse new connections for a while, and the app then goes through a lost
 connection and its reconnecting exactly as it does with a real one.
+`window:unfocused` and `window:focused` are the window going out of use and
+coming back into it, and `window:hidden` and `window:shown` its being covered
+whole (or minimized) and seen again.
 `frames:MS` runs for that long as the window does (a frame when something
 arrives, moves or is due, and none in between) and says how many frames
 were drawn, which is what a state costs to show.
