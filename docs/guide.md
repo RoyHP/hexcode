@@ -259,7 +259,10 @@ machines, repository folders and prompts in it, each with its own list.
 Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
-it was. "Edit the file itself" opens it in your editor instead.
+it was, down to settings inside an entry that this version does not
+know. If the file cannot be saved, the form stays open with what you
+typed and says why. A list longer than eight entries moves as you go
+down it. "Edit the file itself" opens it in your editor instead.
 
 ## Not built yet
 

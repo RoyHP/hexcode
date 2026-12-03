@@ -3591,6 +3591,15 @@ impl Workspace {
             self.apply_settings(action);
             return KeyOutcome::Handled;
         }
+        // Settings open from any other panel too: before the first
+        // session, a panel is all there is to press the key in.
+        if input.mods.contains(Mods::SUPER)
+            && input.action == KeyAction::Press
+            && input.key == Key::Comma
+        {
+            self.open_settings();
+            return KeyOutcome::Handled;
+        }
         if self.browser.is_some() {
             if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
                 match input.key {
@@ -4652,20 +4661,30 @@ impl Workspace {
             settings::Action::Change(change) => {
                 // The file is changed as it is on disk now, and then read
                 // back: what the panel shows is what was saved.
-                let problem = match &self.options.config_path {
-                    Some(path) => match Config::save(path, &change) {
-                        Ok(()) => self.reload_config(),
-                        Err(e) => Some(format!("{e:#}")),
+                let saved = match self.options.config_path.clone() {
+                    Some(path) => match Config::save(&path, &change) {
+                        Ok(()) => Ok(self.reload_config()),
+                        Err(e) => Err(format!("{e:#}")),
                     },
                     None => {
                         self.options.config.apply(&change);
-                        None
+                        Ok(None)
                     }
                 };
+                let staying = self.staying(&change);
                 if let Some(panel) = &mut self.settings {
-                    panel.set_config(self.options.config.clone());
-                    if let Some(problem) = problem {
-                        panel.set_note(problem);
+                    match saved {
+                        Ok(problem) => {
+                            panel.done(self.options.config.clone(), &change);
+                            if let Some(note) = problem.or(staying) {
+                                panel.set_note(note);
+                            }
+                        }
+                        // The panel keeps what was typed, to try again.
+                        Err(problem) if problem.starts_with("not saved") => {
+                            panel.set_note(problem);
+                        }
+                        Err(problem) => panel.set_note(format!("not saved: {problem}")),
                     }
                 }
             }
@@ -4679,6 +4698,35 @@ impl Workspace {
                 }
             }
         }
+    }
+
+    /// What to say when a machine that has sessions open is pointed
+    /// somewhere else or taken away: they are where they were started.
+    fn staying(&self, change: &crate::config::Change) -> Option<String> {
+        let crate::config::Change::Machine {
+            was: Some(was),
+            now,
+        } = change
+        else {
+            return None;
+        };
+        if now.as_ref().is_some_and(|now| now.host == was.host) {
+            return None;
+        }
+        let open = self
+            .slots
+            .iter()
+            .filter(|slot| slot.machine() == Some(was))
+            .count();
+        (open > 0).then(|| {
+            format!(
+                "Saved. The {} already open on {} {} at {} until closed.",
+                if open == 1 { "session" } else { "sessions" },
+                was.name,
+                if open == 1 { "stays" } else { "stay" },
+                was.host
+            )
+        })
     }
 
     /// A file the user asked to edit; the host opens it.

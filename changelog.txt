@@ -4,6 +4,19 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.1.12 (2026-12-02)
+  Fixes to the settings panel added in 0.1.11, found by reviewing it:
+  - A change or removal always lands on the entry it was asked of. Before, removing one entry while another was open in the form could save over a third, and of two machines with the same name the first was changed whichever was meant. While a form is open, nothing else in the panel answers.
+  - Changing an entry keeps whatever else it holds in the file (a setting this version does not know), and the file keeps its own order of things. Saving a form with nothing changed no longer writes the file.
+  - If the file cannot be saved, the form stays open with what was typed, and says "not saved" and why.
+  - A config file that is a link to a file kept elsewhere (with your dotfiles, say) is written where it really is, and keeps its permissions. This also holds for machines and prompts saved from the other panels.
+  - Removing: holding Enter, or a double click, no longer asks and confirms in one go, and Esc takes back the question without closing the panel.
+  - Lists longer than eight entries move with the focus, so every entry can be reached, and one just added is in sight.
+  - Names in Japanese, Chinese or Korean, and emoji, keep to their columns and fields.
+  - Cmd+, works from the other panels too, including the new-session panel before any session exists.
+  - Machine names and hosts are checked the same way as in the new-session panel.
+  - Pointing a machine that has sessions open at another host, or removing it, says that those sessions stay where they are.
+
 0.1.11 (2026-12-02)
   - New: a settings panel (Cmd+, or the "settings" tag). It shows what the config file holds (machines, the folders repositories are looked for in, and saved prompts) and lets each be added, changed or removed without opening the file. A change is written at once and anything else in the file is left alone; removing asks twice.
   - Switching sessions: the window you are leaving now stays exactly as it is while the one you chose grows over it. It used to shrink a little and darken behind the new one.

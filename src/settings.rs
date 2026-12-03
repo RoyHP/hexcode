@@ -5,18 +5,25 @@
 //! Like the other panels, this is plain state laid out as terminal cells;
 //! the workspace draws it and writes the changes it reports to the file.
 
+use std::time::{Duration, Instant};
+
 use crate::{
-    config::{Change, Config, Prompt},
+    config::{Change, Config, Prompt, machine_problem},
+    launcher::{fit_head, fit_tail},
     remote::Machine,
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Key, KeyAction, KeyInput, Mods, UnderlineStyle,
-        cell_flags, char_cells,
+        cell_flags, char_cells, text_cells,
     },
 };
 
 pub const COLS: u16 = 96;
-/// Most entries of one kind listed; the rest are the file's to change.
+/// Most entries of one kind in sight at once; the list moves with the
+/// focus to show the rest.
 const SHOWN: usize = 8;
+/// A click this soon after the one that asked for a removal is the second
+/// half of a double click, not an answer.
+const CONFIRM_AFTER: Duration = Duration::from_millis(500);
 
 const BG: [u8; 3] = [0x1b, 0x1e, 0x25];
 const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
@@ -62,6 +69,10 @@ impl Section {
         }
     }
 
+    fn at(self) -> usize {
+        self as usize
+    }
+
     /// What its one or two fields are called.
     fn fields(self) -> (&'static str, Option<&'static str>) {
         match self {
@@ -95,11 +106,13 @@ pub enum Action {
     EditFile,
 }
 
-/// The entry being added or changed.
+/// The entry being added or changed. While it is open nothing else in the
+/// panel answers: the list it came from stays as it was.
 struct Form {
     section: Section,
-    /// Which entry is being changed; none when adding.
-    editing: Option<usize>,
+    /// The entry being changed: where it is listed, and what it was when
+    /// the form opened. None when adding.
+    editing: Option<(usize, (String, String))>,
     first: String,
     second: String,
 }
@@ -117,26 +130,55 @@ pub struct Settings {
     focus: Item,
     hover: Option<Item>,
     form: Option<Form>,
-    /// A removal asked for once: asking again does it.
-    confirm: Option<Item>,
+    /// A removal asked for once, and when: asking again does it.
+    confirm: Option<(Item, Instant)>,
     note: Option<String>,
+    /// The first entry in sight, of each kind.
+    top: [usize; 3],
     hits: Vec<Hit>,
     /// The room above and below text fields: a click there is one on the
     /// field, but no stop of its own when moving with the keys.
     pads: Vec<Hit>,
 }
 
-fn shorten(text: &str, width: usize) -> String {
-    let flat: String = text
-        .chars()
+/// Text on one line: a prompt may hold several.
+fn flat(text: &str) -> String {
+    text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let chars: Vec<char> = flat.chars().collect();
-    if chars.len() <= width {
-        return flat;
+        .collect()
+}
+
+/// Text cut to `width` cells, dropping its end.
+fn shorten(text: &str, width: usize) -> String {
+    fit_head(&flat(text), width)
+}
+
+/// The change that puts `now` where `was` is, each as its two fields.
+fn change(
+    section: Section,
+    was: Option<(String, String)>,
+    now: Option<(String, String)>,
+) -> Change {
+    match section {
+        Section::Machines => {
+            let machine = |(name, host): (String, String)| Machine { name, host };
+            Change::Machine {
+                was: was.map(machine),
+                now: now.map(machine),
+            }
+        }
+        Section::Roots => Change::Root {
+            was: was.map(|(folder, _)| folder),
+            now: now.map(|(folder, _)| folder),
+        },
+        Section::Prompts => {
+            let prompt = |(name, text): (String, String)| Prompt { name, text };
+            Change::Prompt {
+                was: was.map(prompt),
+                now: now.map(prompt),
+            }
+        }
     }
-    let kept: String = chars[..width.saturating_sub(1)].iter().collect();
-    format!("{kept}…")
 }
 
 struct Canvas {
@@ -245,24 +287,84 @@ impl Settings {
             form: None,
             confirm: None,
             note: None,
+            top: [0; 3],
             hits: Vec::new(),
             pads: Vec::new(),
         }
     }
 
-    /// Show a message (a problem saving, or with the config file).
+    /// Show a message (a problem saving, or with the config file). A form
+    /// that was being saved stays open, with what was typed in it.
     pub fn set_note(&mut self, text: String) {
         self.note = Some(text);
     }
 
-    /// Take what the file says now: the last word on what was saved.
-    pub fn set_config(&mut self, config: Config) {
+    /// A change this panel asked for has been made. `config` is what the
+    /// file says now: the last word on what was saved.
+    pub fn done(&mut self, config: Config, change: &Change) {
         self.config = config;
-        // What the focus was on may have gone.
-        if let Item::Entry(section, index) | Item::Remove(section, index) = self.focus
-            && index >= self.count(section).min(SHOWN)
-        {
-            self.focus = Item::Add(section);
+        self.note = None;
+        self.confirm = None;
+        let (section, now) = match change {
+            Change::Machine { now, .. } => (
+                Section::Machines,
+                now.as_ref().map(|m| (m.name.clone(), m.host.clone())),
+            ),
+            Change::Root { now, .. } => (
+                Section::Roots,
+                now.as_ref().map(|folder| (folder.clone(), String::new())),
+            ),
+            Change::Prompt { now, .. } => (
+                Section::Prompts,
+                now.as_ref().map(|p| (p.name.clone(), p.text.clone())),
+            ),
+        };
+        let changed = self.form.take().is_some_and(|form| form.editing.is_some());
+        let count = self.count(section);
+        self.focus = match (now, self.focus) {
+            // An entry that was changed keeps the focus, wherever it is now.
+            (Some(now), _) if changed => (0..count)
+                .find(|index| self.entry(section, *index).as_ref() == Some(&now))
+                .map_or(Item::Add(section), |index| Item::Entry(section, index)),
+            // One that was added is last: the list is shown to its end.
+            (Some(_), _) => {
+                self.top[section.at()] = usize::MAX;
+                Item::Add(section)
+            }
+            // After a removal, whatever took the entry's place.
+            (None, Item::Remove(_, index) | Item::Entry(_, index)) if index < count => {
+                Item::Entry(section, index)
+            }
+            (None, _) => Item::Add(section),
+        };
+        self.settle();
+    }
+
+    /// Keep each list within its entries, and the one the focus is on in
+    /// sight.
+    fn settle(&mut self) {
+        for section in SECTIONS {
+            let most = self.count(section).saturating_sub(SHOWN);
+            let top = &mut self.top[section.at()];
+            *top = (*top).min(most);
+        }
+        let on = match (self.focus, &self.form) {
+            (Item::Entry(section, index) | Item::Remove(section, index), _) => {
+                Some((section, index))
+            }
+            (_, Some(form)) => form
+                .editing
+                .as_ref()
+                .map(|(index, _)| (form.section, *index)),
+            _ => None,
+        };
+        if let Some((section, index)) = on {
+            let top = &mut self.top[section.at()];
+            if index < *top {
+                *top = index;
+            } else if index >= *top + SHOWN {
+                *top = index + 1 - SHOWN;
+            }
         }
     }
 
@@ -313,58 +415,47 @@ impl Settings {
         }
     }
 
-    /// The change to make for what is in the form, or what is wrong with it.
-    fn form_change(&self) -> Result<Change, (String, Item)> {
+    /// The change to make for what is in the form (none if it says what
+    /// the entry already was), or what is wrong with it.
+    fn form_change(&self) -> Result<Option<Change>, (String, Item)> {
         let Some(form) = &self.form else {
-            return Err((String::new(), self.focus));
+            return Ok(None);
         };
+        let old = form.editing.as_ref().map(|(_, old)| old.clone());
+        if old.as_ref() == Some(&(form.first.clone(), form.second.clone())) {
+            return Ok(None);
+        }
         let (first, second) = (form.first.trim().to_owned(), form.second.trim().to_owned());
-        let old = form
-            .editing
-            .and_then(|index| self.entry(form.section, index));
-        match form.section {
+        let was_called = |name: &str| old.as_ref().is_some_and(|(was, _)| was == name);
+        let now = match form.section {
             Section::Machines => {
-                if first.is_empty() {
-                    return Err(("Give the machine a name".to_owned(), Item::First));
-                }
                 // With no host, the name is what ssh is given.
                 let host = if second.is_empty() {
                     first.clone()
                 } else {
                     second
                 };
-                if host.starts_with('-') {
-                    return Err(("A host cannot start with a dash".to_owned(), Item::Second));
+                let taken = |name: &str| {
+                    !was_called(name) && self.config.machines.iter().any(|m| m.name == name)
+                };
+                if let Some((problem, about_name)) = machine_problem(&first, &host, taken) {
+                    let at = if about_name {
+                        Item::First
+                    } else {
+                        Item::Second
+                    };
+                    return Err((problem, at));
                 }
-                let was = old.map(|(name, _)| name);
-                let taken = self
-                    .config
-                    .machines
-                    .iter()
-                    .any(|m| m.name == first && was.as_ref() != Some(&m.name));
-                if taken {
-                    return Err((
-                        format!("There is already a machine called {first}"),
-                        Item::First,
-                    ));
-                }
-                Ok(Change::Machine {
-                    was,
-                    now: Some(Machine { name: first, host }),
-                })
+                (first, host)
             }
             Section::Roots => {
                 if first.is_empty() {
                     return Err(("Give a folder, such as ~/repos".to_owned(), Item::First));
                 }
-                let was = old.map(|(folder, _)| folder);
-                if self.config.repo_roots.contains(&first) && was.as_ref() != Some(&first) {
+                if self.config.repo_roots.contains(&first) && !was_called(&first) {
                     return Err((format!("{first} is already listed"), Item::First));
                 }
-                Ok(Change::Root {
-                    was,
-                    now: Some(first),
-                })
+                (first, String::new())
             }
             Section::Prompts => {
                 if second.is_empty() {
@@ -376,31 +467,25 @@ impl Settings {
                 } else {
                     first
                 };
-                Ok(Change::Prompt {
-                    was: old.map(|(name, text)| Prompt { name, text }),
-                    now: Some(Prompt { name, text: second }),
-                })
+                (name, second)
             }
+        };
+        if old.as_ref() == Some(&now) {
+            return Ok(None);
         }
+        Ok(Some(change(form.section, old, Some(now))))
     }
 
+    /// Ask for what is in the form to be saved. The form stays, with what
+    /// was typed, until `done` says it was.
     fn save_form(&mut self) -> Action {
-        let Some((section, editing)) = self.form.as_ref().map(|form| (form.section, form.editing))
-        else {
-            return Action::None;
-        };
         match self.form_change() {
-            Ok(change) => {
-                self.config.apply(&change);
-                self.form = None;
+            Ok(Some(change)) => {
                 self.note = None;
-                // Back to where the form was opened from.
-                self.focus = match editing {
-                    Some(index) => Item::Entry(section, index),
-                    None => Item::Add(section),
-                };
                 Action::Change(change)
             }
+            // Nothing to save: the file is not written for it.
+            Ok(None) => self.activate(Item::Cancel),
             Err((problem, at)) => {
                 self.note = Some(problem);
                 self.focus = at;
@@ -409,45 +494,28 @@ impl Settings {
         }
     }
 
+    /// Ask for an entry to be taken away; `done` follows when it has been.
     fn remove(&mut self, section: Section, index: usize) -> Action {
-        let Some((first, second)) = self.entry(section, index) else {
-            return Action::None;
-        };
-        let change = match section {
-            Section::Machines => Change::Machine {
-                was: Some(first),
-                now: None,
-            },
-            Section::Roots => Change::Root {
-                was: Some(first),
-                now: None,
-            },
-            Section::Prompts => Change::Prompt {
-                was: Some(Prompt {
-                    name: first,
-                    text: second,
-                }),
-                now: None,
-            },
-        };
-        self.config.apply(&change);
-        self.focus = if index < self.count(section).min(SHOWN) {
-            Item::Entry(section, index)
-        } else {
-            Item::Add(section)
-        };
-        Action::Change(change)
+        match self.entry(section, index) {
+            Some(entry) => Action::Change(change(section, Some(entry), None)),
+            None => Action::None,
+        }
     }
 
     fn activate(&mut self, item: Item) -> Action {
         let asked = self.confirm.take();
         self.note = None;
+        // A form is finished or left before anything else is done.
+        let in_form = matches!(item, Item::First | Item::Second | Item::Save | Item::Cancel);
+        if self.form.is_some() != in_form {
+            return Action::None;
+        }
         match item {
             Item::Entry(section, index) => {
                 if let Some((first, second)) = self.entry(section, index) {
                     self.form = Some(Form {
                         section,
-                        editing: Some(index),
+                        editing: Some((index, (first.clone(), second.clone()))),
                         first,
                         second,
                     });
@@ -457,9 +525,11 @@ impl Settings {
             }
             // Asked once, a removal waits to be asked again: a prompt
             // taken away by a slip of the hand is gone for good.
-            Item::Remove(section, index) if asked == Some(item) => self.remove(section, index),
+            Item::Remove(section, index) if asked.is_some_and(|(asked, _)| asked == item) => {
+                self.remove(section, index)
+            }
             Item::Remove(..) => {
-                self.confirm = Some(item);
+                self.confirm = Some((item, Instant::now()));
                 self.focus = item;
                 Action::None
             }
@@ -481,7 +551,7 @@ impl Settings {
             Item::Cancel => {
                 if let Some(form) = self.form.take() {
                     self.focus = match form.editing {
-                        Some(index) => Item::Entry(form.section, index),
+                        Some((index, _)) => Item::Entry(form.section, index),
                         None => Item::Add(form.section),
                     };
                 }
@@ -491,15 +561,26 @@ impl Settings {
         }
     }
 
-    /// The items in the order they are laid out.
-    fn order(&mut self) -> Vec<Item> {
-        self.frame();
-        let mut order: Vec<Item> = Vec::new();
-        for hit in &self.hits {
-            if !order.contains(&hit.item) {
-                order.push(hit.item);
+    /// Everything the focus can be on, in the order it is laid out: the
+    /// form alone while one is open, and otherwise every entry, in sight
+    /// or not.
+    fn order(&self) -> Vec<Item> {
+        if let Some(form) = &self.form {
+            let mut order = vec![Item::First];
+            if form.section.fields().1.is_some() {
+                order.push(Item::Second);
             }
+            order.extend([Item::Save, Item::Cancel]);
+            return order;
         }
+        let mut order = Vec::new();
+        for section in SECTIONS {
+            for index in 0..self.count(section) {
+                order.extend([Item::Entry(section, index), Item::Remove(section, index)]);
+            }
+            order.push(Item::Add(section));
+        }
+        order.push(Item::EditFile);
         order
     }
 
@@ -540,12 +621,29 @@ impl Settings {
         if input.action == KeyAction::Release {
             return Action::None;
         }
+        let action = self.pressed(input);
+        self.settle();
+        action
+    }
+
+    fn pressed(&mut self, input: &KeyInput) -> Action {
         let ctrl = input.mods.contains(Mods::CTRL);
         let in_field = self.in_field();
-        if !matches!(input.key, Key::Enter | Key::NumpadEnter | Key::Space) {
+        let answers = matches!(input.key, Key::Enter | Key::NumpadEnter)
+            || (input.key == Key::Space && !in_field);
+        // A key held down types and moves, but answers once: held on a
+        // removal it would otherwise ask and confirm in one go.
+        if answers && input.action == KeyAction::Repeat {
+            return Action::None;
+        }
+        let asked = self.confirm.is_some();
+        if !answers {
             self.confirm = None;
         }
         match input.key {
+            // Escape takes back the last thing begun: a removal asked for,
+            // then a form, then the panel.
+            Key::Escape if asked => {}
             Key::Escape if self.form.is_some() => return self.activate(Item::Cancel),
             Key::Escape => return Action::Close,
             Key::Enter | Key::NumpadEnter if in_field => return self.save_form(),
@@ -593,13 +691,24 @@ impl Settings {
     }
 
     pub fn click(&mut self, col: u16, row: u16) -> Action {
-        match self.item_at(col, row) {
+        let action = match self.item_at(col, row) {
+            // The second click of a double click is not an answer to what
+            // the first one asked.
+            Some(item)
+                if self
+                    .confirm
+                    .is_some_and(|(asked, at)| asked == item && at.elapsed() < CONFIRM_AFTER) =>
+            {
+                Action::None
+            }
             Some(item) => self.activate(item),
             None => {
                 self.confirm = None;
                 Action::None
             }
-        }
+        };
+        self.settle();
+        action
     }
 
     pub fn hover(&mut self, at: Option<(u16, u16)>) -> bool {
@@ -650,9 +759,9 @@ impl Settings {
         text: &str,
         item: Item,
     ) -> Option<Cursor> {
-        let chars: Vec<char> = text.chars().collect();
+        // The end of what does not fit is the part shown: where typing is.
         let room = usize::from(cols.end - cols.start).saturating_sub(6);
-        let shown: String = chars[chars.len().saturating_sub(room)..].iter().collect();
+        let shown = fit_tail(&flat(text), room);
         c.put(cols.start + 2, "❯", ACCENT, cell_flags::BOLD);
         let end = c.put(cols.start + 4, &shown, FG, 0);
         c.band(cols.start, cols.end, FIELD_BG);
@@ -704,9 +813,15 @@ impl Settings {
             c.hit(start..x, item);
             x += 2;
         }
+        // What is wrong goes beside the buttons, or under them when it
+        // takes more room than there is.
         if let Some(note) = &self.note {
-            let room = usize::from(right.saturating_sub(x + 2));
-            c.put(x + 2, &shorten(note, room), WARN, 0);
+            let note = flat(note);
+            if x + 2 + text_cells(&note) as u16 > right {
+                c.row();
+                x = first_at - 2;
+            }
+            c.put(x + 2, &fit_head(&note, usize::from(right - x - 2)), WARN, 0);
         }
         cursor
     }
@@ -739,21 +854,31 @@ impl Settings {
             let end = c.put(3, section.title(), DIM, 0);
             c.put(end + 2, section.about(), DIM, cell_flags::ITALIC);
             let count = self.count(section);
-            for index in 0..count.min(SHOWN) {
+            let top = self.top[section.at()].min(count.saturating_sub(SHOWN));
+            let end = count.min(top + SHOWN);
+            // While a form is open the lists are only to be read.
+            let open = self.form.is_none();
+            for index in top..end {
                 let Some((first, second)) = self.entry(section, index) else {
                     continue;
                 };
                 let (entry, remove) = (Item::Entry(section, index), Item::Remove(section, index));
-                let sure = self.confirm == Some(remove);
+                let sure = self.confirm.is_some_and(|(asked, _)| asked == remove);
                 let label = if sure { " really remove? " } else { " remove " };
                 let remove_at = right - label.len() as u16;
                 c.row();
                 // The one in the form is marked while it is being changed.
-                let changing = self
-                    .form
-                    .as_ref()
-                    .is_some_and(|form| form.section == section && form.editing == Some(index));
-                let name_fg = if changing { ACCENT } else { FG };
+                let changing = self.form.as_ref().is_some_and(|form| {
+                    form.section == section
+                        && form.editing.as_ref().is_some_and(|(at, _)| *at == index)
+                });
+                let name_fg = if changing {
+                    ACCENT
+                } else if open {
+                    FG
+                } else {
+                    DIM
+                };
                 match section {
                     Section::Roots => {
                         c.put(4, &shorten(&first, usize::from(remove_at) - 6), name_fg, 0);
@@ -762,6 +887,9 @@ impl Settings {
                         c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
                         c.put(30, &shorten(&second, usize::from(remove_at) - 32), DIM, 0);
                     }
+                }
+                if !open {
+                    continue;
                 }
                 if let Some(bg) = self.face(entry) {
                     c.band(2, remove_at - 1, bg);
@@ -777,7 +905,7 @@ impl Settings {
                 c.row();
                 c.put(
                     5,
-                    &format!("+{} more, in the file", count - SHOWN),
+                    &format!("{}–{end} of {count} · ↑↓ for the rest", top + 1),
                     DIM,
                     cell_flags::ITALIC,
                 );
@@ -790,10 +918,12 @@ impl Settings {
                     c.row();
                     let add = Item::Add(section);
                     let end = c.put(3, section.add(), DIM, 0);
-                    if let Some(bg) = self.face(add) {
-                        c.band(3, end, bg);
+                    if open {
+                        if let Some(bg) = self.face(add) {
+                            c.band(3, end, bg);
+                        }
+                        c.hit(3..end, add);
                     }
-                    c.hit(3..end, add);
                 }
             }
         }
@@ -801,19 +931,26 @@ impl Settings {
         c.row();
         c.row();
         let end = c.put(3, " edit the file itself ", DIM, 0);
-        if let Some(bg) = self.face(Item::EditFile) {
-            c.band(3, end, bg);
+        if self.form.is_none() {
+            if let Some(bg) = self.face(Item::EditFile) {
+                c.band(3, end, bg);
+            }
+            c.hit(3..end, Item::EditFile);
         }
-        c.hit(3..end, Item::EditFile);
+        // A problem with no form to show it in has the line below.
+        c.row();
         if self.form.is_none()
             && let Some(note) = &self.note
         {
-            let room = usize::from(right.saturating_sub(end + 2));
-            c.put(end + 2, &shorten(note, room), WARN, 0);
+            c.put(4, &shorten(note, usize::from(right - 4)), WARN, 0);
         }
         c.row();
-        c.row();
-        c.put(3, "↑↓ move · enter change · → remove · esc close", DIM, 0);
+        let keys = if self.form.is_some() {
+            "tab next · enter save · esc cancel"
+        } else {
+            "↑↓ move · enter change · → remove · esc close"
+        };
+        c.put(3, keys, DIM, 0);
         c.row();
         (c, cursor)
     }
@@ -889,58 +1026,101 @@ mod tests {
         }
     }
 
+    /// What the workspace does with a change: makes it, and says so.
+    fn made(s: &mut Settings, action: Action) -> Action {
+        if let Action::Change(change) = &action {
+            let mut config = s.config.clone();
+            config.apply(change);
+            s.done(config, change);
+        }
+        action
+    }
+
+    fn enter(s: &mut Settings) -> Action {
+        let action = s.key(&press(Key::Enter));
+        made(s, action)
+    }
+
+    fn machine(name: &str, host: &str) -> Machine {
+        Machine {
+            name: name.into(),
+            host: host.into(),
+        }
+    }
+
+    fn where_is(s: &mut Settings, item: Item) -> (u16, u16) {
+        s.frame();
+        let hit = s.hits.iter().find(|hit| hit.item == item).unwrap();
+        (hit.cols.start, hit.row)
+    }
+
     #[test]
     fn a_machine_is_added_changed_and_removed() {
         let mut s = settings();
         // The focus starts on adding a machine.
-        assert_eq!(s.key(&press(Key::Enter)), Action::None);
+        assert_eq!(enter(&mut s), Action::None);
         s.text("studio");
         // No host given: the name is what ssh is given.
-        let added = s.key(&press(Key::Enter));
-        let studio = Machine {
-            name: "studio".into(),
-            host: "studio".into(),
-        };
         assert_eq!(
-            added,
+            enter(&mut s),
             Action::Change(Change::Machine {
                 was: None,
-                now: Some(studio.clone()),
+                now: Some(machine("studio", "studio")),
             })
         );
         assert!(text_of(&s.frame()).contains("studio"));
 
-        // The same name again is refused, and says why.
-        s.key(&press(Key::Enter));
-        s.text("mini");
-        assert_eq!(s.key(&press(Key::Enter)), Action::None);
-        assert!(text_of(&s.frame()).contains("already a machine called mini"));
+        // A name already taken, or one the app could not use, is refused,
+        // and the form says why.
+        enter(&mut s);
+        for (name, why) in [
+            ("mini", "already a machine called mini"),
+            ("This Mac", "already a machine called This Mac"),
+        ] {
+            s.text(name);
+            assert_eq!(enter(&mut s), Action::None);
+            assert!(text_of(&s.frame()).contains(why), "{name}");
+            s.form.as_mut().unwrap().first.clear();
+        }
+        s.text("den");
+        s.key(&press(Key::Tab));
+        s.text("user@den -p 22");
+        assert_eq!(enter(&mut s), Action::None);
+        assert!(text_of(&s.frame()).contains("does not look like an ssh host"));
         s.key(&press(Key::Escape));
 
         // Up from "add" is the last machine; Enter changes it.
         s.key(&press(Key::ArrowUp));
-        s.key(&press(Key::Enter));
+        enter(&mut s);
         s.key(&press(Key::Tab));
         s.text(".local");
         assert_eq!(
-            s.key(&press(Key::Enter)),
+            enter(&mut s),
             Action::Change(Change::Machine {
-                was: Some("studio".into()),
-                now: Some(Machine {
-                    name: "studio".into(),
-                    host: "studio.local".into(),
-                }),
+                was: Some(machine("studio", "studio")),
+                now: Some(machine("studio", "studio.local")),
             })
         );
+        // Saved again with nothing changed, the file is left alone.
+        enter(&mut s);
+        assert_eq!(enter(&mut s), Action::None);
+        assert!(s.form.is_none());
 
-        // Removing asks to be asked twice.
+        // Removing asks to be asked twice, and a key held down asks once.
         s.key(&press(Key::ArrowRight));
-        assert_eq!(s.key(&press(Key::Enter)), Action::None);
+        assert_eq!(enter(&mut s), Action::None);
         assert!(text_of(&s.frame()).contains("really remove?"));
+        let mut held = press(Key::Enter);
+        held.action = KeyAction::Repeat;
+        assert_eq!(s.key(&held), Action::None);
+        // Escape takes the question back, and only that.
+        assert_eq!(s.key(&press(Key::Escape)), Action::None);
+        assert!(!text_of(&s.frame()).contains("really remove?"));
+        assert_eq!(enter(&mut s), Action::None);
         assert_eq!(
-            s.key(&press(Key::Enter)),
+            enter(&mut s),
             Action::Change(Change::Machine {
-                was: Some("studio".into()),
+                was: Some(machine("studio", "studio.local")),
                 now: None,
             })
         );
@@ -951,10 +1131,10 @@ mod tests {
     fn folders_and_prompts_are_changed_the_same_way() {
         let mut s = settings();
         s.activate(Item::Add(Section::Roots));
-        assert_eq!(s.key(&press(Key::Enter)), Action::None);
+        assert_eq!(enter(&mut s), Action::None);
         s.text("~/work ");
         assert_eq!(
-            s.key(&press(Key::Enter)),
+            enter(&mut s),
             Action::Change(Change::Root {
                 was: None,
                 now: Some("~/work".into()),
@@ -968,7 +1148,7 @@ mod tests {
             text: text.into(),
         };
         assert_eq!(
-            s.key(&press(Key::Enter)),
+            enter(&mut s),
             Action::Change(Change::Prompt {
                 was: Some(review("Review this change for bugs.")),
                 now: Some(review("Review this change for bugs. Twice.")),
@@ -982,5 +1162,121 @@ mod tests {
             s.activate(Item::Remove(Section::Prompts, 0)),
             Action::Change(Change::Prompt { now: None, .. })
         ));
+    }
+
+    #[test]
+    fn a_double_click_does_not_remove() {
+        let mut s = settings();
+        let (col, row) = where_is(&mut s, Item::Remove(Section::Prompts, 0));
+        assert_eq!(s.click(col, row), Action::None);
+        assert_eq!(s.click(col, row), Action::None);
+        assert!(text_of(&s.frame()).contains("really remove?"));
+        // Asked again in its own time, it goes.
+        s.confirm = s.confirm.map(|(item, at)| (item, at - CONFIRM_AFTER));
+        assert!(matches!(s.click(col, row), Action::Change(_)));
+    }
+
+    #[test]
+    fn an_open_form_is_the_only_thing_that_answers() {
+        let mut s = settings();
+        let remove = where_is(&mut s, Item::Remove(Section::Machines, 0));
+        s.activate(Item::Entry(Section::Prompts, 0));
+        s.text("!");
+        // The rest of the panel is neither clicked nor walked to.
+        s.frame();
+        assert_eq!(s.click(remove.0, remove.1), Action::None);
+        assert_eq!(s.activate(Item::Remove(Section::Machines, 0)), Action::None);
+        for _ in 0..6 {
+            s.key(&press(Key::ArrowUp));
+            assert!(matches!(s.focus, Item::First | Item::Save), "{:?}", s.focus);
+        }
+        for _ in 0..9 {
+            s.key(&press(Key::Tab));
+            assert!(s.order().contains(&s.focus));
+        }
+        assert_eq!(s.config.machines.len(), 1);
+        // And what it saves is the entry it was opened on.
+        assert!(matches!(
+            s.activate(Item::Save),
+            Action::Change(Change::Prompt { was: Some(was), now: Some(now) })
+                if was.name == "Review" && now.name == "Review!"
+        ));
+    }
+
+    #[test]
+    fn what_was_typed_stays_when_it_could_not_be_saved() {
+        let mut s = settings();
+        s.activate(Item::Add(Section::Prompts));
+        s.key(&press(Key::Tab));
+        s.text("Something long thought about.");
+        assert!(matches!(s.key(&press(Key::Enter)), Action::Change(_)));
+        // The workspace could not write the file.
+        s.set_note("not saved: config.json has an error to fix first (line 3)".into());
+        let text = text_of(&s.frame());
+        assert!(text.contains("Something long thought about."), "{text}");
+        assert!(
+            text.contains("not saved: config.json has an error"),
+            "{text}"
+        );
+        assert!(matches!(enter(&mut s), Action::Change(_)));
+        assert!(s.form.is_none());
+    }
+
+    #[test]
+    fn a_long_list_moves_with_the_focus() {
+        let mut s = settings();
+        s.config.machines = (1..=11).map(|n| machine(&format!("m{n}"), "h")).collect();
+        assert!(text_of(&s.frame()).contains("1–8 of 11"));
+        assert!(!text_of(&s.frame()).contains("m11"));
+        // Up from "add" is the last one, which comes into sight.
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Entry(Section::Machines, 10));
+        let text = text_of(&s.frame());
+        assert!(
+            text.contains("4–11 of 11") && text.contains("m11"),
+            "{text}"
+        );
+        assert!(s.hits.iter().any(|hit| hit.item == s.focus));
+        // One added is seen at once.
+        s.focus = Item::Add(Section::Machines);
+        s.top = [0; 3];
+        enter(&mut s);
+        s.text("newest");
+        enter(&mut s);
+        let text = text_of(&s.frame());
+        assert!(
+            text.contains("newest") && text.contains("5–12 of 12"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn wide_text_keeps_to_its_place() {
+        let mut s = settings();
+        let wide = "日本語のとても長い名前のマシンですよ";
+        s.config.machines = vec![machine(wide, &wide.repeat(4))];
+        s.config.prompts[0].text = format!("{wide}\n{wide}{wide}{wide}");
+        s.activate(Item::Entry(Section::Prompts, 0));
+        s.key(&press(Key::Tab));
+        let frame = s.frame();
+        let cursor = frame.cursor.unwrap();
+        for (y, cells) in &frame.changed {
+            let mut end = 0;
+            // (A cell that is only a background may lie under the second
+            // half of a wide character.)
+            for cell in cells.iter().filter(|c| matches!(c.text, CellText::Char(_))) {
+                assert!(cell.x >= end, "text overlaps on row {y} at {}", cell.x);
+                end = cell.x + 1 + u16::from(cell.flags & cell_flags::WIDE != 0);
+            }
+            assert!(end <= COLS, "row {y} runs past the panel");
+            if *y == cursor.y {
+                // The cursor is after the last thing typed, inside the field.
+                let last = cells
+                    .iter()
+                    .rfind(|cell| matches!(cell.text, CellText::Char(_)))
+                    .unwrap();
+                assert!(cursor.x > last.x && cursor.x < COLS - 2);
+            }
+        }
     }
 }

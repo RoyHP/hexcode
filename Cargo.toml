@@ -1,6 +1,6 @@
 [package]
 name = "hexcode"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.90"
 description = "Stage-Manager-style Metal workspace for multiple Claude Code terminal sessions"
@@ -17,7 +17,8 @@ libghostty-vt = "0.2.2"
 log = "0.4"
 env_logger = "0.11"
 png = "0.18"
-serde_json = "1"
+# The order of things in the config file is the user's, and kept.
+serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 pollster = "1"
 portable-pty = "0.9"

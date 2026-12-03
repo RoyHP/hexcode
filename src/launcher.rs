@@ -316,7 +316,7 @@ pub struct Launcher {
 
 /// Shorten text to `width` cells by dropping its start, which for a path
 /// keeps the part that tells one directory from another.
-fn fit_tail(text: &str, width: usize) -> String {
+pub(crate) fn fit_tail(text: &str, width: usize) -> String {
     if text_cells(text) <= width {
         return text.to_owned();
     }
@@ -333,7 +333,7 @@ fn fit_tail(text: &str, width: usize) -> String {
 }
 
 /// Shorten text to `width` cells by dropping its end.
-fn fit_head(text: &str, width: usize) -> String {
+pub(crate) fn fit_head(text: &str, width: usize) -> String {
     if text_cells(text) <= width {
         return text.to_owned();
     }
@@ -804,24 +804,14 @@ impl Launcher {
         } else {
             form.host.trim().to_owned()
         };
-        if name.is_empty() {
-            self.note = Some(("Give the machine a name".to_owned(), true));
-            self.focus = Item::FormName;
-            return Action::None;
-        }
-        if text_cells(&name) > 24 {
-            self.note = Some(("Keep the name to 24 characters".to_owned(), true));
-            self.focus = Item::FormName;
-            return Action::None;
-        }
-        if self.machines.iter().any(|m| m.name == name) || name == "This Mac" {
-            self.note = Some((format!("There is already a machine called {name}"), true));
-            self.focus = Item::FormName;
-            return Action::None;
-        }
-        if host.starts_with('-') || host.chars().any(char::is_whitespace) {
-            self.note = Some(("That does not look like an ssh host".to_owned(), true));
-            self.focus = Item::FormHost;
+        let taken = |name: &str| self.machines.iter().any(|m| m.name == name);
+        if let Some((problem, about_name)) = crate::config::machine_problem(&name, &host, taken) {
+            self.note = Some((problem, true));
+            self.focus = if about_name {
+                Item::FormName
+            } else {
+                Item::FormHost
+            };
             return Action::None;
         }
         let machine = Machine { name, host };

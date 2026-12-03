@@ -17,12 +17,13 @@ pub struct Prompt {
 }
 
 /// One change made in the settings panel: something added (`was` nothing),
-/// put in place of what was there, or taken away (`now` nothing).
+/// put in place of what was there, or taken away (`now` nothing). What was
+/// there is told in full, so that of two entries alike in name the one
+/// meant is the one changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// Machines go by name.
     Machine {
-        was: Option<String>,
+        was: Option<Machine>,
         now: Option<Machine>,
     },
     Root {
@@ -35,31 +36,46 @@ pub enum Change {
     },
 }
 
-/// Put `now` where the entry `is_old` picks out is (or at the end, if none
-/// is), or take that entry away. Any other entry that `same` says is the
-/// new one over again goes: a list holds a thing once.
+/// Put `now` where the first entry `is_old` picks out is (`set` says how:
+/// an entry may hold more than is being changed), or at the end if there
+/// is none; or take that entry away. Nothing else in the list is touched.
 fn replace<T>(
     list: &mut Vec<T>,
     is_old: impl Fn(&T) -> bool,
-    same: impl Fn(&T) -> bool,
     now: Option<T>,
+    set: impl FnOnce(&mut T, T),
 ) {
-    let at = list.iter().position(&is_old);
-    let mut index = 0;
-    list.retain(|entry| {
-        let keep = Some(index) == at || !same(entry);
-        index += 1;
-        keep
-    });
-    let at = list.iter().position(is_old);
-    match (at, now) {
-        (Some(at), Some(now)) => list[at] = now,
+    match (list.iter().position(is_old), now) {
+        (Some(at), Some(now)) => set(&mut list[at], now),
         (Some(at), None) => {
             list.remove(at);
         }
         (None, Some(now)) => list.push(now),
         (None, None) => {}
     }
+}
+
+/// What is wrong with a machine about to be saved, if anything, and
+/// whether it is its name (rather than its host) that is at fault.
+/// `taken` says whether another machine already goes by a name.
+pub fn machine_problem(
+    name: &str,
+    host: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Option<(String, bool)> {
+    if name.is_empty() {
+        return Some(("Give the machine a name".to_owned(), true));
+    }
+    if crate::session::text_cells(name) > 24 {
+        return Some(("Keep the name to 24 characters".to_owned(), true));
+    }
+    if taken(name) || name == "This Mac" {
+        return Some((format!("There is already a machine called {name}"), true));
+    }
+    if host.is_empty() || host.starts_with('-') || host.chars().any(char::is_whitespace) {
+        return Some(("That does not look like an ssh host".to_owned(), false));
+    }
+    None
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,48 +198,60 @@ impl Config {
         match change {
             Change::Machine { was, now } => replace(
                 &mut self.machines,
-                |m| was.as_deref() == Some(m.name.as_str()),
-                |m| now.as_ref().is_some_and(|now| now.name == m.name),
+                |m| was.as_ref() == Some(m),
                 now.clone(),
+                |old, now| *old = now,
             ),
             Change::Root { was, now } => replace(
                 &mut self.repo_roots,
                 |r| was.as_ref() == Some(r),
-                |r| now.as_ref() == Some(r),
                 now.clone(),
+                |old, now| *old = now,
             ),
             Change::Prompt { was, now } => replace(
                 &mut self.prompts,
                 |p| was.as_ref() == Some(p),
-                |_| false,
                 now.clone(),
+                |old, now| *old = now,
             ),
         }
     }
 
-    /// Make the same change in the file, leaving everything else in it as
-    /// it was.
+    /// Make the same change in the file. Everything else in it is left as
+    /// it was, and so is whatever else the entry itself holds (a setting
+    /// this version does not know).
     pub fn save(path: &Path, change: &Change) -> Result<()> {
         let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+        // Only what is being changed is written into an entry.
+        fn set(old: &mut Value, now: Value) {
+            match (old.as_object_mut(), now) {
+                (Some(old), Value::Object(now)) => old.extend(now),
+                (_, now) => *old = now,
+            }
+        }
         match change {
             Change::Machine { was, now } => edit(path, "machines", |list| {
                 replace(
                     list,
-                    |m| was.is_some() && text(m, "name") == *was,
                     |m| {
-                        now.as_ref()
-                            .is_some_and(|now| text(m, "name").as_ref() == Some(&now.name))
+                        // As when read: with no host, the name is the host.
+                        was.as_ref().is_some_and(|was| {
+                            let name = text(m, "name");
+                            name.as_ref() == Some(&was.name)
+                                && text(m, "host").or(name).as_ref() == Some(&was.host)
+                        })
                     },
                     now.as_ref()
                         .map(|m| json!({ "name": m.name, "host": m.host })),
+                    set,
                 );
             }),
             Change::Root { was, now } => edit(path, "repo_roots", |list| {
                 replace(
                     list,
                     |r| was.is_some() && r.as_str() == was.as_deref(),
-                    |r| now.is_some() && r.as_str() == now.as_deref(),
                     now.as_ref().map(|r| json!(r)),
+                    set,
                 );
             }),
             Change::Prompt { was, now } => edit(path, "prompts", |list| {
@@ -235,9 +263,9 @@ impl Config {
                                 && text(p, "text").as_ref() == Some(&was.text)
                         })
                     },
-                    |_| false,
                     now.as_ref()
                         .map(|p| json!({ "name": p.name, "text": p.text })),
+                    set,
                 );
             }),
         }
@@ -250,14 +278,17 @@ impl Config {
 /// is probably in the middle of editing it, and replacing it would destroy
 /// their work.
 fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<()> {
+    // The file is named in short, and what happened comes first: these
+    // are read in a line of a panel.
+    let file = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     let mut document = match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) if value.is_object() => value,
-            Ok(_) => bail!("{} is not a JSON object; not saved", path.display()),
-            Err(e) => bail!(
-                "{} has an error ({e}); fix it first, not saved",
-                path.display()
-            ),
+            Ok(_) => bail!("not saved: {file} is not a JSON object"),
+            Err(e) => bail!("not saved: {file} has an error to fix first ({e})"),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             json!({ "machines": [], "repo_roots": Config::default().repo_roots, "prompts": [] })
@@ -270,10 +301,7 @@ fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<
         .get(key)
         .is_some_and(|v| !v.is_array() && !v.is_null())
     {
-        bail!(
-            "\"{key}\" in {} is not a list; fix it first, not saved",
-            path.display()
-        );
+        bail!("not saved: \"{key}\" in {file} is not a list; fix that first");
     }
     let mut list = match document.get(key).and_then(Value::as_array) {
         Some(list) => list.clone(),
@@ -297,10 +325,21 @@ fn write_atomically(path: &Path, document: &Value) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).context("create config directory")?;
     }
+    // A file kept elsewhere and linked here (with someone's dotfiles, say)
+    // is written where it really is: the link is not replaced by a file.
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let text = serde_json::to_string_pretty(document)? + "\n";
     let temporary = path.with_extension(format!("json.{}.tmp", std::process::id()));
     fs::write(&temporary, text).with_context(|| format!("write {}", temporary.display()))?;
-    fs::rename(&temporary, path).with_context(|| format!("replace {}", path.display()))
+    // Who may read the file stays as it was.
+    if let Ok(known) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temporary, known.permissions());
+    }
+    fs::rename(&temporary, path)
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&temporary);
+        })
+        .with_context(|| format!("replace {}", path.display()))
 }
 
 #[cfg(test)]
@@ -419,11 +458,12 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.json");
-        // A setting this version does not know, and no word on where
+        // Settings this version does not know, in the file and in an
+        // entry; two machines of one name; and no word on where
         // repositories are.
         fs::write(
             &path,
-            r#"{"theme":"dark","machines":[{"name":"mini","host":"a"}]}"#,
+            r#"{"theme":"dark","machines":[{"name":"mini","host":"a","port":22},{"name":"mini","host":"b"}]}"#,
         )
         .unwrap();
         let mut config = Config::load(&path).0;
@@ -440,18 +480,18 @@ mod tests {
                 was: None,
                 now: Some(machine("studio", "s")),
             },
-            // Renamed in place, and to a name another has: that one goes.
+            // Of the two called mini, the one meant.
             Change::Machine {
-                was: Some("mini".into()),
-                now: Some(machine("studio", "b")),
-            },
-            Change::Machine {
-                was: None,
-                now: Some(machine("den", "d")),
-            },
-            Change::Machine {
-                was: Some("den".into()),
+                was: Some(machine("mini", "b")),
                 now: None,
+            },
+            Change::Machine {
+                was: Some(machine("mini", "a")),
+                now: Some(machine("mini", "a.lan")),
+            },
+            Change::Machine {
+                was: Some(machine("studio", "s")),
+                now: Some(machine("den", "d")),
             },
             Change::Root {
                 was: None,
@@ -459,10 +499,6 @@ mod tests {
             },
             Change::Root {
                 was: Some("~/repos".into()),
-                now: Some("~/code".into()),
-            },
-            Change::Root {
-                was: None,
                 now: Some("~/code".into()),
             },
             Change::Prompt {
@@ -487,14 +523,78 @@ mod tests {
             Config::save(&path, change).unwrap();
             assert_eq!(Config::load(&path).0, config, "after {change:?}");
         }
-        assert_eq!(config.machines, vec![machine("studio", "b")]);
+        assert_eq!(
+            config.machines,
+            vec![machine("mini", "a.lan"), machine("den", "d")]
+        );
         assert_eq!(
             config.repo_roots,
-            vec!["~/work".to_owned(), "~/code".to_owned()]
+            vec!["~/code".to_owned(), "~/work".to_owned()]
         );
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
+        // What else an entry held is still there after it was changed.
+        assert_eq!(kept["machines"][0]["port"], 22);
+        // And the file's own order of things is kept.
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.find("\"theme\"").unwrap() < text.find("\"machines\"").unwrap());
+        assert!(text.find("\"name\"").unwrap() < text.find("\"host\"").unwrap());
+
+        // A file that cannot be read is left alone, and the reason leads.
+        fs::write(&path, "{ not json").unwrap();
+        let refused = Config::save(&path, &changes[0]).unwrap_err().to_string();
+        assert!(refused.starts_with("not saved: config.json"), "{refused}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_linked_config_file_is_written_where_it_really_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hexcode-config-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let (real, link) = (dir.join("dotfiles/config.json"), dir.join("config.json"));
+        fs::write(&real, "{}").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        Config::save(
+            &link,
+            &Change::Root {
+                was: None,
+                now: Some("~/work".into()),
+            },
+        )
+        .unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(fs::read_to_string(&real).unwrap().contains("~/work"));
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn machines_are_checked_before_they_are_saved() {
+        let taken = |name: &str| name == "mini";
+        assert_eq!(machine_problem("studio", "user@studio.local", taken), None);
+        for (name, host, about_name) in [
+            ("", "h", true),
+            ("mini", "h", true),
+            ("This Mac", "h", true),
+            ("a-name-far-too-long-to-show-anywhere", "h", true),
+            ("studio", "-oProxyCommand=x", false),
+            ("studio", "user@h -p 2222", false),
+        ] {
+            let problem = machine_problem(name, host, taken);
+            assert_eq!(problem.map(|p| p.1), Some(about_name), "{name} {host}");
+        }
     }
 }
