@@ -428,6 +428,12 @@ impl Layout {
         (self.stack_x, end + self.button_h / 2.0)
     }
 
+    /// Where the first heading of the stack starts (with no sessions, where
+    /// it would start).
+    pub fn stack_top(&self) -> f32 {
+        self.stack_top
+    }
+
     /// Height of a stacked preview.
     pub fn preview_h(&self) -> f32 {
         self.tile.1 * self.stack_scale

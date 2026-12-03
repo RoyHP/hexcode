@@ -43,17 +43,27 @@ pub fn in_season() -> bool {
     {
         return snowy(month);
     }
+    local_time().is_some_and(|(month, ..)| snowy(month))
+}
+
+/// This Mac's own calendar and clock: the month (1 is January), the day of
+/// the week (0 is Sunday) and the hour.
+pub fn local_time() -> Option<(u32, u32, u32)> {
     // SAFETY: both calls are given valid storage of our own, and
     // `localtime_r` fills in `local` unless it returns null.
-    let month = unsafe {
+    let local = unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut local: libc::tm = std::mem::zeroed();
         if libc::localtime_r(&now, &mut local).is_null() {
-            return false;
+            return None;
         }
-        local.tm_mon + 1
+        local
     };
-    snowy(month as u32)
+    Some((
+        (local.tm_mon + 1) as u32,
+        local.tm_wday as u32,
+        local.tm_hour as u32,
+    ))
 }
 
 /// How long it has been snowing. This stands still while the window is not

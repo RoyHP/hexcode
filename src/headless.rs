@@ -174,6 +174,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.backdate(session.parse()?, Duration::from_secs_f32(secs.parse()?));
             }
             "activate" => workspace.activate(arg.parse()?),
+            // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it
+            // say something, and pet:click clicks it.
+            "pet" => workspace.pet_command(arg)?,
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
                 workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);

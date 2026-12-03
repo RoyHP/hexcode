@@ -108,6 +108,8 @@ pub struct Scene {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// For pixel art: each texel a hard-edged square, however enlarged.
+    nearest: wgpu::Sampler,
     /// Stand-in texture for button tiles, which draw no content.
     blank: wgpu::TextureView,
 }
@@ -135,6 +137,12 @@ impl Scene {
             anisotropy_clamp: 16,
             ..Default::default()
         });
+        let nearest = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("pixels"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
         let blank = gpu
             .device
             .create_texture(&wgpu::TextureDescriptor {
@@ -156,6 +164,7 @@ impl Scene {
             pipeline,
             layout,
             sampler,
+            nearest,
             blank,
         }
     }
@@ -166,6 +175,15 @@ impl Scene {
     }
 
     pub fn create_tile(&self, gpu: &Gpu, content: &wgpu::TextureView) -> TileGpu {
+        self.create_sampled(gpu, content, &self.sampler)
+    }
+
+    fn create_sampled(
+        &self,
+        gpu: &Gpu,
+        content: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> TileGpu {
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tile"),
             size: size_of::<TileUniform>() as u64,
@@ -186,7 +204,7 @@ impl Scene {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
@@ -222,6 +240,47 @@ impl Scene {
             extent,
         );
         self.create_tile(gpu, &texture.create_view(&Default::default()))
+    }
+
+    /// A tile for pixel art, `width` by `height` texels, drawn with hard
+    /// edges however much it is enlarged (each texel a square). Its
+    /// picture is given, and changed, with [`Scene::write_pixels`].
+    pub fn create_pixels(&self, gpu: &Gpu, width: u32, height: u32) -> (TileGpu, wgpu::Texture) {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("pixels"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let tile = self.create_sampled(
+            gpu,
+            &texture.create_view(&Default::default()),
+            &self.nearest,
+        );
+        (tile, texture)
+    }
+
+    /// Put a picture (RGBA, see-through or solid) into a pixel art tile's
+    /// texture, the same size as the texture.
+    pub fn write_pixels(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
+        gpu.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(texture.width() * 4),
+                rows_per_image: None,
+            },
+            texture.size(),
+        );
     }
 
     /// Camera that maps the z = 0 plane to pixel coordinates.

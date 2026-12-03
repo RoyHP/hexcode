@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.3.1 (2026-12-03)
+  - New: Pixel, a small pixel creature, lives above the stack. It breathes, blinks, wanders a few steps, naps when the app has been left alone, cheers when a session finishes, and every few minutes says a short line in a bubble in the title bar. Click it to pet it. It stops while the app is not the one in use. Turn it off in Settings (Cmd+,) under Appearance.
+
 0.2.1 (2026-12-03)
   - Favorites: click the star before a project's name in the stack and it fills in gold. Favorites are listed first, in gold, when you start a session, whichever machine they are on.
   - Settings has a Favorites list, to add, change and remove them directly. They are kept in config.json with everything else.

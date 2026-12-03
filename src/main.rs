@@ -13,6 +13,7 @@ mod hooks;
 mod keymap;
 mod launcher;
 mod machines;
+mod pet;
 mod picker;
 mod protocol;
 mod pty;
@@ -67,7 +68,7 @@ Keys:
   Cmd+D  one window or two       Cmd+O  focus the other window
   Cmd+M  machines: status and agent updates
   Cmd+R  past conversations, by project, to resume one
-  Cmd+,  settings: machines, repository folders, prompts, snow
+  Cmd+,  settings: machines, repository folders, prompts, snow, the pet
   Cmd+1..9  show that stack entry at full size
   Drag a preview in the stack to move it (and its project with it)
   Click a project's name in the stack for its past conversations; the
@@ -94,7 +95,8 @@ Testing (no window):
   --claude-bin PATH    Run PATH instead of claude
   --do STEP            wait:MS | text:S | paste:S | key:SPEC | click:X,Y |
                        move:X,Y | drag:X1,Y1,X2,Y2 | activate:ID | hook:ID:EVENT[:TYPE] | age:ID:SECS |
-                       shot:FILE | texture:FILE | record:FILE:MS | dump
+                       shot:FILE | texture:FILE | record:FILE:MS | dump |
+                       pet:CLIP | pet:say:TEXT | pet:click
 ";
 
 /// The folder in `~/.config` holding the settings and the list of open
@@ -301,6 +303,8 @@ fn main() -> Result<()> {
         // Claude history, and nothing remembered afterwards.
         options.recent_dirs = Some(recents);
         options.state_dir = state_dir;
+        // The pet does the same thing every time, whenever the test runs.
+        options.pet_seed = Some(1);
         headless::run(options, launches, nowhere, config)
     } else {
         if !recents.is_empty() {

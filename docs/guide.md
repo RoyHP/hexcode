@@ -35,6 +35,23 @@ full-size window) shows a close button. A session that ends cleanly closes
 its tile; one that fails stays on screen with its last output until you
 press a key.
 
+## The pet
+
+Pixel, a small pixel creature, lives above the stack, just over the first
+project's heading. Mostly it stands there and breathes. Now and then it
+blinks, looks around, takes a few steps along the column, sits down or
+yawns. It cheers when a session finishes, and it works alongside sessions
+that are working. If nobody touches the app for a few minutes (sooner late
+at night), it naps. It wakes when you come back or click it. Click it and it
+is pleased; click it many times quickly and it gets dizzy.
+
+Every few minutes it says a short line in a small bubble in the title bar,
+to its right. A line stays up for a few seconds; clicking the pet makes it
+go. It never needs anything and never asks for anything. It stops while the
+app is not the one in use, and panels open over it. "Pet" in the settings
+turns it off. Its moods are kept in `pet.json` beside the list of open
+sessions.
+
 ## Labels
 
 Each session is labelled with its folder and, once Claude has given the
@@ -256,7 +273,8 @@ the installed app has open; its window is titled "HexCode (dev)".
   "repo_roots": ["~/repos"],
   "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
-  "snow": true
+  "snow": true,
+  "pet": true
 }
 ```
 
@@ -275,7 +293,8 @@ written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
 know. "Snow" turns on and off the few pixel flakes that fall behind the
 windows in November, December and January; they never cover text, and they stop while the app is not the one
-in use. If the file cannot be saved, the form stays open with what you
+in use. "Pet" turns the small pixel creature above the stack on and off
+(see [The pet](#the-pet)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
 

@@ -22,6 +22,7 @@ use crate::{
     hooks::{Billing, HookEvent, HookServer, StatusInfo},
     launcher::{self, Choices, Launcher},
     machines::{self, MachinesPanel},
+    pet,
     picker::{self, Picker},
     protocol::{self, RemoteSpec},
     pty::{SpawnSpec, Waker},
@@ -67,6 +68,34 @@ const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 const SNOWLESS_HEIGHT: f32 = 40.0;
 /// The fewest cells a heading may be left with for a star to go before it.
 const STARRED_HEADING_CELLS: f32 = 9.0;
+/// The pet stands on a line this many points above the first heading, and
+/// each art pixel is `PET_PIXEL` points square. Only its body needs room
+/// there: the rows of its pictures above that are for what it draws around
+/// itself.
+const PET_FEET: f32 = 3.0;
+const PET_PIXEL: f32 = 2.0;
+/// The window's own three buttons, at the top left of a window with a
+/// title bar, end at about this x and this y, in points (with a little to
+/// spare across).
+const WINDOW_BUTTONS: Vec2 = Vec2::new(72.0, 22.0);
+/// The pet's bubble starts this many art pixels right of its body. It keeps
+/// this many points clear of the right edge of the window, where the
+/// version and the like are shown.
+const BUBBLE_GAP: i32 = 1;
+const BUBBLE_KEEP_RIGHT: f32 = 340.0;
+/// Space around the words in the bubble, in points; its corners; and its
+/// colours, a little lighter than the background.
+const BUBBLE_PAD: Vec2 = Vec2::new(6.0, 3.0);
+const BUBBLE_RADIUS: f32 = 6.0;
+const BUBBLE_FILL: [u8; 3] = [0x1b, 0x1e, 0x26];
+const BUBBLE_EDGE: f32 = 0.22;
+/// The tail under the bubble, pointing down and back at the pet: one
+/// point per character, `b` its edge and `f` the bubble's fill.
+const BUBBLE_TAIL: [&str; 5] = ["bffffb", "bfffb.", "bffb..", "bfb...", "bb...."];
+/// The pet's moods are kept in this file in the state directory, written
+/// at quit and now and then with the list of sessions.
+const PET_FILE: &str = "pet.json";
+const PET_SAVE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The star of a project that is a favorite.
 const STAR_GOLD: [u8; 3] = [0xf5, 0xc5, 0x42];
 const BACKGROUND: [u8; 3] = [11, 12, 15];
@@ -118,6 +147,9 @@ pub struct Options {
     pub fresh: bool,
     /// Look for newer versions of the app and offer them.
     pub updates: bool,
+    /// A fixed seed for the pet, which then also takes a fixed day and
+    /// hour: for tests, which must come out the same every time.
+    pub pet_seed: Option<u64>,
 }
 
 impl Default for Options {
@@ -131,6 +163,7 @@ impl Default for Options {
             state_dir: None,
             fresh: false,
             updates: false,
+            pet_seed: None,
             config: Config::default(),
             config_path: None,
             ssh: PathBuf::from("ssh"),
@@ -1134,6 +1167,8 @@ pub struct Workspace {
     /// it is turned off).
     snow_clock: snow::Clock,
     snow: Vec<TileGpu>,
+    /// The small pixel creature above the stack, while it is turned on.
+    pet: Option<PetView>,
     /// What the pointer is over, for showing and clicking buttons.
     hover: Hover,
     mouse_inside: bool,
@@ -1275,6 +1310,62 @@ fn session_label(
     }
 }
 
+/// The pet, and what it is drawn with.
+struct PetView {
+    life: pet::Pet,
+    sprite: TileGpu,
+    pixels: wgpu::Texture,
+    /// The picture in the texture now: which frame, and whether mirrored.
+    drawn: Option<(usize, bool)>,
+    /// Its bubble: the words, the box behind them and the tail.
+    words: Option<Label>,
+    bubble: TileGpu,
+    tail: TileGpu,
+    /// When its moods were last written down.
+    saved: Instant,
+}
+
+/// Where the pet stands, in pixels.
+#[derive(Clone, Copy, Debug)]
+struct PetPlace {
+    /// The left edge of its room, and the top of its pictures.
+    left: f32,
+    top: f32,
+    /// The size of an art pixel, and of a whole picture.
+    pixel: f32,
+    size: f32,
+    /// How far it can walk, in art pixels.
+    room: i32,
+}
+
+/// The tail of the pet's bubble, as RGBA.
+fn bubble_tail() -> Vec<u8> {
+    let fill = BUBBLE_FILL.map(f32::from);
+    let edge = fill.map(|c| (c + (255.0 - c) * BUBBLE_EDGE).round() as u8);
+    BUBBLE_TAIL
+        .iter()
+        .flat_map(|row| row.bytes())
+        .flat_map(|c| match c {
+            b'b' => [edge[0], edge[1], edge[2], 0xff],
+            b'f' => [BUBBLE_FILL[0], BUBBLE_FILL[1], BUBBLE_FILL[2], 0xff],
+            _ => [0; 4],
+        })
+        .collect()
+}
+
+/// Seconds since 1970, by this Mac's clock.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Whether a session's event ended a turn: it was working, and now waits
+/// for the user with no question open.
+fn ended_turn(was: Status, tracker: &Tracker) -> bool {
+    was == Status::Working && tracker.status() == Status::Awaiting && !tracker.asking()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hover {
     None,
@@ -1293,6 +1384,9 @@ enum Hover {
     Heading(usize),
     HeadingStar(usize),
     HeadingAdd(usize),
+    /// The pet above the stack, and its bubble.
+    Pet,
+    PetBubble,
 }
 
 struct LauncherGpu {
@@ -1382,6 +1476,7 @@ impl Workspace {
             window_focused: true,
             snow_clock: snow::Clock::default(),
             snow: Vec::new(),
+            pet: None,
             hover: Hover::None,
             mouse_inside: false,
             new_button,
@@ -1964,9 +2059,14 @@ impl Workspace {
         let Some(slot) = self.slot_mut(event.session) else {
             return false;
         };
+        let was = slot.tracker.status();
         let (dirty, seen) = slot.apply_seen(event, now);
+        let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
-        seen
+        if ended && let Some(view) = &mut self.pet {
+            view.life.finished();
+        }
+        seen || ended
     }
 
     /// Process everything that arrived since the last call: child output,
@@ -1977,6 +2077,7 @@ impl Workspace {
         let mut copied = None;
         let mut exited = Vec::new();
         let mut retry = Vec::new();
+        let mut ended = false;
         for slot in &mut self.slots {
             let result = slot.session.pump();
             changed |= result.changed;
@@ -1990,7 +2091,9 @@ impl Workspace {
             for (age, payload) in result.hooks {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
+                    let was = slot.tracker.status();
                     let (dirty, seen) = slot.apply_seen(&event, at);
+                    ended |= ended_turn(was, &slot.tracker);
                     self.state_dirty |= dirty;
                     changed |= seen;
                 }
@@ -2038,6 +2141,10 @@ impl Workspace {
                 }
                 _ => {}
             }
+        }
+        if ended && let Some(view) = &mut self.pet {
+            view.life.finished();
+            changed = true;
         }
         for id in retry {
             // Better a fresh session in the same place, with the same
@@ -2183,8 +2290,12 @@ impl Workspace {
                 self.options.font_size * scale,
             )?;
             self.term = TermRenderer::new(&self.gpu, fonts);
-            // The flakes' pixels are another size too.
+            // The flakes' pixels are another size too, and so are the
+            // words in the pet's bubble.
             self.snow.clear();
+            if let Some(view) = &mut self.pet {
+                view.words = None;
+            }
         }
         self.viewport = viewport;
         self.scale = scale;
@@ -2810,7 +2921,7 @@ impl Workspace {
         ) {
             return Hover::NewButton;
         }
-        Hover::None
+        self.pet_at(point).unwrap_or(Hover::None)
     }
 
     /// Render label textures that are missing or out of date.
@@ -3202,6 +3313,9 @@ impl Workspace {
         if let Some(at) = self.let_it_snow(now) {
             sooner(at);
         }
+        if let Some(at) = self.tend_pet(now) {
+            sooner(at);
+        }
         let ease = 1.0 - (-dt * 9.0).exp();
         let panes = [self.active, if self.split { self.second } else { None }];
         for heading in &mut self.headings {
@@ -3316,6 +3430,7 @@ impl Workspace {
             slot.last_draw = Some(now);
         }
         self.draw_labels(&mut encoder);
+        self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
         if self.term.atlas_generation() != atlas_before {
             self.launcher_dirty = true;
@@ -3323,6 +3438,9 @@ impl Workspace {
             self.tags = Default::default();
             for heading in &mut self.headings {
                 heading.label = None;
+            }
+            if let Some(view) = &mut self.pet {
+                view.words = None;
             }
             for slot in &mut self.slots {
                 slot.session.invalidate();
@@ -3338,6 +3456,9 @@ impl Workspace {
         // place.
         let held = self.drag.filter(|d| d.moved).map(|d| d.id);
         let mut tiles: Vec<(&TileGpu, TileParams)> = Vec::new();
+        // The pet is behind everything but the snow: whatever passes over
+        // it goes in front.
+        self.add_pet(&mut tiles);
         let stacked = self
             .stack
             .iter()
@@ -3432,7 +3553,9 @@ impl Workspace {
             | Hover::Pane(_)
             | Hover::Heading(_)
             | Hover::HeadingStar(_)
-            | Hover::HeadingAdd(_) => (None, false, false),
+            | Hover::HeadingAdd(_)
+            | Hover::Pet
+            | Hover::PetBubble => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
             && let Some(pose) = if pane {
@@ -3485,6 +3608,430 @@ impl Workspace {
         })
     }
 
+    // ---- the pet -------------------------------------------------------
+
+    /// Where the pet stands: on a line just above the first heading of the
+    /// stack, in the stack's column. None if its body has no room there
+    /// (below the window's own buttons, if it has a title bar).
+    fn pet_place(&self) -> Option<PetPlace> {
+        let l = &self.layout;
+        let pixel = (PET_PIXEL * self.scale).round().max(1.0);
+        let size = pet::WIDTH as f32 * pixel;
+        let feet = (l.stack_top() - PET_FEET * self.scale).floor();
+        let top = feet - pet::HEIGHT as f32 * pixel;
+        let titled = self.top_inset > 0.0;
+        let clear = if titled {
+            WINDOW_BUTTONS.y * self.scale
+        } else {
+            2.0 * self.scale
+        };
+        let body = pet::HEIGHT - pet::body().1;
+        if feet - body as f32 * pixel < clear {
+            return None;
+        }
+        // What it draws around itself must not reach the window's buttons.
+        let mut left = l.preview_left.round();
+        if titled && top < WINDOW_BUTTONS.y * self.scale {
+            left = left.max((WINDOW_BUTTONS.x * self.scale).round());
+        }
+        let room =
+            ((l.preview_left + l.preview_w - left) / pixel).floor() as i32 - pet::WIDTH as i32;
+        Some(PetPlace {
+            left,
+            top,
+            pixel,
+            size,
+            room: room.max(0),
+        })
+    }
+
+    /// The size of a bubble holding `lines` lines of `cols` characters.
+    fn bubble_size(&self, cols: usize, lines: usize) -> Vec2 {
+        let cell = self.term.cell_metrics();
+        let text = Vec2::new(
+            cols as f32 * cell.width as f32,
+            lines as f32 * cell.height as f32,
+        ) * self.layout.label_scale;
+        (text + 2.0 * BUBBLE_PAD * self.scale).round()
+    }
+
+    /// Where the top of a bubble this high goes: in the strip of the title
+    /// bar, above the row of titles and tags over the windows. None if it
+    /// does not fit there.
+    fn bubble_top(&self, height: f32) -> Option<f32> {
+        let l = &self.layout;
+        let floor = l.centers[0].1 - l.tile.1 / 2.0 - l.label_gap - l.label_h - 2.0 * self.scale;
+        let top = ((self.top_inset - height) / 2.0)
+            .round()
+            .max((2.0 * self.scale).round());
+        (top + height <= floor).then_some(top)
+    }
+
+    /// Where the bubble starts, for the pet standing at `x`: just right of
+    /// it, and clear of the window's buttons.
+    fn bubble_left(&self, place: &PetPlace, x: i32) -> f32 {
+        let from = pet::body().0 as i32 + BUBBLE_GAP;
+        let left = place.left + (x + from) as f32 * place.pixel;
+        if self.top_inset > 0.0 {
+            left.max((WINDOW_BUTTONS.x * self.scale).round())
+        } else {
+            left
+        }
+    }
+
+    /// The room the pet has: how far it can walk, and how long a line its
+    /// bubble can hold wherever it stands (so a line it says always fits
+    /// to its right, well short of the far end of the title bar).
+    fn pet_room(&self, place: &PetPlace) -> pet::Room {
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let right = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
+        let space = right - self.bubble_left(place, place.room) - 2.0 * BUBBLE_PAD.x * self.scale;
+        let line = (space / cell.max(1.0)).floor().max(0.0) as usize;
+        let lines = if line < 8 {
+            0
+        } else {
+            (1..=3)
+                .rev()
+                .find(|&lines| self.bubble_top(self.bubble_size(1, lines).y).is_some())
+                .unwrap_or(0)
+        };
+        pet::Room {
+            width: place.room,
+            line,
+            lines,
+        }
+    }
+
+    /// The pet's bubble as it is now: its lines, its box's top-left corner
+    /// and size, and how much it shows (it fades in and out).
+    fn pet_bubble(&self) -> Option<(Vec<String>, Vec2, Vec2, f32)> {
+        let view = self.pet.as_ref()?;
+        let place = self.pet_place()?;
+        let look = view.life.look();
+        let (text, shown) = look.bubble?;
+        let room = self.pet_room(&place);
+        let lines = pet::wrap(text, room.line.max(8));
+        let cols = lines
+            .iter()
+            .map(|line| line.chars().count())
+            .max()
+            .filter(|&cols| cols > 0)?;
+        let size = self.bubble_size(cols, lines.len());
+        let top = self.bubble_top(size.y)?;
+        Some((
+            lines,
+            Vec2::new(self.bubble_left(&place, look.x), top),
+            size,
+            shown,
+        ))
+    }
+
+    /// Whether a point is on the pet (where it is drawn, not the clear
+    /// space around it) or its bubble.
+    fn pet_at(&self, point: Vec2) -> Option<Hover> {
+        let view = self.pet.as_ref()?;
+        let place = self.pet_place()?;
+        if let Some((_, at, size, _)) = self.pet_bubble()
+            && point.cmpge(at).all()
+            && point.cmplt(at + size).all()
+        {
+            return Some(Hover::PetBubble);
+        }
+        let look = view.life.look();
+        let corner = Vec2::new(place.left + look.x as f32 * place.pixel, place.top);
+        let local = ((point - corner) / place.pixel).floor();
+        let inside = local.cmpge(Vec2::ZERO).all()
+            && local
+                .cmplt(Vec2::new(pet::WIDTH as f32, pet::HEIGHT as f32))
+                .all();
+        (inside && pet::solid(look.frame, look.mirrored, local.x as i32, local.y as i32))
+            .then_some(Hover::Pet)
+    }
+
+    /// The file the pet's moods are kept in, if this copy of the app keeps
+    /// anything.
+    fn pet_file(&self) -> Option<PathBuf> {
+        self.options
+            .state_dir
+            .as_ref()
+            .map(|dir| dir.join(PET_FILE))
+    }
+
+    fn new_pet(&self, now: Instant) -> PetView {
+        // A pet for tests is the same every time: it keeps nothing.
+        let kept = self
+            .pet_file()
+            .filter(|_| self.options.pet_seed.is_none())
+            .and_then(|file| pet::Kept::load(&file));
+        let seed = self.options.pet_seed.unwrap_or_else(pet::seed);
+        let (sprite, pixels) =
+            self.scene
+                .create_pixels(&self.gpu, pet::WIDTH as u32, pet::HEIGHT as u32);
+        let (tail, tail_pixels) = self.scene.create_pixels(
+            &self.gpu,
+            BUBBLE_TAIL[0].len() as u32,
+            BUBBLE_TAIL.len() as u32,
+        );
+        Scene::write_pixels(&self.gpu, &tail_pixels, &bubble_tail());
+        PetView {
+            life: pet::Pet::new(seed, now, kept, unix_now()),
+            sprite,
+            pixels,
+            drawn: None,
+            words: None,
+            bubble: self.scene.create_button(&self.gpu),
+            tail,
+            saved: now,
+        }
+    }
+
+    /// Write down the pet's moods: now with `force`, otherwise only if
+    /// that has not been done for a while. Only the copy of the app that
+    /// remembers the sessions does, and never a pet for tests.
+    fn save_pet(&mut self, force: bool) {
+        let file = self
+            .owner
+            .as_ref()
+            .and(self.pet_file())
+            .filter(|_| self.options.pet_seed.is_none());
+        let (Some(view), Some(file)) = (&mut self.pet, file) else {
+            return;
+        };
+        if !force && view.saved.elapsed() < PET_SAVE_EVERY {
+            return;
+        }
+        view.saved = Instant::now();
+        if let Err(e) = view.life.kept(unix_now()).save(&file) {
+            log::warn!("could not save the pet: {e:#}");
+        }
+    }
+
+    /// What the sessions are doing, for the pet.
+    fn pet_world(&self, now: Instant) -> pet::World {
+        let live = || self.slots.iter().filter(|slot| !slot.exited);
+        let status = |status: Status| move |slot: &&Slot| slot.tracker.status() == status;
+        pet::World {
+            sessions: live().count(),
+            working: live().filter(status(Status::Working)).count(),
+            waiting: live()
+                .filter(status(Status::Awaiting))
+                .map(|slot| now.saturating_duration_since(slot.tracker.since()))
+                .max(),
+        }
+    }
+
+    /// Bring the pet in or put it away, as the setting says, and let its
+    /// time pass. Its time stands still while the window is not in use, a
+    /// panel is over it, or there is no room for it. Returns when it next
+    /// needs drawing.
+    fn tend_pet(&mut self, now: Instant) -> Option<Instant> {
+        if !self.options.config.pet {
+            if self.pet.is_some() {
+                self.save_pet(true);
+                self.pet = None;
+            }
+            return None;
+        }
+        if self.pet.is_none() {
+            self.pet = Some(self.new_pet(now));
+        }
+        let world = self.pet_world(now);
+        let calendar = if self.options.pet_seed.is_some() {
+            pet::Calendar::fixed()
+        } else {
+            pet::Calendar::now()
+        };
+        let room = self
+            .pet_place()
+            .filter(|_| self.window_focused && !self.panel_open())
+            .map(|place| self.pet_room(&place));
+        let view = self.pet.as_mut()?;
+        view.life.observe(world, calendar);
+        view.life.tick(now, room)
+    }
+
+    /// Someone used the app. Returns whether the pet changed with it.
+    /// (The pointer passing over a window in the background is not
+    /// someone coming back.)
+    fn pet_input(&mut self) -> bool {
+        self.window_focused
+            && self
+                .pet
+                .as_mut()
+                .is_some_and(|view| view.life.input(Instant::now()))
+    }
+
+    /// Put the pet's picture in its texture when it has changed, and draw
+    /// the words of its bubble when they have.
+    fn draw_pet(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let words = self.pet_bubble().map(|(lines, ..)| lines);
+        let Some(view) = &mut self.pet else {
+            return;
+        };
+        let look = view.life.look();
+        let picture = (look.frame, look.mirrored);
+        if view.drawn != Some(picture) {
+            Scene::write_pixels(
+                &self.gpu,
+                &view.pixels,
+                &pet::picture(look.frame, look.mirrored),
+            );
+            view.drawn = Some(picture);
+        }
+        let Some(lines) = words else {
+            view.words = None;
+            return;
+        };
+        let text = lines.join("\n");
+        if view.words.as_ref().is_some_and(|words| words.text == text) {
+            return;
+        }
+        let cell = self.term.cell_metrics();
+        let grid = Grid {
+            cols: lines
+                .iter()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(1) as u16,
+            rows: lines.len() as u16,
+            cell_w: cell.width,
+            cell_h: cell.height,
+            pad: 0,
+        };
+        let changed = lines
+            .iter()
+            .enumerate()
+            .map(|(y, line)| {
+                let cells = line
+                    .chars()
+                    .enumerate()
+                    .map(|(x, c)| Cell {
+                        x: x as u16,
+                        text: if c == ' ' {
+                            CellText::None
+                        } else {
+                            CellText::Char(c)
+                        },
+                        fg: LABEL_COLOR,
+                        bg: None,
+                        flags: 0,
+                        underline: UnderlineStyle::None,
+                        underline_color: LABEL_COLOR,
+                    })
+                    .collect();
+                (y as u16, cells)
+            })
+            .collect();
+        let mut surface = self.term.create_surface(&self.gpu, grid, true);
+        let frame = Frame {
+            rows: grid.rows,
+            full: true,
+            changed,
+            bg: BACKGROUND,
+            cursor: None,
+        };
+        self.term.draw(&self.gpu, encoder, &mut surface, frame);
+        let tile = self.scene.create_tile(&self.gpu, &surface.view);
+        view.words = Some(Label {
+            text: LabelKey::Tag(text),
+            surface,
+            tile,
+        });
+    }
+
+    /// The pet, at 2 points to an art pixel on whole pixels, and its
+    /// bubble with its tail.
+    fn add_pet<'a>(&'a self, tiles: &mut Vec<(&'a TileGpu, TileParams)>) {
+        let (Some(view), Some(place)) = (&self.pet, self.pet_place()) else {
+            return;
+        };
+        let look = view.life.look();
+        let size = Vec2::splat(place.size);
+        let corner = Vec2::new(place.left + look.x as f32 * place.pixel, place.top);
+        tiles.push((
+            &view.sprite,
+            TileParams::plain((corner + size / 2.0).extend(0.0), size),
+        ));
+        let (Some((_, at, size, shown)), Some(words)) = (self.pet_bubble(), &view.words) else {
+            return;
+        };
+        let [r, g, b] = BUBBLE_FILL.map(|c| f32::from(c) / 255.0);
+        tiles.push((
+            &view.bubble,
+            TileParams {
+                radius: BUBBLE_RADIUS * self.scale,
+                border_color: [1.0, 1.0, 1.0, BUBBLE_EDGE],
+                border_width: self.scale.max(1.0),
+                icon: Icon::Blank,
+                fill: [r, g, b, 1.0],
+                opacity: shown,
+                ..TileParams::plain((at + size / 2.0).extend(0.0), size)
+            },
+        ));
+        // The tail covers the bubble's lower edge where it joins it.
+        let dot = self.scale.round().max(1.0);
+        let tail = Vec2::new(BUBBLE_TAIL[0].len() as f32, BUBBLE_TAIL.len() as f32) * dot;
+        let tail_at = Vec2::new(
+            at.x + (BUBBLE_RADIUS * self.scale).round(),
+            at.y + size.y - dot,
+        );
+        tiles.push((
+            &view.tail,
+            TileParams {
+                opacity: shown,
+                ..TileParams::plain((tail_at + tail / 2.0).extend(0.0), tail)
+            },
+        ));
+        let text = Vec2::new(words.surface.width() as f32, words.surface.height() as f32)
+            * self.layout.label_scale;
+        tiles.push((
+            &words.tile,
+            TileParams {
+                opacity: shown,
+                ..TileParams::plain((at + size / 2.0).round().extend(0.0), text)
+            },
+        ));
+    }
+
+    /// For tests: `CLIP` plays one of the pet's clips now, `say:TEXT` has
+    /// it say something, and `click` clicks it where it is drawn.
+    pub fn pet_command(&mut self, command: &str) -> Result<()> {
+        let place = self.pet_place();
+        let Some(view) = &mut self.pet else {
+            anyhow::bail!("the pet is turned off");
+        };
+        if let Some(text) = command.strip_prefix("say:") {
+            view.life.show(text);
+            return Ok(());
+        }
+        if command != "click" {
+            if !view.life.play_now(command) {
+                anyhow::bail!("the pet has no clip called '{command}'");
+            }
+            return Ok(());
+        }
+        let place = place.ok_or_else(|| anyhow::anyhow!("there is no room for the pet"))?;
+        // The drawn art pixel nearest the middle of its body.
+        let look = view.life.look();
+        let middle = Vec2::new(pet::WIDTH as f32 / 2.0, pet::HEIGHT as f32 * 0.7);
+        let (x, y) = (0..pet::WIDTH as i32)
+            .flat_map(|x| (0..pet::HEIGHT as i32).map(move |y| (x, y)))
+            .filter(|&(x, y)| pet::solid(look.frame, look.mirrored, x, y))
+            .min_by(|a, b| {
+                let far = |(x, y): (i32, i32)| Vec2::new(x as f32, y as f32).distance(middle);
+                far(*a).total_cmp(&far(*b))
+            })
+            .ok_or_else(|| anyhow::anyhow!("the pet is not drawn"))?;
+        let point = Vec2::new(
+            place.left + (look.x + x) as f32 * place.pixel,
+            place.top + y as f32 * place.pixel,
+        ) + place.pixel / 2.0;
+        self.mouse_move(point.x, point.y);
+        self.mouse_button(MouseButton::Left, true);
+        self.mouse_button(MouseButton::Left, false);
+        Ok(())
+    }
+
     // ---- input ---------------------------------------------------------
 
     pub fn set_mods(&mut self, mods: Mods) {
@@ -3493,6 +4040,9 @@ impl Workspace {
 
     pub fn set_window_focused(&mut self, focused: bool) {
         self.window_focused = focused;
+        if let Some(view) = &mut self.pet {
+            view.life.set_focused(Instant::now(), focused);
+        }
         if !focused {
             // Whatever was held is let go where it is.
             self.drop_dragged();
@@ -3770,6 +4320,7 @@ impl Workspace {
     }
 
     pub fn key(&mut self, input: &KeyInput) -> KeyOutcome {
+        self.pet_input();
         if self.swallow == Some(input.key) {
             match input.action {
                 KeyAction::Press => self.swallow = None,
@@ -4039,6 +4590,7 @@ impl Workspace {
     }
 
     pub fn text(&mut self, text: &str) {
+        self.pet_input();
         if self.typing_dropped() {
             return;
         }
@@ -4072,6 +4624,7 @@ impl Workspace {
     }
 
     pub fn paste(&mut self, text: &str) {
+        self.pet_input();
         if self.typing_dropped() {
             return;
         }
@@ -4130,11 +4683,13 @@ impl Workspace {
     pub fn mouse_move(&mut self, x: f32, y: f32) -> bool {
         self.mouse = Vec2::new(x, y);
         self.mouse_inside = true;
+        // Someone is about: a pet that was asleep wakes, to be drawn so.
+        let woke = self.pet_input();
         if self.panel_open() {
             let cell = self.launcher_cell(self.mouse);
             let changed = self.panel_hover(cell);
             self.launcher_dirty |= changed;
-            return changed;
+            return changed || woke;
         }
         if let Some(mut drag) = self.drag {
             // Far enough to mean it: the entry now follows the pointer.
@@ -4174,7 +4729,7 @@ impl Workspace {
         let hover = self.hover_at(self.mouse);
         let changed = hover != self.hover;
         self.hover = hover;
-        changed
+        changed || woke
     }
 
     /// The pointer left the window.
@@ -4224,6 +4779,16 @@ impl Workspace {
                 }
             }
             Hover::PaneClose(id) => self.remove(id),
+            Hover::Pet => {
+                if let Some(view) = &mut self.pet {
+                    view.life.click(now);
+                }
+            }
+            Hover::PetBubble => {
+                if let Some(view) = &mut self.pet {
+                    view.life.dismiss();
+                }
+            }
             Hover::Stack(_) | Hover::StackClose(_) if settling => {}
             // Pressed, not yet clicked: this may be the start of a drag to
             // another place in the stack. Letting go decides.
@@ -4250,6 +4815,10 @@ impl Workspace {
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let mods = self.mods;
+        // A click on the pet is its own business (see `click_stage`).
+        if pressed && (self.panel_open() || self.hover_at(self.mouse) != Hover::Pet) {
+            self.pet_input();
+        }
         if button == MouseButton::Left
             && !pressed
             && let Some(drag) = self.drop_dragged()
@@ -4488,7 +5057,10 @@ impl Workspace {
             return;
         }
         match state.save(&file) {
-            Ok(()) => self.last_state = Some(state),
+            Ok(()) => {
+                self.last_state = Some(state);
+                self.save_pet(false);
+            }
             Err(e) => {
                 // Tried again shortly: the list on disk is out of date.
                 self.state_dirty = true;
@@ -4669,6 +5241,7 @@ impl Workspace {
     pub fn shutdown(&mut self) {
         self.state_dirty = true;
         self.save_state(true);
+        self.save_pet(true);
     }
 
     // ---- panels ----------------------------------------------------------
@@ -5260,6 +5833,7 @@ impl Workspace {
     /// Scroll by a distance in physical pixels; positive moves towards the
     /// bottom of the terminal.
     pub fn scroll(&mut self, pixels: f32) {
+        self.pet_input();
         if let Some(panel) = &mut self.browser {
             // The list of conversations scrolls, a row at a time.
             self.scroll_accum += pixels;
@@ -5372,6 +5946,13 @@ impl Workspace {
                     "update:{label}{}",
                     if self.update_due() { "(due)" } else { "" }
                 )
+            }))
+            .chain(self.pet.as_ref().map(|view| {
+                let mut line = view.life.describe();
+                if self.pet_place().is_none() {
+                    line.push_str(" (no room: not drawn)");
+                }
+                line
             }))
             .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))

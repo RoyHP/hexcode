@@ -146,6 +146,8 @@ pub enum Change {
     },
     /// Whether it snows.
     Snow(bool),
+    /// Whether the pet lives at the foot of the stack.
+    Pet(bool),
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -202,6 +204,8 @@ pub struct Config {
     pub favorites: Vec<Favorite>,
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
+    /// Whether the small pixel pet lives at the foot of the stack.
+    pub pet: bool,
 }
 
 impl Default for Config {
@@ -212,6 +216,7 @@ impl Default for Config {
             prompts: Vec::new(),
             favorites: Vec::new(),
             snow: true,
+            pet: true,
         }
     }
 }
@@ -269,6 +274,10 @@ impl Config {
                 .get("snow")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.snow),
+            pet: value
+                .get("pet")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.pet),
         }
     }
 
@@ -371,6 +380,7 @@ impl Config {
                 |old, now| *old = now,
             ),
             Change::Snow(on) => self.snow = *on,
+            Change::Pet(on) => self.pet = *on,
         }
     }
 
@@ -458,6 +468,10 @@ impl Config {
             }),
             Change::Snow(on) => edit_document(path, |document, _| {
                 document["snow"] = json!(on);
+                Ok(())
+            }),
+            Change::Pet(on) => edit_document(path, |document, _| {
+                document["pet"] = json!(on);
                 Ok(())
             }),
         }
@@ -729,6 +743,9 @@ mod tests {
             },
             Change::Snow(true),
             Change::Snow(false),
+            Change::Pet(false),
+            Change::Pet(true),
+            Change::Pet(false),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -770,6 +787,7 @@ mod tests {
         );
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
         assert!(!config.snow && Config::from_json(&json!({})).snow);
+        assert!(!config.pet && Config::from_json(&json!({})).pet);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
         // What else an entry held is still there after it was changed.
@@ -846,6 +864,7 @@ mod tests {
                     "not a path",
                 ],
                 "snow": false,
+                "pet": false,
             }))
             .unwrap(),
         )
@@ -873,6 +892,7 @@ mod tests {
             json!([{ "machine": "mini", "dir": "~/www", "note": "kept" }, "not a path"])
         );
         assert_eq!(kept["snow"], false);
+        assert_eq!(kept["pet"], false);
         // Changed where it is written twice: one is left, and what else
         // its entry held is kept, even when it moves to this Mac.
         fs::write(

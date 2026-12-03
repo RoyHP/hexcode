@@ -66,6 +66,9 @@ that.
 - **Labels that say something.** Each session shows its title, how full its
   context window is, its model and effort, and its cost when it is not
   covered by your plan.
+- **A small pet.** Pixel, a pixel creature above the stack, breathes,
+  naps when you are away, cheers when a session finishes, and now and then
+  says a short line. Turn it off in Settings.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session.
 - **Full terminal support.** The kitty keyboard protocol (so Shift+Enter

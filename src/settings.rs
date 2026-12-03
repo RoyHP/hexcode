@@ -118,6 +118,8 @@ enum Item {
     Cancel,
     /// Whether it snows: on or off.
     Snow,
+    /// Whether the pet lives at the foot of the stack: on or off.
+    Pet,
     EditFile,
 }
 
@@ -339,7 +341,7 @@ impl Settings {
         self.confirm = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
-            Change::Snow(_) => {
+            Change::Snow(_) | Change::Pet(_) => {
                 self.settle();
                 return;
             }
@@ -639,6 +641,10 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Snow(!self.config.snow))
             }
+            Item::Pet => {
+                self.focus = item;
+                Action::Change(Change::Pet(!self.config.pet))
+            }
             Item::EditFile => Action::EditFile,
         }
     }
@@ -662,7 +668,7 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::Snow, Item::EditFile]);
+        order.extend([Item::Snow, Item::Pet, Item::EditFile]);
         order
     }
 
@@ -1030,24 +1036,39 @@ impl Settings {
         c.put(end + 2, "how the window looks", DIM, cell_flags::ITALIC);
         c.row();
         let open = self.form.is_none();
-        let (state, color) = if self.config.snow {
-            ("on", ACCENT)
-        } else {
-            ("off", DIM)
-        };
-        c.put(4, "Snow", if open { FG } else { DIM }, cell_flags::BOLD);
-        c.put(30, "a few pixel flakes, November to January", DIM, 0);
-        c.put(
-            right - 1 - state.len() as u16,
-            state,
-            color,
-            cell_flags::BOLD,
-        );
-        if open {
-            if let Some(bg) = self.face(Item::Snow) {
-                c.band(2, right, bg);
+        let switches = [
+            (
+                Item::Snow,
+                "Snow",
+                "a few pixel flakes, November to January",
+                self.config.snow,
+            ),
+            (
+                Item::Pet,
+                "Pet",
+                "a small pixel creature above the stack",
+                self.config.pet,
+            ),
+        ];
+        for (index, (item, name, about, on)) in switches.into_iter().enumerate() {
+            if index > 0 {
+                c.row();
             }
-            c.hit(2..right, Item::Snow);
+            let (state, color) = if on { ("on", ACCENT) } else { ("off", DIM) };
+            c.put(4, name, if open { FG } else { DIM }, cell_flags::BOLD);
+            c.put(30, about, DIM, 0);
+            c.put(
+                right - 1 - state.len() as u16,
+                state,
+                color,
+                cell_flags::BOLD,
+            );
+            if open {
+                if let Some(bg) = self.face(item) {
+                    c.band(2, right, bg);
+                }
+                c.hit(2..right, item);
+            }
         }
 
         c.row();
@@ -1106,6 +1127,7 @@ mod tests {
             }],
             favorites: vec![Favorite::new(None, "~/repos/app")],
             snow: true,
+            pet: true,
         };
         Settings::new(config, "~/.config/hexcode/config.json".into())
     }
@@ -1368,6 +1390,30 @@ mod tests {
         assert_eq!(enter(&mut s), Action::Change(Change::Snow(true)));
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Snow), Action::None);
+    }
+
+    #[test]
+    fn the_pet_is_switched_off_and_on_beside_the_snow() {
+        let mut s = settings();
+        for on in [false, true] {
+            s.focus = Item::Pet;
+            assert_eq!(enter(&mut s), Action::Change(Change::Pet(on)));
+            assert_eq!(s.config.pet, on);
+            assert_eq!(s.focus, Item::Pet);
+        }
+        // Each row is its own switch.
+        let snow = where_is(&mut s, Item::Snow);
+        let (col, row) = where_is(&mut s, Item::Pet);
+        assert_eq!(row, snow.1 + 1);
+        let clicked = s.click(col, row);
+        assert_eq!(made(&mut s, clicked), Action::Change(Change::Pet(false)));
+        assert!(s.config.snow);
+        // Down from the snow is the pet.
+        s.focus = Item::Snow;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Pet);
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Pet), Action::None);
     }
 
     #[test]
