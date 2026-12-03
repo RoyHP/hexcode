@@ -68,6 +68,7 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
                 'a'..='z' => Key::try_from(Key::A as u32 + (c as u32 - 'a' as u32)),
                 '1'..='9' => Key::try_from(Key::Digit1 as u32 + (c as u32 - '1' as u32)),
                 '0' => Ok(Key::Digit0),
+                ',' => Ok(Key::Comma),
                 _ => Ok(Key::Unidentified),
             }
             .map_err(|_| anyhow!("no key for '{c}'"))?;

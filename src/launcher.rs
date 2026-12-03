@@ -311,6 +311,7 @@ pub struct Launcher {
     /// The add-machine form, when open.
     form: Option<Form>,
     hits: Vec<Hit>,
+    pads: Vec<Hit>,
 }
 
 /// Shorten text to `width` cells by dropping its start, which for a path
@@ -353,6 +354,9 @@ fn fit_head(text: &str, width: usize) -> String {
 struct Canvas {
     rows: Vec<Vec<Cell>>,
     hits: Vec<Hit>,
+    /// The room above and below text fields: a click there is one on the
+    /// field, but it is no stop of its own when moving with the arrows.
+    pads: Vec<Hit>,
 }
 
 impl Canvas {
@@ -423,6 +427,31 @@ impl Canvas {
         self.row();
         self.put(3, text, DIM, 0);
     }
+
+    /// A row that is half the fields' colour across each span: the room
+    /// above (`above`) or below the text fields on the row next to it, so
+    /// that what is typed does not touch the field's edge.
+    fn pad(&mut self, spans: &[(std::ops::Range<u16>, Item)], above: bool) {
+        let row = self.row();
+        for (cols, item) in spans {
+            for x in cols.clone() {
+                self.rows[usize::from(row)].push(Cell {
+                    x,
+                    text: CellText::Char(if above { '▄' } else { '▀' }),
+                    fg: FIELD_BG,
+                    bg: None,
+                    flags: 0,
+                    underline: UnderlineStyle::None,
+                    underline_color: FIELD_BG,
+                });
+            }
+            self.pads.push(Hit {
+                row,
+                cols: cols.clone(),
+                item: *item,
+            });
+        }
+    }
 }
 
 impl Launcher {
@@ -461,6 +490,7 @@ impl Launcher {
             accepted: None,
             form: None,
             hits: Vec::new(),
+            pads: Vec::new(),
         }
     }
 
@@ -1222,6 +1252,7 @@ impl Launcher {
     fn item_at(&self, col: u16, row: u16) -> Option<Item> {
         self.hits
             .iter()
+            .chain(&self.pads)
             .find(|h| h.row == row && h.cols.contains(&col))
             .map(|h| h.item)
     }
@@ -1257,6 +1288,7 @@ impl Launcher {
     pub fn frame(&mut self) -> Frame {
         let (canvas, cursor) = self.build();
         self.hits = canvas.hits;
+        self.pads = canvas.pads;
         Frame {
             rows: canvas.rows.len() as u16,
             full: true,
@@ -1306,20 +1338,20 @@ impl Launcher {
         item: Item,
         ghost: Option<&str>,
     ) -> Option<Cursor> {
-        let room = usize::from(width) - 4;
+        let room = usize::from(width) - 6;
         // What would be added is shown faintly after what is typed, which
         // gives way to it (from the left) when both do not fit.
         let ghost = ghost.map(|ghost| fit_head(ghost, room / 2));
         let shown = fit_tail(text, room - ghost.as_deref().map_or(0, text_cells));
-        c.put(x + 1, "❯", ACCENT, cell_flags::BOLD);
-        let end = c.put(x + 3, &shown, FG, 0);
+        c.put(x + 2, "❯", ACCENT, cell_flags::BOLD);
+        let end = c.put(x + 4, &shown, FG, 0);
         if let Some(ghost) = &ghost {
             c.put(end, ghost, DIM, 0);
         }
         c.band(x, x + width, FIELD_BG);
         c.hit(x..x + width, item);
         (self.focus == item).then(|| Cursor {
-            x: end.min(x + width - 1),
+            x: end.min(x + width - 2),
             y: (c.rows.len() - 1) as u16,
             shape: CursorShape::Bar,
             color: ACCENT,
@@ -1347,6 +1379,7 @@ impl Launcher {
         let mut c = Canvas {
             rows: Vec::new(),
             hits: Vec::new(),
+            pads: Vec::new(),
         };
         let mut cursor = None;
         let right = COLS - 2;
@@ -1402,6 +1435,8 @@ impl Launcher {
         }
         c.hit(start..x, Item::AddMachine);
         if let Some(form) = &self.form {
+            let fields = [(9..29, Item::FormName), (41..75, Item::FormHost)];
+            c.pad(&fields, true);
             c.row();
             c.put(4, "Name", DIM, 0);
             let name_cursor = self.text_field(&mut c, 9, 20, &form.name, Item::FormName, None);
@@ -1410,6 +1445,7 @@ impl Launcher {
             cursor = cursor.or(name_cursor).or(host_cursor);
             let x = self.button(&mut c, 78, "  Save  ", ACCENT, Item::FormSave);
             self.button(&mut c, x + 2, "  Cancel  ", DIM, Item::FormCancel);
+            c.pad(&fields, false);
             c.row();
             c.put(
                 9,
@@ -1449,11 +1485,13 @@ impl Launcher {
             DIM,
             cell_flags::ITALIC,
         );
+        c.pad(&[(2..right, Item::Dir)], true);
         c.row();
         let ghost = self.suggestion();
         let dir_cursor =
             self.text_field(&mut c, 2, right - 2, &self.dir, Item::Dir, ghost.as_deref());
         cursor = cursor.or(dir_cursor);
+        c.pad(&[(2..right, Item::Dir)], false);
         c.row();
         if let Some((note, is_error)) = &self.note {
             c.put(

@@ -217,6 +217,7 @@ Enter, so it can be added to what you are already writing. Type to search;
 | Cmd+P | Canned prompts |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+R | Past conversations by project, to resume one |
+| Cmd+, | Settings: machines, repository folders and prompts |
 | Cmd+C / Cmd+V | Copy the selection / paste |
 
 ## Updates
@@ -252,6 +253,13 @@ the installed app has open; its window is titled "HexCode (dev)".
 `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
 `user@host`). `repo_roots` are the folders whose subdirectories the panel
 offers, on whichever machine is selected.
+
+Cmd+, (or the "settings" tag) opens the same file as a panel: the
+machines, repository folders and prompts in it, each with its own list.
+Enter on an entry changes it, "+ add" adds one, and "remove" (the right
+arrow, or a click) takes one away once you have asked twice. A change is
+written to the file at once, and whatever else the file holds is left as
+it was. "Edit the file itself" opens it in your editor instead.
 
 ## Not built yet
 

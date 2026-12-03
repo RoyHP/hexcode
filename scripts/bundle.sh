@@ -50,7 +50,11 @@ dmg="$out/$file-$version.dmg"
 
 echo "== building $APP_NAME $version"
 # The updater is told at build time where to look and what it is part of.
+# The compiler leaves the paths of the sources it read in the program (in
+# what a panic prints), and those under the home folder name whoever built
+# it: they are written as ~ instead.
 HEXCODE_UPDATE_FEED="$UPDATE_FEED" HEXCODE_BUNDLE_ID="$BUNDLE_ID" \
+    RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~" \
     cargo build --release --locked
 
 rm -rf "$out"

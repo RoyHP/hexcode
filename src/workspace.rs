@@ -30,6 +30,7 @@ use crate::{
         Cell, CellText, Frame, Grid, Key, KeyAction, KeyInput, Mods, MouseAction, MouseButton,
         MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
     },
+    settings::{self, Settings},
     stage::{Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
     state::{self, Ownership, Saved, SavedState},
     update::Updater,
@@ -873,7 +874,9 @@ const VERSION_TAG: usize = 5;
 /// The tags in the order they are laid out, leftwards from the corner: the
 /// version outermost (unless it is in the title bar), an update beside it,
 /// then the everyday ones.
-const TAG_ORDER: [usize; 6] = [VERSION_TAG, UPDATE_TAG, 0, 1, 2, 3];
+const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 0, 1, 2, 3, SETTINGS_TAG];
+/// The tag that opens the settings: the innermost of the everyday ones.
+const SETTINGS_TAG: usize = 6;
 const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -1127,6 +1130,8 @@ pub struct Workspace {
     /// The canned-prompt picker, when open. It shares the launcher's
     /// rendering; only one of the two is ever open.
     prompts: Option<Picker>,
+    /// The settings panel, when open.
+    settings: Option<Settings>,
     /// The set of open sessions changed in a way worth saving.
     state_dirty: bool,
     state_saved: Option<Instant>,
@@ -1151,7 +1156,7 @@ pub struct Workspace {
     fleet_installing: Vec<Machine>,
     fleet_asked: u64,
     /// The clickable tags above the active window: prompts, layout.
-    tags: [Option<Label>; 6],
+    tags: [Option<Label>; 7],
     /// A file the host should open in the user's editor.
     open_request: Option<PathBuf>,
     /// The key whose press closed a panel. While it is still held, its
@@ -1208,12 +1213,10 @@ struct StackDrag {
     moved: bool,
 }
 
-/// A window that is being replaced holds its place, this much smaller and
-/// darker, until the one replacing it has grown over it. Only a window at
-/// least `LEAVING_FROM` of full size does: a smaller one is still on its
-/// way out of its preview, and goes back.
-const LEAVING_SCALE: f32 = 0.975;
-const LEAVING_DIM: f32 = 0.4;
+/// A window that is being replaced holds its place, just as it is, until
+/// the one replacing it has grown over it. Only a window at least
+/// `LEAVING_FROM` of full size does: a smaller one is still on its way out
+/// of its preview, and goes back.
 const LEAVING_FROM: f32 = 0.9;
 
 /// Where a preview rests in the side stack, given how far down it is.
@@ -1368,6 +1371,7 @@ impl Workspace {
             new_button,
             launcher: None,
             prompts: None,
+            settings: None,
             state_dirty: false,
             state_saved: None,
             moved: Vec::new(),
@@ -2352,17 +2356,16 @@ impl Workspace {
                 }
                 None => {
                     if let Some(pane) = &mut slot.pane {
-                        // A window that was up stays where it is, set
-                        // back a little, while the one taking its place
-                        // grows over it: one thing moves, not two past
-                        // each other. One that had not got far out of its
-                        // preview goes back into it.
+                        // A window that was up stays exactly as it is
+                        // while the one taking its place grows over it:
+                        // one thing moves, and nothing behind it does.
+                        // One that had not got far out of its preview
+                        // goes back into it.
                         let at = pane.target();
                         let up = pane.pose().scale >= LEAVING_FROM;
                         pane.set_target(if up {
                             Pose {
-                                scale: LEAVING_SCALE,
-                                dim: LEAVING_DIM,
+                                dim: at.dim,
                                 ..panes[usize::from(at.x > panes[0].x + 1.0)]
                             }
                         } else {
@@ -2845,8 +2848,8 @@ impl Workspace {
     fn tag_text(&self, index: usize) -> String {
         // Cells across the focused window, less what the label needs.
         const LABEL: usize = 30;
-        const FULL: usize = 60;
-        const SHORT: usize = 24;
+        const FULL: usize = 74;
+        const SHORT: usize = 29;
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
         let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
         // An update is said whenever there is one, cut short if the window
@@ -2879,6 +2882,7 @@ impl Workspace {
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
             2 => (" machines ⌘M ", " ⌘M "),
+            SETTINGS_TAG => (" settings ⌘, ", " ⌘, "),
             _ => (" history ⌘R ", " ⌘R "),
         };
         if room >= LABEL + FULL {
@@ -3358,6 +3362,7 @@ impl Workspace {
         let _ = self.reload_config();
         self.launcher = None;
         self.prompts = None;
+        self.settings = None;
         self.fleet = None;
         // The places to look: the saved machines, and any other that a
         // session is open on.
@@ -3566,6 +3571,26 @@ impl Workspace {
         if input.action == KeyAction::Press {
             self.last_key = Some(Instant::now());
         }
+        if self.settings.is_some() {
+            if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+                match input.key {
+                    Key::Q => return KeyOutcome::Quit,
+                    Key::V => return KeyOutcome::Paste,
+                    Key::W | Key::Comma => {
+                        self.settings = None;
+                        return KeyOutcome::Handled;
+                    }
+                    _ => {}
+                }
+            }
+            let action = self
+                .settings
+                .as_mut()
+                .map_or(settings::Action::None, |p| p.key(input));
+            self.launcher_dirty = true;
+            self.apply_settings(action);
+            return KeyOutcome::Handled;
+        }
         if self.browser.is_some() {
             if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
                 match input.key {
@@ -3674,6 +3699,7 @@ impl Workspace {
                 Key::P => self.open_prompts(),
                 Key::M => self.open_machines(),
                 Key::R => self.open_browser(None),
+                Key::Comma => self.open_settings(),
                 Key::D => self.toggle_split(),
                 Key::O => self.focus_other(),
                 Key::T => self.new_session_like_active(true),
@@ -3787,6 +3813,11 @@ impl Workspace {
         if self.fleet.is_some() {
             return;
         }
+        if let Some(panel) = &mut self.settings {
+            panel.text(text);
+            self.launcher_dirty = true;
+            return;
+        }
         if let Some(panel) = &mut self.browser {
             panel.text(text);
             self.launcher_dirty = true;
@@ -3813,6 +3844,11 @@ impl Workspace {
         }
         self.last_key = Some(Instant::now());
         if self.fleet.is_some() {
+            return;
+        }
+        if let Some(panel) = &mut self.settings {
+            panel.text(text);
+            self.launcher_dirty = true;
             return;
         }
         if let Some(panel) = &mut self.browser {
@@ -3936,6 +3972,7 @@ impl Workspace {
             Hover::Tag(1) => self.toggle_split(),
             Hover::Tag(2) => self.open_machines(),
             Hover::Tag(3) => self.open_browser(None),
+            Hover::Tag(SETTINGS_TAG) => self.open_settings(),
             // The update: fetch it, or stop waiting and restart.
             Hover::Tag(UPDATE_TAG) => {
                 if let Some(updater) = &mut self.updater {
@@ -4027,6 +4064,20 @@ impl Workspace {
                 };
                 self.launcher_dirty = true;
                 self.apply_machines(action);
+            }
+            return;
+        }
+        if self.settings.is_some() {
+            if pressed && button == MouseButton::Left {
+                let action = match self.launcher_cell(self.mouse) {
+                    Some((col, row)) => self
+                        .settings
+                        .as_mut()
+                        .map_or(settings::Action::None, |p| p.click(col, row)),
+                    None => settings::Action::Close,
+                };
+                self.launcher_dirty = true;
+                self.apply_settings(action);
             }
             return;
         }
@@ -4391,6 +4442,7 @@ impl Workspace {
     fn panel_open(&self) -> bool {
         self.launcher.is_some()
             || self.prompts.is_some()
+            || self.settings.is_some()
             || self.fleet.is_some()
             || self.browser.is_some()
     }
@@ -4399,6 +4451,8 @@ impl Workspace {
         if let Some(panel) = &mut self.launcher {
             panel.hover(at)
         } else if let Some(panel) = &mut self.prompts {
+            panel.hover(at)
+        } else if let Some(panel) = &mut self.settings {
             panel.hover(at)
         } else if let Some(panel) = &mut self.fleet {
             panel.hover(at)
@@ -4424,6 +4478,7 @@ impl Workspace {
         let _ = self.reload_config();
         self.launcher = None;
         self.prompts = None;
+        self.settings = None;
         self.browser = None;
         let listed = self
             .options
@@ -4523,6 +4578,7 @@ impl Workspace {
         }
         let problem = self.reload_config();
         self.launcher = None;
+        self.settings = None;
         self.fleet = None;
         self.browser = None;
         let mut picker = Picker::new(self.options.config.prompts.clone());
@@ -4560,6 +4616,61 @@ impl Workspace {
             }
             picker::Action::EditFile => {
                 self.prompts = None;
+                if let Some(path) = self.options.config_path.clone() {
+                    match Config::ensure_exists(&path) {
+                        Ok(()) => self.open_request = Some(path),
+                        Err(e) => log::error!("could not create the config file: {e:#}"),
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open the settings panel: the config file, to look at and change.
+    pub fn open_settings(&mut self) {
+        let problem = self.reload_config();
+        self.launcher = None;
+        self.prompts = None;
+        self.fleet = None;
+        self.browser = None;
+        let file = match &self.options.config_path {
+            Some(path) => crate::dirs::display_path(path),
+            None => "memory only: this run has no config file".to_owned(),
+        };
+        let mut panel = Settings::new(self.options.config.clone(), file);
+        if let Some(problem) = problem {
+            panel.set_note(problem);
+        }
+        self.settings = Some(panel);
+        self.panel_opened();
+    }
+
+    fn apply_settings(&mut self, action: settings::Action) {
+        match action {
+            settings::Action::None => {}
+            settings::Action::Close => self.settings = None,
+            settings::Action::Change(change) => {
+                // The file is changed as it is on disk now, and then read
+                // back: what the panel shows is what was saved.
+                let problem = match &self.options.config_path {
+                    Some(path) => match Config::save(path, &change) {
+                        Ok(()) => self.reload_config(),
+                        Err(e) => Some(format!("{e:#}")),
+                    },
+                    None => {
+                        self.options.config.apply(&change);
+                        None
+                    }
+                };
+                if let Some(panel) = &mut self.settings {
+                    panel.set_config(self.options.config.clone());
+                    if let Some(problem) = problem {
+                        panel.set_note(problem);
+                    }
+                }
+            }
+            settings::Action::EditFile => {
+                self.settings = None;
                 if let Some(path) = self.options.config_path.clone() {
                     match Config::ensure_exists(&path) {
                         Ok(()) => self.open_request = Some(path),
@@ -4676,6 +4787,7 @@ impl Workspace {
         }
         let choices = self.choices();
         self.prompts = None;
+        self.settings = None;
         self.browser = None;
         self.fleet = None;
         self.launcher = Some(Launcher::new(
@@ -4762,6 +4874,8 @@ impl Workspace {
             (launcher::COLS, panel.rows())
         } else if let Some(panel) = &self.prompts {
             (picker::COLS, panel.rows())
+        } else if let Some(panel) = &self.settings {
+            (settings::COLS, panel.rows())
         } else if let Some(panel) = &self.fleet {
             (machines::COLS, panel.rows())
         } else if let Some(panel) = &self.browser {
@@ -4832,6 +4946,8 @@ impl Workspace {
         let frame = if let Some(panel) = &mut self.launcher {
             Some(panel.frame())
         } else if let Some(panel) = &mut self.prompts {
+            Some(panel.frame())
+        } else if let Some(panel) = &mut self.settings {
             Some(panel.frame())
         } else if let Some(panel) = &mut self.fleet {
             Some(panel.frame())
@@ -4983,6 +5099,7 @@ impl Workspace {
             }))
             .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
+            .chain(self.settings.is_some().then(|| "settings: open".to_owned()))
             .chain(self.browser.iter().flat_map(|panel| {
                 std::iter::once("conversation browser: open".to_owned()).chain(panel.describe())
             }))

@@ -16,6 +16,52 @@ pub struct Prompt {
     pub text: String,
 }
 
+/// One change made in the settings panel: something added (`was` nothing),
+/// put in place of what was there, or taken away (`now` nothing).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Machines go by name.
+    Machine {
+        was: Option<String>,
+        now: Option<Machine>,
+    },
+    Root {
+        was: Option<String>,
+        now: Option<String>,
+    },
+    Prompt {
+        was: Option<Prompt>,
+        now: Option<Prompt>,
+    },
+}
+
+/// Put `now` where the entry `is_old` picks out is (or at the end, if none
+/// is), or take that entry away. Any other entry that `same` says is the
+/// new one over again goes: a list holds a thing once.
+fn replace<T>(
+    list: &mut Vec<T>,
+    is_old: impl Fn(&T) -> bool,
+    same: impl Fn(&T) -> bool,
+    now: Option<T>,
+) {
+    let at = list.iter().position(&is_old);
+    let mut index = 0;
+    list.retain(|entry| {
+        let keep = Some(index) == at || !same(entry);
+        index += 1;
+        keep
+    });
+    let at = list.iter().position(is_old);
+    match (at, now) {
+        (Some(at), Some(now)) => list[at] = now,
+        (Some(at), None) => {
+            list.remove(at);
+        }
+        (None, Some(now)) => list.push(now),
+        (None, None) => {}
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub machines: Vec<Machine>,
@@ -130,6 +176,72 @@ impl Config {
             list.push(json!({ "name": prompt.name, "text": prompt.text }));
         })
     }
+
+    /// Make a change from the settings panel to the settings in memory.
+    pub fn apply(&mut self, change: &Change) {
+        match change {
+            Change::Machine { was, now } => replace(
+                &mut self.machines,
+                |m| was.as_deref() == Some(m.name.as_str()),
+                |m| now.as_ref().is_some_and(|now| now.name == m.name),
+                now.clone(),
+            ),
+            Change::Root { was, now } => replace(
+                &mut self.repo_roots,
+                |r| was.as_ref() == Some(r),
+                |r| now.as_ref() == Some(r),
+                now.clone(),
+            ),
+            Change::Prompt { was, now } => replace(
+                &mut self.prompts,
+                |p| was.as_ref() == Some(p),
+                |_| false,
+                now.clone(),
+            ),
+        }
+    }
+
+    /// Make the same change in the file, leaving everything else in it as
+    /// it was.
+    pub fn save(path: &Path, change: &Change) -> Result<()> {
+        let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+        match change {
+            Change::Machine { was, now } => edit(path, "machines", |list| {
+                replace(
+                    list,
+                    |m| was.is_some() && text(m, "name") == *was,
+                    |m| {
+                        now.as_ref()
+                            .is_some_and(|now| text(m, "name").as_ref() == Some(&now.name))
+                    },
+                    now.as_ref()
+                        .map(|m| json!({ "name": m.name, "host": m.host })),
+                );
+            }),
+            Change::Root { was, now } => edit(path, "repo_roots", |list| {
+                replace(
+                    list,
+                    |r| was.is_some() && r.as_str() == was.as_deref(),
+                    |r| now.is_some() && r.as_str() == now.as_deref(),
+                    now.as_ref().map(|r| json!(r)),
+                );
+            }),
+            Change::Prompt { was, now } => edit(path, "prompts", |list| {
+                replace(
+                    list,
+                    |p| {
+                        was.as_ref().is_some_and(|was| {
+                            text(p, "name").as_ref() == Some(&was.name)
+                                && text(p, "text").as_ref() == Some(&was.text)
+                        })
+                    },
+                    |_| false,
+                    now.as_ref()
+                        .map(|p| json!({ "name": p.name, "text": p.text })),
+                );
+            }),
+        }
+    }
 }
 
 /// Change one list in the file as it is on disk now.
@@ -163,11 +275,17 @@ fn edit(path: &Path, key: &str, change: impl FnOnce(&mut Vec<Value>)) -> Result<
             path.display()
         );
     }
-    let mut list = document
-        .get(key)
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let mut list = match document.get(key).and_then(Value::as_array) {
+        Some(list) => list.clone(),
+        // A file that does not say where repositories are means the usual
+        // place, which a change is made to, not instead of.
+        None if key == "repo_roots" => Config::default()
+            .repo_roots
+            .into_iter()
+            .map(Value::String)
+            .collect(),
+        None => Vec::new(),
+    };
     change(&mut list);
     document[key] = Value::Array(list);
     write_atomically(path, &document)
@@ -292,5 +410,91 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(problem.is_none());
         assert_eq!(created.prompts.len(), 1);
+    }
+
+    #[test]
+    fn settings_changes_are_made_in_memory_and_in_the_file_alike() {
+        let dir =
+            std::env::temp_dir().join(format!("hexcode-config-change-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // A setting this version does not know, and no word on where
+        // repositories are.
+        fs::write(
+            &path,
+            r#"{"theme":"dark","machines":[{"name":"mini","host":"a"}]}"#,
+        )
+        .unwrap();
+        let mut config = Config::load(&path).0;
+        let machine = |name: &str, host: &str| Machine {
+            name: name.to_owned(),
+            host: host.to_owned(),
+        };
+        let prompt = |name: &str, text: &str| Prompt {
+            name: name.to_owned(),
+            text: text.to_owned(),
+        };
+        let changes = [
+            Change::Machine {
+                was: None,
+                now: Some(machine("studio", "s")),
+            },
+            // Renamed in place, and to a name another has: that one goes.
+            Change::Machine {
+                was: Some("mini".into()),
+                now: Some(machine("studio", "b")),
+            },
+            Change::Machine {
+                was: None,
+                now: Some(machine("den", "d")),
+            },
+            Change::Machine {
+                was: Some("den".into()),
+                now: None,
+            },
+            Change::Root {
+                was: None,
+                now: Some("~/work".into()),
+            },
+            Change::Root {
+                was: Some("~/repos".into()),
+                now: Some("~/code".into()),
+            },
+            Change::Root {
+                was: None,
+                now: Some("~/code".into()),
+            },
+            Change::Prompt {
+                was: None,
+                now: Some(prompt("A", "one")),
+            },
+            Change::Prompt {
+                was: None,
+                now: Some(prompt("B", "two")),
+            },
+            Change::Prompt {
+                was: Some(prompt("A", "one")),
+                now: Some(prompt("A", "uno")),
+            },
+            Change::Prompt {
+                was: Some(prompt("B", "two")),
+                now: None,
+            },
+        ];
+        for change in &changes {
+            config.apply(change);
+            Config::save(&path, change).unwrap();
+            assert_eq!(Config::load(&path).0, config, "after {change:?}");
+        }
+        assert_eq!(config.machines, vec![machine("studio", "b")]);
+        assert_eq!(
+            config.repo_roots,
+            vec!["~/work".to_owned(), "~/code".to_owned()]
+        );
+        assert_eq!(config.prompts, vec![prompt("A", "uno")]);
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["theme"], "dark");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

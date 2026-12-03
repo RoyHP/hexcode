@@ -18,6 +18,7 @@ mod protocol;
 mod pty;
 mod remote;
 mod session;
+mod settings;
 mod sprite;
 mod stage;
 mod state;
@@ -74,6 +75,8 @@ Testing (no window):
   --headless           Render offscreen and run --do steps
   --state DIR          Remember sessions and choices in DIR (headless only;
                        the app itself uses ~/.config/hexcode)
+  --config FILE        Read and save settings in FILE instead of the usual
+                       config.json
   --size WxH           Window size in points (default: 1500x950)
   --scale FACTOR       Display scale (default: 2)
   --top-inset POINTS   Leave a title bar's height clear at the top, as the
@@ -146,6 +149,7 @@ fn main() -> Result<()> {
     let mut is_headless = false;
     // Headless only: where to remember sessions and choices (default: not).
     let mut state_dir = None;
+    let mut config_file = None;
     let mut config = headless::Config {
         size: (1500, 950),
         scale: 2.0,
@@ -222,6 +226,7 @@ fn main() -> Result<()> {
             // without a window.
             "--updates" => options.updates = true,
             "--state" => state_dir = Some(PathBuf::from(value("--state")?)),
+            "--config" => config_file = Some(PathBuf::from(value("--config")?)),
             "--claude-bin" => options.claude_bin = Some(PathBuf::from(value("--claude-bin")?)),
             "--headless" => is_headless = true,
             "--size" => {
@@ -257,8 +262,10 @@ fn main() -> Result<()> {
     }
     let config_dir =
         std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config").join(CONFIG_DIR));
-    let config_path = config_dir.as_ref().map(|dir| dir.join("config.json"));
-    if is_headless {
+    let given = config_file.is_some();
+    let config_path =
+        config_file.or_else(|| config_dir.as_ref().map(|dir| dir.join("config.json")));
+    if is_headless && !given {
         // Tests see only what they are given, never the user's own setup.
         options.config.repo_roots.clear();
     } else if let Some(path) = &config_path {

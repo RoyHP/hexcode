@@ -101,8 +101,8 @@ ssh user@mini.local true                            # should now ask for nothing
 
 **Then tell HexCode about it**, in either of two ways:
 
-- In the app: Cmd+N, **+ add machine**, and give it a name and the host
-  (`user@mini.local` above).
+- In the app: Settings (Cmd+,) or Cmd+N, then **+ add machine**, and give
+  it a name and the host (`user@mini.local` above).
 - Or in `~/.config/hexcode/config.json`, which the app reads again each
   time the new-session panel or the machines view opens:
 
@@ -158,6 +158,7 @@ shows each machine, whether it can be reached, and if not, what to do.
 | Cmd+R | Past conversations |
 | Cmd+P | Saved prompts |
 | Cmd+M | Remote machines |
+| Cmd+, | Settings |
 
 ## Documentation
 
