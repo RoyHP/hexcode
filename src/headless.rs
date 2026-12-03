@@ -267,6 +267,20 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 }
             }
             "activate" => workspace.activate(arg.parse()?),
+            // drop:X,Y:PATH[|PATH...] drops files on the window at a point
+            // (drop::PATH with no point: wherever the pointer is not
+            // known to be).
+            "drop" => {
+                let (at, paths) = arg
+                    .split_once(':')
+                    .ok_or_else(|| anyhow!("drop:<x>,<y>:<path>"))?;
+                let at = match at.split_once(',') {
+                    Some((x, y)) => Some((x.parse::<f32>()? * scale, y.parse::<f32>()? * scale)),
+                    None => None,
+                };
+                let paths = paths.split('|').map(std::path::PathBuf::from).collect();
+                workspace.drop_files(at, paths);
+            }
             // The window going out of use and coming back into it
             // (another app is in front), and out of sight and back
             // (covered whole, or minimized).

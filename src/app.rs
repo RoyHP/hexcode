@@ -59,6 +59,9 @@ struct State {
     /// window opened away from its usual screen must not take that
     /// screen's place in the file unless it is moved); and what the file
     /// already says.
+    /// Files dropped on the window and not yet handed on: they arrive one
+    /// at a time, and go on together.
+    dropped: Vec<std::path::PathBuf>,
     place: Option<WindowPlace>,
     place_opened: Option<WindowPlace>,
     /// The window has been heard from since it opened.
@@ -317,6 +320,7 @@ impl App {
             mods: Mods::empty(),
             deadline: None,
             hand: false,
+            dropped: Vec::new(),
             place: opened,
             place_opened: opened,
             place_settled: false,
@@ -333,6 +337,46 @@ impl App {
         self.error = Some(error);
         event_loop.exit();
     }
+}
+
+/// Where the pointer is in a window, in its pixels, asked of the system
+/// directly: no word of the pointer comes while something is being
+/// dragged over the window, so what was last heard is where the drag
+/// began. None if the system will not say.
+fn pointer_in(window: &Window) -> Option<(f32, f32)> {
+    use std::ffi::c_void;
+    #[repr(C)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventCreate(source: *const c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *const c_void) -> Point;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
+    }
+    // SAFETY: an event made from no source is a plain record of the
+    // present state of things; it is read once and given back.
+    let on_screens = unsafe {
+        let event = CGEventCreate(std::ptr::null());
+        if event.is_null() {
+            return None;
+        }
+        let at = CGEventGetLocation(event);
+        CFRelease(event);
+        at
+    };
+    // Both are in points from the top left of the main screen.
+    let scale = window.scale_factor();
+    let corner = window.inner_position().ok()?.to_logical::<f64>(scale);
+    Some((
+        ((on_screens.x - corner.x) * scale) as f32,
+        ((on_screens.y - corner.y) * scale) as f32,
+    ))
 }
 
 /// A screen, in points.
@@ -530,6 +574,9 @@ impl ApplicationHandler<UserEvent> for App {
                 state.note_place();
             }
             WindowEvent::Moved(_) => state.note_place(),
+            // Each file of a drop comes by itself; they are handed on
+            // together once the last has come (see `about_to_wait`).
+            WindowEvent::DroppedFile(path) => state.dropped.push(path),
             WindowEvent::RedrawRequested => result = state.redraw(),
             // Frames are skipped while the window is covered; catch up when
             // it shows again.
@@ -659,6 +706,14 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(state) = &mut self.state
+            && !state.dropped.is_empty()
+        {
+            let paths = std::mem::take(&mut state.dropped);
+            let at = pointer_in(&state.window);
+            state.workspace.drop_files(at, paths);
+            state.window.request_redraw();
+        }
         let deadline = self.state.as_ref().and_then(|s| s.deadline);
         event_loop.set_control_flow(match deadline {
             Some(at) => ControlFlow::WaitUntil(at),

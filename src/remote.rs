@@ -17,7 +17,7 @@ use std::{
         mpsc::{self, RecvTimeoutError, Sender},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -154,9 +154,14 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
 /// that has not finished in time: a machine that accepts the connection
 /// and then says nothing must not hold a thread, and what waits on it, for
 /// ever.
-fn output_within(mut command: Command, limit: Duration) -> Result<std::process::Output> {
+fn output_within(command: Command, limit: Duration) -> Result<std::process::Output> {
+    output_fed(command, Stdio::null(), limit)
+}
+
+/// The same, with something for the command to read.
+fn output_fed(mut command: Command, input: Stdio, limit: Duration) -> Result<std::process::Output> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -194,6 +199,88 @@ fn output_within(mut command: Command, limit: Duration) -> Result<std::process::
         stdout: stdout.recv_timeout(grace).unwrap_or_default(),
         stderr: stderr.recv_timeout(grace).unwrap_or_default(),
     })
+}
+
+/// Longest the copying of one dropped file to another machine may take.
+const UPLOAD_DEADLINE: Duration = Duration::from_secs(120);
+/// The largest file copied to another machine when it is dropped on a
+/// session there.
+pub const UPLOAD_LIMIT: u64 = 200 * 1024 * 1024;
+/// How long a file copied to another machine is kept there, in days.
+const UPLOAD_KEPT_DAYS: u32 = 7;
+
+/// A file's name as it is given on another machine: only letters, digits,
+/// dots, dashes and underscores, so that it needs no quoting anywhere, and
+/// not so long that the far side refuses it. The ending is kept: it says
+/// what kind of file it is.
+pub fn upload_name(file: &Path) -> String {
+    const MOST: usize = 80;
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
+    let plain: String = name
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let plain = plain.trim_start_matches('.');
+    if plain.is_empty() {
+        return "file".to_owned();
+    }
+    if plain.len() <= MOST {
+        return plain.to_owned();
+    }
+    // Too long: its start and its ending.
+    let ending = plain.rfind('.').map_or("", |dot| &plain[dot..]);
+    let ending = if ending.len() > 12 { "" } else { ending };
+    format!("{}{ending}", &plain[..MOST - ending.len()])
+}
+
+/// Copy a file to another machine, for a session there to read: into a
+/// folder of its own under that machine's home, where files older than a
+/// week are cleared out as new ones arrive. Returns the file's full path
+/// there.
+pub fn upload(ssh: &Path, host: &str, file: &Path) -> Result<String> {
+    let meta = std::fs::metadata(file).context("read the file")?;
+    if meta.is_dir() {
+        bail!("it is a folder");
+    }
+    if !meta.is_file() {
+        bail!("not a file");
+    }
+    if meta.len() > UPLOAD_LIMIT {
+        bail!("larger than {} MB", UPLOAD_LIMIT / (1024 * 1024));
+    }
+    let input = std::fs::File::open(file).context("open the file")?;
+    let stamp = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    // (The name is plain, so it needs no quoting within the script.)
+    let name = format!("{stamp:x}-{}", upload_name(file));
+    let script = format!(
+        "d=\"$HOME/.cache/hexcode/drops\" && mkdir -p \"$d\" && \
+         {{ find \"$d\" -type f -mtime +{UPLOAD_KEPT_DAYS} -delete 2>/dev/null; :; }} && \
+         f=\"$d/{name}\" && cat > \"$f\" && printf '%s\\n' \"$f\""
+    );
+    let output = output_fed(remote_sh(ssh, host, &script), input.into(), UPLOAD_DEADLINE)?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "{}",
+            explain(&said, host, output.status.code() == Some(255))
+        );
+    }
+    let said = String::from_utf8_lossy(last_line(&output.stdout))
+        .trim()
+        .to_owned();
+    if !said.starts_with('/') || !said.ends_with(&name) {
+        bail!("the other machine did not say where it put the file");
+    }
+    Ok(said)
 }
 
 /// Run a script with `sh` on the far machine, whatever the login shell.
@@ -1508,6 +1595,34 @@ mod tests {
     use super::*;
 
     const OURS: &str = "aaaaaaaabbbbbbbb";
+
+    #[test]
+    fn a_dropped_file_gets_a_plain_name_on_the_other_machine() {
+        let name = |path: &str| upload_name(Path::new(path));
+        assert_eq!(name("/w/main.rs"), "main.rs");
+        assert_eq!(
+            name("/w/Screenshot 2026-12-03 at 10.15.42.png"),
+            "Screenshot_2026-12-03_at_10.15.42.png"
+        );
+        assert_eq!(
+            name("/w/it's (a) $weird & name;.txt"),
+            "it_s__a___weird___name_.txt"
+        );
+        // Nothing hidden, nothing that climbs out of the folder, nothing
+        // empty.
+        assert_eq!(name("/w/.env"), "env");
+        assert_eq!(name("/w/.."), "file");
+        assert_eq!(name("/"), "file");
+        assert_eq!(name("/w/\u{65e5}\u{672c}.txt"), "__.txt");
+        // A long one keeps its start and its ending.
+        let long = name(&format!("/w/{}.jpeg", "a".repeat(300)));
+        assert_eq!(long.len(), 80);
+        assert!(long.starts_with("aaaa") && long.ends_with(".jpeg"));
+        let all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+        for name in [name("/w/a b"), long] {
+            assert!(name.chars().all(|c| all.contains(c)), "{name}");
+        }
+    }
 
     #[test]
     fn a_machine_that_cannot_be_reached_says_what_to_do() {

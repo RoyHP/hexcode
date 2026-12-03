@@ -760,7 +760,15 @@ mod tests {
         assert!(first.is_some());
         assert!(Ownership::claim(&dir).is_none());
         drop(first);
-        assert!(Ownership::claim(&dir).is_some());
+        // (Given a moment: a program another test is starting at this
+        // instant holds the file open until it is on its feet.)
+        let again = (0..50).find_map(|_| {
+            Ownership::claim(&dir).or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            })
+        });
+        assert!(again.is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 }

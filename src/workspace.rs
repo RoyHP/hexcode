@@ -363,6 +363,9 @@ struct Slot {
     unlinked_pane: TileGpu,
     unlinked_note: Option<Label>,
     unlinked_face: TileGpu,
+    /// Something to say in place of its title for a while: that what was
+    /// dropped on it is being copied to its machine, or could not be.
+    note: Option<Note>,
     last_draw: Option<Instant>,
     launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
@@ -639,6 +642,11 @@ impl Slot {
             rc: self.rc,
             agents: self.tracker.agents(),
         };
+        // What there is to say for a while takes the title's place.
+        if let Some(note) = &self.note {
+            text.title = Some(note.text.clone());
+            text.problem = note.problem;
+        }
         let Some(machine) = self.machine() else {
             return text;
         };
@@ -690,6 +698,58 @@ struct LabelText {
     rc: bool,
     /// How many subagents the session has running.
     agents: usize,
+}
+
+/// A line that stands in place of a session's title for a while.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Note {
+    text: String,
+    /// It says something went wrong, and is written as a problem is.
+    problem: bool,
+    /// When it goes; not before it is taken away, if none.
+    until: Option<Instant>,
+}
+
+/// How long a note that something could not be done stays.
+const NOTE_SHOWN: Duration = Duration::from_secs(8);
+
+/// What became of files dropped on a session on another machine: the
+/// session, and where the files are on its machine, or why they are not
+/// there.
+type DropReply = (SessionId, Result<Vec<String>, String>);
+
+/// A path as it is typed at a prompt, so that a shell or Claude Code reads
+/// it as one word: every character that could mean something to a shell
+/// has a backslash before it, as when a file is dragged into a terminal.
+/// None for a path that cannot be typed (a line break in it).
+fn typed_path(path: &str) -> Option<String> {
+    if path.is_empty() || path.chars().any(char::is_control) {
+        return None;
+    }
+    let mut typed = String::with_capacity(path.len() + 8);
+    for c in path.chars() {
+        let plain = c.is_alphanumeric() || "/._-+@%,:=".contains(c);
+        if !plain {
+            typed.push('\\');
+        }
+        typed.push(c);
+    }
+    // A dash at the start would be taken for an option; a tilde, for home.
+    if typed.starts_with('-') {
+        typed.insert_str(0, "./");
+    }
+    Some(typed)
+}
+
+/// What is typed for some files, the paths one after another, with a
+/// space after the last so that typing can go on.
+fn typed_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> String {
+    let mut typed = String::new();
+    for path in paths.into_iter().filter_map(typed_path) {
+        typed.push_str(&path);
+        typed.push(' ');
+    }
+    typed
 }
 
 /// A number of running subagents, in words.
@@ -1671,6 +1731,8 @@ pub struct Workspace {
     backdrop: TileGpu,
     /// Directory listings arriving from other machines.
     listings: (mpsc::Sender<ListingReply>, mpsc::Receiver<ListingReply>),
+    /// Files dropped on sessions on other machines, once they are there.
+    drops: (mpsc::Sender<DropReply>, mpsc::Receiver<DropReply>),
     /// The browser of past conversations, when open, and the lists it
     /// asked for as they are read.
     browser: Option<Browser>,
@@ -2281,6 +2343,7 @@ impl Workspace {
             launcher_dirty: false,
             backdrop,
             listings: mpsc::channel(),
+            drops: mpsc::channel(),
             browser: None,
             histories: mpsc::channel(),
             updater,
@@ -2523,6 +2586,7 @@ impl Workspace {
             unlinked_pane,
             unlinked_note: None,
             unlinked_face,
+            note: None,
             last_draw: None,
             name: session_name(&launch),
             label: None,
@@ -3123,6 +3187,9 @@ impl Workspace {
             if let Some(machine) = again {
                 self.check_machines(vec![machine]);
             }
+        }
+        while let Ok((id, result)) = self.drops.1.try_recv() {
+            changed |= self.dropped_there(id, result);
         }
         while let Ok((machine, result)) = self.listings.1.try_recv() {
             if let Some(panel) = &mut self.launcher {
@@ -5194,6 +5261,15 @@ impl Workspace {
             // labels and the marker follow from the count, below.
             // (One more frame then: what is lit goes by it too.)
             animating |= slot.tracker.expire_agents(now);
+            // A note that has been up long enough goes.
+            match slot.note.as_ref().and_then(|note| note.until) {
+                Some(until) if now >= until => {
+                    slot.note = None;
+                    animating = true;
+                }
+                Some(until) => sooner(until),
+                None => {}
+            }
             if let Some(expiry) = slot.tracker.agents_expiry() {
                 sooner(expiry);
             }
@@ -6683,6 +6759,99 @@ impl Workspace {
         if let Some(slot) = self.active_slot_mut() {
             slot.session.text(text);
         }
+    }
+
+    /// Files were dropped on the window, at a point in it if that is
+    /// known. Their paths are typed into the session they were dropped
+    /// on (the focused one, dropped anywhere else), which is shown if it
+    /// was not: nothing is sent, so more can be typed after them. For a
+    /// session on another machine the files are copied there first, and
+    /// it is their paths there that are typed.
+    ///
+    /// With the new-session panel open, a folder dropped is where the new
+    /// session is to be; other panels take nothing.
+    pub fn drop_files(&mut self, at: Option<(f32, f32)>, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.pet_input();
+        if self.panel_open() {
+            if let Some(panel) = &mut self.launcher {
+                panel.text(&display_path(&paths[0]));
+                self.launcher_dirty = true;
+            }
+            return;
+        }
+        let on = at.map(|(x, y)| self.hover_at(Vec2::new(x, y)));
+        let id = match on {
+            Some(Hover::Pane(id) | Hover::PaneCorner(id) | Hover::Stack(id)) => Some(id),
+            _ => self.active,
+        };
+        let Some(id) = id else { return };
+        if Some(id) != self.active {
+            self.activate(id);
+        }
+        let ssh = self.options.ssh.clone();
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        if slot.exited || slot.missing {
+            return;
+        }
+        let Some(machine) = slot.machine().cloned() else {
+            // On this Mac the files are where they are.
+            let typed = typed_paths(paths.iter().filter_map(|path| path.to_str()));
+            slot.session.insert(&typed);
+            return;
+        };
+        // (Short: there is little room beside the title, and the machine
+        // is named at the start of the line.)
+        let what = match paths.len() {
+            1 => "1 file".to_owned(),
+            many => format!("{many} files"),
+        };
+        slot.note = Some(Note {
+            text: format!("copying {what}\u{2026}"),
+            problem: false,
+            until: None,
+        });
+        let (replies, waker) = (self.drops.0.clone(), self.waker.clone());
+        thread::spawn(move || {
+            let there: Result<Vec<String>, String> = paths
+                .iter()
+                .map(|path| {
+                    crate::remote::upload(&ssh, &machine.host, path)
+                        .map_err(|e| format!("{e:#}").to_lowercase())
+                })
+                .collect();
+            let _ = replies.send((id, there));
+            waker();
+        });
+    }
+
+    /// Files dropped on a session on another machine have been copied
+    /// there, or could not be. Returns whether there is something to draw.
+    fn dropped_there(&mut self, id: SessionId, result: Result<Vec<String>, String>) -> bool {
+        let Some(slot) = self.slot_mut(id) else {
+            return false;
+        };
+        match result {
+            Ok(there) => {
+                slot.note = None;
+                if !slot.exited {
+                    slot.session
+                        .insert(&typed_paths(there.iter().map(String::as_str)));
+                }
+            }
+            Err(why) => {
+                slot.note = Some(Note {
+                    text: format!("not copied: {why}"),
+                    problem: true,
+                    until: Some(Instant::now() + NOTE_SHOWN),
+                });
+            }
+        }
+        true
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -8993,6 +9162,39 @@ mod label_tests {
             .filter(|c| c.bg == Some(PAID_COLOR))
             .collect();
         (text(&cells), text(&chip))
+    }
+
+    #[test]
+    fn a_dropped_files_path_is_typed_as_one_word() {
+        assert_eq!(
+            typed_path("/w/src/main.rs").as_deref(),
+            Some("/w/src/main.rs")
+        );
+        assert_eq!(
+            typed_path("/w/Screenshot 2026-12-03 at 10.15.42.png").as_deref(),
+            Some(r"/w/Screenshot\ 2026-12-03\ at\ 10.15.42.png")
+        );
+        assert_eq!(
+            typed_path("/w/it's (a) $weird & name;.txt").as_deref(),
+            Some(r"/w/it\'s\ \(a\)\ \$weird\ \&\ name\;.txt")
+        );
+        assert_eq!(
+            typed_path(r#"/w/a"b\c`d*e?f[g]{h}|i<j>k!l#m~n"#).as_deref(),
+            Some(r#"/w/a\"b\\c\`d\*e\?f\[g\]\{h\}\|i\<j\>k\!l\#m\~n"#)
+        );
+        // Letters of any script are letters.
+        assert_eq!(
+            typed_path("/w/caf\u{e9} \u{65e5}\u{672c}.txt").as_deref(),
+            Some("/w/caf\u{e9}\\ \u{65e5}\u{672c}.txt")
+        );
+        // Not an option, whatever it is called.
+        assert_eq!(typed_path("-rf").as_deref(), Some("./-rf"));
+        // What cannot be typed is not.
+        assert_eq!(typed_path("/w/two\nlines"), None);
+        assert_eq!(typed_path(""), None);
+        // Several, with room to go on typing after the last.
+        assert_eq!(typed_paths(["/a b", "/w/two\nlines", "/c"]), r"/a\ b /c ");
+        assert_eq!(typed_paths([]), "");
     }
 
     #[test]
