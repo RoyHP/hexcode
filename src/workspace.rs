@@ -101,7 +101,18 @@ const BUBBLE_FILL: [u8; 3] = [0x1b, 0x1e, 0x26];
 const BUBBLE_EDGE: f32 = 0.22;
 /// The tail under the bubble, pointing down and back at the pet: one
 /// point per character, `b` its edge and `f` the bubble's fill.
-const BUBBLE_TAIL: [&str; 5] = ["bffffb", "bfffb.", "bffb..", "bfb...", "bb...."];
+const BUBBLE_TAIL: [&str; 10] = [
+    "....bffffb",
+    "....bffffb",
+    "...bffffb.",
+    "...bfffb..",
+    "..bfffb...",
+    "..bffb....",
+    ".bffb.....",
+    ".bfb......",
+    "bfb.......",
+    "bb........",
+];
 /// The pet's moods are kept in this file in the state directory, written
 /// at quit and now and then with the list of sessions.
 const PET_FILE: &str = "pet.json";
@@ -5543,8 +5554,11 @@ impl Workspace {
         if titled && top < WINDOW_BUTTONS.y * self.scale {
             left = left.max((WINDOW_BUTTONS.x * self.scale).round());
         }
-        let room =
-            ((l.preview_left + l.preview_w - left) / pixel).floor() as i32 - pet::WIDTH as i32;
+        // It keeps to the left half of the stack's width, its middle never
+        // right of the stack's: what it says starts above its head, and
+        // has the more room the further left that is.
+        let middle = l.preview_left + l.preview_w / 2.0;
+        let room = ((middle - left) / pixel).floor() as i32 - pet::WIDTH as i32 / 2 - 1;
         Some(PetPlace {
             left,
             top,
@@ -5564,19 +5578,30 @@ impl Workspace {
         (text + 2.0 * BUBBLE_PAD * self.scale).round()
     }
 
-    /// Where the top of the bubble goes: just under the title bar, beside
-    /// the pet's head. (In the title bar itself a click would move the
-    /// window instead of reaching the bubble.) It may lie over a title or
-    /// the tags while it is up: a click on it takes it away.
-    fn bubble_top(&self) -> f32 {
-        self.top_inset + (2.0 * self.scale).round()
+    /// Where the top of a bubble `height` high goes: in the title bar,
+    /// which has nothing else in it there, with its lower edge at the
+    /// bar's, so that its tail comes down to the pet's head just below.
+    /// It is up for a while, and what is under the bar (a session's
+    /// title, the tags) is not to be covered that long. Only one too high
+    /// for the bar (three lines, in a window too narrow for one) reaches
+    /// below it. With no title bar it is at the top of the window.
+    fn bubble_top(&self, height: f32) -> f32 {
+        let least = (2.0 * self.scale).round();
+        if self.top_inset <= 0.0 {
+            return least;
+        }
+        (self.top_inset - self.scale.round().max(1.0) - height)
+            .round()
+            .max(least)
     }
 
-    /// Where the bubble starts, for the pet standing at `x`: just right of
-    /// it, and clear of the window's buttons.
+    /// Where the bubble starts, for the pet standing at `x`: so that its
+    /// tail comes down over the pet's head, and clear of the window's
+    /// buttons.
     fn bubble_left(&self, place: &PetPlace, x: i32) -> f32 {
-        let from = pet::body().0 as i32 + BUBBLE_GAP;
-        let left = place.left + (x + from) as f32 * place.pixel;
+        let head = pet::WIDTH as i32 / 2 + BUBBLE_GAP;
+        let left =
+            (place.left + (x + head) as f32 * place.pixel - BUBBLE_RADIUS * self.scale).round();
         if self.top_inset > 0.0 {
             left.max((WINDOW_BUTTONS.x * self.scale).round())
         } else {
@@ -5589,7 +5614,14 @@ impl Workspace {
     /// to its right, well short of the far end of the title bar).
     fn pet_room(&self, place: &PetPlace) -> pet::Room {
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
-        let right = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
+        let mut right = self.viewport.0 as f32 - BUBBLE_KEEP_RIGHT * self.scale;
+        // In the title bar it stops short of the usage readout.
+        if self.top_inset > 0.0
+            && let Some((_, readout)) = self.usage_params()
+        {
+            let left = readout.center.x - readout.size.x / 2.0;
+            right = right.min(left - BUBBLE_KEEP_RIGHT * self.scale);
+        }
         let space = right - self.bubble_left(place, place.room) - 2.0 * BUBBLE_PAD.x * self.scale;
         let line = (space / cell.max(1.0)).floor().max(0.0) as usize;
         // A line is wrapped only in a window too narrow for it.
@@ -5622,7 +5654,7 @@ impl Workspace {
             .filter(|&cols| cols > 0)?;
         let size = self.bubble_size(cols, lines.len());
         let left = self.bubble_left(&place, look.x);
-        Some((lines, Vec2::new(left, self.bubble_top()), size, shown))
+        Some((lines, Vec2::new(left, self.bubble_top(size.y)), size, shown))
     }
 
     /// Whether a point is on the pet (where it is drawn, not the clear
