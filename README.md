@@ -4,6 +4,11 @@
 
 <p align="center"><b>One window for all your Claude Code sessions, on your Mac and on remote Macs. See at a glance which ones need you.</b></p>
 
+<p align="center">
+  <a href="https://github.com/RoyHP/hexcode/releases/latest/download/HexCode.dmg"><img src="docs/download.svg" width="260" alt="Download HexCode for macOS"></a><br>
+  <sub>Free · Apple silicon · macOS 13 or later · <a href="https://github.com/RoyHP/hexcode/releases/latest">what's new</a></sub>
+</p>
+
 HexCode is a free, native macOS app for running many
 [Claude Code](https://claude.com/claude-code) sessions at once. One or two
 are shown at full size; all the others stay live in a stack at the side,
