@@ -614,7 +614,7 @@ mod tests {
     fn reads_machines_roots_and_prompts() {
         let value = json!({
             "machines": [{ "name": "mini", "host": "user@10.0.0.1" }, { "name": "studio" }, { "host": "x" }],
-            "repo_roots": ["~/repos", "~/GW"],
+            "repo_roots": ["~/repos", "~/work"],
             "prompts": [{ "name": "Review", "text": "Review this carefully." }],
         });
         let config = Config::from_json(&value);
@@ -632,7 +632,7 @@ mod tests {
                 },
             ]
         );
-        assert_eq!(config.repo_roots, ["~/repos", "~/GW"]);
+        assert_eq!(config.repo_roots, ["~/repos", "~/work"]);
         assert_eq!(config.prompts[0].name, "Review");
     }
 
