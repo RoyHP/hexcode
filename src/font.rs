@@ -110,11 +110,20 @@ pub struct Fonts {
 }
 
 impl Fonts {
-    /// `size_px` is the font size in physical pixels.
-    pub fn new(preferred: Option<&str>, size_px: f32) -> Result<Self> {
+    /// The family in use.
+    pub fn family(&self) -> &str {
+        &self.family
+    }
+
+    /// `preferred` are the families wanted, the most wanted first: the
+    /// first of them that is installed is used, and failing them all the
+    /// first of the usual ones. `size_px` is the font size in physical
+    /// pixels.
+    pub fn new(preferred: &[&str], size_px: f32) -> Result<Self> {
         let mut system = FontSystem::new();
         let family = preferred
-            .into_iter()
+            .iter()
+            .copied()
             .chain(DEFAULT_FAMILIES.iter().copied())
             .find(|name| {
                 system

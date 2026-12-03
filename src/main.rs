@@ -50,8 +50,11 @@ throughout).
 Options:
   --shell DIR          Open a login shell in DIR instead (repeatable)
   --exec COMMAND       Open a session running COMMAND via sh -c (repeatable)
-  --font NAME          Font family (default: JetBrains Mono, SF Mono, Menlo)
-  --font-size POINTS   Font size in points (default: 13)
+  --font NAME          Font family (default: the one in the settings, then
+                       the one Ghostty is set to, then JetBrains Mono,
+                       SF Mono, Menlo)
+  --font-size POINTS   Font size in points (default: the one in the
+                       settings, then Ghostty's, then 13)
   --option-as-alt on|off
                        Option acts as Alt rather than typing symbols
                        (default: on for US keyboard layouts, as in Ghostty)
@@ -193,10 +196,11 @@ fn main() -> Result<()> {
             }),
             "--font" => options.font_family = Some(value("--font")?),
             "--font-size" => {
-                options.font_size = value("--font-size")?.parse().context("--font-size")?;
-                if !(4.0..=200.0).contains(&options.font_size) {
+                let size: f32 = value("--font-size")?.parse().context("--font-size")?;
+                if !config::FONT_SIZES.contains(&size) {
                     bail!("--font-size must be between 4 and 200");
                 }
+                options.font_size = Some(size);
             }
             "--option-as-alt" => {
                 options.option_as_alt = match value("--option-as-alt")?.as_str() {
@@ -322,6 +326,13 @@ fn main() -> Result<()> {
         }
         options.state_dir = config_dir;
         options.updates = true;
+        // Drawn as Ghostty is, where nothing here says otherwise.
+        if let Some(home) = dirs::home() {
+            let xdg = std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from);
+            options.ghostty_font = config::ghostty_font(&home, xdg.as_deref());
+        }
         // Sessions opened at launch get the options the panel would offer.
         let choices = options
             .state_dir

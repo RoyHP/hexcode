@@ -181,11 +181,33 @@ const USAGE_INTERVAL: Duration = Duration::from_secs(60);
 const FIND_INSET: f32 = 6.0;
 const FIND_PAD: f32 = 5.0;
 
+/// The font to draw the terminals in: the families wanted, the most wanted
+/// first, and the size in points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FontChoice {
+    pub families: Vec<String>,
+    pub size: f32,
+}
+
+impl FontChoice {
+    fn load(&self, scale: f32) -> Result<Fonts> {
+        let families: Vec<&str> = self.families.iter().map(String::as_str).collect();
+        Fonts::new(&families, self.size * scale)
+    }
+}
+
+/// The size of the font, in points, when nothing says.
+const FONT_SIZE: f32 = 13.0;
+
 #[derive(Clone, Debug)]
 pub struct Options {
+    /// The font asked for when the app was started, and its size in
+    /// points: these come before what the settings say.
     pub font_family: Option<String>,
-    /// Font size in points.
-    pub font_size: f32,
+    pub font_size: Option<f32>,
+    /// The font Ghostty is set to on this Mac, and its size: used where
+    /// neither the start nor the settings say.
+    pub ghostty_font: (Option<String>, Option<f32>),
     /// Treat Option as Alt (Meta) rather than as a way to type symbols.
     pub option_as_alt: bool,
     /// Program to run for Claude sessions instead of `claude` from PATH.
@@ -210,11 +232,29 @@ pub struct Options {
     pub pet_seed: Option<u64>,
 }
 
+impl Options {
+    /// The font to use. What the app was started with comes first, then
+    /// the settings, then what Ghostty is set to; a family that is not
+    /// installed gives way to the next, and all of them to the usual ones.
+    pub fn font(&self) -> FontChoice {
+        let families = [&self.font_family, &self.config.font, &self.ghostty_font.0];
+        FontChoice {
+            families: families.into_iter().flatten().cloned().collect(),
+            size: self
+                .font_size
+                .or(self.config.font_size)
+                .or(self.ghostty_font.1)
+                .unwrap_or(FONT_SIZE),
+        }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
             font_family: None,
-            font_size: 13.0,
+            font_size: None,
+            ghostty_font: (None, None),
             option_as_alt: true,
             claude_bin: None,
             recent_dirs: None,
@@ -2145,8 +2185,8 @@ impl Workspace {
         waker: Waker,
         options: Options,
     ) -> Result<Self> {
-        let fonts = Fonts::new(options.font_family.as_deref(), options.font_size * scale)?;
-        let term = TermRenderer::new(&gpu, fonts);
+        let font = options.font();
+        let term = TermRenderer::new(&gpu, font.load(scale)?);
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
@@ -3127,17 +3167,8 @@ impl Workspace {
         // that every existing surface must be rebuilt against.
         let rescaled = scale != self.scale;
         if rescaled {
-            let fonts = Fonts::new(
-                self.options.font_family.as_deref(),
-                self.options.font_size * scale,
-            )?;
-            self.term = TermRenderer::new(&self.gpu, fonts);
-            // The flakes' pixels are another size too, and so are the
-            // words in the pet's bubble.
-            self.snow.clear();
-            if let Some(view) = &mut self.pet {
-                view.words = None;
-            }
+            let fonts = self.options.font().load(scale)?;
+            self.new_fonts(fonts);
         }
         self.viewport = viewport;
         self.scale = scale;
@@ -3146,6 +3177,31 @@ impl Workspace {
             slot.snap();
         }
         Ok(())
+    }
+
+    /// Draw with other fonts from now on: a new glyph atlas, which every
+    /// surface there is must be rebuilt against (the caller lays out
+    /// again, saying so).
+    fn new_fonts(&mut self, fonts: Fonts) {
+        self.term = TermRenderer::new(&self.gpu, fonts);
+        // The flakes' pixels are another size too, and so are the words in
+        // the pet's bubble.
+        self.snow.clear();
+        if let Some(view) = &mut self.pet {
+            view.words = None;
+        }
+    }
+
+    /// The font, as it is in use: its family and its size in points.
+    pub fn describe_font(&self) -> String {
+        let cell = self.term.cell_metrics();
+        format!(
+            "font: {} {}pt cell={}x{}",
+            self.term.fonts.family(),
+            self.options.font().size,
+            cell.width,
+            cell.height
+        )
     }
 
     /// Recompute the layout for the current window and column count, and
@@ -8058,7 +8114,23 @@ impl Workspace {
         let path = self.options.config_path.as_ref()?;
         let (config, problem) = Config::load(path);
         if problem.is_none() {
+            let was = self.options.font();
             self.options.config = config;
+            // Another font in the settings is in use at once. One that
+            // cannot be loaded leaves the one there is.
+            let font = self.options.font();
+            if font != was {
+                match font.load(self.scale) {
+                    Ok(fonts) => {
+                        self.new_fonts(fonts);
+                        self.apply_layout(true);
+                        for slot in &mut self.slots {
+                            slot.snap();
+                        }
+                    }
+                    Err(e) => log::warn!("could not change the font: {e:#}"),
+                }
+            }
         }
         problem
     }

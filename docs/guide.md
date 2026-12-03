@@ -514,9 +514,22 @@ the installed app has open; its window is titled "HexCode (dev)".
   "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
   "snow": true,
-  "pet": true
+  "pet": true,
+  "font": "MesloLGS NF",
+  "font_size": 13
 }
 ```
+
+`font` is the font the terminals are drawn in, by its family name, and
+`font_size` its size in points. Leave them out and HexCode uses what
+[Ghostty](https://ghostty.org) is set to, if Ghostty is on this Mac and its
+settings name a font or a size (`font-family` and `font-size` in its
+settings file; files that one includes are not read), so the two look
+alike. Failing that, or if the font named is not installed, it is the first
+of JetBrains Mono, SF Mono, Menlo and Monaco that is, at 13 points. A
+change to either in the file is taken up the next time a panel is opened
+(Cmd+, will do); a change in Ghostty's settings, the next time HexCode
+starts.
 
 `same_plan` says a machine is signed in to this Mac's Claude plan (see
 [Plan usage](#plan-usage)). `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or

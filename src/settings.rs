@@ -1191,6 +1191,7 @@ mod tests {
             snow: true,
             pet: true,
             same_plan: Vec::new(),
+            ..Config::default()
         };
         Settings::new(config, "~/.config/hexcode/config.json".into())
     }

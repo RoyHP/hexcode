@@ -196,7 +196,7 @@ pub fn machine_problem(
     None
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub machines: Vec<Machine>,
     /// Folders whose subdirectories are offered when starting a session.
@@ -211,6 +211,79 @@ pub struct Config {
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
+    /// The font the terminals are drawn in, and its size in points. Not
+    /// given, they are what Ghostty is set to, if it is on this Mac.
+    pub font: Option<String>,
+    pub font_size: Option<f32>,
+}
+
+/// The font sizes there is any sense in, in points.
+pub const FONT_SIZES: std::ops::RangeInclusive<f32> = 4.0..=200.0;
+
+/// The font Ghostty is set to on this Mac, and its size: what the terminals
+/// here are drawn in unless told otherwise, so that the two look alike to
+/// someone who uses both. Either may be missing; both are when Ghostty has
+/// no settings file.
+///
+/// Its files are read in the order it reads them, a later one having the
+/// last word: `config` and `config.ghostty` in `ghostty` under the XDG
+/// config folder, then the same two under Application Support. Files they
+/// include (`config-file`) are not followed.
+pub fn ghostty_font(home: &Path, xdg_config: Option<&Path>) -> (Option<String>, Option<f32>) {
+    let xdg = xdg_config.map_or_else(|| home.join(".config"), Path::to_path_buf);
+    let folders = [
+        xdg.join("ghostty"),
+        home.join("Library/Application Support/com.mitchellh.ghostty"),
+    ];
+    let mut found = (None, None);
+    for folder in folders {
+        for name in ["config", "config.ghostty"] {
+            if let Ok(text) = fs::read_to_string(folder.join(name)) {
+                ghostty_settings(&text, &mut found);
+            }
+        }
+    }
+    found
+}
+
+/// Take the font and its size from the text of a Ghostty settings file,
+/// over what earlier files said. Of several `font-family` lines the first
+/// is the font and the rest stand in for characters it lacks; an empty one
+/// starts the list again.
+fn ghostty_settings(text: &str, found: &mut (Option<String>, Option<f32>)) {
+    // Within one file the first family counts, but any in this file
+    // replaces what an earlier file said.
+    let mut family_here = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = value
+            .strip_prefix('"')
+            .and_then(|v| v.strip_suffix('"'))
+            .unwrap_or(value);
+        match key.trim() {
+            "font-family" if value.is_empty() => {
+                found.0 = None;
+                family_here = false;
+            }
+            "font-family" if !family_here => {
+                found.0 = Some(value.to_owned());
+                family_here = true;
+            }
+            "font-size" => {
+                if let Some(size) = value.parse().ok().filter(|size| FONT_SIZES.contains(size)) {
+                    found.1 = Some(size);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Default for Config {
@@ -223,6 +296,8 @@ impl Default for Config {
             snow: true,
             pet: true,
             same_plan: Vec::new(),
+            font: None,
+            font_size: None,
         }
     }
 }
@@ -289,6 +364,12 @@ impl Config {
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
                 .filter_map(|m| text(m, "name"))
                 .collect(),
+            font: text(value, "font").filter(|name| !name.trim().is_empty()),
+            font_size: value
+                .get("font_size")
+                .and_then(Value::as_f64)
+                .map(|size| size as f32)
+                .filter(|size| FONT_SIZES.contains(size)),
         }
     }
 
@@ -609,6 +690,77 @@ fn write_atomically(path: &Path, document: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_is_ghosttys_unless_the_settings_say() {
+        // The settings' own: a name, and a size there is sense in.
+        let config = Config::from_json(&json!({ "font": "Monaco", "font_size": 14.5 }));
+        assert_eq!(config.font.as_deref(), Some("Monaco"));
+        assert_eq!(config.font_size, Some(14.5));
+        for nothing in [
+            json!({}),
+            json!({ "font": "  ", "font_size": 0 }),
+            json!({ "font": 12, "font_size": "big" }),
+            json!({ "font_size": 1000 }),
+        ] {
+            let config = Config::from_json(&nothing);
+            assert_eq!((config.font, config.font_size), (None, None), "{nothing}");
+        }
+
+        // One of Ghostty's files: the first family is the font, the rest
+        // stand in for what it lacks.
+        let read = |text: &str| {
+            let mut found = (None, None);
+            ghostty_settings(text, &mut found);
+            found
+        };
+        let text = "# my settings\ntheme = tokyo-night\nfont-family = MesloLGS NF\n\
+                    font-family = \"Symbols Only\"\nfont-size = 14\nfont-family-bold = Other\n";
+        assert_eq!(read(text), (Some("MesloLGS NF".to_owned()), Some(14.0)));
+        assert_eq!(
+            read("font-family=\"Fira Code\"\n"),
+            (Some("Fira Code".to_owned()), None)
+        );
+        // An empty one starts the list again; one commented out is not one.
+        assert_eq!(
+            read("font-family = A\nfont-family = \"\"\nfont-family = B\n# font-family = C\n"),
+            (Some("B".to_owned()), None)
+        );
+        assert_eq!(read("font-family = A\nfont-family =\n"), (None, None));
+        assert_eq!(
+            read("font-size = huge\nfont-size = 0\nkeybind = a=b\n"),
+            (None, None)
+        );
+
+        // Its files in the order it reads them: the later has the last
+        // word on what it speaks of, and on nothing else.
+        let home = std::env::temp_dir().join(format!("hexcode-ghostty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        assert_eq!(ghostty_font(&home, None), (None, None));
+        let xdg = home.join(".config/ghostty");
+        let support = home.join("Library/Application Support/com.mitchellh.ghostty");
+        fs::create_dir_all(&xdg).unwrap();
+        fs::create_dir_all(&support).unwrap();
+        fs::write(xdg.join("config"), "font-family = First\nfont-size = 12\n").unwrap();
+        assert_eq!(
+            ghostty_font(&home, None),
+            (Some("First".to_owned()), Some(12.0))
+        );
+        fs::write(support.join("config.ghostty"), "font-family = Last\n").unwrap();
+        assert_eq!(
+            ghostty_font(&home, None),
+            (Some("Last".to_owned()), Some(12.0))
+        );
+        // The XDG folder is wherever it is said to be.
+        let elsewhere = home.join("elsewhere");
+        fs::create_dir_all(elsewhere.join("ghostty")).unwrap();
+        fs::write(elsewhere.join("ghostty/config.ghostty"), "font-size = 16\n").unwrap();
+        assert_eq!(
+            ghostty_font(&home, Some(&elsewhere)),
+            (Some("Last".to_owned()), Some(16.0))
+        );
+        fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn reads_machines_roots_and_prompts() {

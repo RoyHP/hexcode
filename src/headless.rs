@@ -422,6 +422,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 for line in workspace.describe() {
                     println!("{line}");
                 }
+                println!("{}", workspace.describe_font());
                 // What would have gone to the system clipboard. Tests never
                 // touch the real one.
                 workspace.pump();
