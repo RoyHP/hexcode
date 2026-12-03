@@ -58,7 +58,8 @@ that.
   conversation's cache runs out, so you can tell which session to answer
   first.
 - **Remembers everything.** Quit and reopen, and your sessions are back in
-  the same layout, each with its conversation.
+  the same layout, each with its conversation, in a window where you left
+  it and the size you left it.
 - **Finds past conversations.** Browse earlier conversations by project,
   search them, and resume one with Enter.
 - **Starts a session quickly.** Your favorites, recent folders, your
@@ -85,7 +86,9 @@ that.
 - **Full terminal support.** The kitty keyboard protocol (so Shift+Enter
   works), true colour, mouse support, text selection, bracketed paste,
   copying by programs (OSC 52), and synchronized output for flicker-free
-  redraws. It runs an ordinary shell too (Cmd+T).
+  redraws. It runs an ordinary shell too (Cmd+T). If you use Ghostty, it
+  is drawn in the font Ghostty is set to; or name one in the settings
+  file.
 
 ## See it move
 
@@ -204,6 +207,7 @@ shows each machine, whether it can be reached, and if not, what to do.
 - **[Building and developing](docs/development.md)**: how the parts work,
   and how releases are made.
 - **[Changelog](changelog.txt)**: what changed in each release.
+- **[Roadmap](docs/roadmap.md)**: what is planned.
 
 ## Building from source
 
