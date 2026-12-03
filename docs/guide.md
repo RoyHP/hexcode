@@ -126,6 +126,14 @@ What the figures are, and are not:
   as `spend 3%` for a monthly spend limit.
 - One account for each Mac is assumed.
 
+## The window
+
+The strip along the top is the window's title bar: drag it to move the
+window, and double-click an empty part of it to make the window fill the
+screen (again to go back), as in other apps. If you chose **Minimize** or
+**Do Nothing** for a title bar's double click in System Settings, it does
+that instead.
+
 ## Starting sessions
 
 The **+** button under the stack (or Cmd+N) opens the new-session panel:

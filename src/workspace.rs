@@ -62,6 +62,10 @@ const TYPED_LATELY: Duration = Duration::from_secs(30);
 /// Clicks on the stack are ignored for this long after one swapped the
 /// active session, while the stack rearranges.
 const SWAP_GUARD: Duration = Duration::from_millis(400);
+/// Two presses on the title bar this close together, in time and in
+/// points, are a double click.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+const DOUBLE_CLICK_REACH: f32 = 4.0;
 /// How often the countdown on the active window's border is refreshed.
 const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// Tiles lower than this, in points, are labels and buttons, which snow
@@ -1298,6 +1302,11 @@ pub struct Workspace {
     readout: Readout,
     /// A file the host should open in the user's editor.
     open_request: Option<PathBuf>,
+    /// The last press on an empty part of the title bar: when, and where.
+    title_press: Option<(Instant, Vec2)>,
+    /// The title bar was double-clicked; the host does what the system
+    /// does for that.
+    title_double_click: bool,
     /// The key whose press closed a panel. While it is still held, its
     /// repeats belong to nobody: without this, holding Enter to start a
     /// session would also press Enter in it.
@@ -1742,6 +1751,8 @@ impl Workspace {
             usage: Usage::default(),
             readout: Readout::default(),
             open_request: None,
+            title_press: None,
+            title_double_click: false,
             swallow: None,
             launcher_gpu: None,
             launcher_dirty: false,
@@ -5808,6 +5819,9 @@ impl Workspace {
             return;
         }
         if pressed {
+            if button == MouseButton::Left && self.title_pressed() {
+                return;
+            }
             if button == MouseButton::Left && self.click_stage() {
                 return;
             }
@@ -6419,6 +6433,35 @@ impl Workspace {
                 was.host
             )
         })
+    }
+
+    /// Whether the title bar has been double-clicked since last asked.
+    pub fn take_title_double_click(&mut self) -> bool {
+        std::mem::take(&mut self.title_double_click)
+    }
+
+    /// A press of the left button: whether it is on an empty part of the
+    /// title bar, and the second of a double click there. (The system
+    /// moves the window by its title bar by itself, but the presses come
+    /// here, so a double click is not seen by the system's own handling.)
+    fn title_pressed(&mut self) -> bool {
+        let at = self.mouse;
+        let empty = matches!(self.hover_at(at), Hover::None | Hover::Usage(_));
+        if !(empty && self.mouse_inside && (0.0..self.top_inset).contains(&at.y)) {
+            self.title_press = None;
+            return false;
+        }
+        let now = Instant::now();
+        let second = self.title_press.take().is_some_and(|(then, was)| {
+            now.duration_since(then) < DOUBLE_CLICK
+                && was.distance(at) <= DOUBLE_CLICK_REACH * self.scale
+        });
+        if second {
+            self.title_double_click = true;
+        } else {
+            self.title_press = Some((now, at));
+        }
+        second
     }
 
     /// A file the user asked to edit; the host opens it.

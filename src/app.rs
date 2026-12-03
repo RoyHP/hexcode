@@ -115,6 +115,24 @@ fn clipboard_text() -> String {
     }
 }
 
+/// Do what the system does when a window's title bar is double-clicked:
+/// what the user chose under "Double-click a window's title bar to" in
+/// System Settings, which is to fill the screen (and to go back, the
+/// second time) unless they chose to minimize or to do nothing.
+fn title_double_click(window: &Window) {
+    let chosen = Command::new("/usr/bin/defaults")
+        .args(["read", "-g", "AppleActionOnDoubleClick"])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string());
+    match chosen.as_deref() {
+        Some("None") => {}
+        Some("Minimize") => window.set_minimized(true),
+        _ => window.set_maximized(!window.is_maximized()),
+    }
+}
+
 /// Put text on the system clipboard without holding up the UI.
 fn set_clipboard(text: String) {
     std::thread::spawn(move || {
@@ -397,6 +415,9 @@ impl ApplicationHandler<UserEvent> for App {
             }
             if state.workspace.update_due() && state.workspace.apply_update() {
                 event_loop.exit();
+            }
+            if state.workspace.take_title_double_click() {
+                title_double_click(&state.window);
             }
             if let Some(path) = state.workspace.take_open_request() {
                 // Open in the user's default text editor.

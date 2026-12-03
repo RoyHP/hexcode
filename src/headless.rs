@@ -327,6 +327,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 if let Some(text) = workspace.take_clipboard() {
                     println!("clipboard: {text:?}");
                 }
+                if workspace.take_title_double_click() {
+                    println!("title bar: double-clicked");
+                }
             }
             other => bail!("unknown step '{other}'"),
         }
