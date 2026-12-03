@@ -1218,6 +1218,19 @@ impl Launcher {
         }
     }
 
+    /// A folder was dropped on the panel: it is where the session is to
+    /// be, in place of whatever the field held.
+    pub fn dropped(&mut self, dir: &str) {
+        if self.editing_form() {
+            return;
+        }
+        self.note = None;
+        self.focus = Item::Dir;
+        self.pristine = false;
+        self.dir = dir.chars().filter(|c| !c.is_control()).collect();
+        self.refresh();
+    }
+
     /// Text from an input method or the clipboard.
     pub fn text(&mut self, text: &str) {
         self.typed(text);

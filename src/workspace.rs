@@ -366,6 +366,8 @@ struct Slot {
     /// Something to say in place of its title for a while: that what was
     /// dropped on it is being copied to its machine, or could not be.
     note: Option<Note>,
+    /// How many lots of dropped files are on their way to its machine.
+    copying: usize,
     last_draw: Option<Instant>,
     launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
@@ -423,15 +425,25 @@ impl Slot {
     }
 
     /// The folders a path written in its terminal may be in, the likeliest
-    /// first: where Claude Code says it is working, and where the session
-    /// was started. None for a session on another machine, whose files are
-    /// not here.
+    /// first: where the program that has the terminal is working (a shell
+    /// that has been taken elsewhere with `cd`, say), where Claude Code
+    /// says it is working, and where the session was started. None for a
+    /// session on another machine, whose files are not here, nor while
+    /// the program that has the terminal is one that shows another
+    /// machine.
     fn file_bases(&self) -> Vec<PathBuf> {
         if self.machine().is_some() {
             return Vec::new();
         }
+        let front = self.session.front();
+        if let Some((name, _)) = &front
+            && ["ssh", "mosh-client", "mosh", "telnet", "et"].contains(&name.as_str())
+        {
+            return Vec::new();
+        }
         let mut bases: Vec<PathBuf> = Vec::new();
         let known = [
+            front.map(|(_, dir)| dir),
             self.status.dir.as_deref().map(PathBuf::from),
             self.launch.cwd(),
         ];
@@ -737,7 +749,40 @@ const NOTE_SHOWN: Duration = Duration::from_secs(8);
 /// What became of files dropped on a session on another machine: the
 /// session, and where the files are on its machine, or why they are not
 /// there.
-type DropReply = (SessionId, Result<Vec<String>, String>);
+type DropReply = (SessionId, Vec<String>, Option<String>);
+
+/// Files to copy to a session's machine, for the one thread that does
+/// the copying: one lot after another, so that what was dropped first is
+/// typed first.
+struct Upload {
+    id: SessionId,
+    ssh: PathBuf,
+    host: String,
+    paths: Vec<PathBuf>,
+}
+
+/// How long after a click on a file's path the file is opened: not at
+/// once, because a second click then means the word is being selected
+/// and nothing is to be opened at all.
+const FILE_OPEN_AFTER: Duration = Duration::from_millis(300);
+
+/// The note on a session while what was dropped on it is copied.
+fn copying_note() -> Note {
+    Note {
+        text: "copying\u{2026}".to_owned(),
+        problem: false,
+        until: None,
+    }
+}
+
+/// A note that something could not be done, up for a while.
+fn problem_note(text: String) -> Note {
+    Note {
+        text,
+        problem: true,
+        until: Some(Instant::now() + NOTE_SHOWN),
+    }
+}
 
 /// A path as it is typed at a prompt, so that a shell or Claude Code reads
 /// it as one word: every character that could mean something to a shell
@@ -1756,6 +1801,11 @@ pub struct Workspace {
     listings: (mpsc::Sender<ListingReply>, mpsc::Receiver<ListingReply>),
     /// Files dropped on sessions on other machines, once they are there.
     drops: (mpsc::Sender<DropReply>, mpsc::Receiver<DropReply>),
+    /// The thread that copies dropped files, once there has been one.
+    uploads: Option<mpsc::Sender<Upload>>,
+    /// A file whose path was clicked, and when it is to be opened (see
+    /// [`FILE_OPEN_AFTER`]).
+    file_pending: Option<(links::FileTarget, Instant)>,
     /// The browser of past conversations, when open, and the lists it
     /// asked for as they are read.
     browser: Option<Browser>,
@@ -2368,6 +2418,8 @@ impl Workspace {
             backdrop,
             listings: mpsc::channel(),
             drops: mpsc::channel(),
+            uploads: None,
+            file_pending: None,
             browser: None,
             histories: mpsc::channel(),
             updater,
@@ -2611,6 +2663,7 @@ impl Workspace {
             unlinked_note: None,
             unlinked_face,
             note: None,
+            copying: 0,
             last_draw: None,
             name: session_name(&launch),
             label: None,
@@ -3212,8 +3265,8 @@ impl Workspace {
                 self.check_machines(vec![machine]);
             }
         }
-        while let Ok((id, result)) = self.drops.1.try_recv() {
-            changed |= self.dropped_there(id, result);
+        while let Ok((id, there, failed)) = self.drops.1.try_recv() {
+            changed |= self.dropped_there(id, there, failed);
         }
         while let Ok((machine, result)) = self.listings.1.try_recv() {
             if let Some(panel) = &mut self.launcher {
@@ -5234,6 +5287,16 @@ impl Workspace {
         if let Some(at) = self.usage.next_change(today) {
             sooner(now + at.duration_since(today).unwrap_or_default());
         }
+        // A file whose path was clicked is opened once it is plain that
+        // the click was not the first of two.
+        match self.file_pending.take() {
+            Some((file, due)) if now >= due => self.files_out.push(file),
+            Some((file, due)) => {
+                sooner(due);
+                self.file_pending = Some((file, due));
+            }
+            None => {}
+        }
         if counting {
             sooner(now + USAGE_INTERVAL);
         }
@@ -5288,7 +5351,7 @@ impl Workspace {
             // A note that has been up long enough goes.
             match slot.note.as_ref().and_then(|note| note.until) {
                 Some(until) if now >= until => {
-                    slot.note = None;
+                    slot.note = (slot.copying > 0).then(copying_note);
                     animating = true;
                 }
                 Some(until) => sooner(until),
@@ -6800,8 +6863,19 @@ impl Workspace {
         }
         self.pet_input();
         if self.panel_open() {
-            if let Some(panel) = &mut self.launcher {
-                panel.text(&display_path(&paths[0]));
+            // On the new-session panel a folder is where the session is
+            // to be (and a file says the folder it is in); the other
+            // panels have no use for one.
+            let dir = paths
+                .iter()
+                .find(|path| path.is_dir())
+                .cloned()
+                .or_else(|| {
+                    let first = paths.first().filter(|path| path.is_file())?;
+                    first.parent().map(std::path::Path::to_owned)
+                });
+            if let (Some(panel), Some(dir)) = (&mut self.launcher, dir) {
+                panel.dropped(&display_path(&dir));
                 self.launcher_dirty = true;
             }
             return;
@@ -6823,57 +6897,98 @@ impl Workspace {
             return;
         }
         let Some(machine) = slot.machine().cloned() else {
-            // On this Mac the files are where they are.
-            let typed = typed_paths(paths.iter().filter_map(|path| path.to_str()));
-            slot.session.insert(&typed);
+            // On this Mac the files are where they are. (Pasted as they
+            // stand: each ends in the space that parts it from the next.)
+            let names: Vec<&str> = paths.iter().filter_map(|path| path.to_str()).collect();
+            let typed = names
+                .iter()
+                .filter(|name| typed_path(name).is_some())
+                .count();
+            slot.session.paste(&typed_paths(names.iter().copied()));
+            if typed < paths.len() {
+                let what = if paths.len() == 1 {
+                    "its name"
+                } else {
+                    "one name"
+                };
+                slot.note = Some(problem_note(format!("not typed: {what} cannot be")));
+            }
             return;
         };
-        // (Short: there is little room beside the title, and the machine
-        // is named at the start of the line.)
-        let what = match paths.len() {
-            1 => "1 file".to_owned(),
-            many => format!("{many} files"),
+        // Nothing is copied if any of it cannot be: half of what was
+        // dropped is not what was meant.
+        if let Some(why) = paths
+            .iter()
+            .find_map(|path| crate::remote::upload_refused(path))
+        {
+            let text = match paths.len() {
+                1 => format!("not copied: it {why}"),
+                _ => format!("nothing copied: one {why}"),
+            };
+            slot.note = Some(problem_note(text));
+            return;
+        }
+        slot.copying += 1;
+        slot.note = Some(copying_note());
+        let job = Upload {
+            id,
+            ssh,
+            host: machine.host,
+            paths,
         };
-        slot.note = Some(Note {
-            text: format!("copying {what}\u{2026}"),
-            problem: false,
-            until: None,
-        });
-        let (replies, waker) = (self.drops.0.clone(), self.waker.clone());
-        thread::spawn(move || {
-            let there: Result<Vec<String>, String> = paths
-                .iter()
-                .map(|path| {
-                    crate::remote::upload(&ssh, &machine.host, path)
-                        .map_err(|e| format!("{e:#}").to_lowercase())
-                })
-                .collect();
-            let _ = replies.send((id, there));
-            waker();
-        });
+        if self.uploader().send(job).is_err() {
+            // (The thread is gone, which it never is: start afresh.)
+            self.uploads = None;
+            self.dropped_there(id, Vec::new(), Some("try again".to_owned()));
+        }
     }
 
-    /// Files dropped on a session on another machine have been copied
-    /// there, or could not be. Returns whether there is something to draw.
-    fn dropped_there(&mut self, id: SessionId, result: Result<Vec<String>, String>) -> bool {
+    /// The thread that copies dropped files to other machines, started
+    /// when first there is something to copy.
+    fn uploader(&mut self) -> &mpsc::Sender<Upload> {
+        self.uploads.get_or_insert_with(|| {
+            let (jobs, queue) = mpsc::channel::<Upload>();
+            let (replies, waker) = (self.drops.0.clone(), self.waker.clone());
+            thread::spawn(move || {
+                for job in queue {
+                    let (mut there, mut failed) = (Vec::new(), None);
+                    for path in &job.paths {
+                        match crate::remote::upload(&job.ssh, &job.host, path) {
+                            Ok(file) => there.push(file),
+                            Err(e) => {
+                                failed = Some(format!("{e:#}").to_lowercase());
+                                break;
+                            }
+                        }
+                    }
+                    let _ = replies.send((job.id, there, failed));
+                    waker();
+                }
+            });
+            jobs
+        })
+    }
+
+    /// A lot of files dropped on a session on another machine has been
+    /// copied there, as far as it could be: those that were are typed, and
+    /// if one was not, why is said. Returns whether there is something to
+    /// draw.
+    fn dropped_there(&mut self, id: SessionId, there: Vec<String>, failed: Option<String>) -> bool {
         let Some(slot) = self.slot_mut(id) else {
             return false;
         };
-        match result {
-            Ok(there) => {
-                slot.note = None;
-                if !slot.exited {
-                    slot.session
-                        .insert(&typed_paths(there.iter().map(String::as_str)));
-                }
+        slot.copying = slot.copying.saturating_sub(1);
+        if !slot.exited {
+            slot.session
+                .paste(&typed_paths(there.iter().map(String::as_str)));
+        }
+        match failed {
+            Some(why) => slot.note = Some(problem_note(format!("not copied: {why}"))),
+            // (A note of what went wrong before stays its time.)
+            None if slot.note.as_ref().is_some_and(|note| !note.problem) => {
+                slot.note = (slot.copying > 0).then(copying_note);
             }
-            Err(why) => {
-                slot.note = Some(Note {
-                    text: format!("not copied: {why}"),
-                    problem: true,
-                    until: Some(Instant::now() + NOTE_SHOWN),
-                });
-            }
+            None => {}
         }
         true
     }
@@ -7596,6 +7711,11 @@ impl Workspace {
         if press == links::Press::Held {
             self.held_in = self.active;
         }
+        if press == links::Press::Twice {
+            // A double click selects the word: the file its first click
+            // was on is not opened.
+            self.file_pending = None;
+        }
         press
     }
 
@@ -7617,7 +7737,7 @@ impl Workspace {
         {
             links::Released::Open(target) => {
                 match links::FileTarget::from_target(&target) {
-                    Some(file) => self.files_out.push(file),
+                    Some(file) => self.file_pending = Some((file, now + FILE_OPEN_AFTER)),
                     None => self.links_out.push(target),
                 }
                 true

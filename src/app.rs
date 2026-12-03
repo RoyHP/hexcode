@@ -214,24 +214,34 @@ fn open_link(target: String) {
 fn open_file(file: links::FileTarget, editor: Option<String>) {
     std::thread::spawn(move || {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".to_owned());
-        let command = file.real().and_then(|(file, is_dir)| {
-            links::open_command(&file, is_dir, editor.as_deref(), &shell)
-        });
-        let Some(command) = command else {
+        let Some((file, is_dir)) = file.real() else {
             return;
         };
-        let child = Command::new(&command[0])
-            .args(&command[1..])
-            .current_dir("/")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        match child {
-            Ok(mut child) => {
-                let _ = child.wait();
-            }
-            Err(e) => log::warn!("could not open a file: {e}"),
+        let run = |command: &[String]| {
+            Command::new(&command[0])
+                .args(&command[1..])
+                .current_dir("/")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+        };
+        let Some(command) = links::open_command(&file, is_dir, editor.as_deref(), &shell) else {
+            return;
+        };
+        let done = run(&command);
+        if done.as_ref().is_ok_and(std::process::ExitStatus::success) {
+            return;
+        }
+        log::warn!("could not open a file with {:?}: {done:?}", command[0]);
+        // The editor that is set could not be run (not installed, or its
+        // name mistyped): the file is opened all the same, in the
+        // system's own.
+        if command[0] != "/usr/bin/open"
+            && !is_dir
+            && let Some(command) = links::text_editor_command(&file)
+        {
+            let _ = run(&command);
         }
     });
 }

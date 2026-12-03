@@ -617,6 +617,11 @@ impl FileTarget {
     pub fn real(&self) -> Option<(Self, bool)> {
         let path = std::fs::canonicalize(&self.path).ok()?;
         let is_dir = path.is_dir();
+        // Nothing else is opened: not a device, nor a pipe someone is
+        // waiting at the other end of.
+        if !is_dir && !path.is_file() {
+            return None;
+        }
         let real = Self {
             path,
             line: self.line,
@@ -727,37 +732,91 @@ pub fn find_path(
         return None;
     }
     let chars: Vec<char> = line[start..end].iter().map(|piece| piece.c).collect();
-    // The place in the file: one number or two at the end, each after a
-    // colon.
-    let number_at_end = |upto: usize| -> Option<(usize, u32)> {
-        let digits = chars[..upto]
-            .iter()
-            .rev()
-            .take_while(|c| c.is_ascii_digit())
-            .count();
-        let from = upto - digits;
-        let after_colon = from > 0 && chars[from - 1] == ':';
-        let number: String = chars[from..upto].iter().collect();
-        (digits > 0 && after_colon).then(|| Some((from - 1, number.parse().ok()?)))?
-    };
-    let (mut stop, mut line_no, mut column) = (chars.len(), None, None);
-    if let Some((before, last)) = number_at_end(stop) {
-        match number_at_end(before) {
-            Some((before, first)) => (stop, line_no, column) = (before, Some(first), Some(last)),
-            None => (stop, line_no) = (before, Some(last)),
+    // The run is parts with colons between them: a path, the place in the
+    // file after it (one number or two), and whatever else a program put
+    // after that (`src/main.rs:42:fn main`, `user.rb:12:in`). The part
+    // pointed at is the path, or a number that follows one.
+    let mut parts: Vec<(usize, usize)> = Vec::new();
+    let mut from = 0;
+    for (at, c) in chars.iter().enumerate() {
+        if *c == ':' {
+            parts.push((from, at));
+            from = at + 1;
         }
     }
-    let path: String = chars[..stop].iter().collect();
+    parts.push((from, chars.len()));
+    let text = |part: (usize, usize)| -> String { chars[part.0..part.1].iter().collect() };
+    let number = |part: Option<&(usize, usize)>| -> Option<String> {
+        let digits = text(*part?);
+        (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())).then_some(digits)
+    };
+    let at = pointer - start;
+    let mut which = parts
+        .iter()
+        .position(|part| (part.0..=part.1).contains(&at))?;
+    for _ in 0..2 {
+        if which > 0 && number(parts.get(which)).is_some() {
+            which -= 1;
+        }
+    }
+    let part = parts[which];
+    let mut path = text(part);
+    // (What follows the two slashes of an address is not a path.)
+    if which > 0 && path.starts_with("//") {
+        return None;
+    }
+    // A number too large to be a line is no place in a file, and what it
+    // follows is then nothing to guess at.
+    let mut stop = part.1;
+    let (mut line_no, mut column) = (None, None);
+    if let Some(digits) = number(parts.get(which + 1)) {
+        line_no = Some(digits.parse::<u32>().ok()?);
+        stop = parts[which + 1].1;
+        if let Some(digits) = number(parts.get(which + 2)) {
+            column = Some(digits.parse::<u32>().ok()?);
+            stop = parts[which + 2].1;
+        }
+    } else if let Some((before, digits)) = path.rsplit_once("#L")
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
+    {
+        // As a line is named on the web: `src/main.rs#L42`.
+        line_no = Some(digits.parse::<u32>().ok()?);
+        path = before.to_owned();
+    }
+    let mut last = start + stop;
+    // Or as some compilers say it, in brackets after the path:
+    // `src/app.ts(12,5)`.
+    if line_no.is_none() && stop == chars.len() {
+        let after: String = line[end..].iter().take(24).map(|piece| piece.c).collect();
+        let inside = after
+            .strip_prefix('(')
+            .and_then(|rest| rest.split_once(')'))
+            .map(|(inside, _)| inside);
+        if let Some(inside) = inside {
+            let mut numbers = inside.split(',').map(|n| n.trim().parse::<u32>());
+            if let (Some(Ok(first)), second, None) =
+                (numbers.next(), numbers.next(), numbers.next())
+                && !matches!(second, Some(Err(_)))
+            {
+                line_no = Some(first);
+                column = second.and_then(Result::ok);
+                last = end + inside.chars().count() + 2;
+            }
+        }
+    }
+    let first = start + part.0;
+    if !(first..last).contains(&pointer) {
+        return None;
+    }
     let likely = (path.contains('/') || path.trim_matches('.').contains('.'))
-        && path.chars().any(char::is_alphabetic)
-        && !path.contains("://")
-        && !path.contains(':');
+        && path.chars().any(char::is_alphabetic);
     likely.then(|| PathText {
         path,
         line: line_no,
         column,
-        spans: spans_of(&line[start..end]),
-        shown: chars.iter().collect(),
+        spans: spans_of(&line[first..last]),
+        shown: line[first..last].iter().map(|piece| piece.c).collect(),
     })
 }
 
@@ -784,13 +843,56 @@ pub fn path_candidates(path: &str, home: Option<&Path>, bases: &[PathBuf]) -> Ve
     found
 }
 
-/// Kinds of file that are shown, not edited: pictures, documents, sound
-/// and film. Opening one in whatever the system shows it with runs
-/// nothing.
-const SHOWN_KINDS: [&str; 18] = [
-    "png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "bmp", "ico", "pdf", "mov", "mp4",
-    "m4v", "mp3", "m4a", "wav", "aiff",
-];
+/// The app that shows a kind of file that is shown, not edited: pictures
+/// and documents, sound and film. The app is named, never left to the
+/// system to choose: a file can say for itself what opens it (an alias
+/// does, and so does one marked to open with some app), and a file named
+/// as a picture could have itself run that way.
+fn viewer(kind: &str) -> Option<&'static str> {
+    match kind.to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tiff" | "tif" | "bmp" | "ico"
+        | "pdf" => Some("com.apple.Preview"),
+        "mov" | "mp4" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" => {
+            Some("com.apple.QuickTimePlayerX")
+        }
+        _ => None,
+    }
+}
+
+/// The words of a command as a shell would take them, as far as quotes
+/// go: what is between a pair of them is one word, spaces and all.
+fn command_words(command: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    let (mut word, mut quote, mut begun) = (String::new(), None, false);
+    for c in command.chars() {
+        match quote {
+            Some(open) if c == open => quote = None,
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => (quote, begun) = (Some(c), true),
+            None if c.is_whitespace() => {
+                if begun {
+                    words.push(std::mem::take(&mut word));
+                }
+                begun = false;
+            }
+            None => {
+                word.push(c);
+                begun = true;
+            }
+        }
+    }
+    if begun {
+        words.push(word);
+    }
+    words
+}
+
+/// The command that opens a file in the system's text editor: what is done
+/// when no editor is set, and when the one that is set could not be run.
+pub fn text_editor_command(file: &FileTarget) -> Option<Vec<String>> {
+    let path = file.path.to_str().filter(|path| path.starts_with('/'))?;
+    Some(["/usr/bin/open", "-t", path].map(str::to_owned).to_vec())
+}
 
 /// Editors known by name, and how each is told the place in a file.
 fn editor_words(editor: &str, file: &str, line: u32, column: u32) -> Option<Vec<String>> {
@@ -816,8 +918,8 @@ fn editor_words(editor: &str, file: &str, line: u32, column: u32) -> Option<Vec<
 /// arguments, to be run as they are (never through a shell that would read
 /// them again).
 ///
-/// A folder is shown in the Finder, and a picture or the like in whatever
-/// shows those; neither runs anything. Everything else is text to edit: in
+/// A folder is shown in the Finder, and a picture or the like in the app
+/// that shows those (see [`viewer`]); neither runs anything. Everything else is text to edit: in
 /// `editor` if one is set, at the place in the file if the editor can be
 /// told one, and failing that in the system's own text editor. A file is
 /// never simply "opened", which would run one that can be run.
@@ -825,7 +927,8 @@ fn editor_words(editor: &str, file: &str, line: u32, column: u32) -> Option<Vec<
 /// `editor` is a program's name (`code`, `zed`, `subl`...) or a command
 /// with `{file}`, `{line}` and `{column}` in it where those go; a command
 /// without `{file}` gets the file after it. It is looked for as the user's
-/// login shell would find it, so `shell` runs it.
+/// login shell would find it, so `shell` runs it (a shell whose ways are
+/// not known is not asked: zsh is, which every Mac has).
 pub fn open_command(
     file: &FileTarget,
     is_dir: bool,
@@ -841,21 +944,17 @@ pub fn open_command(
         return open(&["-R"]);
     }
     let kind = file.path.extension().and_then(|kind| kind.to_str());
-    if kind.is_some_and(|kind| SHOWN_KINDS.contains(&kind.to_ascii_lowercase().as_str())) {
-        return open(&[]);
+    if let Some(app) = kind.and_then(viewer) {
+        return open(&["-b", app]);
     }
-    let words: Vec<&str> = editor
-        .map(str::split_whitespace)
-        .into_iter()
-        .flatten()
-        .collect();
-    let Some(&program) = words.first() else {
-        return open(&["-t"]);
+    let words = editor.map(command_words).unwrap_or_default();
+    let Some(program) = words.first() else {
+        return text_editor_command(file);
     };
     let (line, column) = (file.line.unwrap_or(1), file.column.unwrap_or(1));
     let command = match words.as_slice() {
         [_] => editor_words(program, path, line, column)
-            .unwrap_or_else(|| vec![program.to_owned(), path.to_owned()]),
+            .unwrap_or_else(|| vec![program.clone(), path.to_owned()]),
         _ => {
             // (The file last: its name may have the other two in it.)
             let filled = |word: &str| {
@@ -870,8 +969,15 @@ pub fn open_command(
             command
         }
     };
-    // (`exec "$@"`: the words after it reach the program as they are.)
-    let run = [shell, "-l", "-i", "-c", "exec \"$@\"", "hexcode"];
+    // (The words after the script reach the program as they are: the
+    // shell is told to run them, never to read them.)
+    let run: Vec<&str> = match Path::new(shell).file_name().and_then(|name| name.to_str()) {
+        Some("fish") => vec![shell, "-l", "-i", "-c", "exec $argv"],
+        Some("zsh" | "bash" | "sh" | "dash" | "ksh") => {
+            vec![shell, "-l", "-i", "-c", "exec \"$@\"", "hexcode"]
+        }
+        _ => vec!["/bin/zsh", "-l", "-i", "-c", "exec \"$@\"", "hexcode"],
+    };
     Some(run.into_iter().map(str::to_owned).chain(command).collect())
 }
 
@@ -957,6 +1063,65 @@ mod tests {
             path_in("\u{65e5}\u{672c}/\u{8a9e}.txt ok", "txt"),
             plain("\u{65e5}\u{672c}/\u{8a9e}.txt")
         );
+        // What a program puts after the place is not part of it.
+        let found = |path: &str, line: u32, column: Option<u32>| {
+            Some((path.to_owned(), Some(line), column))
+        };
+        assert_eq!(
+            path_in("src/links.rs:578:const MAX_PATH: usize", "links"),
+            found("src/links.rs", 578, None)
+        );
+        assert_eq!(
+            path_in("from user.rb:12:in `call'", "user"),
+            found("user.rb", 12, None)
+        );
+        assert_eq!(
+            path_in("at /w/a.py:9:in", "a.py"),
+            found("/w/a.py", 9, None)
+        );
+        assert_eq!(
+            path_in("src/a.rs:3:14:error", "a.rs"),
+            found("src/a.rs", 3, Some(14))
+        );
+        // The number is part of the link, what follows it is not.
+        assert_eq!(
+            path_in("src/a.rs:3:14:error", "14"),
+            found("src/a.rs", 3, Some(14))
+        );
+        assert_eq!(path_in("src/a.rs:3:14:error", "error"), None);
+        assert_eq!(
+            path_in("src/links.rs:578:const.rs", "const"),
+            Some(("const.rs".to_owned(), None, None))
+        );
+        // A path after a word and a colon.
+        assert_eq!(
+            path_in("error:src/a.rs:3", "a.rs"),
+            found("src/a.rs", 3, None)
+        );
+        // The place as some compilers and the web say it.
+        assert_eq!(
+            path_in("src/app.ts(12,5): error", "app"),
+            found("src/app.ts", 12, Some(5))
+        );
+        assert_eq!(
+            path_in("src/app.ts(12): error", "app"),
+            found("src/app.ts", 12, None)
+        );
+        assert_eq!(path_in("src/app.ts(12,5): error", "12"), None);
+        assert_eq!(
+            path_in("call src/app.ts(a, b)", "app"),
+            Some(("src/app.ts".to_owned(), None, None))
+        );
+        assert_eq!(
+            path_in("see src/a.rs#L42 there", "a.rs"),
+            found("src/a.rs", 42, None)
+        );
+        let rows = screen(&["src/app.ts(12,5): error"]);
+        assert_eq!(path_at(&rows, 0, 2).unwrap().shown, "src/app.ts(12,5)");
+        // A number too large to be a line, and an address, are let be.
+        assert_eq!(path_in("src/a.rs:99999999999 x", "a.rs"), None);
+        assert_eq!(path_in("see file:///etc/hosts", "etc"), None);
+        assert_eq!(path_in("see http://localhost/etc/hosts", "etc"), None);
         // All of it is the link, the place included.
         let line = "error at src/main.rs:42:7 here";
         let found = path_at(&screen(&[line]), 0, 12).unwrap();
@@ -1113,8 +1278,31 @@ mod tests {
             );
             assert_eq!(
                 command(&file("/w/shot.PNG", None, None), false, editor).unwrap(),
-                "/usr/bin/open /w/shot.PNG"
+                "/usr/bin/open -b com.apple.Preview /w/shot.PNG"
             );
+            assert_eq!(
+                command(&file("/w/talk.mp4", None, None), false, editor).unwrap(),
+                "/usr/bin/open -b com.apple.QuickTimePlayerX /w/talk.mp4"
+            );
+        }
+        // Nothing is ever left to the system to choose an app for: a file
+        // can name its own, and so have itself run.
+        for name in [
+            "/w/a.png",
+            "/w/a.pdf",
+            "/w/a.mov",
+            "/w/a.rs",
+            "/w/a",
+            "/w/a.command",
+            "/w/a.app",
+        ] {
+            for (is_dir, editor) in [(false, None), (true, None), (false, Some("code"))] {
+                let words =
+                    open_command(&file(name, None, None), is_dir, editor, "/bin/zsh").unwrap();
+                if words[0] == "/usr/bin/open" {
+                    assert!(["-t", "-R", "-b"].contains(&words[1].as_str()), "{words:?}");
+                }
+            }
         }
         // An editor known by name is told the place its own way.
         let run = "/bin/zsh -l -i -c exec \"$@\" hexcode";
@@ -1143,6 +1331,44 @@ mod tests {
                 format!("{run} {words}")
             );
         }
+        // Quotes keep a name with a space in it whole.
+        let quoted = open_command(
+            &source,
+            false,
+            Some(r#"open -a "Sublime Text" '{file}' "" x"#),
+            "/bin/zsh",
+        )
+        .unwrap();
+        assert_eq!(
+            &quoted[6..],
+            ["open", "-a", "Sublime Text", "/w/src/main.rs", "", "x"]
+        );
+        let spaced =
+            open_command(&source, false, Some("'/Apps/My Editor/bin/ed'"), "/bin/zsh").unwrap();
+        assert_eq!(&spaced[6..], ["/Apps/My Editor/bin/ed", "/w/src/main.rs"]);
+        // Each shell is asked in its own way; one whose ways are not
+        // known is not asked at all.
+        for (shell, start) in [
+            ("/bin/bash", "/bin/bash -l -i -c exec \"$@\" hexcode code"),
+            (
+                "/opt/homebrew/bin/fish",
+                "/opt/homebrew/bin/fish -l -i -c exec $argv code",
+            ),
+            ("/bin/tcsh", "/bin/zsh -l -i -c exec \"$@\" hexcode code"),
+            (
+                "/usr/local/bin/nu",
+                "/bin/zsh -l -i -c exec \"$@\" hexcode code",
+            ),
+        ] {
+            let words = open_command(&source, false, Some("code"), shell)
+                .unwrap()
+                .join(" ");
+            assert!(words.starts_with(start), "{words}");
+        }
+        assert_eq!(
+            text_editor_command(&source).unwrap().join(" "),
+            "/usr/bin/open -t /w/src/main.rs"
+        );
         // No place said: the start of the file.
         assert_eq!(
             command(&file("/w/a.rs", None, None), false, Some("code")).unwrap(),

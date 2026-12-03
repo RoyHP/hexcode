@@ -136,7 +136,9 @@ hexcode --headless --exec 'printf "hello\n"; sleep 5' \
 and save screenshots; see `hexcode --help`. `dump` says, among the rest, how
 the stack is laid out and how far it is scrolled, the link under the
 pointer, an `opened:` line for each link a click would have opened and an
-`opened file:` line with the command for each file's path
+`opened file:` line with the command for each file's path, which comes a
+third of a second after the click (a second click in that time means the
+word is being selected)
 (offscreen, nothing is ever really opened), and for a session on
 another machine what its connection is doing (`link=connected`,
 `connecting` or `reconnecting`) and whether the sign of no connection is

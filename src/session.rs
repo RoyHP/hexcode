@@ -42,6 +42,9 @@ use crate::{
 };
 
 /// Where a session's program runs.
+/// How long what the disk said of a path is gone by.
+const FILE_SEEN_FOR: Duration = Duration::from_secs(1);
+
 enum Backend {
     /// On this machine, on a PTY we own.
     Local(Pty),
@@ -373,6 +376,10 @@ pub struct Session {
     /// likeliest first. With none, no path in it is a link: its files are
     /// on another machine.
     file_bases: Vec<PathBuf>,
+    /// The last path looked for on disk, when, and the file it was found
+    /// to be: the pointer resting on a path asks again and again, and the
+    /// disk is not asked each time.
+    file_seen: RefCell<Option<(String, Instant, Option<PathBuf>)>>,
     shared: Rc<Shared>,
     grid: Grid,
     title: String,
@@ -544,6 +551,7 @@ impl Session {
             pointer_cell: None,
             pointer_link: None,
             file_bases: Vec::new(),
+            file_seen: RefCell::new(None),
             shared,
             grid,
             title: String::new(),
@@ -574,6 +582,15 @@ impl Session {
         match &self.backend {
             Backend::Local(pty) => pty.job_running(),
             Backend::Remote(_) => false,
+        }
+    }
+
+    /// The program that has the terminal now, and the folder it is
+    /// working in. Only known for a session on this machine.
+    pub fn front(&self) -> Option<(String, PathBuf)> {
+        match &self.backend {
+            Backend::Local(pty) => pty.front(),
+            Backend::Remote(_) => None,
         }
     }
 
@@ -1353,6 +1370,7 @@ impl Session {
     pub fn set_file_bases(&mut self, bases: Vec<PathBuf>) {
         if bases != self.file_bases {
             self.file_bases = bases;
+            *self.file_seen.borrow_mut() = None;
         }
     }
 
@@ -1363,10 +1381,21 @@ impl Session {
             return None;
         }
         let text = links::find_path(usize::from(y), usize::from(x), |row| self.row_text(row))?;
-        let home = crate::dirs::home();
-        let path = links::path_candidates(&text.path, home.as_deref(), &self.file_bases)
-            .into_iter()
-            .find(|path| path.exists())?;
+        let fresh = self
+            .file_seen
+            .borrow()
+            .as_ref()
+            .filter(|(path, at, _)| *path == text.path && at.elapsed() < FILE_SEEN_FOR)
+            .map(|(_, _, found)| found.clone());
+        let found = fresh.unwrap_or_else(|| {
+            let home = crate::dirs::home();
+            let found = links::path_candidates(&text.path, home.as_deref(), &self.file_bases)
+                .into_iter()
+                .find(|path| path.exists());
+            *self.file_seen.borrow_mut() = Some((text.path.clone(), Instant::now(), found.clone()));
+            found
+        });
+        let path = found?;
         let target = links::FileTarget {
             path,
             line: text.line,

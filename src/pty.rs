@@ -285,6 +285,45 @@ impl Pty {
         matches!((front, own), (Some(front), Some(own)) if front != own)
     }
 
+    /// The program that has the terminal now (the shell, or what is
+    /// running in it): its name, and the folder it is working in.
+    pub fn front(&self) -> Option<(String, PathBuf)> {
+        let front = self
+            .master
+            .as_ref()
+            .and_then(|master| master.process_group_leader());
+        let own = self
+            .child
+            .as_ref()
+            .and_then(|child| child.process_id())
+            .and_then(|pid| i32::try_from(pid).ok());
+        let pid = front.or(own).filter(|pid| *pid > 1)?;
+        // SAFETY: the system fills in a record of the size it is told,
+        // and a name of the length it is told; both are read only as far
+        // as it wrote, each ending in a zero within what was zeroed.
+        unsafe {
+            let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+            let got = libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDVNODEPATHINFO,
+                0,
+                (&raw mut info).cast(),
+                size,
+            );
+            if got != size {
+                return None;
+            }
+            let dir: *const libc::c_char = (&raw const info.pvi_cdir.vip_path).cast();
+            let dir = std::ffi::CStr::from_ptr(dir).to_str().ok()?.to_owned();
+            let mut name = [0u8; 64];
+            let length = libc::proc_name(pid, name.as_mut_ptr().cast(), name.len() as u32 - 1);
+            let length = usize::try_from(length).ok()?.min(name.len() - 1);
+            let name = String::from_utf8_lossy(&name[..length]).into_owned();
+            dir.starts_with('/').then(|| (name, PathBuf::from(dir)))
+        }
+    }
+
     pub fn resize(&self, size: PtySize) {
         if let Some(master) = &self.master
             && let Err(e) = master.resize(size)

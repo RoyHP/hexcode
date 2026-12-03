@@ -201,26 +201,31 @@ fn output_fed(mut command: Command, input: Stdio, limit: Duration) -> Result<std
     })
 }
 
-/// Longest the copying of one dropped file to another machine may take.
-const UPLOAD_DEADLINE: Duration = Duration::from_secs(120);
+/// Longest the copying of one dropped file to another machine may take:
+/// this long to be connected, and then as long as its size needs over a
+/// slow line.
+const UPLOAD_DEADLINE: Duration = Duration::from_secs(60);
+const UPLOAD_SLOWEST: u64 = 200 * 1024;
 /// The largest file copied to another machine when it is dropped on a
 /// session there.
 pub const UPLOAD_LIMIT: u64 = 200 * 1024 * 1024;
 /// How long a file copied to another machine is kept there, in days.
 const UPLOAD_KEPT_DAYS: u32 = 7;
 
-/// A file's name as it is given on another machine: only letters, digits,
-/// dots, dashes and underscores, so that it needs no quoting anywhere, and
-/// not so long that the far side refuses it. The ending is kept: it says
-/// what kind of file it is.
+/// A file's name as it is given on another machine: only letters and
+/// digits (of any script), dots, dashes and underscores, so that it means
+/// nothing to a shell, and not so long that the far side refuses it. The
+/// ending is kept: it says what kind of file it is.
 pub fn upload_name(file: &Path) -> String {
-    const MOST: usize = 80;
+    // (In characters; a name may be 255 bytes, and there is a stamp
+    // before this and an ending after it while it is copied.)
+    const MOST: usize = 60;
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned());
     let plain: String = name
         .unwrap_or_default()
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+            if c.is_alphanumeric() || "._-".contains(c) {
                 c
             } else {
                 '_'
@@ -231,13 +236,32 @@ pub fn upload_name(file: &Path) -> String {
     if plain.is_empty() {
         return "file".to_owned();
     }
-    if plain.len() <= MOST {
+    let length = plain.chars().count();
+    if length <= MOST {
         return plain.to_owned();
     }
     // Too long: its start and its ending.
     let ending = plain.rfind('.').map_or("", |dot| &plain[dot..]);
-    let ending = if ending.len() > 12 { "" } else { ending };
-    format!("{}{ending}", &plain[..MOST - ending.len()])
+    let ending = if ending.chars().count() > 12 {
+        ""
+    } else {
+        ending
+    };
+    let start: String = plain.chars().take(MOST - ending.chars().count()).collect();
+    format!("{start}{ending}")
+}
+
+/// Why a file cannot be copied to another machine, if it cannot: said so
+/// as to follow "it" or "one of them". Asked of everything dropped before
+/// any of it is copied.
+pub fn upload_refused(file: &Path) -> Option<&'static str> {
+    match std::fs::metadata(file) {
+        Err(_) => Some("cannot be read"),
+        Ok(meta) if meta.is_dir() => Some("is a folder"),
+        Ok(meta) if !meta.is_file() => Some("is not a file"),
+        Ok(meta) if meta.len() > UPLOAD_LIMIT => Some("is over 200 MB"),
+        Ok(_) => None,
+    }
 }
 
 /// Copy a file to another machine, for a session there to read: into a
@@ -245,29 +269,32 @@ pub fn upload_name(file: &Path) -> String {
 /// week are cleared out as new ones arrive. Returns the file's full path
 /// there.
 pub fn upload(ssh: &Path, host: &str, file: &Path) -> Result<String> {
-    let meta = std::fs::metadata(file).context("read the file")?;
-    if meta.is_dir() {
-        bail!("it is a folder");
-    }
-    if !meta.is_file() {
-        bail!("not a file");
-    }
-    if meta.len() > UPLOAD_LIMIT {
-        bail!("larger than {} MB", UPLOAD_LIMIT / (1024 * 1024));
+    if let Some(why) = upload_refused(file) {
+        bail!("it {why}");
     }
     let input = std::fs::File::open(file).context("open the file")?;
+    let size = input.metadata().context("read the file")?.len();
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_millis());
     // (The name is plain, so it needs no quoting within the script.)
     let name = format!("{stamp:x}-{}", upload_name(file));
+    // Nobody else on that machine is to read what is dropped. The file
+    // is written under another name and given its own only once all of it
+    // is there: a line that drops leaves nothing that looks whole.
     let script = format!(
-        "d=\"$HOME/.cache/hexcode/drops\" && mkdir -p \"$d\" && \
+        "umask 077; d=\"$HOME/.cache/hexcode/drops\" && mkdir -p \"$d\" && \
          {{ find \"$d\" -type f -mtime +{UPLOAD_KEPT_DAYS} -delete 2>/dev/null; :; }} && \
-         f=\"$d/{name}\" && cat > \"$f\" && printf '%s\\n' \"$f\""
+         f=\"$d/{name}\" && \
+         {{ cat > \"$f.part\" && [ \"$(wc -c < \"$f.part\" | tr -d ' ')\" = {size} ] && \
+         mv \"$f.part\" \"$f\" && printf '%s\\n' \"$f\" || {{ rm -f \"$f.part\"; exit 9; }}; }}"
     );
-    let output = output_fed(remote_sh(ssh, host, &script), input.into(), UPLOAD_DEADLINE)?;
+    let deadline = UPLOAD_DEADLINE + Duration::from_secs(size / UPLOAD_SLOWEST);
+    let output = output_fed(remote_sh(ssh, host, &script), input.into(), deadline)?;
     if !output.status.success() {
+        if output.status.code() == Some(9) {
+            bail!("cut off part way");
+        }
         let said = String::from_utf8_lossy(&output.stderr);
         bail!(
             "{}",
@@ -1613,14 +1640,28 @@ mod tests {
         assert_eq!(name("/w/.env"), "env");
         assert_eq!(name("/w/.."), "file");
         assert_eq!(name("/"), "file");
-        assert_eq!(name("/w/\u{65e5}\u{672c}.txt"), "__.txt");
-        // A long one keeps its start and its ending.
+        // Letters of any script are letters.
+        assert_eq!(name("/w/\u{65e5}\u{672c} 1.txt"), "\u{65e5}\u{672c}_1.txt");
+        // A long one keeps its start and its ending, and fits in a name
+        // with room to spare whatever its letters.
         let long = name(&format!("/w/{}.jpeg", "a".repeat(300)));
-        assert_eq!(long.len(), 80);
+        assert_eq!(long.len(), 60);
         assert!(long.starts_with("aaaa") && long.ends_with(".jpeg"));
-        let all = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
-        for name in [name("/w/a b"), long] {
-            assert!(name.chars().all(|c| all.contains(c)), "{name}");
+        let wide = name(&format!("/w/{}.jpeg", "\u{65e5}".repeat(300)));
+        assert_eq!(wide.chars().count(), 60);
+        assert!(wide.len() <= 255 - 24 && wide.ends_with(".jpeg"));
+        // Nothing in one means anything to a shell.
+        for name in [
+            name("/w/a b"),
+            name("/w/$(x)`y`;z&|<>'\"\\*?~#!"),
+            long,
+            wide,
+        ] {
+            assert!(
+                name.chars()
+                    .all(|c| c.is_alphanumeric() || "._-".contains(c)),
+                "{name}"
+            );
         }
     }
 
