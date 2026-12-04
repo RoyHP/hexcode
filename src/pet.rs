@@ -259,10 +259,13 @@ impl Skin {
         }
     }
 
-    /// Whether a line is one to say looking like this: a dog does not
-    /// say it has six sides, or two feet.
-    fn says(self, line: &str) -> bool {
-        self == Skin::Pixel || !sayings::OWN_SHAPE.contains(&line)
+    /// What it has to say looking like this: each look has lines of its
+    /// own.
+    fn sayings(self) -> &'static [(When, &'static str)] {
+        match self {
+            Skin::Pixel => sayings::SAYINGS,
+            Skin::Shepherd => sayings::SHEPHERD_SAYINGS,
+        }
     }
 }
 
@@ -951,9 +954,10 @@ impl Pet {
             return false;
         }
         let (room, skin) = (self.room, self.skin);
-        let lines: Vec<&str> = sayings::SAYINGS
+        let lines: Vec<&str> = skin
+            .sayings()
             .iter()
-            .filter(|(occasion, line)| *occasion == when && skin.says(line) && room.fits(line))
+            .filter(|(occasion, line)| *occasion == when && room.fits(line))
             .map(|(_, line)| *line)
             .collect();
         // Not one said lately; failing that, not the last one.
@@ -1785,42 +1789,47 @@ mod tests {
 
     #[test]
     fn every_occasion_has_lines_and_none_is_long() {
-        for when in every_occasion() {
-            assert!(
-                sayings::SAYINGS.iter().any(|(w, _)| *w == when),
-                "nothing to say for {when:?}"
-            );
-        }
-        for (when, line) in sayings::SAYINGS {
-            assert!(line.chars().count() <= 44, "{when:?}: {line}");
-            assert!(!line.trim().is_empty(), "{when:?}");
-            assert_eq!(wrap(line, 44), [*line], "{when:?}");
-            assert!(wrap(line, 22).len() <= 3, "{line}");
+        for skin in Skin::ALL {
+            for when in every_occasion() {
+                assert!(
+                    skin.sayings().iter().any(|(w, _)| *w == when),
+                    "nothing for {skin:?} to say for {when:?}"
+                );
+            }
+            for (when, line) in skin.sayings() {
+                assert!(line.chars().count() <= 44, "{when:?}: {line}");
+                assert!(!line.trim().is_empty(), "{when:?}");
+                assert_eq!(wrap(line, 44), [*line], "{when:?}");
+                assert!(wrap(line, 22).len() <= 3, "{line}");
+            }
         }
     }
 
     #[test]
-    fn as_a_shepherd_it_leaves_out_the_lines_about_its_own_shape() {
-        // The lines left out are lines it has, word for word, and no
-        // occasion is left with nothing to say.
-        for line in sayings::OWN_SHAPE {
-            assert!(
-                sayings::SAYINGS.iter().any(|(_, said)| said == line),
-                "{line}"
-            );
-            assert!(Skin::Pixel.says(line) && !Skin::Shepherd.says(line));
-        }
+    fn as_a_shepherd_it_has_lines_of_its_own() {
+        // As many for each occasion as it has as itself, none of them
+        // said twice, and none of them one of Pixel's.
+        let (own, dogs) = (Skin::Pixel.sayings(), Skin::Shepherd.sayings());
         for when in every_occasion() {
+            let count = |lines: &[(When, &str)]| lines.iter().filter(|(w, _)| *w == when).count();
+            assert_eq!(count(dogs), count(own), "{when:?}");
+        }
+        for (index, (_, line)) in dogs.iter().enumerate() {
+            assert!(!own.iter().any(|(_, said)| said == line), "{line}");
             assert!(
-                sayings::SAYINGS
-                    .iter()
-                    .any(|(w, line)| *w == when && Skin::Shepherd.says(line)),
-                "nothing for a shepherd to say for {when:?}"
+                !dogs[..index].iter().any(|(_, said)| said == line),
+                "twice: {line}"
             );
         }
-        // Asked over and over for a line that it might say about its
-        // shape, the shepherd never says one, and Pixel in time does.
-        let said = |skin| {
+        // It barks now and then, and it has lost its sheep.
+        assert!(dogs.iter().any(|(_, line)| line.contains("Woof woof")));
+        assert!(
+            dogs.iter()
+                .any(|(when, line)| *when == When::Idle && line.contains("lost my sheep"))
+        );
+        // Asked over and over, each says only what is its own to say,
+        // and in time most of it.
+        let said = |skin: Skin| {
             let mut life = Life::new(3);
             life.pet.set_skin(skin);
             life.pet.tick(life.now, Some(ROOM));
@@ -1833,15 +1842,30 @@ mod tests {
             }
             said
         };
-        let about_shape = |said: &[String]| {
-            said.iter()
-                .filter(|line| sayings::OWN_SHAPE.contains(&line.as_str()))
-                .count()
-        };
-        let (pixel, shepherd) = (said(Skin::Pixel), said(Skin::Shepherd));
-        assert!(pixel.len() > 300 && shepherd.len() > 300);
-        assert!(about_shape(&pixel) > 0);
-        assert_eq!(about_shape(&shepherd), 0);
+        for skin in Skin::ALL {
+            let said = said(skin);
+            assert!(said.len() > 300, "{skin:?}");
+            let idle: Vec<&str> = skin
+                .sayings()
+                .iter()
+                .filter(|(when, _)| *when == When::Idle)
+                .map(|(_, line)| *line)
+                .collect();
+            assert!(said.iter().all(|line| idle.contains(&line.as_str())));
+            let different = idle
+                .iter()
+                .filter(|line| said.iter().any(|said| said == *line))
+                .count();
+            assert!(different > idle.len() / 2, "{skin:?}: {different}");
+        }
+        // Switched over mid-life, what it says next is the other look's.
+        let mut life = Life::new(3);
+        life.pet.tick(life.now, Some(ROOM));
+        life.pet.set_skin(Skin::Shepherd);
+        life.pet.said_at = None;
+        assert!(life.pet.say(When::Petted, 1.0));
+        let line = life.pet.recent.back().cloned().unwrap();
+        assert!(dogs.iter().any(|(_, said)| *said == line), "{line}");
     }
 
     #[test]

@@ -104,8 +104,9 @@ A click on one chooses it, as does Enter with it selected (the left and
 right arrows go from one to the other); the one chosen has a green frame
 and a tick. It is the same pet underneath. It does all the same things at
 the same moments, keeps its moods and its place when you switch, and wears
-the red hat in the same months; the few lines Pixel says about its own
-shape are left out of what the German Shepherd says.
+the red hat in the same months. What it says is its own, though: as a
+German Shepherd it keeps watch over the corner, counts the sessions as its
+flock, thinks about sticks, and now and then just barks.
 
 ## Labels
 
