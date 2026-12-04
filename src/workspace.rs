@@ -5309,12 +5309,15 @@ impl Workspace {
             sooner(at);
         }
         // In the settings the pet's looks are shown moving: a frame when
-        // what they show changes, and none in between.
-        let hat = self.pet_calendar().winter();
-        if let Some(panel) = &mut self.settings {
-            let (changed, next) = panel.tick(now, hat);
-            self.launcher_dirty |= changed;
-            sooner(next);
+        // what they show changes, and none in between, nor any while the
+        // window cannot be seen.
+        if self.settings.is_some() && self.window_visible {
+            let hat = self.pet_calendar().winter();
+            if let Some(panel) = &mut self.settings {
+                let (changed, next) = panel.tick(now, hat);
+                self.launcher_dirty |= changed;
+                sooner(next);
+            }
         }
         let ease = 1.0 - (-dt * 9.0).exp();
         let panes = [self.active, if self.split { self.second } else { None }];

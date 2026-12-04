@@ -47,9 +47,9 @@ const LOOK_LEFT: u16 = 4;
 const LOOK_COLS: u16 = pet::WIDTH as u16 + 6;
 const LOOK_EVERY: u16 = LOOK_COLS + 2;
 /// How much of a picture is shown, from its feet up, in art pixels: two to
-/// a cell, one above the other. The rows left out are the room above its
-/// head, which nothing it does while it is shown off needs.
-const LOOK_HIGH: usize = 22;
+/// a cell, one above the other. All of it: at the top of a hop, with its
+/// hat on, it reaches the picture's first row.
+const LOOK_HIGH: usize = pet::HEIGHT;
 
 /// The kinds of thing the file lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1694,6 +1694,27 @@ mod tests {
         // A click anywhere in a look's frame chooses it: on its name, on
         // its picture, on its last row. Between the frames is neither.
         let rows = (LOOK_HIGH.div_ceil(2) + 2) as u16;
+        // And its frame is where it is drawn: from corner to corner.
+        let corners = |ch: char| -> Vec<(u16, u16)> {
+            text.lines()
+                .enumerate()
+                .flat_map(|(row, line)| {
+                    line.chars()
+                        .enumerate()
+                        .filter(move |(_, at)| *at == ch)
+                        .map(move |(col, _)| (col as u16, row as u16))
+                })
+                .collect()
+        };
+        assert_eq!(corners('╭'), [(left, top), (right, top)]);
+        assert_eq!(
+            corners('╯'),
+            [
+                (left + LOOK_COLS - 1, top + rows - 1),
+                (right + LOOK_COLS - 1, top + rows - 1)
+            ]
+        );
+        assert_eq!(left + LOOK_COLS + 2, right);
         for (col, row) in [
             (right, top),
             (right + LOOK_COLS / 2, top + rows / 2),
@@ -1786,6 +1807,23 @@ mod tests {
         assert_eq!(s.focus, Item::EditFile);
     }
 
+    /// The frame in which the pet is highest: the one, of those it is
+    /// shown off in, whose picture with the hat on starts nearest the top.
+    fn art_frame_at_the_top_of_a_hop() -> usize {
+        let top = |frame: usize| {
+            let rgba = pet::picture(Skin::Pixel, frame, false, true);
+            rgba.as_chunks::<4>().0.iter().position(|px| px[3] != 0)
+        };
+        let mut at = Duration::ZERO;
+        let mut frames = Vec::new();
+        while at < Duration::from_secs(120) {
+            let (frame, left) = pet::shown_off(at);
+            frames.push(frame);
+            at += left;
+        }
+        frames.into_iter().min_by_key(|&frame| top(frame)).unwrap()
+    }
+
     #[test]
     fn the_looks_are_drawn_and_move_while_the_panel_is_open() {
         // What a look's frame holds: for each of its cells, the colours of
@@ -1866,6 +1904,25 @@ mod tests {
         }
         for cells in &hatless {
             assert!(!cells.iter().any(|(fg, bg)| *fg == red || *bg == Some(red)));
+        }
+        // All of each picture is there, to its top row: at the top of its
+        // hop, hat on, as many art pixels are drawn as the picture has.
+        let hop = art_frame_at_the_top_of_a_hop();
+        let mut at = start;
+        while s.pose != (hop, true) {
+            at = s.tick(at, true).1;
+            assert!(at < start + Duration::from_secs(120), "it never hops");
+        }
+        for (index, (skin, _)) in LOOKS.iter().enumerate() {
+            let rgba = pet::picture(*skin, hop, false, true);
+            let (pixels, _) = rgba.as_chunks::<4>();
+            assert!(pixels[..pet::WIDTH].iter().any(|px| px[3] != 0), "{skin:?}");
+            let drawn: usize = pictures(&mut s)[index]
+                .iter()
+                .map(|(fg, bg)| usize::from(*fg != BG) + usize::from(bg.is_some()))
+                .sum();
+            let whole = pixels.iter().filter(|px| px[3] != 0).count();
+            assert_eq!(drawn, whole, "{skin:?}");
         }
     }
 

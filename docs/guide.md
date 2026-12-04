@@ -97,8 +97,8 @@ the app is not the one in use, as long as the window can be seen, and stops whil
 turns it off. Its moods are kept in `pet.json` beside the list of open
 sessions.
 
-It has two looks, shown side by side in the settings (Cmd+,), each
-moving as it does in the window: Pixel, and a small black and tan German
+It has two looks, shown side by side in the settings (Cmd+,), each going
+through a round of what it does: Pixel, and a small black and tan German
 Shepherd that faces you as Pixel does, ears up, with its tail at its side.
 A click on one chooses it, as does Enter with it selected (the left and
 right arrows go from one to the other); the one chosen has a green frame

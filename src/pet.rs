@@ -451,8 +451,8 @@ fn clip(name: &str) -> usize {
 }
 
 /// What it does while it is shown off, where a look is chosen: a round of
-/// the things it does on its feet, none of which needs room above it or
-/// beside it, over and over.
+/// the things it does on its feet, none of which draws anything around it
+/// but its hat, over and over.
 const SHOWN_OFF: [&str; 16] = [
     "idle", "blink", "idle", "wave", "idle", "look", "idle", "hop", "idle", "walk", "walk", "idle",
     "talk", "idle", "dance", "yawn",
@@ -1481,6 +1481,50 @@ mod tests {
     }
 
     #[test]
+    fn shown_off_it_goes_round_what_it_does_on_its_feet() {
+        // Every clip of the round is one that is drawn: a name with no
+        // clip would be played as standing still, and say nothing.
+        for name in SHOWN_OFF {
+            assert!(art::CLIPS.iter().any(|clip| clip.name == name), "{name}");
+        }
+        let round: u64 = SHOWN_OFF
+            .iter()
+            .flat_map(|name| art::CLIPS[clip(name)].steps)
+            .map(|&(_, ms)| u64::from(ms))
+            .sum();
+        // It starts with the first frame of the first clip, shows each
+        // frame for as long as its clip says, and after the last starts
+        // again: the same frame at the same moment of every round.
+        let mut at = 0;
+        let mut frames = Vec::new();
+        while at < round {
+            let (frame, left) = shown_off(Duration::from_millis(at));
+            assert!(!left.is_zero() && frame < art::FRAMES.len());
+            // Until then it is the same frame, with less time left.
+            let late = at + left.as_millis() as u64 - 1;
+            assert_eq!(
+                shown_off(Duration::from_millis(late)),
+                (frame, Duration::from_millis(1))
+            );
+            for rounds in [1, 7, 100_000] {
+                let later = Duration::from_millis(at + rounds * round);
+                assert_eq!(shown_off(later), (frame, left));
+            }
+            frames.push((frame, left.as_millis() as u16));
+            at += left.as_millis() as u64;
+        }
+        assert_eq!(at, round);
+        let steps: Vec<(usize, u16)> = SHOWN_OFF
+            .iter()
+            .flat_map(|name| art::CLIPS[clip(name)].steps)
+            .copied()
+            .collect();
+        assert_eq!(frames, steps);
+        // The longest time there is ends somewhere in a round too.
+        assert!(shown_off(Duration::MAX).0 < art::FRAMES.len());
+    }
+
+    #[test]
     fn every_clip_it_asks_for_is_drawn() {
         for name in USED {
             assert!(
@@ -1677,11 +1721,13 @@ mod tests {
         // Its feet are on the ground whenever Pixel's are: on the line it
         // stands on. And its hop is a hop: at the top its feet are well
         // clear of that line, as Pixel's are.
+        // (Its tail, which is not a foot, reaches the ground too: it is
+        // right of both feet, and left out.)
         let off_the_ground = |skin, frame| {
             (0..HEIGHT)
                 .rev()
                 .find(|&y| {
-                    (0..WIDTH)
+                    (0..WIDTH - 6)
                         .any(|x| colour(skin, pixel(skin, frame, false, false, x, y)).is_some())
                 })
                 .map(|lowest| HEIGHT - 1 - lowest)
