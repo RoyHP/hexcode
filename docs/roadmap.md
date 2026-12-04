@@ -27,7 +27,7 @@ version it is meant for, not yet released), *done* (in the version named).
 
 | | Feature | Status | Notes |
 | --- | --- | --- | --- |
-| A1 | Notifications and a Dock badge | planned | When a session starts waiting and the app is not in front. |
+| A1 | Notifications and a Dock badge | done, in 0.5.5 | A notification when a session finishes or asks something while the app is not in front, and a count of them on the Dock icon. A click on one goes to that session. |
 | A2 | Font and size in the settings panel | planned | They are in the config file today. |
 | A3 | Reopen a closed session | planned | Cmd+Shift+T. Closing a session ends it for good today. |
 | A4 | Quick switcher | planned | Type a few letters of a project or a title to go to that session. |

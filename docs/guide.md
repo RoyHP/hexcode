@@ -78,6 +78,36 @@ ones first. (A session on another Mac whose connection is down is not
 counted until it is back: see
 [Sessions on other machines](#sessions-on-other-machines).)
 
+## Notifications
+
+While HexCode is not the app in front, a session that begins to wait for
+you is told of with a notification: one that has finished its work
+("Finished, and waiting for you."), or one that has stopped to ask you
+something (whether it may use a tool, a question, a plan to look at). The
+notification is headed with the session's name, the Mac it is on if that is
+not this one, and the conversation's title. The Dock icon counts the
+sessions that wait and that you have not yet come back to.
+
+A click on a notification brings HexCode to the front with that session
+shown. Coming back to HexCode in any way clears the count and takes the
+notifications away. So does a session going on without you (answered from
+your phone with Remote Control, say): its notification goes, and it is
+counted no more. A session whose turn has ended while its subagents work on
+is not waiting for you yet, and is told of when they are done; one whose
+turn ended on an error says so. Nothing is told of while HexCode is in
+front with its window in use: there the green glow says it. Nor of what a
+session did before the app was opened: only of what happens while it runs.
+
+While sessions wait that you have been told of and have not come back to,
+an update that is ready is not put in (see [Updates](#updates)): it would
+take their notifications away. It goes in once you have been back.
+
+macOS asks once whether HexCode may send notifications. How they are shown
+(banners or none, the count on the Dock icon) is yours to set in System
+Settings > Notifications > HexCode; HexCode asks for no sound.
+"Notifications" in the settings (Cmd+,) turns all of it off. Quitting
+HexCode takes its notifications and the count away.
+
 ## The pet
 
 Pixel, a small pixel creature, lives above the stack, just over the first
@@ -603,6 +633,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "repo_roots": ["~/repos"],
   "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
+  "notify": true,
   "snow": true,
   "pet": true,
   "shepherd": false,
@@ -651,7 +682,9 @@ Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
-know. "Snow" turns on and off the few pixel flakes that fall behind the
+know. "Notifications" turns on and off the notification and the Dock count
+for a session that begins to wait while HexCode is not in front (see
+[Notifications](#notifications)). "Snow" turns on and off the few pixel flakes that fall behind the
 windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own

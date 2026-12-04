@@ -23,7 +23,7 @@ use crate::{
     launcher::{self, Choices, Launcher},
     links::{self, Link},
     machines::{self, MachinesPanel},
-    pet,
+    notify, pet,
     picker::{self, Picker},
     protocol::{self, RemoteSpec},
     pty::{SpawnSpec, Waker},
@@ -333,6 +333,18 @@ struct Slot {
     /// The close button shown at the tile's corner on hover.
     close: TileGpu,
     tracker: Tracker,
+    /// What it was last seen doing, as far as calling for the user goes:
+    /// what it does now is news or not by this. And the tool it was last
+    /// seen asking leave to use.
+    call: notify::Call,
+    asked: Option<String>,
+    /// Word of what it is doing has come as it happened, at least once.
+    /// Until then all that is known of it is history: what a session
+    /// joined again says it did before this copy of the app was there.
+    live: bool,
+    /// Word that was old when it came has come since it was last looked
+    /// at for news.
+    replayed: bool,
     /// Where its preview is in the side stack. Every session has one,
     /// whether or not it is also shown at full size.
     motion: Motion,
@@ -1709,6 +1721,9 @@ pub struct Workspace {
     drag: Option<StackDrag>,
     /// Text waiting to be put on the system clipboard by the host.
     clipboard_out: Option<String>,
+    /// The sessions that began to wait while the app was not in front,
+    /// and what the host is still to tell the system of them.
+    desk: notify::Desk,
     /// When a click last swapped the active session.
     last_swap: Option<Instant>,
     scroll_accum: f32,
@@ -2191,6 +2206,11 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// Word of a session that is this old when it comes is of the past: sent
+/// again by a session joined after a while away from it, not news as it
+/// happens.
+const REPLAYED_AFTER: Duration = Duration::from_secs(60);
+
 /// Whether a session's event ended its work: it was busy (in a turn of its
 /// own, or waiting for its subagents), and now waits for the user with no
 /// question open.
@@ -2235,6 +2255,11 @@ enum Hover {
 /// restarts changed, and whether anything on screen did.
 fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant) -> (bool, bool) {
     let mut seen = false;
+    if Instant::now().saturating_duration_since(at) >= REPLAYED_AFTER {
+        slot.replayed = true;
+    } else {
+        slot.live = true;
+    }
     if let Some(status) = &event.status
         && !slot.exited
     {
@@ -2374,6 +2399,7 @@ impl Workspace {
             selecting: false,
             drag: None,
             clipboard_out: None,
+            desk: notify::Desk::default(),
             last_swap: None,
             scroll_accum: 0.0,
             window_focused: true,
@@ -2647,6 +2673,10 @@ impl Workspace {
             tile,
             close,
             tracker: Tracker::new(now),
+            call: notify::Call::default(),
+            asked: None,
+            live: false,
+            replayed: false,
             motion,
             pane: Some(pane),
             pane_tile,
@@ -6256,6 +6286,10 @@ impl Workspace {
             self.focused_at = Some(Instant::now());
         }
         self.window_focused = focused;
+        if focused {
+            // What waited unseen is seen now.
+            self.desk.seen();
+        }
         if let Some(view) = &mut self.pet {
             view.life.set_focused(Instant::now(), focused);
         }
@@ -8322,6 +8356,10 @@ impl Workspace {
                         matches!(slot.launch, Launch::Command { .. }) || slot.session.job_running()
                     }
             });
+        // Nor while sessions wait that the user has been told of and has
+        // not come back to: restarting would take their notifications
+        // away, and the new copy knows nothing of what they said.
+        let busy = busy || self.desk.unseen() > 0;
         self.updater
             .as_ref()
             .is_some_and(|updater| updater.due(busy).is_some())
@@ -9079,6 +9117,101 @@ impl Workspace {
     /// something a program asked to copy.
     pub fn take_clipboard(&mut self) -> Option<String> {
         self.clipboard_out.take()
+    }
+
+    /// Whether the user wants to be told of sessions that begin to wait
+    /// while the app is not in front.
+    pub fn notifies(&self) -> bool {
+        self.options.config.notify
+    }
+
+    /// What the system should be told about sessions waiting unseen:
+    /// notifications to put up or take away, and the count for the Dock
+    /// icon. Nothing if nothing has changed since the last time.
+    ///
+    /// Each session is looked at for what it does now against what it
+    /// was last seen doing, so whatever brought the change about (its own
+    /// word, a subagent going quiet, the session ending) is caught, and a
+    /// run of old events arriving together counts as the one change it
+    /// comes to.
+    pub fn take_notices(&mut self) -> Option<notify::Orders> {
+        if !self.options.config.notify {
+            self.desk.seen();
+        }
+        let wanted = self.options.config.notify && !self.window_focused;
+        let now = Instant::now();
+        for slot in &mut self.slots {
+            // A window that cannot be seen is not drawn, and it is in
+            // drawing that a subagent with no word of it is given up on:
+            // here too, then, or its session would wait untold.
+            if !self.window_visible {
+                slot.tracker.expire_agents(now);
+            }
+            let call = if slot.exited {
+                notify::Call::Quiet
+            } else {
+                notify::Call::of(&slot.tracker)
+            };
+            let asked = slot.tracker.asking_about().map(str::to_owned);
+            // Old word, of a session nothing else is known of yet, is
+            // what it did before this copy of the app was there: it is
+            // taken in, and told to nobody.
+            let history = std::mem::take(&mut slot.replayed) && !slot.live;
+            if call == slot.call && asked == slot.asked {
+                continue;
+            }
+            let mut was = std::mem::replace(&mut slot.call, call);
+            if was == notify::Call::Asking && asked != slot.asked {
+                // Another question than the one it was asking: that one
+                // was answered in between.
+                was = notify::Call::Busy;
+            }
+            slot.asked = asked;
+            self.desk
+                .changed(slot.session.id, was, call, wanted && !history, || {
+                    notify::About {
+                        name: slot.name.clone(),
+                        machine: slot.machine().map(|machine| machine.name.clone()),
+                        title: slot.title(),
+                        tool: slot.asked.clone(),
+                        failed: slot.tracker.failed(),
+                    }
+                });
+        }
+        let slots = &self.slots;
+        self.desk
+            .keep(|id| slots.iter().any(|slot| slot.session.id == id));
+        self.desk.take()
+    }
+
+    /// The app is opening or closing: the notifications it has up are to
+    /// go, and the count on the Dock icon with them. `all` of them,
+    /// whoever put them up (what an earlier run left behind when it was
+    /// killed, say), or only this copy's own.
+    pub fn forget_notices(&mut self, all: bool) {
+        if all {
+            self.desk.start_over();
+        } else {
+            self.desk.close();
+        }
+    }
+
+    /// When to look again for sessions that have begun to wait, if only
+    /// time will tell: while the window cannot be seen nothing is drawn,
+    /// and so nothing else comes back to a subagent that has gone quiet.
+    pub fn notices_due(&self) -> Option<Instant> {
+        if self.window_visible || !self.options.config.notify {
+            return None;
+        }
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.tracker.agents_expiry())
+            .min()
+    }
+
+    /// How many sessions wait unseen, for diagnostics.
+    pub fn unseen(&self) -> usize {
+        self.desk.unseen()
     }
 
     /// The usage readout, for diagnostics: the line it shows, then what

@@ -119,6 +119,8 @@ fn hook_payload(name: &str, detail: Option<&str>) -> String {
     let mut payload = json!({ "hook_event_name": name });
     match (name, detail) {
         ("Notification", Some(kind)) => payload["notification_type"] = json!(kind),
+        // The tool leave is asked for.
+        ("PermissionRequest", Some(tool)) => payload["tool_name"] = json!(tool),
         ("Stop", Some(ids)) => {
             let running: Vec<_> = ids
                 .split(',')
@@ -178,11 +180,41 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
     )?;
     workspace.start(launches, nowhere)?;
 
+    // What the system would have been told of sessions that wait unseen,
+    // gathered as the app gathers it (after whatever happens), and said at
+    // the next dump. Tests never notify anyone.
+    let told = std::cell::RefCell::new(Vec::new());
+    let tell = |workspace: &mut Workspace| {
+        let Some(orders) = workspace.take_notices() else {
+            return;
+        };
+        let mut told = told.borrow_mut();
+        if orders.clear {
+            told.push("notices: all taken away".to_owned());
+        }
+        for session in &orders.withdraw {
+            told.push(format!("notice taken away: session {session}"));
+        }
+        for notice in &orders.post {
+            told.push(format!(
+                "notice: session {} {:?} {:?} {:?}",
+                notice.session,
+                notice.title,
+                notice.subtitle.as_deref().unwrap_or(""),
+                notice.body
+            ));
+        }
+        if let Some(badge) = orders.badge {
+            told.push(format!("dock badge: {badge}"));
+        }
+    };
+
     let run_for = |workspace: &mut Workspace, duration: Duration| -> Result<()> {
         let end = Instant::now() + duration;
         loop {
             workspace.pump();
             workspace.render(&view)?;
+            tell(workspace);
             if Instant::now() >= end {
                 return Ok(());
             }
@@ -444,6 +476,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 if let Some(text) = workspace.take_clipboard() {
                     println!("clipboard: {text:?}");
                 }
+                // What the system would have been told of sessions that
+                // wait unseen, since the last dump.
+                tell(&mut workspace);
+                for line in told.borrow_mut().drain(..) {
+                    println!("{line}");
+                }
+                println!("waiting unseen: {}", workspace.unseen());
                 if workspace.take_title_double_click() {
                     println!("title bar: double-clicked");
                 }
@@ -463,6 +502,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             }
             other => bail!("unknown step '{other}'"),
         }
+        tell(&mut workspace);
     }
     // As at quit: remembered sessions on other machines carry on, the
     // rest are ended before leaving.

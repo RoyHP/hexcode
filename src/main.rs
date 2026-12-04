@@ -14,6 +14,7 @@ mod keymap;
 mod launcher;
 mod links;
 mod machines;
+mod notify;
 mod pet;
 mod picker;
 mod protocol;

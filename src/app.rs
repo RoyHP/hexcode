@@ -24,7 +24,7 @@ use winit::{
 
 use crate::{
     gpu::{self, Gpu},
-    keymap, links,
+    keymap, links, notify,
     session::{Mods, MouseButton},
     state::{Screen, WindowPlace},
     workspace::{KeyOutcome, Launch, Options, Workspace},
@@ -54,6 +54,11 @@ struct State {
     deadline: Option<Instant>,
     /// The pointer is shown as a pointing hand: it is on a link.
     hand: bool,
+    /// The system has been asked for leave to show notifications.
+    notifying: bool,
+    /// How anything outside the event loop has the app look at what has
+    /// come in.
+    wake: Arc<dyn Fn() + Send + Sync>,
     /// Where the window is and how large, as last seen while it was an
     /// ordinary window; how it was when it opened, which is no news (a
     /// window opened away from its usual screen must not take that
@@ -311,22 +316,14 @@ impl App {
         surface.configure(&gpu.device, &config);
 
         let scale = window.scale_factor() as f32;
-        let waker = {
-            let proxy = self.proxy.clone();
-            let pending = self.wake_pending.clone();
-            Arc::new(move || {
-                if !pending.swap(true, Ordering::SeqCst) {
-                    let _ = proxy.send_event(UserEvent::Wake);
-                }
-            })
-        };
+        let waker = self.waker();
         let mut workspace = Workspace::new(
             gpu,
             format,
             (config.width, config.height),
             scale,
             (TITLEBAR_POINTS * scale).round(),
-            waker,
+            waker.clone(),
             self.options.clone(),
         )?;
         workspace.start(std::mem::take(&mut self.launches), self.nowhere)?;
@@ -358,6 +355,8 @@ impl App {
             mods: Mods::empty(),
             deadline: None,
             hand: false,
+            notifying: false,
+            wake: waker,
             dropped: Vec::new(),
             place: opened,
             place_opened: opened,
@@ -369,6 +368,18 @@ impl App {
 
     fn window_file(&self) -> Option<std::path::PathBuf> {
         Some(self.options.state_dir.as_ref()?.join(WINDOW_FILE))
+    }
+
+    /// Something to call, from any thread, to have the app look at what
+    /// has come in.
+    fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let proxy = self.proxy.clone();
+        let pending = self.wake_pending.clone();
+        Arc::new(move || {
+            if !pending.swap(true, Ordering::SeqCst) {
+                let _ = proxy.send_event(UserEvent::Wake);
+            }
+        })
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: anyhow::Error) {
@@ -514,6 +525,38 @@ impl State {
         }
     }
 
+    /// Tell the system of sessions that have begun to wait while the app
+    /// is not in front, and go to one whose notification was clicked.
+    fn tell(&mut self) {
+        // Leave to notify is asked for when the app opens, or when the
+        // user turns this on: not at the first notification, which comes
+        // while they are looking at something else.
+        if self.workspace.notifies() && !self.notifying {
+            self.notifying = true;
+            let wake = self.wake.clone();
+            notify::mac::start(move || wake());
+        }
+        if let Some(session) = notify::mac::take_clicked() {
+            // (The click itself brings the app to the front; a window put
+            // away in the Dock is brought back out.)
+            if self.window.is_minimized() == Some(true) {
+                self.window.set_minimized(false);
+            }
+            self.window.focus_window();
+            self.workspace.activate(session);
+            self.window.request_redraw();
+        }
+        if let Some(orders) = self.workspace.take_notices() {
+            notify::mac::carry_out(&orders);
+        }
+        // A window that cannot be seen is not drawn, so nothing comes
+        // back to what only time brings about: the app is woken for it.
+        if let Some(at) = self.workspace.notices_due() {
+            let at = at.max(Instant::now() + Duration::from_secs(1));
+            self.deadline = Some(self.deadline.map_or(at, |deadline| deadline.min(at)));
+        }
+    }
+
     fn resize(&mut self) -> Result<()> {
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
@@ -564,8 +607,15 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         }
         match self.create(event_loop) {
-            Ok(state) => {
+            Ok(mut state) => {
                 state.window.request_redraw();
+                // Whatever an earlier run left up (it was killed, say) is
+                // of sessions nobody can go to: it goes, and with it the
+                // count on the Dock icon. And clicks are listened for from
+                // the start.
+                let all = state.workspace.remembers();
+                state.workspace.forget_notices(all);
+                state.tell();
                 self.state = Some(state);
             }
             Err(e) => self.fail(event_loop, e),
@@ -578,6 +628,9 @@ impl ApplicationHandler<UserEvent> for App {
         {
             state.deadline = None;
             state.window.request_redraw();
+            // (A window that cannot be seen is not drawn: what the wait
+            // was for is looked at here as well.)
+            state.tell();
         }
     }
 
@@ -591,6 +644,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(text) = state.workspace.take_clipboard() {
             set_clipboard(text);
         }
+        state.tell();
         // An update that is ready goes in, and the new copy takes over.
         if state.workspace.update_due() && state.workspace.apply_update() {
             event_loop.exit();
@@ -696,6 +750,7 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(text) = state.workspace.take_clipboard() {
                 set_clipboard(text);
             }
+            state.tell();
             if state.workspace.update_due() && state.workspace.apply_update() {
                 event_loop.exit();
             }
@@ -739,6 +794,10 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(state) = &mut self.state {
             state.keep_place(file.as_deref(), true);
             state.workspace.shutdown();
+            // No count is left on the Dock icon of an app that is not
+            // running, nor notices of sessions it no longer shows.
+            state.workspace.forget_notices(false);
+            state.tell();
         }
         self.state = None;
         // Quitting from the menu or the Dock ends the process without

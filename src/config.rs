@@ -283,6 +283,9 @@ pub enum Change {
     Pet(bool),
     /// Whether the pet is a small German Shepherd.
     Shepherd(bool),
+    /// Whether a session that starts waiting is told of while the app is
+    /// not in front.
+    Notify(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
 }
@@ -345,6 +348,9 @@ pub struct Config {
     pub pet: bool,
     /// Whether it is a small German Shepherd rather than itself.
     pub shepherd: bool,
+    /// Whether a session that starts waiting while the app is not in front
+    /// is told of with a notification and counted on the Dock icon.
+    pub notify: bool,
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
@@ -437,6 +443,7 @@ impl Default for Config {
             snow: true,
             pet: true,
             shepherd: false,
+            notify: true,
             same_plan: Vec::new(),
             font: None,
             font_size: None,
@@ -506,6 +513,10 @@ impl Config {
                 .get("shepherd")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.shepherd),
+            notify: value
+                .get("notify")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.notify),
             same_plan: list("machines")
                 .iter()
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
@@ -645,6 +656,7 @@ impl Config {
             Change::Snow(on) => self.snow = *on,
             Change::Pet(on) => self.pet = *on,
             Change::Shepherd(on) => self.shepherd = *on,
+            Change::Notify(on) => self.notify = *on,
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -746,6 +758,10 @@ impl Config {
             }),
             Change::Shepherd(on) => edit_document(path, |document, _| {
                 document["shepherd"] = json!(on);
+                Ok(())
+            }),
+            Change::Notify(on) => edit_document(path, |document, _| {
+                document["notify"] = json!(on);
                 Ok(())
             }),
             // Kept in the machine's own entry, so that it goes where the
@@ -1373,6 +1389,9 @@ mod tests {
             Change::Shepherd(true),
             Change::Shepherd(false),
             Change::Shepherd(true),
+            Change::Notify(false),
+            Change::Notify(true),
+            Change::Notify(false),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -1418,9 +1437,13 @@ mod tests {
         // The pet is itself unless asked otherwise.
         assert!(config.shepherd && !Config::from_json(&json!({})).shepherd);
         assert!(!Config::from_json(&json!({ "shepherd": "yes" })).shepherd);
+        // It tells of sessions that wait unless told not to.
+        assert!(!config.notify && Config::from_json(&json!({})).notify);
+        assert!(Config::from_json(&json!({ "notify": "no" })).notify);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
         assert_eq!(kept["shepherd"], true);
+        assert_eq!(kept["notify"], false);
         // What else an entry held is still there after it was changed.
         assert_eq!(kept["machines"][0]["port"], 22);
         // And the file's own order of things is kept.

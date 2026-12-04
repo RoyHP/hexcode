@@ -72,6 +72,9 @@ pub struct Tracker {
     /// When a key was taken to have interrupted a running turn, which no
     /// hook confirms. Cleared by the next thing known for certain.
     interrupted: Option<Instant>,
+    /// Its last turn ended on an error (the service refused, or could not
+    /// be reached) rather than at its end.
+    failed: bool,
     /// The subagents it has running, which go on when its own turn ends.
     agents: Agents,
 }
@@ -339,6 +342,7 @@ impl Tracker {
             before_compact: None,
             cache_expiry: None,
             interrupted: None,
+            failed: false,
             agents: Agents::default(),
         }
     }
@@ -406,7 +410,10 @@ impl Tracker {
                     self.set(Status::Idle, now);
                 }
             }
-            "UserPromptSubmit" => self.set(Status::Working, now),
+            "UserPromptSubmit" => {
+                self.failed = false;
+                self.set(Status::Working, now);
+            }
             "PreCompact" => {
                 if self.before_compact.is_none() {
                     self.before_compact = Some(self.status);
@@ -432,7 +439,10 @@ impl Tracker {
                 }
             }
             "PermissionRequest" => self.await_prompt(tool, now),
-            "Stop" | "StopFailure" => self.set(Status::Awaiting, now),
+            "Stop" | "StopFailure" => {
+                self.failed = event.name == "StopFailure";
+                self.set(Status::Awaiting, now);
+            }
             "Notification" => match event.notification_type.as_deref() {
                 Some("permission_prompt" | "elicitation_dialog" | "agent_needs_input") => {
                     // Usually follows a PermissionRequest; keep its tool.
@@ -517,6 +527,18 @@ impl Tracker {
     /// Whether a question the program asked is still open.
     pub fn asking(&self) -> bool {
         self.status == Status::Awaiting && self.prompt.is_some()
+    }
+
+    /// Whether the turn it now waits after ended on an error rather than
+    /// at its end.
+    pub fn failed(&self) -> bool {
+        self.status == Status::Awaiting && self.failed
+    }
+
+    /// The tool the open question is about, if there is one and it is
+    /// known which.
+    pub fn asking_about(&self) -> Option<&str> {
+        self.asking().then(|| self.prompt.as_ref()?.as_deref())?
     }
 
     /// Move the start of the current status into the past, and with it the
@@ -1245,6 +1267,45 @@ mod tests {
         t.on_hook(&event("Stop", None), t0);
         assert!(!t.on_user_key(UserKey::Confirm, t0));
         assert_eq!(t.status(), Status::Awaiting);
+    }
+
+    #[test]
+    fn a_turn_that_ended_on_an_error_is_known_until_the_next() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        assert!(!t.failed());
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        t.on_hook(&event("StopFailure", None), t0);
+        assert_eq!(t.status(), Status::Awaiting);
+        assert!(t.failed());
+        // Asked again, it is at work, and that turn may end well.
+        t.on_hook(&event("UserPromptSubmit", None), t0);
+        assert!(!t.failed());
+        t.on_hook(&event("Stop", None), t0);
+        assert!(!t.failed());
+    }
+
+    #[test]
+    fn what_a_question_is_about_is_known_while_it_is_open() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(t0);
+        assert_eq!(t.asking_about(), None);
+        t.on_hook(&tool_event("PreToolUse", "Bash", false), t0);
+        t.on_hook(&tool_event("PermissionRequest", "Bash", false), t0);
+        assert!(t.asking());
+        assert_eq!(t.asking_about(), Some("Bash"));
+        // Answered, it asks nothing.
+        t.on_user_key(UserKey::Confirm, t0);
+        assert_eq!(t.asking_about(), None);
+        // One that does not say which tool is a question all the same.
+        t.on_hook(&event("PermissionRequest", None), t0);
+        assert!(t.asking());
+        assert_eq!(t.asking_about(), None);
+        // Put aside, it is a question no longer.
+        t.on_hook(&tool_event("PermissionRequest", "Edit", false), t0);
+        assert_eq!(t.asking_about(), Some("Edit"));
+        t.on_user_key(UserKey::Cancel, t0);
+        assert_eq!(t.asking_about(), None);
     }
 
     fn tool_event(name: &str, tool: &str, from_subagent: bool) -> HookEvent {

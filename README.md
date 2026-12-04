@@ -53,7 +53,9 @@ that.
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you, and says how many subagents the
   session still has running. Cmd+J jumps to the session that has waited
-  longest.
+  longest. While HexCode is not in front, a notification says which
+  session has finished or is asking you something, and the Dock icon
+  counts them.
 - **Counts down the prompt cache.** The green glow shrinks as the
   conversation's cache runs out, so you can tell which session to answer
   first.

@@ -9,12 +9,20 @@ publish = false
 
 [dependencies]
 anyhow = "1"
+# Callbacks handed to the system (see objc2 below).
+block2 = "0.6"
 bytemuck = { version = "1", features = ["derive"] }
 cosmic-text = "0.19"
 glam = { version = "0.34", features = ["bytemuck"] }
 libc = "0.2"
 libghostty-vt = "0.2.2"
 log = "0.4"
+# Notifications and the count on the Dock icon. objc2, block2 and
+# objc2-foundation are the bridge to Objective-C that wgpu already brings
+# in, at the same versions; only the notification framework is new.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSBundle", "NSError", "NSString"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 env_logger = "0.11"
 png = "0.18"
 # The order of things in the config file is the user's, and kept.

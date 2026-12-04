@@ -131,6 +131,8 @@ enum Item {
     Second,
     Save,
     Cancel,
+    /// Whether a session that starts waiting is told of: on or off.
+    Notify,
     /// Whether it snows: on or off.
     Snow,
     /// Whether the pet lives above the stack: on or off.
@@ -389,7 +391,11 @@ impl Settings {
         self.confirm = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
-            Change::Snow(_) | Change::Pet(_) | Change::Shepherd(_) | Change::Plan { .. } => {
+            Change::Notify(_)
+            | Change::Snow(_)
+            | Change::Pet(_)
+            | Change::Shepherd(_)
+            | Change::Plan { .. } => {
                 self.settle();
                 return;
             }
@@ -686,6 +692,10 @@ impl Settings {
                 }
                 Action::None
             }
+            Item::Notify => {
+                self.focus = item;
+                Action::Change(Change::Notify(!self.config.notify))
+            }
             Item::Snow => {
                 self.focus = item;
                 Action::Change(Change::Snow(!self.config.snow))
@@ -740,7 +750,7 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::Snow, Item::Pet]);
+        order.extend([Item::Notify, Item::Snow, Item::Pet]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
         order.push(Item::EditFile);
         order
@@ -1260,11 +1270,22 @@ impl Settings {
 
         c.row();
         c.row();
-        let end = c.put(3, "Appearance", DIM, 0);
-        c.put(end + 2, "how the window looks", DIM, cell_flags::ITALIC);
+        let end = c.put(3, "The app", DIM, 0);
+        c.put(
+            end + 2,
+            "how it looks, and when it calls for you",
+            DIM,
+            cell_flags::ITALIC,
+        );
         c.row();
         let open = self.form.is_none();
         let switches = [
+            (
+                Item::Notify,
+                "Notifications",
+                "a notification and a Dock badge for a session waiting unseen",
+                self.config.notify,
+            ),
             (
                 Item::Snow,
                 "Snow",
@@ -1647,6 +1668,39 @@ mod tests {
         assert_eq!(enter(&mut s), Action::Change(Change::Snow(true)));
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Snow), Action::None);
+    }
+
+    #[test]
+    fn notifications_are_switched_off_and_on_above_the_snow() {
+        let mut s = settings();
+        assert!(s.config.notify);
+        let text = text_of(&s.frame());
+        let line = text
+            .lines()
+            .find(|line| line.contains("Notifications"))
+            .unwrap_or_else(|| panic!("no Notifications in:\n{text}"));
+        assert!(line.contains("Dock badge") && line.trim_end().ends_with("on"));
+        for on in [false, true] {
+            s.focus = Item::Notify;
+            assert_eq!(enter(&mut s), Action::Change(Change::Notify(on)));
+            assert_eq!(s.config.notify, on);
+            assert_eq!(s.focus, Item::Notify);
+        }
+        // Its own row, right above the snow's; down from it is the snow.
+        let snow = where_is(&mut s, Item::Snow);
+        let (col, row) = where_is(&mut s, Item::Notify);
+        assert_eq!(row + 1, snow.1);
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Snow);
+        let clicked = s.click(col, row);
+        assert_eq!(made(&mut s, clicked), Action::Change(Change::Notify(false)));
+        assert!(s.config.snow && s.config.pet);
+        let text = text_of(&s.frame());
+        let line = text.lines().find(|l| l.contains("Notifications")).unwrap();
+        assert!(line.trim_end().ends_with("off"), "{line}");
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Notify), Action::None);
     }
 
     #[test]
