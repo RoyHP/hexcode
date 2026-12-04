@@ -57,10 +57,11 @@ const TIRED_NAP_AFTER: Duration = Duration::from_secs(2 * 60);
 const STILL_AFTER: Duration = Duration::from_secs(15 * 60);
 /// No input for this long counts as being away.
 const AWAY: Duration = Duration::from_secs(10 * 60);
-/// Never two lines closer together than this.
-const QUIET: Duration = Duration::from_secs(3 * 60);
+/// Never two lines closer together than this. (No longer than the least
+/// of `CHATTER`, or that least would not be what it says.)
+const QUIET: Duration = Duration::from_secs(60);
 /// How long between lines that nobody asked for.
-const CHATTER: (Duration, Duration) = (Duration::from_secs(5 * 60), Duration::from_secs(15 * 60));
+const CHATTER: (Duration, Duration) = (Duration::from_secs(60), Duration::from_secs(10 * 60));
 /// How many of its last lines it does not say again.
 const REMEMBERED: usize = 12;
 /// A line is shown for this long, unless it is clicked away sooner.
@@ -1687,8 +1688,8 @@ mod tests {
             }
             was = from;
         });
-        // The greeting, then one every five to fifteen minutes.
-        assert!((9..=25).contains(&lines), "{lines} lines in two hours");
+        // The greeting, then one every one to ten minutes.
+        assert!((13..=60).contains(&lines), "{lines} lines in two hours");
     }
 
     #[test]

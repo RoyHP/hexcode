@@ -90,7 +90,7 @@ does something: it is pleased, hops, waves or dances; click it many times
 quickly and it gets dizzy. In the months it snows (November to January) it
 wears a red hat.
 
-Now and then (every five to fifteen minutes) it says a short line in a
+Now and then (every one to ten minutes) it says a short line in a
 small bubble above it, in the title bar, where it covers nothing. It walks a few steps now and then. A line stays up for thirty seconds; a click on the
 bubble or on the pet makes it go. It never needs anything and never asks for anything. It carries on while
 the app is not the one in use, as long as the window can be seen, and stops while it is covered or minimized, and while a panel is open over it. "Pet" in the settings
