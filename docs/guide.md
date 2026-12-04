@@ -405,8 +405,10 @@ program has taken the mouse) and Cmd+C to copy.
 
 Click a link to open it in your browser. A link is text a program marked as
 one (as Claude Code does with every URL it prints, however many rows it
-runs over) or a web address written out in the text, `http://` or
-`https://`. Pointing at one underlines all of it and turns the pointer into
+runs over) or a web address written out in the text: one that begins
+`http://` or `https://`, or one written the short way, beginning `www.`
+(`www.example.org`), which is opened over `https`. Pointing at one
+underlines all of it and turns the pointer into
 a hand; when a link's text is not the address it goes to, the address is
 shown in the bottom-left corner of the terminal for as long as you point.
 The link opens when you let go, at once, and the click goes no further: a

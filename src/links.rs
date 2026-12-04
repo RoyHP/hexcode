@@ -97,6 +97,37 @@ fn scheme_len(text: &[char]) -> Option<usize> {
     })
 }
 
+/// Whether `text` begins a web address written without its scheme, as
+/// people write them: `www.` and then a name with at least one more dot
+/// in it and letters after the last (`www.example.org`, not `www.x` or
+/// `www...`). `before` is the character ahead of it, if any: it has to be
+/// where an address can begin, not inside a word, a path, an address of
+/// another kind or a longer name.
+fn bare_www(before: Option<char>, text: &[char]) -> bool {
+    if before.is_some_and(|c| c.is_ascii_alphanumeric() || "./@-_:=%~+&?#\\".contains(c)) {
+        return false;
+    }
+    let starts = text.len() > 4
+        && "www."
+            .chars()
+            .zip(text)
+            .all(|(a, b)| a == b.to_ascii_lowercase());
+    if !starts {
+        return false;
+    }
+    let host: String = text[4..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '-' || **c == '.')
+        .collect();
+    let host = host.trim_end_matches('.');
+    let mut labels = host.split('.');
+    let Some(last) = labels.next_back() else {
+        return false;
+    };
+    let named = labels.clone().count() >= 1 && labels.all(|label| !label.is_empty());
+    named && last.len() >= 2 && last.chars().all(|c| c.is_ascii_alphabetic())
+}
+
 /// How much of a run of URL characters is the URL, once punctuation that
 /// only follows it is taken off: sentence punctuation, and a closing
 /// bracket or quote that has no opener inside the URL.
@@ -334,7 +365,15 @@ pub fn find(row: usize, col: usize, mut read: impl FnMut(usize) -> Option<Row>) 
     let mut at = 0;
     while at < chars.len() {
         let starts_word = at == 0 || !chars[at - 1].is_ascii_alphanumeric();
-        let Some(scheme) = scheme_len(&chars[at..]).filter(|_| starts_word) else {
+        // An address written without its scheme is a link to the same
+        // place over https: what is opened is said when it is pointed at,
+        // the text shown being short of it.
+        let before = at.checked_sub(1).map(|before| chars[before]);
+        let bare = bare_www(before, &chars[at..]);
+        let Some(scheme) = scheme_len(&chars[at..])
+            .filter(|_| starts_word)
+            .or(bare.then_some(0))
+        else {
             at += 1;
             continue;
         };
@@ -353,10 +392,15 @@ pub fn find(row: usize, col: usize, mut read: impl FnMut(usize) -> Option<Row>) 
             return None;
         }
         let end = at + trimmed_len(&chars[at..stop]);
-        let target: String = chars[at..end].iter().collect();
+        let shown: String = chars[at..end].iter().collect();
+        let target = if scheme == 0 {
+            format!("https://{shown}")
+        } else {
+            shown.clone()
+        };
         return (pointer < end && valid_target(&target)).then(|| Link {
             spans: spans_of(&line[at..end]),
-            shown: target.clone(),
+            shown,
             target,
         });
     }
@@ -1426,6 +1470,55 @@ mod tests {
         assert_eq!(link_at(&rows, 0, end), None);
         assert_eq!(link_at(&rows, 0, 0), None);
         assert_eq!(link_at(&rows, 5, 0), None);
+    }
+
+    #[test]
+    fn an_address_written_without_its_scheme_is_a_link_over_https() {
+        let at = |line: &str, word: &str| {
+            let rows = screen(&[line]);
+            link_at(&rows, 0, col_of(line, word) + 5)
+        };
+        let link = at("see www.example.org for more", "www").expect("a link");
+        assert_eq!(link.target, "https://www.example.org");
+        // What is shown is short of where it goes, so that is said too.
+        assert_eq!(link.shown, "www.example.org");
+        assert!(link.masked());
+        // With a path, in brackets, at the end of a sentence, in capitals.
+        let target = |line: &str| at(line, "www").map(|link| link.target);
+        assert_eq!(
+            target("(www.example.org/a/b?c=1).").as_deref(),
+            Some("https://www.example.org/a/b?c=1")
+        );
+        assert_eq!(
+            target("Visit www.example.co.uk.").as_deref(),
+            Some("https://www.example.co.uk")
+        );
+        let capitals = "WWW.Example.ORG";
+        let rows = screen(&[capitals]);
+        assert_eq!(
+            link_at(&rows, 0, 5).map(|link| link.target).as_deref(),
+            Some("https://WWW.Example.ORG")
+        );
+        // Not a name with nothing after it, a number for an ending, or
+        // one that is part of something else: a longer name, a path, a
+        // mail address, a file's name.
+        for line in [
+            "see www.example for more",
+            "see www. for more",
+            "see www.example.9 for more",
+            "see awww.example.org now",
+            "see my.www.example.org now",
+            "see /srv/www.example.org now",
+            "see me@www.example.org now",
+            "see file-www.example.org now",
+        ] {
+            assert_eq!(target(line), None, "{line}");
+        }
+        // One that has its scheme is the link it always was, whole.
+        assert_eq!(
+            found("at https://www.example.org/a now"),
+            "https://www.example.org/a"
+        );
     }
 
     #[test]
