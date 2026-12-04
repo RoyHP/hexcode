@@ -297,7 +297,10 @@ pub const HOOK_EVENTS: &[&str] = &[
 
 /// Reduce the JSON Claude Code gives a status-line command to what the app
 /// shows, shaped like a hook event so it can travel the same way.
-pub fn slim_status(payload: &[u8]) -> Option<String> {
+///
+/// `ask` asks Claude Code how it is signed in (see [`signed_in`]), and is
+/// called only when the answer kept from an earlier run has grown old.
+pub fn slim_status(payload: &[u8], ask: impl FnOnce() -> Option<&'static str>) -> Option<String> {
     let full = serde_json::from_slice::<Value>(payload).ok()?;
     let transcript = full.get("transcript_path").and_then(Value::as_str);
     let plan_seen = transcript.map(|t| notes_file("plan", t));
@@ -305,6 +308,7 @@ pub fn slim_status(payload: &[u8]) -> Option<String> {
         rc: transcript.and_then(|t| remote_control(Path::new(t), &rc_notes(t))),
         ttl_pinned: ttl_pinned(&full),
         subscribed: plan_seen.as_ref().is_some_and(|seen| seen.exists()),
+        auth: transcript.and_then(|t| signed_in(&notes_file("auth", t), epoch_now(), ask)),
     };
     // Remember a subscription once seen: the usage windows that give it
     // away are not in every report (not after they reset, until the next
@@ -328,6 +332,9 @@ struct Known {
     ttl_pinned: bool,
     /// Usage windows were reported earlier in this run of Claude Code.
     subscribed: bool,
+    /// How Claude Code says it is signed in, if it has been asked and has
+    /// said.
+    auth: Option<SignIn>,
 }
 
 /// Usage windows are reported only to someone signed in with a
@@ -378,10 +385,15 @@ fn rc_notes(transcript: &str) -> PathBuf {
 
 /// A file of the helper's own about one transcript, kept between runs.
 fn notes_file(kind: &str, transcript: &str) -> PathBuf {
+    notes_in(&std::env::temp_dir(), kind, transcript)
+}
+
+/// That file, were the helper's files kept in `dir`.
+fn notes_in(dir: &Path, kind: &str, transcript: &str) -> PathBuf {
     let hash = transcript.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     });
-    std::env::temp_dir().join(format!("hexcode-{kind}-{hash:016x}"))
+    dir.join(format!("hexcode-{kind}-{hash:016x}"))
 }
 
 /// Keep the notes to one helper at a time. The status line and the hooks
@@ -434,6 +446,11 @@ fn write_rc_notes(notes: &Path, offset: u64, since: Option<&str>, rc: Option<boo
 /// A run of Claude Code is starting (a SessionStart hook): whatever its
 /// transcript says about remote control so far belongs to earlier runs.
 fn session_started(full: &serde_json::Map<String, Value>) {
+    session_started_in(&std::env::temp_dir(), full);
+}
+
+/// The same, were the helper's files kept in `dir`.
+fn session_started_in(dir: &Path, full: &serde_json::Map<String, Value>) {
     if full.get("hook_event_name").and_then(Value::as_str) != Some("SessionStart")
         // Compaction is not a new run: remote control stays as it was.
         || full.get("source").and_then(Value::as_str) == Some("compact")
@@ -443,14 +460,15 @@ fn session_started(full: &serde_json::Map<String, Value>) {
     let Some(transcript) = full.get("transcript_path").and_then(Value::as_str) else {
         return;
     };
-    let notes = rc_notes(transcript);
+    let notes = notes_in(dir, "rc", transcript);
     let _held = lock_notes(&notes);
     let size = std::fs::metadata(transcript).map_or(0, |m| m.len());
     // A moment's slack: the hook runs a little after the run began.
     let since = iso_time(epoch_now().saturating_sub(5));
     write_rc_notes(&notes, size, Some(&since), None);
-    // Nor is it known yet who pays for this run.
-    let _ = std::fs::remove_file(notes_file("plan", transcript));
+    // Nor is it known yet who pays for this run, or how it is signed in.
+    let _ = std::fs::remove_file(notes_in(dir, "plan", transcript));
+    let _ = std::fs::remove_file(notes_in(dir, "auth", transcript));
 }
 
 /// Whether remote control is on, going by the transcript: `None` until
@@ -522,6 +540,418 @@ fn remote_control(transcript: &Path, notes: &Path) -> Option<bool> {
         write_rc_notes(notes, offset, since, rc);
     }
     rc
+}
+
+// ---- how the session is signed in ------------------------------------------
+//
+// Claude Code says how it is signed in when asked (`claude auth status`),
+// which settles what the reports only hint at: whether a session is on a
+// subscription or pays per token with an API key. The status-line helper
+// asks, in its own environment, which is the session's: the same API key in
+// it, the same settings folder, the same PATH. It asks when a session's
+// first status line is made and every few minutes after that, and keeps
+// the answer in between, as it keeps its place in the transcript. Of the
+// answer only the one word is kept or sent on: the rest names the account.
+
+/// Claude Code's words for how it is signed in: nobody is; a Claude
+/// subscription, by a login or by a long-lived token; an API key, given
+/// outright or fetched by a helper; a cloud provider.
+pub const AUTH_NONE: &str = "none";
+pub const AUTH_CLAUDE_AI: &str = "claude.ai";
+pub const AUTH_OAUTH_TOKEN: &str = "oauth_token";
+pub const AUTH_API_KEY: &str = "api_key";
+pub const AUTH_API_KEY_HELPER: &str = "api_key_helper";
+pub const AUTH_THIRD_PARTY: &str = "third_party";
+pub const AUTH_METHODS: [&str; 6] = [
+    AUTH_NONE,
+    AUTH_CLAUDE_AI,
+    AUTH_OAUTH_TOKEN,
+    AUTH_API_KEY,
+    AUTH_API_KEY_HELPER,
+    AUTH_THIRD_PARTY,
+];
+/// A word of the helper's own, in place of Claude Code's `api_key`: there
+/// is an API key in the environment, which Claude Code reports whether or
+/// not it uses it, and the user has told Claude Code not to.
+pub const AUTH_KEY_DECLINED: &str = "key_declined";
+/// Every word that is ever kept or sent on: Claude Code's, and that one.
+pub const AUTH_WORDS: [&str; 7] = [
+    AUTH_NONE,
+    AUTH_CLAUDE_AI,
+    AUTH_OAUTH_TOKEN,
+    AUTH_API_KEY,
+    AUTH_API_KEY_HELPER,
+    AUTH_THIRD_PARTY,
+    AUTH_KEY_DECLINED,
+];
+
+/// Set in the environment of sessions that must not have Claude Code asked
+/// how it is signed in: those of the app run offscreen, for tests, which
+/// have no business with anyone's real sign-in.
+pub const AUTH_UNASKED: &str = "HEXCODE_NO_SIGN_IN_CHECK";
+
+/// The variable an API key is given in, and what Claude Code calls a key
+/// that came from it.
+const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
+
+/// How long an answer stands before Claude Code is asked again, in
+/// seconds (asking may cost it a request over the network, so not often);
+/// how long after asking another helper may ask, if that asking is not
+/// known to have come to an end (the helper was stopped half way), which
+/// is twice as long each time that happens again, up to the first; and
+/// how long the last answer is believed while asking again fails.
+const AUTH_ASK_EVERY: u64 = 3 * 60;
+const AUTH_ASK_AGAIN: u64 = 5;
+const AUTH_BELIEVED: u64 = 10 * 60;
+/// How long Claude Code is given to answer. It takes a fraction of a
+/// second; a status line must not wait long for it.
+const AUTH_ASK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How a session is signed in, as a status line says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SignIn {
+    /// One of [`AUTH_WORDS`].
+    word: &'static str,
+    /// Claude Code has said, earlier in this run of it, that it was signed
+    /// in with a subscription. A session that says something else now has
+    /// changed part way, whatever of the subscription its reports still
+    /// carry.
+    subscribed_before: bool,
+}
+
+/// What the helper remembers between runs of asking Claude Code how it is
+/// signed in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AuthNotes {
+    /// The last answer, and when it was given.
+    auth: Option<(&'static str, u64)>,
+    /// When Claude Code was last asked, and whether that asking has come
+    /// to an end, with an answer or without.
+    asked: Option<(u64, bool)>,
+    /// How many askings in a row before that one did not come to an end.
+    unended: u32,
+    /// An answer in this run of Claude Code has been a subscription.
+    subscribed: bool,
+}
+
+impl AuthNotes {
+    fn read(notes: &Path) -> Self {
+        let saved: Value = std::fs::read(notes)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let time = |name: &str| saved.get(name).and_then(Value::as_u64);
+        let auth = saved
+            .get("auth")
+            .and_then(Value::as_str)
+            .and_then(auth_word);
+        Self {
+            auth: auth.zip(time("at")),
+            asked: time("asked").map(|at| {
+                let done = saved.get("answered").and_then(Value::as_bool);
+                (at, done.unwrap_or(false))
+            }),
+            unended: time("unended").map_or(0, |count| count.min(32) as u32),
+            subscribed: saved.get("subscribed").and_then(Value::as_bool) == Some(true),
+        }
+    }
+
+    fn write(&self, notes: &Path) {
+        let tmp = notes.with_extension(format!("{}.tmp", std::process::id()));
+        let text = json!({
+            "auth": self.auth.map(|(auth, _)| auth),
+            "at": self.auth.map(|(_, at)| at),
+            "asked": self.asked.map(|(at, _)| at),
+            "answered": self.asked.is_some_and(|(_, done)| done),
+            "unended": self.unended,
+            "subscribed": self.subscribed,
+        })
+        .to_string();
+        if std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, notes))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Whether Claude Code is to be asked at `now`: it never has been, or
+    /// not for a while, or the helper that was asking never said how it
+    /// went. That last is waited for longer each time it happens again: a
+    /// status line that is stopped whenever it asks must not go on asking
+    /// with every one made. (Nor is a time of asking that is still to
+    /// come believed: the clock has been put back.)
+    fn due(&self, now: u64) -> bool {
+        match self.asked {
+            None => true,
+            Some((at, _)) if at > now => true,
+            Some((at, true)) => now - at >= AUTH_ASK_EVERY,
+            Some((at, false)) => {
+                let wait = AUTH_ASK_AGAIN << self.unended.min(8);
+                now - at >= wait.min(AUTH_ASK_EVERY)
+            }
+        }
+    }
+
+    /// How the session is signed in, as far as is known at `now`: the
+    /// last answer, while it is not too old to believe.
+    fn known(&self, now: u64) -> Option<SignIn> {
+        let (word, at) = self.auth?;
+        let subscription = matches!(word, AUTH_CLAUDE_AI | AUTH_OAUTH_TOKEN);
+        (now.saturating_sub(at) <= AUTH_BELIEVED).then_some(SignIn {
+            word,
+            subscribed_before: self.subscribed && !subscription,
+        })
+    }
+}
+
+/// One of [`AUTH_WORDS`], if `word` is one: the word from that list, so
+/// that nothing but those words can ever be kept or sent on.
+fn auth_word(word: &str) -> Option<&'static str> {
+    AUTH_WORDS.iter().copied().find(|known| *known == word)
+}
+
+/// What to say of how Claude Code is signed in, out of what `claude auth
+/// status` printed. Nothing if that cannot be read, or its word is not one
+/// known here: not knowing is never taken for an API key.
+///
+/// Two of its words are not taken as they stand. Nobody signed in is said
+/// only if it also says outright that nobody is logged in: a setup that
+/// reaches Claude some other way can be called `none` while it works, and
+/// must not be told to log in. And an API key that comes from the
+/// environment is reported whether or not Claude Code uses it. It uses
+/// such a key once the user has approved it, and keeps a note of the ones
+/// they declined, which is looked at here: `key` is the key in the
+/// environment, and `config` reads Claude Code's own settings file, asked
+/// for only in that case. A key that was declined is said to be that, so
+/// that someone who keeps a key about for other tools is not warned about
+/// sessions that do not use it. If the note cannot be read the key
+/// stands: wrongly warning is the safe way to be wrong.
+fn auth_said(
+    printed: &[u8],
+    key: Option<&str>,
+    config: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<&'static str> {
+    // (Whatever else was printed around it is passed over.)
+    let from = printed.iter().position(|&b| b == b'{')?;
+    let to = printed.iter().rposition(|&b| b == b'}')?;
+    let said: Value = serde_json::from_slice(printed.get(from..=to)?).ok()?;
+    let method = said.get("authMethod")?.as_str()?;
+    let method = AUTH_METHODS
+        .iter()
+        .copied()
+        .find(|known| *known == method)?;
+    match method {
+        AUTH_NONE => {
+            let out = said.get("loggedIn").and_then(Value::as_bool) == Some(false);
+            out.then_some(AUTH_NONE)
+        }
+        AUTH_API_KEY => {
+            let from_env = said.get("apiKeySource").and_then(Value::as_str) == Some(API_KEY_VAR);
+            let declined = from_env
+                && key.is_some_and(|key| config().is_some_and(|config| key_declined(&config, key)));
+            Some(if declined {
+                AUTH_KEY_DECLINED
+            } else {
+                AUTH_API_KEY
+            })
+        }
+        method => Some(method),
+    }
+}
+
+/// Whether Claude Code's settings file (`config`, as it is on disk) says
+/// the user declined the API key `key`. Claude Code keeps the keys it has
+/// asked about by their last twenty characters, those approved and those
+/// declined. Only that is looked at, and nothing of the file or the key
+/// is kept.
+fn key_declined(config: &[u8], key: &str) -> bool {
+    let Ok(config) = serde_json::from_slice::<Value>(config) else {
+        return false;
+    };
+    let from = key.chars().count().saturating_sub(20);
+    let tail: String = key.chars().skip(from).collect();
+    let listed = |list: &str| {
+        config
+            .get("customApiKeyResponses")
+            .and_then(|responses| responses.get(list))
+            .and_then(Value::as_array)
+            .is_some_and(|keys| keys.iter().any(|kept| kept.as_str() == Some(&tail)))
+    };
+    !tail.is_empty() && listed("rejected") && !listed("approved")
+}
+
+/// Where Claude Code keeps its settings file: in the folder named by
+/// `config_dir` (`CLAUDE_CONFIG_DIR`) if there is one, else in `home`.
+fn claude_config(config_dir: Option<&Path>, home: Option<&Path>) -> Option<PathBuf> {
+    config_dir
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .or(home)
+        .map(|dir| dir.join(".claude.json"))
+}
+
+/// How the session is signed in, for the status line being made at `now`.
+/// `notes` is where the answer is kept between runs, and `ask` asks Claude
+/// Code, giving the word for its answer (see [`auth_said`]) if it gave
+/// one in time. It is asked only when that is due.
+///
+/// Asking that fails is not knowing: the last answer stands for a while
+/// yet (one slow answer on a busy machine must not make a session's
+/// billing flicker), and then nothing is said, which leaves the app with
+/// what is worked out from the reports, as before any of this.
+fn signed_in(notes: &Path, now: u64, ask: impl FnOnce() -> Option<&'static str>) -> Option<SignIn> {
+    let mut kept = AuthNotes::read(notes);
+    if kept.due(now) {
+        // Said before asking, so that the helpers running beside this one
+        // (hooks and status lines overlap) do not all ask at once.
+        kept.unended = match kept.asked {
+            Some((_, false)) => kept.unended.saturating_add(1),
+            _ => 0,
+        };
+        kept.asked = Some((now, false));
+        kept.write(notes);
+        if let Some(word) = ask().and_then(auth_word) {
+            kept.auth = Some((word, now));
+            kept.subscribed |= matches!(word, AUTH_CLAUDE_AI | AUTH_OAUTH_TOKEN);
+        }
+        kept.asked = Some((now, true));
+        kept.unended = 0;
+        kept.write(notes);
+    }
+    kept.known(now)
+}
+
+/// Where the `claude` program is: in a folder of the PATH this helper was
+/// given, which is the session's own, or failing that where Claude Code's
+/// installers put it. Only a program of that name is ever run, and never
+/// one in a folder not named in full: a PATH with `.` in it must not have
+/// a project's own `claude` run.
+fn find_claude(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let on_path = path.into_iter().flat_map(std::env::split_paths);
+    let own = home
+        .into_iter()
+        .flat_map(|home| [home.join(".local/bin"), home.join(".claude/local")]);
+    let shared = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
+    on_path
+        .chain(own)
+        .chain(shared)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("claude"))
+        .find(|file| {
+            std::fs::metadata(file)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
+}
+
+/// Run a program and give what it printed, if it came to an end within
+/// `wait`. However it goes, nothing is waited for longer than that, and
+/// nothing is left running: the program is started in a process group of
+/// its own, and whatever is in the group when the program ends, or when
+/// time is up, is ended with it. (A program that is a script may start
+/// others. One of those still holding the pipe would otherwise be waited
+/// for, and one left behind each time would add up.)
+fn run_bounded(program: &Path, args: &[&str], wait: std::time::Duration) -> Option<Vec<u8>> {
+    use std::{
+        os::{fd::AsRawFd, unix::process::CommandExt},
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    /// The most of what it prints that is kept.
+    const MOST: usize = 64 * 1024;
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .ok()?;
+    let group = child.id() as libc::pid_t;
+    let end = |child: &mut std::process::Child| {
+        // Before the program is reaped: until then its number is its own,
+        // and the group's.
+        // SAFETY: a signal to a process group this function made.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let _ = child.wait();
+    };
+    let Some(mut out) = child.stdout.take() else {
+        end(&mut child);
+        return None;
+    };
+    // Read without waiting: what is there is taken, and no more is waited
+    // for than the time allows.
+    // SAFETY: fcntl on a descriptor that is open for the whole call.
+    let unblocked = unsafe {
+        let flags = libc::fcntl(out.as_raw_fd(), libc::F_GETFL);
+        flags >= 0 && libc::fcntl(out.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    };
+    if !unblocked {
+        end(&mut child);
+        return None;
+    }
+    let give_up = Instant::now() + wait;
+    let mut printed = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let ended = loop {
+        // Looked at first, so that all it printed before it ended is
+        // read below.
+        // SAFETY: waitid fills in a record that lives for the call; with
+        // WNOWAIT the program is only looked at, not reaped.
+        let gone = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            libc::waitid(libc::P_PID, group as libc::id_t, &mut info, options) != 0
+                || info.si_pid != 0
+        };
+        loop {
+            match out.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let room = MOST.saturating_sub(printed.len());
+                    printed.extend_from_slice(&chunk[..n.min(room)]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        if gone {
+            break true;
+        }
+        if Instant::now() >= give_up {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    end(&mut child);
+    ended.then_some(printed)
+}
+
+/// Ask Claude Code how it is signed in, and give the word for its answer
+/// (see [`auth_said`]). It says how whether or not anyone is signed in
+/// (it fails when nobody is, having said so), so how it ended is not
+/// looked at. Run in this helper's own environment, which is the
+/// session's. This is the only place a program is run for the answer, and
+/// only the status line of a real session comes here.
+fn ask_claude() -> Option<&'static str> {
+    if std::env::var_os(AUTH_UNASKED).is_some() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let claude = find_claude(std::env::var_os("PATH").as_deref(), home.as_deref())?;
+    let printed = run_bounded(&claude, &["auth", "status", "--json"], AUTH_ASK_WAIT)?;
+    let key = std::env::var(API_KEY_VAR).ok();
+    auth_said(&printed, key.as_deref(), || {
+        let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
+        let file = claude_config(config_dir.as_deref(), home.as_deref())?;
+        let mut config = Vec::new();
+        std::fs::File::open(file)
+            .ok()?
+            .take(64 * 1024 * 1024)
+            .read_to_end(&mut config)
+            .ok()?;
+        Some(config)
+    })
 }
 
 /// Set in the environment of the user's own status-line command.
@@ -681,6 +1111,16 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
     if let Some(billing) = billing {
         slim.insert("billing".into(), json!(billing));
     }
+    // And how Claude Code says it is signed in, where it has been asked:
+    // the app puts the two together (see `billing`). Said beside what was
+    // worked out, not in its place, which an app that knows nothing of
+    // this still reads as it always did.
+    if let Some(auth) = known.auth {
+        slim.insert("auth".into(), json!(auth.word));
+        if auth.subscribed_before {
+            slim.insert("subscribed_before".into(), json!(true));
+        }
+    }
     if let Some(rc) = known.rc {
         slim.insert("rc".into(), json!(rc));
     }
@@ -768,7 +1208,7 @@ pub fn run_status_line(send: impl FnOnce(&str)) {
     {
         return;
     }
-    if let Some(slim) = slim_status(&payload) {
+    if let Some(slim) = slim_status(&payload, ask_claude) {
         send(&slim);
     }
     let Some(command) = user_status_command(&payload) else {
@@ -1223,6 +1663,11 @@ mod tests {
 mod status_tests {
     use super::*;
 
+    /// Claude Code is not asked how it is signed in: no test may run it.
+    fn unasked() -> Option<&'static str> {
+        None
+    }
+
     #[test]
     fn a_status_update_is_reduced_to_what_is_shown() {
         let full = br#"{"session_id":"abc","session_name":"Fix it","transcript_path":"/x",
@@ -1251,7 +1696,7 @@ mod status_tests {
         let billed = |extra: &str| -> Value {
             let payload = format!(r#"{{"session_id":"abc"{extra}}}"#);
             let slim: Value =
-                serde_json::from_str(&slim_status(payload.as_bytes()).unwrap()).unwrap();
+                serde_json::from_str(&slim_status(payload.as_bytes(), unasked).unwrap()).unwrap();
             slim["billing"].clone()
         };
         let windows = r#""rate_limits":{"seven_day":{"used_percentage":52}}"#;
@@ -1291,23 +1736,23 @@ mod status_tests {
         // A worktree session is where its worktree is.
         let tree =
             br#"{"workspace":{"project_dir":"/w"},"worktree":{"path":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value = serde_json::from_str(&slim_status(tree).unwrap()).unwrap();
+        let slim: Value = serde_json::from_str(&slim_status(tree, unasked).unwrap()).unwrap();
         assert_eq!(slim["dir"], "/w/.claude/worktrees/x");
         assert_eq!(slim["project"], "/w");
         // Started again inside the worktree, it still belongs to the
         // project the worktree was made in.
         let inside = br#"{"workspace":{"project_dir":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value = serde_json::from_str(&slim_status(inside).unwrap()).unwrap();
+        let slim: Value = serde_json::from_str(&slim_status(inside, unasked).unwrap()).unwrap();
         assert_eq!(slim["project"], "/w");
         // Early in a session most of it is missing or null.
         let early = br#"{"session_id":"abc","model":{"display_name":"Fable 5.2"},
             "context_window":{"used_percentage":null},"prompt_cache":null}"#;
-        let slim: Value = serde_json::from_str(&slim_status(early).unwrap()).unwrap();
+        let slim: Value = serde_json::from_str(&slim_status(early, unasked).unwrap()).unwrap();
         assert_eq!(
             slim,
             json!({ "hook_event_name": "StatusLine", "session_id": "abc", "model": "Fable 5.2" })
         );
-        assert!(slim_status(b"not json").is_none());
+        assert!(slim_status(b"not json", unasked).is_none());
     }
 
     #[test]
@@ -1528,6 +1973,587 @@ mod status_tests {
         assert_eq!(crowd[0]["name"], "five_hour");
         assert_eq!(crowd[1]["name"], "seven_day");
         assert_eq!(crowd[2]["name"], "w0000");
+    }
+
+    /// What `claude auth status` prints, for someone signed in that way.
+    fn printed(method: &str) -> Vec<u8> {
+        json!({
+            "loggedIn": method != "none", "authMethod": method, "apiProvider": "firstParty",
+            "email": "an address", "orgName": "an organisation", "subscriptionType": "max",
+            "loginExpiresAt": "2027-01-01T00:00:00.000Z",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    /// The word for what it prints, with no API key in the environment.
+    fn said(method: &str) -> Option<&'static str> {
+        auth_said(&printed(method), None, || panic!("the settings were read"))
+    }
+
+    /// A folder of one test's own, for the helper's notes and whatever
+    /// else it makes: nothing of a test goes in the folder everyone shares.
+    fn scratch(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hexcode-{test}-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn how_claude_code_is_signed_in_is_read_from_what_it_prints() {
+        for method in AUTH_METHODS {
+            assert_eq!(said(method), Some(method));
+        }
+        // With a line of something else before and after, as a program
+        // may print.
+        let mut noisy = b"warning: something\n".to_vec();
+        noisy.extend(printed("api_key"));
+        noisy.extend(b"\n\n");
+        assert_eq!(auth_said(&noisy, None, || None), Some("api_key"));
+        // A word nobody has heard of, a word of the wrong kind, no word,
+        // and no JSON at all: not known, and never an API key. Nor is the
+        // helper's own word taken from Claude Code.
+        for odd in [
+            printed("sso"),
+            printed("API_KEY"),
+            printed("key_declined"),
+            br#"{"authMethod":7}"#.to_vec(),
+            br#"{"authMethod":null,"loggedIn":true}"#.to_vec(),
+            br#"{"loggedIn":true}"#.to_vec(),
+            br#"["api_key"]"#.to_vec(),
+            b"Logged in with an API key".to_vec(),
+            b"{".to_vec(),
+            Vec::new(),
+        ] {
+            let read = auth_said(&odd, Some("a key"), || None);
+            assert_eq!(read, None, "{}", String::from_utf8_lossy(&odd));
+        }
+    }
+
+    #[test]
+    fn nobody_is_signed_in_only_if_claude_code_says_so_twice_over() {
+        let none = |logged_in: &str| {
+            let printed = format!(r#"{{"authMethod":"none"{logged_in}}}"#);
+            auth_said(printed.as_bytes(), None, || None)
+        };
+        assert_eq!(none(r#","loggedIn":false"#), Some("none"));
+        // A setup that reaches Claude some other way may be called `none`
+        // and be working: it is not told to log in. Nor is one that does
+        // not say, or says it in some way not understood.
+        assert_eq!(none(r#","loggedIn":true"#), None);
+        assert_eq!(none(""), None);
+        assert_eq!(none(r#","loggedIn":"false""#), None);
+        assert_eq!(none(r#","loggedIn":null"#), None);
+    }
+
+    #[test]
+    fn an_api_key_the_user_declined_is_not_called_an_api_key() {
+        let key = "sk-test-0123456789-abcdefghijklmnopqrst";
+        let tail = "abcdefghijklmnopqrst";
+        let from_env =
+            br#"{"loggedIn":true,"authMethod":"api_key","apiKeySource":"ANTHROPIC_API_KEY"}"#;
+        let config = |responses: Value| -> Option<Vec<u8>> {
+            let whole = json!({ "numStartups": 7, "customApiKeyResponses": responses });
+            Some(whole.to_string().into_bytes())
+        };
+        let with = |responses: Value| auth_said(from_env, Some(key), || config(responses));
+        // Declined: kept by its last twenty characters.
+        assert_eq!(
+            with(json!({ "approved": [], "rejected": ["other", tail] })),
+            Some(AUTH_KEY_DECLINED)
+        );
+        // Approved, never asked about, or another key declined: an API
+        // key, and so is one in both lists.
+        assert_eq!(
+            with(json!({ "approved": [tail], "rejected": [] })),
+            Some("api_key")
+        );
+        assert_eq!(
+            with(json!({ "approved": [], "rejected": [] })),
+            Some("api_key")
+        );
+        assert_eq!(
+            with(json!({ "rejected": ["not this key at all 1"] })),
+            Some("api_key")
+        );
+        assert_eq!(
+            with(json!({ "approved": [tail], "rejected": [tail] })),
+            Some("api_key")
+        );
+        // The whole key is not what is kept, nor a part of another length.
+        assert_eq!(with(json!({ "rejected": [key] })), Some("api_key"));
+        assert_eq!(with(json!({ "rejected": [&tail[1..]] })), Some("api_key"));
+        // Settings that are not there, cannot be read, or hold something
+        // else: the key stands, since warning is the safe way to be wrong.
+        assert_eq!(auth_said(from_env, Some(key), || None), Some("api_key"));
+        for odd in [
+            &b"not json"[..],
+            b"{}",
+            b"[]",
+            br#"{"customApiKeyResponses":null}"#,
+            br#"{"customApiKeyResponses":{"rejected":"abcdefghijklmnopqrst"}}"#,
+            br#"{"customApiKeyResponses":{"rejected":[7,null,{}]}}"#,
+        ] {
+            let read = auth_said(from_env, Some(key), || Some(odd.to_vec()));
+            assert_eq!(read, Some("api_key"), "{}", String::from_utf8_lossy(odd));
+        }
+        // No key in the environment after all, or an empty one: nothing
+        // to look up.
+        assert_eq!(
+            auth_said(from_env, None, || panic!("read")),
+            Some("api_key")
+        );
+        let empty = json!({ "rejected": [""] });
+        assert_eq!(
+            auth_said(from_env, Some(""), || config(empty)),
+            Some("api_key")
+        );
+        // A key shorter than twenty characters is kept whole.
+        let short = json!({ "rejected": ["short-key"] });
+        assert_eq!(
+            auth_said(from_env, Some("short-key"), || config(short)),
+            Some(AUTH_KEY_DECLINED)
+        );
+        // Only a key from the environment is looked up: one from a
+        // helper, from a login, or from who knows where is as reported,
+        // and the settings are not read at all.
+        for source in [r#""/login managed key""#, r#""apiKeyHelper""#, "null", "7"] {
+            let printed = format!(r#"{{"authMethod":"api_key","apiKeySource":{source}}}"#);
+            let read = auth_said(printed.as_bytes(), Some(key), || panic!("read"));
+            assert_eq!(read, Some("api_key"), "{source}");
+        }
+        let unsaid = br#"{"authMethod":"api_key"}"#;
+        assert_eq!(
+            auth_said(unsaid, Some(key), || panic!("read")),
+            Some("api_key")
+        );
+        let helper = br#"{"authMethod":"api_key_helper","apiKeySource":"ANTHROPIC_API_KEY"}"#;
+        assert_eq!(
+            auth_said(helper, Some(key), || panic!("read")),
+            Some("api_key_helper")
+        );
+    }
+
+    #[test]
+    fn claude_codes_settings_are_looked_for_where_it_keeps_them() {
+        let (dir, home) = (Path::new("/somewhere/else"), Path::new("/home/someone"));
+        assert_eq!(
+            claude_config(Some(dir), Some(home)),
+            Some(PathBuf::from("/somewhere/else/.claude.json"))
+        );
+        assert_eq!(
+            claude_config(None, Some(home)),
+            Some(PathBuf::from("/home/someone/.claude.json"))
+        );
+        // A variable that is set to nothing names no folder.
+        assert_eq!(
+            claude_config(Some(Path::new("")), Some(home)),
+            Some(PathBuf::from("/home/someone/.claude.json"))
+        );
+        assert_eq!(claude_config(None, None), None);
+    }
+
+    #[test]
+    fn a_status_update_says_how_the_session_is_signed_in_and_nothing_else_of_it() {
+        let report = br#"{"session_id":"abc","prompt_cache":{"ttl":"5m"}}"#;
+        let slim = |auth| -> Value {
+            let known = Known {
+                auth,
+                ..Known::default()
+            };
+            serde_json::from_str(&slim_status_at(report, 0, known).unwrap()).unwrap()
+        };
+        let sign_in = |word, subscribed_before| {
+            Some(SignIn {
+                word,
+                subscribed_before,
+            })
+        };
+        // Beside what was worked out, which is as it always was: an app
+        // that knows nothing of the new word reads the old one.
+        assert_eq!(
+            slim(sign_in(AUTH_CLAUDE_AI, false)),
+            json!({
+                "hook_event_name": "StatusLine", "session_id": "abc",
+                "billing": "api", "auth": "claude.ai",
+            })
+        );
+        // That it was a subscription before, when it is something else
+        // now.
+        assert_eq!(
+            slim(sign_in(AUTH_API_KEY, true)),
+            json!({
+                "hook_event_name": "StatusLine", "session_id": "abc",
+                "billing": "api", "auth": "api_key", "subscribed_before": true,
+            })
+        );
+        assert!(
+            slim(sign_in(AUTH_API_KEY, false))
+                .get("subscribed_before")
+                .is_none()
+        );
+        // Not asked, or not answered: nothing is said, as an older helper
+        // says nothing.
+        let bare = slim(None);
+        assert_eq!(bare["billing"], "api");
+        assert!(bare.get("auth").is_none() && bare.get("subscribed_before").is_none());
+    }
+
+    #[test]
+    fn claude_code_is_asked_at_the_first_status_line_and_then_every_few_minutes() {
+        let dir = scratch("asked");
+        let notes = dir.join("notes");
+        let asked = std::cell::Cell::new(0);
+        let ask = |method: &'static str| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                said(method)
+            }
+        };
+        let word = |sign_in: Option<SignIn>| sign_in.map(|sign_in| sign_in.word);
+        let start = 1_796_000_000;
+        // The first status line of a session carries the answer.
+        assert_eq!(
+            word(signed_in(&notes, start, ask("claude.ai"))),
+            Some("claude.ai")
+        );
+        assert_eq!(asked.get(), 1);
+        // For a few minutes the answer is the one kept, whatever asking
+        // would say: a status line is made every five seconds.
+        for later in (5..AUTH_ASK_EVERY).step_by(5) {
+            let now = start + later;
+            assert_eq!(
+                word(signed_in(&notes, now, ask("api_key"))),
+                Some("claude.ai")
+            );
+        }
+        assert_eq!(asked.get(), 1);
+        // Then it is asked again, and a change is taken up: with it, that
+        // the session was on a subscription before.
+        let now = start + AUTH_ASK_EVERY;
+        let changed = signed_in(&notes, now, ask("api_key"));
+        assert_eq!(
+            changed,
+            Some(SignIn {
+                word: "api_key",
+                subscribed_before: true
+            })
+        );
+        assert_eq!(signed_in(&notes, now + 5, ask("none")), changed);
+        assert_eq!(asked.get(), 2);
+        // Back on the subscription, nothing is said of before.
+        let back = signed_in(&notes, now + AUTH_ASK_EVERY, ask("oauth_token")).unwrap();
+        assert_eq!((back.word, back.subscribed_before), ("oauth_token", false));
+        // Only the word is kept: nothing of whose account it is.
+        let kept = std::fs::read_to_string(&notes).unwrap();
+        assert!(
+            kept.contains("oauth_token") && !kept.contains("address"),
+            "{kept}"
+        );
+        // One that had an API key from the start was on nothing before.
+        let fresh = dir.join("fresh");
+        let first = signed_in(&fresh, now, ask("api_key")).unwrap();
+        assert_eq!((first.word, first.subscribed_before), ("api_key", false));
+        // A new run of Claude Code on the conversation is asked afresh,
+        // and what an earlier run was signed in with is forgotten.
+        let transcript = dir.join("t.jsonl");
+        let transcript = transcript.to_str().unwrap();
+        let own = notes_in(&dir, "auth", transcript);
+        assert_eq!(
+            word(signed_in(&own, now, ask("claude.ai"))),
+            Some("claude.ai")
+        );
+        let begun = json!({
+            "hook_event_name": "SessionStart", "source": "resume", "transcript_path": transcript,
+        });
+        session_started_in(&dir, begun.as_object().unwrap());
+        let again = signed_in(&own, now + 1, ask("api_key")).unwrap();
+        assert_eq!((again.word, again.subscribed_before), ("api_key", false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asking_is_due_by_how_long_ago_it_was_done_and_whether_it_ended() {
+        let now = 1_796_000_000;
+        let asked = |asked| AuthNotes {
+            asked,
+            ..AuthNotes::default()
+        };
+        assert!(asked(None).due(now));
+        // Answered, or failed: again in a few minutes, and no sooner.
+        assert!(!asked(Some((now, true))).due(now));
+        assert!(!asked(Some((now - AUTH_ASK_EVERY + 1, true))).due(now));
+        assert!(asked(Some((now - AUTH_ASK_EVERY, true))).due(now));
+        assert_eq!(AUTH_ASK_EVERY / 60, 3);
+        // Still being asked by a helper beside this one: left to it. One
+        // that never said how it went was stopped half way: asked again
+        // once it has had more time than it is ever given.
+        assert!(!asked(Some((now, false))).due(now));
+        assert!(!asked(Some((now - AUTH_ASK_AGAIN + 1, false))).due(now));
+        assert!(asked(Some((now - AUTH_ASK_AGAIN, false))).due(now));
+        assert!(AUTH_ASK_AGAIN > AUTH_ASK_WAIT.as_secs());
+        // Stopped half way again and again, it waits twice as long each
+        // time, and never longer than it would after an answer.
+        let stopped = |unended, ago| AuthNotes {
+            asked: Some((now - ago, false)),
+            unended,
+            ..AuthNotes::default()
+        };
+        assert!(!stopped(1, 2 * AUTH_ASK_AGAIN - 1).due(now));
+        assert!(stopped(1, 2 * AUTH_ASK_AGAIN).due(now));
+        assert!(!stopped(2, 4 * AUTH_ASK_AGAIN - 1).due(now));
+        assert!(stopped(2, 4 * AUTH_ASK_AGAIN).due(now));
+        for often in [8, 9, 40, u32::MAX] {
+            assert!(!stopped(often, AUTH_ASK_EVERY - 1).due(now));
+            assert!(stopped(often, AUTH_ASK_EVERY).due(now));
+        }
+        // The clock was put back.
+        assert!(asked(Some((now + 1, true))).due(now));
+    }
+
+    #[test]
+    fn asking_that_fails_is_not_knowing_and_never_an_api_key() {
+        let dir = scratch("fails");
+        let notes = dir.join("notes");
+        let word = |sign_in: Option<SignIn>| sign_in.map(|sign_in| sign_in.word);
+        let start = 1_796_000_000;
+        // It could not be run, or took too long; or what it printed
+        // cannot be read.
+        assert_eq!(signed_in(&notes, start, || None), None);
+        // (And it is not tried again with every status line.)
+        let again = || panic!("asked again five seconds after failing");
+        assert_eq!(signed_in(&notes, start + 5, again), None);
+        let garbled = || auth_said(b"Segmentation fault", None, || None);
+        assert_eq!(signed_in(&notes, start + AUTH_ASK_EVERY, garbled), None);
+        // A word that is none of those kept is not kept.
+        assert_eq!(
+            signed_in(&notes, start + 2 * AUTH_ASK_EVERY, || Some("root")),
+            None
+        );
+        // An answer, and then asking fails: the answer stands for a
+        // while, and is then let go.
+        let t = start + 3 * AUTH_ASK_EVERY;
+        assert_eq!(
+            word(signed_in(&notes, t, || said("api_key"))),
+            Some("api_key")
+        );
+        let mut at = t;
+        while at + AUTH_ASK_EVERY <= t + AUTH_BELIEVED {
+            at += AUTH_ASK_EVERY;
+            assert_eq!(word(signed_in(&notes, at, || None)), Some("api_key"));
+        }
+        assert!(at > t, "an answer outlasts one asking that fails");
+        assert_eq!(signed_in(&notes, at + AUTH_ASK_EVERY, || None), None);
+        // A helper stopped while it was asking leaves word that it asked
+        // and none of how it went: the next asks, and counts.
+        let stopped = AuthNotes {
+            asked: Some((at, false)),
+            ..AuthNotes::default()
+        };
+        stopped.write(&notes);
+        let soon = at + AUTH_ASK_AGAIN;
+        assert_eq!(
+            signed_in(&notes, soon - 1, || panic!("asked too soon")),
+            None
+        );
+        let mut counted = AuthNotes::default();
+        let seen = |counted: &mut AuthNotes| {
+            *counted = AuthNotes::read(&notes);
+            None
+        };
+        assert_eq!(signed_in(&notes, soon, || seen(&mut counted)), None);
+        assert_eq!((counted.asked, counted.unended), (Some((soon, false)), 1));
+        assert_eq!(AuthNotes::read(&notes).unended, 0);
+        // Notes that cannot be read are no notes; a word in them that is
+        // not one of those kept is no word.
+        std::fs::write(&notes, b"not json").unwrap();
+        assert_eq!(AuthNotes::read(&notes), AuthNotes::default());
+        std::fs::write(
+            &notes,
+            br#"{"auth":"root","at":5,"asked":5,"answered":true}"#,
+        )
+        .unwrap();
+        assert_eq!(AuthNotes::read(&notes).known(5), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_is_looked_for_on_the_path_and_where_it_is_installed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("find");
+        let program = |folder: &str, mode: u32| -> PathBuf {
+            let folder = dir.join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let file = folder.join("claude");
+            std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            file
+        };
+        let first = program("first", 0o755);
+        let second = program("second", 0o755);
+        let unrunnable = program("plain", 0o644);
+        std::fs::create_dir_all(dir.join("folder/claude")).unwrap();
+        let installed = program("home/.local/bin", 0o755);
+        let home = dir.join("home");
+        let path = |folders: &[&str]| -> std::ffi::OsString {
+            std::env::join_paths(folders.iter().map(|folder| match *folder {
+                "." | "" | "bin" => PathBuf::from(folder),
+                folder => dir.join(folder),
+            }))
+            .unwrap()
+        };
+        let find = |folders: &[&str]| find_claude(Some(&path(folders)), Some(&home));
+        // The first on the PATH, as a shell would have it.
+        assert_eq!(find(&["first", "second"]), Some(first));
+        // A file that cannot be run, a folder of that name and a folder
+        // without one are passed over.
+        assert_eq!(
+            find(&["missing", "plain", "folder", "second"]),
+            Some(second)
+        );
+        assert!(unrunnable.is_file());
+        // Not on the PATH: where its installer puts it.
+        assert_eq!(find(&["missing"]), Some(installed.clone()));
+        assert_eq!(find_claude(None, Some(&home)), Some(installed.clone()));
+        // A folder not named in full is never looked in: here that would
+        // be wherever the session happens to be working.
+        let here = std::env::current_dir().unwrap();
+        for found in [find(&[".", "", "bin"]), find(&[])] {
+            assert_eq!(found.as_ref(), Some(&installed));
+            assert!(!found.unwrap().starts_with(&here));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stand-in for a program, in `dir`: a shell script.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let file = dir.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    /// Whether the process whose number a script wrote into `file` is
+    /// gone, looked for until it is or a few seconds have passed. Only
+    /// that one process is asked after.
+    fn gone(file: &Path) -> bool {
+        let pid: libc::pid_t = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.display()))
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid > 1);
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            // SAFETY: signal 0 delivers nothing; it only reports whether
+            // the process exists.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            if std::time::Instant::now() >= give_up {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_program_that_is_asked_is_given_only_so_long_and_leaves_nothing_running() {
+        use std::time::{Duration, Instant};
+        let dir = scratch("bounded");
+        let wait = Duration::from_millis(700);
+        let at = |name: &str| dir.join(name);
+        let pids = |name: &str| format!("{}", at(name).display());
+        let timed = |program: &Path| {
+            let begun = Instant::now();
+            let printed = run_bounded(program, &["auth", "status"], wait);
+            (printed, begun.elapsed())
+        };
+
+        // It answers, and ends: the answer, at once.
+        let plain = script(&dir, "plain", r#"echo '{"authMethod":"claude.ai"}'"#);
+        let (printed, took) = timed(&plain);
+        assert_eq!(
+            auth_said(&printed.unwrap(), None, || None),
+            Some("claude.ai")
+        );
+        assert!(took < wait, "{took:?}");
+
+        // It says nobody is signed in and fails, having said so.
+        let failing = script(
+            &dir,
+            "failing",
+            r#"echo '{"authMethod":"none","loggedIn":false}'; exit 1"#,
+        );
+        let (printed, _) = timed(&failing);
+        assert_eq!(auth_said(&printed.unwrap(), None, || None), Some("none"));
+
+        // It prints something that is no answer.
+        let garbled = script(&dir, "garbled", "echo 'Segmentation fault'; exit 139");
+        let (printed, _) = timed(&garbled);
+        let printed = printed.unwrap();
+        assert_eq!(printed, b"Segmentation fault\n");
+        assert_eq!(auth_said(&printed, None, || None), None);
+
+        // It answers and ends, leaving something of its own running that
+        // still holds what it printed to: the answer is had at once, not
+        // when that ends, and that is ended with it.
+        let leaving = script(
+            &dir,
+            "leaving",
+            &format!(
+                "echo '{{\"authMethod\":\"api_key\"}}'\nsleep 30 &\necho $! > {}",
+                pids("left.pid")
+            ),
+        );
+        let (printed, took) = timed(&leaving);
+        assert_eq!(auth_said(&printed.unwrap(), None, || None), Some("api_key"));
+        assert!(took < wait, "{took:?}");
+        assert!(gone(&at("left.pid")), "what it started was left running");
+
+        // It never ends, and nor does what it started: given up on in
+        // time, and both are ended.
+        let hanging = script(
+            &dir,
+            "hanging",
+            &format!(
+                "echo $$ > {}\nsleep 30 &\necho $! > {}\necho '{{\"authMethod\":\"api_key\"}}'\nwait",
+                pids("hung.pid"),
+                pids("hung-child.pid")
+            ),
+        );
+        let (printed, took) = timed(&hanging);
+        assert_eq!(printed, None);
+        assert!(
+            took >= wait && took < wait + Duration::from_secs(1),
+            "{took:?}"
+        );
+        assert!(gone(&at("hung.pid")), "the program was left running");
+        assert!(
+            gone(&at("hung-child.pid")),
+            "what it started was left running"
+        );
+
+        // It prints without end: no more is kept than a little, and it
+        // is not waited for.
+        let endless = script(
+            &dir,
+            "endless",
+            &format!("echo $$ > {}\nyes", pids("endless.pid")),
+        );
+        let (printed, took) = timed(&endless);
+        assert_eq!(printed, None);
+        assert!(took < wait + Duration::from_secs(1), "{took:?}");
+        assert!(gone(&at("endless.pid")));
+
+        // A program that is not there, or cannot be run, is no answer.
+        assert_eq!(run_bounded(&at("missing"), &[], wait), None);
+        std::fs::write(at("text"), b"not a program").unwrap();
+        assert_eq!(run_bounded(&at("text"), &[], wait), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -132,6 +132,9 @@ enum Item {
     Second,
     Save,
     Cancel,
+    /// Whether typing is held back from a session billed per token: on
+    /// or off.
+    BillingGuard,
     /// Whether a session that starts waiting is told of: on or off.
     Notify,
     /// Whether it snows: on or off.
@@ -392,7 +395,8 @@ impl Settings {
         self.confirm = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
-            Change::Notify(_)
+            Change::BillingGuard(_)
+            | Change::Notify(_)
             | Change::Snow(_)
             | Change::Pet(_)
             | Change::Shepherd(_)
@@ -693,6 +697,10 @@ impl Settings {
                 }
                 Action::None
             }
+            Item::BillingGuard => {
+                self.focus = item;
+                Action::Change(Change::BillingGuard(!self.config.billing_guard))
+            }
             Item::Notify => {
                 self.focus = item;
                 Action::Change(Change::Notify(!self.config.notify))
@@ -751,7 +759,7 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::Notify, Item::Snow, Item::Pet]);
+        order.extend([Item::BillingGuard, Item::Notify, Item::Snow, Item::Pet]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
         order.push(Item::EditFile);
         order
@@ -1274,13 +1282,19 @@ impl Settings {
         let end = c.put(3, "The app", DIM, 0);
         c.put(
             end + 2,
-            "how it looks, and when it calls for you",
+            "how it looks, when it calls for you, what it holds back",
             DIM,
             cell_flags::ITALIC,
         );
         c.row();
         let open = self.form.is_none();
         let switches = [
+            (
+                Item::BillingGuard,
+                "Billing check",
+                "typing in a session billed per token waits for your say-so",
+                self.config.billing_guard,
+            ),
             (
                 Item::Notify,
                 "Notifications",
@@ -1702,6 +1716,44 @@ mod tests {
         // Not while a form is open.
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Notify), Action::None);
+    }
+
+    #[test]
+    fn the_billing_check_is_switched_off_and_on_above_the_notifications() {
+        let mut s = settings();
+        assert!(s.config.billing_guard);
+        let text = text_of(&s.frame());
+        let line = text
+            .lines()
+            .find(|line| line.contains("Billing check"))
+            .unwrap_or_else(|| panic!("no Billing check in:\n{text}"));
+        assert!(line.contains("billed per token") && line.trim_end().ends_with("on"));
+        for on in [false, true] {
+            s.focus = Item::BillingGuard;
+            assert_eq!(enter(&mut s), Action::Change(Change::BillingGuard(on)));
+            assert_eq!(s.config.billing_guard, on);
+            assert_eq!(s.focus, Item::BillingGuard);
+        }
+        // Its own row, the first of the switches; down from it are the
+        // notifications.
+        let notify = where_is(&mut s, Item::Notify);
+        let (col, row) = where_is(&mut s, Item::BillingGuard);
+        assert_eq!(row + 1, notify.1);
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Notify);
+        let clicked = s.click(col, row);
+        assert_eq!(
+            made(&mut s, clicked),
+            Action::Change(Change::BillingGuard(false))
+        );
+        // Nothing else was switched with it.
+        assert!(s.config.notify && s.config.snow && s.config.pet);
+        let text = text_of(&s.frame());
+        let line = text.lines().find(|l| l.contains("Billing check")).unwrap();
+        assert!(line.trim_end().ends_with("off"), "{line}");
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::BillingGuard), Action::None);
     }
 
     #[test]

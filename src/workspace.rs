@@ -13,13 +13,14 @@ use anyhow::Result;
 use glam::{Vec2, Vec3};
 
 use crate::{
+    billing::{self, Billed, Guard, Leave, Ledger, Sent},
     browser::{self, Browser},
     config::{Change, Config, Favorite},
     dirs::{Listing, display_path, expand_path},
     font::Fonts,
     gpu::{Gpu, Icon, Scene, TermRenderer, TermSurface, TileParams, scene::TileGpu},
     history,
-    hooks::{Billing, HookEvent, HookServer, Limit, StatusInfo},
+    hooks::{HookEvent, HookServer, Limit, StatusInfo},
     launcher::{self, Choices, Launcher},
     links::{self, Link},
     machines::{self, MachinesPanel},
@@ -134,6 +135,16 @@ const RC_MARK: &str = "RC";
 const RC_COLOR: [u8; 3] = [0x4e, 0xc9, 0x6f];
 /// A session whose usage is being paid for beyond a subscription plan.
 const PAID_COLOR: [u8; 3] = [0xff, 0x45, 0x45];
+/// A session past its plan's limits, on paid credits or (with those
+/// switched off) on nothing: not the red of one billed per token, nor the
+/// amber of one nobody is signed in to, so that the three can be told
+/// apart on a preview too small for words.
+const CREDITS_COLOR: [u8; 3] = [0xc0, 0x8b, 0xff];
+/// The room around the words of what holds typing back from a session,
+/// in points: at their sides, and above and below.
+const GUARD_NOTE_PAD: Vec2 = Vec2::new(18.0, 12.0);
+/// The row of what holds typing back that is its button.
+const GUARD_BUTTON_ROW: usize = 3;
 /// How many subagents a session has running, on its preview and in its
 /// labels: the colour of work going on.
 const AGENTS_COLOR: [u8; 3] = [0xf0, 0xa8, 0x4a];
@@ -375,6 +386,21 @@ struct Slot {
     unlinked_pane: TileGpu,
     unlinked_note: Option<Label>,
     unlinked_face: TileGpu,
+    /// What stands between the user's typing and the session while it is
+    /// billed per token.
+    guard: Guard,
+    /// What says how it is billed, when the plan does not cover it or
+    /// nobody is signed in: the words across the top of its preview; the
+    /// line above its terminal, in rows of the window kept clear for it,
+    /// with what that is written on; and over the middle of its window,
+    /// what holds typing back, with what that is written on and the
+    /// button in it.
+    billing_mark: Option<Label>,
+    billing_note: Option<Label>,
+    billing_face: TileGpu,
+    guard_note: Option<Label>,
+    guard_face: TileGpu,
+    guard_button: TileGpu,
     /// Something to say in place of its title for a while: that what was
     /// dropped on it is being copied to its machine, or could not be.
     note: Option<Note>,
@@ -406,8 +432,8 @@ struct Slot {
     exited_at: Option<Instant>,
     /// It stands in for a session whose directory was not there.
     missing: bool,
-    /// The session has been seen running on a subscription.
-    subscribed: bool,
+    /// What it is billed as, and what of its past bears on that.
+    ledger: Ledger,
     /// Remote control is on in the session.
     rc: bool,
     /// The project it belongs to, as a person would write the directory:
@@ -518,6 +544,7 @@ impl Slot {
                 slot.tracker.status(),
                 slot.tracker.glow_expiry(),
                 slot.tracker.waiting_on_agents(),
+                slot.billed(),
             )
         };
         let before = shown(self);
@@ -562,7 +589,7 @@ impl Slot {
                 .cache_left
                 .map(|left| at + Duration::from_secs(left.min(protocol::CACHE_LEFT_MAX))),
         );
-        self.subscribed |= matches!(status.billing, Some(Billing::Plan | Billing::Credits));
+        self.ledger.take(status.report());
         if let Some(rc) = status.rc {
             self.rc = rc;
         }
@@ -576,7 +603,42 @@ impl Slot {
         changed |= status.name != self.status.name || status.dir != self.status.dir;
         self.status = status.clone();
         self.reported = true;
+        // Leave to type into it stands only while it stays billed as it
+        // was when the leave was given.
+        self.guard.see(self.billed());
         changed
+    }
+
+    /// What the session is billed as, as far as is known: nothing for one
+    /// that has said nothing of it, or has ended.
+    fn billed(&self) -> Option<Billed> {
+        if self.exited {
+            return None;
+        }
+        self.ledger.billed()
+    }
+
+    /// Whether typing is held back from the session, the setting for
+    /// that being `on`.
+    fn guarded(&self, on: bool) -> bool {
+        self.guard.raised(self.billed(), on)
+    }
+
+    /// Leave to send the session's program something the user did, which
+    /// there is none of while typing is held back from it (but for what
+    /// interrupts the program).
+    fn leave(&mut self, on: bool, what: Sent) -> Option<Leave> {
+        let billed = self.billed();
+        self.guard.leave(billed, on, what, Instant::now())
+    }
+
+    /// What is said above the session's terminal about how it is billed,
+    /// the fullest form first; nothing within the plan.
+    fn billing_note(&self) -> Vec<String> {
+        let machine = self.machine().map(|machine| machine.name.as_str());
+        self.billed()
+            .map(|billed| billed.banner(machine))
+            .unwrap_or_default()
     }
 
     /// Whether this is a Claude Code session (here or on another machine).
@@ -610,26 +672,20 @@ impl Slot {
     /// What the label shows.
     /// What to say about cost, which is only said when the session is
     /// being paid for on top of a subscription plan: the long form and the
-    /// short one.
+    /// short one. In its place, for a session nobody is signed in to,
+    /// that.
     fn paid(&self) -> Option<(String, String)> {
-        let how = match self.status.billing? {
-            Billing::Plan => return None,
-            Billing::Credits => "credits",
-            // Usage windows come and go on a subscription (one is dropped
-            // when it resets, until the next answer): having seen them
-            // once, their absence is not taken for an API key.
-            Billing::Api if self.subscribed => return None,
-            Billing::Api => "API",
-        };
+        let billed = self.billed()?;
+        let (how, short) = billed.chip()?;
         let cost = self
             .status
             .cost_cents
-            .filter(|cents| *cents > 0)
+            .filter(|cents| *cents > 0 && billed.costs())
             .map(|cents| format!("${}.{:02}", cents / 100, cents % 100));
         // Padded: they are drawn as a chip.
         Some(match cost {
             Some(cost) => (format!(" {how} {cost} "), format!(" {cost} ")),
-            None => (format!(" {how} "), format!(" {how} ")),
+            None => (format!(" {how} "), format!(" {short} ")),
         })
     }
 
@@ -684,6 +740,7 @@ impl Slot {
             context: self.status.context,
             details: status_details(&self.status),
             paid: self.paid(),
+            unsigned: self.billed() == Some(Billed::SignedOut),
             rc: self.rc,
             agents: self.tracker.agents(),
         };
@@ -739,6 +796,9 @@ struct LabelText {
     /// How the session is being paid for and what it has cost, when that
     /// is not a subscription plan: in full, and in short.
     paid: Option<(String, String)>,
+    /// That chip says nobody is signed in rather than what is being paid:
+    /// it is in the colour of trouble, not of cost.
+    unsigned: bool,
     /// Remote control is on.
     rc: bool,
     /// How many subagents the session has running.
@@ -853,6 +913,22 @@ enum Unlinked {
 struct UnlinkedPane<'a> {
     sign: TileParams,
     note: Option<(TileParams, &'a Label, TileParams)>,
+}
+
+/// How what holds typing back from a session is drawn over its window:
+/// what it is written on, the button in it, and the words with where
+/// they go.
+struct GuardPane<'a> {
+    face: TileParams,
+    button: TileParams,
+    label: &'a Label,
+    words: TileParams,
+}
+
+/// Whether a point is on a flat tile, its border included.
+fn on_tile(at: Vec2, tile: &TileParams) -> bool {
+    let reach = tile.size / 2.0 + Vec2::splat(tile.border_width);
+    (at - tile.center.truncate()).abs().cmple(reach).all()
 }
 
 impl Unlinked {
@@ -1110,14 +1186,19 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
 
     // Turn `cells` cells from `from` into a red chip: for a session being
     // paid for, which must not be missed even on a dimmed label.
+    let chip_color = if text.unsigned {
+        CHIP_OFFLINE
+    } else {
+        PAID_COLOR
+    };
     let as_chip = |row: &mut Vec<Cell>, from: usize, cells: usize| {
         for x in from..from + cells {
             match row.iter_mut().find(|c| usize::from(c.x) == x) {
                 Some(placed) => {
-                    placed.bg = Some(PAID_COLOR);
+                    placed.bg = Some(chip_color);
                     placed.flags |= cell_flags::BOLD;
                 }
-                None => row.push(cell(x, ' ', CHIP_TEXT, Some(PAID_COLOR), 0)),
+                None => row.push(cell(x, ' ', CHIP_TEXT, Some(chip_color), 0)),
             }
         }
     };
@@ -2068,16 +2149,137 @@ fn agents_mark_label(
     }
 }
 
-/// The cells of the lines under the sign of no connection on a window,
-/// `cols` wide, with nothing behind them: each line in the middle of its
-/// row, cut short if it is longer than the row, the first in the sign's
-/// colour.
+/// How a line of a note over a window is written: in what colour, and
+/// whether in bold.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NoteStyle {
+    color: [u8; 3],
+    bold: bool,
+}
+
+impl NoteStyle {
+    fn plain(color: [u8; 3]) -> Self {
+        Self { color, bold: false }
+    }
+
+    fn bold(color: [u8; 3]) -> Self {
+        Self { color, bold: true }
+    }
+}
+
+/// The cells of the lines under the sign of no connection on a window:
+/// the first in the sign's colour.
 fn unlinked_note_rows(lines: &[String], cols: usize) -> Vec<Vec<Cell>> {
-    use crate::session::{char_cells, text_cells};
-    lines
+    let styled: Vec<(&str, NoteStyle)> = lines
         .iter()
         .enumerate()
         .map(|(y, line)| {
+            let style = if y == 0 {
+                NoteStyle::bold(CHIP_OFFLINE)
+            } else {
+                NoteStyle::plain(LABEL_COLOR)
+            };
+            (line.as_str(), style)
+        })
+        .collect();
+    note_rows(&styled, cols)
+}
+
+/// The colour a session's billing is marked in, on its preview and above
+/// its terminal: one for each of what is billed per token (or seems to
+/// be), what is past its plan's limits, and nobody being signed in, which
+/// costs nothing and is to be put right.
+fn billing_color(billed: Billed) -> [u8; 3] {
+    match billed {
+        Billed::SignedOut => CHIP_OFFLINE,
+        Billed::Credits => CREDITS_COLOR,
+        Billed::Plan | Billed::Key | Billed::Cloud | Billed::Unsure => PAID_COLOR,
+    }
+}
+
+/// How many cells across some words take: as many as their longest line.
+fn lines_cells(words: &str) -> usize {
+    words
+        .lines()
+        .map(crate::session::text_cells)
+        .max()
+        .unwrap_or(0)
+}
+
+/// The form of some words to use where there are `cols` cells for them:
+/// the first that fits, of forms given the fullest first. Failing all of
+/// them the last, which is then cut short.
+fn fitting_form<S: AsRef<str>>(forms: &[S], cols: usize) -> Option<&str> {
+    forms
+        .iter()
+        .map(AsRef::as_ref)
+        .find(|form| lines_cells(form) <= cols)
+        .or(forms.last().map(AsRef::as_ref))
+}
+
+/// The lines of what holds typing back from a session, over the middle of
+/// its window: that it is held back and why, the words on the button that
+/// lets it through (on row [`GUARD_BUTTON_ROW`], with a row clear above
+/// and below for the button they are written on), and where to turn the
+/// check off.
+///
+/// `cols` is how many cells across there are for them: why typing is held
+/// back, and where the check is turned off, are said in fewer words where
+/// the full ones do not fit.
+fn guard_lines(cols: usize) -> [(&'static str, NoteStyle); 6] {
+    let why = fitting_form(&billing::HELD_WHY, cols).unwrap_or("");
+    let foot = fitting_form(&billing::HELD_FOOT, cols).unwrap_or("");
+    [
+        (billing::HELD_TITLE, NoteStyle::bold(PAID_COLOR)),
+        (why, NoteStyle::plain(LABEL_COLOR)),
+        ("", NoteStyle::plain(LABEL_COLOR)),
+        (billing::HELD_BUTTON, NoteStyle::bold(CHIP_TEXT)),
+        ("", NoteStyle::plain(LABEL_COLOR)),
+        (foot, NoteStyle::plain(TITLE_COLOR)),
+    ]
+}
+
+/// The words across the top of a preview that say how its session is
+/// billed, where the band they are written on is `cols` cells wide: the
+/// fullest of `forms` that fits with a cell to spare at each end, or none
+/// if none does (the band's colour then says it alone).
+fn billing_mark_words<'a>(forms: &[&'a str], cols: usize) -> &'a str {
+    forms
+        .iter()
+        .find(|form| form.chars().count() + 2 <= cols)
+        .copied()
+        .unwrap_or("")
+}
+
+/// The cells of that band: `cols` wide and in `color`, all of it, with
+/// `words` in the middle.
+fn billing_mark_cells(words: &str, cols: usize, color: [u8; 3]) -> Vec<Cell> {
+    let start = cols.saturating_sub(words.chars().count()) / 2;
+    let mut letters = words.chars();
+    (0..cols)
+        .map(|x| Cell {
+            x: x as u16,
+            text: match (x >= start).then(|| letters.next()).flatten() {
+                Some(c) if c != ' ' => CellText::Char(c),
+                _ => CellText::None,
+            },
+            fg: CHIP_TEXT,
+            bg: Some(color),
+            flags: cell_flags::BOLD,
+            underline: UnderlineStyle::None,
+            underline_color: CHIP_TEXT,
+        })
+        .collect()
+}
+
+/// The cells of the lines of a note over a window, `cols` wide, with
+/// nothing behind them: each line in the middle of its row, cut short if
+/// it is longer than the row.
+fn note_rows(lines: &[(&str, NoteStyle)], cols: usize) -> Vec<Vec<Cell>> {
+    use crate::session::{char_cells, text_cells};
+    lines
+        .iter()
+        .map(|(line, style)| {
             // As much of it as there is room for, with a cell kept for
             // the ellipsis if that is not all of it. Each character with
             // where it starts, in cells, and how many it takes.
@@ -2098,11 +2300,8 @@ fn unlinked_note_rows(lines: &[String], cols: usize) -> Vec<Vec<Cell>> {
                 used += 1;
             }
             let start = (cols - used) / 2;
-            let (color, flags) = if y == 0 {
-                (CHIP_OFFLINE, cell_flags::BOLD)
-            } else {
-                (LABEL_COLOR, 0)
-            };
+            let color = style.color;
+            let flags = if style.bold { cell_flags::BOLD } else { 0 };
             kept.into_iter()
                 .filter(|(_, c, _)| *c != ' ')
                 .map(|(x, c, width)| Cell {
@@ -2123,16 +2322,18 @@ fn unlinked_note_rows(lines: &[String], cols: usize) -> Vec<Vec<Cell>> {
         .collect()
 }
 
-/// Draw those lines into a texture of their own.
-fn unlinked_note_label(
+/// Draw the lines of a note into a texture of their own: `rows` are their
+/// cells, and `key` says what they were drawn from.
+fn note_label(
     term: &mut TermRenderer,
     gpu: &Gpu,
     scene: &Scene,
     encoder: &mut wgpu::CommandEncoder,
-    lines: &[String],
+    rows: Vec<Vec<Cell>>,
+    key: String,
     grid: Grid,
 ) -> Label {
-    let changed = unlinked_note_rows(lines, usize::from(grid.cols))
+    let changed = rows
         .into_iter()
         .take(usize::from(grid.rows))
         .enumerate()
@@ -2149,7 +2350,7 @@ fn unlinked_note_label(
     term.draw(gpu, encoder, &mut surface, frame);
     let tile = scene.create_tile(gpu, &surface.view);
     Label {
-        text: LabelKey::Tag(lines.join("\n")),
+        text: LabelKey::Tag(key),
         surface,
         tile,
     }
@@ -2247,6 +2448,10 @@ enum Hover {
     EdgeMark(usize),
     /// The find bar: its field or one of its buttons.
     Find(search::Part),
+    /// What holds typing back from a session, over its window; and the
+    /// button in it that lets typing through.
+    Guard(SessionId),
+    GuardButton(SessionId),
 }
 
 /// Take in an event from a session, which happened at `at`: what it says
@@ -2653,6 +2858,9 @@ impl Workspace {
         let unlinked = self.scene.create_button(&self.gpu);
         let unlinked_pane = self.scene.create_button(&self.gpu);
         let unlinked_face = self.scene.create_button(&self.gpu);
+        let billing_face = self.scene.create_button(&self.gpu);
+        let guard_face = self.scene.create_button(&self.gpu);
+        let guard_button = self.scene.create_button(&self.gpu);
         let now = Instant::now();
         // Its preview joins the stack under the others of its project, and
         // its window grows into place from slightly smaller.
@@ -2693,6 +2901,13 @@ impl Workspace {
             unlinked_pane,
             unlinked_note: None,
             unlinked_face,
+            guard: Guard::default(),
+            billing_mark: None,
+            billing_note: None,
+            billing_face,
+            guard_note: None,
+            guard_face,
+            guard_button,
             note: None,
             copying: 0,
             last_draw: None,
@@ -2707,7 +2922,7 @@ impl Workspace {
             resumed,
             exited_at: None,
             missing: false,
-            subscribed: false,
+            ledger: Ledger::default(),
             rc: false,
             project,
             regroup: false,
@@ -3188,6 +3403,7 @@ impl Workspace {
                     // Nothing is being paid for or controlled from afar now.
                     slot.rc = false;
                     slot.status.billing = None;
+                    slot.status.auth = None;
                     if !slot.missing {
                         slot.name.push_str(" (exited)");
                     }
@@ -3383,7 +3599,6 @@ impl Workspace {
     /// resize every session to its grid. `rebuild` forces new textures even
     /// if the grid is unchanged (the font changed).
     fn apply_layout(&mut self, rebuild: bool) {
-        let old_grid = self.layout.grid;
         self.layout = Layout::new(
             self.viewport,
             self.scale,
@@ -3391,9 +3606,11 @@ impl Workspace {
             self.term.cell_metrics(),
             if self.split { 2 } else { 1 },
         );
-        let grid = self.layout.grid;
-        for slot in &mut self.slots {
-            if rebuild || grid != old_grid || slot.surface.grid() != grid {
+        // (Each its own: one with something said above its terminal has
+        // the rows for that kept clear.)
+        let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
+        for (slot, grid) in self.slots.iter_mut().zip(grids) {
+            if rebuild || slot.surface.grid() != grid {
                 slot.session.resize(grid);
                 slot.surface = self.term.create_surface(&self.gpu, grid, false);
                 slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
@@ -3840,8 +4057,11 @@ impl Workspace {
             opacity: 1.0,
             // A remote session whose connection is down shows its last
             // screen, visibly set back.
+            // So does the window of one that typing is held back from.
             dim: if slot.offline() {
                 pose.dim.max(0.45)
+            } else if pane && slot.guarded(self.options.config.billing_guard) {
+                pose.dim.max(0.3)
             } else {
                 pose.dim
             },
@@ -4064,6 +4284,229 @@ impl Workspace {
             (under, label, words)
         });
         Some(UnlinkedPane { sign, note })
+    }
+
+    /// How strongly what lies over a session's window shows, for a window
+    /// at `pose`: it fades as the window shrinks back to its preview,
+    /// which says the same in its own way.
+    fn pane_fade(&self, pose: Pose) -> Option<f32> {
+        let l = &self.layout;
+        let span = (1.0 - l.stack_scale).max(0.001);
+        let t = ((pose.scale - l.stack_scale) / span).clamp(0.0, 1.0);
+        let opacity = t * t * t;
+        (opacity >= 0.01).then_some(opacity)
+    }
+
+    /// The band across the top of a session's preview that says how it is
+    /// billed, for a preview at `pose`: just inside the preview's top
+    /// edge, and smaller with a preview on its way to a smaller size.
+    fn billing_mark_params<'a>(
+        &self,
+        slot: &'a Slot,
+        pose: Pose,
+    ) -> Option<(&'a Label, TileParams)> {
+        let label = slot.billing_mark.as_ref()?;
+        slot.billed().filter(|billed| !billed.mark().is_empty())?;
+        let l = &self.layout;
+        let shrink = (pose.scale / l.stack_scale.max(0.001)).min(1.0);
+        let tile = Vec2::new(l.tile.0, l.tile.1);
+        let margin = AgentsMark::margin(tile * l.stack_scale, self.scale);
+        let size = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+            * AGENTS_MARK_SCALE
+            * shrink;
+        let top = pose.y - tile.y * pose.scale / 2.0;
+        let centre = Vec2::new(pose.x, top + margin * shrink + size.y / 2.0);
+        Some((
+            label,
+            TileParams {
+                radius: (3.0 * self.scale * shrink).round(),
+                dim: pose.dim,
+                ..TileParams::plain(centre.round().extend(pose.z), size)
+            },
+        ))
+    }
+
+    /// How many cells across there are for what is said above a session's
+    /// terminal about how it is billed: what a window has for its label
+    /// when it does not share the strip above it with the tags, less a
+    /// little.
+    fn billing_note_cols(&self) -> usize {
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let room = self.layout.tile.0 - 48.0 * self.scale;
+        ((room / cell.max(1.0)).floor().clamp(4.0, 200.0) as usize).saturating_sub(4)
+    }
+
+    /// What is said above a session's terminal about how it is billed, in
+    /// the fullest words this window has room for. None within the plan,
+    /// or in a window with no room for a few words.
+    fn billing_words(&self, slot: &Slot) -> Option<String> {
+        let most = self.billing_note_cols();
+        let forms = slot.billing_note();
+        fitting_form(&forms, most)
+            .filter(|_| most >= 8)
+            .map(str::to_owned)
+    }
+
+    /// The grid a session's terminal has: the window's, less a row at the
+    /// top for each line said above it. Those rows are the line's own, so
+    /// that it lies over nothing the program draws.
+    fn slot_grid(&self, slot: &Slot) -> Grid {
+        let lines = self
+            .billing_words(slot)
+            .map_or(0, |words| words.lines().count());
+        self.layout.grid.with_clear_rows(lines as u16)
+    }
+
+    /// Give each session the grid it is to have now, where that is not
+    /// the one it has: something came to be said above its terminal, or no
+    /// longer is, and the terminal is shorter or longer by those rows.
+    /// Returns whether any was changed.
+    fn refit(&mut self) -> bool {
+        let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
+        let mut changed = false;
+        for (slot, grid) in self.slots.iter_mut().zip(grids) {
+            if slot.surface.grid() == grid {
+                continue;
+            }
+            slot.session.resize(grid);
+            slot.surface = self.term.create_surface(&self.gpu, grid, false);
+            slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            slot.pane_tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            slot.session.invalidate();
+            slot.last_draw = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// The line above a session's terminal while the plan does not cover
+    /// it, or nobody is signed in: what it is written on, the words, and
+    /// where the words go. It is in the rows of the window kept clear for
+    /// it (see `slot_grid`), from one side of the window to the other, and
+    /// travels and fades with the window. None until those rows are there.
+    fn billing_pane_params<'a>(
+        &self,
+        slot: &'a Slot,
+        pose: Pose,
+    ) -> Option<(TileParams, &'a Label, TileParams)> {
+        let label = slot.billing_note.as_ref()?;
+        let billed = slot.billed().filter(|billed| !billed.mark().is_empty())?;
+        let opacity = self.pane_fade(pose)?;
+        let l = &self.layout;
+        let grid = slot.surface.grid();
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let extent = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+            * l.label_scale
+            * pose.scale;
+        // Half the terminal's border above it and at its sides, and the
+        // other half between it and the first row.
+        let inset = (grid.pad as f32 / 2.0 * pose.scale).round();
+        let band = Vec2::new(tile.x - 2.0 * inset, grid.top as f32 * pose.scale);
+        if extent.x > band.x || extent.y > band.y {
+            return None;
+        }
+        let center = Vec2::new(pose.x, pose.y - tile.y / 2.0 + inset + band.y / 2.0)
+            .round()
+            .extend(pose.z);
+        let [r, g, b] = billing_color(billed).map(|c| f32::from(c) / 255.0);
+        let under = TileParams {
+            radius: (5.0 * self.scale * pose.scale).round(),
+            icon: Icon::Blank,
+            fill: [r, g, b, 1.0],
+            opacity,
+            ..TileParams::plain(center, band)
+        };
+        let words = TileParams {
+            opacity,
+            ..TileParams::plain(center, extent)
+        };
+        Some((under, label, words))
+    }
+
+    /// What holds typing back from a session, over the middle of its
+    /// window: a dark face edged in the colour of cost, with the words on
+    /// it and the button that lets typing through. Its edge stands out
+    /// for a moment after something typed was held back, so that it is
+    /// plain why nothing happened. None while the sign of no connection
+    /// is there instead (nothing is sent to a session out of reach
+    /// anyway), or the window has no room for it.
+    fn guard_pane_params<'a>(&self, slot: &'a Slot, pose: Pose) -> Option<GuardPane<'a>> {
+        if !slot.guarded(self.options.config.billing_guard) || slot.unlinked().is_some() {
+            return None;
+        }
+        let label = slot.guard_note.as_ref()?;
+        let opacity = self.pane_fade(pose)?;
+        let l = &self.layout;
+        let s = self.scale;
+        let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
+        let extent = Vec2::new(label.surface.width() as f32, label.surface.height() as f32)
+            * l.label_scale
+            * pose.scale;
+        let pad = (GUARD_NOTE_PAD * s * pose.scale).round();
+        let size = extent + 2.0 * pad;
+        if size.x > tile.x - 2.0 * pad.x || size.y > tile.y - 2.0 * pad.y {
+            return None;
+        }
+        let center = Vec2::new(pose.x, pose.y).round();
+        let stress = slot.guard.stress(Instant::now());
+        let [r, g, b] = PAID_COLOR.map(|c| f32::from(c) / 255.0);
+        let dark = UNLINKED_FACE.map(|c| f32::from(c) / 255.0);
+        let face = TileParams {
+            radius: (10.0 * s * pose.scale).round(),
+            border_color: [r, g, b, 0.6 + 0.4 * stress],
+            border_width: (s * (1.5 + 2.5 * stress)).round().max(1.0),
+            glow_color: [r, g, b, 0.9 * stress],
+            glow_radius: 16.0 * s,
+            shadow: 0.8,
+            icon: Icon::Blank,
+            fill: [dark[0], dark[1], dark[2], 1.0],
+            opacity,
+            ..TileParams::plain(center.extend(pose.z), size)
+        };
+        // The button is behind the words of its row, which is as wide as
+        // the widest line: so many cells in the middle of that, with room
+        // around them.
+        let grid = label.surface.grid();
+        let row = extent.y / f32::from(grid.rows.max(1));
+        let cell = extent.x / f32::from(grid.cols.max(1));
+        let cells = crate::session::text_cells(billing::HELD_BUTTON).min(usize::from(grid.cols));
+        let pointed = self.hover == Hover::GuardButton(slot.session.id);
+        let lift = if pointed { 0.12 } else { 0.0 };
+        let button = TileParams {
+            radius: (6.0 * s * pose.scale).round(),
+            icon: Icon::Blank,
+            fill: [r + lift, g + lift, b + lift, 1.0],
+            opacity,
+            ..TileParams::plain(
+                Vec2::new(
+                    center.x,
+                    center.y - extent.y / 2.0 + row * (GUARD_BUTTON_ROW as f32 + 0.5),
+                )
+                .round()
+                .extend(pose.z),
+                Vec2::new(cells as f32 * cell + 3.0 * cell, row * 1.9).round(),
+            )
+        };
+        let words = TileParams {
+            opacity,
+            ..TileParams::plain(center.extend(pose.z), extent)
+        };
+        Some(GuardPane {
+            face,
+            button,
+            label,
+            words,
+        })
+    }
+
+    /// The user has said to go on typing into a session billed per token.
+    /// Returns whether typing was being held back from it.
+    fn accept_guard(&mut self, id: SessionId) -> bool {
+        let on = self.options.config.billing_guard;
+        self.slot_mut(id).is_some_and(|slot| {
+            let billed = slot.billed();
+            slot.guard.accept(billed, on)
+        })
     }
 
     fn badge_radius(&self) -> f32 {
@@ -4500,6 +4943,20 @@ impl Workspace {
             return Hover::StackClose(slot.session.id);
         }
 
+        // What holds typing back lies over the middle of its window: a
+        // click on its button lets typing through, and one beside the
+        // button is nobody's.
+        for (id, slot, pose, _) in &panes {
+            if let Some(guard) = self.guard_pane_params(slot, *pose) {
+                if on_tile(point, &guard.button) {
+                    return Hover::GuardButton(*id);
+                }
+                if on_tile(point, &guard.face) {
+                    return Hover::Guard(*id);
+                }
+            }
+        }
+
         // Full-size windows. Near a window's own top-right corner its close
         // button appears; that zone never reaches into the other window.
         for (id, slot, pose, quad) in &panes {
@@ -4651,6 +5108,8 @@ impl Workspace {
             .sum();
         let margin = 48.0 * self.scale;
         let (active, second) = (self.active, self.second);
+        let guard_on = self.options.config.billing_guard;
+        let note_cols = self.billing_note_cols();
         let tile_w = self.layout.tile.0;
         let focused_cols = columns(tile_w - tags - margin);
         let beside_cols = columns(tile_w - margin);
@@ -4672,6 +5131,7 @@ impl Workspace {
                 cell_w: cell.width,
                 cell_h: cell.height,
                 pad: 0,
+                top: 0,
             };
             if !slot
                 .label
@@ -4720,11 +5180,48 @@ impl Workspace {
                 }
                 AgentsMark::Dot | AgentsMark::None => slot.agents_mark = None,
             }
+            // Across the top of its preview, while the plan does not cover
+            // it or nobody is signed in: a band that says so, in as many
+            // words as the preview has room for.
+            let band = AgentsMark::margin(preview, self.scale);
+            let band_cols = ((preview.x - 2.0 * band) / mark_cell.x)
+                .floor()
+                .clamp(0.0, 200.0) as u16;
+            match slot.billed().filter(|billed| !billed.mark().is_empty()) {
+                Some(billed) if band_cols > 0 => {
+                    let grid = Grid {
+                        cols: band_cols,
+                        ..grid
+                    };
+                    let words = billing_mark_words(billed.mark(), usize::from(band_cols));
+                    let color = billing_color(billed);
+                    let key = format!("{words}\n{color:?}");
+                    if !slot
+                        .billing_mark
+                        .as_ref()
+                        .is_some_and(|l| l.text == key && l.surface.grid() == grid)
+                    {
+                        let cells = billing_mark_cells(words, usize::from(band_cols), color);
+                        slot.billing_mark = Some(note_label(
+                            &mut self.term,
+                            &self.gpu,
+                            &self.scene,
+                            encoder,
+                            vec![cells],
+                            key,
+                            grid,
+                        ));
+                    }
+                }
+                _ => slot.billing_mark = None,
+            }
             // Above its window, while it has one.
             if !(id == active || id == second) {
                 if slot.pane.is_none() {
                     slot.pane_label = None;
                     slot.unlinked_note = None;
+                    slot.billing_note = None;
+                    slot.guard_note = None;
                 }
                 continue;
             }
@@ -4749,17 +5246,84 @@ impl Workspace {
                         .as_ref()
                         .is_some_and(|l| l.text == text && l.surface.grid() == grid)
                     {
-                        slot.unlinked_note = Some(unlinked_note_label(
+                        slot.unlinked_note = Some(note_label(
                             &mut self.term,
                             &self.gpu,
                             &self.scene,
                             encoder,
-                            &lines,
+                            unlinked_note_rows(&lines, usize::from(grid.cols)),
+                            text,
                             grid,
                         ));
                     }
                 }
                 None => slot.unlinked_note = None,
+            }
+            // Above its terminal, while the plan does not cover it or
+            // nobody is signed in: what is the case, in the fullest words
+            // the window has room for.
+            let forms = slot.billing_note();
+            let most = note_cols;
+            match fitting_form(&forms, most).filter(|_| most >= 8) {
+                Some(words) => {
+                    let color = slot.billed().map_or(PAID_COLOR, billing_color);
+                    let lines: Vec<(&str, NoteStyle)> = words
+                        .lines()
+                        .map(|line| (line, NoteStyle::bold(CHIP_TEXT)))
+                        .collect();
+                    let grid = Grid {
+                        cols: lines_cells(words).clamp(1, most) as u16,
+                        rows: lines.len() as u16,
+                        ..grid
+                    };
+                    let key = format!("{words}\n{color:?}");
+                    if !slot
+                        .billing_note
+                        .as_ref()
+                        .is_some_and(|l| l.text == key && l.surface.grid() == grid)
+                    {
+                        slot.billing_note = Some(note_label(
+                            &mut self.term,
+                            &self.gpu,
+                            &self.scene,
+                            encoder,
+                            note_rows(&lines, usize::from(grid.cols)),
+                            key,
+                            grid,
+                        ));
+                    }
+                }
+                None => slot.billing_note = None,
+            }
+            // Over the middle of its window, while typing is held back
+            // from it: that it is, and how to go on.
+            if slot.guarded(guard_on) && wide_enough {
+                let most = usize::from(beside_cols).saturating_sub(10).max(4);
+                let lines = guard_lines(most);
+                let cells = |(line, _): &(&str, NoteStyle)| crate::session::text_cells(line);
+                let longest = lines.iter().map(cells).max().unwrap_or(0);
+                let grid = Grid {
+                    cols: longest.clamp(1, most) as u16,
+                    rows: lines.len() as u16,
+                    ..grid
+                };
+                if !slot
+                    .guard_note
+                    .as_ref()
+                    .is_some_and(|l| l.surface.grid() == grid)
+                {
+                    slot.guard_note = Some(note_label(
+                        &mut self.term,
+                        &self.gpu,
+                        &self.scene,
+                        encoder,
+                        note_rows(&lines, usize::from(grid.cols)),
+                        lines.map(|(line, _)| line).join("\n"),
+                        grid,
+                    ));
+                }
+            } else {
+                slot.guard_note = None;
             }
             let grid = Grid {
                 cols: if id == active {
@@ -4797,6 +5361,7 @@ impl Workspace {
             cell_w: cell.width,
             cell_h: cell.height,
             pad: 0,
+            top: 0,
         };
 
         // The heading over each project in the stack.
@@ -5230,6 +5795,9 @@ impl Workspace {
         self.last_frame = Some(now);
         let clock = now.duration_since(self.epoch).as_secs_f32();
         self.find_follow();
+        // A session with something newly said above its terminal, or no
+        // longer, has its terminal made shorter or longer by those rows.
+        let refitted = self.refit();
 
         // A session that turned out to belong to another project moves
         // under that project's heading.
@@ -5279,7 +5847,10 @@ impl Workspace {
         let counting = self.readout.shown != self.readout.plain;
         // So does text: another link, or none, may be under it now.
         self.point_links(self.hover, false);
-        let mut animating = drag_scrolls;
+        let mut animating = drag_scrolls || refitted;
+        // What holds typing back stands out for a moment after something
+        // was held back, and settles.
+        animating |= self.slots.iter().any(|slot| slot.guard.stress(now) > 0.0);
         let mut pulsing = false;
         let mut fresh_pulse = false;
         let mut deadline: Option<Instant> = None;
@@ -5555,6 +6126,9 @@ impl Workspace {
                 slot.pane_label = None;
                 slot.agents_mark = None;
                 slot.unlinked_note = None;
+                slot.billing_mark = None;
+                slot.billing_note = None;
+                slot.guard_note = None;
             }
             animating = true;
         }
@@ -5585,6 +6159,9 @@ impl Workspace {
             tiles.push((&slot.tile, clipped(self.tile_params(slot, pose, false))));
             if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
                 tiles.push((marker, clipped(params)));
+            }
+            if let Some((band, params)) = self.billing_mark_params(slot, pose) {
+                tiles.push((&band.tile, clipped(params)));
             }
             if let Some(params) = self.unlinked_mark_params(slot, pose) {
                 tiles.push((&slot.unlinked, clipped(params)));
@@ -5632,6 +6209,9 @@ impl Workspace {
             tiles.push((&slot.tile, self.tile_params(slot, pose, false)));
             if let Some(marker) = self.agents_mark_params(slot, pose) {
                 tiles.push(marker);
+            }
+            if let Some((band, params)) = self.billing_mark_params(slot, pose) {
+                tiles.push((&band.tile, params));
             }
             if let Some(params) = self.unlinked_mark_params(slot, pose) {
                 tiles.push((&slot.unlinked, params));
@@ -5700,6 +6280,17 @@ impl Workspace {
                     tiles.push((&label.tile, words));
                 }
             }
+            // Across the top of a window whose session the plan does not
+            // cover; and over its middle, what holds typing back from it.
+            if let Some((under, label, words)) = self.billing_pane_params(slot, pose) {
+                tiles.push((&slot.billing_face, under));
+                tiles.push((&label.tile, words));
+            }
+            if let Some(guard) = self.guard_pane_params(slot, pose) {
+                tiles.push((&slot.guard_face, guard.face));
+                tiles.push((&slot.guard_button, guard.button));
+                tiles.push((&guard.label.tile, guard.words));
+            }
         }
         for index in 0..self.tags.len() {
             if let Some((tag, params)) = self.tag_params(index) {
@@ -5735,7 +6326,9 @@ impl Workspace {
             | Hover::PetBubble
             | Hover::Usage(_)
             | Hover::EdgeMark(_)
-            | Hover::Find(_) => (None, false, false),
+            | Hover::Find(_)
+            | Hover::Guard(_)
+            | Hover::GuardButton(_) => (None, false, false),
         };
         if let Some(slot) = closing.and_then(|id| self.slot(id))
             && let Some(pose) = if pane {
@@ -6128,6 +6721,7 @@ impl Workspace {
             cell_w: cell.width,
             cell_h: cell.height,
             pad: 0,
+            top: 0,
         };
         let changed = lines
             .iter()
@@ -6770,6 +7364,17 @@ impl Workspace {
                 Key::O => self.focus_other(),
                 Key::T => self.new_session_like_active(true),
                 Key::W => self.close_active(),
+                // Go on typing into a session billed per token. No key
+                // pressed by itself does that, so that it cannot happen
+                // to someone typing without looking.
+                Key::Enter | Key::NumpadEnter => {
+                    // (The rest of this key press is not for the session:
+                    // Enter let go after Cmd must not be the first thing
+                    // it is told of.)
+                    if self.active.is_some_and(|id| self.accept_guard(id)) {
+                        self.swallow = Some(input.key);
+                    }
+                }
                 Key::J => self.activate_next_awaiting(),
                 Key::Digit1 => self.activate_index(0),
                 Key::Digit2 => self.activate_index(1),
@@ -6814,6 +7419,7 @@ impl Workspace {
         if pressed {
             self.last_key = Some(now);
         }
+        let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.active_slot_mut() else {
             return KeyOutcome::Handled;
         };
@@ -6836,6 +7442,25 @@ impl Workspace {
             }
             return KeyOutcome::Handled;
         }
+        // Held back from a session billed per token, a key answers
+        // nothing there. (A key held down, or pressed, is one the user
+        // would expect to see arrive; one let go is not.) All but Escape
+        // and Ctrl+C by themselves, which stop what the program is doing:
+        // those it is always told of.
+        let held = Mods::SHIFT | Mods::CTRL | Mods::ALT | Mods::SUPER;
+        let held = input.mods & held;
+        let interrupts = (input.key == Key::Escape && held.is_empty())
+            || (input.key == Key::C && held == Mods::CTRL);
+        let what = if interrupts {
+            Sent::Interrupt
+        } else if input.action != KeyAction::Release && !modifier_only {
+            Sent::Typed
+        } else {
+            Sent::Passing
+        };
+        let Some(leave) = slot.leave(guard_on, what) else {
+            return KeyOutcome::Handled;
+        };
         if pressed {
             let ctrl = input.mods.contains(Mods::CTRL);
             let kind = match input.key {
@@ -6860,7 +7485,7 @@ impl Workspace {
                 slot.tracker.on_user_key(kind, now);
             }
         }
-        slot.session.key(input);
+        slot.session.key(input, leave);
         KeyOutcome::Handled
     }
 
@@ -6907,8 +7532,11 @@ impl Workspace {
         if self.find_typed(text) {
             return;
         }
-        if let Some(slot) = self.active_slot_mut() {
-            slot.session.text(text);
+        let guard_on = self.options.config.billing_guard;
+        if let Some(slot) = self.active_slot_mut()
+            && let Some(leave) = slot.leave(guard_on, Sent::Typed)
+        {
+            slot.session.text(text, leave);
         }
     }
 
@@ -6946,7 +7574,13 @@ impl Workspace {
         }
         let on = at.map(|(x, y)| self.hover_at(Vec2::new(x, y)));
         let id = match on {
-            Some(Hover::Pane(id) | Hover::PaneCorner(id) | Hover::Stack(id)) => Some(id),
+            Some(
+                Hover::Pane(id)
+                | Hover::PaneCorner(id)
+                | Hover::Stack(id)
+                | Hover::Guard(id)
+                | Hover::GuardButton(id),
+            ) => Some(id),
             _ => self.active,
         };
         let Some(id) = id else { return };
@@ -6954,12 +7588,18 @@ impl Workspace {
             self.activate(id);
         }
         let ssh = self.options.ssh.clone();
+        let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(id) else {
             return;
         };
         if slot.exited || slot.missing {
             return;
         }
+        // Nothing is typed into a session that typing is held back from,
+        // and so nothing is copied to its machine either.
+        let Some(leave) = slot.leave(guard_on, Sent::Typed) else {
+            return;
+        };
         let Some(machine) = slot.machine().cloned() else {
             // On this Mac the files are where they are. (Pasted as they
             // stand: each ends in the space that parts it from the next.)
@@ -6968,7 +7608,8 @@ impl Workspace {
                 .iter()
                 .filter(|name| typed_path(name).is_some())
                 .count();
-            slot.session.paste(&typed_paths(names.iter().copied()));
+            slot.session
+                .paste(&typed_paths(names.iter().copied()), leave);
             if typed < paths.len() {
                 let what = if paths.len() == 1 {
                     "its name"
@@ -7038,16 +7679,28 @@ impl Workspace {
     /// if one was not, why is said. Returns whether there is something to
     /// draw.
     fn dropped_there(&mut self, id: SessionId, there: Vec<String>, failed: Option<String>) -> bool {
+        let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(id) else {
             return false;
         };
         slot.copying = slot.copying.saturating_sub(1);
-        if !slot.exited {
-            slot.session
-                .paste(&typed_paths(there.iter().map(String::as_str)));
+        // (Typing may have come to be held back from the session while
+        // the files were on their way: then they are there, and not typed.)
+        let mut held = false;
+        if !slot.exited && !there.is_empty() {
+            match slot.leave(guard_on, Sent::Typed) {
+                Some(leave) => slot
+                    .session
+                    .paste(&typed_paths(there.iter().map(String::as_str)), leave),
+                None => held = true,
+            }
         }
         match failed {
             Some(why) => slot.note = Some(problem_note(format!("not copied: {why}"))),
+            None if held => {
+                let text = "copied, not typed: typing is held back";
+                slot.note = Some(problem_note(text.to_owned()));
+            }
             // (A note of what went wrong before stays its time.)
             None if slot.note.as_ref().is_some_and(|note| !note.problem) => {
                 slot.note = (slot.copying > 0).then(copying_note);
@@ -7092,8 +7745,11 @@ impl Workspace {
         if self.find_typed(text) {
             return;
         }
-        if let Some(slot) = self.active_slot_mut() {
-            slot.session.paste(text);
+        let guard_on = self.options.config.billing_guard;
+        if let Some(slot) = self.active_slot_mut()
+            && let Some(leave) = slot.leave(guard_on, Sent::Typed)
+        {
+            slot.session.paste(text, leave);
         }
     }
 
@@ -7218,11 +7874,14 @@ impl Workspace {
         let corner = self.find_corner(size);
         // Where the terminal's first cell is.
         let pose = self.active_pose();
-        let cells = self.layout.grid;
+        let cells = self
+            .active
+            .and_then(|id| self.slot(id))
+            .map_or(self.layout.grid, |slot| slot.surface.grid());
         let origin = Vec2::new(
             pose.x - self.layout.tile.0 / 2.0,
             pose.y - self.layout.tile.1 / 2.0,
-        ) + Vec2::splat(cells.pad as f32);
+        ) + Vec2::new(cells.pad as f32, (cells.pad + cells.top) as f32);
         let rows = ((corner.y + size.y - origin.y) / cells.cell_h.max(1) as f32).ceil();
         let from = ((corner.x - origin.x) / cells.cell_w.max(1) as f32).floor();
         Some((rows.max(0.0) as u16, from.max(0.0) as u16))
@@ -7372,6 +8031,7 @@ impl Workspace {
             cell_w: cell.width,
             cell_h: cell.height,
             pad: pad as u32,
+            top: 0,
         })
     }
 
@@ -7642,18 +8302,23 @@ impl Workspace {
             }
             return true;
         }
+        let guard_on = self.options.config.billing_guard;
         if let Some(local) = self.active_point(self.mouse, self.mouse_captured)
             && let Some(slot) = self.active_slot_mut()
         {
             // A held button travels with the motion, or programs see a
             // plain move instead of a drag.
-            slot.session.mouse(MouseInput {
-                action: MouseAction::Motion,
-                button,
-                mods,
-                x: local.x,
-                y: local.y,
-            });
+            let leave = slot.leave(guard_on, Sent::Passing);
+            slot.session.mouse(
+                MouseInput {
+                    action: MouseAction::Motion,
+                    button,
+                    mods,
+                    x: local.x,
+                    y: local.y,
+                },
+                leave,
+            );
         }
         let hover = self.hover_at(self.mouse);
         let changed = hover != self.hover;
@@ -7695,11 +8360,7 @@ impl Workspace {
         else {
             return false;
         };
-        let on = |tile: &TileParams| {
-            let reach = tile.size / 2.0 + Vec2::splat(tile.border_width);
-            (at - tile.center.truncate()).abs().cmple(reach).all()
-        };
-        on(&sign) || note.is_some_and(|(under, ..)| on(&under))
+        on_tile(at, &sign) || note.is_some_and(|(under, ..)| on_tile(at, &under))
     }
 
     /// Tell the terminals where the pointer is, as far as links go: the
@@ -7820,6 +8481,7 @@ impl Workspace {
     /// first was kept back: that one goes first, press and release.
     fn terminal_press(&mut self, button: MouseButton, point: Vec2, twice: bool) {
         let mods = self.mods;
+        let guard_on = self.options.config.billing_guard;
         let Some(local) = self.active_point(point, false) else {
             return;
         };
@@ -7834,16 +8496,26 @@ impl Workspace {
             y: local.y,
         };
         // The program gets the mouse if it asked for it; Shift overrides
-        // that so text can always be selected.
-        if links::to_program(slot.session.wants_mouse(), mods.contains(Mods::SHIFT)) {
+        // that so text can always be selected. So does typing being held
+        // back from the session: the program is told of no click, and
+        // text is selected as if it had not asked.
+        let leave = if links::to_program(slot.session.wants_mouse(), mods.contains(Mods::SHIFT)) {
+            slot.leave(guard_on, Sent::Typed)
+        } else {
+            None
+        };
+        if leave.is_some() {
             if twice {
-                slot.session.mouse(press);
-                slot.session.mouse(MouseInput {
-                    action: MouseAction::Release,
-                    ..press
-                });
+                slot.session.mouse(press, leave);
+                slot.session.mouse(
+                    MouseInput {
+                        action: MouseAction::Release,
+                        ..press
+                    },
+                    leave,
+                );
             }
-            let sent = slot.session.mouse(press);
+            let sent = slot.session.mouse(press, leave);
             self.mouse_captured = sent;
             if sent {
                 self.mouse_held = Some(button);
@@ -7922,6 +8594,21 @@ impl Workspace {
             Hover::Find(search::Part::Older) => self.find_step(true),
             Hover::Find(search::Part::Newer) => self.find_step(false),
             Hover::Find(search::Part::Close) => self.find_close(),
+            // The button that lets typing through to a session billed per
+            // token; a click beside it, on what holds the typing back, is
+            // not one on what is under that. Either way a window that
+            // did not have the keyboard takes it, as with any click there.
+            Hover::GuardButton(id) => {
+                self.accept_guard(id);
+                if Some(id) != self.active {
+                    self.activate(id);
+                }
+            }
+            Hover::Guard(id) => {
+                if Some(id) != self.active {
+                    self.activate(id);
+                }
+            }
             Hover::Stack(_) | Hover::StackClose(_) if settling => {}
             // Pressed, not yet clicked: this may be the start of a drag to
             // another place in the stack. Letting go decides.
@@ -8085,16 +8772,21 @@ impl Workspace {
         } else if self.mouse_captured {
             self.mouse_captured = false;
             self.mouse_held = None;
+            let guard_on = self.options.config.billing_guard;
             if let Some(local) = self.active_point(self.mouse, true)
                 && let Some(slot) = self.active_slot_mut()
             {
-                slot.session.mouse(MouseInput {
-                    action: MouseAction::Release,
-                    button: Some(button),
-                    mods,
-                    x: local.x,
-                    y: local.y,
-                });
+                let leave = slot.leave(guard_on, Sent::Passing);
+                slot.session.mouse(
+                    MouseInput {
+                        action: MouseAction::Release,
+                        button: Some(button),
+                        mods,
+                        x: local.x,
+                        y: local.y,
+                    },
+                    leave,
+                );
             }
         }
     }
@@ -8565,8 +9257,11 @@ impl Workspace {
                 self.prompts = None;
                 // Enter stays with the user: nothing in the prompt may
                 // submit it.
-                if let Some(slot) = self.active_slot_mut() {
-                    slot.session.insert(&text);
+                let guard_on = self.options.config.billing_guard;
+                if let Some(slot) = self.active_slot_mut()
+                    && let Some(leave) = slot.leave(guard_on, Sent::Typed)
+                {
+                    slot.session.insert(&text, leave);
                 }
             }
             picker::Action::Add(prompt) => {
@@ -8962,6 +9657,7 @@ impl Workspace {
             cell_w: cell.width,
             cell_h: cell.height,
             pad: (10.0 * self.scale).round() as u32,
+            top: 0,
         };
         let size = Vec2::new(
             (u32::from(grid.cols) * grid.cell_w + 2 * grid.pad) as f32,
@@ -9108,8 +9804,13 @@ impl Workspace {
             return;
         }
         self.scroll_accum -= lines * cell_h;
+        let guard_on = self.options.config.billing_guard;
         if let Some(slot) = self.active_slot_mut() {
-            slot.session.scroll(lines as i32, local.x, local.y, mods);
+            // (Held back from the program, the wheel still scrolls what
+            // the terminal itself keeps.)
+            let leave = slot.leave(guard_on, Sent::Passing);
+            slot.session
+                .scroll(lines as i32, local.x, local.y, mods, leave);
         }
     }
 
@@ -9368,6 +10069,66 @@ impl Workspace {
                     problem.map(|p| format!(" problem={p:?}")).unwrap_or_default()
                 ))
             }))
+            .chain(self.slots.iter().map(|slot| {
+                // How it is billed and what is said of that, whether
+                // typing is held back from it, and how many things have
+                // been; with where the button that lets typing through
+                // is, in points, while that is on screen.
+                let on = self.options.config.billing_guard;
+                let billed = slot.billed();
+                let how = match billed {
+                    None => "unknown",
+                    Some(Billed::Plan) => "plan",
+                    Some(Billed::Credits) => "credits",
+                    Some(Billed::Key) => "per token (API key)",
+                    Some(Billed::Cloud) => "per token (cloud provider)",
+                    Some(Billed::Unsure) => "per token, it seems",
+                    Some(Billed::SignedOut) => "not signed in",
+                };
+                let guard = if slot.guarded(on) {
+                    "typing held back"
+                } else if slot.guard.accepted() {
+                    "accepted"
+                } else if billed.is_some_and(Billed::held) {
+                    "off"
+                } else {
+                    "none"
+                };
+                // What a label says, if it is one that would be drawn now.
+                let said = |label: Option<&Label>| match label.map(|l| &l.text) {
+                    // (What it was drawn from: its lines, then its colour.)
+                    Some(LabelKey::Tag(key)) => {
+                        let lines: Vec<&str> = key.lines().collect();
+                        lines[..lines.len().saturating_sub(1)].join(" / ")
+                    }
+                    _ => String::new(),
+                };
+                let banner = slot
+                    .pane
+                    .as_ref()
+                    .and_then(|pane| self.billing_pane_params(slot, pane.pose()))
+                    .map(|(_, label, _)| label);
+                let band = self
+                    .billing_mark_params(slot, slot.motion.pose())
+                    .map(|(label, _)| label);
+                let s = self.scale;
+                let button = slot
+                    .pane
+                    .as_ref()
+                    .and_then(|pane| self.guard_pane_params(slot, pane.pose()))
+                    .map(|guard| {
+                        let at = guard.button.center / s;
+                        format!(" button={:.0},{:.0}", at.x, at.y)
+                    });
+                format!(
+                    "session {}: billed={how:?} guard={guard:?} held_back={} banner={:?} preview={:?}{}",
+                    slot.session.id,
+                    slot.guard.held(),
+                    said(banner),
+                    said(band),
+                    button.unwrap_or_default(),
+                )
+            }))
             .chain(self.headings.iter().enumerate().map(|(index, heading)| {
                 let members = self
                     .stack
@@ -9446,6 +10207,146 @@ impl Workspace {
 mod label_tests {
     use super::*;
 
+    /// The text of the cells of one row, blanks where there is no cell.
+    fn row_text(row: &[Cell], cols: usize) -> String {
+        (0..cols)
+            .map(|x| match row.iter().find(|c| usize::from(c.x) == x) {
+                Some(Cell {
+                    text: CellText::Char(c),
+                    ..
+                }) => *c,
+                _ => ' ',
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_nobody_is_signed_in_to_says_so_on_a_chip_of_another_colour() {
+        let text = LabelText {
+            chip: None,
+            paid: Some((" not signed in ".into(), " no login ".into())),
+            unsigned: true,
+            rc: false,
+            ..paid_text()
+        };
+        let chip = |row: &[Cell], color: [u8; 3]| -> String {
+            let mut cells: Vec<&Cell> = row.iter().filter(|c| c.bg == Some(color)).collect();
+            cells.sort_by_key(|c| c.x);
+            cells
+                .iter()
+                .map(|c| match &c.text {
+                    CellText::Char(c) => *c,
+                    _ => ' ',
+                })
+                .collect()
+        };
+        // Above its window in full, under its preview in short: in the
+        // colour of trouble, and nothing in the colour of cost.
+        let above = &label_rows(&text, 80, false)[0];
+        assert_eq!(chip(above, CHIP_OFFLINE), " not signed in ");
+        assert_eq!(chip(above, PAID_COLOR), "");
+        let under = &label_rows(&text, 24, true)[0];
+        assert_eq!(chip(under, CHIP_OFFLINE), " no login ");
+        // One that is being paid for is as it was.
+        let paid = &label_rows(&paid_text(), 80, false)[0];
+        assert_eq!(chip(paid, PAID_COLOR), " credits $12.34 ");
+    }
+
+    #[test]
+    fn each_way_of_being_off_the_plan_has_a_colour_of_its_own() {
+        assert_eq!(billing_color(Billed::Key), PAID_COLOR);
+        assert_eq!(billing_color(Billed::Cloud), PAID_COLOR);
+        assert_eq!(billing_color(Billed::Unsure), PAID_COLOR);
+        assert_eq!(billing_color(Billed::Credits), CREDITS_COLOR);
+        assert_eq!(billing_color(Billed::SignedOut), CHIP_OFFLINE);
+        // Told apart where there is no room for a word.
+        let colors = [PAID_COLOR, CREDITS_COLOR, CHIP_OFFLINE];
+        for (i, color) in colors.iter().enumerate() {
+            assert!(colors[i + 1..].iter().all(|other| other != color));
+        }
+    }
+
+    #[test]
+    fn the_band_on_a_preview_says_as_much_as_it_has_room_for() {
+        let forms = Billed::Key.mark();
+        assert_eq!(billing_mark_words(forms, 23), "billed per token");
+        assert_eq!(billing_mark_words(forms, 18), "billed per token");
+        assert_eq!(billing_mark_words(forms, 17), "per token");
+        assert_eq!(billing_mark_words(forms, 11), "per token");
+        assert_eq!(billing_mark_words(forms, 10), "API");
+        assert_eq!(billing_mark_words(forms, 5), "API");
+        // No room for a word: the band's colour says it alone.
+        assert_eq!(billing_mark_words(forms, 4), "");
+        assert_eq!(billing_mark_words(Billed::SignedOut.mark(), 12), "no login");
+        // The band is filled from end to end, with the words in its middle.
+        let cells = billing_mark_cells("per token", 13, PAID_COLOR);
+        assert_eq!(cells.len(), 13);
+        assert!(cells.iter().all(|c| c.bg == Some(PAID_COLOR)));
+        assert!(cells.iter().enumerate().all(|(x, c)| usize::from(c.x) == x));
+        assert_eq!(row_text(&cells, 13), "  per token  ");
+        let bare = billing_mark_cells("", 3, CHIP_OFFLINE);
+        assert_eq!(row_text(&bare, 3), "   ");
+        assert!(bare.iter().all(|c| c.bg == Some(CHIP_OFFLINE)));
+        assert!(billing_mark_cells("", 0, PAID_COLOR).is_empty());
+        // (Words longer than the band, which are never chosen, are cut.)
+        assert_eq!(
+            row_text(&billing_mark_cells("per token", 4, PAID_COLOR), 4),
+            "per "
+        );
+    }
+
+    #[test]
+    fn what_is_said_across_a_window_is_the_fullest_form_that_fits() {
+        let forms = Billed::Credits.banner(None);
+        // On one line where there is room, on two where there is not, and
+        // then in fewer words.
+        let one = fitting_form(&forms, 140).unwrap();
+        assert_eq!(one.lines().count(), 1);
+        assert!(one.ends_with("until the limits reset."));
+        let two = fitting_form(&forms, 100).unwrap();
+        assert_eq!(two.lines().count(), 2);
+        assert_eq!(lines_cells(two), 78);
+        let short = fitting_form(&forms, 60).unwrap();
+        assert!(short.ends_with("With credits off, no answers until the limits reset."));
+        assert_eq!(
+            fitting_form(&forms, 45),
+            Some("On paid credits: past your plan's limits")
+        );
+        // Too narrow for any of them: the shortest, to be cut.
+        assert_eq!(fitting_form(&forms, 3), Some("On paid credits"));
+        assert_eq!(fitting_form::<String>(&[], 80), None);
+    }
+
+    #[test]
+    fn what_holds_typing_back_has_its_button_on_a_row_of_its_own() {
+        let lines = guard_lines(80);
+        assert_eq!(lines[0].0, "Typing is held back");
+        assert_eq!(lines[1].0, billing::HELD_WHY[0]);
+        assert_eq!(lines[GUARD_BUTTON_ROW].0, billing::HELD_BUTTON);
+        // Clear above and below, for the button the words are written on.
+        assert_eq!(lines[GUARD_BUTTON_ROW - 1].0, "");
+        assert_eq!(lines[GUARD_BUTTON_ROW + 1].0, "");
+        // It says where the check is turned off.
+        assert!(lines[5].0.contains("Settings"));
+        // In a narrow window, why is said in fewer words.
+        assert_eq!(guard_lines(40)[1].0, billing::HELD_WHY[1]);
+        let cols = 40;
+        let rows = note_rows(&guard_lines(cols), cols);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(row_text(&rows[1], cols).trim(), billing::HELD_WHY[1]);
+        assert_eq!(
+            row_text(&rows[GUARD_BUTTON_ROW], cols).trim(),
+            billing::HELD_BUTTON
+        );
+        assert!(rows[2].is_empty() && rows[4].is_empty());
+        // Dark words in bold, to be read on the button's colour.
+        assert!(
+            rows[GUARD_BUTTON_ROW]
+                .iter()
+                .all(|c| c.fg == CHIP_TEXT && c.flags & cell_flags::BOLD != 0 && c.bg.is_none())
+        );
+    }
+
     fn paid_text() -> LabelText {
         LabelText {
             chip: Some((
@@ -9460,6 +10361,7 @@ mod label_tests {
             context: Some(45),
             details: vec!["Fable 5.2 · high".into(), "Fable 5.2".into()],
             paid: Some((" credits $12.34 ".into(), " $12.34 ".into())),
+            unsigned: false,
             rc: true,
             agents: 0,
         }

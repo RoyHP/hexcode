@@ -21,7 +21,12 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::{protocol, pty::Waker, session::SessionId};
+use crate::{
+    billing::{Auth, Report},
+    protocol,
+    pty::Waker,
+    session::SessionId,
+};
 
 /// Largest hook payload the helper will read from Claude.
 const MAX_PAYLOAD: u64 = 256 * 1024 * 1024;
@@ -71,8 +76,17 @@ pub struct StatusInfo {
     /// The project it belongs to: where it was started, or where its
     /// worktree was made.
     pub project: Option<String>,
-    /// How the usage is paid for, once that can be told.
+    /// How the usage is paid for, as far as the reports give it away,
+    /// once they do.
     pub billing: Option<Billing>,
+    /// How Claude Code says it is signed in, where it has been asked: not
+    /// by a helper older than the asking, as a session on another Mac may
+    /// still have.
+    pub auth: Option<Auth>,
+    /// The helper has heard Claude Code say, earlier in this run of it,
+    /// that it was signed in with a subscription, and it says otherwise
+    /// now.
+    pub subscribed_before: bool,
     /// Whether remote control is on, once the session has said either way.
     pub rc: Option<bool>,
     /// How much of the account's usage windows is used: none for a session
@@ -126,7 +140,8 @@ impl Limit {
     }
 }
 
-/// How a session's usage is paid for.
+/// How a session's usage is paid for, as the status-line helper works it
+/// out from what Claude Code reports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Billing {
     /// Covered by a subscription plan.
@@ -157,8 +172,29 @@ impl StatusInfo {
                 Some(protocol::BILLING_API) => Some(Billing::Api),
                 _ => None,
             },
+            auth: payload
+                .get("auth")
+                .and_then(Value::as_str)
+                .and_then(Auth::from_word),
+            subscribed_before: payload.get("subscribed_before").and_then(Value::as_bool)
+                == Some(true),
             rc: payload.get("rc").and_then(Value::as_bool),
             limits: Limit::list(payload),
+        }
+    }
+
+    /// What this report says of how the session is paid for.
+    pub fn report(&self) -> Report {
+        // Only someone signed in with a subscription is sent these two.
+        let windows = self
+            .limits
+            .iter()
+            .any(|limit| matches!(limit.name.as_str(), "five_hour" | "seven_day"));
+        Report {
+            auth: self.auth,
+            subscribed_before: self.subscribed_before,
+            inferred: self.billing,
+            windows,
         }
     }
 }
@@ -451,7 +487,7 @@ mod tests {
     #[test]
     fn reads_a_status_update() {
         let msg = br#"4
-{"hook_event_name":"StatusLine","session_id":"abc","session_name":"Fix it","model":"Fable 5.2","effort":"high","context":5.4,"cost":0.4122,"cache_left":3000,"dir":"/w","project":"~/w","billing":"credits","rc":true,"limits":[{"name":"seven_day","used":51.6,"resets_in":400000},{"name":"five_hour","used":20.0}]}"#;
+{"hook_event_name":"StatusLine","session_id":"abc","session_name":"Fix it","model":"Fable 5.2","effort":"high","context":5.4,"cost":0.4122,"cache_left":3000,"dir":"/w","project":"~/w","billing":"credits","auth":"claude.ai","rc":true,"limits":[{"name":"seven_day","used":51.6,"resets_in":400000},{"name":"five_hour","used":20.0}]}"#;
         let event = HookEvent::parse(msg).unwrap();
         assert_eq!(event.claude_session.as_deref(), Some("abc"));
         assert_eq!(
@@ -466,6 +502,8 @@ mod tests {
                 dir: Some("/w".into()),
                 project: Some("~/w".into()),
                 billing: Some(Billing::Credits),
+                auth: Some(Auth::Subscription),
+                subscribed_before: false,
                 rc: Some(true),
                 limits: vec![
                     Limit {
@@ -481,6 +519,80 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn how_a_session_is_signed_in_is_read_where_it_is_said() {
+        let status = |fields: &str| -> StatusInfo {
+            let msg = format!(r#"{{"hook_event_name":"StatusLine"{fields}}}"#);
+            let event = HookEvent::from_payload(1, msg.as_bytes()).unwrap();
+            event.status.unwrap()
+        };
+        assert_eq!(status(r#","auth":"api_key""#).auth, Some(Auth::Key));
+        assert_eq!(status(r#","auth":"api_key_helper""#).auth, Some(Auth::Key));
+        assert_eq!(status(r#","auth":"third_party""#).auth, Some(Auth::Cloud));
+        assert_eq!(status(r#","auth":"none""#).auth, Some(Auth::Nobody));
+        assert_eq!(
+            status(r#","auth":"key_declined""#).auth,
+            Some(Auth::KeyDeclined)
+        );
+        assert_eq!(
+            status(r#","auth":"oauth_token""#).auth,
+            Some(Auth::Subscription)
+        );
+        // An agent from before the asking says nothing of it, and what it
+        // does say is read as it always was.
+        let old = status(r#","billing":"api","cost":1.5"#);
+        assert_eq!((old.auth, old.billing), (None, Some(Billing::Api)));
+        assert_eq!(
+            old.report(),
+            Report {
+                inferred: Some(Billing::Api),
+                ..Report::default()
+            }
+        );
+        // A word from a newer version, or something that is no word: not
+        // known, which is not the same as an API key.
+        for odd in [
+            r#""sso""#,
+            r#""API_KEY""#,
+            "7",
+            "null",
+            "true",
+            r#"["api_key"]"#,
+        ] {
+            let read = status(&format!(r#","auth":{odd},"billing":"plan""#));
+            assert_eq!(read.auth, None, "{odd}");
+        }
+        // That it was on a subscription before is said outright or not
+        // at all.
+        let switched = status(r#","auth":"api_key","subscribed_before":true"#);
+        assert!(switched.subscribed_before && switched.report().subscribed_before);
+        for unsaid in [
+            "",
+            r#","subscribed_before":false"#,
+            r#","subscribed_before":"yes""#,
+        ] {
+            assert!(!status(&format!(r#","auth":"api_key"{unsaid}"#)).subscribed_before);
+        }
+        // The report carries a subscription's usage windows, or does not.
+        let windows = r#","limits":[{"name":"five_hour","used":20}]"#;
+        let shown = status(&format!(
+            r#","auth":"api_key","billing":"credits"{windows}"#
+        ));
+        assert_eq!(
+            shown.report(),
+            Report {
+                auth: Some(Auth::Key),
+                subscribed_before: false,
+                inferred: Some(Billing::Credits),
+                windows: true,
+            }
+        );
+        // (A spending limit is no such window: an API account may have one.)
+        let spend = r#","limits":[{"name":"spend_limit","used":3}]"#;
+        let other = status(&format!(r#","auth":"api_key","billing":"api"{spend}"#));
+        assert!(!other.report().windows);
     }
 
     #[test]

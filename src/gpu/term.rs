@@ -337,8 +337,7 @@ impl TermRenderer {
     }
 
     pub fn create_surface(&self, gpu: &Gpu, grid: Grid, transparent: bool) -> TermSurface {
-        let width = u32::from(grid.cols) * grid.cell_w + 2 * grid.pad;
-        let height = u32::from(grid.rows) * grid.cell_h + 2 * grid.pad;
+        let (width, height) = grid.pixel_size();
         let mips = (32 - width.max(height).leading_zeros()).clamp(1, MAX_MIPS);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("terminal"),
@@ -479,7 +478,7 @@ impl TermRenderer {
     fn build_row(&mut self, gpu: &Gpu, grid: Grid, y: u16, cells: Vec<Cell>) -> RowCache {
         let m = self.fonts.metrics();
         let (cw, ch) = (grid.cell_w as f32, grid.cell_h as f32);
-        let top = grid.pad as f32 + f32::from(y) * ch;
+        let top = (grid.pad + grid.top) as f32 + f32::from(y) * ch;
         let left = |x: u16| grid.pad as f32 + f32::from(x) * cw;
 
         let mut background: Vec<Instance> = Vec::new();
@@ -619,7 +618,7 @@ impl TermRenderer {
         let mut under_cursor = None;
         if let Some(cursor) = surface.cursor {
             let x = grid.pad as f32 + f32::from(cursor.x) * cw;
-            let y = grid.pad as f32 + f32::from(cursor.y) * ch;
+            let y = (grid.pad + grid.top) as f32 + f32::from(cursor.y) * ch;
             let s = m.stroke.max(2.0);
             let cell = surface
                 .rows

@@ -286,6 +286,9 @@ pub enum Change {
     /// Whether a session that starts waiting is told of while the app is
     /// not in front.
     Notify(bool),
+    /// Whether typing is held back from a session billed per token until
+    /// the user says to go on.
+    BillingGuard(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
 }
@@ -351,6 +354,9 @@ pub struct Config {
     /// Whether a session that starts waiting while the app is not in front
     /// is told of with a notification and counted on the Dock icon.
     pub notify: bool,
+    /// Whether typing into a session billed per token (an API key, a
+    /// cloud provider) is held back until the user says to go on.
+    pub billing_guard: bool,
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
@@ -444,6 +450,7 @@ impl Default for Config {
             pet: true,
             shepherd: false,
             notify: true,
+            billing_guard: true,
             same_plan: Vec::new(),
             font: None,
             font_size: None,
@@ -517,6 +524,10 @@ impl Config {
                 .get("notify")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.notify),
+            billing_guard: value
+                .get("billing_guard")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.billing_guard),
             same_plan: list("machines")
                 .iter()
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
@@ -657,6 +668,7 @@ impl Config {
             Change::Pet(on) => self.pet = *on,
             Change::Shepherd(on) => self.shepherd = *on,
             Change::Notify(on) => self.notify = *on,
+            Change::BillingGuard(on) => self.billing_guard = *on,
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -762,6 +774,10 @@ impl Config {
             }),
             Change::Notify(on) => edit_document(path, |document, _| {
                 document["notify"] = json!(on);
+                Ok(())
+            }),
+            Change::BillingGuard(on) => edit_document(path, |document, _| {
+                document["billing_guard"] = json!(on);
                 Ok(())
             }),
             // Kept in the machine's own entry, so that it goes where the
@@ -1392,6 +1408,9 @@ mod tests {
             Change::Notify(false),
             Change::Notify(true),
             Change::Notify(false),
+            Change::BillingGuard(false),
+            Change::BillingGuard(true),
+            Change::BillingGuard(false),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -1440,10 +1459,15 @@ mod tests {
         // It tells of sessions that wait unless told not to.
         assert!(!config.notify && Config::from_json(&json!({})).notify);
         assert!(Config::from_json(&json!({ "notify": "no" })).notify);
+        // Typing into a session billed per token is held back unless that
+        // is switched off.
+        assert!(!config.billing_guard && Config::from_json(&json!({})).billing_guard);
+        assert!(Config::from_json(&json!({ "billing_guard": 0 })).billing_guard);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
         assert_eq!(kept["shepherd"], true);
         assert_eq!(kept["notify"], false);
+        assert_eq!(kept["billing_guard"], false);
         // What else an entry held is still there after it was changed.
         assert_eq!(kept["machines"][0]["port"], 22);
         // And the file's own order of things is kept.

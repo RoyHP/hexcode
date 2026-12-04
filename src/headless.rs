@@ -299,6 +299,43 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     bail!("limits: no session {session}");
                 }
             }
+            "status" => {
+                // status:<session>:<field>=<value>,… has the session report
+                // a status line with those in it and nothing else, to put
+                // it in a state of billing: `auth` is how the helper says
+                // it is signed in (Claude Code's word for it, or the
+                // helper's `key_declined`), `subscribed_before=true` that
+                // it was on a subscription earlier, `billing` what the
+                // helper worked out (plan, credits or api), `cost` what the
+                // session has cost in dollars, and any other field a usage
+                // window with the percent of it used. Read as a report from
+                // the status-line helper is.
+                let (session, fields) = arg
+                    .split_once(':')
+                    .ok_or_else(|| anyhow!("status:<session>:<field>=<value>,…"))?;
+                let session = session.parse().context("status session")?;
+                let mut report = json!({ "hook_event_name": STATUS_EVENT });
+                let mut limits = Vec::new();
+                for field in fields.split(',').filter(|field| !field.is_empty()) {
+                    let (name, value) = field
+                        .split_once('=')
+                        .ok_or_else(|| anyhow!("status:<session>:<field>=<value>,…"))?;
+                    match name {
+                        "auth" | "billing" => report[name] = json!(value),
+                        "subscribed_before" => report[name] = json!(value == "true"),
+                        "cost" => report[name] = json!(value.parse::<f64>()?),
+                        window => {
+                            limits.push(json!({ "name": window, "used": value.parse::<f64>()? }));
+                        }
+                    }
+                }
+                if !limits.is_empty() {
+                    report["limits"] = json!(limits);
+                }
+                let event = HookEvent::from_payload(session, report.to_string().as_bytes())
+                    .ok_or_else(|| anyhow!("status '{arg}' is no report"))?;
+                workspace.apply_hook(&event);
+            }
             "activate" => workspace.activate(arg.parse()?),
             // drop:X,Y:PATH[|PATH...] drops files on the window at a point
             // (drop::PATH with no point: wherever the pointer is not

@@ -71,6 +71,14 @@ that.
 - **Labels that say something.** Each session shows its title, how full its
   context window is, its model and effort, and its cost when it is not
   covered by your plan.
+- **Says when a session is not on your plan.** A session that is not on
+  your Claude plan says so where it cannot be missed, on its preview and
+  above its terminal: one billed per token (an API key is in use, or the
+  subscription's login ended on that Mac and a key was there to fall back
+  on), one that has gone past the plan's limits onto paid credits, one
+  that is not signed in. What you type into a session billed per token is
+  held back until you say to go on.
+  [More in the guide](docs/guide.md#billing).
 - **Shows how much of your plan is used.** At the top right: the share of
   your Claude subscription's five-hour and weekly limits used so far, for
   your Mac and for each remote Mac (which may be on another account, or

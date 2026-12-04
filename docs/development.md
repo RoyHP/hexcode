@@ -87,6 +87,32 @@ yourself, from a usage window being used up instead), remote control from
 the notices
 Claude Code writes into the conversation's transcript.
 
+How a session is signed in Claude Code does say, when asked: the helper
+runs `claude auth status` in its own environment (the session's), for the
+first status line of a session and every three minutes after that, and
+keeps the answer in a small file between runs (see `signed_in` in
+`src/protocol.rs`). It is run in a process group of its own and given two
+seconds: whatever it leaves running is ended with it. Only the kind of
+sign-in is kept and sent on. An API key in the environment is reported by
+Claude Code whether or not it uses it, so for such a key the helper looks
+in Claude Code's settings file for the note of keys the user declined
+(`auth_said`), and says so instead.
+
+The app puts that together with what was worked out, in one place
+(`Ledger::take` in `src/billing.rs`), which is also where the guard on
+typing into a session billed per token is (`Guard`). Every way a session
+has of sending its program what the user does takes a `Leave`, which only
+the guard gives out. What is said above a session's terminal has rows of
+the window to itself: the session's grid is that many rows shorter and
+begins that much lower in its texture (`Grid::with_clear_rows`).
+
+Run offscreen, the app sets `HEXCODE_NO_SIGN_IN_CHECK` in its own
+environment, which everything it starts is given, and a helper that finds
+it there asks nothing. That covers sessions on this Mac, and those reached
+through a stand-in for `ssh` that runs the agent here, as the scripts
+have. A session started offscreen on a real other Mac is not told: it is
+a real session there, and its helper asks as any other does.
+
 A session can outlive the build of the app that started it, so on another
 machine its hooks run the agent through a link of the session's own
 (`hexcode-agent-helper-<id>` beside the session's other files). Whichever
@@ -112,6 +138,7 @@ yourself still runs and shows as before. Sessions that are not Claude
 | `src/launcher.rs`, `src/picker.rs`, `src/machines.rs`, `src/browser.rs` | The new-session panel; the prompt picker; the machines view; the browser of past conversations |
 | `src/config.rs`, `src/dirs.rs`, `src/history.rs` | The config file; finding recent directories and repositories; reading Claude Code's past conversations |
 | `src/state.rs` | The open sessions, remembered between runs |
+| `src/billing.rs` | What a session is billed as, what is said of it, and the guard on typing into one billed per token |
 | `src/usage.rs` | How much of each machine's subscription is used, and the readout of it |
 | `src/update.rs` | Finding, checking and installing newer versions of the app |
 | `packaging/`, `scripts/` | The app bundle: name and identifier, icon, Info.plist, entitlements; building, signing, notarizing and publishing it |

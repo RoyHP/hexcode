@@ -157,7 +157,106 @@ and effort. Two marks appear only when they apply:
 - **The cost so far on a red chip** when the session is not covered by a
   subscription plan: `credits` when a subscription has run into paid usage
   credits, `API` when it is billed per token (an API key or a cloud
-  provider). A session within its plan shows no cost at all.
+  provider). A session within its plan shows no cost at all. A session
+  nobody is signed in to says `not signed in` on an amber chip.
+
+A session in any of those states says so in larger letters too: see
+[Billing](#billing).
+
+## Billing
+
+Claude Code can end up paying for a session in a way you did not mean. A
+Mac whose subscription login has ended falls back on an API key if it finds
+one. And an API key in a session's environment (`ANTHROPIC_API_KEY`) is
+used in place of the subscription once you have told Claude Code that it
+may use it. Either way every token is then billed. So a session that is
+not within your Claude plan is marked where it cannot be missed:
+
+- **Billed per token** (an API key, a key fetched by a helper, or a cloud
+  provider such as Bedrock or Vertex): a red band across the top of its
+  preview in the stack, `billed per token`, and a red line above its
+  terminal: `Billed per token: this session is using an API key, not your
+  Claude plan.`
+- **On paid credits** (a subscription past its plan's limits): the same in
+  violet, `on paid credits`, and above the terminal `On paid credits: this
+  session is past your plan's limits. If credits are off for the account,
+  it will not answer until the limits reset.` With usage credits switched
+  on for the account the session carries on and they are spent; with them
+  switched off it spends nothing and stops answering until a limit resets.
+- **Not signed in**: the same in amber, `not signed in`, and above the
+  terminal `Not signed in: run /login in this session.`
+- **Not on your plan, it seems**: in red, `not on your plan?`, and above
+  the terminal `This session does not seem to be on your Claude plan: it
+  may be billed per token.` This is a guess, made when Claude Code could
+  not be asked how it is signed in (see below), and it is worded as one.
+
+For a session on another Mac the line names the Mac (`Billed per token on
+mini: …`). A narrow window or a small preview says it in fewer words, and
+a preview too small for any has the band alone, in its colour. The line
+has a row of the window to itself (two where it takes two lines): the
+terminal is that much shorter while the line is there, so nothing the
+program draws is under it. The chip in the session's label, with the cost,
+is there as before.
+
+**Typing into a session billed per token is held back.** Over the middle
+of its window is a box that says so, and nothing you do there reaches the
+program: not keys, not text from an input method, not a paste, not a
+dropped file's path, not a saved prompt, not a click or the wheel that the
+program would have been told of. Two keys do pass, Escape and Ctrl+C, so
+that work already under way there can always be stopped. (Shortcuts with
+Cmd work as ever: other sessions, closing this one, the settings, find.
+Text can be selected and copied, links opened, and the wheel scrolls the
+terminal's own scrollback.) The box's edge lights up when something was
+held back, so that it is plain why nothing happened. To go on, press
+**Cmd+Return** or click **Type here anyway**: a key pressed by itself
+never does it, so it cannot happen to someone typing without looking.
+
+Saying so is for that session, for as long as it stays billed per token.
+If it goes back to the plan and is later billed per token again, you are
+asked again; so you are after HexCode restarts. Only a session that Claude
+Code itself says is billed per token is held back. One on paid credits,
+one not signed in and one that only seems to be off the plan are marked
+and nothing more: credits may be switched on to be used, `/login` has to
+be typed, and a guess may be wrong. "Billing check" in the settings
+(Cmd+,) turns the holding back off, for someone who means to use an API
+key; the marks stay.
+
+What is held back is what goes through HexCode. A session with Remote
+Control on can still be sent things from claude.ai or the phone app:
+those go to Claude Code directly, and HexCode neither sees nor stops them.
+
+How HexCode knows: it asks Claude Code how it is signed in (`claude auth
+status`), from inside the session, so with the session's own environment,
+when the session starts and every three minutes after that. Of the answer
+only the kind of sign-in is passed on, never the account. That is put
+together with what Claude Code reports with each answer, of which the
+usage of a subscription (the figures of [Plan usage](#plan-usage)) is the
+part that tells:
+
+- Signed in with a subscription: on the plan. Whether it is within the
+  plan or on credits Claude Code does not say; that is worked out from
+  its reports, and so known only once the session has had an answer.
+- An API key or a cloud provider, in a session that was signed in with a
+  subscription earlier: billed per token. It changed part way, and what
+  its reports still show of the subscription is old.
+- An API key or a cloud provider from the start: billed per token, until
+  a report shows a subscription's usage. Then the session is on the plan
+  after all, and stays so.
+- An API key in the environment that you have told Claude Code not to
+  use: nothing is said about it. Claude Code reports such a key whether
+  or not it uses it, and keeps a note of the keys you declined; HexCode
+  reads that note, so a key you keep about for other tools brings no
+  warning. Until the session has had an answer that shows the
+  subscription, nothing is known of it and nothing is marked.
+- Nobody signed in: that, if Claude Code says so outright.
+
+If Claude Code cannot be asked (the `claude` program is not found where
+the session would find it, or it does not answer within two seconds), all
+there is to go on is the reports, as it was before any of this: a session
+with no sign of a subscription in them is then marked as seeming not to
+be on the plan, after its first answer, and is never held back. That is
+also how it is for a session on another Mac started by an older version of
+HexCode, until this version has joined it.
 
 ## Plan usage
 
@@ -520,6 +619,15 @@ that desktop session. This matters because Claude Code keeps its login in the
 Keychain, which an SSH session cannot read; no password or extra login is
 needed.
 
+If the login on the other Mac ends (its sessions say `Not signed in`, or
+`Billed per token` if there is an API key for Claude Code to fall back on:
+see [Billing](#billing)), it can be put right from here. Type `/login` in a
+HexCode session on that Mac. Claude Code shows a link to open in a browser:
+press `c` to copy it, and open it in a browser on your own Mac. Sign in
+there, and paste the code the browser shows back into the session. The
+session runs in the other Mac's desktop login, so the login is kept where
+it would be if you had sat at that Mac to do it.
+
 Cmd+M (or the "machines" tag) lists the saved machines: whether each can be
 reached, what it runs, how many sessions are running there, and whether its
 agent matches this build of the app, with a button to install or update it.
@@ -576,6 +684,7 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+F | Find in the terminal (see [Search](#search)) |
 | Cmd+G / Cmd+Shift+G | Go to the match before / after |
 | Cmd+E | Find the selected text |
+| Cmd+Return | Type into a session billed per token (see [Billing](#billing)) |
 
 ## Updates
 
@@ -634,6 +743,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "repo_roots": ["~/repos"],
   "favorites": ["~/repos/app", { "machine": "mini", "dir": "~/repos/site" }],
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
+  "billing_guard": true,
   "notify": true,
   "snow": true,
   "pet": true,
@@ -683,7 +793,9 @@ Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
-know. "Notifications" turns on and off the notification and the Dock count
+know. "Billing check" turns on and off the holding back of what you type
+into a session billed per token (`billing_guard` in the file; see
+[Billing](#billing)). "Notifications" turns on and off the notification and the Dock count
 for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Snow" turns on and off the few pixel flakes that fall behind the
 windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off, and

@@ -34,6 +34,7 @@ pub use libghostty_vt::key::{Action as KeyAction, Key, Mods};
 pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton};
 
 use crate::{
+    billing::Leave,
     links::{self, Link, Span},
     protocol::Size,
     pty::{Pty, SpawnSpec, Waker},
@@ -142,6 +143,10 @@ pub struct Grid {
     pub cell_h: u32,
     /// Blank border around the grid inside the terminal's texture.
     pub pad: u32,
+    /// Pixels kept clear above the first row, besides the border: room
+    /// for a line about the session, which must not lie over anything its
+    /// program draws.
+    pub top: u32,
 }
 
 impl Grid {
@@ -155,7 +160,38 @@ impl Grid {
             cell_w,
             cell_h,
             pad,
+            top: 0,
         }
+    }
+
+    /// The same grid with its first `rows` rows given up and kept clear:
+    /// the terminal has that many fewer rows, and begins that much lower
+    /// in a texture of the same size. (It keeps a row, whatever is asked.)
+    pub fn with_clear_rows(self, rows: u16) -> Self {
+        let rows = rows.min(self.rows.saturating_sub(1));
+        Self {
+            rows: self.rows - rows,
+            top: self.top + u32::from(rows) * self.cell_h,
+            ..self
+        }
+    }
+
+    /// How large the terminal's texture is, in pixels.
+    pub fn pixel_size(&self) -> (u32, u32) {
+        (
+            u32::from(self.cols) * self.cell_w + 2 * self.pad,
+            u32::from(self.rows) * self.cell_h + 2 * self.pad + self.top,
+        )
+    }
+
+    /// The column and row a point in the terminal's texture is in. Either
+    /// may be outside the grid: the point is on the border, or on what is
+    /// kept clear above the first row.
+    pub fn cell_of(&self, x: f32, y: f32) -> (f32, f32) {
+        (
+            ((x - self.pad as f32) / self.cell_w as f32).floor(),
+            ((y - (self.pad + self.top) as f32) / self.cell_h as f32).floor(),
+        )
     }
 
     /// The size as sent to a remote session.
@@ -977,7 +1013,9 @@ impl Session {
         self.needs_frame = true;
     }
 
-    pub fn key(&mut self, input: &KeyInput) {
+    /// A key for the program. Like every way of sending the program what
+    /// the user does, it takes leave to (see [`Leave`]).
+    pub fn key(&mut self, input: &KeyInput, _leave: Leave) {
         self.key_enc.set_options_from_terminal(&self.term);
         self.key_enc.set_macos_option_as_alt(if self.option_as_alt {
             key::OptionAsAlt::True
@@ -1015,7 +1053,7 @@ impl Session {
     }
 
     /// Committed text from an input method.
-    pub fn text(&mut self, text: &str) {
+    pub fn text(&mut self, text: &str, _leave: Leave) {
         self.clear_selection();
         self.scroll_to_bottom();
         self.backend.write(text.as_bytes());
@@ -1023,21 +1061,21 @@ impl Session {
 
     /// Put text at the program's cursor without any chance of submitting
     /// it: used for canned prompts, where Enter stays with the user.
-    pub fn insert(&mut self, text: &str) {
+    pub fn insert(&mut self, text: &str, leave: Leave) {
         if self.mode(Mode::BRACKETED_PASTE) {
             // The program takes a paste as text, line breaks and all.
-            self.paste(text);
+            self.paste(text, leave);
         } else {
             // Without that, a line break would arrive as Enter.
             let flat: String = text
                 .chars()
                 .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
                 .collect();
-            self.paste(flat.trim_end());
+            self.paste(flat.trim_end(), leave);
         }
     }
 
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str, _leave: Leave) {
         if text.is_empty() {
             return;
         }
@@ -1065,12 +1103,13 @@ impl Session {
 
     fn encoder_size(&self) -> mouse::EncoderSize {
         let g = self.grid;
+        let (screen_width, screen_height) = g.pixel_size();
         mouse::EncoderSize {
-            screen_width: u32::from(g.cols) * g.cell_w + 2 * g.pad,
-            screen_height: u32::from(g.rows) * g.cell_h + 2 * g.pad,
+            screen_width,
+            screen_height,
             cell_width: g.cell_w,
             cell_height: g.cell_h,
-            padding_top: g.pad,
+            padding_top: g.pad + g.top,
             padding_bottom: g.pad,
             padding_right: g.pad,
             padding_left: g.pad,
@@ -1104,8 +1143,7 @@ impl Session {
     /// The grid cell under a point in the terminal's texture.
     fn cell_at(&self, x: f32, y: f32) -> PointCoordinate {
         let g = self.grid;
-        let col = ((x - g.pad as f32) / g.cell_w as f32).floor();
-        let row = ((y - g.pad as f32) / g.cell_h as f32).floor();
+        let (col, row) = g.cell_of(x, y);
         PointCoordinate {
             x: col.clamp(0.0, f32::from(g.cols - 1)) as u16,
             y: row.clamp(0.0, f32::from(g.rows - 1)) as u32,
@@ -1148,7 +1186,7 @@ impl Session {
             columns: u32::from(g.cols),
             cell_width: g.cell_w,
             padding_left: g.pad,
-            screen_height: u32::from(g.rows) * g.cell_h + 2 * g.pad,
+            screen_height: g.pixel_size().1,
         };
         let result = (|| {
             let cell = self.term.grid_ref(Point::Viewport(at))?;
@@ -1218,8 +1256,7 @@ impl Session {
     /// is on a cell at all (the border around the grid is not).
     fn cell_under(&self, x: f32, y: f32) -> Option<(u16, u16)> {
         let g = self.grid;
-        let col = ((x - g.pad as f32) / g.cell_w as f32).floor();
-        let row = ((y - g.pad as f32) / g.cell_h as f32).floor();
+        let (col, row) = g.cell_of(x, y);
         let inside = col >= 0.0 && row >= 0.0 && col < f32::from(g.cols) && row < f32::from(g.rows);
         inside.then_some((col as u16, row as u16))
     }
@@ -1446,14 +1483,15 @@ impl Session {
     }
 
     /// Forward a mouse event. Returns false if the program is not tracking
-    /// the mouse, in which case the event is ours to interpret.
-    pub fn mouse(&mut self, input: MouseInput) -> bool {
+    /// the mouse, in which case the event is ours to interpret; and so it
+    /// is with no leave to send the program anything.
+    pub fn mouse(&mut self, input: MouseInput, leave: Option<Leave>) -> bool {
         // A release always ends a press, even if the program stopped
-        // tracking the mouse in between.
+        // tracking the mouse in between, or is no longer to be told.
         if input.action == MouseAction::Release {
             self.buttons_down = self.buttons_down.saturating_sub(1);
         }
-        if !self.wants_mouse() {
+        if !self.wants_mouse() || leave.is_none() {
             return false;
         }
         if input.action == MouseAction::Press {
@@ -1463,12 +1501,20 @@ impl Session {
         true
     }
 
-    /// Scroll by whole lines; positive is towards the bottom.
-    pub fn scroll(&mut self, lines: i32, x: f32, y: f32, mods: Mods) {
+    /// Scroll by whole lines; positive is towards the bottom. A program
+    /// that follows the mouse, or fills the screen, does the scrolling
+    /// itself and is told of the wheel. With no leave to send it anything
+    /// it is told nothing, and only what the terminal itself keeps of the
+    /// past is scrolled.
+    pub fn scroll(&mut self, lines: i32, x: f32, y: f32, mods: Mods, leave: Option<Leave>) {
         if lines == 0 {
             return;
         }
-        if self.wants_mouse() {
+        if leave.is_none() {
+            self.term
+                .scroll_viewport(ScrollViewport::Delta(lines as isize));
+            self.needs_frame = true;
+        } else if self.wants_mouse() {
             let button = if lines < 0 {
                 MouseButton::Four
             } else {
@@ -2148,6 +2194,42 @@ mod tests {
         term
     }
 
+    #[test]
+    fn rows_kept_clear_above_a_terminal_come_off_its_grid_and_not_its_size() {
+        let whole = Grid::fit(1000, 500, 8, 16, 6);
+        assert_eq!((whole.cols, whole.rows, whole.top), (123, 30, 0));
+        let size = whole.pixel_size();
+        assert_eq!(size, (123 * 8 + 12, 30 * 16 + 12));
+        // A row or two given up: as many fewer, in a texture just as
+        // large, and the first row that much lower.
+        for clear in [1u16, 2] {
+            let less = whole.with_clear_rows(clear);
+            assert_eq!(less.rows, 30 - clear);
+            assert_eq!(less.top, u32::from(clear) * 16);
+            assert_eq!(less.pixel_size(), size);
+            assert_eq!(
+                (less.cols, less.cell_w, less.cell_h, less.pad),
+                (123, 8, 16, 6)
+            );
+            // A point is in the row it was in, counted from the new first.
+            let y = 6.0 + 16.0 * 5.0 + 3.0;
+            assert_eq!(whole.cell_of(30.0, y), (3.0, 5.0));
+            assert_eq!(less.cell_of(30.0, y), (3.0, 5.0 - f32::from(clear)));
+            // What is kept clear is no row of the terminal's, and nor is
+            // the border.
+            assert!(less.cell_of(30.0, 6.0 + 1.0).1 < 0.0);
+            assert_eq!(less.cell_of(30.0, 6.0 + f32::from(clear) * 16.0).1, 0.0);
+            assert!(less.cell_of(2.0, y).0 < 0.0);
+            assert_eq!(less.pty_size().rows, 30 - clear);
+        }
+        assert_eq!(whole.with_clear_rows(0), whole);
+        // However many are asked for, a row is left.
+        let least = whole.with_clear_rows(500);
+        assert_eq!((least.rows, least.pixel_size()), (1, size));
+        let one = Grid::fit(100, 20, 8, 16, 0);
+        assert_eq!(one.with_clear_rows(1), one);
+    }
+
     fn grid(cols: u16, rows: u16) -> Grid {
         Grid {
             cols,
@@ -2155,6 +2237,7 @@ mod tests {
             cell_w: 8,
             cell_h: 16,
             pad: 0,
+            top: 0,
         }
     }
 

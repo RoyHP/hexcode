@@ -35,6 +35,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | A6 | Linux machines | planned | The agent that keeps remote sessions running is built for Apple silicon Macs only. |
 | A7 | More than two windows at once | planned | A grid of four, say. |
 | A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.6.1 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
+| A9 | A session not on the Claude plan cannot be missed | done, in 0.6.2 | A session billed per token (an API key, a cloud provider), on paid credits or not signed in says so above its terminal and on its preview. Typing into one billed per token is held back until you say to go on. |
 
 ## Decided against
 

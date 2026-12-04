@@ -2,6 +2,7 @@
 
 mod agent;
 mod app;
+mod billing;
 mod browser;
 mod config;
 mod dirs;
@@ -108,6 +109,7 @@ Testing (no window):
                        scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
+                       status:ID:FIELD=VALUE,... |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
                        frames:MS | window:unfocused|focused|hidden|shown |
@@ -142,6 +144,15 @@ fn main() -> Result<()> {
             }
         }
         return Ok(());
+    }
+
+    // Offscreen, for tests: the sessions started from here must not have
+    // Claude Code asked how it is really signed in. Their helpers are told
+    // through the environment, which everything started from here is given.
+    if args.iter().any(|arg| arg == "--headless") {
+        // SAFETY: nothing else is running yet to read the environment
+        // while it is changed.
+        unsafe { std::env::set_var(protocol::AUTH_UNASKED, "1") };
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
