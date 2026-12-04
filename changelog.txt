@@ -4,7 +4,7 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
-0.5.5 (2026-12-04)
+0.6.1 (2026-12-04)
   - New: notifications. While HexCode is not in front, a session that finishes, or stops to ask you something, is told of with a notification that names the session (and the Mac it is on, and the conversation), and the Dock icon counts the sessions waiting that you have not come back to. Click a notification to go straight to that session. Coming back to HexCode clears them, as does a session that carries on without you. macOS asks once whether HexCode may send notifications; "Notifications" in Settings (Cmd+,) turns it all off. There is no sound.
   - New: the German Shepherd has things of its own to say. As a dog it keeps watch, counts the sessions as its flock, thinks about sticks, and now and then just barks; Pixel keeps its own lines.
   - Changed: an update that is ready waits while sessions you have been notified of are still waiting for you, and goes in once you are back.

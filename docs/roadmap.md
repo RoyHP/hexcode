@@ -27,14 +27,14 @@ version it is meant for, not yet released), *done* (in the version named).
 
 | | Feature | Status | Notes |
 | --- | --- | --- | --- |
-| A1 | Notifications and a Dock badge | done, in 0.5.5 | A notification when a session finishes or asks something while the app is not in front, and a count of them on the Dock icon. A click on one goes to that session. |
+| A1 | Notifications and a Dock badge | done, in 0.6.1 | A notification when a session finishes or asks something while the app is not in front, and a count of them on the Dock icon. A click on one goes to that session. |
 | A2 | Font and size in the settings panel | planned | They are in the config file today. |
 | A3 | Reopen a closed session | planned | Cmd+Shift+T. Closing a session ends it for good today. |
 | A4 | Quick switcher | planned | Type a few letters of a project or a title to go to that session. |
 | A5 | Git branch on a session's label | planned | To tell worktrees and branches apart. |
 | A6 | Linux machines | planned | The agent that keeps remote sessions running is built for Apple silicon Macs only. |
 | A7 | More than two windows at once | planned | A grid of four, say. |
-| A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.5.5 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
+| A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.6.1 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
 
 ## Decided against
 
