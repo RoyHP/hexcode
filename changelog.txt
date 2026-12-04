@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.6.3 (2026-12-04)
+  - New: an eighth saved prompt to start from (Cmd+P), "Adversarial review": when the work is done, have a subagent look for what is wrong with it, then check and fix what it finds and report. It is added to your prompts once; change it or delete it as you like.
+  - New: a web address written the short way, beginning www. (www.example.org), is a link to click, opened over https. Pointing at it shows the full address it opens.
+
 0.6.2 (2026-12-04)
   - New: a session that is not on your Claude plan cannot be missed. One billed per token (an API key, a cloud provider), on paid credits, or not signed in says so in a band above its terminal and on its preview in the stack, naming the Mac if it is another one. HexCode now asks Claude Code how each session is signed in when it starts and every few minutes after, so it knows before the first prompt, and notices a session that changes part way.
   - New: typing is held back in a session billed per token until you say so, with Cmd+Return or a click on "Type here anyway": keys, paste, dropped files, saved prompts and clicks stay out of it until then, so nothing is spent by accident. Escape and Ctrl+C always pass, to stop what is running. It asks once for a session, and again if the session goes back to the plan and leaves it. A session on paid credits or not signed in is marked but not held; one only guessed to be off the plan is marked and never held. "Billing check" in Settings (Cmd+,) turns the holding back off. Answers given from a phone with Remote Control are not held back. Sessions already running on another Mac get all this once they are restarted.
