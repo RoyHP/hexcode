@@ -756,8 +756,8 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplk.kk.",
         ".....klltddeeddtllkkkdsk",
         "....kkkkkdeddedkkkkkddtk",
-        "...klllllkdeedk.klllllk.",
-        "...kkkkkkkkkkk..kkkkkkk.",
+        "...klllllkdeedkkklllllk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 24: asleep, breath in, z's step 2
     [
@@ -783,8 +783,8 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplk.kk.",
         ".....klltddeeddtllkkkdsk",
         "....kkkkkdeddedkkkkkddtk",
-        "...klllllkdeedk.klllllk.",
-        "...kkkkkkkkkkk..kkkkkkk.",
+        "...klllllkdeedkkklllllk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 25: asleep, breath in, z's step 3
     [
@@ -810,8 +810,8 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplk.kk.",
         ".....klltddeeddtllkkkdsk",
         "....kkkkkdeddedkkkkkddtk",
-        "...klllllkdeedk.klllllk.",
-        "...kkkkkkkkkkk..kkkkkkk.",
+        "...klllllkdeedkkklllllk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 26: asleep, breath out, z's step 4
     [
@@ -838,7 +838,7 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplkkdsk",
         "....kklltddeeddtllkkddtk",
         "...kllllldeddedkklllllk.",
-        "...kkkkkkkkkkkk.kkkkkkk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 27: asleep, breath out, z's step 5
     [
@@ -865,7 +865,7 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplkkdsk",
         "....kklltddeeddtllkkddtk",
         "...kllllldeddedkklllllk.",
-        "...kkkkkkkkkkkk.kkkkkkk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 28: asleep, breath out, z's step 6
     [
@@ -892,7 +892,7 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplkkdsk",
         "....kklltddeeddtllkkddtk",
         "...kllllldeddedkklllllk.",
-        "...kkkkkkkkkkkk.kkkkkkk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 29: nodding off, no z yet
     [
@@ -918,8 +918,8 @@ pub const FRAMES: &[Frame] = &[
         "....klpptdeeeedtpplk.kk.",
         ".....klltddeeddtllkkkdsk",
         "....kkkkkdeddedkkkkkddtk",
-        "...klllllkdeedk.klllllk.",
-        "...kkkkkkkkkkk..kkkkkkk.",
+        "...klllllkdeedkkklllllk.",
+        "...kkkkkkkkkkkkkkkkkkkk.",
     ],
     // 30: petted: delighted
     [
@@ -1101,10 +1101,10 @@ pub const FRAMES: &[Frame] = &[
         "....kdddllddddlldddk....",
         "....ktttwetddtwetttk....",
         "....kttteetddteetttk....",
-        "....klltkktddteetllk....",
-        "....klpkllkeeedtpplk.kk.",
+        "....kllteetddteetllk....",
+        "....klppkkeeeedtpplk.kk.",
         ".....klkllkeedkkllkkkdsk",
-        ".....kkkkkkkkkllkkkkkddk",
+        ".....kkkllkkkkllkkkkkddk",
         ".....kkggggggggggkkkddtk",
         ".....kkgggggnggggkkddtk.",
         "......kggggggggggkddtk..",
@@ -1128,10 +1128,10 @@ pub const FRAMES: &[Frame] = &[
         "....kdddllddddlldddk....",
         "....ktttwetddtwetttk....",
         "....kttteetddteetttk....",
-        "....kllteetddtkktllk....",
-        "....klpptdeeekllkplk.kk.",
+        "....kllteetddteetllk....",
+        "....klpptdeeeekkpplk.kk.",
         ".....kllkkdeekllklkkkdsk",
-        ".....kkkllkkkkkkkkkkkddk",
+        ".....kkkllkkkkllkkkkkddk",
         ".....kkggggggggggkkkddtk",
         ".....kkgggggnggggkkddtk.",
         "......kggggggggggkddtk..",
