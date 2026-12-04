@@ -5,13 +5,9 @@ here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
 0.5.4 (2026-12-04)
-  - Fixed: in Settings, the pet's hat was cut off at the top of its frame when it hopped. Its whole picture is shown now.
-  - Fixed: the pet's looks in Settings stop moving while the window is covered or minimized, as the snow and the pet itself do, and no longer keep the app busy then.
-  - Changed: two small touches to the German Shepherd. Asleep, there is no gap under its chin; at its laptop, its paws tap without covering its eyes.
-
-0.5.3 (2026-12-04)
-  - New: Settings (Cmd+,) shows the pet's two looks side by side, Pixel and the German Shepherd, each moving as it does in the window. Click one to choose it, or go to it with the arrow keys and press Enter. The one chosen has a green frame and a tick. This takes the place of the "German Shepherd" on/off row; what you had chosen is kept.
+  - New: Settings (Cmd+,) shows the pet's two looks side by side, Pixel and the German Shepherd, each moving through a round of what it does. Click one to choose it, or go to it with the arrow keys and press Enter. The one chosen has a green frame and a tick. This takes the place of the "German Shepherd" on/off row; what you had chosen is kept.
   - Changed: the German Shepherd is drawn anew. It faces you now, as Pixel does: pointed ears, a tan face with a dark mask, and its tail at its side. It is close to Pixel's size, so it is shown however small the text is set.
+  - There is no 0.5.3: it was never built, and what it was to bring is here.
 
 0.5.2 (2026-12-03)
   - New: Pixel can be a small German Shepherd. Turn on "German Shepherd" in Settings (Cmd+,), under "Pet", and Pixel becomes a black and tan pup with its ears up and a tail that wags. It is the same pet: it breathes, blinks, walks, naps, cheers, works at its laptop and says its lines just as before (less the few about having six sides and two feet), keeps its moods when you switch, and wears the red hat in November, December and January. Turn the setting off to have Pixel back as it was.
