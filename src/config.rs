@@ -24,7 +24,7 @@ pub struct Prompt {
 /// has the number of the lot it came in with, and the file notes the last
 /// lot it was given (`suggested_prompts`), so that one taken out stays out
 /// and a later version can bring more without bringing these again.
-const SUGGESTED: [(u64, &str, &str); 7] = [
+const SUGGESTED: [(u64, &str, &str); 8] = [
     (
         1,
         "Interview first",
@@ -84,6 +84,16 @@ const SUGGESTED: [(u64, &str, &str); 7] = [
          Read the actual changes first (the diff, if this is a git repo), then cover \
          what changed and why, the order to read it in, which parts deserve the closest \
          look, and what behaves differently now. Keep it short.",
+    ),
+    (
+        2,
+        "Adversarial review",
+        "When your implementation is complete (or now, if it already is), have a \
+         subagent adversarially review it. Give it the change and how to run and check \
+         it, not your conclusions, and ask it to find what is wrong, risky, untested or \
+         misleading, with evidence for each finding, without editing anything. Then \
+         check each finding yourself, fix the real ones, verify the fixes, and tell me \
+         what it found and what you did about each.",
     ),
 ];
 
@@ -1173,7 +1183,8 @@ mod tests {
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["theme"], "dark");
         assert_eq!(saved["machines"][0]["name"], "mini");
-        assert_eq!(saved[SUGGESTED_KEY], 1);
+        let latest = SUGGESTED.iter().map(|(lot, ..)| *lot).max().unwrap();
+        assert_eq!(saved[SUGGESTED_KEY], latest);
         let (config, _) = Config::load(&path);
         assert_eq!(config.prompts.len(), 2 + SUGGESTED.len() - 1);
         assert_eq!(config.prompts[0].name, "Mine");
@@ -1188,9 +1199,29 @@ mod tests {
         );
         // No prompts at all in it, and none wanted: still given once, and
         // an emptied list stays empty.
-        fs::write(&path, r#"{"prompts":[],"suggested_prompts":1}"#).unwrap();
+        let emptied = format!(r#"{{"prompts":[],"suggested_prompts":{latest}}}"#);
+        fs::write(&path, &emptied).unwrap();
         assert!(!Config::suggest_prompts(&path).unwrap());
         assert!(names(&path).is_empty());
+        // One that had the first lot, and took some of it out, is given
+        // what has come since and nothing of what it had: once.
+        fs::write(
+            &path,
+            r#"{"prompts":[{"name":"Root cause","text":"mine"}],"suggested_prompts":1}"#,
+        )
+        .unwrap();
+        assert!(Config::suggest_prompts(&path).unwrap());
+        let later: Vec<&str> = SUGGESTED
+            .iter()
+            .filter(|(lot, ..)| *lot > 1)
+            .map(|(_, name, _)| *name)
+            .collect();
+        assert!(later.contains(&"Adversarial review"));
+        let mut expected = vec!["Root cause"];
+        expected.extend(&later);
+        assert_eq!(names(&path), expected);
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        assert_eq!(names(&path), expected);
         // A file with a mistake in it, or that is not settings at all, is
         // not touched.
         for broken in [r#"{"prompts": ["#, "[1, 2]", ""] {
@@ -1201,10 +1232,15 @@ mod tests {
         // The note of it written some other way still says it has had
         // them, and one that cannot be made out is taken to: nothing
         // that was taken out comes back.
+        let (decimal, quoted, power) = (
+            format!("{latest}.0"),
+            format!("\"{latest}\""),
+            format!("{latest}e0"),
+        );
         for noted in [
-            "1.0",
-            "\"1\"",
-            "1e0",
+            decimal.as_str(),
+            quoted.as_str(),
+            power.as_str(),
             "null",
             "true",
             "-1",

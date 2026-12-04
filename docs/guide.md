@@ -643,8 +643,9 @@ prompts. Choosing one types it into the active session without pressing
 Enter, so it can be added to what you are already writing. Type to search;
 "+ new prompt" saves another.
 
-HexCode gives you seven to start with, put among your own the first time
-it runs. Each is something Claude Code has no command of its own for:
+HexCode gives you eight to start with, put among your own the first time
+it runs (one that a later version brings is added once, when that version
+first runs). Each is something Claude Code has no command of its own for:
 
 | Prompt | What it asks of Claude |
 | --- | --- |
@@ -655,6 +656,7 @@ it runs. Each is something Claude Code has no command of its own for:
 | Evidence it works | List what was run, with the commands and their output, and say what could not be checked. |
 | Check request | Go through what you asked for point by point, and list what was changed or decided unasked. |
 | Walk me through | Explain the change as a reviewer needs it: what, why, and where to look hardest. |
+| Adversarial review | Once the work is done, have a subagent look for what is wrong with it, then check and fix what it finds and report. |
 
 (For a plan before any change, a review of the changes, a tidy-up or a
 summary of where things stand, Claude Code has its own: plan mode on
