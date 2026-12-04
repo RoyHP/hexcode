@@ -78,8 +78,8 @@ that.
   [More in the guide](docs/guide.md#plan-usage).
 - **A small pet.** Pixel, a pixel creature above the stack, breathes,
   naps when you are away, cheers when a session finishes, and now and then
-  says a short line. Settings can turn it into a small German Shepherd,
-  or turn it off.
+  says a short line. In the settings you can pick its other look, a
+  small German Shepherd, or turn it off.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session. Seven come with the app to start from (interview me first,
   find the root cause, step back, show the evidence it works, and others:

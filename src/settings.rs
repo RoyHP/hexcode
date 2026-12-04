@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use crate::{
     config::{Change, Config, Favorite, Prompt, machine_problem},
     launcher::{fit_head, fit_tail},
+    pet::{self, Skin},
     remote::Machine,
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Key, KeyAction, KeyInput, Mods, UnderlineStyle,
@@ -35,6 +36,20 @@ const REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
 const FOCUS_BG: [u8; 3] = [0x33, 0x3a, 0x48];
 const HOVER_BG: [u8; 3] = [0x27, 0x2c, 0x37];
 const FIELD_BG: [u8; 3] = [0x12, 0x14, 0x19];
+/// The frame round a look that is not the one chosen.
+const EDGE: [u8; 3] = [0x3d, 0x44, 0x53];
+
+/// The pet's looks, each shown in a frame of its own: where the first
+/// frame starts, how wide one is (its picture, two cells clear each side,
+/// and its edges), and how far it is from one to the next.
+const LOOKS: [(Skin, &str); 2] = [(Skin::Pixel, "Pixel"), (Skin::Shepherd, "German Shepherd")];
+const LOOK_LEFT: u16 = 4;
+const LOOK_COLS: u16 = pet::WIDTH as u16 + 6;
+const LOOK_EVERY: u16 = LOOK_COLS + 2;
+/// How much of a picture is shown, from its feet up, in art pixels: two to
+/// a cell, one above the other. The rows left out are the room above its
+/// head, which nothing it does while it is shown off needs.
+const LOOK_HIGH: usize = 22;
 
 /// The kinds of thing the file lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,8 +135,8 @@ enum Item {
     Snow,
     /// Whether the pet lives above the stack: on or off.
     Pet,
-    /// Whether the pet is a small German Shepherd: on or off.
-    Shepherd,
+    /// One of the pet's looks, to choose it.
+    Look(Skin),
     /// Whether a machine is on this Mac's Claude plan: yes or no.
     Plan(usize),
     EditFile,
@@ -173,6 +188,10 @@ pub struct Settings {
     /// The room above and below text fields: a click there is one on the
     /// field, but no stop of its own when moving with the keys.
     pads: Vec<Hit>,
+    /// The pet's looks are shown moving. When that began, and what is
+    /// shown of them now: which frame, and whether with the hat.
+    shown: Option<Instant>,
+    pose: (usize, bool),
 }
 
 /// Text on one line: a prompt may hold several.
@@ -331,6 +350,28 @@ impl Settings {
             top: [0; SECTIONS.len()],
             hits: Vec::new(),
             pads: Vec::new(),
+            shown: None,
+            pose: (0, false),
+        }
+    }
+
+    /// The pet's looks move while the panel is open: bring them to what
+    /// they show at `now`, with the hat in the months it is worn. Returns
+    /// whether what they show changed, and when it next will.
+    pub fn tick(&mut self, now: Instant, hat: bool) -> (bool, Instant) {
+        let since = *self.shown.get_or_insert(now);
+        let (frame, left) = pet::shown_off(now.saturating_duration_since(since));
+        let changed = self.pose != (frame, hat);
+        self.pose = (frame, hat);
+        (changed, now + left)
+    }
+
+    /// The look the pet has, as the settings say.
+    fn look(&self) -> Skin {
+        if self.config.shepherd {
+            Skin::Shepherd
+        } else {
+            Skin::Pixel
         }
     }
 
@@ -653,9 +694,14 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Pet(!self.config.pet))
             }
-            Item::Shepherd => {
+            // The look it already has is not chosen again.
+            Item::Look(skin) => {
                 self.focus = item;
-                Action::Change(Change::Shepherd(!self.config.shepherd))
+                if skin == self.look() {
+                    Action::None
+                } else {
+                    Action::Change(Change::Shepherd(skin == Skin::Shepherd))
+                }
             }
             Item::Plan(index) => {
                 self.focus = item;
@@ -694,7 +740,9 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::Snow, Item::Pet, Item::Shepherd, Item::EditFile]);
+        order.extend([Item::Snow, Item::Pet]);
+        order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
+        order.push(Item::EditFile);
         order
     }
 
@@ -704,17 +752,21 @@ impl Settings {
         let mut order = self.order();
         let mut from = self.focus;
         if !everywhere {
+            // The looks are side by side: one stop on the way up or
+            // down, which is the one the pet has.
+            let look = Item::Look(self.look());
             order.retain(|item| {
                 !matches!(
                     item,
                     Item::Remove(..) | Item::Plan(_) | Item::Second | Item::Cancel
-                )
+                ) && (!matches!(item, Item::Look(_)) || *item == look)
             });
             from = match from {
                 Item::Remove(section, index) => Item::Entry(section, index),
                 Item::Plan(index) => Item::Entry(Section::Machines, index),
                 Item::Second => Item::First,
                 Item::Cancel => Item::Save,
+                Item::Look(_) => look,
                 other => other,
             };
         }
@@ -738,6 +790,14 @@ impl Settings {
             (Item::Remove(section, index), false) => Item::Entry(section, index),
             (Item::Save, true) => Item::Cancel,
             (Item::Cancel, false) => Item::Save,
+            (Item::Look(skin), right) => {
+                let at = LOOKS
+                    .iter()
+                    .position(|(look, _)| *look == skin)
+                    .unwrap_or(0);
+                let to = if right { at + 1 } else { at.saturating_sub(1) };
+                Item::Look(LOOKS[to.min(LOOKS.len() - 1)].0)
+            }
             (other, _) => other,
         };
     }
@@ -862,6 +922,106 @@ impl Settings {
                 .collect(),
             bg: BG,
             cursor,
+        }
+    }
+
+    /// The pet's looks, side by side, each in a frame with its name on
+    /// it, doing what it does: a click on one chooses it. The one the pet
+    /// has is framed in green and ticked.
+    fn looks(&self, c: &mut Canvas, open: bool) {
+        let (frame, hat) = self.pose;
+        let high = LOOK_HIGH.min(pet::HEIGHT);
+        let skip = pet::HEIGHT - high;
+        let first = c.rows.len() as u16;
+        for _ in 0..high.div_ceil(2) + 2 {
+            c.row();
+        }
+        for (index, (skin, name)) in LOOKS.into_iter().enumerate() {
+            let item = Item::Look(skin);
+            let chosen = skin == self.look();
+            let left = LOOK_LEFT + index as u16 * LOOK_EVERY;
+            let right = left + LOOK_COLS - 1;
+            let edge = if chosen && open { ACCENT } else { EDGE };
+            let back = if open { self.face(item) } else { None };
+            let rgba = pet::picture(skin, frame, false, hat);
+            let colour = |x: usize, y: usize| {
+                let at = (y * pet::WIDTH + x) * 4;
+                (y < pet::HEIGHT && rgba[at + 3] != 0)
+                    .then(|| [rgba[at], rgba[at + 1], rgba[at + 2]])
+            };
+            for line in 0..high.div_ceil(2) + 2 {
+                let row = usize::from(first) + line;
+                let mut put = |x: u16, ch: Option<char>, fg: [u8; 3], bg, flags| {
+                    c.rows[row].push(Cell {
+                        x,
+                        text: ch.map_or(CellText::None, CellText::Char),
+                        fg,
+                        bg,
+                        flags,
+                        underline: UnderlineStyle::None,
+                        underline_color: fg,
+                    });
+                };
+                let last = line == high.div_ceil(2) + 1;
+                if line == 0 || last {
+                    // Its name is on the top edge, and the tick of the
+                    // one chosen at that edge's other end.
+                    let (start, end) = if last { ('╰', '╯') } else { ('╭', '╮') };
+                    let mut text: Vec<(char, [u8; 3], u8)> = (left..=right)
+                        .map(|x| match x {
+                            x if x == left => (start, edge, 0),
+                            x if x == right => (end, edge, 0),
+                            _ => ('─', edge, 0),
+                        })
+                        .collect();
+                    if !last {
+                        let ink = if chosen && open { FG } else { DIM };
+                        for (at, ch) in format!(" {name} ").chars().enumerate() {
+                            text[2 + at] = (ch, ink, cell_flags::BOLD);
+                        }
+                        if chosen {
+                            let tick = if open { ACCENT } else { DIM };
+                            let at = text.len() - 5;
+                            for (offset, ch) in " ✓ ".chars().enumerate() {
+                                text[at + offset] = (ch, tick, cell_flags::BOLD);
+                            }
+                        }
+                    }
+                    for (x, (ch, fg, flags)) in (left..).zip(text) {
+                        put(x, (ch != ' ').then_some(ch), fg, None, flags);
+                    }
+                } else {
+                    put(left, Some('│'), edge, None, 0);
+                    // Two art pixels to a cell: the upper is the cell's
+                    // upper half, the lower its ground.
+                    let y = skip + (line - 1) * 2;
+                    for x in 0..pet::WIDTH {
+                        let at = left + 3 + x as u16;
+                        match (colour(x, y), colour(x, y + 1)) {
+                            (None, None) => put(at, None, FG, back, 0),
+                            (upper, lower) => put(
+                                at,
+                                Some('▀'),
+                                upper.or(back).unwrap_or(BG),
+                                lower.or(back),
+                                0,
+                            ),
+                        }
+                    }
+                    for x in [left + 1, left + 2, right - 2, right - 1] {
+                        put(x, None, FG, back, 0);
+                    }
+                    put(right, Some('│'), edge, None, 0);
+                }
+                c.rows[row].sort_by_key(|cell| cell.x);
+                if open {
+                    c.hits.push(Hit {
+                        row: row as u16,
+                        cols: left..right + 1,
+                        item,
+                    });
+                }
+            }
         }
     }
 
@@ -1117,12 +1277,6 @@ impl Settings {
                 "a small pixel creature above the stack",
                 self.config.pet,
             ),
-            (
-                Item::Shepherd,
-                "German Shepherd",
-                "Pixel as a small German Shepherd, tail and all",
-                self.config.shepherd,
-            ),
         ];
         for (index, (item, name, about, on)) in switches.into_iter().enumerate() {
             if index > 0 {
@@ -1144,6 +1298,8 @@ impl Settings {
                 c.hit(2..right, item);
             }
         }
+        c.row();
+        self.looks(&mut c, open);
 
         c.row();
         c.row();
@@ -1518,43 +1674,199 @@ mod tests {
     }
 
     #[test]
-    fn the_shepherd_is_switched_on_and_off_under_the_pet() {
+    fn the_pets_looks_are_side_by_side_and_a_click_chooses_one() {
         let mut s = settings();
         assert!(!s.config.shepherd);
+        // Each has its frame, with its name on it, under the pet's own
+        // switch; the one the pet has is ticked, and only that one.
         let text = text_of(&s.frame());
         let line = text
             .lines()
             .find(|line| line.contains("German Shepherd"))
             .unwrap_or_else(|| panic!("no German Shepherd in:\n{text}"));
-        assert!(line.contains("tail and all") && line.trim_end().ends_with("off"));
-        for on in [true, false] {
-            s.focus = Item::Shepherd;
-            assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(on)));
-            assert_eq!(s.config.shepherd, on);
-            assert_eq!(s.focus, Item::Shepherd);
-        }
-        // Its own row, right under the pet's; down from the pet is it.
+        let (pixel, shepherd) = line.split_at(line.find("German Shepherd").unwrap());
+        assert!(pixel.contains("Pixel") && pixel.contains('✓'), "{line}");
+        assert!(!shepherd.contains('✓'), "{line}");
         let pet = where_is(&mut s, Item::Pet);
-        let (col, row) = where_is(&mut s, Item::Shepherd);
-        assert_eq!(row, pet.1 + 1);
-        s.focus = Item::Pet;
-        s.key(&press(Key::ArrowDown));
-        assert_eq!(s.focus, Item::Shepherd);
-        let clicked = s.click(col, row);
-        assert_eq!(
-            made(&mut s, clicked),
-            Action::Change(Change::Shepherd(true))
-        );
-        assert!(s.config.pet);
-        // With the pet away it is still chosen, for when the pet is back.
+        let (left, top) = where_is(&mut s, Item::Look(Skin::Pixel));
+        let (right, same) = where_is(&mut s, Item::Look(Skin::Shepherd));
+        assert!(top > pet.1 && top == same && right >= left + LOOK_COLS);
+        // A click anywhere in a look's frame chooses it: on its name, on
+        // its picture, on its last row. Between the frames is neither.
+        let rows = (LOOK_HIGH.div_ceil(2) + 2) as u16;
+        for (col, row) in [
+            (right, top),
+            (right + LOOK_COLS / 2, top + rows / 2),
+            (right + LOOK_COLS - 1, top + rows - 1),
+        ] {
+            let mut s = settings();
+            s.frame();
+            let clicked = s.click(col, row);
+            assert_eq!(
+                made(&mut s, clicked),
+                Action::Change(Change::Shepherd(true)),
+                "at {col},{row}"
+            );
+            assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+            // Now it is the one ticked.
+            let text = text_of(&s.frame());
+            let line = text.lines().find(|l| l.contains("Pixel")).unwrap();
+            let (pixel, shepherd) = line.split_at(line.find("German Shepherd").unwrap());
+            assert!(!pixel.contains('✓') && shepherd.contains('✓'), "{line}");
+            // Chosen again it stays chosen, and nothing is written.
+            assert_eq!(s.click(col, row), Action::None);
+            assert!(s.config.shepherd);
+            // And a click on the other brings Pixel back.
+            let clicked = s.click(left + 1, top + 1);
+            assert_eq!(
+                made(&mut s, clicked),
+                Action::Change(Change::Shepherd(false))
+            );
+        }
+        let mut s = settings();
+        s.frame();
+        assert_eq!(s.click(right - 1, top + 1), Action::None);
+        assert_eq!(s.click(left, top + rows), Action::None);
+        assert!(!s.config.shepherd);
+        // With the pet away a look can still be chosen, for when the pet
+        // is back.
         s.focus = Item::Pet;
         assert_eq!(enter(&mut s), Action::Change(Change::Pet(false)));
-        s.focus = Item::Shepherd;
-        assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(false)));
-        assert!(!s.config.pet);
-        // Not while a form is open.
+        s.focus = Item::Look(Skin::Shepherd);
+        assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(true)));
+        assert!(!s.config.pet && s.config.shepherd);
+        // Not while a form is open: then they are not for clicking.
         s.activate(Item::Add(Section::Prompts));
-        assert_eq!(s.activate(Item::Shepherd), Action::None);
+        assert_eq!(s.activate(Item::Look(Skin::Pixel)), Action::None);
+        s.frame();
+        assert_eq!(s.click(left + 1, top + 1), Action::None);
+        assert!(s.config.shepherd);
+    }
+
+    #[test]
+    fn the_keys_reach_the_looks_and_choose_between_them() {
+        let mut s = settings();
+        // Down from the pet's switch is the look the pet has, and down
+        // again is past them both: going up and down they are one stop.
+        s.focus = Item::Pet;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Look(Skin::Pixel));
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::EditFile);
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Look(Skin::Pixel));
+        // Sideways is the other, and no further; Enter chooses it.
+        s.key(&press(Key::ArrowLeft));
+        assert_eq!(s.focus, Item::Look(Skin::Pixel));
+        assert_eq!(enter(&mut s), Action::None);
+        s.key(&press(Key::ArrowRight));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        s.key(&press(Key::ArrowRight));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(true)));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        // Now the stop on the way up and down is the shepherd.
+        s.focus = Item::Pet;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        s.focus = Item::EditFile;
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        // From the one not chosen, up and down still lead on.
+        s.key(&press(Key::ArrowLeft));
+        assert_eq!(s.focus, Item::Look(Skin::Pixel));
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Pet);
+        // Tab stops at each.
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::Look(Skin::Pixel));
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::Look(Skin::Shepherd));
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::EditFile);
+    }
+
+    #[test]
+    fn the_looks_are_drawn_and_move_while_the_panel_is_open() {
+        // What a look's frame holds: for each of its cells, the colours of
+        // the two art pixels there.
+        type Halves = ([u8; 3], Option<[u8; 3]>);
+        fn pictures(s: &mut Settings) -> Vec<Vec<Halves>> {
+            let (left, top) = where_is(s, Item::Look(Skin::Pixel));
+            let frame = s.frame();
+            LOOKS
+                .iter()
+                .enumerate()
+                .map(|(index, _)| {
+                    let from = left + index as u16 * LOOK_EVERY + 3;
+                    frame
+                        .changed
+                        .iter()
+                        .filter(|(y, _)| *y > top && *y <= top + (LOOK_HIGH / 2) as u16)
+                        .flat_map(|(_, cells)| cells)
+                        .filter(|cell| (from..from + pet::WIDTH as u16).contains(&cell.x))
+                        .filter(|cell| cell.text == CellText::Char('▀'))
+                        .map(|cell| (cell.fg, cell.bg))
+                        .collect()
+                })
+                .collect()
+        }
+        let mut s = settings();
+        let start = Instant::now();
+        let (_, next) = s.tick(start, false);
+        assert!(next > start);
+        let first = pictures(&mut s);
+        // Both are there, and they are not the same picture.
+        assert!(first.iter().all(|cells| cells.len() > 40));
+        assert_ne!(first[0], first[1]);
+        // Every colour is one of that look's own: what is drawn is its
+        // picture, with nothing of the panel's mixed in but its ground
+        // where the picture is see-through.
+        for (index, (skin, _)) in LOOKS.iter().enumerate() {
+            let rgba = pet::picture(*skin, 0, false, false);
+            let own: Vec<[u8; 3]> = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[3] != 0)
+                .map(|px| [px[0], px[1], px[2]])
+                .collect();
+            for (fg, bg) in &first[index] {
+                assert!(own.contains(fg) || *fg == BG, "{skin:?}: {fg:?}");
+                assert!(bg.is_none_or(|bg| own.contains(&bg)), "{skin:?}: {bg:?}");
+            }
+        }
+        // Nothing moves until its moment comes; then it does, and time
+        // after time, and the same moment shows the same thing.
+        assert!(!s.tick(start + Duration::from_millis(1), false).0);
+        let mut changes = 0;
+        let mut now = start;
+        let mut seen = vec![first.clone()];
+        for _ in 0..40 {
+            let (_, next) = s.tick(now, false);
+            assert!(next > now && next <= now + Duration::from_secs(2));
+            now = next;
+            let (changed, _) = s.tick(now, false);
+            changes += usize::from(changed);
+            let shown = pictures(&mut s);
+            if !seen.contains(&shown) {
+                seen.push(shown);
+            }
+        }
+        assert!(changes >= 30, "{changes} changes");
+        assert!(seen.len() >= 6, "{} different pictures", seen.len());
+        // In the months it snows they have their hats on.
+        let hatless = pictures(&mut s);
+        assert!(s.tick(now, true).0);
+        let hatted = pictures(&mut s);
+        assert_ne!(hatless, hatted);
+        let red = [0xd9, 0x3b, 0x3f];
+        for cells in &hatted {
+            assert!(cells.iter().any(|(fg, bg)| *fg == red || *bg == Some(red)));
+        }
+        for cells in &hatless {
+            assert!(!cells.iter().any(|(fg, bg)| *fg == red || *bg == Some(red)));
+        }
     }
 
     #[test]

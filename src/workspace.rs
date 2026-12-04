@@ -5308,6 +5308,14 @@ impl Workspace {
         if let Some(at) = self.tend_pet(now) {
             sooner(at);
         }
+        // In the settings the pet's looks are shown moving: a frame when
+        // what they show changes, and none in between.
+        let hat = self.pet_calendar().winter();
+        if let Some(panel) = &mut self.settings {
+            let (changed, next) = panel.tick(now, hat);
+            self.launcher_dirty |= changed;
+            sooner(next);
+        }
         let ease = 1.0 - (-dt * 9.0).exp();
         let panes = [self.active, if self.split { self.second } else { None }];
         for heading in &mut self.headings {
@@ -6002,6 +6010,16 @@ impl Workspace {
         }
     }
 
+    /// The day and the hour as the pet has them: this Mac's, or for a pet
+    /// for tests always the same.
+    fn pet_calendar(&self) -> pet::Calendar {
+        if self.options.pet_seed.is_some() {
+            pet::Calendar::fixed()
+        } else {
+            pet::Calendar::now()
+        }
+    }
+
     /// Bring the pet in or put it away, as the setting says, and let its
     /// time pass. Its time stands still while the window cannot be seen, a
     /// panel is over it, or there is no room for it. Returns when it next
@@ -6018,11 +6036,7 @@ impl Workspace {
             self.pet = Some(self.new_pet(now));
         }
         let world = self.pet_world(now);
-        let calendar = if self.options.pet_seed.is_some() {
-            pet::Calendar::fixed()
-        } else {
-            pet::Calendar::now()
-        };
+        let calendar = self.pet_calendar();
         let room = self
             .pet_place()
             .filter(|_| self.window_visible && !self.panel_open())

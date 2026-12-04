@@ -450,6 +450,35 @@ fn clip(name: &str) -> usize {
     find(name).or_else(|| find("idle")).unwrap_or(0)
 }
 
+/// What it does while it is shown off, where a look is chosen: a round of
+/// the things it does on its feet, none of which needs room above it or
+/// beside it, over and over.
+const SHOWN_OFF: [&str; 16] = [
+    "idle", "blink", "idle", "wave", "idle", "look", "idle", "hop", "idle", "walk", "walk", "idle",
+    "talk", "idle", "dance", "yawn",
+];
+
+/// The frame it shows that long into being shown off, and how long until
+/// the next. Every look shows the same one at the same moment: they are
+/// shown side by side, to be told apart by their looks alone.
+pub fn shown_off(after: Duration) -> (usize, Duration) {
+    let steps = || {
+        SHOWN_OFF
+            .iter()
+            .flat_map(|name| art::CLIPS[clip(name)].steps)
+            .map(|&(frame, ms)| (frame, u128::from(ms)))
+    };
+    let round: u128 = steps().map(|(_, ms)| ms).sum();
+    let mut at = after.as_millis() % round.max(1);
+    for (frame, ms) in steps() {
+        if at < ms {
+            return (frame, Duration::from_millis((ms - at) as u64));
+        }
+        at -= ms;
+    }
+    (0, Duration::from_millis(u64::from(SHORTEST_STEP)))
+}
+
 /// How long a line stays up.
 fn shown_for(_text: &str) -> Duration {
     SHOWN
@@ -1629,39 +1658,50 @@ mod tests {
         // frame the other plays that is not there.
         assert_eq!(shepherd::FRAMES.len(), art::FRAMES.len());
         assert_eq!(shepherd::HEADS.len(), shepherd::FRAMES.len());
-        // Its head is where its table says, in every frame: an ear tip,
-        // alone on its row, three and nine columns in.
+        // Its head is where its table says, in every frame: the tips of
+        // its ears, two pixels of outline each with nothing above them or
+        // outside them, and five rows down the flat top of its head
+        // between them.
         for (frame, &(x, y)) in shepherd::HEADS.iter().enumerate() {
             let at = |x: usize, y: usize| pixel(Skin::Shepherd, frame, false, false, x, y);
-            for tip in [x + 3, x + 9] {
+            for tip in [x - 4, x - 3, x + 10, x + 11] {
                 assert_eq!(at(tip, y), b'k', "frame {frame}: no ear tip at {tip},{y}");
-                assert_eq!(at(tip - 1, y), b'.', "frame {frame}");
-                assert_eq!(at(tip + 1, y), b'.', "frame {frame}");
-                assert!(y == 0 || at(tip, y - 1) == b'.', "frame {frame}");
-                assert_eq!(at(tip, y + 1), b'b', "frame {frame}");
+                assert!(y == 0 || at(tip, y - 1) != b'k', "frame {frame}");
+            }
+            assert_ne!(at(x - 5, y), b'k', "frame {frame}");
+            assert_ne!(at(x + 12, y), b'k', "frame {frame}");
+            for top in x..x + 8 {
+                assert_eq!(at(top, y + 5), b'k', "frame {frame}: no head at {top}");
             }
         }
-        // In every frame its feet are where Pixel's are: on the line it
-        // stands on, or as far off it at the top of a hop.
-        let lowest = |skin, frame| {
-            (0..HEIGHT).rev().find(|&y| {
-                (0..WIDTH).any(|x| colour(skin, pixel(skin, frame, false, false, x, y)).is_some())
-            })
+        // Its feet are on the ground whenever Pixel's are: on the line it
+        // stands on. And its hop is a hop: at the top its feet are well
+        // clear of that line, as Pixel's are.
+        let off_the_ground = |skin, frame| {
+            (0..HEIGHT)
+                .rev()
+                .find(|&y| {
+                    (0..WIDTH)
+                        .any(|x| colour(skin, pixel(skin, frame, false, false, x, y)).is_some())
+                })
+                .map(|lowest| HEIGHT - 1 - lowest)
         };
         for frame in 0..art::FRAMES.len() {
             assert_eq!(
-                lowest(Skin::Shepherd, frame),
-                lowest(Skin::Pixel, frame),
+                off_the_ground(Skin::Shepherd, frame) == Some(0),
+                off_the_ground(Skin::Pixel, frame) == Some(0),
                 "frame {frame}"
             );
         }
         let hop = &art::CLIPS[clip("hop")];
-        assert!(
+        let highest = |skin| {
             hop.steps
                 .iter()
-                .any(|&(frame, _)| lowest(Skin::Shepherd, frame) <= Some(HEIGHT - 6)),
-            "the shepherd's hop leaves the ground"
-        );
+                .filter_map(|&(frame, _)| off_the_ground(skin, frame))
+                .max()
+        };
+        assert_eq!(highest(Skin::Shepherd), highest(Skin::Pixel));
+        assert!(highest(Skin::Shepherd) >= Some(5));
     }
 
     #[test]
@@ -2146,14 +2186,17 @@ mod tests {
                 }
             }
         }
-        // The shepherd standing: its far ear's tip is at (9, 3). A click
-        // on it or one above lands; two above, or in a corner, misses.
+        // The shepherd standing: the tip of its left ear is at (4, 6). A
+        // click on it or one above lands; two above, or in a corner,
+        // misses. Its tail, at its other side, reaches the picture's edge.
         let ear = |x, y| solid(Skin::Shepherd, 0, false, false, x, y);
-        assert!(ear(9, 3) && ear(9, 2));
-        assert!(!ear(9, 1) && !ear(0, 0) && !ear(23, 0));
-        // Turned round, the tip is at the other side.
-        assert!(solid(Skin::Shepherd, 0, true, false, 14, 2));
-        assert!(!solid(Skin::Shepherd, 0, true, false, 14, 1));
+        assert!(ear(4, 6) && ear(4, 5) && ear(3, 6));
+        assert!(!ear(4, 4) && !ear(2, 6) && !ear(0, 0) && !ear(23, 0));
+        assert!(ear(23, 18) && !ear(0, 18));
+        // Turned round, the tail is at the left and that ear at the right.
+        let turned = |x, y| solid(Skin::Shepherd, 0, true, false, x, y);
+        assert!(turned(19, 5) && !turned(19, 4));
+        assert!(turned(0, 18) && !turned(23, 18));
         // The shepherd, ears and all, stands taller than Pixel.
         assert!(body(Skin::Shepherd).1 < body(Skin::Pixel).1);
     }
