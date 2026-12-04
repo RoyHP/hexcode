@@ -491,6 +491,29 @@ prompts. Choosing one types it into the active session without pressing
 Enter, so it can be added to what you are already writing. Type to search;
 "+ new prompt" saves another.
 
+HexCode gives you seven to start with, put among your own the first time
+it runs. Each is something Claude Code has no command of its own for:
+
+| Prompt | What it asks of Claude |
+| --- | --- |
+| Interview first | Ask you, one question at a time, about what is unclear or undecided, before doing anything. |
+| Root cause | Find and show the cause of a problem before fixing it, and propose the smallest fix. |
+| Step back | Stop trying fixes: say what is known, what was assumed, and two or three other explanations. |
+| Add tests | Test what was just changed, in the repository's own way, with tests that fail without the change. |
+| Evidence it works | List what was run, with the commands and their output, and say what could not be checked. |
+| Check request | Go through what you asked for point by point, and list what was changed or decided unasked. |
+| Walk me through | Explain the change as a reviewer needs it: what, why, and where to look hardest. |
+
+(For a plan before any change, a review of the changes, a tidy-up or a
+summary of where things stand, Claude Code has its own: plan mode on
+Shift+Tab, `/code-review`, `/simplify` and `/recap`.)
+
+They are suggestions and yours from then on: change their words or take
+them out in Settings (Cmd+,) or in the config file, and they stay as you
+left them. They are added once (the file notes it as `suggested_prompts`),
+and never over a prompt of yours with the same name. Leave that note in
+the file: without it they are taken for not yet given, and come back.
+
 ## Keys
 
 | Key | Action |

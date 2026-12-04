@@ -80,7 +80,10 @@ that.
   naps when you are away, cheers when a session finishes, and now and then
   says a short line. Turn it off in Settings.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
-  session.
+  session. Seven come with the app to start from (interview me first,
+  find the root cause, step back, show the evidence it works, and others:
+  ones Claude Code has no command of its own for); change them or delete
+  them as you like.
 - **Find and links.** Cmd+F finds text on the screen and in the
   scrollback and highlights every match; a click on a link opens it, and
   a click on a file's path (`src/main.rs:42`) opens the file in your

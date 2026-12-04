@@ -288,6 +288,11 @@ fn main() -> Result<()> {
         // Tests see only what they are given, never the user's own setup.
         options.config.repo_roots.clear();
     } else if let Some(path) = &config_path {
+        // The prompts a setup starts with, if it has not had them. (Not
+        // offscreen: a test's file is read, never written at the start.)
+        if !is_headless && let Err(e) = config::Config::suggest_prompts(path) {
+            log::warn!("the suggested prompts were not added: {e:#}");
+        }
         let (config, problem) = config::Config::load(path);
         if let Some(problem) = problem {
             eprintln!("hexcode: {problem}; using defaults until it is fixed");

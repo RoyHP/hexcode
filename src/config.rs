@@ -19,6 +19,139 @@ pub struct Prompt {
     pub text: String,
 }
 
+/// Prompts every setup is given to start with: suggestions, put among the
+/// user's own once and theirs from then on, to change or take out. Each
+/// has the number of the lot it came in with, and the file notes the last
+/// lot it was given (`suggested_prompts`), so that one taken out stays out
+/// and a later version can bring more without bringing these again.
+const SUGGESTED: [(u64, &str, &str); 7] = [
+    (
+        1,
+        "Interview first",
+        "Before you go further, interview me about anything that is ambiguous or that I \
+         have not decided. Ask only what the code can't tell you, one question at a \
+         time, starting with the ones where my answer would change the approach. Don't \
+         change any files meanwhile. When you could write down exactly what done looks \
+         like, stop and summarize it back to me.",
+    ),
+    (
+        1,
+        "Root cause",
+        "Find the root cause before changing anything. Reproduce the problem if you \
+         can, trace it to where it actually goes wrong, and show me the evidence; if \
+         you can't confirm the cause, say so rather than guess. Then propose the \
+         smallest fix for the cause, not the symptom, and wait for my go-ahead.",
+    ),
+    (
+        1,
+        "Step back",
+        "Stop and step back before trying another fix. Tell me what we know for \
+         certain, what has been assumed without checking, and what has already been \
+         tried. Then give me two or three different explanations or approaches, how we \
+         could tell which is right, and which you would try first. Don't change \
+         anything until I reply.",
+    ),
+    (
+        1,
+        "Add tests",
+        "Add tests for what we just changed, following the test setup this repo already \
+         uses. Cover edge cases and failure paths, and make sure each test fails \
+         without the change or with the bug put back. If a test fails, fix the code, \
+         not the test. If this repo has no tests, don't add a framework; tell me what \
+         you would set up.",
+    ),
+    (
+        1,
+        "Evidence it works",
+        "Show me the evidence that this works. List each check you ran since your last \
+         edit, with the exact command and the part of its output that matters, quoting \
+         only output you can actually see; rerun anything older rather than recalling \
+         it. Say plainly what you did not or could not check.",
+    ),
+    (
+        1,
+        "Check request",
+        "Re-read my original request and everything I have asked for since; if you can \
+         no longer see my exact words, say so. Go through it point by point: done, \
+         partly done or not done, and where it is handled. Then list anything you \
+         changed that I did not ask for, and any decision you made on my behalf that I \
+         have not confirmed, marking the ones that would be expensive if wrong.",
+    ),
+    (
+        1,
+        "Walk me through",
+        "Walk me through this change as if I am the reviewer who has to approve it. \
+         Read the actual changes first (the diff, if this is a git repo), then cover \
+         what changed and why, the order to read it in, which parts deserve the closest \
+         look, and what behaves differently now. Keep it short.",
+    ),
+];
+
+/// Where the file notes the last lot of suggested prompts it was given.
+const SUGGESTED_KEY: &str = "suggested_prompts";
+
+/// The prompt that files this app made used to start with, in place of
+/// suggestions: it goes when they come, if it is still as it was written.
+const PLACEHOLDER: (&str, &str) = ("Example", "Replace this with a prompt you use often.");
+
+/// See [`Config::suggest_prompts`], which gives this the prompts there are.
+fn suggest(path: &Path, suggested: &[(u64, &str, &str)]) -> Result<bool> {
+    let latest = suggested.iter().map(|(lot, ..)| *lot).max().unwrap_or(0);
+    let had = match fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) if value.is_object() => match value.get(SUGGESTED_KEY) {
+                None => 0,
+                // Written some other way than this app writes it (as
+                // 1.0, as "1"): it has had them. Only what cannot be
+                // made out at all is taken for every lot there is, so
+                // that nothing taken out comes back.
+                Some(noted) => noted
+                    .as_u64()
+                    .or_else(|| noted.as_f64().filter(|n| *n >= 0.0).map(|n| n as u64))
+                    .or_else(|| noted.as_str().and_then(|n| n.trim().parse().ok()))
+                    .unwrap_or(latest),
+            },
+            // Not ours to mend, or to add to.
+            _ => return Ok(false),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(path).is_ok() {
+                return Ok(false);
+            }
+            0
+        }
+        Err(_) => return Ok(false),
+    };
+    if had >= latest || fs::metadata(path).is_ok_and(|file| file.permissions().readonly()) {
+        return Ok(false);
+    }
+    let field = |prompt: &Value, key: &str| -> Option<String> {
+        prompt.get(key).and_then(Value::as_str).map(str::to_owned)
+    };
+    edit_document(path, |document, file| {
+        edit_list(document, file, "prompts", |list| {
+            if had == 0 {
+                list.retain(|prompt| {
+                    field(prompt, "name").as_deref() != Some(PLACEHOLDER.0)
+                        || field(prompt, "text").as_deref() != Some(PLACEHOLDER.1)
+                });
+            }
+            for (lot, name, text) in suggested {
+                let theirs = list.iter().any(|prompt| {
+                    field(prompt, "name")
+                        .is_some_and(|theirs| theirs.trim().eq_ignore_ascii_case(name))
+                });
+                if *lot > had && !theirs {
+                    list.push(json!({ "name": name, "text": text }));
+                }
+            }
+        })?;
+        document[SUGGESTED_KEY] = json!(latest);
+        Ok(())
+    })?;
+    Ok(true)
+}
+
 /// A folder marked to be offered first when starting a session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Favorite {
@@ -407,13 +540,25 @@ impl Config {
         if path.exists() {
             return Ok(());
         }
-        let defaults = Self::default();
-        let document = json!({
-            "machines": [],
-            "repo_roots": defaults.repo_roots,
-            "prompts": [{ "name": "Example", "text": "Replace this with a prompt you use often." }],
-        });
-        write_atomically(path, &document)
+        if fs::symlink_metadata(path).is_ok() {
+            bail!("the settings file is a link to a file that is not there");
+        }
+        // With the prompts every setup starts with in it.
+        Self::suggest_prompts(path).map(|_| ())
+    }
+
+    /// Put the suggested prompts in the file, if it has not had them: the
+    /// ones of every lot since the last it was given, but none under a
+    /// name the user already has a prompt by. A file that is not there is
+    /// made. Returns whether the file was written.
+    ///
+    /// This is done each time the app starts, unasked, and writes once. So
+    /// it leaves alone whatever it has no business changing: a file that
+    /// has had them, one that cannot be read as it stands, one that has
+    /// been made read-only, and a link to a file that is not there (which
+    /// writing would put a file in the place of).
+    pub fn suggest_prompts(path: &Path) -> Result<bool> {
+        suggest(path, &SUGGESTED)
     }
 
     /// Add a machine to the file, leaving everything else in it (including
@@ -910,7 +1055,230 @@ mod tests {
         let (created, problem) = Config::load(&path);
         fs::remove_file(&path).unwrap();
         assert!(problem.is_none());
-        assert_eq!(created.prompts.len(), 1);
+        assert_eq!(created.prompts.len(), SUGGESTED.len());
+    }
+
+    #[test]
+    fn suggested_prompts_are_given_once_and_are_the_users_from_then_on() {
+        let path = scratch("suggested");
+        let names = |path: &Path| -> Vec<String> {
+            let (config, problem) = Config::load(path);
+            assert!(problem.is_none());
+            config.prompts.into_iter().map(|p| p.name).collect()
+        };
+        let all: Vec<&str> = SUGGESTED.iter().map(|(_, name, _)| *name).collect();
+        // A setup with no file is given them, in a file like any other.
+        let _ = fs::remove_file(&path);
+        assert!(Config::suggest_prompts(&path).unwrap());
+        assert_eq!(names(&path), all);
+        let (config, _) = Config::load(&path);
+        assert_eq!(config.repo_roots, Config::default().repo_roots);
+        // Once: the next start writes nothing.
+        let before = fs::read(&path).unwrap();
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        assert_eq!(fs::read(&path).unwrap(), before);
+        // One taken out stays out, and one changed stays changed.
+        let first = Prompt {
+            name: SUGGESTED[0].1.to_owned(),
+            text: SUGGESTED[0].2.to_owned(),
+        };
+        let second = Prompt {
+            name: SUGGESTED[1].1.to_owned(),
+            text: SUGGESTED[1].2.to_owned(),
+        };
+        let mine = Prompt {
+            name: second.name.clone(),
+            text: "my own words".to_owned(),
+        };
+        Config::save(
+            &path,
+            &Change::Prompt {
+                was: Some(first),
+                now: None,
+            },
+        )
+        .unwrap();
+        Config::save(
+            &path,
+            &Change::Prompt {
+                was: Some(second),
+                now: Some(mine.clone()),
+            },
+        )
+        .unwrap();
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        let (config, _) = Config::load(&path);
+        assert_eq!(config.prompts.len(), SUGGESTED.len() - 1);
+        assert_eq!(config.prompts[0], mine);
+
+        // A file that was there before is added to: what is in it stays,
+        // settings this version does not know included, and a prompt of
+        // the user's keeps its name against a suggestion of the same.
+        fs::write(
+            &path,
+            format!(
+                r#"{{"machines":[{{"name":"mini","host":"mini"}}],"theme":"dark",
+                "prompts":[{{"name":"Mine","text":"m"}},{{"name":"{}","text":"theirs"}}]}}"#,
+                SUGGESTED[2].1.to_uppercase()
+            ),
+        )
+        .unwrap();
+        assert!(Config::suggest_prompts(&path).unwrap());
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["theme"], "dark");
+        assert_eq!(saved["machines"][0]["name"], "mini");
+        assert_eq!(saved[SUGGESTED_KEY], 1);
+        let (config, _) = Config::load(&path);
+        assert_eq!(config.prompts.len(), 2 + SUGGESTED.len() - 1);
+        assert_eq!(config.prompts[0].name, "Mine");
+        assert_eq!(config.prompts[1].text, "theirs");
+        assert_eq!(
+            config
+                .prompts
+                .iter()
+                .filter(|p| p.name.eq_ignore_ascii_case(SUGGESTED[2].1))
+                .count(),
+            1
+        );
+        // No prompts at all in it, and none wanted: still given once, and
+        // an emptied list stays empty.
+        fs::write(&path, r#"{"prompts":[],"suggested_prompts":1}"#).unwrap();
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        assert!(names(&path).is_empty());
+        // A file with a mistake in it, or that is not settings at all, is
+        // not touched.
+        for broken in [r#"{"prompts": ["#, "[1, 2]", ""] {
+            fs::write(&path, broken).unwrap();
+            assert!(!Config::suggest_prompts(&path).unwrap());
+            assert_eq!(fs::read_to_string(&path).unwrap(), broken);
+        }
+        // The note of it written some other way still says it has had
+        // them, and one that cannot be made out is taken to: nothing
+        // that was taken out comes back.
+        for noted in [
+            "1.0",
+            "\"1\"",
+            "1e0",
+            "null",
+            "true",
+            "-1",
+            "[]",
+            "99",
+            "18446744073709551616",
+        ] {
+            let text = format!(r#"{{"prompts":[],"suggested_prompts":{noted}}}"#);
+            fs::write(&path, &text).unwrap();
+            assert!(!Config::suggest_prompts(&path).unwrap(), "{noted}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), text, "{noted}");
+        }
+        // The prompt older versions put in a new file goes when these
+        // come, unless it has been made into something.
+        fs::write(
+            &path,
+            r#"{"prompts":[{"name":"Example","text":"Replace this with a prompt you use often."},
+            {"name":"Example","text":"mine now"}]}"#,
+        )
+        .unwrap();
+        assert!(Config::suggest_prompts(&path).unwrap());
+        let (config, _) = Config::load(&path);
+        assert_eq!(config.prompts.len(), 1 + SUGGESTED.len());
+        assert_eq!(config.prompts[0].text, "mine now");
+        // A file made read-only is not written.
+        let unwritten = r#"{"prompts":[]}"#;
+        fs::write(&path, unwritten).unwrap();
+        let mut locked = fs::metadata(&path).unwrap().permissions();
+        locked.set_readonly(true);
+        fs::set_permissions(&path, locked.clone()).unwrap();
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), unwritten);
+        #[allow(clippy::permissions_set_readonly_false)]
+        locked.set_readonly(false);
+        fs::set_permissions(&path, locked).unwrap();
+        // A link to a file that is not there stays a link, at the start
+        // and when the file is asked for.
+        fs::remove_file(&path).unwrap();
+        let nowhere = path.with_extension("nowhere");
+        let _ = fs::remove_file(&nowhere);
+        std::os::unix::fs::symlink(&nowhere, &path).unwrap();
+        assert!(!Config::suggest_prompts(&path).unwrap());
+        assert!(Config::ensure_exists(&path).is_err());
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!nowhere.exists());
+        // One to a file that is there is written through.
+        fs::write(&nowhere, "{}").unwrap();
+        assert!(Config::suggest_prompts(&path).unwrap());
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(names(&nowhere), all);
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&nowhere).unwrap();
+
+        // A later version brings more: a file is given only the lots it
+        // has not had, so what was taken out of an earlier one stays out.
+        let first = [(1, "One", "the first"), (1, "Two", "the second")];
+        let later = [
+            first[0],
+            first[1],
+            (2, "Three", "the third"),
+            (3, "Four", "the fourth"),
+        ];
+        assert!(suggest(&path, &first).unwrap());
+        Config::save(
+            &path,
+            &Change::Prompt {
+                was: Some(Prompt {
+                    name: "One".to_owned(),
+                    text: "the first".to_owned(),
+                }),
+                now: None,
+            },
+        )
+        .unwrap();
+        assert!(suggest(&path, &later).unwrap());
+        assert_eq!(names(&path), ["Two", "Three", "Four"]);
+        assert!(!suggest(&path, &later).unwrap());
+        // And a file a later version has written is nothing to an
+        // earlier one.
+        assert!(!suggest(&path, &first).unwrap());
+        assert_eq!(names(&path), ["Two", "Three", "Four"]);
+
+        // Nor one whose prompts are not a list: that is said when it is
+        // next changed, not written over.
+        fs::write(&path, r#"{"prompts": "none"}"#).unwrap();
+        assert!(Config::suggest_prompts(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), r#"{"prompts": "none"}"#);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn the_suggested_prompts_are_fit_to_list_and_to_type() {
+        let mut names: Vec<String> = Vec::new();
+        for (lot, name, text) in SUGGESTED {
+            assert!(lot >= 1);
+            assert!((3..=24).contains(&name.chars().count()), "{name}");
+            assert!(
+                (40..=480).contains(&text.chars().count()),
+                "{name}: {}",
+                text.len()
+            );
+            // (No run of spaces from where a line of it is broken here.)
+            assert!(!text.contains("  "), "{name}");
+            // One line, plain: typed as it stands into any program.
+            assert!(!text.chars().any(char::is_control), "{name}");
+            assert!(text.is_ascii() && name.is_ascii(), "{name}");
+            assert_eq!(text.trim(), text);
+            assert!(!names.contains(&name.to_lowercase()), "{name} twice");
+            names.push(name.to_lowercase());
+        }
     }
 
     #[test]
