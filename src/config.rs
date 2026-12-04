@@ -281,6 +281,8 @@ pub enum Change {
     Snow(bool),
     /// Whether the pet lives above the stack.
     Pet(bool),
+    /// Whether the pet is a small German Shepherd.
+    Shepherd(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
 }
@@ -341,6 +343,8 @@ pub struct Config {
     pub snow: bool,
     /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
+    /// Whether it is a small German Shepherd rather than itself.
+    pub shepherd: bool,
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
@@ -432,6 +436,7 @@ impl Default for Config {
             favorites: Vec::new(),
             snow: true,
             pet: true,
+            shepherd: false,
             same_plan: Vec::new(),
             font: None,
             font_size: None,
@@ -497,6 +502,10 @@ impl Config {
                 .get("pet")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.pet),
+            shepherd: value
+                .get("shepherd")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.shepherd),
             same_plan: list("machines")
                 .iter()
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
@@ -635,6 +644,7 @@ impl Config {
             ),
             Change::Snow(on) => self.snow = *on,
             Change::Pet(on) => self.pet = *on,
+            Change::Shepherd(on) => self.shepherd = *on,
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -732,6 +742,10 @@ impl Config {
             }),
             Change::Pet(on) => edit_document(path, |document, _| {
                 document["pet"] = json!(on);
+                Ok(())
+            }),
+            Change::Shepherd(on) => edit_document(path, |document, _| {
+                document["shepherd"] = json!(on);
                 Ok(())
             }),
             // Kept in the machine's own entry, so that it goes where the
@@ -1356,6 +1370,9 @@ mod tests {
             },
             Change::Pet(true),
             Change::Pet(false),
+            Change::Shepherd(true),
+            Change::Shepherd(false),
+            Change::Shepherd(true),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -1398,8 +1415,12 @@ mod tests {
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
         assert!(!config.snow && Config::from_json(&json!({})).snow);
         assert!(!config.pet && Config::from_json(&json!({})).pet);
+        // The pet is itself unless asked otherwise.
+        assert!(config.shepherd && !Config::from_json(&json!({})).shepherd);
+        assert!(!Config::from_json(&json!({ "shepherd": "yes" })).shepherd);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
+        assert_eq!(kept["shepherd"], true);
         // What else an entry held is still there after it was changed.
         assert_eq!(kept["machines"][0]["port"], 22);
         // And the file's own order of things is kept.

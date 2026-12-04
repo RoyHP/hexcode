@@ -41,6 +41,15 @@ pub enum When {
 /// The pet's name.
 pub const NAME: &str = "Pixel";
 
+/// The lines about the shape it has as itself: six sides, two feet. In
+/// another form it has neither, and leaves them out.
+pub const OWN_SHAPE: &[&str] = &[
+    "Six sides, two feet. Plenty.",
+    "Six sides, all spinning.",
+    "My feet are cold. Both of them.",
+    "Snowflakes have six sides. Like me.",
+];
+
 /// Every line it can say. Plain text, at most 44 characters each.
 pub const SAYINGS: &[(When, &str)] = &[
     // Hello: the app has just been opened.

@@ -120,6 +120,8 @@ enum Item {
     Snow,
     /// Whether the pet lives above the stack: on or off.
     Pet,
+    /// Whether the pet is a small German Shepherd: on or off.
+    Shepherd,
     /// Whether a machine is on this Mac's Claude plan: yes or no.
     Plan(usize),
     EditFile,
@@ -346,7 +348,7 @@ impl Settings {
         self.confirm = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
-            Change::Snow(_) | Change::Pet(_) | Change::Plan { .. } => {
+            Change::Snow(_) | Change::Pet(_) | Change::Shepherd(_) | Change::Plan { .. } => {
                 self.settle();
                 return;
             }
@@ -651,6 +653,10 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Pet(!self.config.pet))
             }
+            Item::Shepherd => {
+                self.focus = item;
+                Action::Change(Change::Shepherd(!self.config.shepherd))
+            }
             Item::Plan(index) => {
                 self.focus = item;
                 match self.config.machines.get(index) {
@@ -688,7 +694,7 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::Snow, Item::Pet, Item::EditFile]);
+        order.extend([Item::Snow, Item::Pet, Item::Shepherd, Item::EditFile]);
         order
     }
 
@@ -1111,6 +1117,12 @@ impl Settings {
                 "a small pixel creature above the stack",
                 self.config.pet,
             ),
+            (
+                Item::Shepherd,
+                "German Shepherd",
+                "Pixel as a small German Shepherd, tail and all",
+                self.config.shepherd,
+            ),
         ];
         for (index, (item, name, about, on)) in switches.into_iter().enumerate() {
             if index > 0 {
@@ -1503,6 +1515,46 @@ mod tests {
         assert_eq!(s.focus, Item::Pet);
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Pet), Action::None);
+    }
+
+    #[test]
+    fn the_shepherd_is_switched_on_and_off_under_the_pet() {
+        let mut s = settings();
+        assert!(!s.config.shepherd);
+        let text = text_of(&s.frame());
+        let line = text
+            .lines()
+            .find(|line| line.contains("German Shepherd"))
+            .unwrap_or_else(|| panic!("no German Shepherd in:\n{text}"));
+        assert!(line.contains("tail and all") && line.trim_end().ends_with("off"));
+        for on in [true, false] {
+            s.focus = Item::Shepherd;
+            assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(on)));
+            assert_eq!(s.config.shepherd, on);
+            assert_eq!(s.focus, Item::Shepherd);
+        }
+        // Its own row, right under the pet's; down from the pet is it.
+        let pet = where_is(&mut s, Item::Pet);
+        let (col, row) = where_is(&mut s, Item::Shepherd);
+        assert_eq!(row, pet.1 + 1);
+        s.focus = Item::Pet;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Shepherd);
+        let clicked = s.click(col, row);
+        assert_eq!(
+            made(&mut s, clicked),
+            Action::Change(Change::Shepherd(true))
+        );
+        assert!(s.config.pet);
+        // With the pet away it is still chosen, for when the pet is back.
+        s.focus = Item::Pet;
+        assert_eq!(enter(&mut s), Action::Change(Change::Pet(false)));
+        s.focus = Item::Shepherd;
+        assert_eq!(enter(&mut s), Action::Change(Change::Shepherd(false)));
+        assert!(!s.config.pet);
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Shepherd), Action::None);
     }
 
     #[test]

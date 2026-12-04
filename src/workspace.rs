@@ -2145,8 +2145,9 @@ struct PetView {
     life: pet::Pet,
     sprite: TileGpu,
     pixels: wgpu::Texture,
-    /// The picture in the texture now: which frame, and whether mirrored.
-    drawn: Option<(usize, bool, bool)>,
+    /// The picture in the texture now: which look and frame, whether
+    /// mirrored, and whether with its hat.
+    drawn: Option<(pet::Skin, usize, bool, bool)>,
     /// Its bubble: the words, the box behind them and the tail.
     words: Option<Label>,
     bubble: TileGpu,
@@ -5770,7 +5771,7 @@ impl Workspace {
         } else {
             2.0 * self.scale
         };
-        let body = pet::HEIGHT - pet::body().1;
+        let body = pet::HEIGHT - pet::body(self.pet_skin()).1;
         if feet - body as f32 * pixel < clear {
             return None;
         }
@@ -5900,6 +5901,7 @@ impl Workspace {
                 .all();
         (inside
             && pet::solid(
+                look.skin,
                 look.frame,
                 look.mirrored,
                 look.hat,
@@ -5991,6 +5993,15 @@ impl Workspace {
         }
     }
 
+    /// How the pet looks, as the setting says.
+    fn pet_skin(&self) -> pet::Skin {
+        if self.options.config.shepherd {
+            pet::Skin::Shepherd
+        } else {
+            pet::Skin::Pixel
+        }
+    }
+
     /// Bring the pet in or put it away, as the setting says, and let its
     /// time pass. Its time stands still while the window cannot be seen, a
     /// panel is over it, or there is no room for it. Returns when it next
@@ -6016,7 +6027,9 @@ impl Workspace {
             .pet_place()
             .filter(|_| self.window_visible && !self.panel_open())
             .map(|place| self.pet_room(&place));
+        let skin = self.pet_skin();
         let view = self.pet.as_mut()?;
+        view.life.set_skin(skin);
         view.life.observe(world, calendar);
         view.life.tick(now, room)
     }
@@ -6040,12 +6053,12 @@ impl Workspace {
             return;
         };
         let look = view.life.look();
-        let picture = (look.frame, look.mirrored, look.hat);
+        let picture = (look.skin, look.frame, look.mirrored, look.hat);
         if view.drawn != Some(picture) {
             Scene::write_pixels(
                 &self.gpu,
                 &view.pixels,
-                &pet::picture(look.frame, look.mirrored, look.hat),
+                &pet::picture(look.skin, look.frame, look.mirrored, look.hat),
             );
             view.drawn = Some(picture);
         }
@@ -6194,7 +6207,7 @@ impl Workspace {
         let middle = Vec2::new(pet::WIDTH as f32 / 2.0, pet::HEIGHT as f32 * 0.7);
         let (x, y) = (0..pet::WIDTH as i32)
             .flat_map(|x| (0..pet::HEIGHT as i32).map(move |y| (x, y)))
-            .filter(|&(x, y)| pet::solid(look.frame, look.mirrored, look.hat, x, y))
+            .filter(|&(x, y)| pet::solid(look.skin, look.frame, look.mirrored, look.hat, x, y))
             .min_by(|a, b| {
                 let far = |(x, y): (i32, i32)| Vec2::new(x as f32, y as f32).distance(middle);
                 far(*a).total_cmp(&far(*b))

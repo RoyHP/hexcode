@@ -34,6 +34,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | A5 | Git branch on a session's label | planned | To tell worktrees and branches apart. |
 | A6 | Linux machines | planned | The agent that keeps remote sessions running is built for Apple silicon Macs only. |
 | A7 | More than two windows at once | planned | A grid of four, say. |
+| A8 | A German Shepherd form for the pet | done, in 0.5.2 | "German Shepherd" in the settings: Pixel as a small German Shepherd, with everything it does as itself. |
 
 ## Decided against
 

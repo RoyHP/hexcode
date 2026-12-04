@@ -10,6 +10,7 @@
 
 mod art;
 mod sayings;
+mod shepherd;
 
 use std::{
     collections::VecDeque,
@@ -212,6 +213,59 @@ fn told_month() -> Option<u32> {
         .filter(|month| (1..=12).contains(month))
 }
 
+/// How it looks: as itself, or as a small German Shepherd. Only the
+/// pictures differ: what it does is the same either way, and so is what
+/// it says, but for the few lines about the shape it has as itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Skin {
+    #[default]
+    Pixel,
+    Shepherd,
+}
+
+/// What a look is drawn with.
+struct Art {
+    palette: &'static [(char, [u8; 3])],
+    frames: &'static [art::Frame],
+    hat: &'static [&'static str],
+    /// The row of the hat that lies on the top row of the head.
+    hat_base: usize,
+}
+
+impl Skin {
+    const ALL: [Skin; 2] = [Skin::Pixel, Skin::Shepherd];
+
+    fn art(self) -> Art {
+        match self {
+            Skin::Pixel => Art {
+                palette: art::PALETTE,
+                frames: art::FRAMES,
+                hat: &art::HAT,
+                hat_base: art::HAT_BASE,
+            },
+            Skin::Shepherd => Art {
+                palette: shepherd::PALETTE,
+                frames: shepherd::FRAMES,
+                hat: &shepherd::HAT,
+                hat_base: shepherd::HAT_BASE,
+            },
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Skin::Pixel => "pixel",
+            Skin::Shepherd => "shepherd",
+        }
+    }
+
+    /// Whether a line is one to say looking like this: a dog does not
+    /// say it has six sides, or two feet.
+    fn says(self, line: &str) -> bool {
+        self == Skin::Pixel || !sayings::OWN_SHAPE.contains(&line)
+    }
+}
+
 /// What the sessions are doing, as far as the pet cares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct World {
@@ -247,9 +301,11 @@ impl Room {
 /// What to draw this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look<'a> {
-    /// The picture: an index into the frames, and whether it is mirrored
-    /// (it faces left).
+    /// Which look it has: itself, or the shepherd.
+    pub skin: Skin,
+    /// The picture: an index into the frames.
     pub frame: usize,
+    /// The picture is mirrored: it faces left.
     pub mirrored: bool,
     /// It has its hat on: it is one of the months it snows.
     pub hat: bool,
@@ -425,6 +481,7 @@ pub struct Pet {
     clicks: Vec<Instant>,
     world: World,
     calendar: Calendar,
+    skin: Skin,
     greeted: bool,
 }
 
@@ -479,6 +536,7 @@ impl Pet {
             clicks: Vec::new(),
             world: World::default(),
             calendar: Calendar::fixed(),
+            skin: Skin::default(),
             greeted: false,
         }
     }
@@ -497,6 +555,12 @@ impl Pet {
     pub fn observe(&mut self, world: World, calendar: Calendar) {
         self.world = world;
         self.calendar = calendar;
+    }
+
+    /// Change how it looks. Nothing else about it changes: it carries on
+    /// with what it was doing, in its new coat.
+    pub fn set_skin(&mut self, skin: Skin) {
+        self.skin = skin;
     }
 
     /// Let time pass. `room` is where it is this frame, or `None` while it
@@ -857,10 +921,10 @@ impl Pet {
         {
             return false;
         }
-        let room = self.room;
+        let (room, skin) = (self.room, self.skin);
         let lines: Vec<&str> = sayings::SAYINGS
             .iter()
-            .filter(|(occasion, line)| *occasion == when && room.fits(line))
+            .filter(|(occasion, line)| *occasion == when && skin.says(line) && room.fits(line))
             .map(|(_, line)| *line)
             .collect();
         // Not one said lately; failing that, not the last one.
@@ -1039,6 +1103,7 @@ impl Pet {
             (bubble.text.as_str(), shown)
         });
         Look {
+            skin: self.skin,
             frame,
             mirrored: self.left,
             hat: self.calendar.winter(),
@@ -1058,8 +1123,9 @@ impl Pet {
         };
         let look = self.look();
         format!(
-            "pet {}: {doing} clip={} frame={} x={}/{} facing={} energy={:.2} cheer={:.2} bubble={:?}",
+            "pet {}: {doing} look={} clip={} frame={} x={}/{} facing={} energy={:.2} cheer={:.2} bubble={:?}",
             sayings::NAME,
+            look.skin.name(),
             art::CLIPS.get(self.clip).map_or("?", |clip| clip.name),
             look.frame,
             look.x,
@@ -1073,8 +1139,9 @@ impl Pet {
 }
 
 /// The palette's colour for a character of a frame; none for see-through.
-fn colour(c: u8) -> Option<[u8; 3]> {
-    art::PALETTE
+fn colour(skin: Skin, c: u8) -> Option<[u8; 3]> {
+    skin.art()
+        .palette
         .iter()
         .find(|(name, _)| *name as u32 == u32::from(c))
         .map(|(_, rgb)| *rgb)
@@ -1082,12 +1149,14 @@ fn colour(c: u8) -> Option<[u8; 3]> {
 
 /// The character of a frame at an art pixel, as it is drawn (mirrored or
 /// not, with its hat or without); '.' outside it.
-fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
+fn pixel(skin: Skin, frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
     if x >= WIDTH || y >= HEIGHT {
         return b'.';
     }
     let x = if mirrored { WIDTH - 1 - x } else { x };
-    let drawn = art::FRAMES
+    let art = skin.art();
+    let drawn = art
+        .frames
         .get(frame)
         .and_then(|rows| rows[y].as_bytes().get(x).copied())
         .unwrap_or(b'.');
@@ -1099,7 +1168,7 @@ fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
         shift,
         first,
         last,
-    }) = head(frame)
+    }) = head(skin, frame)
     else {
         return drawn;
     };
@@ -1110,18 +1179,18 @@ fn pixel(frame: usize, mirrored: bool, hat: bool, x: usize, y: usize) -> u8 {
     if drawn != b'.' && !on_head {
         return drawn;
     }
-    let worn = (y + art::HAT_BASE)
+    let worn = (y + art.hat_base)
         .checked_sub(top)
-        .and_then(|row| art::HAT.get(row))
+        .and_then(|row| art.hat.get(row))
         .zip(x.checked_add_signed(-shift))
         .and_then(|(row, x)| row.as_bytes().get(x).copied())
         .unwrap_or(b'.');
     if worn == b'.' { drawn } else { worn }
 }
 
-/// Where the head is in a frame, for the hat: the row of its top edge, the
-/// first and last column of that edge, and how far to the right of the
-/// head the hat was drawn for it is.
+/// Where the head is in a frame, for the hat: the row of its top, the
+/// first and last column the hat is worn over there, and how far to the
+/// right of the head the hat was drawn for it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Head {
     top: usize,
@@ -1130,9 +1199,20 @@ struct Head {
     last: usize,
 }
 
-/// The head in a frame. Its top edge is the first run of outline wide
-/// enough to be nothing else.
-fn head(frame: usize) -> Option<Head> {
+/// The head in a frame. Pixel's top edge is the first run of outline wide
+/// enough to be nothing else; the shepherd's head is where its table says.
+fn head(skin: Skin, frame: usize) -> Option<Head> {
+    if skin == Skin::Shepherd {
+        let &(x, y) = shepherd::HEADS.get(frame)?;
+        let shift = x as isize - shepherd::HAT_HEAD as isize;
+        let (first, last) = shepherd::HAT_OVER;
+        return Some(Head {
+            top: y,
+            shift,
+            first: first.checked_add_signed(shift)?,
+            last: last.checked_add_signed(shift)?,
+        });
+    }
     static HEADS: std::sync::OnceLock<Vec<Option<Head>>> = std::sync::OnceLock::new();
     let heads = HEADS.get_or_init(|| {
         art::FRAMES
@@ -1165,9 +1245,10 @@ const HEAD_EDGE: usize = 5;
 /// Where its body is in its pictures, going by the standing ones (the
 /// idle clip) facing either way: the first column right of it, and its top
 /// row.
-pub fn body() -> (usize, usize) {
-    static BODY: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
-    *BODY.get_or_init(|| {
+pub fn body(skin: Skin) -> (usize, usize) {
+    static BODY: [std::sync::OnceLock<(usize, usize)>; Skin::ALL.len()] =
+        [const { std::sync::OnceLock::new() }; Skin::ALL.len()];
+    *BODY[skin as usize].get_or_init(|| {
         let (mut right, mut top) = (0, HEIGHT);
         let steps = art::CLIPS
             .get(clip("idle"))
@@ -1175,7 +1256,7 @@ pub fn body() -> (usize, usize) {
         for &(frame, _) in steps {
             for y in 0..HEIGHT {
                 for x in 0..WIDTH {
-                    if colour(pixel(frame, false, false, x, y)).is_some() {
+                    if colour(skin, pixel(skin, frame, false, false, x, y)).is_some() {
                         right = right.max(x + 1).max(WIDTH - x);
                         top = top.min(y);
                     }
@@ -1192,14 +1273,16 @@ pub fn body() -> (usize, usize) {
 
 /// A frame as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
 /// around it.
-pub fn picture(frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
+pub fn picture(skin: Skin, frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
     let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            rgba.extend(match colour(pixel(frame, mirrored, hat, x, y)) {
-                Some([r, g, b]) => [r, g, b, 0xff],
-                None => [0; 4],
-            });
+            rgba.extend(
+                match colour(skin, pixel(skin, frame, mirrored, hat, x, y)) {
+                    Some([r, g, b]) => [r, g, b, 0xff],
+                    None => [0; 4],
+                },
+            );
         }
     }
     rgba
@@ -1207,13 +1290,17 @@ pub fn picture(frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
 
 /// Whether there is something drawn at or right beside an art pixel: what
 /// a click on it lands on.
-pub fn solid(frame: usize, mirrored: bool, hat: bool, x: i32, y: i32) -> bool {
+pub fn solid(skin: Skin, frame: usize, mirrored: bool, hat: bool, x: i32, y: i32) -> bool {
     (-1..=1).any(|dy| {
         (-1..=1).any(|dx| {
             let (x, y) = (x + dx, y + dy);
             x >= 0
                 && y >= 0
-                && colour(pixel(frame, mirrored, hat, x as usize, y as usize)).is_some()
+                && colour(
+                    skin,
+                    pixel(skin, frame, mirrored, hat, x as usize, y as usize),
+                )
+                .is_some()
         })
     })
 }
@@ -1392,125 +1479,136 @@ mod tests {
             );
         }
 
-        let hat_colours = |frame, mirrored, hat| -> Vec<(usize, usize)> {
-            (0..HEIGHT)
-                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
-                .filter(|&(x, y)| matches!(pixel(frame, mirrored, hat, x, y), b'h' | b'a'))
-                .collect()
-        };
-        let red = art::HAT
-            .iter()
-            .flat_map(|row| row.bytes())
-            .filter(|c| matches!(c, b'h' | b'a'))
-            .count();
-        assert!(art::HAT.iter().all(|row| row.len() == WIDTH));
-        for frame in 0..art::FRAMES.len() {
-            // No frame has the hat's colours of its own, and none shows
-            // without the hat.
-            assert!(hat_colours(frame, false, false).is_empty(), "frame {frame}");
-            // Every frame has a head, with room above it and beside it for
-            // the whole hat: none of it is cut off by the picture's edge.
-            let Head { top, shift, .. } =
-                head(frame).unwrap_or_else(|| panic!("frame {frame}: no head"));
-            assert!(top >= art::HAT_BASE, "frame {frame}: no room above");
-            assert!(
-                top + art::HAT.len() - art::HAT_BASE <= HEIGHT,
-                "frame {frame}"
-            );
-            for row in art::HAT {
-                let first = row.bytes().position(|c| c != b'.').unwrap() as isize;
-                let last = row.bytes().rposition(|c| c != b'.').unwrap() as isize;
-                assert!(
-                    first + shift >= 0 && last + shift < WIDTH as isize,
-                    "frame {frame}"
-                );
-            }
-            // All of its red shows unless something of the frame's own is
-            // in front of it, which is never much.
-            let worn = hat_colours(frame, false, true);
-            assert!(
-                worn.len() + 6 >= red,
-                "frame {frame}: {} of {red}",
-                worn.len()
-            );
-            // Facing the other way, the hat does too.
-            let mut turned: Vec<_> = hat_colours(frame, true, true)
-                .into_iter()
-                .map(|(x, y)| (WIDTH - 1 - x, y))
-                .collect();
-            turned.sort_unstable();
-            let mut worn = worn;
-            worn.sort_unstable();
-            assert_eq!(turned, worn, "frame {frame}");
-            // Its eyes are never under it.
-            let eyes = |hat| {
+        for skin in Skin::ALL {
+            let art = skin.art();
+            let hat_colours = |frame, mirrored, hat| -> Vec<(usize, usize)> {
                 (0..HEIGHT)
                     .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
-                    .filter(|&(x, y)| pixel(frame, false, hat, x, y) == b'e')
-                    .count()
+                    .filter(|&(x, y)| {
+                        matches!(pixel(skin, frame, mirrored, hat, x, y), b'h' | b'a')
+                    })
+                    .collect()
             };
-            assert_eq!(eyes(true), eyes(false), "frame {frame}");
-        }
+            let red = art
+                .hat
+                .iter()
+                .flat_map(|row| row.bytes())
+                .filter(|c| matches!(c, b'h' | b'a'))
+                .count();
+            assert!(art.hat.iter().all(|row| row.len() == WIDTH), "{skin:?}");
+            for frame in 0..art.frames.len() {
+                let at = format!("{skin:?} frame {frame}");
+                // No frame has the hat's colours of its own, and none shows
+                // without the hat.
+                assert!(hat_colours(frame, false, false).is_empty(), "{at}");
+                // Every frame has a head, with room above it and beside it
+                // for the whole hat: none of it is cut off by the picture's
+                // edge.
+                let Head { top, shift, .. } =
+                    head(skin, frame).unwrap_or_else(|| panic!("{at}: no head"));
+                assert!(top >= art.hat_base, "{at}: no room above");
+                assert!(top + art.hat.len() - art.hat_base <= HEIGHT, "{at}");
+                for row in art.hat {
+                    let first = row.bytes().position(|c| c != b'.').unwrap() as isize;
+                    let last = row.bytes().rposition(|c| c != b'.').unwrap() as isize;
+                    assert!(first + shift >= 0 && last + shift < WIDTH as isize, "{at}");
+                }
+                // All of its red shows unless something of the frame's own
+                // is in front of it, which is never much.
+                let worn = hat_colours(frame, false, true);
+                assert!(worn.len() + 6 >= red, "{at}: {} of {red}", worn.len());
+                // Facing the other way, the hat does too.
+                let mut turned: Vec<_> = hat_colours(frame, true, true)
+                    .into_iter()
+                    .map(|(x, y)| (WIDTH - 1 - x, y))
+                    .collect();
+                turned.sort_unstable();
+                let mut worn = worn;
+                worn.sort_unstable();
+                assert_eq!(turned, worn, "{at}");
+                // Its eyes are never under it.
+                let eyes = |hat| {
+                    (0..HEIGHT)
+                        .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                        .filter(|&(x, y)| pixel(skin, frame, false, hat, x, y) == b'e')
+                        .count()
+                };
+                assert_eq!(eyes(true), eyes(false), "{at}");
+            }
 
-        // For looking at the art: every frame, with the hat and without, as
-        // a picture (a PPM file) at the path given.
-        if let Some(path) = std::env::var_os("HEXCODE_PET_SHEET") {
-            const ACROSS: usize = 10;
-            const ZOOM: usize = 6;
-            let cell = (WIDTH + 2) * ZOOM;
-            let down = art::FRAMES.len().div_ceil(ACROSS) * 2;
-            let (wide, high) = (ACROSS * cell, down * cell);
-            let mut sheet = vec![[0x12u8, 0x14, 0x1a]; wide * high];
-            for frame in 0..art::FRAMES.len() {
-                for hat in [false, true] {
-                    let rgba = picture(frame, false, hat);
-                    let left = (frame % ACROSS) * cell + ZOOM;
-                    let top = (frame / ACROSS * 2 + usize::from(hat)) * cell + ZOOM;
-                    for (i, px) in rgba
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, px)| px[3] != 0)
-                    {
-                        let (x, y) = (i % WIDTH, i / WIDTH);
-                        for dy in 0..ZOOM {
-                            for dx in 0..ZOOM {
-                                let at = (top + y * ZOOM + dy) * wide + left + x * ZOOM + dx;
-                                sheet[at] = [px[0], px[1], px[2]];
+            // For looking at the art: every frame, with the hat and without,
+            // as a picture (a PPM file) at the path given; the shepherd's
+            // beside it, its name ending in "-shepherd".
+            if let Some(path) = std::env::var_os("HEXCODE_PET_SHEET") {
+                let mut path = std::path::PathBuf::from(path);
+                if skin == Skin::Shepherd {
+                    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let name = match path.extension() {
+                        Some(ext) => format!("{stem}-shepherd.{}", ext.to_string_lossy()),
+                        None => format!("{stem}-shepherd"),
+                    };
+                    path.set_file_name(name);
+                }
+                const ACROSS: usize = 10;
+                const ZOOM: usize = 6;
+                let cell = (WIDTH + 2) * ZOOM;
+                let down = art.frames.len().div_ceil(ACROSS) * 2;
+                let (wide, high) = (ACROSS * cell, down * cell);
+                let mut sheet = vec![[0x12u8, 0x14, 0x1a]; wide * high];
+                for frame in 0..art.frames.len() {
+                    for hat in [false, true] {
+                        let rgba = picture(skin, frame, false, hat);
+                        let left = (frame % ACROSS) * cell + ZOOM;
+                        let top = (frame / ACROSS * 2 + usize::from(hat)) * cell + ZOOM;
+                        for (i, px) in rgba
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, px)| px[3] != 0)
+                        {
+                            let (x, y) = (i % WIDTH, i / WIDTH);
+                            for dy in 0..ZOOM {
+                                for dx in 0..ZOOM {
+                                    let at = (top + y * ZOOM + dy) * wide + left + x * ZOOM + dx;
+                                    sheet[at] = [px[0], px[1], px[2]];
+                                }
                             }
                         }
                     }
                 }
+                let mut bytes = format!("P6 {wide} {high} 255\n").into_bytes();
+                bytes.extend(sheet.iter().flatten());
+                std::fs::write(path, bytes).unwrap();
             }
-            let mut bytes = format!("P6 {wide} {high} 255\n").into_bytes();
-            bytes.extend(sheet.iter().flatten());
-            std::fs::write(path, bytes).unwrap();
         }
     }
 
     #[test]
     fn every_frame_and_every_step_is_sound() {
-        assert!(art::PALETTE.len() <= 16);
-        for (name, _) in art::PALETTE {
-            assert_ne!(*name, '.');
-            assert!(name.is_ascii());
-            assert_eq!(art::PALETTE.iter().filter(|(n, _)| n == name).count(), 1);
-        }
-        for (index, frame) in art::FRAMES.iter().enumerate() {
-            for row in frame {
-                assert!(row.is_ascii(), "frame {index}: {row}");
-                assert_eq!(row.len(), WIDTH, "frame {index}: {row}");
-                for c in row.bytes() {
-                    assert!(
-                        c == b'.' || colour(c).is_some(),
-                        "frame {index} uses {:?}, which is not in the palette",
-                        c as char
-                    );
-                }
+        for skin in Skin::ALL {
+            let art = skin.art();
+            assert!(art.palette.len() <= 16, "{skin:?}");
+            for (name, _) in art.palette {
+                assert_ne!(*name, '.');
+                assert!(name.is_ascii());
+                assert_eq!(art.palette.iter().filter(|(n, _)| n == name).count(), 1);
             }
-            let rgba = picture(index, true, false);
-            assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
+            for (index, frame) in art.frames.iter().enumerate() {
+                for row in frame {
+                    assert!(row.is_ascii(), "{skin:?} frame {index}: {row}");
+                    assert_eq!(row.len(), WIDTH, "{skin:?} frame {index}: {row}");
+                    for c in row.bytes() {
+                        assert!(
+                            c == b'.' || colour(skin, c).is_some(),
+                            "{skin:?} frame {index} uses {:?}, which is not in the palette",
+                            c as char
+                        );
+                    }
+                }
+                let rgba = picture(skin, index, true, false);
+                assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
+            }
         }
         for clip in art::CLIPS {
             assert!(!clip.steps.is_empty(), "{} has no steps", clip.name);
@@ -1523,6 +1621,80 @@ mod tests {
                 assert!(ms >= 100, "{} has a step of {ms} ms", clip.name);
             }
         }
+    }
+
+    #[test]
+    fn the_shepherd_has_every_frame_the_default_look_has() {
+        // The clips are shared, so a frame one look lacks would be a
+        // frame the other plays that is not there.
+        assert_eq!(shepherd::FRAMES.len(), art::FRAMES.len());
+        assert_eq!(shepherd::HEADS.len(), shepherd::FRAMES.len());
+        // Its head is where its table says, in every frame: an ear tip,
+        // alone on its row, three and nine columns in.
+        for (frame, &(x, y)) in shepherd::HEADS.iter().enumerate() {
+            let at = |x: usize, y: usize| pixel(Skin::Shepherd, frame, false, false, x, y);
+            for tip in [x + 3, x + 9] {
+                assert_eq!(at(tip, y), b'k', "frame {frame}: no ear tip at {tip},{y}");
+                assert_eq!(at(tip - 1, y), b'.', "frame {frame}");
+                assert_eq!(at(tip + 1, y), b'.', "frame {frame}");
+                assert!(y == 0 || at(tip, y - 1) == b'.', "frame {frame}");
+                assert_eq!(at(tip, y + 1), b'b', "frame {frame}");
+            }
+        }
+        // In every frame its feet are where Pixel's are: on the line it
+        // stands on, or as far off it at the top of a hop.
+        let lowest = |skin, frame| {
+            (0..HEIGHT).rev().find(|&y| {
+                (0..WIDTH).any(|x| colour(skin, pixel(skin, frame, false, false, x, y)).is_some())
+            })
+        };
+        for frame in 0..art::FRAMES.len() {
+            assert_eq!(
+                lowest(Skin::Shepherd, frame),
+                lowest(Skin::Pixel, frame),
+                "frame {frame}"
+            );
+        }
+        let hop = &art::CLIPS[clip("hop")];
+        assert!(
+            hop.steps
+                .iter()
+                .any(|&(frame, _)| lowest(Skin::Shepherd, frame) <= Some(HEIGHT - 6)),
+            "the shepherd's hop leaves the ground"
+        );
+    }
+
+    #[test]
+    fn the_default_look_is_drawn_as_it_always_was() {
+        // Its pictures without the hat are its frames, colour for colour.
+        for (frame, rows) in art::FRAMES.iter().enumerate() {
+            let rgba = picture(Skin::Pixel, frame, false, false);
+            for (y, row) in rows.iter().enumerate() {
+                for (x, c) in row.bytes().enumerate() {
+                    let px = &rgba[(y * WIDTH + x) * 4..][..4];
+                    match colour(Skin::Pixel, c) {
+                        Some([r, g, b]) => assert_eq!(px, [r, g, b, 0xff], "frame {frame}"),
+                        None => assert_eq!(px, [0; 4], "frame {frame}"),
+                    }
+                }
+            }
+        }
+        // And every picture of it, either way round, with the hat and
+        // without, is the same to the last byte as before there was more
+        // than one look.
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for frame in 0..art::FRAMES.len() {
+            for mirrored in [false, true] {
+                for hat in [false, true] {
+                    for byte in picture(Skin::Pixel, frame, mirrored, hat) {
+                        hash ^= u64::from(byte);
+                        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                }
+            }
+        }
+        assert_eq!(hash, 0x6288_5d1b_146f_96d9);
+        assert_eq!(Skin::default(), Skin::Pixel);
     }
 
     #[test]
@@ -1539,6 +1711,51 @@ mod tests {
             assert_eq!(wrap(line, 44), [*line], "{when:?}");
             assert!(wrap(line, 22).len() <= 3, "{line}");
         }
+    }
+
+    #[test]
+    fn as_a_shepherd_it_leaves_out_the_lines_about_its_own_shape() {
+        // The lines left out are lines it has, word for word, and no
+        // occasion is left with nothing to say.
+        for line in sayings::OWN_SHAPE {
+            assert!(
+                sayings::SAYINGS.iter().any(|(_, said)| said == line),
+                "{line}"
+            );
+            assert!(Skin::Pixel.says(line) && !Skin::Shepherd.says(line));
+        }
+        for when in every_occasion() {
+            assert!(
+                sayings::SAYINGS
+                    .iter()
+                    .any(|(w, line)| *w == when && Skin::Shepherd.says(line)),
+                "nothing for a shepherd to say for {when:?}"
+            );
+        }
+        // Asked over and over for a line that it might say about its
+        // shape, the shepherd never says one, and Pixel in time does.
+        let said = |skin| {
+            let mut life = Life::new(3);
+            life.pet.set_skin(skin);
+            life.pet.tick(life.now, Some(ROOM));
+            let mut said = Vec::new();
+            for _ in 0..400 {
+                life.pet.said_at = None;
+                if life.pet.say(When::Idle, 1.0) {
+                    said.extend(life.pet.recent.back().cloned());
+                }
+            }
+            said
+        };
+        let about_shape = |said: &[String]| {
+            said.iter()
+                .filter(|line| sayings::OWN_SHAPE.contains(&line.as_str()))
+                .count()
+        };
+        let (pixel, shepherd) = (said(Skin::Pixel), said(Skin::Shepherd));
+        assert!(pixel.len() > 300 && shepherd.len() > 300);
+        assert!(about_shape(&pixel) > 0);
+        assert_eq!(about_shape(&shepherd), 0);
     }
 
     #[test]
@@ -1889,16 +2106,101 @@ mod tests {
 
     #[test]
     fn a_click_lands_only_on_the_drawn_part() {
-        // There is see-through headroom above the body.
-        assert!((0..WIDTH as i32).any(|x| !solid(0, false, false, x, 0)));
-        let (right, top) = body();
-        assert!(right <= WIDTH && top < HEIGHT);
-        let (x, y) = (0..WIDTH as i32)
-            .flat_map(|x| (0..HEIGHT as i32).map(move |y| (x, y)))
-            .find(|&(x, y)| colour(pixel(0, false, false, x as usize, y as usize)).is_some())
-            .unwrap();
-        assert!(solid(0, false, false, x, y));
-        assert!(solid(0, true, false, WIDTH as i32 - 1 - x, y));
+        for skin in Skin::ALL {
+            // There is see-through headroom above the body.
+            assert!((0..WIDTH as i32).any(|x| !solid(skin, 0, false, false, x, 0)));
+            let (right, top) = body(skin);
+            assert!(right <= WIDTH && top < HEIGHT, "{skin:?}");
+            let (x, y) = (0..WIDTH as i32)
+                .flat_map(|x| (0..HEIGHT as i32).map(move |y| (x, y)))
+                .find(|&(x, y)| {
+                    colour(skin, pixel(skin, 0, false, false, x as usize, y as usize)).is_some()
+                })
+                .unwrap();
+            assert!(solid(skin, 0, false, false, x, y));
+            assert!(solid(skin, 0, true, false, WIDTH as i32 - 1 - x, y));
+            // A click lands where something is drawn, or right beside it,
+            // and nowhere else: in every frame, either way round, with the
+            // hat and without, going by the picture itself.
+            for frame in 0..skin.art().frames.len() {
+                for mirrored in [false, true] {
+                    for hat in [false, true] {
+                        let rgba = picture(skin, frame, mirrored, hat);
+                        let drawn = |x: i32, y: i32| {
+                            (0..WIDTH as i32).contains(&x)
+                                && (0..HEIGHT as i32).contains(&y)
+                                && rgba[(y as usize * WIDTH + x as usize) * 4 + 3] != 0
+                        };
+                        for y in -2..HEIGHT as i32 + 2 {
+                            for x in -2..WIDTH as i32 + 2 {
+                                let near =
+                                    (-1..=1).any(|dy| (-1..=1).any(|dx| drawn(x + dx, y + dy)));
+                                assert_eq!(
+                                    solid(skin, frame, mirrored, hat, x, y),
+                                    near,
+                                    "{skin:?} frame {frame} at {x},{y}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // The shepherd standing: its far ear's tip is at (9, 3). A click
+        // on it or one above lands; two above, or in a corner, misses.
+        let ear = |x, y| solid(Skin::Shepherd, 0, false, false, x, y);
+        assert!(ear(9, 3) && ear(9, 2));
+        assert!(!ear(9, 1) && !ear(0, 0) && !ear(23, 0));
+        // Turned round, the tip is at the other side.
+        assert!(solid(Skin::Shepherd, 0, true, false, 14, 2));
+        assert!(!solid(Skin::Shepherd, 0, true, false, 14, 1));
+        // The shepherd, ears and all, stands taller than Pixel.
+        assert!(body(Skin::Shepherd).1 < body(Skin::Pixel).1);
+    }
+
+    #[test]
+    fn a_new_look_changes_nothing_but_the_look() {
+        // Two pets alike in every way; one of them changes its coat now
+        // and then, and back. They do the same things all along and speak
+        // at the same moments (the words can differ: a few lines are about
+        // the shape it has as itself).
+        let mut plain = Life::new(31);
+        let mut dressed = Life::new(31);
+        let mut seen = (Vec::new(), Vec::new());
+        for minute in 0..20 {
+            if minute % 3 == 1 {
+                let skin = if minute % 2 == 0 {
+                    Skin::Pixel
+                } else {
+                    Skin::Shepherd
+                };
+                dressed.pet.set_skin(skin);
+                assert_eq!(dressed.pet.look().skin, skin);
+            }
+            for (life, seen) in [(&mut plain, &mut seen.0), (&mut dressed, &mut seen.1)] {
+                let mut tick = 0u64;
+                life.run(Duration::from_secs(60), Some(ROOM), |pet, now| {
+                    tick += 1;
+                    if tick.is_multiple_of(40) {
+                        pet.input(now);
+                    }
+                    let look = pet.look();
+                    seen.push((
+                        look.frame,
+                        look.mirrored,
+                        look.x,
+                        look.bubble.map(|(_, shown)| shown),
+                    ));
+                });
+                life.pet.click(life.now);
+            }
+        }
+        assert_eq!(seen.0, seen.1);
+        assert_eq!(plain.pet.moods, dressed.pet.moods);
+        assert_eq!(plain.pet.recent.len(), dressed.pet.recent.len());
+        assert!(!plain.pet.recent.is_empty());
+        assert!(dressed.pet.describe().contains("look=shepherd"));
+        assert!(plain.pet.describe().contains("look=pixel"));
     }
 
     #[test]

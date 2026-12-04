@@ -97,6 +97,15 @@ the app is not the one in use, as long as the window can be seen, and stops whil
 turns it off. Its moods are kept in `pet.json` beside the list of open
 sessions.
 
+"German Shepherd" in the settings gives Pixel another form: a small black
+and tan German Shepherd, ears up, with a tail that wags. It is the same pet
+underneath. It does all the same things at the same moments, keeps its
+moods and its place when you switch, and wears the red hat in the same
+months; the few lines Pixel says about its own shape are left out.
+Switching back is the same setting. With its ears it stands a little
+taller than Pixel, so with the text set very small (6 points or under)
+there is no room for it above the stack and it is not shown.
+
 ## Labels
 
 Each session is labelled with its folder and, once Claude has given the
@@ -594,6 +603,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
   "snow": true,
   "pet": true,
+  "shepherd": false,
   "font": "MesloLGS NF",
   "font_size": 13,
   "editor": "code"
@@ -640,8 +650,9 @@ arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as
 it was, down to settings inside an entry that this version does not
 know. "Snow" turns on and off the few pixel flakes that fall behind the
-windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off
-(see [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
+windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off, and
+"German Shepherd" has it be a small German Shepherd instead (see
+[The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
