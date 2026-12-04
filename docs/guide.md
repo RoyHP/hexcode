@@ -377,6 +377,20 @@ app updates, the first thing it does on a machine brings the agent up to
 date as well. Sessions already running stay under the agent that started
 them, and builds no session uses are cleared away after a week.
 
+A session itself runs under a copy of the agent whose path never changes,
+`~/.local/share/hexcode/hexcode-agent` on the other Mac; each build puts
+itself there when it starts a session. That is the program macOS means
+when it asks, on the other Mac's screen, whether "hexcode-agent" may reach
+the Downloads, Documents or Desktop folder, and it is the one to give
+leave to if a session there is to work with files in those folders
+unasked: on that Mac, System Settings > Privacy & Security > Full Disk
+Access, the plus button, then Cmd+Shift+G and
+`~/.local/share/hexcode/hexcode-agent`. Leave given once stays through
+updates of the app, since the path stays and every build is signed alike.
+It takes effect for sessions started after it is given. (The switch for
+remote users under Remote Login is not the one: a session is started by
+the other Mac's own desktop session, not by ssh.)
+
 The agent keeps the session running whatever happens to the network. If the
 connection drops, the session stays where it is in the stack and says so:
 its chip turns amber, its preview and its window dim, and both carry a sign

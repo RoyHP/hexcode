@@ -539,7 +539,7 @@ pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
          v=$(sw_vers -productVersion 2>/dev/null); \
          if [ -n \"$v\" ]; then echo \"os macOS $v\"; else echo \"os $(uname -sr)\"; fi; \
          echo \"arch $(uname -m)\"; \
-         echo \"sessions $(pgrep -f 'hexcode-agent-[0-9a-f]+ serve' 2>/dev/null | wc -l | tr -d ' ')\"; \
+         echo \"sessions $(pgrep -f 'hexcode-agent(-[0-9a-f]+)? serve' 2>/dev/null | wc -l | tr -d ' ')\"; \
          echo \"kind $(uname -sm)\"; \
          [ -x \"$f\" ] && [ \"$(wc -c < \"$f\" | tr -d ' ')\" = {size} ] \
          && \"$f\" version >/dev/null 2>&1 && echo current; \

@@ -64,6 +64,15 @@ signed to stand on its own, because that is what is sent to other machines
 as the agent, and the copy that belongs to the bundle is not allowed to run
 outside it.
 
+On the other machine each build of the agent is a file of its own
+(`hexcode-agent-<build>`), and that is what the app runs over ssh. A
+session's own process, though, runs under a copy at a path that is the
+same for every build (`hexcode-agent`, beside the builds; see
+`settled_exe` in `src/agent.rs`): macOS keeps what a bare program may do
+by its path and its signer, so leave given to that copy (Full Disk Access,
+say) outlasts updates, where leave given to a build would be gone with the
+next.
+
 ## How session status works
 
 Each Claude session is started with `claude --settings <file>`, where the

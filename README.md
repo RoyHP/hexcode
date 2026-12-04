@@ -160,6 +160,11 @@ first time it is needed, and again by itself whenever the app has been
 updated, so there is nothing to install or keep up to date there. Cmd+M
 shows each machine, whether it can be reached, and if not, what to do.
 
+If sessions on the remote Mac are to work in its Downloads, Documents or
+Desktop folder without macOS asking on that Mac's screen, give
+`~/.local/share/hexcode/hexcode-agent` Full Disk Access there, once
+([how](docs/guide.md#sessions-on-other-machines)).
+
 ## How it is built
 
 - **Rust, fully native.** No Electron and no web view: one small program

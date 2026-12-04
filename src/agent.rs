@@ -59,6 +59,57 @@ const HELPER_PREFIX: &str = "hexcode-agent-helper-";
 const NO_DESKTOP: &str = "HEXCODE_AGENT_NO_DESKTOP";
 const SESSION_FILES: [&str; 6] = ["sock", "hook.sock", "spec", "settings.json", "plist", "log"];
 
+/// What the copy of the agent that sessions run under is called, beside
+/// the builds: one name for every build.
+const SETTLED_NAME: &str = "hexcode-agent";
+
+/// The agent at a path that is the same from one build to the next, for a
+/// session to run under: a copy of this build, put there if what is there
+/// is another.
+///
+/// macOS keeps what a program that is not an app may do (reach the
+/// Downloads folder, or the whole disk) by the program's path and by who
+/// signed it. Each build of the agent arrives under a name of its own, so
+/// leave given to one would be gone with the next; leave given to this
+/// copy stays, each build being signed alike. Only the session itself
+/// needs it: what the app runs over ssh to reach the session is the
+/// build by name, as before.
+///
+/// The copy is a file of its own put in place whole, never the old one
+/// written over: sessions already running under that go on undisturbed.
+fn settled_exe(exe: &Path) -> PathBuf {
+    let build = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with("hexcode-agent-") && !name.starts_with(HELPER_PREFIX));
+    if !build {
+        return exe.to_owned();
+    }
+    let settled = exe.with_file_name(SETTLED_NAME);
+    let same = || {
+        let (ours, theirs) = (fs::metadata(exe).ok()?, fs::metadata(&settled).ok()?);
+        (theirs.is_file() && ours.len() == theirs.len()).then_some(())?;
+        (fs::read(exe).ok()? == fs::read(&settled).ok()?).then_some(())
+    };
+    if same().is_some() {
+        return settled;
+    }
+    // (Named as an upload is, so that one left behind is cleared out with
+    // those.)
+    let tmp = exe.with_file_name(format!(".upload.settled.{}", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let put = fs::copy(exe, &tmp)
+        .and_then(|_| fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)))
+        .and_then(|()| fs::rename(&tmp, &settled));
+    match put {
+        Ok(()) => settled,
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            exe.to_owned()
+        }
+    }
+}
+
 fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("HEXCODE_AGENT_STATE") {
         return PathBuf::from(dir);
@@ -367,7 +418,7 @@ fn start_daemon(id: &str, state: &Path, spec: &[u8]) -> io::Result<()> {
         ));
     }
     fs::write(state.join(format!("{id}.spec")), spec)?;
-    let exe = std::env::current_exe()?;
+    let exe = settled_exe(&std::env::current_exe()?);
     let log = state.join(format!("{id}.log"));
 
     let desktop = format!("gui/{}", uid());
@@ -979,4 +1030,60 @@ fn client(
         }
     }
     drop_client(hub, me);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn a_session_runs_under_a_copy_whose_path_no_build_changes() {
+        let dir = std::env::temp_dir().join(format!("hexcode-settled-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let settled = dir.join("hexcode-agent");
+        let build = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        // The first build to start a session puts itself there.
+        let first = build("hexcode-agent-1111111111111111", b"one build");
+        assert_eq!(settled_exe(&first), settled);
+        assert_eq!(fs::read(&settled).unwrap(), b"one build");
+        assert_eq!(
+            fs::metadata(&settled).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        // The same build again leaves the copy as it is.
+        let before = fs::metadata(&settled).unwrap().ino();
+        assert_eq!(settled_exe(&first), settled);
+        assert_eq!(fs::metadata(&settled).unwrap().ino(), before);
+        // Another build takes its place, as a file of its own: what runs
+        // under the old copy still has it.
+        let mut held = fs::File::open(&settled).unwrap();
+        let second = build("hexcode-agent-2222222222222222", b"another");
+        assert_eq!(settled_exe(&second), settled);
+        assert_eq!(fs::read(&settled).unwrap(), b"another");
+        assert_ne!(fs::metadata(&settled).unwrap().ino(), before);
+        let mut old = Vec::new();
+        held.read_to_end(&mut old).unwrap();
+        assert_eq!(old, b"one build");
+        // Builds are left where they are, and nothing else is.
+        assert_eq!(fs::read(&first).unwrap(), b"one build");
+        let names: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        // Anything not named as a build runs as it is: the program run
+        // from where it was built, a session's helper link.
+        for name in ["hexcode", "hexcode-agent", "hexcode-agent-helper-abc"] {
+            let other = dir.join(name);
+            fs::write(&other, b"other").unwrap();
+            assert_eq!(settled_exe(&other), other);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.4.4 (2026-12-03)
+  - Sessions on a remote Mac now run under a program whose path stays the same from one update to the next: ~/.local/share/hexcode/hexcode-agent on that Mac. Until now each update brought it under a new name, so leave given to it on that Mac (to reach the Downloads folder, or Full Disk Access) was lost with every update. To let sessions there work with protected folders unasked, give that file Full Disk Access on the remote Mac, once (System Settings > Privacy & Security > Full Disk Access); the guide says how. It applies to sessions started after you do.
+
 0.4.3 (2026-12-03)
   - The font: HexCode now draws its terminals in the font Ghostty is set to, and at its size, if Ghostty is on your Mac (so the two look alike). To choose another, put "font" and "font_size" in config.json; the guide says how.
   - Pixel wears a red hat with a white brim in the months it snows: November, December and January.
