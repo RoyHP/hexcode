@@ -4,6 +4,11 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.5.4 (2026-12-04)
+  - Fixed: in Settings, the pet's hat was cut off at the top of its frame when it hopped. Its whole picture is shown now.
+  - Fixed: the pet's looks in Settings stop moving while the window is covered or minimized, as the snow and the pet itself do, and no longer keep the app busy then.
+  - Changed: two small touches to the German Shepherd. Asleep, there is no gap under its chin; at its laptop, its paws tap without covering its eyes.
+
 0.5.3 (2026-12-04)
   - New: Settings (Cmd+,) shows the pet's two looks side by side, Pixel and the German Shepherd, each moving as it does in the window. Click one to choose it, or go to it with the arrow keys and press Enter. The one chosen has a green frame and a tick. This takes the place of the "German Shepherd" on/off row; what you had chosen is kept.
   - Changed: the German Shepherd is drawn anew. It faces you now, as Pixel does: pointed ears, a tan face with a dark mask, and its tail at its side. It is close to Pixel's size, so it is shown however small the text is set.
