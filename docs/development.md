@@ -125,6 +125,66 @@ written to your own Claude settings, and a status line you have configured
 yourself still runs and shows as before. Sessions that are not Claude
 (shells, other commands) simply show no status.
 
+## How a copy on another machine gets here
+
+A Claude session on another machine is given a `pbcopy` of its own (see
+`offer_pbcopy` in `src/agent.rs`): a small script in a folder of the
+session's, `<id>.bin/pbcopy` beside its other files. The folder has to be
+put first on the PATH of each command Claude Code runs, and the PATH that
+Claude Code is started with does not decide that. What follows is from
+reading the code of Claude Code 2.1.337, not from running it. For each
+command the Bash tool gives a shell (`/bin/zsh -c …`, or bash; not a login
+shell) one line made of these, joined with `&&`: `source` of a picture it
+took of the user's shell when the session began, which sets the PATH; the
+text of the file `CLAUDE_ENV_FILE` names, if one is named, followed by a
+line with `:`; an `export` that adds a folder of its own to the end of the
+PATH; and `eval` of the command. It reads the file once, trims it, and
+keeps the text for the session. It leaves the text out of a command it
+runs sandboxed with credentials scrubbed.
+
+So the session is started with `CLAUDE_ENV_FILE=<id>.env` in its
+environment, and `<id>.env` (see `env_script`) is written to be a piece of
+that line, not a script that is run: valid in zsh and in bash, printing
+nothing whatever happens, ending and returning from nothing, and leaving
+no variable but PATH, no function and no option behind. It puts the folder
+first only where `pbcopy` would otherwise be the system's and the
+session's is there: one of the user's own is left alone. Nothing else
+about how Claude Code is started is changed; the shell runs the one
+command it always ran. If the user's shell names a `CLAUDE_ENV_FILE` of
+its own as it starts, that is the one Claude Code gets and the session's
+`pbcopy` is never found. A script named in the environment the session's
+daemon itself was given is run first by the session's.
+
+The `pbcopy` script hands the copying to the agent
+(`hexcode-agent-pbcopy-<id> pbcopy`), which runs `/usr/bin/pbcopy` with
+the same arguments, passes its input through untouched, and ends as it
+ends; then, if what was copied is text for the general pasteboard and no
+more than 1 MiB, tells the session's daemon over the socket the hooks use,
+waiting two seconds at most. (Asked for another pasteboard, it gives the
+real one its own input and reads none of it.) If the agent is missing or
+does not answer when the script asks it (`pbcopy-check`), the script is
+`/usr/bin/pbcopy` and nothing more. Unlike the hooks' link, the link the
+script runs the agent through always names the build that started the
+session, which is the daemon's own build: an older build of the app
+joining the session cannot leave `pbcopy` running an agent that knows
+nothing of it.
+
+Word of a copy travels to the app as a hook event with a name of its own
+(`Clipboard`, the text in hex: see `clipboard_event` in `src/protocol.rs`),
+so a build of the app without this takes it for an event it has no use
+for. It is the one event the daemon reads past 64 KiB of. The daemon holds
+only the latest, beside its backlog of other events and never in the place
+of one, and for a minute at most, counted by the clock on the wall as well
+as the one ages are told by, which stands still while a Mac sleeps. The
+app, for its part, passes on none made before it first reached the session
+(`passed_on` in `src/remote.rs`), takes word of a copy out from among a
+session's events before its status is told by them and acts on none that
+is more than a minute old (`sort_out` in `src/workspace.rs`), and acts on
+nothing a program copied through its terminal in output that is being
+replayed. A copy that is made is said on the session's label for a few
+seconds (`copied_note`), and `dump` has it as `note=` on the session's
+line.
+
 ## Layout of the code
 
 | Path | Role |
@@ -172,6 +232,18 @@ another machine what its connection is doing (`link=connected`,
 on it (`mark=lost` or `unreached`, with where it goes on the preview and on
 the window, or `none`).
 
+`dump` also has a `clipboard:` line for what would have been put on the
+system clipboard since the last one, whichever way it was asked for: a
+selection copied, a program's OSC 52, or the `pbcopy` of a session on
+another machine. Offscreen, nothing is ever put there. A session reached
+through a stand-in for `ssh` runs on this Mac all the same, and its
+`pbcopy` would copy for real: give the stand-in's environment
+`HEXCODE_PBCOPY`, the path of a program to run in the place of
+`/usr/bin/pbcopy` (one that writes what it is handed to a file, say), and
+no clipboard is touched at either end. Only a development build heeds
+that variable; the app as it is released runs `/usr/bin/pbcopy` whatever
+the environment says.
+
 Two steps are for what goes on around the app. `sh:COMMAND` runs a command
 between steps: with a stand-in for `ssh` like the one in
 `scripts/screenshot.sh`, a test can end the stand-in's processes and have
@@ -186,6 +258,40 @@ whole (or minimized) and seen again.
 `frames:MS` runs for that long as the window does (a frame when something
 arrives, moves or is due, and none in between) and says how many frames
 were drawn, which is what a state costs to show.
+
+The snow falls offscreen too, in its months (a development build takes the
+month from `HEXCODE_MONTH`, 1 to 12, when that is set), and its weather is
+always the same there: that of seed 1, from its start. `snow:seed:N` has
+the weather of another seed, `snow:at:SECONDS` puts it where it has snowed
+that far (the weather goes by how far it has snowed, in seconds of an
+ordinary fall, not by the time of day), and `snow:light`, `snow:usual`,
+`snow:heavy`, `snow:building`, `snow:storm` and `snow:easing` put it at the
+next moment it is that: a fall that has been so for a while, a storm a
+second before its wind rises, at its height, or a second before it thins.
+`dump` has a `snow:` line while it snows: how heavily (`amount`, 1 being an
+ordinary fall), whether a storm is on (`storm=none`, `building`, `height` or
+`easing`) with how fast the flakes fall and how far they lean, how many
+flakes are falling (`flakes`: those above and below the window too, and in
+a wind those still to be blown into it), how many of those are in the
+window (`in_view`), how many an ordinary fall has in this window (`usual`),
+and how often they move (`tick`).
+
+The sleigh that crosses the window once or twice an hour while it snows
+(`src/santa.rs`, its pictures in `src/santa/art.rs`) never flies by the
+clock offscreen, so that it crosses no picture taken of something else.
+`santa:fly` sets it out now, `santa:at:FRACTION` keeps it that far along
+its way for a picture (0 is just out of sight on the left, 1 on the right)
+and `santa:off` puts it away; `:SEED` after either of the first two is
+which way it goes. Those two are errors where it cannot fly: out of the
+season (so give a test `HEXCODE_MONTH=12`, or it will stop working in
+February), with Snow off, in a window too small for it (narrower than
+some 530 points at two pixels to a point), or after `window:hidden`.
+`santa:clock:SEED` has it fly by the clock from then on, as it does in the
+app, at the moments that seed gives. `dump` always has a `santa:` line: how
+far along it is, where and how large in points and which frame; or that
+there is none and why (`it is not the season`, `Snow is off`, `the window
+is too small`, `the window cannot be seen`); or that there is none and, if
+it flies by the clock, how long until the next may set out.
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
 into the find bar (`find:` alone closes the bar), and `key:` steps drive

@@ -1002,6 +1002,7 @@ impl RemoteLink {
                 hook_seq: 0,
                 live_from: 0,
                 started: false,
+                joined: None,
                 ended: false,
             }
             .run(&inbox);
@@ -1150,6 +1151,8 @@ struct Worker {
     live_from: u64,
     /// The remote session exists; from then on it is only ever rejoined.
     started: bool,
+    /// When this link first reached the session.
+    joined: Option<Instant>,
     /// This link's own number (see `Hello::token`).
     token: u64,
     /// Whether the session may be started if it is not found running. Not
@@ -1158,6 +1161,23 @@ struct Worker {
     spawn: bool,
     /// The remote session is known to be over.
     ended: bool,
+}
+
+/// What the session is given of an event from the agent, with its age: the
+/// event, but for word of a copy made before this link first reached the
+/// session (`joined` ago). Such a copy was made for whoever was looking at
+/// the session then, or for nobody. It is history, like the output from
+/// before then that is replayed on joining, and is not passed on: it would
+/// take the place of whatever has been copied since. A copy made while a
+/// link that had joined was cut off for a moment is another matter, and
+/// comes through when the link is back. Every other event is passed on
+/// whenever it happened: that is how a session joined late is known for
+/// what it is.
+fn passed_on(notice: protocol::HookNotice, joined: Option<Duration>) -> Option<(Duration, String)> {
+    let age = Duration::from_millis(notice.age_ms);
+    let history = protocol::is_clipboard_event(notice.payload.as_bytes())
+        && joined.is_none_or(|joined| age > joined);
+    (!history).then_some((age, notice.payload))
 }
 
 /// How one connection ended.
@@ -1512,6 +1532,7 @@ impl Worker {
                         self.offset = welcome.offset;
                         self.live_from = welcome.live_from;
                         self.started = true;
+                        self.joined.get_or_insert_with(Instant::now);
                         welcomed = true;
                         self.set_problem(None);
                         self.set_state(LinkState::Connected);
@@ -1531,8 +1552,11 @@ impl Worker {
                     Frame::Hook(notice) => {
                         if notice.seq > self.hook_seq {
                             self.hook_seq = notice.seq;
-                            if let Ok(mut hooks) = self.shared.hooks.lock() {
-                                hooks.push((Duration::from_millis(notice.age_ms), notice.payload));
+                            let joined = self.joined.map(|at| at.elapsed());
+                            if let Some(event) = passed_on(notice, joined)
+                                && let Ok(mut hooks) = self.shared.hooks.lock()
+                            {
+                                hooks.push(event);
                             }
                             (self.waker)();
                         }
@@ -1622,6 +1646,49 @@ mod tests {
     use super::*;
 
     const OURS: &str = "aaaaaaaabbbbbbbb";
+
+    #[test]
+    fn what_was_copied_before_the_app_joined_a_session_is_history() {
+        let secs = Duration::from_secs;
+        let copy = protocol::clipboard_event("copied").unwrap();
+        let notice = |event: &str, age: Duration| protocol::HookNotice {
+            seq: 1,
+            age_ms: age.as_millis() as u64,
+            payload: event.to_owned(),
+        };
+        let copied = |age: Duration, joined: Option<Duration>| {
+            let passed = passed_on(notice(&copy, age), joined);
+            assert!(
+                passed
+                    .iter()
+                    .all(|(old, event)| *old == age && *event == copy)
+            );
+            passed.is_some()
+        };
+        // Joined a moment ago, and sent what the session's agent still
+        // held: a copy made some seconds before that is not for now.
+        assert!(!copied(secs(10), Some(Duration::from_millis(5))));
+        assert!(!copied(secs(3600), Some(secs(60))));
+        // One made since is, however long word of it took to come: the
+        // connection may have been down in between.
+        assert!(copied(Duration::ZERO, Some(secs(60))));
+        assert!(copied(secs(20), Some(secs(60))));
+        assert!(copied(secs(60), Some(secs(60))));
+        // (Before the session has been reached at all, nothing is news.)
+        assert!(!copied(Duration::ZERO, None));
+        // Every other event is passed on, with its age, however old: a
+        // session's past is what it is told by.
+        let stop = r#"{"hook_event_name":"Stop"}"#;
+        let status = r#"{"hook_event_name":"StatusLine","name":"Clipboard"}"#;
+        for event in [stop, status, "not an event at all"] {
+            for joined in [None, Some(Duration::ZERO), Some(secs(60))] {
+                assert_eq!(
+                    passed_on(notice(event, secs(3600)), joined),
+                    Some((secs(3600), event.to_owned()))
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_dropped_file_gets_a_plain_name_on_the_other_machine() {

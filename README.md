@@ -90,19 +90,30 @@ that.
 - **A small pet.** Pixel, a pixel creature above the stack, breathes,
   naps when you are away, cheers when a session finishes, and now and then
   says a short line. In the settings you can pick its other look, a
-  small German Shepherd called Cosmo, or turn it off.
+  small German Shepherd called Cosmo with things of its own to say, or
+  turn it off.
+- **A little winter.** From November to January a few pixel flakes fall
+  behind your sessions, now lighter and now heavier, with a snowstorm
+  once in a while; the pet wears a red hat; and once or twice an hour
+  something flies across the window. None of it ever covers what you are
+  reading for long, and "Snow" in the settings turns it off.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session. Eight come with the app to start from (interview me first,
   find the root cause, step back, show the evidence it works, have a
   subagent review it adversarially, and others: ones Claude Code has no
   command of its own for); change them or delete them as you like.
 - **Find and links.** Cmd+F finds text on the screen and in the
-  scrollback and highlights every match; a click on a link opens it, and
+  scrollback and highlights every match; a click on a link opens it
+  (a web address written the short way, `www.example.org`, counts), and
   a click on a file's path (`src/main.rs:42`) opens the file in your
   editor at that line.
 - **Drop files in.** Drag a file or a screenshot onto a session and its
   path is typed there, which is how Claude Code is handed a picture. On a
   remote Mac the file is copied over first.
+- **Copies come to you.** What Claude Code copies with `pbcopy` in a
+  session on a remote Mac lands on your own Mac's clipboard, and the
+  session's label says so when it does.
+  [More below](#sessions-on-remote-macs).
 - **Full terminal support.** The kitty keyboard protocol (so Shift+Enter
   works), true colour, mouse support, text selection, bracketed paste,
   copying by programs (OSC 52), and synchronized output for flicker-free
@@ -184,6 +195,14 @@ If sessions on the remote Mac are to work in its Downloads, Documents or
 Desktop folder without macOS asking on that Mac's screen, give
 `~/.local/share/hexcode/hexcode-agent` Full Disk Access there, once
 ([how](docs/guide.md#sessions-on-other-machines)).
+
+Ask Claude Code on a remote Mac to copy something and it is on your own
+Mac's clipboard, ready to paste: what a command it runs there hands to
+`pbcopy` is copied on that Mac as ever, and comes to this one as well (as
+does what a program there copies through its terminal). Nothing else on
+that Mac is watched, and nothing goes the other way. The session's label
+says so whenever it happens, and "Remote clipboard" in the settings turns
+it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)).
 
 ## How it is built
 

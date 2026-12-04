@@ -66,6 +66,26 @@ const TASKS_READ_MAX: usize = 1024;
 /// The name under which a status-line update travels with the hook events.
 pub const STATUS_EVENT: &str = "StatusLine";
 
+/// The most text a session may put on this Mac's clipboard at once, in
+/// bytes. More than this is not copied at all: part of what was asked for
+/// would be worse than none of it.
+pub const CLIPBOARD_MAX: usize = 1024 * 1024;
+
+/// How old word of a copy may be and still be acted on. A copy made while
+/// the app was away was asked for then, and must not take the place of
+/// what is on the clipboard by the time the app is back.
+pub const CLIPBOARD_FRESH: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How word of a copy begins and ends, around the text in hex: text a
+/// session's program copied on another machine travels with the hook
+/// events, under a name of its own (see [`clipboard_event`]).
+const CLIPBOARD_HEAD: &str = r#"{"hook_event_name":"Clipboard","text_hex":""#;
+const CLIPBOARD_TAIL: &str = r#""}"#;
+
+/// The longest that word of a copy can be, in bytes.
+pub const CLIPBOARD_EVENT_MAX: usize =
+    CLIPBOARD_HEAD.len() + 2 * CLIPBOARD_MAX + CLIPBOARD_TAIL.len();
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Frame {
     /// App to agent, first: what the app already has and the window size.
@@ -1290,6 +1310,57 @@ pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
     Some(Value::Object(slim).to_string())
 }
 
+/// Whether text is something a session may put on the clipboard: there is
+/// some, and no more than [`CLIPBOARD_MAX`].
+pub fn clipboard_fits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= CLIPBOARD_MAX
+}
+
+/// Word that a session's program copied `text`, shaped like a hook event so
+/// that it can travel the same way: a build of the app that knows nothing of
+/// it takes it for an event it has no use for. `None` for text that may not
+/// be copied (see [`clipboard_fits`]).
+///
+/// The text is in hex, so that the event's length follows from the text's.
+/// Written as JSON text, a quote or a control character takes several
+/// bytes, and takes them twice over, an event being sent as JSON text
+/// itself: the most that may be copied would not be sure to fit in a frame.
+pub fn clipboard_event(text: &str) -> Option<String> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    if !clipboard_fits(text) {
+        return None;
+    }
+    let mut event = String::with_capacity(CLIPBOARD_EVENT_MAX.min(text.len() * 2 + 64));
+    event.push_str(CLIPBOARD_HEAD);
+    for byte in text.bytes() {
+        event.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        event.push(char::from(DIGITS[usize::from(byte & 15)]));
+    }
+    event.push_str(CLIPBOARD_TAIL);
+    Some(event)
+}
+
+/// Whether an event is word of a copy, going by how it begins. It is not
+/// read to find out: it can be megabytes long, and the agent asks this of
+/// every event it holds.
+pub fn is_clipboard_event(event: &[u8]) -> bool {
+    event.starts_with(CLIPBOARD_HEAD.as_bytes())
+}
+
+/// The text an event says was copied. `None` if the event is not word of a
+/// copy, is not all there, or holds what may not be copied.
+pub fn clipboard_text(event: &str) -> Option<String> {
+    let hex = event
+        .strip_prefix(CLIPBOARD_HEAD)?
+        .strip_suffix(CLIPBOARD_TAIL)?;
+    if hex.len() > 2 * CLIPBOARD_MAX {
+        return None;
+    }
+    String::from_utf8(from_hex(hex)?)
+        .ok()
+        .filter(|text| clipboard_fits(text))
+}
+
 /// The field of a `Stop` or `SubagentStop` hook that lists what the session
 /// still has running in the background, and what a subagent is called there.
 const BACKGROUND_TASKS: &str = "background_tasks";
@@ -1656,6 +1727,101 @@ mod tests {
         assert_eq!(RemoteSpec::from_json(&from_hex(&hex).unwrap()), Some(spec));
         assert_eq!(from_hex("abc"), None);
         assert_eq!(from_hex("zz"), None);
+    }
+
+    #[test]
+    fn word_of_a_copy_is_a_hook_event_by_a_name_of_its_own() {
+        let text = "it's \"odd\"\n\ttabs, a \\, caf\u{e9}, \u{1f600}, a nul \0 and a bell \x07\n";
+        let event = clipboard_event(text).unwrap();
+        assert!(is_clipboard_event(event.as_bytes()));
+        assert_eq!(clipboard_text(&event).as_deref(), Some(text));
+        // It is JSON, as every event is, named as no other is.
+        let read: Value = serde_json::from_str(&event).unwrap();
+        let name = read["hook_event_name"].as_str().unwrap();
+        assert_eq!(name, "Clipboard");
+        assert!(!HOOK_EVENTS.contains(&name) && name != STATUS_EVENT);
+        assert_eq!(read["text_hex"], to_hex(text.as_bytes()));
+        // So a build of the app that knows nothing of it reads an event
+        // with a name it has no use for, and nothing else in it.
+        let unknown = crate::hooks::HookEvent::from_payload(1, event.as_bytes()).unwrap();
+        assert_eq!(unknown.name, "Clipboard");
+        assert!(unknown.status.is_none() && unknown.claude_session.is_none());
+        assert!(unknown.tool_name.is_none() && unknown.agent_id.is_none());
+        assert!(!unknown.from_subagent && unknown.subagents.is_none());
+        // The text is no field a hook's own helper passes on: it has to
+        // be sent as it is, not by way of that.
+        assert_eq!(
+            slim_hook_payload(event.as_bytes()).as_deref(),
+            Some(r#"{"hook_event_name":"Clipboard"}"#)
+        );
+        // No other event is taken for one.
+        let status = json!({ "hook_event_name": STATUS_EVENT, "name": "Clipboard" }).to_string();
+        let hook = slim_hook_payload(br#"{"hook_event_name":"Stop","tool_name":"Clipboard"}"#);
+        for other in [status.as_str(), hook.as_deref().unwrap(), "", "{}"] {
+            assert!(!is_clipboard_event(other.as_bytes()), "{other}");
+            assert_eq!(clipboard_text(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_session_may_copy_so_much_at_once_and_no_more() {
+        assert_eq!(CLIPBOARD_MAX, 1024 * 1024);
+        let most = "x".repeat(CLIPBOARD_MAX);
+        assert!(clipboard_fits(&most) && clipboard_fits("x"));
+        // More is not cut down to what fits: it is not copied.
+        let more = "x".repeat(CLIPBOARD_MAX + 1);
+        assert!(!clipboard_fits(&more) && !clipboard_fits(""));
+        assert_eq!(clipboard_event(&more), None);
+        assert_eq!(clipboard_event(""), None);
+        // The most there can be makes the longest word of a copy there
+        // can be, whatever the text is made of.
+        let event = clipboard_event(&most).unwrap();
+        assert_eq!(event.len(), CLIPBOARD_EVENT_MAX);
+        assert_eq!(clipboard_text(&event), Some(most));
+        let awkward = "\"\\\x01\n".repeat(CLIPBOARD_MAX / 4);
+        let event = clipboard_event(&awkward).unwrap();
+        assert_eq!(event.len(), CLIPBOARD_EVENT_MAX);
+        // And it fits in a frame, with room to spare, as the event of
+        // the agent's it is sent as.
+        let notice = Frame::Hook(HookNotice {
+            seq: u64::MAX,
+            age_ms: u64::MAX,
+            payload: event,
+        });
+        let mut wire = Vec::new();
+        notice.write(&mut wire).unwrap();
+        assert!(wire.len() < MAX_FRAME * 3 / 4, "{}", wire.len());
+        let Some(Frame::Hook(back)) = Frame::read(&mut wire.as_slice()).unwrap() else {
+            panic!("not read back as an event");
+        };
+        assert_eq!(clipboard_text(&back.payload), Some(awkward));
+    }
+
+    #[test]
+    fn word_of_a_copy_that_is_not_whole_or_not_text_is_not_read() {
+        let event = clipboard_event("copied").unwrap();
+        assert_eq!(
+            event,
+            r#"{"hook_event_name":"Clipboard","text_hex":"636f70696564"}"#
+        );
+        // Cut short anywhere, it says nothing.
+        for end in 0..event.len() {
+            assert_eq!(clipboard_text(&event[..end]), None, "{end}");
+        }
+        let with = |hex: &str| format!(r#"{{"hook_event_name":"Clipboard","text_hex":"{hex}"}}"#);
+        assert_eq!(clipboard_text(&with("6869")).as_deref(), Some("hi"));
+        // Nothing, half a byte, what is not hex, what is not text, and
+        // more than may be copied.
+        for hex in ["", "686", "68zz", "ff", "c3"] {
+            assert!(is_clipboard_event(with(hex).as_bytes()));
+            assert_eq!(clipboard_text(&with(hex)), None, "{hex}");
+        }
+        assert_eq!(clipboard_text(&with(&"78".repeat(CLIPBOARD_MAX + 1))), None);
+        // Anything after it is not part of it.
+        assert_eq!(clipboard_text(&format!("{event}\n")), None);
+        assert_eq!(clipboard_text(&format!("{event}{event}")), None);
+        // Old word of a copy is word the app left unread for a minute.
+        assert_eq!(CLIPBOARD_FRESH.as_secs(), 60);
     }
 }
 

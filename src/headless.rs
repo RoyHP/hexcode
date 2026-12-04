@@ -144,6 +144,9 @@ fn hook_payload(name: &str, detail: Option<&str>) -> String {
 }
 
 pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Config) -> Result<()> {
+    // Nothing here happens by the clock on the wall: a test comes out the
+    // same whenever it is run.
+    let options = options.offscreen();
     let instance = gpu::instance();
     let gpu = Gpu::new(&instance, None)?;
     let scale = config.scale;
@@ -364,6 +367,23 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it
             // say something, and pet:click clicks it.
             "pet" => workspace.pet_command(arg)?,
+            // snow:seed:N has the weather of a seed, snow:at:SECONDS puts
+            // it where it has snowed that far, and snow:light, usual,
+            // heavy, building, storm and easing at the next moment it is
+            // that: a fall that has been so for a while, a storm a second
+            // before its wind rises, at its height, or a second before it
+            // thins.
+            "snow" => workspace.snow_command(arg)?,
+            // santa:fly sets the sleigh out across the window now,
+            // santa:at:FRACTION keeps it that far along its way (0 is
+            // just out of sight on the left, 1 on the right) for a
+            // picture, and santa:off puts it away; `:SEED` after either
+            // of the first two is which way it goes. Where it cannot fly
+            // (not the season, Snow off, a window too small or not seen)
+            // those two are errors. santa:clock:SEED has it fly by the
+            // clock from then on, as it does in the app, at the moments
+            // that seed gives.
+            "santa" => workspace.santa_command(arg)?,
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
                 workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);

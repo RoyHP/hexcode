@@ -18,7 +18,7 @@ use crate::{dirs, history, protocol};
 
 use std::{
     collections::VecDeque,
-    ffi::CStr,
+    ffi::{CStr, OsStr, OsString},
     fs,
     io::{self, Read, Write},
     net::Shutdown,
@@ -31,7 +31,7 @@ use std::{
     process::{Command, Stdio, exit},
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::protocol::{Frame, HookNotice, RemoteSpec, Size, Welcome};
@@ -52,12 +52,28 @@ const REPLAY_CHUNK: usize = 256 * 1024;
 /// Input waiting to be written to the program; more than this is dropped
 /// rather than held (the program has stopped reading).
 const INPUT_QUEUE: usize = 4096;
-/// Every file a session keeps in the state directory.
+/// The most of an event from a session's helpers that is read. (Word of a
+/// copy is the one kind that may be longer: see `read_event`.)
+const EVENT_MAX: usize = 64 * 1024;
 /// What a session's helper link is called, before the session's id.
 const HELPER_PREFIX: &str = "hexcode-agent-helper-";
+/// What the link a session's `pbcopy` runs the agent through is called,
+/// before the session's id.
+const COPIER_PREFIX: &str = "hexcode-agent-pbcopy-";
 /// Set for a session that had to be started outside the desktop session.
 const NO_DESKTOP: &str = "HEXCODE_AGENT_NO_DESKTOP";
-const SESSION_FILES: [&str; 6] = ["sock", "hook.sock", "spec", "settings.json", "plist", "log"];
+/// Every file a session keeps in the state directory under its id. (Its
+/// links, and the folder its `pbcopy` is in, are named otherwise: see
+/// `remove_session_files`.)
+const SESSION_FILES: [&str; 7] = [
+    "sock",
+    "hook.sock",
+    "spec",
+    "settings.json",
+    "plist",
+    "log",
+    "env",
+];
 
 /// What the copy of the agent that sessions run under is called, beside
 /// the builds: one name for every build.
@@ -139,6 +155,13 @@ pub fn invoked() -> bool {
 }
 
 pub fn main() {
+    // A session's `pbcopy` comes first: what it is given is another
+    // program's to say, is passed on as it is, and need not be text.
+    let given: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if given.first().is_some_and(|mode| mode == "pbcopy") {
+        let socket = given.get(1).map(OsString::as_os_str);
+        exit(pbcopy(socket, given.get(2..).unwrap_or_default()));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| {
         args.iter()
@@ -161,6 +184,9 @@ pub fn main() {
             protocol::run_status_line(|slim| send_to_daemon(&socket, slim));
             0
         }
+        // Asked by a session's `pbcopy` before it hands this build what is
+        // to be copied: a build that can answer can do the copying.
+        Some("pbcopy-check") => 0,
         Some("list-dirs") => {
             let roots: Vec<String> = args
                 .get(1)
@@ -242,6 +268,345 @@ fn send_to_daemon(socket: &str, event: &str) {
     let _ = stream.write_all(event.as_bytes());
 }
 
+// ---- a session's pbcopy --------------------------------------------------
+
+/// The program that really copies, and the variable naming another to run
+/// in its place. The variable is for tests, which must never touch a real
+/// clipboard, and only a development build looks at it: the app as it is
+/// released runs the real one and nothing else. (Where it is looked at, it
+/// is read from the environment of whoever runs `pbcopy`, so it lets a
+/// program do nothing it could not do by running that other program
+/// itself.)
+const REAL_PBCOPY: &str = "/usr/bin/pbcopy";
+const PBCOPY_STAND_IN: &str = "HEXCODE_PBCOPY";
+const STAND_IN_HEEDED: bool = cfg!(debug_assertions);
+/// How long a copy may wait for the session's daemon to take word of it.
+const COPY_TOLD_WITHIN: Duration = Duration::from_secs(2);
+
+/// Stand in for `pbcopy` in a session: copy as it does, by running it, and
+/// tell the session's daemon what was copied, so that the app can put it on
+/// the clipboard of the Mac the session is shown on.
+///
+/// To whoever runs it this is `pbcopy`: the same arguments, the same input
+/// byte for byte, the same exit status. The telling comes after the
+/// copying, takes no longer than [`COPY_TOLD_WITHIN`], and fails in
+/// silence.
+fn pbcopy(socket: Option<&OsStr>, args: &[OsString]) -> i32 {
+    let real = std::env::var_os(PBCOPY_STAND_IN)
+        .filter(|program| STAND_IN_HEEDED && !program.is_empty())
+        .unwrap_or_else(|| REAL_PBCOPY.into());
+    let input = io::stdin().lock();
+    let ended = copy_and_tell(
+        Path::new(&real),
+        socket.map(Path::new),
+        args,
+        input,
+        Stdio::inherit(),
+        COPY_TOLD_WITHIN,
+    );
+    // It could not be run: said, and ended, as a shell would.
+    ended.unwrap_or_else(|e| {
+        let _ = writeln!(io::stderr(), "pbcopy: {}: {e}", real.to_string_lossy());
+        127
+    })
+}
+
+/// What [`pbcopy`] does, with `real` for the program that copies: run it
+/// on what `input` has, tell the daemon at `socket` of that if it is for
+/// the app (waiting no longer than `most`), and give how the program
+/// ended. Fails only if the program could not be run.
+///
+/// With arguments that are not for the general pasteboard nothing is for
+/// the app, whatever the program does, and nothing is read here at all:
+/// the program is given `whole`, this one's own input, to read or not as
+/// it will. (Told to say how it is used, it reads none, and must not be
+/// waited on as if it did.)
+fn copy_and_tell(
+    real: &Path,
+    socket: Option<&Path>,
+    args: &[OsString],
+    input: impl Read,
+    whole: Stdio,
+    most: Duration,
+) -> io::Result<i32> {
+    if !general_pasteboard(args) {
+        let ended = Command::new(real)
+            .args(args)
+            .stdin(whole)
+            .env_remove(PBCOPY_STAND_IN)
+            .status()?;
+        return Ok(exit_status(ended));
+    }
+    let (status, input) = copy_through(real, args, input)?;
+    if let Some(socket) = socket
+        && let Some(event) = copied(args, input.as_deref())
+    {
+        tell_daemon(socket, event, most);
+    }
+    Ok(status)
+}
+
+/// How a program ended, as the status this one ends with in its turn: its
+/// own, or, ended by a signal, what a shell would say of that.
+fn exit_status(ended: std::process::ExitStatus) -> i32 {
+    use std::os::unix::process::ExitStatusExt;
+    ended
+        .code()
+        .or_else(|| ended.signal().map(|signal| 128 + signal))
+        .unwrap_or(1)
+}
+
+/// Run the program that copies, hand it everything `input` has, and give
+/// how it ended, with what it was handed. That is `None` when it is more
+/// than may be passed on (it is not all kept, then), or the program did
+/// not take all of it. Fails only if the program could not be run.
+fn copy_through(
+    program: &Path,
+    args: &[OsString],
+    mut input: impl Read,
+) -> io::Result<(i32, Option<Vec<u8>>)> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(Stdio::piped())
+        // Whatever it runs in its turn is told nothing of stand-ins.
+        .env_remove(PBCOPY_STAND_IN)
+        .spawn()?;
+    let mut pipe = child.stdin.take();
+    let mut kept = Some(Vec::new());
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        let n = match input.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => {
+                kept = None;
+                break;
+            }
+        };
+        let taken = pipe
+            .as_mut()
+            .is_some_and(|pipe| pipe.write_all(&chunk[..n]).is_ok());
+        if !taken {
+            // It has stopped reading: what it copied, if anything, is not
+            // what it was sent.
+            kept = None;
+            break;
+        }
+        match &mut kept {
+            Some(bytes) if bytes.len() + n <= protocol::CLIPBOARD_MAX => {
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            _ => kept = None,
+        }
+    }
+    // The end of its input is what tells it to copy.
+    drop(pipe);
+    Ok((child.wait().map_or(1, exit_status), kept))
+}
+
+/// Whether `pbcopy` with these arguments copies to the general pasteboard,
+/// the one Cmd+V pastes from: with none it does, and when told to by name.
+/// Anything else (the find pasteboard, an argument this does not know) is
+/// taken not to, and what is copied then stays on that Mac.
+fn general_pasteboard(args: &[OsString]) -> bool {
+    match args {
+        [] => true,
+        [flag, name] => flag == "-pboard" && name == "general",
+        _ => false,
+    }
+}
+
+/// Word for the session's daemon of what a run of `pbcopy` was handed, if
+/// that is to go to the app: it went to the general pasteboard, and is
+/// text, not nothing, and no more than may be copied (see
+/// [`protocol::clipboard_event`]).
+fn copied(args: &[OsString], input: Option<&[u8]>) -> Option<String> {
+    if !general_pasteboard(args) {
+        return None;
+    }
+    protocol::clipboard_event(std::str::from_utf8(input?).ok()?)
+}
+
+/// Hand word of a copy to the session's daemon, for no longer than `most`
+/// whatever becomes of it: the copy is made, and whoever asked for it is
+/// waiting on this.
+fn tell_daemon(socket: &Path, event: String, most: Duration) {
+    let socket = socket.to_owned();
+    let (done, told) = mpsc::channel();
+    let telling = thread::Builder::new().spawn(move || {
+        if let Ok(mut stream) = UnixStream::connect(&socket) {
+            let _ = stream.set_write_timeout(Some(most));
+            let _ = stream.write_all(event.as_bytes());
+        }
+        let _ = done.send(());
+    });
+    if telling.is_ok() {
+        let _ = told.recv_timeout(most);
+    }
+}
+
+/// The link through which a session's `pbcopy` runs the agent. Unlike the
+/// helper link it is never pointed anywhere else: it names the build that
+/// started the session, which is the build of the daemon it talks to, so
+/// the two always understand each other, and an older build of the app
+/// that joins the session later cannot leave `pbcopy` running an agent
+/// that knows nothing of copying. (Listed in the state directory, it also
+/// keeps that build from being cleared away while the session runs.)
+fn copier_link(id: &str, state: &Path) -> PathBuf {
+    state.join(format!("{COPIER_PREFIX}{id}"))
+}
+
+/// The folder put first on the PATH of what Claude Code runs in a session:
+/// all that is in it is the session's `pbcopy`.
+fn copier_dir(id: &str, state: &Path) -> PathBuf {
+    state.join(format!("{id}.bin"))
+}
+
+/// The `pbcopy` a session finds first: a script that hands the copying to
+/// the agent (`helper`, with the socket of the session's daemon) if the
+/// agent is there and answers, and is otherwise `real` and nothing else.
+/// Whatever is wrong with anything of ours, what was to be copied is
+/// copied.
+fn pbcopy_script(helper: &str, socket: &str, real: &str, stand_in: bool) -> String {
+    // (The stand-in for the real one that tests name, where one is heeded.)
+    let run = if stand_in {
+        format!("\"${{{PBCOPY_STAND_IN}:-$real}}\"")
+    } else {
+        "\"$real\"".to_owned()
+    };
+    format!(
+        "#!/bin/sh\n\
+         # HexCode put this here for one of its sessions. What the session copies\n\
+         # with pbcopy is copied on this Mac as ever, and goes to the Mac the\n\
+         # session is shown on as well. If HexCode's helper is gone, or will not\n\
+         # run, this is pbcopy and nothing more.\n\
+         helper={helper}\n\
+         real={real}\n\
+         if [ -x \"$helper\" ] && \"$helper\" pbcopy-check </dev/null >/dev/null 2>&1; then\n\
+         \x20 exec \"$helper\" pbcopy {socket} \"$@\"\n\
+         fi\n\
+         exec {run} \"$@\"\n",
+        helper = protocol::sh_quote(helper),
+        socket = protocol::sh_quote(socket),
+        real = protocol::sh_quote(real),
+    )
+}
+
+/// What Claude Code is to run before each command in a session, the text
+/// of the file `CLAUDE_ENV_FILE` names: it puts `dir`, the folder with the
+/// session's `pbcopy`, first on the PATH, after running `before`, the
+/// script Claude Code was to run already, if there was one.
+///
+/// Claude Code does not run the file. It reads what is in it, once, and
+/// writes that into the line it gives the shell for each command, between
+/// the lines that set the shell up as the user has it (PATH among them)
+/// and the command itself. (So Claude Code 2.1.337 does, going by its
+/// code, which was read and not run.) The text is therefore written to be
+/// part of somebody else's line of shell, in zsh or in bash: it prints
+/// nothing, whatever happens; it ends nothing and returns from nothing;
+/// it sets no variable but PATH and leaves no function or option behind;
+/// and it begins and ends with a command, since what comes before and
+/// after it is joined on. What it has to say for itself, to whoever opens
+/// the file, it says as the words of a command that does nothing.
+///
+/// The folder goes first only where `pbcopy` would otherwise be `real`,
+/// the system's, and the session's is there to be run. If `pbcopy` is
+/// something of the user's own (a script ahead of the system's on the
+/// PATH, an alias, a function), that is what they mean to run, and the
+/// session's would run the system's in its place: it is left alone.
+fn env_script(before: Option<&str>, dir: &str, real: &str) -> String {
+    let before = before.map_or_else(String::new, |before| {
+        let before = protocol::sh_quote(before);
+        format!("if [ -f {before} ] && [ -r {before} ]; then . {before}; fi\n")
+    });
+    format!(
+        ": 'HexCode wrote this for one of its sessions. Claude Code runs it before each \
+         command there (CLAUDE_ENV_FILE). It puts the pbcopy of the session, the one \
+         beside this file, ahead of the one the system has, unless pbcopy is something \
+         else there already.'\n\
+         {before}\
+         case \"$(command -v pbcopy 2>/dev/null || :)\" in {real}) \
+         if [ -x {pbcopy} ]; then PATH={dir}:\"$PATH\"; export PATH; fi ;; esac\n",
+        pbcopy = protocol::sh_quote(&format!("{dir}/pbcopy")),
+        dir = protocol::sh_quote(dir),
+        real = protocol::sh_quote(real),
+    )
+}
+
+/// Give a session a `pbcopy` of its own, found ahead of the system's by
+/// whatever Claude Code runs there, and return the file to name to Claude
+/// Code as `CLAUDE_ENV_FILE` for that (see [`env_script`]).
+///
+/// Putting the folder on the PATH Claude Code is started with would not
+/// do it: each command Claude Code runs begins by setting the PATH again,
+/// to what it was in the user's own shell when the session began, where a
+/// Mac's system folders come first whatever was there before.
+///
+/// `before` is the script Claude Code would have been given had there
+/// been none of this, which the session's runs first. Nothing is done to
+/// the way Claude Code is started, so if the user's shell names a script
+/// of its own as it starts, that is the one Claude Code gets, and this
+/// session's `pbcopy` is never found: theirs is not to be taken from them.
+fn offer_pbcopy(
+    id: &str,
+    state: &Path,
+    hook_socket: &Path,
+    before: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let text = |path: &Path| {
+        path.to_str()
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a path that is not text"))
+    };
+    // Only where the session's start left the link, and the build it
+    // names is there to be run.
+    let link = copier_link(id, state);
+    fs::metadata(&link)?;
+    let dir = copier_dir(id, state);
+    fs::create_dir_all(&dir)?;
+    let script = dir.join("pbcopy");
+    fs::write(
+        &script,
+        pbcopy_script(
+            &text(&link)?,
+            &text(hook_socket)?,
+            REAL_PBCOPY,
+            STAND_IN_HEEDED,
+        ),
+    )?;
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+    let env_file = state.join(format!("{id}.env"));
+    // (Not itself, should it ever be handed its own name, and not one
+    // that can only be found from wherever a command happens to be.)
+    let before = before
+        .filter(|before| before.is_absolute() && *before != env_file)
+        .map(text)
+        .transpose()?;
+    fs::write(
+        &env_file,
+        env_script(before.as_deref(), &text(&dir)?, REAL_PBCOPY),
+    )?;
+    Ok(env_file)
+}
+
+/// Remove everything a session keeps in the state directory.
+fn remove_session_files(id: &str, state: &Path) {
+    for suffix in SESSION_FILES {
+        let _ = fs::remove_file(state.join(format!("{id}.{suffix}")));
+    }
+    let _ = fs::remove_file(helper_link(id, state));
+    let _ = fs::remove_file(copier_link(id, state));
+    remove_copier_dir(&copier_dir(id, state));
+}
+
+/// Remove the folder a session's `pbcopy` is in: the one file put there,
+/// and the folder if that leaves it empty.
+fn remove_copier_dir(dir: &Path) {
+    let _ = fs::remove_file(dir.join("pbcopy"));
+    let _ = fs::remove_dir(dir);
+}
+
 // ---- attach --------------------------------------------------------------
 
 fn fail(message: &str, code: i32) -> i32 {
@@ -270,13 +635,19 @@ fn sweep_dead_sessions(state: &Path) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        // A helper link whose session is gone (and is not just starting).
-        if let Some(id) = name.to_str().and_then(|n| n.strip_prefix(HELPER_PREFIX)) {
+        // A link whose session is gone (and is not just starting), or what
+        // else of a session's `pbcopy` was left when a build that knows
+        // nothing of it cleared the session away.
+        if let Some(id) = name.to_str().and_then(leftover_of) {
             let settled = fs::symlink_metadata(entry.path())
                 .and_then(|meta| meta.modified())
                 .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Duration::from_secs(60)));
             if settled && !state.join(format!("{id}.sock")).exists() {
-                let _ = fs::remove_file(entry.path());
+                if name.to_str().is_some_and(|n| n.ends_with(".bin")) {
+                    remove_copier_dir(&entry.path());
+                } else {
+                    let _ = fs::remove_file(entry.path());
+                }
             }
             continue;
         }
@@ -286,10 +657,7 @@ fn sweep_dead_sessions(state: &Path) {
         if id.ends_with(".hook") || !valid_id(id) || UnixStream::connect(entry.path()).is_ok() {
             continue;
         }
-        for suffix in SESSION_FILES {
-            let _ = fs::remove_file(state.join(format!("{id}.{suffix}")));
-        }
-        let _ = fs::remove_file(helper_link(id, state));
+        remove_session_files(id, state);
         if cfg!(target_os = "macos") {
             let _ = Command::new("/bin/launchctl")
                 .args(["bootout", &format!("gui/{}/{}", uid(), launchd_label(id))])
@@ -298,6 +666,21 @@ fn sweep_dead_sessions(state: &Path) {
                 .status();
         }
     }
+}
+
+/// The session a file in the state directory belonged to, if the file is
+/// one that can be left behind with no socket beside it to say whose it
+/// was: a session's links, and the script and folder of its `pbcopy`.
+fn leftover_of(name: &str) -> Option<&str> {
+    let link = name
+        .strip_prefix(HELPER_PREFIX)
+        .or_else(|| name.strip_prefix(COPIER_PREFIX));
+    let of_pbcopy = || {
+        name.strip_suffix(".env")
+            .or_else(|| name.strip_suffix(".bin"))
+            .filter(|id| valid_id(id))
+    };
+    link.or_else(of_pbcopy)
 }
 
 /// The link through which a session's hooks run the agent. Its name makes
@@ -411,13 +794,24 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
 fn start_daemon(id: &str, state: &Path, spec: &[u8]) -> io::Result<()> {
     fs::create_dir_all(state)?;
     fs::set_permissions(state, fs::Permissions::from_mode(0o700))?;
-    if RemoteSpec::from_json(spec).is_none() {
+    let Some(described) = RemoteSpec::from_json(spec) else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "malformed session description",
         ));
-    }
+    };
     fs::write(state.join(format!("{id}.spec")), spec)?;
+    if !described.shell {
+        // The session's `pbcopy` is to run this build (see `copier_link`),
+        // which only this process can name: the daemon runs under a copy
+        // that every build shares. A session can do without. (Made anew
+        // even if a start that failed left one: a link is cleared away as
+        // left over once it is a minute old and has no session, and this
+        // session will have none for a moment yet.)
+        let link = copier_link(id, state);
+        let _ = fs::remove_file(&link);
+        let _ = std::env::current_exe().and_then(|exe| point_helper(&link, &exe));
+    }
     let exe = settled_exe(&std::env::current_exe()?);
     let log = state.join(format!("{id}.log"));
 
@@ -536,6 +930,9 @@ struct Shared {
     /// When the app was last connected.
     last_client: Instant,
     hooks: VecDeque<(u64, Instant, String)>,
+    /// When the word of a copy that `hooks` holds came, if it holds one, by
+    /// the clock on the wall (see `copy_age`).
+    copied: Option<SystemTime>,
     hook_seq: u64,
     exit: Option<(Option<u32>, Instant)>,
     /// The app has been told the session ended.
@@ -626,6 +1023,18 @@ fn build_command(id: &str, state: &Path, spec: &RemoteSpec) -> io::Result<Comman
         // must not stop to ask about updating themselves first.
         command.env("DISABLE_AUTO_UPDATE", "true");
         command.env("DISABLE_UPDATE_PROMPT", "true");
+        // What the session copies with `pbcopy` is to reach the app too:
+        // Claude Code is named the script that sees to that, in the
+        // environment and nowhere else. If it cannot be set up, nothing
+        // is named, and `pbcopy` is the system's.
+        let before = std::env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
+        match offer_pbcopy(id, state, &hook_socket, before.as_deref()) {
+            Ok(env_file) => command.env("CLAUDE_ENV_FILE", env_file),
+            Err(_) => {
+                remove_copier_dir(&copier_dir(id, state));
+                let _ = fs::remove_file(state.join(format!("{id}.env")));
+            }
+        }
     }
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
@@ -641,10 +1050,7 @@ fn serve(id: &str, state: &Path) -> io::Result<()> {
     let under_launchd = std::env::args().any(|a| a == "--launchd");
     let result = run_session(id, state);
     // Whatever happened, leave nothing behind.
-    for suffix in SESSION_FILES {
-        let _ = fs::remove_file(state.join(format!("{id}.{suffix}")));
-    }
-    let _ = fs::remove_file(helper_link(id, state));
+    remove_session_files(id, state);
     if under_launchd {
         // Remove our own launchd job so finished sessions do not pile up.
         // This ends the process, which is the intent.
@@ -701,6 +1107,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             first_token: None,
             last_client: Instant::now(),
             hooks: VecDeque::new(),
+            copied: None,
             hook_seq: 0,
             exit: None,
             exit_delivered: false,
@@ -759,26 +1166,18 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             for stream in hook_listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut payload = String::new();
-                if stream.take(64 * 1024).read_to_string(&mut payload).is_err()
-                    || payload.is_empty()
-                {
+                let Some(payload) = read_event(&stream) else {
                     continue;
-                }
+                };
                 // Dated on arrival, before anything that might make us wait.
                 let at = Instant::now();
                 let Ok(mut s) = hub.shared.lock() else { return };
                 s.hook_seq += 1;
                 let seq = s.hook_seq;
-                // Only the latest status-line update is worth keeping: they
-                // are frequent and each replaces the one before.
-                if is_status(&payload) {
-                    s.hooks.retain(|(_, _, kept)| !is_status(kept));
+                if protocol::is_clipboard_event(payload.as_bytes()) {
+                    s.copied = Some(SystemTime::now());
                 }
-                s.hooks.push_back((seq, at, payload));
-                while s.hooks.len() > HOOK_BACKLOG {
-                    s.hooks.pop_front();
-                }
+                keep_event(&mut s.hooks, seq, at, payload);
                 drop(s);
                 hub.changed.notify_all();
             }
@@ -807,10 +1206,12 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             marked = Instant::now();
             mark_in_use();
         }
-        let Ok(s) = hub.shared.lock() else { break };
+        let Ok(mut s) = hub.shared.lock() else { break };
         if s.killed {
             break;
         }
+        let copied = s.copied;
+        forget_old_copy(&mut s.hooks, copied, (Instant::now(), SystemTime::now()));
         let unattended = s.client.is_none() && s.last_client.elapsed() > ABANDONED_AFTER;
         match s.exit {
             // The app knows it ended: stay a while in case it reconnects
@@ -826,6 +1227,129 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
     let _ = killer.kill();
     hub.changed.notify_all();
     Ok(())
+}
+
+/// Read one event from a session's helper: all of it, if it is to be
+/// kept at all. Of any event but one no more than [`EVENT_MAX`] is taken,
+/// which is more than a helper sends. Word of a copy may be as long as the
+/// most that may be copied makes it, and is kept only if it is whole and
+/// in order: part of what was copied is not what was copied. No more of
+/// the rest of it, past what any event is allowed, is waited for once two
+/// seconds have gone by, so that nothing sent slowly holds the session's
+/// other events up for long. (The wait already begun then runs its own
+/// time out, which is the socket's: four seconds in all at the worst.)
+fn read_event(mut from: impl Read) -> Option<String> {
+    let mut event = Vec::new();
+    from.by_ref()
+        .take(EVENT_MAX as u64)
+        .read_to_end(&mut event)
+        .ok()?;
+    if protocol::is_clipboard_event(&event) {
+        if event.len() == EVENT_MAX {
+            let most = protocol::CLIPBOARD_EVENT_MAX + 1 - EVENT_MAX;
+            let mut rest = Within {
+                from: from.take(most as u64),
+                until: Instant::now() + Duration::from_secs(2),
+            };
+            rest.read_to_end(&mut event).ok()?;
+        }
+        let event = String::from_utf8(event).ok()?;
+        return protocol::clipboard_text(&event).map(|_| event);
+    }
+    String::from_utf8(event)
+        .ok()
+        .filter(|event| !event.is_empty())
+}
+
+/// Something to read from until a time is up, after which reading fails.
+struct Within<R> {
+    from: R,
+    until: Instant,
+}
+
+impl<R: Read> Read for Within<R> {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        if Instant::now() >= self.until {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.from.read(into)
+    }
+}
+
+/// Put an event in the backlog kept for an app that connects later.
+///
+/// Only the latest status-line update is worth keeping: they are frequent
+/// and each replaces the one before. The same goes for word of a copy, of
+/// which one can be as large as thousands of other events: there is never
+/// more than one held, and it is held beside the others, not in the place
+/// of one of them.
+fn keep_event(hooks: &mut VecDeque<(u64, Instant, String)>, seq: u64, at: Instant, event: String) {
+    let copy = |event: &str| protocol::is_clipboard_event(event.as_bytes());
+    if copy(&event) {
+        hooks.retain(|(_, _, kept)| !copy(kept));
+    } else if is_status(&event) {
+        hooks.retain(|(_, _, kept)| copy(kept) || !is_status(kept));
+    }
+    hooks.push_back((seq, at, event));
+    let room = HOOK_BACKLOG + usize::from(hooks.iter().any(|(_, _, kept)| copy(kept)));
+    while hooks.len() > room {
+        match hooks.iter().position(|(_, _, kept)| !copy(kept)) {
+            Some(oldest) => hooks.remove(oldest),
+            None => break,
+        };
+    }
+}
+
+/// How old word of a copy is: it came at `at`, and at `on_the_wall` by the
+/// clock on the wall, and `now` is the time by both.
+///
+/// The first clock is the one every event's age is told by, and nothing
+/// sets it; but on a Mac it stands still while the Mac sleeps. A copy made
+/// a moment before this Mac went to sleep for the night must not pass in
+/// the morning for one made a moment ago, and be put in the place of what
+/// is on the clipboard by then. So a copy is as old as whichever clock
+/// says it is older. (If the clock on the wall was put forward meanwhile,
+/// that is older than it is, and it is not copied: the lesser harm.)
+fn copy_age(at: Instant, on_the_wall: Option<SystemTime>, now: (Instant, SystemTime)) -> Duration {
+    let slept_through = on_the_wall
+        .and_then(|then| now.1.duration_since(then).ok())
+        .unwrap_or_default();
+    now.0.saturating_duration_since(at).max(slept_through)
+}
+
+/// Drop word of a copy that has grown too old for the app to act on (see
+/// [`protocol::CLIPBOARD_FRESH`]): there is no use in holding megabytes
+/// for an app that will not want them when it comes.
+fn forget_old_copy(
+    hooks: &mut VecDeque<(u64, Instant, String)>,
+    copied: Option<SystemTime>,
+    now: (Instant, SystemTime),
+) {
+    hooks.retain(|(_, at, kept)| {
+        !protocol::is_clipboard_event(kept.as_bytes())
+            || copy_age(*at, copied, now) <= protocol::CLIPBOARD_FRESH
+    });
+}
+
+/// An event as the app is sent it: with how long ago it came, which for
+/// word of a copy is counted as [`copy_age`] counts it.
+fn notice(
+    seq: u64,
+    at: Instant,
+    event: &str,
+    copied: Option<SystemTime>,
+    now: (Instant, SystemTime),
+) -> HookNotice {
+    let age = if protocol::is_clipboard_event(event.as_bytes()) {
+        copy_age(at, copied, now)
+    } else {
+        now.0.saturating_duration_since(at)
+    };
+    HookNotice {
+        seq,
+        age_ms: age.as_millis() as u64,
+        payload: event.to_owned(),
+    }
 }
 
 /// Forget the app's connection if it is still the one given.
@@ -853,6 +1377,7 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                     total,
                     client,
                     hooks,
+                    copied,
                     exit,
                     killed,
                     ..
@@ -871,11 +1396,8 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                 for (seq, at, payload) in hooks.iter() {
                     if *seq > client.hook_seq {
                         client.hook_seq = *seq;
-                        frames.push(Frame::Hook(HookNotice {
-                            seq: *seq,
-                            age_ms: at.elapsed().as_millis() as u64,
-                            payload: payload.clone(),
-                        }));
+                        let now = (Instant::now(), SystemTime::now());
+                        frames.push(Frame::Hook(notice(*seq, *at, payload, *copied, now)));
                     }
                 }
                 let base = *total - ring.len() as u64;
@@ -1085,5 +1607,985 @@ mod tests {
             assert_eq!(settled_exe(&other), other);
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder for one test, with a name that needs quoting.
+    fn scratch(test: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hexcode {test}'s-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// A stand-in for a program, in `dir`: a shell script.
+    fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let file = dir.join(name);
+        fs::write(&file, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        file
+    }
+
+    /// A stand-in for the program that copies: it keeps what it is handed
+    /// and what it is told in files beside itself, and ends with `status`.
+    /// No test runs the real one.
+    fn copier(dir: &Path, name: &str, status: i32) -> PathBuf {
+        let body =
+            format!("printf '%s\\n' \"$@\" > \"$0.args\"; cat > \"$0.input\"; exit {status}");
+        script(dir, name, &body)
+    }
+
+    fn beside(program: &Path, what: &str) -> Vec<u8> {
+        let mut name = program.as_os_str().to_owned();
+        name.push(what);
+        fs::read(&name).unwrap_or_else(|e| panic!("{}: {e}", Path::new(&name).display()))
+    }
+
+    fn words(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn only_what_goes_to_the_general_pasteboard_is_passed_on() {
+        assert!(general_pasteboard(&[]));
+        assert!(general_pasteboard(&words(&["-pboard", "general"])));
+        // Another pasteboard, and whatever is not known to mean the
+        // general one.
+        for other in [
+            &["-pboard", "find"][..],
+            &["-pboard", "ruler"],
+            &["-pboard", "font"],
+            &["-pboard", "General"],
+            &["-pboard"],
+            &["general"],
+            &["-help"],
+            &["--pboard", "general"],
+            &["-pboard", "general", "-pboard", "find"],
+            &["-Prefer", "txt"],
+            &[""],
+        ] {
+            assert!(!general_pasteboard(&words(other)), "{other:?}");
+            assert_eq!(copied(&words(other), Some(b"text")), None, "{other:?}");
+        }
+        use std::os::unix::ffi::OsStringExt;
+        let not_text = [OsString::from_vec(vec![0xff, 0xfe])];
+        assert!(!general_pasteboard(&not_text));
+    }
+
+    #[test]
+    fn what_is_passed_on_is_text_that_is_all_there_and_not_too_much() {
+        let event = copied(&[], Some("caf\u{e9}\n".as_bytes())).unwrap();
+        assert_eq!(
+            protocol::clipboard_text(&event).as_deref(),
+            Some("caf\u{e9}\n")
+        );
+        let general = words(&["-pboard", "general"]);
+        assert_eq!(copied(&general, Some(b"x")), copied(&[], Some(b"x")));
+        // Nothing, what is not text (a picture, text in another
+        // encoding), and what was not all kept.
+        assert_eq!(copied(&[], Some(b"")), None);
+        assert_eq!(copied(&[], Some(b"caf\xe9")), None);
+        assert_eq!(copied(&[], Some(&[0x89, b'P', b'N', b'G', 0xff])), None);
+        assert_eq!(copied(&[], None), None);
+        // As much as may be copied, and not a byte more.
+        let most = vec![b'x'; protocol::CLIPBOARD_MAX];
+        assert!(copied(&[], Some(&most)).is_some());
+        let more = vec![b'x'; protocol::CLIPBOARD_MAX + 1];
+        assert_eq!(copied(&[], Some(&more)), None);
+    }
+
+    #[test]
+    fn the_stand_in_for_pbcopy_hands_everything_on_and_ends_as_the_real_one_does() {
+        let dir = scratch("copy");
+        let real = copier(&dir, "real", 0);
+        // Every byte there is, as it came, and the arguments as given.
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(70_000).collect();
+        let args = words(&["-pboard", "general", "with space", ""]);
+        let (status, kept) = copy_through(&real, &args, bytes.as_slice()).unwrap();
+        assert_eq!(status, 0);
+        assert_eq!(beside(&real, ".input"), bytes);
+        assert_eq!(beside(&real, ".args"), b"-pboard\ngeneral\nwith space\n\n");
+        assert_eq!(kept.as_deref(), Some(bytes.as_slice()));
+        // Nothing at all is handed on as nothing.
+        let (status, kept) = copy_through(&real, &[], io::empty()).unwrap();
+        assert_eq!((status, kept.as_deref()), (0, Some(&b""[..])));
+        assert_eq!(beside(&real, ".input"), b"");
+        // However the real one ends, so does this.
+        let failing = copier(&dir, "failing", 7);
+        let (status, kept) = copy_through(&failing, &[], &b"text"[..]).unwrap();
+        assert_eq!((status, kept.as_deref()), (7, Some(&b"text"[..])));
+        assert_eq!(beside(&failing, ".input"), b"text");
+        let killed = script(&dir, "killed", "cat > /dev/null; kill -TERM $$");
+        let (status, _) = copy_through(&killed, &[], &b"text"[..]).unwrap();
+        assert_eq!(status, 128 + 15);
+        // More than may be passed on is copied all the same, in full:
+        // only none of it is kept to pass on.
+        let large = vec![b'x'; protocol::CLIPBOARD_MAX + 1];
+        let (status, kept) = copy_through(&real, &[], large.as_slice()).unwrap();
+        assert_eq!((status, kept), (0, None));
+        assert_eq!(beside(&real, ".input").len(), large.len());
+        // One that stops reading has not copied what it was sent: its
+        // ending is passed on, and nothing else.
+        let deaf = script(&dir, "deaf", "exec < /dev/null; sleep 0.2; exit 3");
+        let (status, kept) = copy_through(&deaf, &[], large.as_slice()).unwrap();
+        assert_eq!((status, kept), (3, None));
+        // And one that is not there cannot be run, which is for whoever
+        // asked to say.
+        assert!(copy_through(&dir.join("none"), &[], &b"text"[..]).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_daemon_is_told_of_a_copy_or_is_not_waited_for() {
+        let dir = std::env::temp_dir().join(format!("hexcode-told-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("hook.sock");
+        let event = copied(&[], Some(b"told")).unwrap();
+        // Nobody listening: nothing happens, at once.
+        let began = Instant::now();
+        tell_daemon(&socket, event.clone(), Duration::from_secs(5));
+        assert!(began.elapsed() < Duration::from_secs(2));
+        // A daemon that is there reads the event as it was made.
+        let listener = UnixListener::bind(&socket).unwrap();
+        let reader = thread::spawn(move || read_event(listener.accept().unwrap().0));
+        tell_daemon(&socket, event.clone(), Duration::from_secs(5));
+        assert_eq!(reader.join().unwrap(), Some(event));
+        // One that takes nothing in is given up on when the time is up:
+        // more than a socket holds unread, and nobody reading.
+        let listener = UnixListener::bind(dir.join("stuck.sock")).unwrap();
+        let large = copied(&[], Some(&vec![b'x'; protocol::CLIPBOARD_MAX])).unwrap();
+        let began = Instant::now();
+        tell_daemon(&dir.join("stuck.sock"), large, Duration::from_millis(300));
+        let took = began.elapsed();
+        assert!(
+            took >= Duration::from_millis(250) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+        drop(listener);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Something to read from that must not be read from.
+    struct Untouched;
+
+    impl Read for Untouched {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("read what was the real program's to read");
+        }
+    }
+
+    #[test]
+    fn a_copy_to_the_general_pasteboard_is_made_and_told_and_any_other_only_made() {
+        let dir = std::env::temp_dir().join(format!("hexcode-entry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = copier(&dir, "real", 6);
+        let socket = dir.join("hook.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        // What the daemon was told since it was last asked, if anything.
+        let told = || {
+            let (stream, _) = listener.accept().ok()?;
+            stream.set_nonblocking(false).unwrap();
+            read_event(stream)
+        };
+        let most = Duration::from_secs(5);
+        let run = |args: &[&str], input: &[u8]| {
+            let args = words(args);
+            copy_and_tell(&real, Some(&socket), &args, input, Stdio::null(), most).unwrap()
+        };
+        // The general pasteboard, named or not: copied by the real one,
+        // which ends for this one, and the daemon is told what it was.
+        for args in [&[][..], &["-pboard", "general"]] {
+            assert_eq!(run(args, b"for the app\n"), 6);
+            assert_eq!(beside(&real, ".input"), b"for the app\n");
+            let event = told().expect("the daemon was told nothing");
+            assert_eq!(
+                protocol::clipboard_text(&event).as_deref(),
+                Some("for the app\n")
+            );
+            assert_eq!(told(), None);
+        }
+        // What is not text, or nothing, is copied and not told.
+        assert_eq!(run(&[], b"\xff\xfe"), 6);
+        assert_eq!(beside(&real, ".input"), b"\xff\xfe");
+        assert_eq!(run(&[], b""), 6);
+        assert_eq!(told(), None);
+        // Another pasteboard: the real one is given this one's own input
+        // to read for itself, none of it is read here, and the daemon
+        // hears nothing.
+        let own_input = dir.join("input");
+        fs::write(&own_input, b"for the find pasteboard").unwrap();
+        let find = words(&["-pboard", "find"]);
+        let whole = Stdio::from(fs::File::open(&own_input).unwrap());
+        let status = copy_and_tell(&real, Some(&socket), &find, Untouched, whole, most);
+        assert_eq!(status.unwrap(), 6);
+        assert_eq!(beside(&real, ".input"), b"for the find pasteboard");
+        assert_eq!(beside(&real, ".args"), b"-pboard\nfind\n");
+        assert_eq!(told(), None);
+        // With no daemon to tell, or none that answers, the copy is made
+        // all the same; and a real one that is not there cannot be run,
+        // which is for whoever asked to be told.
+        let args = words(&[]);
+        let unheard = copy_and_tell(&real, None, &args, &b"unheard"[..], Stdio::null(), most);
+        assert_eq!(unheard.unwrap(), 6);
+        let nobody = dir.join("nobody.sock");
+        let nobody = copy_and_tell(
+            &real,
+            Some(&nobody),
+            &args,
+            &b"alone"[..],
+            Stdio::null(),
+            most,
+        );
+        assert_eq!(nobody.unwrap(), 6);
+        assert_eq!(beside(&real, ".input"), b"alone");
+        assert_eq!(told(), None);
+        let none = dir.join("none");
+        for args in [&args, &find] {
+            let input = &b"text"[..];
+            assert!(copy_and_tell(&none, Some(&socket), args, input, Stdio::null(), most).is_err());
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_app_is_sent_word_of_a_copy_with_its_age_and_its_other_events_as_ever() {
+        let now = (Instant::now(), SystemTime::now());
+        let ago = |time: Duration| now.0.checked_sub(time).expect("up for longer than that");
+        let copy = protocol::clipboard_event("copied").unwrap();
+        let stop = r#"{"hook_event_name":"Stop"}"#;
+        let secs = Duration::from_secs;
+        // By the clock ages are told by, and by the one on the wall where
+        // that says a copy is older (this Mac slept in between); any
+        // other event by the first alone, as it always was.
+        let slept = Some(now.1 - secs(9 * 60 * 60));
+        assert_eq!(
+            notice(7, ago(secs(20)), &copy, Some(now.1 - secs(20)), now).age_ms,
+            20_000
+        );
+        assert_eq!(
+            notice(7, ago(secs(20)), &copy, slept, now).age_ms,
+            9 * 60 * 60 * 1000
+        );
+        assert_eq!(notice(7, ago(secs(20)), stop, slept, now).age_ms, 20_000);
+        let sent = notice(7, ago(secs(20)), &copy, slept, now);
+        assert_eq!((sent.seq, sent.payload.as_str()), (7, copy.as_str()));
+
+        // And so it goes out to an app that connects: a session with an
+        // event and a copy held, each from half a minute ago.
+        let held = ago(secs(30));
+        let mut hooks = VecDeque::new();
+        keep_event(&mut hooks, 1, held, stop.to_owned());
+        keep_event(&mut hooks, 2, held, copy.clone());
+        let hub = Arc::new(Hub {
+            shared: Mutex::new(Shared {
+                ring: VecDeque::new(),
+                total: 0,
+                client: Some(Client {
+                    id: 1,
+                    cursor: 0,
+                    hook_seq: 0,
+                    welcome: Some(Welcome::default()),
+                    exit_sent: false,
+                }),
+                next_client: 2,
+                first_token: None,
+                last_client: Instant::now(),
+                hooks,
+                copied: Some(now.1 - secs(30)),
+                hook_seq: 2,
+                exit: None,
+                exit_delivered: false,
+                killed: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let (mut app, agent) = UnixStream::pair().unwrap();
+        app.set_read_timeout(Some(secs(10))).unwrap();
+        let writer = {
+            let hub = hub.clone();
+            thread::spawn(move || client_writer(&hub, 1, agent))
+        };
+        let mut frame = || Frame::read(&mut app).unwrap().unwrap();
+        assert_eq!(frame(), Frame::Welcome(Welcome::default()));
+        let Frame::Hook(first) = frame() else {
+            panic!("not the event");
+        };
+        assert_eq!((first.seq, first.payload.as_str()), (1, stop));
+        let Frame::Hook(second) = frame() else {
+            panic!("not the copy");
+        };
+        assert_eq!(second.seq, 2);
+        assert_eq!(
+            protocol::clipboard_text(&second.payload).as_deref(),
+            Some("copied")
+        );
+        for sent in [&first, &second] {
+            assert!((30_000..40_000).contains(&sent.age_ms), "{}", sent.age_ms);
+        }
+        // (The session is ended, as the app ends one, for the writer to
+        // stop.)
+        hub.shared.lock().unwrap().killed = true;
+        hub.changed.notify_all();
+        writer.join().unwrap();
+    }
+
+    /// Run a session's `pbcopy` script as a shell does, with `input` and
+    /// `-pboard general`, and give how it ended.
+    fn run_pbcopy(script: &Path, input: &[u8], stand_in: Option<&Path>) -> i32 {
+        let mut command = Command::new(script);
+        command
+            .args(["-pboard", "general"])
+            .stdin(Stdio::piped())
+            .env_remove(PBCOPY_STAND_IN);
+        if let Some(stand_in) = stand_in {
+            command.env(PBCOPY_STAND_IN, stand_in);
+        }
+        let mut child = command.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait().unwrap().code().unwrap()
+    }
+
+    #[test]
+    fn a_sessions_pbcopy_is_the_real_one_whenever_the_helper_is_gone_or_will_not_answer() {
+        let dir = scratch("pbcopy");
+        let real = copier(&dir, "real", 9);
+        // A stand-in for the agent: it answers when asked whether it can
+        // copy (unless marked as broken), and when handed a copy keeps
+        // what it was given, as the stand-ins for the real one do.
+        let helper = script(
+            &dir,
+            "helper",
+            "case \"$1\" in\n\
+             pbcopy-check) [ -e \"$0.broken\" ] && exit 2; cat; exit 0 ;;\n\
+             pbcopy) shift; printf '%s\\n' \"$@\" > \"$0.args\"; cat > \"$0.input\"; exit 5 ;;\n\
+             esac\n\
+             echo usage >&2; exit 2",
+        );
+        let socket = dir.join("it's.hook.sock");
+        let text = |path: &Path| path.to_str().unwrap().to_owned();
+        let pbcopy = dir.join("pbcopy");
+        let write = |stand_in: bool| {
+            let script = pbcopy_script(&text(&helper), &text(&socket), &text(&real), stand_in);
+            fs::write(&pbcopy, script).unwrap();
+            fs::set_permissions(&pbcopy, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(true);
+        // The helper is there and answers: it is handed the copy, with
+        // the socket to tell of it on, and ends for the script. (Asked
+        // whether it can, it was given none of what is to be copied.)
+        assert_eq!(run_pbcopy(&pbcopy, b"one\0\xff", None), 5);
+        assert_eq!(beside(&helper, ".input"), b"one\0\xff");
+        assert_eq!(
+            beside(&helper, ".args"),
+            format!("{}\n-pboard\ngeneral\n", text(&socket)).as_bytes()
+        );
+        assert!(!dir.join("real.input").exists());
+        // It will not answer (an agent that knows nothing of copying says
+        // how it is used, and fails): the real one copies.
+        fs::write(dir.join("helper.broken"), b"").unwrap();
+        assert_eq!(run_pbcopy(&pbcopy, b"two\0\xff", None), 9);
+        assert_eq!(beside(&real, ".input"), b"two\0\xff");
+        assert_eq!(beside(&real, ".args"), b"-pboard\ngeneral\n");
+        assert_eq!(beside(&helper, ".input"), b"one\0\xff");
+        // It cannot be run, or is gone: the same.
+        fs::remove_file(dir.join("helper.broken")).unwrap();
+        fs::set_permissions(&helper, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(run_pbcopy(&pbcopy, b"three", None), 9);
+        assert_eq!(beside(&real, ".input"), b"three");
+        fs::remove_file(&helper).unwrap();
+        assert_eq!(run_pbcopy(&pbcopy, b"four", None), 9);
+        assert_eq!(beside(&real, ".input"), b"four");
+        // Where a test names a stand-in for the real one, that is run
+        // in its place here too.
+        let stand_in = copier(&dir, "stand-in", 4);
+        assert_eq!(run_pbcopy(&pbcopy, b"five", Some(&stand_in)), 4);
+        assert_eq!(beside(&stand_in, ".input"), b"five");
+        assert_eq!(beside(&real, ".input"), b"four");
+        // But not in the app as it is released, whose script names no
+        // such thing: the real one, whatever the environment says.
+        write(false);
+        assert!(
+            !fs::read_to_string(&pbcopy)
+                .unwrap()
+                .contains(PBCOPY_STAND_IN)
+        );
+        assert_eq!(run_pbcopy(&pbcopy, b"six", Some(&stand_in)), 9);
+        assert_eq!(beside(&real, ".input"), b"six");
+        assert_eq!(beside(&stand_in, ".input"), b"five");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The shells Claude Code runs commands in, and `sh`, each started so
+    /// that it reads nothing of the user's.
+    const SHELLS: [(&str, &[&str]); 3] = [
+        ("/bin/sh", &[]),
+        ("/bin/zsh", &["-f"]),
+        ("/bin/bash", &["--noprofile", "--norc"]),
+    ];
+
+    /// The line of shell Claude Code makes for a command, as far as it
+    /// matters here: `snapshot`, which sets the PATH as its picture of
+    /// the user's shell has it (and whatever else that picture holds),
+    /// then what is in the script it was named, trimmed, and a command
+    /// that does nothing on a line of its own, then a folder of its own
+    /// added at the end of the PATH, then the command; each joined to the
+    /// next so that it runs only if what came before did not fail.
+    fn claude_line(snapshot: &str, env_text: Option<&str>, command: &str) -> String {
+        let mut line = snapshot.to_owned();
+        if let Some(text) = env_text {
+            line += &format!(" && {}\n:", text.trim());
+        }
+        line + " && export PATH=\"${PATH:+$PATH:}\"/claude/own && eval "
+            + &protocol::sh_quote(command)
+    }
+
+    #[test]
+    fn the_text_claude_code_writes_into_each_command_puts_the_sessions_pbcopy_first() {
+        let dir = scratch("env");
+        // A stand-in for the folder the system's `pbcopy` is in, and for
+        // one of the user's with a `pbcopy` of their own in it. (Neither
+        // is ever run here: they are only looked for.)
+        let system = dir.join("system");
+        let own = dir.join("their own");
+        let bin = dir.join("a session's.bin");
+        for folder in [&system, &own, &bin] {
+            fs::create_dir(folder).unwrap();
+            script(folder, "pbcopy", "exit 0");
+        }
+        let (system, own) = (system.to_str().unwrap(), own.to_str().unwrap());
+        let bin = bin.to_str().unwrap();
+        let real = format!("{system}/pbcopy");
+        let file = |name: &str, text: &str| {
+            let file = dir.join(name);
+            fs::write(&file, text).unwrap();
+            file.to_str().unwrap().to_owned()
+        };
+        let users = file("user's own.sh", "MARK=theirs; export MARK\n");
+        let strict = file("strict.sh", "set -eu; MARK=strict; export MARK\n");
+        let alone = env_script(None, bin, &real);
+        let after = |before: &str| env_script(Some(before), bin, &real);
+        // It is one command after another from its first word to its
+        // last, with no line that is only a remark: what Claude Code
+        // joins on before and after it is joined to a command.
+        for text in [&alone, &after(&users)] {
+            assert!(text.starts_with(": '") && text.trim_end().ends_with("esac"));
+            assert!(text.lines().all(|line| !line.trim_start().starts_with('#')));
+            for word in [
+                "return",
+                "exit",
+                "$0",
+                "$1",
+                "$@",
+                "BASH_SOURCE",
+                "unset",
+                "echo",
+            ] {
+                assert!(!text.contains(word), "{word} in {text}");
+            }
+        }
+        let path = format!("{system}:/usr/bin:/bin");
+        for (shell, flags) in SHELLS {
+            let run = |path: &str, text: Option<&str>, command: &str| {
+                // (A path, or the whole of what sets the shell up.)
+                let snapshot = match path.strip_prefix("export ") {
+                    Some(_) => path.to_owned(),
+                    None => format!("export PATH={}", protocol::sh_quote(path)),
+                };
+                let snapshot = snapshot.as_str();
+                let output = Command::new(shell)
+                    .args(flags)
+                    .arg("-c")
+                    .arg(claude_line(snapshot, text, command))
+                    .env_clear()
+                    .env("PATH", "/usr/bin:/bin")
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{shell} {command}: {output:?}");
+                // Never a word from it, to either place.
+                assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{shell}");
+                String::from_utf8(output.stdout).unwrap()
+            };
+            let said = "printf '%s|%s' \"$PATH\" \"${MARK-}\"";
+            let path_after = |snapshot: &str, text: &str| run(snapshot, Some(text), said);
+            // Ahead of the system's, after the PATH has been set as the
+            // user's shell has it, and before the command.
+            assert_eq!(
+                path_after(&path, &alone),
+                format!("{bin}:{path}:/claude/own|"),
+                "{shell}"
+            );
+            // Once, were it ever to come twice.
+            let twice = format!("{}\n{alone}", alone.trim());
+            assert_eq!(
+                path_after(&path, &twice),
+                format!("{bin}:{path}:/claude/own|"),
+                "{shell}"
+            );
+            // The script that was to be run already is run, and first;
+            // one that is strict about what follows it, one that is gone
+            // and one that is no file change nothing of the rest.
+            assert_eq!(
+                path_after(&path, &after(&users)),
+                format!("{bin}:{path}:/claude/own|theirs"),
+                "{shell}"
+            );
+            assert_eq!(
+                path_after(&path, &after(&strict)),
+                format!("{bin}:{path}:/claude/own|strict"),
+                "{shell}"
+            );
+            for missing in [format!("{system}/gone.sh"), system.to_owned()] {
+                assert_eq!(
+                    path_after(&path, &after(&missing)),
+                    format!("{bin}:{path}:/claude/own|"),
+                    "{shell}"
+                );
+            }
+            // Where `pbcopy` is something of the user's own, a script
+            // ahead of the system's or a function of that name, theirs is
+            // left to be the one that runs; where there is none at all,
+            // or the session's is gone, nothing is put in the way either.
+            let theirs = format!("{own}:{path}");
+            assert_eq!(
+                path_after(&theirs, &alone),
+                format!("{theirs}:/claude/own|"),
+                "{shell}"
+            );
+            let function = format!(
+                "export PATH={} && pbcopy() {{ :; }}",
+                protocol::sh_quote(&path)
+            );
+            assert_eq!(
+                path_after(&function, &alone),
+                format!("{path}:/claude/own|"),
+                "{shell}"
+            );
+            assert_eq!(
+                path_after("/usr/sbin", &alone),
+                "/usr/sbin:/claude/own|",
+                "{shell}"
+            );
+            let gone = env_script(None, &format!("{system}/gone.bin"), &real);
+            assert_eq!(
+                path_after(&path, &gone),
+                format!("{path}:/claude/own|"),
+                "{shell}"
+            );
+            // And it leaves the command's shell as it found it but for
+            // the PATH: no variable, function or option that was not
+            // there, and what the last thing before the command came to.
+            let zsh = shell.ends_with("zsh");
+            for left in [
+                if zsh {
+                    "print -l ${(ok)parameters}"
+                } else {
+                    "compgen -v"
+                },
+                if zsh {
+                    "print -l ${(ok)functions}"
+                } else {
+                    "compgen -A function; :"
+                },
+                if zsh { "setopt" } else { "set +o; shopt" },
+                "echo $?",
+            ] {
+                assert_eq!(
+                    run(&path, Some(&after(&users)), left).replace("MARK\n", ""),
+                    run(&path, Some(":"), left),
+                    "{shell}: {left}"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_is_given_a_pbcopy_only_if_its_start_left_the_build_to_run() {
+        let state = scratch("offer");
+        let id = "ab-12";
+        let socket = state.join(format!("{id}.hook.sock"));
+        // No link to the build that started the session: nothing is set
+        // up, and the session is started as it always was.
+        assert!(offer_pbcopy(id, &state, &socket, None).is_err());
+        assert_eq!(fs::read_dir(&state).unwrap().count(), 0);
+        // Nor with a link to a build that is gone.
+        let build = state.join("build");
+        point_helper(&copier_link(id, &state), &build).unwrap();
+        assert!(offer_pbcopy(id, &state, &socket, None).is_err());
+        assert!(!copier_dir(id, &state).exists());
+        fs::write(&build, b"").unwrap();
+        // The script Claude Code is to be named, the folder it puts first
+        // and the `pbcopy` in it, which anyone may run.
+        let env_file = state.join(format!("{id}.env"));
+        assert_eq!(offer_pbcopy(id, &state, &socket, None).unwrap(), env_file);
+        let quoted = |path: &Path| protocol::sh_quote(path.to_str().unwrap());
+        let script = copier_dir(id, &state).join("pbcopy");
+        assert_eq!(
+            fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let script = fs::read_to_string(&script).unwrap();
+        assert!(script.starts_with("#!/bin/sh\n"));
+        assert!(script.contains(&format!("helper={}\n", quoted(&copier_link(id, &state)))));
+        assert!(script.contains(&format!("pbcopy {} \"$@\"\n", quoted(&socket))));
+        assert!(script.contains("\nreal='/usr/bin/pbcopy'\n"));
+        // (Only a development build has it heed a stand-in for that.)
+        assert!(script.ends_with(if cfg!(debug_assertions) {
+            "exec \"${HEXCODE_PBCOPY:-$real}\" \"$@\"\n"
+        } else {
+            "exec \"$real\" \"$@\"\n"
+        }));
+        let env = fs::read_to_string(&env_file).unwrap();
+        assert!(env.contains("in '/usr/bin/pbcopy') "));
+        assert!(env.contains(&format!(
+            "PATH={}:\"$PATH\"",
+            quoted(&copier_dir(id, &state))
+        )));
+        // It runs nothing first unless there was a script to be run
+        // already: one named in full, and not this one itself.
+        assert!(!env.contains("then . "));
+        let theirs = state.join("their own.sh");
+        offer_pbcopy(id, &state, &socket, Some(&theirs)).unwrap();
+        let env = fs::read_to_string(&env_file).unwrap();
+        assert!(env.contains(&format!("; then . {}; fi\n", quoted(&theirs))));
+        for not_run in [env_file.as_path(), Path::new("their own.sh"), Path::new("")] {
+            offer_pbcopy(id, &state, &socket, Some(not_run)).unwrap();
+            assert!(!fs::read_to_string(&env_file).unwrap().contains("then . "));
+        }
+        // All of it goes with the session's other files, and nothing
+        // that is not the session's.
+        for suffix in SESSION_FILES {
+            fs::write(state.join(format!("{id}.{suffix}")), b"").unwrap();
+        }
+        point_helper(&helper_link(id, &state), &build).unwrap();
+        remove_session_files(id, &state);
+        let left: Vec<_> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["build"]);
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn claude_code_is_started_exactly_as_it_always_was_and_only_named_a_script() {
+        let state = scratch("build");
+        let spec = RemoteSpec {
+            dir: state.to_str().unwrap().to_owned(),
+            args: vec!["--model".into(), "opus".into(), "it's".into()],
+            ..RemoteSpec::default()
+        };
+        let argv = |command: &CommandBuilder| -> Vec<String> {
+            let argv = command.get_argv().iter();
+            argv.map(|arg| arg.to_string_lossy().into_owned()).collect()
+        };
+        // What the shell was given before there was any of this, to the
+        // letter: one command, and nothing put in its way.
+        let as_ever = |id: &str| -> Vec<String> {
+            let settings = state.join(format!("{id}.settings.json"));
+            let settings = settings.to_str().unwrap();
+            [
+                login_shell().as_str(),
+                "-l",
+                "-i",
+                "-c",
+                "claude \"$@\"",
+                "claude",
+                "--settings",
+                settings,
+                "--model",
+                "opus",
+                "it's",
+            ]
+            .map(String::from)
+            .to_vec()
+        };
+        // With the session's `pbcopy` set up, the same, and Claude Code
+        // named the session's script in the environment.
+        point_helper(
+            &copier_link("with", &state),
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let with = build_command("with", &state, &spec).unwrap();
+        assert_eq!(argv(&with), as_ever("with"));
+        let env_file = state.join("with.env");
+        assert_eq!(with.get_env("CLAUDE_ENV_FILE"), Some(env_file.as_os_str()));
+        assert!(env_file.exists() && copier_dir("with", &state).join("pbcopy").exists());
+        // Without it (nothing left by the session's start to say which
+        // build to run), the same again; no script is named that was not
+        // named already, and nothing of a `pbcopy` is left lying about.
+        let plain = build_command("plain", &state, &spec).unwrap();
+        assert_eq!(argv(&plain), as_ever("plain"));
+        assert_eq!(
+            plain.get_env("CLAUDE_ENV_FILE").map(OsStr::to_owned),
+            std::env::var_os("CLAUDE_ENV_FILE")
+        );
+        assert!(!state.join("plain.env").exists() && !copier_dir("plain", &state).exists());
+        // A shell session is given none of it.
+        let shell = RemoteSpec {
+            shell: true,
+            ..spec.clone()
+        };
+        point_helper(
+            &copier_link("shell", &state),
+            &std::env::current_exe().unwrap(),
+        )
+        .unwrap();
+        let command = build_command("shell", &state, &shell).unwrap();
+        assert_eq!(argv(&command), [login_shell().as_str(), "-l"]);
+        assert_eq!(
+            command.get_env("CLAUDE_ENV_FILE").map(OsStr::to_owned),
+            std::env::var_os("CLAUDE_ENV_FILE")
+        );
+        assert!(!state.join("shell.env").exists() && !copier_dir("shell", &state).exists());
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn what_a_session_that_is_gone_left_of_its_pbcopy_is_cleared_away() {
+        assert_eq!(leftover_of("hexcode-agent-helper-ab12"), Some("ab12"));
+        assert_eq!(leftover_of("hexcode-agent-pbcopy-ab12"), Some("ab12"));
+        assert_eq!(leftover_of("ab12.env"), Some("ab12"));
+        assert_eq!(leftover_of("ab12.bin"), Some("ab12"));
+        for other in [
+            "ab12.sock",
+            "ab12.hook.sock",
+            "ab12.spec",
+            "ab12.settings.json",
+            "ab12.log",
+            "notes.env.txt",
+            "not an id.env",
+            ".env",
+            "hexcode-agent",
+        ] {
+            assert_eq!(leftover_of(other), None, "{other}");
+        }
+
+        // (Not `scratch`: a socket's path may not be long.)
+        let state = std::env::temp_dir().join(format!("hexcode-sweep-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let build = state.join("build");
+        fs::write(&build, b"").unwrap();
+        let socket = |id: &str| state.join(format!("{id}.hook.sock"));
+        // Three sessions with everything a `pbcopy` is made of: one that
+        // is running, one that is gone, and one gone a moment ago (or
+        // only now starting).
+        for id in ["running", "gone", "new"] {
+            point_helper(&copier_link(id, &state), &build).unwrap();
+            offer_pbcopy(id, &state, &socket(id), None).unwrap();
+        }
+        let _listener = UnixListener::bind(state.join("running.sock")).unwrap();
+        let old = [libc::timeval {
+            tv_sec: 1_000_000_000,
+            tv_usec: 0,
+        }; 2];
+        for id in ["running", "gone"] {
+            for path in [
+                copier_link(id, &state),
+                copier_dir(id, &state),
+                state.join(format!("{id}.env")),
+            ] {
+                let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+                // SAFETY: a valid NUL-terminated path and two times.
+                assert_eq!(unsafe { libc::lutimes(path.as_ptr(), old.as_ptr()) }, 0);
+            }
+        }
+        sweep_dead_sessions(&state);
+        let mut left: Vec<String> = fs::read_dir(&state)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "build",
+                "hexcode-agent-pbcopy-new",
+                "hexcode-agent-pbcopy-running",
+                "new.bin",
+                "new.env",
+                "running.bin",
+                "running.env",
+                "running.sock",
+            ]
+        );
+        assert!(state.join("running.bin/pbcopy").exists());
+        // A folder by that name with something else in it is not ours
+        // to empty.
+        fs::create_dir(state.join("other.bin")).unwrap();
+        fs::write(state.join("other.bin/keep"), b"").unwrap();
+        remove_copier_dir(&state.join("other.bin"));
+        assert!(state.join("other.bin/keep").exists());
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn an_event_is_read_whole_and_only_word_of_a_copy_may_be_long() {
+        // Any other event is cut off where it always was.
+        let hook = r#"{"hook_event_name":"Stop"}"#;
+        assert_eq!(read_event(hook.as_bytes()).as_deref(), Some(hook));
+        let long = "x".repeat(EVENT_MAX + 1000);
+        assert_eq!(
+            read_event(long.as_bytes()).map(|e| e.len()),
+            Some(EVENT_MAX)
+        );
+        let status = format!(
+            r#"{{"hook_event_name":"StatusLine","name":"{}"}}"#,
+            "x".repeat(3 * EVENT_MAX)
+        );
+        assert_eq!(
+            read_event(status.as_bytes()).map(|e| e.len()),
+            Some(EVENT_MAX)
+        );
+        assert_eq!(read_event(&b""[..]), None);
+        assert_eq!(read_event(&b"\xff\xfe"[..]), None);
+        // Word of a copy is read to its end, short or as long as there
+        // can be.
+        let short = protocol::clipboard_event("copied").unwrap();
+        assert_eq!(read_event(short.as_bytes()), Some(short.clone()));
+        let most = protocol::clipboard_event(&"x".repeat(protocol::CLIPBOARD_MAX)).unwrap();
+        assert!(most.len() > 30 * EVENT_MAX);
+        assert_eq!(read_event(most.as_bytes()), Some(most.clone()));
+        // Longer than that, cut short, or not what it should be, it is
+        // dropped: never kept in part, and never sent on as it is.
+        let longer = most.replace("\"}", "78\"}");
+        assert_eq!(longer.len(), most.len() + 2);
+        assert_eq!(read_event(longer.as_bytes()), None);
+        let endless = most.replace("\"}", &"78".repeat(EVENT_MAX));
+        assert_eq!(read_event(endless.as_bytes()), None);
+        assert_eq!(read_event(&most.as_bytes()[..most.len() - 1]), None);
+        assert_eq!(read_event(&most.as_bytes()[..EVENT_MAX]), None);
+        assert_eq!(read_event(&short.as_bytes()[..short.len() - 2]), None);
+        assert_eq!(read_event(short.replace("636f", "zz6f").as_bytes()), None);
+        // The long part of it is not waited for past its time.
+        let mut late = Within {
+            from: most.as_bytes(),
+            until: Instant::now(),
+        };
+        assert!(late.read(&mut [0u8; 16]).is_err());
+        let mut in_time = Within {
+            from: most.as_bytes(),
+            until: Instant::now() + Duration::from_secs(60),
+        };
+        assert_eq!(in_time.read(&mut [0u8; 16]).unwrap(), 16);
+    }
+
+    #[test]
+    fn the_backlog_holds_one_copy_beside_its_events_and_never_in_their_place() {
+        let at = Instant::now();
+        let hook = |n: u64| format!(r#"{{"hook_event_name":"PreToolUse","tool_name":"T{n}"}}"#);
+        let status = |n: u64| format!(r#"{{"hook_event_name":"StatusLine","name":"S{n}"}}"#);
+        let copy = |text: &str| protocol::clipboard_event(text).unwrap();
+        let mut hooks = VecDeque::new();
+        let mut seq = 0;
+        let mut keep = |hooks: &mut VecDeque<(u64, Instant, String)>, event: String| {
+            seq += 1;
+            keep_event(hooks, seq, at, event);
+        };
+        keep(&mut hooks, hook(1));
+        keep(&mut hooks, status(2));
+        keep(&mut hooks, copy("first"));
+        keep(&mut hooks, hook(4));
+        // A newer copy takes the place of the one held, and of nothing
+        // else; a newer status line likewise.
+        keep(&mut hooks, copy("second"));
+        keep(&mut hooks, status(6));
+        let held: Vec<(u64, String)> = hooks.iter().map(|(n, _, e)| (*n, e.clone())).collect();
+        assert_eq!(
+            held,
+            [
+                (1, hook(1)),
+                (4, hook(4)),
+                (5, copy("second")),
+                (6, status(6))
+            ]
+        );
+        // However many events follow, the copy is still held, the
+        // newest events are all there beside it, and they are in order.
+        for n in 7..=600 {
+            keep(&mut hooks, hook(n));
+        }
+        assert_eq!(hooks.len(), HOOK_BACKLOG + 1);
+        assert_eq!(hooks[0].2, copy("second"));
+        let events: Vec<u64> = hooks.iter().skip(1).map(|(n, _, _)| *n).collect();
+        assert_eq!(events, (345..=600).collect::<Vec<u64>>());
+        // A copy as large as there can be is still one event, and the
+        // only one of its kind: what is held stays within bounds.
+        let large = "x".repeat(protocol::CLIPBOARD_MAX);
+        for _ in 0..3 {
+            keep(&mut hooks, copy(&large));
+        }
+        assert_eq!(hooks.len(), HOOK_BACKLOG + 1);
+        let bytes: usize = hooks.iter().map(|(_, _, event)| event.len()).sum();
+        assert!(bytes < protocol::CLIPBOARD_EVENT_MAX + HOOK_BACKLOG * EVENT_MAX);
+        assert_eq!(hooks.back().map(|(n, _, _)| *n), Some(603));
+        // With no copy held, the backlog is as long as it always was.
+        hooks.retain(|(_, _, event)| !protocol::is_clipboard_event(event.as_bytes()));
+        keep(&mut hooks, hook(604));
+        assert_eq!(hooks.len(), HOOK_BACKLOG);
+    }
+
+    #[test]
+    fn a_copy_nobody_came_for_is_not_held_for_long() {
+        let then = (Instant::now(), SystemTime::now());
+        let after = |time: Duration| (then.0 + time, then.1 + time);
+        let fresh = protocol::CLIPBOARD_FRESH;
+        let held = || {
+            let mut hooks = VecDeque::new();
+            keep_event(
+                &mut hooks,
+                1,
+                then.0,
+                r#"{"hook_event_name":"Stop"}"#.into(),
+            );
+            let copy = protocol::clipboard_event("copied").unwrap();
+            keep_event(&mut hooks, 2, then.0, copy);
+            hooks
+        };
+        let mut hooks = held();
+        forget_old_copy(&mut hooks, Some(then.1), after(fresh));
+        assert_eq!(hooks.len(), 2);
+        // Past the age at which the app would not act on it, it goes;
+        // the session's other events are kept as long as ever.
+        forget_old_copy(
+            &mut hooks,
+            Some(then.1),
+            after(fresh + Duration::from_millis(1)),
+        );
+        assert_eq!(hooks.len(), 1);
+        forget_old_copy(
+            &mut hooks,
+            Some(then.1),
+            after(Duration::from_secs(7 * 24 * 60 * 60)),
+        );
+        assert_eq!(hooks[0].0, 1);
+
+        // This Mac slept the night through: by the clock that ages are
+        // told by, which stood still, the copy is seconds old, and by the
+        // one on the wall it is hours old. It is as old as the older.
+        let night = Duration::from_secs(9 * 60 * 60);
+        let morning = (then.0 + Duration::from_secs(25), then.1 + night);
+        assert_eq!(copy_age(then.0, Some(then.1), morning), night);
+        let mut hooks = held();
+        forget_old_copy(&mut hooks, Some(then.1), morning);
+        assert_eq!(hooks.len(), 1);
+        // A clock on the wall that was put back makes nothing younger
+        // than the other clock says it is, and nor does having none.
+        let put_back = (then.0 + Duration::from_secs(90), then.1 - night);
+        assert_eq!(
+            copy_age(then.0, Some(then.1), put_back),
+            Duration::from_secs(90)
+        );
+        assert_eq!(
+            copy_age(then.0, None, after(Duration::from_secs(5))),
+            Duration::from_secs(5)
+        );
+        let mut hooks = held();
+        forget_old_copy(&mut hooks, Some(then.1), put_back);
+        assert_eq!(hooks.len(), 1);
     }
 }

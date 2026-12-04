@@ -36,7 +36,7 @@ pub use libghostty_vt::mouse::{Action as MouseAction, Button as MouseButton};
 use crate::{
     billing::Leave,
     links::{self, Link, Span},
-    protocol::Size,
+    protocol::{self, Size},
     pty::{Pty, SpawnSpec, Waker},
     remote::{Chunk, LinkState, RemoteLink},
     search::{self, Match, Needle, ViewRow},
@@ -456,6 +456,55 @@ fn size_report(grid: Grid) -> SizeReportSize {
     }
 }
 
+/// Have a terminal keep what its program asks to put on the clipboard.
+///
+/// Programs copy with OSC 52, notably Claude Code when it runs on another
+/// machine and cannot reach this one's pasteboard.
+fn watch_clipboard(term: &mut Terminal<'static, 'static>, shared: &Rc<Shared>) -> Result<()> {
+    let s = shared.clone();
+    term.on_clipboard_write(move |_t, write| {
+        // Only the system clipboard: a write to the X11-style primary
+        // selection must not replace what the user copied.
+        if write.location() != ClipboardLocation::Standard {
+            return Ok(());
+        }
+        // No more than a session may copy at once: more is not copied at
+        // all, and what was asked for before it stands.
+        let text = write
+            .contents()
+            .find(|c| c.mime.starts_with("text/plain") && protocol::clipboard_fits(c.data))
+            .map(|c| c.data.to_owned());
+        if text.is_some() {
+            *s.clipboard.borrow_mut() = text;
+        }
+        Ok(())
+    })
+    .map_err(|e| anyhow!("{e}"))?;
+    Ok(())
+}
+
+/// Feed a chunk of a program's output to its terminal, and give what the
+/// chunk asked to have copied.
+///
+/// Output replayed after a reconnection, or on joining a session that was
+/// already running, asks for nothing: the program stopped waiting for
+/// answers to its queries long ago, and sending them now would arrive as
+/// if typed; and what it copied then was wanted then, not in the place of
+/// whatever is on the clipboard now.
+fn take_in(
+    term: &mut Terminal<'static, 'static>,
+    shared: &Shared,
+    chunk: &Chunk,
+) -> Option<String> {
+    term.vt_write(&chunk.data);
+    let copied = shared.clipboard.borrow_mut().take();
+    if chunk.replay {
+        shared.replies.borrow_mut().clear();
+        return None;
+    }
+    copied
+}
+
 impl Session {
     pub fn spawn(
         id: SessionId,
@@ -518,25 +567,7 @@ impl Session {
             let s = shared.clone();
             term.on_size(move |_t| Some(s.size.get()))
                 .map_err(|e| anyhow!("{e}"))?;
-            // Programs copy with OSC 52, notably Claude Code when it runs
-            // on another machine and cannot reach this one's pasteboard.
-            let s = shared.clone();
-            term.on_clipboard_write(move |_t, write| {
-                // Only the system clipboard: a write to the X11-style
-                // primary selection must not replace what the user copied.
-                if write.location() != ClipboardLocation::Standard {
-                    return Ok(());
-                }
-                let text = write
-                    .contents()
-                    .find(|c| c.mime.starts_with("text/plain") && !c.data.is_empty())
-                    .map(|c| c.data.to_owned());
-                if text.is_some() {
-                    *s.clipboard.borrow_mut() = text;
-                }
-                Ok(())
-            })
-            .map_err(|e| anyhow!("{e}"))?;
+            watch_clipboard(&mut term, &shared)?;
             term.on_xtversion(|_t| Some(concat!("hexcode ", env!("CARGO_PKG_VERSION"))))
                 .map_err(|e| anyhow!("{e}"))?;
             term.on_color_scheme(|_t| Some(ColorScheme::Dark))
@@ -699,15 +730,11 @@ impl Session {
         // the buffer by the time it is set.
         let eof = self.backend.is_eof();
         while let Some(chunk) = self.backend.try_read() {
-            self.term.vt_write(&chunk.data);
-            if chunk.replay {
-                // Output replayed after a reconnection: the program stopped
-                // waiting for answers to its queries long ago, and sending
-                // them now would arrive as if typed.
-                self.shared.replies.borrow_mut().clear();
-            } else {
-                self.flush_replies();
+            if let Some(copied) = take_in(&mut self.term, &self.shared, &chunk) {
+                result.clipboard = Some(copied);
             }
+            // (Nothing to send after a replay: see `take_in`.)
+            self.flush_replies();
             total += chunk.data.len();
             result.changed = true;
             if total >= PUMP_BUDGET {
@@ -722,7 +749,6 @@ impl Session {
             result.title_changed = true;
         }
         result.bell = self.shared.bell.replace(false);
-        result.clipboard = self.shared.clipboard.borrow_mut().take();
         if let Backend::Remote(link) = &self.backend {
             result.hooks = link.take_hooks();
             let state = Some((link.state(), link.problem()));
@@ -2239,6 +2265,114 @@ mod tests {
             pad: 0,
             top: 0,
         }
+    }
+
+    /// A terminal that keeps what its program asks to have copied, as a
+    /// session's does, and what it keeps it in.
+    fn copying() -> (Terminal<'static, 'static>, Rc<Shared>) {
+        let shared = Rc::new(Shared {
+            replies: RefCell::new(Vec::new()),
+            title_changed: StdCell::new(false),
+            bell: StdCell::new(false),
+            size: StdCell::new(size_report(grid(40, 4))),
+            clipboard: RefCell::new(None),
+        });
+        let mut term = terminal(40, 4);
+        watch_clipboard(&mut term, &shared).unwrap();
+        (term, shared)
+    }
+
+    /// What a program writes to have `text` copied (OSC 52), to the
+    /// clipboard `to` (`c` is the system's).
+    fn osc52(to: char, text: &[u8]) -> Vec<u8> {
+        const DIGITS: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = format!("\x1b]52;{to};").into_bytes();
+        for group in text.chunks(3) {
+            let n = group
+                .iter()
+                .fold(0u32, |n, byte| (n << 8) | u32::from(*byte))
+                << (8 * (3 - group.len()));
+            for i in 0..4 {
+                out.push(if i <= group.len() {
+                    DIGITS[(n >> (18 - 6 * i)) as usize & 63]
+                } else {
+                    b'='
+                });
+            }
+        }
+        out.push(0x07);
+        out
+    }
+
+    fn chunk(data: Vec<u8>, replay: bool) -> Chunk {
+        Chunk { data, replay }
+    }
+
+    #[test]
+    fn what_a_program_copied_before_the_app_was_there_is_not_copied_again() {
+        let (mut term, shared) = copying();
+        // As it happens, what a program asks to have copied is copied.
+        let live = chunk(osc52('c', b"now"), false);
+        assert_eq!(take_in(&mut term, &shared, &live).as_deref(), Some("now"));
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(b"text".to_vec(), false)),
+            None
+        );
+        // In output replayed on joining the session again, it is what was
+        // copied back then, and is left there: now, and by whatever comes
+        // next.
+        let replayed = chunk(osc52('c', b"hours ago"), true);
+        assert_eq!(take_in(&mut term, &shared, &replayed), None);
+        assert_eq!(*shared.clipboard.borrow(), None);
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(b"more".to_vec(), false)),
+            None
+        );
+        // (And so are the answers to what it asked the terminal then.)
+        shared.replies.borrow_mut().extend_from_slice(b"answer");
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(b"x".to_vec(), true)),
+            None
+        );
+        assert!(shared.replies.borrow().is_empty());
+        // What is copied once the replay is over is copied as ever.
+        let live = chunk(osc52('c', "caf\u{e9} \u{1f600}".as_bytes()), false);
+        assert_eq!(
+            take_in(&mut term, &shared, &live).as_deref(),
+            Some("caf\u{e9} \u{1f600}")
+        );
+        // Only the system's clipboard was ever written to this way.
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(osc52('p', b"primary"), false)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_program_may_copy_so_much_at_once_and_no_more() {
+        let (mut term, shared) = copying();
+        let most = vec![b'x'; protocol::CLIPBOARD_MAX];
+        let copied = take_in(&mut term, &shared, &chunk(osc52('c', &most), false));
+        assert_eq!(copied.map(|text| text.len()), Some(most.len()));
+        // Too much is not cut down to what is allowed: none of it is
+        // copied, and nor is nothing at all.
+        let too_much = vec![b'x'; protocol::CLIPBOARD_MAX + 1];
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(osc52('c', &too_much), false)),
+            None
+        );
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(osc52('c', b""), false)),
+            None
+        );
+        // What a chunk asked for before asking too much still stands.
+        let mut both = osc52('c', b"kept");
+        both.extend(osc52('c', &too_much));
+        assert_eq!(
+            take_in(&mut term, &shared, &chunk(both, false)).as_deref(),
+            Some("kept")
+        );
     }
 
     fn looking(term: &mut Terminal<'_, '_>, cols: u16, text: &str) -> Search {

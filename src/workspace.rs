@@ -29,6 +29,7 @@ use crate::{
     protocol::{self, RemoteSpec},
     pty::{SpawnSpec, Waker},
     remote::{self, LinkState, Machine, RemoteLink},
+    santa,
     search::{self, Needle},
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Grid, Key, KeyAction, KeyInput, Mods,
@@ -241,6 +242,9 @@ pub struct Options {
     /// A fixed seed for the pet, which then also takes a fixed day and
     /// hour: for tests, which must come out the same every time.
     pub pet_seed: Option<u64>,
+    /// Whether the sleigh flies by the clock, as it does in the app. Not
+    /// offscreen: it would cross pictures taken of something else.
+    pub sleigh_by_clock: bool,
 }
 
 impl Options {
@@ -258,6 +262,20 @@ impl Options {
                 .unwrap_or(FONT_SIZE),
         }
     }
+
+    /// The options as the offscreen runner has them, whatever it was
+    /// given: nothing there happens by the clock on the wall.
+    pub fn offscreen(self) -> Self {
+        Self {
+            sleigh_by_clock: false,
+            ..self
+        }
+    }
+
+    /// The sleigh these options ask for.
+    fn sleigh(&self) -> santa::Santa {
+        santa::Santa::new(santa::SEED, self.sleigh_by_clock)
+    }
 }
 
 impl Default for Options {
@@ -273,6 +291,7 @@ impl Default for Options {
             fresh: false,
             updates: false,
             pet_seed: None,
+            sleigh_by_clock: true,
             config: Config::default(),
             config_path: None,
             ssh: PathBuf::from("ssh"),
@@ -845,6 +864,27 @@ fn copying_note() -> Note {
         problem: false,
         until: None,
     }
+}
+
+/// How long the note stays that a session on another machine put something
+/// on this Mac's clipboard.
+const COPIED_SHOWN: Duration = Duration::from_secs(4);
+
+/// The note on a session on another machine whose program has just had
+/// something put on this Mac's clipboard, given the note it has now. What
+/// a program there copies replaces what was copied here, and a program
+/// may do that of its own accord (or Claude Code, led by something it
+/// read): it is never done unseen. None where a note of something gone
+/// wrong is up, which is not cut short for this.
+fn copied_note(up: Option<&Note>, now: Instant) -> Option<Note> {
+    if up.is_some_and(|note| note.problem) {
+        return None;
+    }
+    Some(Note {
+        text: "copied to this Mac's clipboard".to_owned(),
+        problem: false,
+        until: Some(now + COPIED_SHOWN),
+    })
 }
 
 /// A note that something could not be done, up for a while.
@@ -1813,10 +1853,15 @@ pub struct Workspace {
     /// another desktop. What moves only to be looked at (the pet, the
     /// snow) moves while it can, in use or not.
     window_visible: bool,
-    /// How long it has been snowing, and a tile for each flake (none while
-    /// it is turned off).
-    snow_clock: snow::Clock,
-    snow: Vec<TileGpu>,
+    /// The snow (how far it has snowed, and the flakes in sight this
+    /// frame), and tiles to draw them with: for each kind of flake, as
+    /// many as there are of it in sight (none while it is turned off).
+    snow: snow::Fall,
+    snow_tiles: [Vec<TileGpu>; snow::KINDS],
+    /// The sleigh that flies across once an hour while it snows, and its
+    /// picture while it is in the air.
+    santa: santa::Santa,
+    santa_view: Option<SantaView>,
     /// The small pixel creature above the stack, while it is turned on.
     pet: Option<PetView>,
     /// What the pointer is over, for showing and clicking buttons.
@@ -2372,6 +2417,94 @@ struct PetView {
     saved: Instant,
 }
 
+/// The part of the window a label or a button is drawn in, which the snow
+/// keeps clear of: such a tile is lower than `low`. Of one that is cut off
+/// at the edge of a scrolled stack, only the part that is drawn counts:
+/// there is nothing to keep clear of where it is not.
+fn snow_kept_clear(p: &TileParams, low: f32) -> Option<snow::Patch> {
+    if p.size.y >= low {
+        return None;
+    }
+    let half = p.size / 2.0;
+    let (from, to) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+    let (top, bottom) = (
+        (p.center.y - half.y).max(from),
+        (p.center.y + half.y).min(to),
+    );
+    (bottom > top).then_some(snow::Patch {
+        from: (p.center.x - half.x, top),
+        to: (p.center.x + half.x, bottom),
+    })
+}
+
+/// The part of the window a session's window hides the snow in, as it is
+/// drawn this frame (on its way in or out it is smaller, and elsewhere):
+/// all of it but its round corners, while nothing can be seen through it.
+/// (Its terminal's picture has a background all over.)
+fn snow_covered(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
+    if p.opacity < 1.0 || p.clip.is_some() {
+        return None;
+    }
+    let [corner, _, opposite, _] = Scene::corners(viewport, p);
+    let inset = Vec2::splat(p.radius + 1.0);
+    let (from, to) = (corner.min(opposite) + inset, corner.max(opposite) - inset);
+    (to.cmpgt(from).all()).then_some(snow::Patch {
+        from: from.into(),
+        to: to.into(),
+    })
+}
+
+/// What a frame draws, from the back to the front: the snow behind
+/// everything, then all there is in the window, then a panel that is open
+/// over it, and over everything the sleigh, the last thing drawn.
+fn frame_layers<T>(
+    snow: Vec<T>,
+    window: Vec<T>,
+    panel: impl IntoIterator<Item = T>,
+    sleigh: Option<T>,
+) -> Vec<T> {
+    let mut layers = snow;
+    layers.extend(window);
+    layers.extend(panel);
+    layers.extend(sleigh);
+    layers
+}
+
+/// Why the sleigh cannot fly now, if it cannot: the first of these that
+/// is so. It flies in the season for snow, with the snow turned on (the
+/// same as the flakes), in a window with room for it that can be seen.
+fn sleigh_grounded(season: bool, snow: bool, room: bool, seen: bool) -> Option<santa::Grounded> {
+    if !season {
+        Some(santa::Grounded::Season)
+    } else if !snow {
+        Some(santa::Grounded::Off)
+    } else if !room {
+        Some(santa::Grounded::Small)
+    } else if !seen {
+        Some(santa::Grounded::Unseen)
+    } else {
+        None
+    }
+}
+
+/// Give the frame being drawn what the sleigh asks of it: another frame
+/// at once while it flies, and otherwise one no later than the moment it
+/// may next set out.
+fn heed_sleigh(next: santa::Next, animating: &mut bool, sooner: &mut impl FnMut(Instant)) {
+    let (flying, wake) = next.asks();
+    *animating |= flying;
+    if let Some(at) = wake {
+        sooner(at);
+    }
+}
+
+/// The sleigh's picture: a tile, and which frame is in its texture now.
+struct SantaView {
+    sprite: TileGpu,
+    pixels: wgpu::Texture,
+    drawn: Option<usize>,
+}
+
 /// Where the pet stands, in pixels.
 #[derive(Clone, Copy, Debug)]
 struct PetPlace {
@@ -2411,6 +2544,58 @@ fn unix_now() -> u64 {
 /// again by a session joined after a while away from it, not news as it
 /// happens.
 const REPLAYED_AFTER: Duration = Duration::from_secs(60);
+
+/// Whether what a session's program asks to have copied goes on this Mac's
+/// clipboard. From a session on this Mac it always does. From one on
+/// another Mac it does unless that is switched off in the settings,
+/// whichever way it was asked for.
+fn copies_here(remote: bool, remote_clipboard: bool) -> bool {
+    !remote || remote_clipboard
+}
+
+/// The text to put on this Mac's clipboard for word, `age` old, that a
+/// session's program on another Mac copied something (see
+/// [`protocol::clipboard_event`]). None if such copies are not wanted
+/// (`wanted`), or the word is old: sent again by a session joined after
+/// a while away from it, when what was copied back then would take the
+/// place of what is on the clipboard now.
+fn remote_copy(event: &str, age: Duration, wanted: bool) -> Option<String> {
+    if !wanted || age > protocol::CLIPBOARD_FRESH {
+        return None;
+    }
+    protocol::clipboard_text(event)
+}
+
+/// What a session brought since it was last asked, sorted into the two
+/// things it can be: text to put on this Mac's clipboard, if any, and the
+/// events its status is told by.
+///
+/// `clipboard` is what its program asked its terminal to copy, and
+/// `events` what a session on another machine sent, each with its age.
+/// Word of a copy among those is no event of the session's status, and is
+/// taken out here whether or not anything is done about it: what tracks
+/// the status never sees it. A copy is given only if it may be made (see
+/// [`copies_here`] and [`remote_copy`]); of several, the last.
+fn sort_out(
+    remote: bool,
+    remote_clipboard: bool,
+    clipboard: Option<String>,
+    events: Vec<(Duration, String)>,
+) -> (Option<String>, Vec<(Duration, String)>) {
+    let copies = copies_here(remote, remote_clipboard);
+    let mut copy = clipboard.filter(|_| copies);
+    let mut status = Vec::with_capacity(events.len());
+    for (age, event) in events {
+        if protocol::is_clipboard_event(event.as_bytes()) {
+            if let Some(text) = remote_copy(&event, age, copies) {
+                copy = Some(text);
+            }
+        } else {
+            status.push((age, event));
+        }
+    }
+    (copy, status)
+}
 
 /// Whether a session's event ended its work: it was busy (in a turn of its
 /// own, or waiting for its subagents), and now waits for the user with no
@@ -2572,6 +2757,10 @@ impl Workspace {
             .updates
             .then(|| Updater::start(waker.clone()))
             .flatten();
+        // The weather is another every time the app is opened; for tests,
+        // which fix the pet's seed, the same every time.
+        let weather = options.pet_seed.unwrap_or_else(snow::seed);
+        let santa = options.sleigh();
         Ok(Self {
             gpu,
             term,
@@ -2609,8 +2798,10 @@ impl Workspace {
             scroll_accum: 0.0,
             window_focused: true,
             window_visible: true,
-            snow_clock: snow::Clock::default(),
-            snow: Vec::new(),
+            snow: snow::Fall::new(weather),
+            snow_tiles: Default::default(),
+            santa,
+            santa_view: None,
             pet: None,
             hover: Hover::None,
             mouse_inside: false,
@@ -3339,19 +3530,31 @@ impl Workspace {
             .iter()
             .map(|slot| self.out_of_sight(slot))
             .collect();
+        let remote_clipboard = self.options.config.remote_clipboard;
         for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
             let result = slot.session.pump();
             // (Its connection going or coming back is such a report: the
             // markers at the stack's edges count it or leave it out.)
             changed |= (result.changed && !hidden) || result.link_changed;
             more |= result.more;
-            if result.clipboard.is_some() {
-                copied = result.clipboard;
+            // What the session's program copied on another machine comes
+            // with its events, and is taken out from among them first.
+            let remote = slot.machine().is_some();
+            let (copy, events) = sort_out(remote, remote_clipboard, result.clipboard, result.hooks);
+            if let Some(text) = copy {
+                // Nobody at this Mac did this: what was on its clipboard
+                // is gone because of something on another, and the
+                // session says so.
+                if remote && let Some(note) = copied_note(slot.note.as_ref(), Instant::now()) {
+                    slot.note = Some(note);
+                    changed = true;
+                }
+                copied = Some(text);
             }
             // Status events from a session on another machine arrive with
             // their age, so a status reached while disconnected is dated
             // from when it really happened.
-            for (age, payload) in result.hooks {
+            for (age, payload) in events {
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
@@ -3577,7 +3780,7 @@ impl Workspace {
         self.term = TermRenderer::new(&self.gpu, fonts);
         // The flakes' pixels are another size too, and so are the words in
         // the pet's bubble.
-        self.snow.clear();
+        self.snow_tiles = Default::default();
         if let Some(view) = &mut self.pet {
             view.words = None;
         }
@@ -5717,73 +5920,185 @@ impl Workspace {
         }
     }
 
-    /// Make as many flakes as the window has room for; returns when they
-    /// next move, if they are falling.
-    fn let_it_snow(&mut self, now: Instant) -> Option<Instant> {
-        let wanted = if self.options.config.snow && snow::in_season() {
-            self.sky().count()
-        } else {
-            0
-        };
-        self.snow.truncate(wanted);
-        for index in self.snow.len()..wanted {
-            let (size, rgba) = snow::picture(snow::shape(index), self.scale);
-            self.snow
-                .push(self.scene.create_picture(&self.gpu, size, &rgba));
-        }
-        // A window that cannot be seen is left alone: the flakes hang
-        // where they are.
-        self.snow_clock
-            .advance(now, wanted > 0 && self.window_visible)
+    /// Whether it snows: it is the season, and the setting is on.
+    fn snowing(&self) -> bool {
+        self.options.config.snow && snow::in_season()
     }
 
-    /// Put the snow behind the tiles there are. Labels and buttons can be
-    /// seen through, so a flake that meets one is left out: nothing to be
-    /// read has specks in it.
-    fn add_snow<'a>(&'a self, tiles: &mut Vec<(&'a TileGpu, TileParams)>) {
-        if self.snow.is_empty() {
-            return;
+    /// Let the snow fall, and have tiles enough for the flakes in sight;
+    /// returns when they next move, if they are falling.
+    fn let_it_snow(&mut self, now: Instant) -> Option<Instant> {
+        let sky = self.snowing().then(|| self.sky());
+        // A window that cannot be seen is left alone: the flakes hang
+        // where they are, and the weather with them.
+        let next = self.snow.tend(now, sky, self.window_visible);
+        // A tile draws any flake of its kind.
+        let wanted = self.snow.wanted();
+        for (kind, (tiles, wanted)) in self.snow_tiles.iter_mut().zip(wanted).enumerate() {
+            let keep = snow::pool(tiles.len(), wanted);
+            tiles.truncate(keep);
+            if tiles.len() < keep {
+                let (size, rgba) = snow::picture(kind, self.scale);
+                tiles.resize_with(keep, || self.scene.create_picture(&self.gpu, size, &rgba));
+            }
         }
+        next
+    }
+
+    /// For tests: `seed:N` has the weather of that seed from its start,
+    /// `at:SECONDS` puts it where it has snowed that far (in seconds of an
+    /// ordinary fall), and `light`, `usual`, `heavy`, `building`, `storm`
+    /// and `easing` put it at the next moment the weather is that.
+    pub fn snow_command(&mut self, command: &str) -> Result<()> {
+        let clock = self.snow.clock();
+        let (seed, at) = match command.split_once(':') {
+            Some(("seed", seed)) => (seed.parse()?, 0.0),
+            Some(("at", at)) => (clock.seed(), at.parse()?),
+            _ => {
+                let look = snow::Look::named(command).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "snow:seed:N|at:SECONDS|light|usual|heavy|building|storm|easing"
+                    )
+                })?;
+                let at = snow::when(clock.seed(), clock.fallen(), look)
+                    .ok_or_else(|| anyhow::anyhow!("this seed has no such weather to come"))?;
+                (clock.seed(), at)
+            }
+        };
+        self.snow.put(snow::Clock::at(seed, at));
+        Ok(())
+    }
+
+    /// Why the sleigh cannot fly now, if it cannot.
+    fn santa_grounded(&self) -> Option<santa::Grounded> {
+        sleigh_grounded(
+            snow::in_season(),
+            self.options.config.snow,
+            santa::pixel(self.viewport, self.scale).is_some(),
+            self.window_visible,
+        )
+    }
+
+    /// Let the sleigh's time pass, and have its picture ready while it is
+    /// in the air; returns what it needs next: a frame at once while it
+    /// flies, otherwise one at the moment it may next set out, and nothing
+    /// at all while the window cannot be seen or it does not snow.
+    fn tend_santa(&mut self, now: Instant) -> santa::Next {
+        let grounded = self.santa_grounded();
+        let wall = grounded.is_none().then(santa::Wall::now).flatten();
+        let next = self.santa.tend(now, wall, grounded);
+        let Some(look) = self.santa.look(now, self.viewport, self.scale) else {
+            // Between flights there is nothing of it.
+            self.santa_view = None;
+            return next;
+        };
+        let view = self.santa_view.get_or_insert_with(|| {
+            let (sprite, pixels) =
+                self.scene
+                    .create_pixels(&self.gpu, santa::WIDTH as u32, santa::HEIGHT as u32);
+            SantaView {
+                sprite,
+                pixels,
+                drawn: None,
+            }
+        });
+        if view.drawn != Some(look.frame) {
+            Scene::write_pixels(&self.gpu, &view.pixels, &santa::picture(look.frame));
+            view.drawn = Some(look.frame);
+        }
+        next
+    }
+
+    /// The sleigh where it is now, each of its pixels a whole number of
+    /// the screen's. It is only a picture: nothing that finds what is
+    /// under the pointer knows of it.
+    fn santa_tile(&self, now: Instant) -> Option<(&TileGpu, TileParams)> {
+        let view = self.santa_view.as_ref()?;
+        let look = self.santa.look(now, self.viewport, self.scale)?;
+        let size = Vec2::new(santa::WIDTH as f32, santa::HEIGHT as f32) * look.pixel as f32;
+        let center = Vec2::new(look.x, look.y) + size / 2.0;
+        Some((&view.sprite, TileParams::plain(center.extend(0.0), size)))
+    }
+
+    /// For tests: `fly` sets it out now and `at:FRACTION` keeps it that
+    /// far along its way for a picture, either on the way of seed 1 or,
+    /// with `:SEED` after it, of another; `off` puts it away; and
+    /// `clock:SEED` has it fly by the clock from now on, as in the app,
+    /// at the moments that seed gives. Where it cannot fly (it is not the
+    /// season, the snow is off, the window is too small or cannot be
+    /// seen), `fly` and `at` say so: a test that asks for a sleigh and
+    /// gets none must not pass for it.
+    pub fn santa_command(&mut self, command: &str) -> Result<()> {
+        let usage = || anyhow::anyhow!("santa:fly[:SEED]|at:FRACTION[:SEED]|off|clock:SEED");
+        let mut parts = command.split(':');
+        let held = match parts.next() {
+            Some("fly") => None,
+            Some("at") => Some(parts.next().ok_or_else(usage)?.parse::<f32>()?),
+            Some("off") => {
+                self.santa.land();
+                return Ok(());
+            }
+            Some("clock") => {
+                self.santa
+                    .by_clock(parts.next().ok_or_else(usage)?.parse()?);
+                return Ok(());
+            }
+            _ => return Err(usage()),
+        };
+        let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
+        if let Some(grounded) = self.santa_grounded() {
+            anyhow::bail!(
+                "santa:{command}: the sleigh cannot fly: {} (it flies in November, December and January, HEXCODE_MONTH in a development build, with Snow on, in a window large enough that can be seen)",
+                grounded.why()
+            );
+        }
+        self.santa.fly(Instant::now(), seed, held);
+        Ok(())
+    }
+
+    /// The flakes to draw behind the tiles there are. Labels and buttons
+    /// can be seen through, so a flake that meets one is left out: nothing
+    /// to be read has specks in it. A flake wholly behind a session's
+    /// window is left out too: none of it would be seen, and every flake
+    /// drawn costs, in a storm most of all.
+    fn snow_behind<'a>(
+        &'a self,
+        tiles: &[(&'a TileGpu, TileParams)],
+    ) -> Vec<(&'a TileGpu, TileParams)> {
         // A large font makes labels taller.
         let l = &self.layout;
         let low = [l.heading_h, l.label_h, l.stack_label_h, l.button_h]
             .into_iter()
             .fold(SNOWLESS_HEIGHT * self.scale, |low, h| low.max(h * 1.2));
-        // Of a tile that is cut off at the edge of a scrolled stack, only
-        // the part that is drawn counts: there is nothing to keep clear
-        // of where it is not.
-        let clear: Vec<(Vec2, Vec2)> = tiles
-            .iter()
-            .filter(|(_, p)| p.size.y < low)
-            .filter_map(|(_, p)| {
-                let half = p.size.y / 2.0;
-                let (from, to) = p.clip.unwrap_or((f32::MIN, f32::MAX));
-                let (top, bottom) = ((p.center.y - half).max(from), (p.center.y + half).min(to));
-                (bottom > top).then(|| {
-                    let center = Vec2::new(p.center.x, (top + bottom) / 2.0);
-                    (center, Vec2::new(p.size.x, bottom - top))
-                })
+        let window = |tile: &TileGpu| {
+            self.slots
+                .iter()
+                .any(|slot| std::ptr::eq(tile, &slot.pane_tile))
+        };
+        let front = snow::Front {
+            clear: tiles
+                .iter()
+                .filter_map(|(_, p)| snow_kept_clear(p, low))
+                .collect(),
+            covered: tiles
+                .iter()
+                .filter(|(tile, _)| window(tile))
+                .filter_map(|(_, p)| snow_covered(self.viewport, p))
+                .collect(),
+        };
+        self.snow
+            .drawn(&front)
+            .filter_map(|(kind, tile, flake)| {
+                let tile = self.snow_tiles[kind].get(tile)?;
+                let size = Vec2::splat(flake.size);
+                let center = Vec2::new(flake.x, flake.y) + size / 2.0;
+                let params = TileParams {
+                    opacity: flake.opacity,
+                    ..TileParams::plain(center.extend(0.0), size)
+                };
+                Some((tile, params))
             })
-            .collect();
-        let sky = self.sky();
-        let flakes = self.snow.iter().enumerate().filter_map(|(index, tile)| {
-            let flake = snow::flake(index, &self.snow_clock, sky);
-            if flake.y >= sky.height || flake.x >= sky.width {
-                return None;
-            }
-            let size = Vec2::splat(flake.size);
-            let center = Vec2::new(flake.x, flake.y) + size / 2.0;
-            let hidden = clear.iter().any(|(at, extent)| {
-                let apart = (center - *at).abs() * 2.0;
-                apart.x < extent.x + size.x && apart.y < extent.y + size.y
-            });
-            let params = TileParams {
-                opacity: flake.opacity,
-                ..TileParams::plain(center.extend(0.0), size)
-            };
-            (!hidden).then_some((tile, params))
-        });
-        tiles.splice(0..0, flakes);
+            .collect()
     }
 
     /// Draw everything into `target`.
@@ -5909,6 +6224,7 @@ impl Workspace {
         if let Some(at) = self.tend_pet(now) {
             sooner(at);
         }
+        heed_sleigh(self.tend_santa(now), &mut animating, &mut sooner);
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -6342,10 +6658,14 @@ impl Workspace {
             let clip = if pane { None } else { clip };
             tiles.push((&slot.close, TileParams { clip, ..params }));
         }
-        self.add_snow(&mut tiles);
-        if let Some(panel) = self.launcher_tiles() {
-            tiles.extend(panel);
-        }
+        // The snow is behind everything, and the sleigh flies over
+        // everything, an open panel too.
+        let tiles = frame_layers(
+            self.snow_behind(&tiles),
+            tiles,
+            self.launcher_tiles().into_iter().flatten(),
+            self.santa_tile(now),
+        );
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
         self.scene.draw(
             &self.gpu,
@@ -7701,8 +8021,9 @@ impl Workspace {
                 let text = "copied, not typed: typing is held back";
                 slot.note = Some(problem_note(text.to_owned()));
             }
-            // (A note of what went wrong before stays its time.)
-            None if slot.note.as_ref().is_some_and(|note| !note.problem) => {
+            // (A note of what went wrong before stays its time, and so
+            // does any other with a time to stay.)
+            None if slot.note.as_ref().is_some_and(|note| note.until.is_none()) => {
                 slot.note = (slot.copying > 0).then(copying_note);
             }
             None => {}
@@ -10008,8 +10329,14 @@ impl Workspace {
                     ),
                 };
                 let cwd = slot.launch.cwd().map(|p| p.display().to_string()).unwrap_or_default();
+                // What its label says in its title's place, while it does.
+                let note = slot
+                    .note
+                    .as_ref()
+                    .map(|note| format!(" note={:?}", note.text))
+                    .unwrap_or_default();
                 format!(
-                    "session {id}: {place} status={status} agents={} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}",
+                    "session {id}: {place} status={status} agents={} grid={}x{} kitty_keyboard={} title={:?} launch={:?} cwd={cwd:?}{note}",
                     slot.tracker.agents(),
                     grid.cols,
                     grid.rows,
@@ -10158,6 +10485,20 @@ impl Workspace {
                 }
                 line
             }))
+            // The snow, while it snows: the weather, and how many flakes.
+            .chain(
+                self.snowing()
+                    .then(|| snow::describe(self.snow.clock(), self.sky())),
+            )
+            // The sleigh: where it is, when it is next due, or why it does
+            // not fly.
+            .chain(std::iter::once(self.santa.describe(
+                Instant::now(),
+                santa::Wall::now(),
+                self.santa_grounded(),
+                self.viewport,
+                self.scale,
+            )))
             .chain(self.describe_usage())
             .chain(self.pointer_link().map(|link| {
                 let cells: Vec<String> = link
@@ -10903,6 +11244,358 @@ mod label_tests {
         ] {
             let (lit, dim) = (lit(ink), usage_color(ink, true));
             assert!(lit.iter().zip(dim).all(|(lit, dim)| dim < *lit), "{ink:?}");
+        }
+    }
+
+    #[test]
+    fn what_a_session_on_another_mac_copied_comes_here_while_it_is_news_and_wanted() {
+        let event = protocol::clipboard_event("copied\n").unwrap();
+        let now = Duration::ZERO;
+        assert_eq!(remote_copy(&event, now, true).as_deref(), Some("copied\n"));
+        // Word of it that took a while to get here (the connection was
+        // down for a moment) is still news.
+        let fresh = protocol::CLIPBOARD_FRESH;
+        assert_eq!(fresh, REPLAYED_AFTER);
+        assert_eq!(
+            remote_copy(&event, fresh, true).as_deref(),
+            Some("copied\n")
+        );
+        // Older than that, it is what was copied while the app was away:
+        // not for the clipboard as it is now.
+        let old = fresh + Duration::from_millis(1);
+        assert_eq!(remote_copy(&event, old, true), None);
+        assert_eq!(
+            remote_copy(&event, Duration::from_secs(3 * 60 * 60), true),
+            None
+        );
+        // Not when such copies are switched off, and nothing is made of
+        // word that is not whole.
+        assert_eq!(remote_copy(&event, now, false), None);
+        assert_eq!(remote_copy(&event[..event.len() - 1], now, true), None);
+        assert_eq!(
+            remote_copy(r#"{"hook_event_name":"Stop"}"#, now, true),
+            None
+        );
+        // The switch is for sessions on other Macs, whichever way they
+        // ask: one on this Mac copies as it always did.
+        assert!(copies_here(true, true) && !copies_here(true, false));
+        assert!(copies_here(false, true) && copies_here(false, false));
+        // It is on unless switched off.
+        assert!(Config::default().remote_clipboard);
+    }
+
+    #[test]
+    fn word_of_a_copy_is_taken_out_from_among_a_sessions_events_whatever_becomes_of_it() {
+        let copy = |text: &str| protocol::clipboard_event(text).unwrap();
+        let stop = r#"{"hook_event_name":"Stop"}"#.to_owned();
+        let status = r#"{"hook_event_name":"StatusLine","name":"Clipboard"}"#.to_owned();
+        let (now, old) = (Duration::ZERO, Duration::from_secs(61));
+        let broken = copy("cut short").replace("\"}", "");
+        let events = |with: &[(Duration, String)]| -> Vec<(Duration, String)> {
+            let mut events = vec![(old, stop.clone())];
+            events.extend(with.iter().cloned());
+            events.push((now, status.clone()));
+            events
+        };
+        // Whatever comes with them, the events for the session's status
+        // are those that are not word of a copy, each with its age, in
+        // the order they came.
+        let for_status = vec![(old, stop.clone()), (now, status.clone())];
+        // On another Mac, with such copies wanted: the copy is made, and
+        // is no event.
+        let (made, left) = sort_out(true, true, None, events(&[(now, copy("one"))]));
+        assert_eq!((made.as_deref(), &left), (Some("one"), &for_status));
+        // Of several, the last; and what the program asked of its
+        // terminal gives way to what came after.
+        let several = events(&[(now, copy("one")), (now, copy("two"))]);
+        let (made, left) = sort_out(true, true, Some("by the terminal".into()), several);
+        assert_eq!((made.as_deref(), &left), (Some("two"), &for_status));
+        let (made, left) = sort_out(true, true, Some("by the terminal".into()), events(&[]));
+        assert_eq!(
+            (made.as_deref(), &left),
+            (Some("by the terminal"), &for_status)
+        );
+        // Old word of a copy, or word that is not whole, copies nothing:
+        // and is still no event. What was asked for before it stands.
+        for unwanted in [(old, copy("old")), (now, broken.clone())] {
+            let with = events(&[(now, copy("one")), unwanted.clone()]);
+            let (made, left) = sort_out(true, true, None, with);
+            assert_eq!((made.as_deref(), &left), (Some("one"), &for_status));
+            let (made, left) = sort_out(true, true, None, events(&[unwanted]));
+            assert_eq!((made, &left), (None, &for_status));
+        }
+        // Switched off, nothing a session on another Mac does is copied
+        // here, by either way; and word of a copy is no event even so.
+        let both = events(&[(now, copy("one"))]);
+        let (made, left) = sort_out(true, false, Some("by the terminal".into()), both);
+        assert_eq!((made, &left), (None, &for_status));
+        // A session on this Mac copies through its terminal whatever the
+        // switch says.
+        for switch in [true, false] {
+            let (made, left) = sort_out(false, switch, Some("here".into()), Vec::new());
+            assert_eq!((made.as_deref(), left.len()), (Some("here"), 0));
+        }
+        // Nothing of the kind in what came: nothing copied, nothing lost.
+        let (made, left) = sort_out(true, true, None, events(&[]));
+        assert_eq!((made, &left), (None, &for_status));
+        // None of what is left is taken for word of a copy further on.
+        assert!(
+            for_status
+                .iter()
+                .all(|(_, event)| !protocol::is_clipboard_event(event.as_bytes()))
+        );
+    }
+
+    #[test]
+    fn a_copy_from_another_mac_is_said_on_the_sessions_label_for_a_while() {
+        let now = Instant::now();
+        let said = copied_note(None, now).unwrap();
+        assert_eq!(said.text, "copied to this Mac's clipboard");
+        assert!(!said.problem);
+        assert_eq!(said.until, Some(now + Duration::from_secs(4)));
+        // Over the note that dropped files are being copied, and over an
+        // earlier one of its own, from now.
+        assert_eq!(copied_note(Some(&copying_note()), now), Some(said.clone()));
+        let later = now + Duration::from_secs(3);
+        let again = copied_note(Some(&said), later).unwrap();
+        assert_eq!(again.until, Some(later + Duration::from_secs(4)));
+        // Not over one that says something went wrong, which stays its
+        // time.
+        let wrong = problem_note("not copied: no room".to_owned());
+        assert_eq!(copied_note(Some(&wrong), now), None);
+    }
+}
+
+#[cfg(test)]
+mod snow_tests {
+    use super::*;
+
+    fn tile(center: (f32, f32), size: (f32, f32)) -> TileParams {
+        TileParams::plain(
+            Vec3::new(center.0, center.1, 0.0),
+            Vec2::new(size.0, size.1),
+        )
+    }
+
+    #[test]
+    fn the_snow_keeps_clear_of_labels_and_buttons_where_they_are_drawn() {
+        // A label is lower than a window: all of it is kept clear.
+        let label = tile((300.0, 100.0), (200.0, 40.0));
+        let patch = snow_kept_clear(&label, 80.0).unwrap();
+        assert_eq!((patch.from, patch.to), ((200.0, 80.0), (400.0, 120.0)));
+        // A window, or a preview of one, is not a label.
+        assert_eq!(
+            snow_kept_clear(&tile((300.0, 300.0), (200.0, 80.0)), 80.0),
+            None
+        );
+        assert_eq!(
+            snow_kept_clear(&tile((300.0, 300.0), (200.0, 400.0)), 80.0),
+            None
+        );
+        // Of a label cut off at the edge of a scrolled stack, only the
+        // part that is drawn; of one cut off altogether, nothing.
+        let cut = TileParams {
+            clip: Some((90.0, 500.0)),
+            ..label
+        };
+        let patch = snow_kept_clear(&cut, 80.0).unwrap();
+        assert_eq!((patch.from, patch.to), ((200.0, 90.0), (400.0, 120.0)));
+        let gone = TileParams {
+            clip: Some((120.0, 500.0)),
+            ..label
+        };
+        assert_eq!(snow_kept_clear(&gone, 80.0), None);
+    }
+
+    #[test]
+    fn a_window_hides_the_snow_behind_all_of_it_but_its_corners_while_it_is_solid() {
+        let viewport = (2600, 1600);
+        let window = TileParams {
+            radius: 15.0,
+            ..tile((1400.0, 800.0), (2000.0, 1400.0))
+        };
+        // At rest it covers where it is, less its round corners.
+        let patch = snow_covered(viewport, &window).unwrap();
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        assert!(near(patch.from, (416.0, 116.0)), "{patch:?}");
+        assert!(near(patch.to, (2384.0, 1484.0)), "{patch:?}");
+        // A flake just inside its edge is behind it; one across the
+        // edge, or in a corner's cut, is not.
+        let flake = |x: f32, y: f32| snow::Flake {
+            x,
+            y,
+            size: 12.0,
+            opacity: 0.3,
+        };
+        let front = snow::Front {
+            covered: vec![patch],
+            ..Default::default()
+        };
+        assert!(!flake(420.0, 600.0).drawn(&front));
+        assert!(flake(412.0, 600.0).drawn(&front));
+        assert!(flake(404.0, 104.0).drawn(&front));
+        assert!(flake(2380.0, 600.0).drawn(&front));
+        // While it can be seen through (coming or going), or is cut off,
+        // it hides nothing.
+        let faint = TileParams {
+            opacity: 0.99,
+            ..window
+        };
+        assert_eq!(snow_covered(viewport, &faint), None);
+        let cut = TileParams {
+            clip: Some((0.0, 800.0)),
+            ..window
+        };
+        assert_eq!(snow_covered(viewport, &cut), None);
+        // Further off (on its way in or out) it is smaller on the
+        // window, and covers only that: within where it would be at
+        // rest, and about its own middle.
+        let far = TileParams {
+            center: Vec3::new(1400.0, 800.0, -800.0),
+            ..window
+        };
+        let small = snow_covered(viewport, &far).unwrap();
+        assert!(small.from.0 > patch.from.0 + 50.0 && small.from.1 > patch.from.1 + 50.0);
+        assert!(small.to.0 < patch.to.0 - 50.0 && small.to.1 < patch.to.1 - 50.0);
+        // (This window is 100 pixels right of the middle of the picture.)
+        let middle = (
+            (small.from.0 + small.to.0) / 2.0,
+            (small.from.1 + small.to.1) / 2.0,
+        );
+        assert!(middle.0 > 1300.0 && middle.0 < 1400.0 && (middle.1 - 800.0).abs() < 0.5);
+        // One all corners covers nothing.
+        let dot = TileParams {
+            radius: 15.0,
+            ..tile((100.0, 100.0), (30.0, 30.0))
+        };
+        assert_eq!(snow_covered(viewport, &dot), None);
+    }
+}
+
+#[cfg(test)]
+mod sleigh_tests {
+    use super::*;
+
+    #[test]
+    fn the_sleigh_is_the_last_thing_drawn_whatever_else_is() {
+        // By name, in the order a frame draws them.
+        let window = || vec!["stack", "pet", "session", "labels"];
+        let panel = ["backdrop", "settings"];
+        for snow in [vec![], vec!["flake", "flake"]] {
+            for panel in [&panel[..], &[]] {
+                let panel = || panel.iter().copied();
+                let flown = frame_layers(snow.clone(), window(), panel(), Some("sleigh"));
+                assert_eq!(flown.last(), Some(&"sleigh"));
+                assert_eq!(flown.iter().filter(|layer| **layer == "sleigh").count(), 1);
+                // Everything else is as it is without the sleigh, under it.
+                let without = frame_layers(snow.clone(), window(), panel(), None);
+                assert_eq!(flown[..flown.len() - 1], without[..]);
+                // The snow is behind everything, and a panel over all but
+                // the sleigh.
+                assert!(without.starts_with(&snow));
+                assert!(without[snow.len()..].starts_with(&window()));
+                assert!(without.ends_with(&panel().collect::<Vec<_>>()));
+                assert_eq!(without.len(), snow.len() + window().len() + panel().count());
+            }
+        }
+        // In a window with nothing else in it, too.
+        assert_eq!(frame_layers(vec![], vec![], [], Some("sleigh")), ["sleigh"]);
+    }
+
+    #[test]
+    fn a_flight_has_the_window_drawn_again_at_once_and_a_landed_one_does_not() {
+        let now = Instant::now();
+        let heed = |next: santa::Next, mut animating: bool| {
+            let mut wakes = Vec::new();
+            heed_sleigh(next, &mut animating, &mut |at| wakes.push(at));
+            (animating, wakes)
+        };
+        // A sleigh set out by a test, as the window keeps it: while it is
+        // in the air every frame asks for the next at once.
+        let mut sleigh = Options::default().offscreen().sleigh();
+        sleigh.fly(now, 1, None);
+        let frame = Duration::from_millis(16);
+        for frames in 0..490 {
+            let next = sleigh.tend(now + frame * frames, None, None);
+            assert_eq!(heed(next, false), (true, vec![]), "frame {frames}");
+        }
+        // Once it is across, no more are asked for; nor after it is put
+        // away, nor while it is kept still for a picture.
+        let next = sleigh.tend(now + santa::CROSSING, None, None);
+        assert_eq!(heed(next, false), (false, vec![]));
+        sleigh.fly(now, 1, None);
+        sleigh.land();
+        assert_eq!(heed(sleigh.tend(now, None, None), false), (false, vec![]));
+        sleigh.fly(now, 1, Some(0.5));
+        assert_eq!(heed(sleigh.tend(now, None, None), false), (false, vec![]));
+        // Something else that moves is not stopped by a sleigh that does
+        // not, and a wait for the sleigh's moment is a wake-up then.
+        assert_eq!(heed(santa::Next::Nothing, true), (true, vec![]));
+        let wake = now + Duration::from_secs(600);
+        assert_eq!(heed(santa::Next::At(wake), false), (false, vec![wake]));
+        assert_eq!(heed(santa::Next::At(wake), true), (true, vec![wake]));
+    }
+
+    #[test]
+    fn the_offscreen_runner_never_flies_the_sleigh_by_the_clock() {
+        // The app does; the offscreen runner does not, whatever it was
+        // given, and whatever the pet's seed is.
+        assert!(Options::default().sleigh_by_clock);
+        for pet_seed in [None, Some(1)] {
+            let given = Options {
+                pet_seed,
+                sleigh_by_clock: true,
+                ..Options::default()
+            };
+            let options = given.offscreen();
+            assert!(!options.sleigh_by_clock);
+            assert_eq!(options.pet_seed, pet_seed);
+            // Its sleigh stays down at every moment of two days, with
+            // nothing else to keep it down, and asks for nothing.
+            let mut sleigh = options.sleigh();
+            let now = Instant::now();
+            let hour = 1_800_000_000;
+            for sec in 0..48 * 3600 {
+                let wall = santa::Wall {
+                    hour: hour + sec / 3600 * 3600,
+                    into: (sec % 3600) as f64,
+                };
+                assert_eq!(sleigh.tend(now, Some(wall), None), santa::Next::Nothing);
+            }
+            assert_eq!(sleigh.look(now, (2600, 1600), 2.0), None);
+        }
+        // (The app's own does fly in that time.)
+        let mut sleigh = Options::default().sleigh();
+        let now = Instant::now();
+        let flew = (0..48 * 3600).any(|sec| {
+            let wall = santa::Wall {
+                hour: 1_800_000_000 + sec / 3600 * 3600,
+                into: (sec % 3600) as f64,
+            };
+            sleigh.tend(now, Some(wall), None) == santa::Next::Flying
+        });
+        assert!(flew);
+    }
+
+    #[test]
+    fn the_sleigh_is_kept_down_by_the_first_thing_that_keeps_it_down() {
+        use santa::Grounded;
+        // In season, with the snow on, in a window with room that can be
+        // seen: nothing does.
+        assert_eq!(sleigh_grounded(true, true, true, true), None);
+        for (season, snow, room, seen, why) in [
+            (false, true, true, true, Grounded::Season),
+            (true, false, true, true, Grounded::Off),
+            (true, true, false, true, Grounded::Small),
+            (true, true, true, false, Grounded::Unseen),
+            // More than one thing: the season before the setting, either
+            // before the window.
+            (false, false, false, false, Grounded::Season),
+            (true, false, false, false, Grounded::Off),
+            (true, true, false, false, Grounded::Small),
+        ] {
+            assert_eq!(sleigh_grounded(season, snow, room, seen), Some(why));
         }
     }
 }

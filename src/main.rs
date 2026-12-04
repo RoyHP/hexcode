@@ -21,6 +21,7 @@ mod picker;
 mod protocol;
 mod pty;
 mod remote;
+mod santa;
 mod search;
 mod session;
 mod settings;
@@ -112,6 +113,10 @@ Testing (no window):
                        status:ID:FIELD=VALUE,... |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
+                       snow:seed:N | snow:at:SECS |
+                       snow:light|usual|heavy|building|storm|easing |
+                       santa:fly[:SEED] | santa:at:FRACTION[:SEED] | santa:off |
+                       santa:clock:SEED |
                        frames:MS | window:unfocused|focused|hidden|shown |
                        drop:X,Y:PATH[|PATH...]
 ";

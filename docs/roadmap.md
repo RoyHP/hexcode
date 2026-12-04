@@ -36,6 +36,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | A7 | More than two windows at once | planned | A grid of four, say. |
 | A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.6.1 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
 | A9 | A session not on the Claude plan cannot be missed | done, in 0.6.2 | A session billed per token (an API key, a cloud provider), on paid credits or not signed in says so above its terminal and on its preview. Typing into one billed per token is held back until you say to go on. |
+| A10 | What a session on another Mac copies is on this Mac's clipboard | built | Ask Claude Code on another Mac to copy something and it can be pasted here: what a command it runs there hands to `pbcopy` comes across, one way, and nothing else on that Mac is watched. The session's label says when it happens, and "Remote clipboard" in the settings turns it off. |
 
 ## Decided against
 

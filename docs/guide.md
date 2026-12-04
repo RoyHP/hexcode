@@ -404,7 +404,10 @@ Each session is a real terminal (a PTY plus Ghostty's terminal core)
 running the ordinary `claude` command, with the kitty keyboard protocol
 (Shift+Enter), synchronized output, mouse reporting and true colour. Drag to
 select text (double-click a word, triple-click a line; hold Shift if the
-program has taken the mouse) and Cmd+C to copy.
+program has taken the mouse) and Cmd+C to copy. A program can copy too, by
+asking its terminal to (OSC 52): up to 1 MB of text at a time, and more
+than that is not copied at all. For what a session on another Mac copies,
+see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac).
 
 Click a link to open it in your browser. A link is text a program marked as
 one (as Claude Code does with every URL it prints, however many rows it
@@ -575,8 +578,9 @@ unasked: on that Mac, System Settings > Privacy & Security > Full Disk
 Access, the plus button, then Cmd+Shift+G and
 `~/.local/share/hexcode/hexcode-agent`. Leave given once stays through
 updates of the app, since the path stays and every build is signed alike.
-It takes effect for sessions started after it is given. (The switch for
-remote users under Remote Login is not the one: a session is started by
+It takes effect at once, for sessions already running too (start a new
+one if a session still gets asked). (The switch for remote users under
+Remote Login is not the one: a session is started by
 the other Mac's own desktop session, not by ssh.)
 
 The agent keeps the session running whatever happens to the network. If the
@@ -638,6 +642,77 @@ reached, what it runs, how many sessions are running there, and whether its
 agent matches this build of the app, with a button to install or update it.
 Starting a session installs the agent when needed anyway; the view is for
 checking on machines and updating them ahead of time.
+
+### Copying from a session on another Mac
+
+Ask Claude Code on another Mac to copy something and it runs `pbcopy`
+there, which puts it on that Mac's clipboard, not on the one you are
+sitting at. So a Claude session on another Mac is given a `pbcopy` of its
+own, which copies there exactly as before and also hands the text to the
+app, and the app puts it on this Mac's clipboard. Cmd+V here then pastes
+what the session copied there.
+
+Know what that means: what a session on another Mac copies replaces what
+is on this Mac's clipboard. A program running there can do that of its own
+accord, and so can Claude Code acting on something it read (a page or a
+file that tells it to), and what you paste next is then what it put there.
+So it is never done unseen. Whenever a copy from a session on another Mac
+is put on this Mac's clipboard, that session's label says
+`copied to this Mac's clipboard` in its title's place for a few seconds,
+above its window and under its preview in the stack. "Remote clipboard" in
+the settings turns it off (`remote_clipboard` in the file): nothing a
+session on another Mac does then changes this Mac's clipboard. Sessions on
+this Mac copy as they always did.
+
+What comes across is this:
+
+- What a command that Claude Code runs hands to `pbcopy`, found the usual
+  way (by its name, on the PATH), and whatever such a command runs in
+  turn. `/usr/bin/pbcopy` called by its full path is the system's and is
+  not seen, and nor is what is copied to another pasteboard than the
+  general one (`pbcopy -pboard find`). If `pbcopy` on that Mac is
+  something of your own already (a script ahead of the system's on the
+  PATH, an alias, a function), yours is left to run as it does, and
+  nothing comes across.
+- Text, up to 1 MB at a time. A picture, or text that is not UTF-8, or
+  more than that, is copied on the other Mac and goes no further.
+- Whether or not the copy on the other Mac came off. With nobody logged in
+  at that Mac's desktop `pbcopy` fails there, and says so to whoever ran
+  it; what was to be copied is on this Mac's clipboard all the same.
+- One way, from the other Mac to this one. Nothing you copy here is sent
+  there, `pbpaste` there still reads that Mac's clipboard, and nothing
+  else on that Mac is watched: what you copy at its own desk, or in
+  another app there, stays there.
+- While the app is there. A copy made while the connection was down for
+  a moment comes when it is back, if that is within a minute. What a
+  session copied while the app was shut, or while the connection was down
+  for longer than that, is not put on the clipboard afterwards: by then it
+  would take the place of something you copied since.
+
+It works through the script Claude Code can be told to run before each
+command (`CLAUDE_ENV_FILE`), and so it goes as far as that does:
+
+- To the commands Claude Code runs, in Claude sessions started by this
+  version of the app or a later one. A session that was already running
+  when the app was updated does not have it until it is closed and started
+  again, and a shell session on another Mac never has it.
+- Not to what Claude Code copies itself (`/copy`): the script is for the
+  commands it runs, not for what it does of itself.
+- Not to a command Claude Code runs shut in, with the credentials taken
+  out of its environment: it leaves the script out for those.
+- Not if your shell on that Mac names a `CLAUDE_ENV_FILE` of its own as it
+  starts (in `.zshrc`, say). Yours is then the one Claude Code is given,
+  as it always was, and nothing comes across.
+
+Should anything of HexCode's be missing or broken on the other Mac, the
+`pbcopy` there is the system's and nothing else.
+
+A program that copies through its terminal (OSC 52) reaches this Mac's
+clipboard too, as it did before any of this, from a session on another Mac
+as from one on this: what it asks to copy while you are connected is
+copied here (the label says so, and the switch turns it off, in the same
+way), and what a session printed before the app joined it again is not
+copied a second time.
 
 ## Canned prompts
 
@@ -752,6 +827,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "prompts": [{ "name": "Review", "text": "Review this change for bugs." }],
   "billing_guard": true,
   "notify": true,
+  "remote_clipboard": true,
   "snow": true,
   "pet": true,
   "shepherd": false,
@@ -804,8 +880,15 @@ know. "Billing check" turns on and off the holding back of what you type
 into a session billed per token (`billing_guard` in the file; see
 [Billing](#billing)). "Notifications" turns on and off the notification and the Dock count
 for a session that begins to wait while HexCode is not in front (see
-[Notifications](#notifications)). "Snow" turns on and off the few pixel flakes that fall behind the
-windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off, and
+[Notifications](#notifications)). "Remote clipboard" turns on and off whether what a session on
+another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
+file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Snow" turns on and off the few pixel flakes that fall behind the
+windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
+heavier for others, and now and then a storm blows up for a few minutes: several times as many flakes, falling
+faster and leaning with the wind. They never cover text, and they stop while the window is covered or minimized (a
+storm that was on then is still on when the window is seen again). Once or twice an hour in those months, while
+the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
+can be seen just then and is large enough for it; a click where it is goes to what is under it. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you

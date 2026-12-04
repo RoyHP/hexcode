@@ -299,6 +299,9 @@ pub enum Change {
     /// Whether typing is held back from a session billed per token until
     /// the user says to go on.
     BillingGuard(bool),
+    /// Whether what a session on another Mac copies is put on this Mac's
+    /// clipboard.
+    RemoteClipboard(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
 }
@@ -367,6 +370,9 @@ pub struct Config {
     /// Whether typing into a session billed per token (an API key, a
     /// cloud provider) is held back until the user says to go on.
     pub billing_guard: bool,
+    /// Whether what a session on another Mac copies (its programs' `pbcopy`,
+    /// or a terminal's own way of copying) is put on this Mac's clipboard.
+    pub remote_clipboard: bool,
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
@@ -461,6 +467,7 @@ impl Default for Config {
             shepherd: false,
             notify: true,
             billing_guard: true,
+            remote_clipboard: true,
             same_plan: Vec::new(),
             font: None,
             font_size: None,
@@ -538,6 +545,10 @@ impl Config {
                 .get("billing_guard")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.billing_guard),
+            remote_clipboard: value
+                .get("remote_clipboard")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.remote_clipboard),
             same_plan: list("machines")
                 .iter()
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
@@ -679,6 +690,7 @@ impl Config {
             Change::Shepherd(on) => self.shepherd = *on,
             Change::Notify(on) => self.notify = *on,
             Change::BillingGuard(on) => self.billing_guard = *on,
+            Change::RemoteClipboard(on) => self.remote_clipboard = *on,
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -788,6 +800,10 @@ impl Config {
             }),
             Change::BillingGuard(on) => edit_document(path, |document, _| {
                 document["billing_guard"] = json!(on);
+                Ok(())
+            }),
+            Change::RemoteClipboard(on) => edit_document(path, |document, _| {
+                document["remote_clipboard"] = json!(on);
                 Ok(())
             }),
             // Kept in the machine's own entry, so that it goes where the
@@ -1447,6 +1463,9 @@ mod tests {
             Change::BillingGuard(false),
             Change::BillingGuard(true),
             Change::BillingGuard(false),
+            Change::RemoteClipboard(false),
+            Change::RemoteClipboard(true),
+            Change::RemoteClipboard(false),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -1499,11 +1518,17 @@ mod tests {
         // is switched off.
         assert!(!config.billing_guard && Config::from_json(&json!({})).billing_guard);
         assert!(Config::from_json(&json!({ "billing_guard": 0 })).billing_guard);
+        // What a session on another Mac copies comes here unless that is
+        // switched off.
+        assert!(!config.remote_clipboard && Config::from_json(&json!({})).remote_clipboard);
+        assert!(Config::from_json(&json!({ "remote_clipboard": "off" })).remote_clipboard);
+        assert!(Config::from_json(&json!({ "remote_clipboard": null })).remote_clipboard);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(kept["theme"], "dark");
         assert_eq!(kept["shepherd"], true);
         assert_eq!(kept["notify"], false);
         assert_eq!(kept["billing_guard"], false);
+        assert_eq!(kept["remote_clipboard"], false);
         // What else an entry held is still there after it was changed.
         assert_eq!(kept["machines"][0]["port"], 22);
         // And the file's own order of things is kept.

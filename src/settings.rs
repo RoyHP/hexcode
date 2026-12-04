@@ -137,6 +137,9 @@ enum Item {
     BillingGuard,
     /// Whether a session that starts waiting is told of: on or off.
     Notify,
+    /// Whether what a session on another Mac copies is copied here: on
+    /// or off.
+    RemoteClipboard,
     /// Whether it snows: on or off.
     Snow,
     /// Whether the pet lives above the stack: on or off.
@@ -397,6 +400,7 @@ impl Settings {
             // Its place in the panel stays the same.
             Change::BillingGuard(_)
             | Change::Notify(_)
+            | Change::RemoteClipboard(_)
             | Change::Snow(_)
             | Change::Pet(_)
             | Change::Shepherd(_)
@@ -705,6 +709,10 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Notify(!self.config.notify))
             }
+            Item::RemoteClipboard => {
+                self.focus = item;
+                Action::Change(Change::RemoteClipboard(!self.config.remote_clipboard))
+            }
             Item::Snow => {
                 self.focus = item;
                 Action::Change(Change::Snow(!self.config.snow))
@@ -759,7 +767,13 @@ impl Settings {
             }
             order.push(Item::Add(section));
         }
-        order.extend([Item::BillingGuard, Item::Notify, Item::Snow, Item::Pet]);
+        order.extend([
+            Item::BillingGuard,
+            Item::Notify,
+            Item::RemoteClipboard,
+            Item::Snow,
+            Item::Pet,
+        ]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
         order.push(Item::EditFile);
         order
@@ -1282,7 +1296,7 @@ impl Settings {
         let end = c.put(3, "The app", DIM, 0);
         c.put(
             end + 2,
-            "how it looks, when it calls for you, what it holds back",
+            "how it looks, when it calls for you, what it holds back or lets in",
             DIM,
             cell_flags::ITALIC,
         );
@@ -1300,6 +1314,12 @@ impl Settings {
                 "Notifications",
                 "a notification and a Dock badge for a session waiting unseen",
                 self.config.notify,
+            ),
+            (
+                Item::RemoteClipboard,
+                "Remote clipboard",
+                "what a session on another Mac copies is copied here too",
+                self.config.remote_clipboard,
             ),
             (
                 Item::Snow,
@@ -1686,7 +1706,7 @@ mod tests {
     }
 
     #[test]
-    fn notifications_are_switched_off_and_on_above_the_snow() {
+    fn notifications_are_switched_off_and_on_above_the_remote_clipboard() {
         let mut s = settings();
         assert!(s.config.notify);
         let text = text_of(&s.frame());
@@ -1701,21 +1721,64 @@ mod tests {
             assert_eq!(s.config.notify, on);
             assert_eq!(s.focus, Item::Notify);
         }
-        // Its own row, right above the snow's; down from it is the snow.
-        let snow = where_is(&mut s, Item::Snow);
+        // Its own row, right above the remote clipboard's; down from it
+        // is that.
+        let below = where_is(&mut s, Item::RemoteClipboard);
         let (col, row) = where_is(&mut s, Item::Notify);
-        assert_eq!(row + 1, snow.1);
+        assert_eq!(row + 1, below.1);
         s.key(&press(Key::ArrowDown));
-        assert_eq!(s.focus, Item::Snow);
+        assert_eq!(s.focus, Item::RemoteClipboard);
         let clicked = s.click(col, row);
         assert_eq!(made(&mut s, clicked), Action::Change(Change::Notify(false)));
-        assert!(s.config.snow && s.config.pet);
+        assert!(s.config.remote_clipboard && s.config.snow && s.config.pet);
         let text = text_of(&s.frame());
         let line = text.lines().find(|l| l.contains("Notifications")).unwrap();
         assert!(line.trim_end().ends_with("off"), "{line}");
         // Not while a form is open.
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Notify), Action::None);
+    }
+
+    #[test]
+    fn the_remote_clipboard_is_switched_off_and_on_above_the_snow() {
+        let mut s = settings();
+        assert!(s.config.remote_clipboard);
+        let text = text_of(&s.frame());
+        let line = text
+            .lines()
+            .find(|line| line.contains("Remote clipboard"))
+            .unwrap_or_else(|| panic!("no Remote clipboard in:\n{text}"));
+        assert!(line.contains("on another Mac") && line.trim_end().ends_with("on"));
+        // What it says stops short of where it says on or off.
+        assert!(line.contains("copied here too  "), "{line:?}");
+        for on in [false, true] {
+            s.focus = Item::RemoteClipboard;
+            assert_eq!(enter(&mut s), Action::Change(Change::RemoteClipboard(on)));
+            assert_eq!(s.config.remote_clipboard, on);
+            assert_eq!(s.focus, Item::RemoteClipboard);
+        }
+        // Its own row, right above the snow's; down from it is the snow.
+        let snow = where_is(&mut s, Item::Snow);
+        let (col, row) = where_is(&mut s, Item::RemoteClipboard);
+        assert_eq!(row + 1, snow.1);
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Snow);
+        let clicked = s.click(col, row);
+        assert_eq!(
+            made(&mut s, clicked),
+            Action::Change(Change::RemoteClipboard(false))
+        );
+        // Nothing else was switched with it.
+        assert!(s.config.billing_guard && s.config.notify && s.config.snow && s.config.pet);
+        let text = text_of(&s.frame());
+        let line = text
+            .lines()
+            .find(|l| l.contains("Remote clipboard"))
+            .unwrap();
+        assert!(line.trim_end().ends_with("off"), "{line}");
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::RemoteClipboard), Action::None);
     }
 
     #[test]
