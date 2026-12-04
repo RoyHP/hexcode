@@ -65,6 +65,12 @@ const BUTTON_HOVER_BG: [u8; 3] = [0x40, 0x48, 0x58];
 const MODES: &[&str] = &["default", "acceptEdits", "auto", "plan"];
 const MODELS: &[&str] = &["default", "fable", "opus", "sonnet", "haiku"];
 const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+/// How full the conversation may get before Claude Code compacts it by
+/// itself: its own choice ("default": nothing is said), "auto", or a
+/// number of tokens (Claude Code takes 100k at the least).
+const AUTOCOMPACTS: &[&str] = &[
+    "default", "auto", "100k", "150k", "200k", "300k", "400k", "500k", "600k", "800k",
+];
 const CONVERSATIONS: &[&str] = &["new", "continue last", "choose from list"];
 
 /// Something in the panel that can take focus or be clicked.
@@ -93,6 +99,7 @@ pub enum Item {
     Mode,
     Model,
     Effort,
+    Autocompact,
     Start,
     Shell,
     Cancel,
@@ -108,6 +115,7 @@ pub struct Choices {
     pub mode: usize,
     pub model: usize,
     pub effort: usize,
+    pub autocompact: usize,
 }
 
 impl Default for Choices {
@@ -123,6 +131,7 @@ impl Default for Choices {
             mode: 0,
             model: 0,
             effort: 0,
+            autocompact: 0,
         }
     }
 }
@@ -165,6 +174,9 @@ impl Choices {
         if self.effort != 0 {
             args.extend(["--effort", EFFORTS[self.effort]]);
         }
+        if self.autocompact != 0 {
+            args.extend(["--autocompact", AUTOCOMPACTS[self.autocompact]]);
+        }
         args.into_iter().map(str::to_owned).collect()
     }
 
@@ -176,6 +188,7 @@ impl Choices {
             "mode": MODES[self.mode],
             "model": MODELS[self.model],
             "effort": EFFORTS[self.effort],
+            "autocompact": AUTOCOMPACTS[self.autocompact],
         })
     }
 
@@ -205,6 +218,7 @@ impl Choices {
             mode: pick("mode", MODES),
             model: pick("model", MODELS),
             effort: pick("effort", EFFORTS),
+            autocompact: pick("autocompact", AUTOCOMPACTS),
         }
     }
 
@@ -871,6 +885,7 @@ impl Launcher {
             Item::Mode => (&mut self.choices.mode, MODES.len()),
             Item::Model => (&mut self.choices.model, MODELS.len()),
             Item::Effort => (&mut self.choices.effort, EFFORTS.len()),
+            Item::Autocompact => (&mut self.choices.autocompact, AUTOCOMPACTS.len()),
             _ => return,
         };
         *value = if forward {
@@ -995,7 +1010,9 @@ impl Launcher {
             Item::RemoteControl => self.choices.remote_control ^= true,
             Item::SkipPermissions => self.choices.skip_permissions ^= true,
             Item::Worktree => self.choices.worktree ^= true,
-            Item::Conversation | Item::Mode | Item::Model | Item::Effort => self.cycle(item, true),
+            Item::Conversation | Item::Mode | Item::Model | Item::Effort | Item::Autocompact => {
+                self.cycle(item, true)
+            }
             _ => {}
         }
         Action::None
@@ -1277,7 +1294,7 @@ impl Launcher {
         let shift = input.mods.contains(Mods::SHIFT);
         let cycles = matches!(
             self.focus,
-            Item::Conversation | Item::Mode | Item::Model | Item::Effort
+            Item::Conversation | Item::Mode | Item::Model | Item::Effort | Item::Autocompact
         );
         let in_field = matches!(self.focus, Item::Dir | Item::FormName | Item::FormHost);
         match input.key {
@@ -1861,7 +1878,7 @@ impl Launcher {
             c.hit(2..right, item);
         }
         let skipping = self.choices.skip_permissions;
-        let cycles: [(Item, &str, &str, &str); 4] = [
+        let cycles: [(Item, &str, &str, &str); 5] = [
             (
                 Item::Conversation,
                 "Conversation",
@@ -1884,6 +1901,12 @@ impl Launcher {
                 "Effort",
                 EFFORTS[self.choices.effort],
                 "--effort",
+            ),
+            (
+                Item::Autocompact,
+                "Auto-compact",
+                AUTOCOMPACTS[self.choices.autocompact],
+                "--autocompact",
             ),
         ];
         for (item, label, value, flag) in cycles {
@@ -2063,6 +2086,51 @@ mod tests {
         assert!(!odd.skip_permissions);
         // Sessions started without the panel never get a worktree.
         assert_eq!(saved.quick_args(), ["--model", MODELS[3]]);
+    }
+
+    #[test]
+    fn how_full_a_conversation_may_get_can_be_chosen_and_is_remembered() {
+        // Unless chosen, nothing is said of it: Claude Code decides.
+        assert!(
+            !Choices::default()
+                .args()
+                .contains(&"--autocompact".to_owned())
+        );
+        let at = |value: &str| AUTOCOMPACTS.iter().position(|v| *v == value).unwrap();
+        let chosen = Choices {
+            autocompact: at("400k"),
+            ..Default::default()
+        };
+        assert_eq!(chosen.args(), ["--autocompact", "400k"]);
+        // Beside the others, after them, and for a conversation taken up
+        // again as for a new one.
+        let resumed = Choices {
+            conversation: 2,
+            effort: 3,
+            ..chosen.clone()
+        };
+        assert_eq!(
+            resumed.args(),
+            ["--resume", "--effort", "high", "--autocompact", "400k"]
+        );
+        // Remembered, and a session started without the panel has it too.
+        let restored = Choices::from_json(&chosen.to_json());
+        assert_eq!(restored, chosen);
+        assert_eq!(restored.quick_args(), ["--autocompact", "400k"]);
+        let auto = Choices::from_json(&json!({ "autocompact": "auto" }));
+        assert_eq!(auto.args(), ["--autocompact", "auto"]);
+        // A value this version does not offer is no choice.
+        let odd = Choices::from_json(&json!({ "autocompact": "50k" }));
+        assert_eq!(odd.autocompact, 0);
+        // Every value offered is one Claude Code takes: "auto", or a
+        // number of tokens of a hundred thousand or more.
+        for value in &AUTOCOMPACTS[1..] {
+            let tokens = value.strip_suffix('k').and_then(|k| k.parse::<u32>().ok());
+            assert!(
+                *value == "auto" || tokens.is_some_and(|k| k >= 100),
+                "{value}"
+            );
+        }
     }
 
     #[test]

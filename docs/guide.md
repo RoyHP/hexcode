@@ -348,7 +348,10 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   parent folders. Click one to choose it.
 - **Options**, each mapping to a `claude` flag: remote control, skipping
   permission prompts, a new git worktree, continuing or resuming a
-  conversation, permission mode, model and effort. None is switched on to
+  conversation, permission mode, model, effort, and "Auto-compact" (how
+  full the conversation may get before Claude Code compacts it by itself:
+  its own choice, `auto`, or a number of tokens from 100k up, passed as
+  `--autocompact`). None is switched on to
   begin with. Choices are remembered in
   `~/.config/hexcode/launcher.json`, and sessions opened without the panel
   (at launch, or with Cmd+Shift+N) use them too.
