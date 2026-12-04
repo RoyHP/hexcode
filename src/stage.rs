@@ -440,10 +440,8 @@ impl Tracker {
                         self.await_prompt(None, now);
                     }
                 }
-                Some("idle_prompt") => {
-                    if self.status != Status::Awaiting {
-                        self.set(Status::Awaiting, now);
-                    }
+                Some("idle_prompt") if self.status != Status::Awaiting => {
+                    self.set(Status::Awaiting, now);
                 }
                 _ => {}
             },

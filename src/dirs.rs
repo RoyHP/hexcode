@@ -101,7 +101,7 @@ pub fn recent_directories() -> Vec<PathBuf> {
             Some((used, PathBuf::from(path)))
         })
         .collect();
-    dated.sort_by(|a, b| b.0.cmp(&a.0));
+    dated.sort_by_key(|a| std::cmp::Reverse(a.0));
     dated.into_iter().map(|(_, path)| path).collect()
 }
 

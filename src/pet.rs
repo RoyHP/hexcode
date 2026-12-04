@@ -1467,7 +1467,9 @@ mod tests {
                     let left = (frame % ACROSS) * cell + ZOOM;
                     let top = (frame / ACROSS * 2 + usize::from(hat)) * cell + ZOOM;
                     for (i, px) in rgba
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .enumerate()
                         .filter(|(_, px)| px[3] != 0)
                     {

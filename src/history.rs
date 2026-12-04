@@ -348,7 +348,7 @@ fn projects_in(config: &Path, folders: &Path, wanted: impl Fn(&str) -> bool) -> 
             continue;
         };
         let mut files = transcripts(&entry.path());
-        files.sort_by(|a, b| b.2.cmp(&a.2));
+        files.sort_by_key(|a| std::cmp::Reverse(a.2));
         let Some(newest) = files.first() else {
             continue;
         };

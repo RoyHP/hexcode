@@ -691,12 +691,10 @@ pub fn find_path(
     }
     while rows.back()?.1.wrapped && rows.len() < 2 * MAX_ROWS {
         let last = rows.back()?.0;
-        match read(last + 1) {
-            Some(below) => rows.push_back((last + 1, below)),
-            // It goes on where it cannot be read: what is seen of it may
-            // not be all of it.
-            None => return None,
-        }
+        // If it goes on where it cannot be read, what is seen of it may
+        // not be all of it.
+        let below = read(last + 1)?;
+        rows.push_back((last + 1, below));
     }
     let line: Vec<Piece> = rows
         .iter()
