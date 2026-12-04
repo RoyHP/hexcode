@@ -5,6 +5,11 @@ here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
 0.6.3 (2026-12-04)
+  - New: what Claude Code copies in a session on another Mac comes to this Mac's clipboard. Ask it there to copy something and it is ready to paste here: what a command it runs hands to pbcopy is copied on that Mac as ever, and here as well. The session's label says "copied to this Mac's clipboard" each time, since it replaces what you had copied. Only for sessions started after this update, and only for pbcopy run by name; "Remote clipboard" in Settings (Cmd+,) turns it off, along with copies a program there makes through its terminal.
+  - Fixed: reopening the app, or a session reconnecting, no longer puts back on the clipboard something a session on another Mac copied earlier.
+  - New: the snow varies. In the snowy months it falls now lighter and now heavier, and once in a while a snowstorm blows up for a few minutes: several times as many flakes, falling faster and leaning with the wind. It still falls behind your sessions and never over text, and stops while the window is covered. There are also about a tenth more flakes than before, and the larger ones are a tenth bigger.
+  - New: once or twice an hour in those months, with Snow on, something flies across the window.
+  - New: "Auto-compact" among the options when starting a session (Cmd+N): how full the conversation may get before Claude Code compacts it by itself, passed as --autocompact.
   - New: an eighth saved prompt to start from (Cmd+P), "Adversarial review": when the work is done, have a subagent look for what is wrong with it, then check and fix what it finds and report. It is added to your prompts once; change it or delete it as you like.
   - New: a web address written the short way, beginning www. (www.example.org), is a link to click, opened over https. Pointing at it shows the full address it opens.
 
