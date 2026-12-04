@@ -128,8 +128,9 @@ turns it off. Its moods are kept in `pet.json` beside the list of open
 sessions.
 
 It has two looks, shown side by side in the settings (Cmd+,), each going
-through a round of what it does: Pixel, and a small black and tan German
-Shepherd that faces you as Pixel does, ears up, with its tail at its side.
+through a round of what it does: Pixel, and Cosmo, a small black and tan
+German Shepherd that faces you as Pixel does, ears up, with its tail at its
+side.
 A click on one chooses it, as does Enter with it selected (the left and
 right arrows go from one to the other); the one chosen has a green frame
 and a tick. It is the same pet underneath. It does all the same things at
@@ -686,7 +687,7 @@ know. "Notifications" turns on and off the notification and the Dock count
 for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Snow" turns on and off the few pixel flakes that fall behind the
 windows in November, December and January; they never cover text, and they stop while the window is covered or minimized. "Pet" turns the small pixel creature above the stack on and off, and
-under it are its two looks to choose from, Pixel and the German Shepherd (see
+under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go

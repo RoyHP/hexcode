@@ -42,7 +42,8 @@ const EDGE: [u8; 3] = [0x3d, 0x44, 0x53];
 /// The pet's looks, each shown in a frame of its own: where the first
 /// frame starts, how wide one is (its picture, two cells clear each side,
 /// and its edges), and how far it is from one to the next.
-const LOOKS: [(Skin, &str); 2] = [(Skin::Pixel, "Pixel"), (Skin::Shepherd, "German Shepherd")];
+/// (The German Shepherd goes by a name of its own.)
+const LOOKS: [(Skin, &str); 2] = [(Skin::Pixel, "Pixel"), (Skin::Shepherd, "Cosmo")];
 const LOOK_LEFT: u16 = 4;
 const LOOK_COLS: u16 = pet::WIDTH as u16 + 6;
 const LOOK_EVERY: u16 = LOOK_COLS + 2;
@@ -1736,9 +1737,9 @@ mod tests {
         let text = text_of(&s.frame());
         let line = text
             .lines()
-            .find(|line| line.contains("German Shepherd"))
-            .unwrap_or_else(|| panic!("no German Shepherd in:\n{text}"));
-        let (pixel, shepherd) = line.split_at(line.find("German Shepherd").unwrap());
+            .find(|line| line.contains("Cosmo"))
+            .unwrap_or_else(|| panic!("no Cosmo in:\n{text}"));
+        let (pixel, shepherd) = line.split_at(line.find("Cosmo").unwrap());
         assert!(pixel.contains("Pixel") && pixel.contains('✓'), "{line}");
         assert!(!shepherd.contains('✓'), "{line}");
         let pet = where_is(&mut s, Item::Pet);
@@ -1786,7 +1787,7 @@ mod tests {
             // Now it is the one ticked.
             let text = text_of(&s.frame());
             let line = text.lines().find(|l| l.contains("Pixel")).unwrap();
-            let (pixel, shepherd) = line.split_at(line.find("German Shepherd").unwrap());
+            let (pixel, shepherd) = line.split_at(line.find("Cosmo").unwrap());
             assert!(!pixel.contains('✓') && shepherd.contains('✓'), "{line}");
             // Chosen again it stays chosen, and nothing is written.
             assert_eq!(s.click(col, row), Action::None);
