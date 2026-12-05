@@ -519,6 +519,10 @@ pub struct Pet {
     greeted: bool,
     /// The snow, and the weather it has spoken of.
     winter: winter::Winter,
+    /// Whether its hat is put away for the winter (the winter theme is
+    /// off in the settings): then it goes bareheaded in the cold months
+    /// too.
+    bare: bool,
 }
 
 impl Pet {
@@ -575,7 +579,14 @@ impl Pet {
             skin: Skin::default(),
             greeted: false,
             winter: winter::Winter::default(),
+            bare: false,
         }
+    }
+
+    /// Whether it may wear its hat in the cold months: not while the
+    /// winter theme is off.
+    pub fn dress(&mut self, hat: bool) {
+        self.bare = !hat;
     }
 
     /// What to keep for next time.
@@ -1194,7 +1205,7 @@ impl Pet {
             skin: self.skin,
             frame,
             mirrored: self.left,
-            hat: self.calendar.winter(),
+            hat: self.calendar.winter() && !self.bare,
             x: self.x,
             bubble,
         }
@@ -1613,6 +1624,11 @@ mod tests {
                 matches!(month, 11 | 12 | 1),
                 "month {month}"
             );
+            // With the winter theme off it goes bareheaded all year, and
+            // has its hat back with the theme.
+            pet.dress(false);
+            assert!(!pet.look().hat, "month {month}");
+            pet.dress(true);
         }
 
         for skin in Skin::ALL {

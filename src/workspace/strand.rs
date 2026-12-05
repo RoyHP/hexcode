@@ -1,5 +1,6 @@
 //! The string lights as the window keeps and draws them, and whether the
-//! Dock icon wears its hat (both go by the season and the snow switch).
+//! Dock icon wears its hat (both go by the season and the winter theme's
+//! switch, and each by a switch of its own under it).
 //!
 //! The pictures are made once, for the size of the window's pixels: a
 //! span in each of the phases its bulbs go through, and in each of those
@@ -330,6 +331,20 @@ impl Workspace {
             _ => return Err(usage()),
         }
         Ok(())
+    }
+
+    /// Whether the Dock icon wears its hat, as the last frame found, in a
+    /// line for diagnostics: or why it does not.
+    pub(super) fn dock_hat_line(&self) -> String {
+        let config = &self.options.config;
+        let why = match (snow::in_season(), config.snow, config.dock_hat) {
+            _ if self.strand.hat => return "dock hat: worn".to_owned(),
+            (false, _, _) => "it is not the season",
+            (_, false, _) => "Snow is off",
+            (_, _, false) => "the hat is off in the settings",
+            _ => "no frame has been drawn yet",
+        };
+        format!("dock hat: none: {why}")
     }
 
     /// The strand in a line, for diagnostics: as the last frame drew it,

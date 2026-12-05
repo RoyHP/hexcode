@@ -7210,7 +7210,9 @@ impl Workspace {
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
         if self.settings.is_some() && self.window_visible {
-            let hat = self.pet_calendar().winter();
+            // (The looks wear the hat as the pet does: in the cold
+            // months, with the winter theme on.)
+            let hat = self.pet_calendar().winter() && self.options.config.snow;
             if let Some(panel) = &mut self.settings {
                 let (changed, next) = panel.tick(now, hat);
                 self.launcher_dirty |= changed;
@@ -7994,9 +7996,11 @@ impl Workspace {
             .map(|place| self.pet_room(&place));
         let skin = self.pet_skin();
         let snow = self.pet_snow();
+        let theme = self.options.config.snow;
         let view = self.pet.as_mut()?;
         view.life.set_skin(skin);
         view.life.observe(world, calendar);
+        view.life.dress(theme);
         view.life.weather(snow);
         view.life.tick(now, room)
     }
@@ -11592,6 +11596,7 @@ impl Workspace {
             .chain(self.describe_drift())
             // The string lights: where they hang and how each bulb looks.
             .chain(std::iter::once(self.lights_line()))
+            .chain(std::iter::once(self.dock_hat_line()))
             // The bird and the elf: where they are, or when one is due.
             .chain(std::iter::once(self.describe_perch()))
             // What crosses the bottom now and then.
