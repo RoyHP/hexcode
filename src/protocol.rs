@@ -73,6 +73,15 @@ pub const STATUS_EVENT: &str = "StatusLine";
 /// was read sends none, and an app from before then reads none.
 pub const WINDOW_SET: &str = "autocompact";
 
+/// The field of a status-line update that names the session's model as
+/// Claude Code's `--model` takes it. The update's `model` is the name
+/// people read, which Claude Code does not take back.
+pub const MODEL_ID: &str = "model_id";
+
+/// The name under which word that a session was started on the machine
+/// travels (see [`added_event`]).
+pub const ADDED_EVENT: &str = "SessionAdded";
+
 /// The most text a session may put on this Mac's clipboard at once, in
 /// bytes. More than this is not copied at all: part of what was asked for
 /// would be worse than none of it.
@@ -121,6 +130,16 @@ pub enum Frame {
     Kill,
     /// The agent could not do what was asked.
     Error(String),
+    /// What is the session, and how is it getting on? Asked in the place
+    /// of a hello, by a command on the session's own machine, of the
+    /// session's daemon: which answers once with [`Frame::About`] and
+    /// hangs up, and whoever is connected to the session never knows. A
+    /// daemon from before this could be asked takes it for no hello, and
+    /// hangs up with nothing said.
+    Ask,
+    /// The answer to [`Frame::Ask`]: what the daemon knows of its session,
+    /// as JSON text (see [`About`]).
+    About(String),
     /// A kind of frame this build does not know: one from a newer build of
     /// the other side. It is skipped, so that a session started under one
     /// version can still be joined by another.
@@ -233,6 +252,8 @@ impl Frame {
                 (b'X', json(json!({ "code": code, "seen_out": seen_out })))
             }
             Frame::Kill => (b'K', Vec::new()),
+            Frame::Ask => (b'Q', Vec::new()),
+            Frame::About(said) => (b'A', said.clone().into_bytes()),
             Frame::Unknown(kind) => (*kind, Vec::new()),
             Frame::Error(message) => (b'!', message.clone().into_bytes()),
         }
@@ -286,6 +307,8 @@ impl Frame {
                 }
             }
             b'K' => Frame::Kill,
+            b'Q' => Frame::Ask,
+            b'A' => Frame::About(String::from_utf8_lossy(&payload).into_owned()),
             b'!' => Frame::Error(String::from_utf8_lossy(&payload).into_owned()),
             // Only a small one: a stream that has lost its place must
             // fail, not be read as a run of large frames to skip.
@@ -1111,6 +1134,10 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
         ("session_id", &["session_id"][..]),
         ("session_name", &["session_name"]),
         ("model", &["model", "display_name"]),
+        // And the name Claude Code itself takes for that model, which is
+        // what another session is started with to have the same one (see
+        // `agent::lateral`). An app from before this has no use for it.
+        (MODEL_ID, &["model", "id"]),
         ("effort", &["effort", "level"]),
         ("context", &["context_window", "used_percentage"]),
         ("cost", &["cost", "total_cost_usd"]),
@@ -1480,6 +1507,434 @@ pub fn running_subagents(payload: &serde_json::Map<String, Value>) -> Option<Vec
         }
     }
     Some(running)
+}
+
+/// Whether text could be the agent's name for a session: it is put in the
+/// names of files and in command lines.
+pub fn session_id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+/// Word that a session was started on a machine by something other than
+/// the app: by a command there, at the asking of another session (see
+/// `agent::lateral`). The command hands it to the daemon of every other
+/// session on the machine, as a helper hands over a hook event, and each
+/// passes it on to the app that is connected to it, which then looks at
+/// the machine for sessions it does not have. It says only which session:
+/// what the session is, the app asks the machine. (It has none of the
+/// fields a hook event has, so an app from before this takes it for an
+/// event it has no use for.)
+pub fn added_event(id: &str) -> String {
+    json!({ "hook_event_name": ADDED_EVENT, "id": id }).to_string()
+}
+
+/// The session an event says was started, if the event is such word.
+pub fn added_id(event: &str) -> Option<String> {
+    // Looked for before it is read: nearly every event is something else.
+    if !event.contains(ADDED_EVENT) {
+        return None;
+    }
+    let v: Value = serde_json::from_str(event).ok()?;
+    (v.get("hook_event_name")?.as_str()? == ADDED_EVENT).then_some(())?;
+    v.get("id")?
+        .as_str()
+        .filter(|id| session_id_ok(id))
+        .map(str::to_owned)
+}
+
+/// A name is one short line that could not be taken for an option.
+pub fn name_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 64
+        && name.trim() == name
+        && !name.starts_with('-')
+        && !name.chars().any(char::is_control)
+}
+
+/// A model as Claude Code names them: a word of letters, figures and the
+/// few marks its names have (`opus[1m]`, `claude-opus-5-5`).
+pub fn model_ok(model: &str) -> bool {
+    !model.is_empty()
+        && model.len() <= 128
+        && !model.starts_with('-')
+        && model
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:[]/@".contains(c))
+}
+
+/// An effort is one small word.
+pub fn effort_ok(effort: &str) -> bool {
+    !effort.is_empty() && effort.len() <= 16 && effort.chars().all(|c| c.is_ascii_lowercase())
+}
+
+/// An auto-compact window as Claude Code takes one: `auto`, or a number
+/// of tokens it would go by.
+pub fn autocompact_ok(value: &str) -> bool {
+    value.len() <= 16
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._,+".contains(c))
+        && crate::cap::Asked::read(value).is_some()
+}
+
+/// A folder as a session's description may name one: some text, not too
+/// long, with nothing in it that is not for showing.
+pub fn folder_ok(dir: &str) -> bool {
+    !dir.trim().is_empty() && dir.len() <= 4096 && !dir.chars().any(char::is_control)
+}
+
+/// Something a session or a machine said, as one line fit to print: what
+/// is not for showing is taken out, and it is cut where a title is.
+pub fn one_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    line.trim().chars().take(160).collect::<String>()
+}
+
+/// What a session started from its own machine is run with: the whole of
+/// it. Such a session is given these and no other word (see `lateral` in
+/// the agent), so that is all there ever is to read back: by its daemon
+/// each time it starts the program, whatever the session's description
+/// has come to say, and by the app when a machine describes a session to
+/// it. Remote control and skipping permission prompts are not in here:
+/// there is no such session without them, and [`AskedArgs::words`] always
+/// writes both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AskedArgs {
+    /// The name remote control is given, which is the word after it.
+    pub remote_name: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub autocompact: Option<String>,
+    pub name: Option<String>,
+    /// The past conversation it takes up, or the id its new one is given:
+    /// never both.
+    pub resume: Option<String>,
+    pub session_id: Option<String>,
+}
+
+impl AskedArgs {
+    const REMOTE: &str = "--remote-control";
+    const SKIP: &str = "--dangerously-skip-permissions";
+
+    /// Read arguments that must be exactly what such a session is given:
+    /// both of the two flags, each option once at most with a value that
+    /// passes for it, and no other word. `None` for anything else.
+    pub fn exactly(args: &[String]) -> Option<Self> {
+        Self::read(args, true)
+    }
+
+    /// Read whatever of some arguments such a session may be given, and
+    /// let the rest go: an option that is not one of these, a value that
+    /// does not pass (its option goes with it), a second saying of
+    /// anything, and every word that stands by itself, which Claude Code
+    /// would take for something to do.
+    pub fn held_to(args: &[String]) -> Self {
+        Self::read(args, false).unwrap_or_default()
+    }
+
+    fn read(args: &[String], exactly: bool) -> Option<Self> {
+        let mut read = Self::default();
+        let (mut remote, mut skip) = (false, false);
+        let mut at = 0;
+        while at < args.len() {
+            let word = args[at].as_str();
+            at += 1;
+            let next = args.get(at).map(String::as_str);
+            let (slot, ok): (&mut Option<String>, fn(&str) -> bool) = match word {
+                Self::REMOTE => {
+                    if remote && exactly {
+                        return None;
+                    }
+                    // Its name is the word after it, if that is one: by
+                    // its place, the only word without an option before
+                    // it that is not something for Claude Code to do.
+                    if let Some(name) = next.filter(|name| name_ok(name)) {
+                        at += 1;
+                        if !remote {
+                            read.remote_name = Some(name.to_owned());
+                        }
+                    }
+                    remote = true;
+                    continue;
+                }
+                Self::SKIP => {
+                    if skip && exactly {
+                        return None;
+                    }
+                    skip = true;
+                    continue;
+                }
+                "--model" => (&mut read.model, model_ok),
+                "--effort" => (&mut read.effort, effort_ok),
+                "--autocompact" => (&mut read.autocompact, autocompact_ok),
+                "--name" => (&mut read.name, name_ok),
+                "--resume" => (&mut read.resume, crate::history::valid_id),
+                "--session-id" => (&mut read.session_id, crate::history::valid_id),
+                _ if exactly => return None,
+                _ => continue,
+            };
+            match next.filter(|value| ok(value)) {
+                Some(value) if slot.is_none() => {
+                    at += 1;
+                    *slot = Some(value.to_owned());
+                }
+                Some(_) if !exactly => at += 1,
+                None if !exactly => {}
+                _ => return None,
+            }
+        }
+        if read.resume.is_some() && read.session_id.is_some() {
+            if exactly {
+                return None;
+            }
+            read.session_id = None;
+        }
+        (!exactly || (remote && skip)).then_some(read)
+    }
+
+    /// The words given to Claude Code. In the order the app itself writes
+    /// a session's options, so that it reads them back as its own (see
+    /// `launcher::Picks`), and with nothing optional left where the next
+    /// word could be taken for it: remote control is followed by its name
+    /// or by an option, never by anything else.
+    pub fn words(&self) -> Vec<String> {
+        let mut args = vec![Self::REMOTE.to_owned()];
+        args.extend(self.remote_name.clone());
+        args.push(Self::SKIP.to_owned());
+        for (flag, value) in [
+            ("--model", &self.model),
+            ("--effort", &self.effort),
+            ("--autocompact", &self.autocompact),
+            ("--name", &self.name),
+            ("--session-id", &self.session_id),
+            ("--resume", &self.resume),
+        ] {
+            if let Some(value) = value {
+                args.extend([flag.to_owned(), value.clone()]);
+            }
+        }
+        args
+    }
+}
+
+/// How a session came to be started, where it was not the app that
+/// started it: kept in the session's description (`asked`), beside what
+/// to run. A session that has this was started by a command on its own
+/// machine and belongs to no app until one claims it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// When, in seconds since the epoch.
+    pub at: u64,
+    /// Claude Code's id for the conversation that asked, where the command
+    /// was run by one and could tell.
+    pub from: Option<String>,
+    /// What the session was called when it was started.
+    pub name: Option<String>,
+    /// Claude Code's id for the conversation the session was started on:
+    /// the one it was given for a new conversation, or the one resumed.
+    pub session: Option<String>,
+}
+
+impl Asked {
+    fn to_value(&self) -> Value {
+        json!({ "at": self.at, "from": self.from, "name": self.name, "session": self.session })
+    }
+
+    fn from_value(v: &Value) -> Option<Self> {
+        v.as_object()?;
+        let text = |name: &str| v.get(name).and_then(Value::as_str).map(str::to_owned);
+        Some(Self {
+            at: v.get("at").and_then(Value::as_u64).unwrap_or(0),
+            from: text("from"),
+            name: text("name"),
+            session: text("session"),
+        })
+    }
+
+    /// What a session's description says of how it was started, if it
+    /// says anything: the description is the file `RemoteSpec` is read
+    /// from, which takes no notice of this.
+    pub fn of(spec: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(spec).ok()?;
+        Self::from_value(v.get("asked")?)
+    }
+
+    /// A session's description with this said in it.
+    pub fn described(&self, spec: &RemoteSpec) -> String {
+        let mut v: Value = serde_json::from_str(&spec.to_json()).unwrap_or(Value::Null);
+        if let Some(fields) = v.as_object_mut() {
+            fields.insert("asked".into(), self.to_value());
+        }
+        v.to_string()
+    }
+}
+
+/// What a session's daemon says of the session when asked (see
+/// [`Frame::Ask`]). All of it is the daemon's own, or what the session's
+/// helpers last reported: nothing is looked up to answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// Claude Code's id for the conversation, once any event has said it.
+    pub claude_session: Option<String>,
+    /// The session's name, as Claude Code reports it.
+    pub name: Option<String>,
+    /// The model as `--model` takes it, and as people read it.
+    pub model_id: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Whether remote control is on, once the session has said.
+    pub rc: Option<bool>,
+    /// Claude Code has been heard from at all: a hook or a report.
+    pub reported: bool,
+    /// The program has ended, and how.
+    pub exited: bool,
+    pub code: Option<u32>,
+    /// The last few lines the program printed, as plain text.
+    pub tail: String,
+    /// How the session was started, if not by the app.
+    pub asked: Option<Asked>,
+    /// An app is connected to it now.
+    pub attached: bool,
+}
+
+impl About {
+    pub fn to_json(&self) -> String {
+        json!({
+            "claude_session": self.claude_session,
+            "name": self.name,
+            "model_id": self.model_id,
+            "model": self.model,
+            "effort": self.effort,
+            "rc": self.rc,
+            "reported": self.reported,
+            "exited": self.exited,
+            "code": self.code,
+            "tail": self.tail,
+            "asked": self.asked.as_ref().map(Asked::to_value),
+            "attached": self.attached,
+        })
+        .to_string()
+    }
+
+    pub fn from_json(text: &str) -> Option<Self> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        v.as_object()?;
+        let said = |name: &str| v.get(name).and_then(Value::as_str).map(str::to_owned);
+        let flag = |name: &str| v.get(name).and_then(Value::as_bool);
+        Some(Self {
+            claude_session: said("claude_session"),
+            name: said("name"),
+            model_id: said("model_id"),
+            model: said("model"),
+            effort: said("effort"),
+            rc: flag("rc"),
+            reported: flag("reported").unwrap_or(false),
+            exited: flag("exited").unwrap_or(false),
+            code: v.get("code").and_then(Value::as_u64).map(|c| c as u32),
+            tail: said("tail").unwrap_or_default(),
+            asked: v.get("asked").and_then(Asked::from_value),
+            attached: flag("attached").unwrap_or(false),
+        })
+    }
+
+    /// Take in what a session's events say of it: `events` oldest first,
+    /// each the text a helper sent. The last word on each thing stands.
+    pub fn heard(&mut self, events: impl Iterator<Item = impl AsRef<str>>) {
+        for event in events {
+            let event = event.as_ref();
+            if is_clipboard_event(event.as_bytes()) {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(event) else {
+                continue;
+            };
+            let said = |name: &str| {
+                v.get(name)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                    .map(str::to_owned)
+            };
+            let Some(kind) = said("hook_event_name") else {
+                continue;
+            };
+            // Word passed round the machine's sessions is not the
+            // session's own.
+            if kind == ADDED_EVENT {
+                continue;
+            }
+            self.reported = true;
+            if let Some(id) = said("session_id") {
+                self.claude_session = Some(id);
+            }
+            if kind == STATUS_EVENT {
+                // Each is shown as it stands by whoever asks: one line.
+                let line = |name: &str| said(name).map(|text| one_line(&text));
+                self.name = line("session_name")
+                    .filter(|name| !name.is_empty())
+                    .or(self.name.take());
+                self.model_id = line(MODEL_ID);
+                self.model = line("model");
+                self.effort = line("effort");
+                if let Some(rc) = v.get("rc").and_then(Value::as_bool) {
+                    self.rc = Some(rc);
+                }
+            }
+        }
+    }
+}
+
+/// The last lines of what a program printed to its terminal, as plain
+/// text: no escape sequences, no control characters, and at most `lines`
+/// lines that have anything in them. It is for saying why a program ended
+/// at once, where what it printed is a line or two of plain words; of a
+/// program that draws a screen it gives only a rough idea.
+pub fn plain_tail(output: &[u8], lines: usize) -> String {
+    let text = String::from_utf8_lossy(output);
+    let mut plain = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\x1b' => match chars.next() {
+                // A control sequence: up to its final byte.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('\x40'..='\x7e').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // A string (a title, say): up to the bell or its end mark.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                // Two characters that choose a character set.
+                Some('(' | ')' | '#' | '%') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' => plain.push('\n'),
+            c if c.is_control() => {}
+            c => plain.push(c),
+        }
+    }
+    let kept: Vec<&str> = plain
+        .lines()
+        .map(str::trim_end)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    kept[kept.len().saturating_sub(lines)..]
+        .iter()
+        .map(|line| line.chars().take(200).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What to run in a session on another machine. Sent once, when the session
@@ -1935,7 +2390,8 @@ mod status_tests {
             at(1_796_189_735 - 600),
             json!({
                 "hook_event_name": "StatusLine", "session_id": "abc", "session_name": "Fix it",
-                "model": "Fable 5.2", "effort": "high", "context": 5, "cost": 0.4122,
+                "model": "Fable 5.2", "model_id": "claude-fable-5-2", "effort": "high",
+                "context": 5, "cost": 0.4122,
                 "cache_left": 600, "dir": "/w", "project": "/w", "billing": "plan",
                 "context_size": 1_000_000,
                 "limits": [{ "name": "seven_day", "used": 52.0, "resets_in": 16465 }],
@@ -2075,6 +2531,7 @@ mod status_tests {
         // as it always was, to the letter.
         let plain = json!({
             "hook_event_name": "StatusLine", "session_id": "abc", "model": "Opus 5.5",
+            "model_id": "claude-opus-5-5",
             "context": 37, "context_size": 1_000_000, "context_tokens": 185_000,
         });
         assert_eq!(slim(None), plain);
@@ -2102,9 +2559,10 @@ mod status_tests {
             let event = crate::hooks::HookEvent::from_payload(1, with.to_string().as_bytes());
             assert_eq!(event.unwrap().status.unwrap().told, Some(told));
         }
-        // Only what it comes to and where it was found is passed on:
-        // the model's own name, which it was read by, is not.
-        let said = slim(Some(Told::Window(500_000, origin).into())).to_string();
+        // Of the window, only what it comes to and where it was found is
+        // passed on: not the model's own name, which it was read by.
+        // (That name is said in a field of its own, as the model is.)
+        let said = slim(Some(Told::Window(500_000, origin).into()))[WINDOW_SET].to_string();
         assert!(!said.contains("claude-opus-5-5"), "{said}");
         // The reading is handed the report as Claude Code made it.
         let handed = std::cell::Cell::new(false);
@@ -2954,5 +3412,165 @@ mod status_tests {
         assert_eq!(settings["statusLine"]["command"], "s");
         assert_eq!(settings["statusLine"]["refreshInterval"], 5);
         assert_eq!(settings["hooks"]["Stop"][0]["hooks"][0]["command"], "h");
+    }
+}
+
+#[cfg(test)]
+mod asked_tests {
+    use super::*;
+
+    #[test]
+    fn a_question_and_its_answer_round_trip_and_an_older_build_skips_them() {
+        let mut wire = Vec::new();
+        Frame::Ask.write(&mut wire).unwrap();
+        let about = About {
+            claude_session: Some("7bdbdd9c-999e".into()),
+            name: Some("storefront".into()),
+            model_id: Some("claude-opus-5-5".into()),
+            model: Some("Opus 5.5".into()),
+            effort: Some("high".into()),
+            rc: Some(true),
+            reported: true,
+            exited: false,
+            code: None,
+            tail: "one\ntwo".into(),
+            asked: Some(Asked {
+                at: 1_800_000_000,
+                from: Some("aaaa-bbbb".into()),
+                name: Some("storefront".into()),
+                session: Some("7bdbdd9c-999e".into()),
+            }),
+            attached: false,
+        };
+        Frame::About(about.to_json()).write(&mut wire).unwrap();
+        let mut read = wire.as_slice();
+        assert_eq!(Frame::read(&mut read).unwrap(), Some(Frame::Ask));
+        let Some(Frame::About(said)) = Frame::read(&mut read).unwrap() else {
+            panic!("no answer");
+        };
+        assert_eq!(About::from_json(&said), Some(about));
+        // What a build from before these has for a frame it does not know
+        // is what this one has for `Z`: skipped, and the stream goes on.
+        // Both are small, as what is skipped must be.
+        assert_eq!(wire[0], b'Q');
+        assert_eq!(&wire[1..5], &[0, 0, 0, 0]);
+        // An answer with nothing in it that is known is an answer still.
+        assert_eq!(About::from_json("{}"), Some(About::default()));
+        assert_eq!(About::from_json("[]"), None);
+    }
+
+    #[test]
+    fn how_a_session_was_started_is_said_in_its_description_and_nowhere_it_was_not() {
+        let spec = RemoteSpec {
+            dir: "~/work/storefront".into(),
+            args: vec!["--remote-control".into(), "storefront".into()],
+            shell: false,
+            size: Size {
+                cols: 120,
+                rows: 40,
+                pixel_width: 0,
+                pixel_height: 0,
+            },
+        };
+        // The app's own description says nothing of it, as ever.
+        assert_eq!(Asked::of(spec.to_json().as_bytes()), None);
+        assert!(!spec.to_json().contains("asked"));
+        let asked = Asked {
+            at: 1_800_000_000,
+            from: None,
+            name: Some("storefront".into()),
+            session: None,
+        };
+        let described = asked.described(&spec);
+        assert_eq!(Asked::of(described.as_bytes()), Some(asked));
+        // And what is to be run reads the same with it there: a daemon
+        // from any build starts the same session.
+        assert_eq!(RemoteSpec::from_json(described.as_bytes()), Some(spec));
+        // Something else in its place is not how a session was started.
+        assert_eq!(Asked::of(br#"{"dir":"~","asked":true}"#), None);
+        assert_eq!(Asked::of(b"not json"), None);
+    }
+
+    #[test]
+    fn word_that_a_session_was_started_names_it_and_is_no_hook_event() {
+        let event = added_event("18ee3da9b2229280");
+        assert_eq!(added_id(&event).as_deref(), Some("18ee3da9b2229280"));
+        // Nothing in it is a field a hook event's status is told by.
+        let v: Value = serde_json::from_str(&event).unwrap();
+        for field in HOOK_FIELDS.iter().filter(|f| **f != "hook_event_name") {
+            assert!(v.get(*field).is_none(), "{field}");
+        }
+        assert!(!is_clipboard_event(event.as_bytes()));
+        // A name that could not be a session's is no word of one: it
+        // would end up in a command line.
+        assert_eq!(added_id(&added_event("a; rm -rf ~")), None);
+        assert_eq!(added_id(&added_event("")), None);
+        assert_eq!(added_id(&added_event(&"a".repeat(65))), None);
+        // Nor is a hook event that happens to mention the name.
+        assert_eq!(
+            added_id(r#"{"hook_event_name":"Stop","id":"abc","tool_name":"SessionAdded"}"#),
+            None
+        );
+        assert_eq!(added_id("SessionAdded"), None);
+    }
+
+    #[test]
+    fn what_a_daemon_says_of_its_session_is_the_last_word_of_its_events() {
+        let mut about = About::default();
+        about.heard(std::iter::empty::<&str>());
+        assert!(!about.reported);
+        let events = [
+            r#"{"hook_event_name":"SessionStart","source":"startup","session_id":"old-1"}"#.to_owned(),
+            added_event("18ee3da9b2229280"),
+            clipboard_event("copied").unwrap(),
+            r#"{"hook_event_name":"StatusLine","session_id":"new-2","session_name":"storefront","model":"Opus 5.5","model_id":"claude-opus-5-5","effort":"high"}"#.to_owned(),
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"new-2"}"#.to_owned(),
+        ];
+        about.heard(events.iter());
+        assert!(about.reported);
+        assert_eq!(about.claude_session.as_deref(), Some("new-2"));
+        assert_eq!(about.name.as_deref(), Some("storefront"));
+        assert_eq!(about.model_id.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(about.effort.as_deref(), Some("high"));
+        assert_eq!(about.rc, None);
+        // A report from a helper of an older build names no model that
+        // could be passed on: then none is known, not the one before.
+        about.heard([r#"{"hook_event_name":"StatusLine","model":"Sonnet 5.5","rc":true}"#].iter());
+        assert_eq!(about.model_id, None);
+        assert_eq!(about.model.as_deref(), Some("Sonnet 5.5"));
+        assert_eq!(about.rc, Some(true));
+        // Word passed round alone is not Claude Code having said anything.
+        let mut quiet = About::default();
+        quiet.heard([added_event("18ee3da9b2229280")].iter());
+        assert!(!quiet.reported);
+    }
+
+    #[test]
+    fn a_report_names_the_model_as_claude_code_takes_it() {
+        let payload = br#"{"session_id":"s","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},"effort":{"level":"high"}}"#;
+        let slim = slim_status_at(payload, 0, Known::default()).unwrap();
+        let v: Value = serde_json::from_str(&slim).unwrap();
+        assert_eq!(v["model_id"], "claude-opus-5-5");
+        assert_eq!(v["model"], "Opus 5.5");
+        // And says nothing of it where Claude Code did not.
+        let slim = slim_status_at(
+            br#"{"model":{"display_name":"Opus 5.5"}}"#,
+            0,
+            Known::default(),
+        );
+        let v: Value = serde_json::from_str(&slim.unwrap()).unwrap();
+        assert!(v.get("model_id").is_none());
+    }
+
+    #[test]
+    fn the_last_lines_a_program_printed_are_given_as_plain_text() {
+        let printed =
+            b"\x1b]0;a title\x07\x1b[1mzsh:\x1b[0m command not found: claude\r\n\r\n\x1b(B\x1b[2K";
+        assert_eq!(plain_tail(printed, 6), "zsh: command not found: claude");
+        let many = b"one\ntwo\n\nthree\nfour\n";
+        assert_eq!(plain_tail(many, 2), "three\nfour");
+        assert_eq!(plain_tail(b"", 6), "");
+        // A string with no end takes the rest with it, and no more.
+        assert_eq!(plain_tail(b"said\n\x1b]0;never ended", 6), "said");
     }
 }

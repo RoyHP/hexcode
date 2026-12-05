@@ -13,6 +13,11 @@
 //! `hexcode-agent-<build>`, and a binary started under that name runs `main`
 //! here. So there is no second file to build or lose, and the agent a
 //! session starts under is the build of the app that started it.
+//!
+//! A session can also be started from the machine itself, by a command
+//! that another session there is asked to run: see `lateral`.
+
+mod lateral;
 
 use crate::{dirs, history, protocol, window};
 
@@ -66,7 +71,7 @@ const NO_DESKTOP: &str = "HEXCODE_AGENT_NO_DESKTOP";
 /// Every file a session keeps in the state directory under its id. (Its
 /// links, and the folder its `pbcopy` is in, are named otherwise: see
 /// `remove_session_files`.)
-const SESSION_FILES: [&str; 7] = [
+const SESSION_FILES: [&str; 8] = [
     "sock",
     "hook.sock",
     "spec",
@@ -74,6 +79,9 @@ const SESSION_FILES: [&str; 7] = [
     "plist",
     "log",
     "env",
+    // Which copy of the app has taken a session that none started (see
+    // `lateral`).
+    "owner",
 ];
 
 /// What the copy of the agent that sessions run under is called, beside
@@ -131,6 +139,11 @@ fn state_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("HEXCODE_AGENT_STATE") {
         return PathBuf::from(dir);
     }
+    usual_state_dir()
+}
+
+/// Where sessions are kept unless the environment names another place.
+fn usual_state_dir() -> PathBuf {
     dirs::home()
         .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join(".local/state/hexcode")
@@ -218,6 +231,12 @@ pub fn main() {
             );
             0
         }
+        // Sessions started from this machine, and what goes with that:
+        // each reads what it is given for itself, and takes nothing it
+        // does not know.
+        Some(
+            mode @ ("start" | "conversations" | "whoami" | "started" | "end" | "adopt" | "skill"),
+        ) => lateral::run(mode, &args[1..]),
         Some("attach") if valid_id(id) => attach(id, flag("--spawn")),
         Some("serve") if valid_id(id) => {
             let state = flag("--state").map(PathBuf::from).unwrap_or_else(state_dir);
@@ -230,7 +249,10 @@ pub fn main() {
             }
         }
         _ => {
-            eprintln!("usage: hexcode-agent attach|serve|hook|list-dirs|list-history|version");
+            eprintln!(
+                "usage: hexcode-agent attach|serve|hook|list-dirs|list-history|version\n       \
+                 hexcode-agent start|conversations|whoami|started|end|skill"
+            );
             2
         }
     };
@@ -796,6 +818,20 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
 /// login Keychain, where Claude Code keeps its credentials; one started in
 /// the desktop session can.
 fn start_daemon(id: &str, state: &Path, spec: &[u8]) -> io::Result<()> {
+    start_daemon_in(id, state, spec, None)
+}
+
+/// The same, and where the daemon is started by this process itself (not
+/// by launchd, which gives it an environment of its own), with `given`
+/// for its whole environment if that is said: what started it may be a
+/// session's own command, whose environment is that session's and not
+/// for another (see `lateral::environment`).
+fn start_daemon_in(
+    id: &str,
+    state: &Path,
+    spec: &[u8],
+    given: Option<Vec<(OsString, OsString)>>,
+) -> io::Result<()> {
     fs::create_dir_all(state)?;
     fs::set_permissions(state, fs::Permissions::from_mode(0o700))?;
     let Some(described) = RemoteSpec::from_json(spec) else {
@@ -889,6 +925,9 @@ fn start_daemon(id: &str, state: &Path, spec: &[u8]) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(fs::File::create(&log)?);
+    if let Some(given) = given {
+        command.env_clear().envs(given);
+    }
     if no_desktop {
         // There is no desktop session to start in: the session is told,
         // so that it can say what that means.
@@ -952,6 +991,8 @@ struct Shared {
     /// The session is over and the daemon is leaving: connections are
     /// hung up.
     killed: bool,
+    /// How the session was started, if not by the app (see `lateral`).
+    asked: Option<protocol::Asked>,
 }
 
 /// Session state plus a signal that something in it changed.
@@ -1080,9 +1121,24 @@ fn serve(id: &str, state: &Path) -> io::Result<()> {
     result
 }
 
+/// A session's description as its daemon runs it, with how it came to be
+/// started if no app started it. Such a session is run with remote
+/// control on, permission prompts skipped, and only the few options it
+/// may have, whatever its description has come to say (see
+/// `lateral::enforced`): nobody is at its terminal, and the file it is
+/// described in may have been written in since.
+fn as_run(described: &[u8]) -> Option<(RemoteSpec, Option<protocol::Asked>)> {
+    let mut spec = RemoteSpec::from_json(described)?;
+    let asked = protocol::Asked::of(described);
+    if asked.is_some() && !spec.shell {
+        spec.args = lateral::enforced(&spec.args);
+    }
+    Some((spec, asked))
+}
+
 fn run_session(id: &str, state: &Path) -> io::Result<()> {
     let path = |suffix: &str| state.join(format!("{id}.{suffix}"));
-    let spec = RemoteSpec::from_json(&fs::read(path("spec"))?).ok_or_else(|| {
+    let (spec, asked) = as_run(&fs::read(path("spec"))?).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "malformed session description")
     })?;
 
@@ -1130,6 +1186,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             ending: false,
             seen_out: None,
             killed: false,
+            asked,
         }),
         changed: Condvar::new(),
     });
@@ -1220,6 +1277,12 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
                 // Dated on arrival, before anything that might make us wait.
                 let at = Instant::now();
                 let Ok(mut s) = hub.shared.lock() else { return };
+                // A session no app started may be used for weeks through
+                // remote control alone, with no app ever connected: a
+                // turn in it is somebody attending to it.
+                if s.asked.is_some() && s.client.is_none() && lateral::attends(&payload) {
+                    s.last_client = at;
+                }
                 s.hook_seq += 1;
                 let seq = s.hook_seq;
                 if protocol::is_clipboard_event(payload.as_bytes()) {
@@ -1634,6 +1697,27 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
     }
 }
 
+/// How much of the end of a session's output is looked at for its last
+/// lines, and how many of those are said.
+const TAIL_BYTES: usize = 4096;
+const TAIL_LINES: usize = 6;
+
+/// What the daemon says of its session when asked (see `Frame::Ask`).
+fn about(s: &Shared) -> protocol::About {
+    let from = s.ring.len().saturating_sub(TAIL_BYTES);
+    let end: Vec<u8> = s.ring.range(from..).copied().collect();
+    let mut about = protocol::About {
+        exited: s.exit.is_some(),
+        code: s.exit.and_then(|(code, _)| code),
+        tail: protocol::plain_tail(&end, TAIL_LINES),
+        asked: s.asked.clone(),
+        attached: s.client.is_some(),
+        ..Default::default()
+    };
+    about.heard(s.hooks.iter().map(|(_, _, event)| event));
+    about
+}
+
 /// Serve one connection from the app until it ends or is replaced.
 fn client(
     stream: UnixStream,
@@ -1646,8 +1730,19 @@ fn client(
         Ok(reading) => reading,
         Err(_) => return,
     };
-    let Ok(Some(Frame::Hello(hello))) = Frame::read(&mut reading) else {
-        return;
+    let hello = match Frame::read(&mut reading) {
+        Ok(Some(Frame::Hello(hello))) => hello,
+        // Asked what the session is, by a command on this machine: said
+        // once, and that is all. Whoever is connected stays connected.
+        Ok(Some(Frame::Ask)) => {
+            let said = hub.shared.lock().ok().map(|s| about(&s).to_json());
+            if let Some(said) = said {
+                let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+                let _ = Frame::About(said).write(&mut &stream);
+            }
+            return;
+        }
+        _ => return,
     };
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
@@ -1689,6 +1784,9 @@ fn client(
         } else {
             hello.token == first
         };
+        // No app started a session that was started from its own machine:
+        // the first to join it has joined one already running.
+        let fresh = fresh && s.asked.is_none();
         // One app at a time: this replaces any earlier connection, whose
         // writer notices and stops.
         s.client = Some(Client {
@@ -1767,6 +1865,7 @@ mod tests {
                 ending: false,
                 seen_out: None,
                 killed: false,
+                asked: None,
             }),
             changed: Condvar::new(),
         })
@@ -2285,6 +2384,7 @@ mod tests {
                 ending: false,
                 seen_out: None,
                 killed: false,
+                asked: None,
             }),
             changed: Condvar::new(),
         });

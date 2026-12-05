@@ -63,6 +63,22 @@ pub struct Conversation {
     pub worktree: Option<String>,
 }
 
+/// A past conversation with everything short that was found said of it,
+/// each thing apart: for matching a conversation to what somebody
+/// remembers of it. Each is one line, cut as a title is; nothing else of
+/// a transcript is ever given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Described {
+    pub conversation: Conversation,
+    /// The name it was given (`/rename`, or when it was started).
+    pub name: Option<String>,
+    /// The title Claude Code made up for it.
+    pub summary: Option<String>,
+    /// The first thing asked in it, and the last.
+    pub first: Option<String>,
+    pub last: Option<String>,
+}
+
 /// Whether text could be a conversation's id: it becomes an argument to
 /// `claude`, so it must not read as an option or hold anything odd.
 pub fn valid_id(id: &str) -> bool {
@@ -403,6 +419,28 @@ pub fn conversations(project: &str) -> Vec<Conversation> {
 }
 
 fn conversations_in(folders: &Path, project: &str) -> Vec<Conversation> {
+    described_in(folders, project, LISTED)
+        .into_iter()
+        .map(|described| described.conversation)
+        .collect()
+}
+
+/// A project's conversations, most recent first, with what is said of
+/// each (see [`Described`]).
+pub fn described(project: &str) -> Vec<Described> {
+    described_most(project, LISTED)
+}
+
+/// The same, of the `most` recent only: no more transcripts than that are
+/// opened, since which are the most recent is known from the files.
+pub fn described_most(project: &str, most: usize) -> Vec<Described> {
+    match dirs::claude_paths() {
+        Some((_, folders)) => described_in(&folders, project, most.min(LISTED)),
+        None => Vec::new(),
+    }
+}
+
+fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
     let project = expand_path(project);
     let Some(project) = project.to_str() else {
         return Vec::new();
@@ -434,7 +472,7 @@ fn conversations_in(folders: &Path, project: &str) -> Vec<Conversation> {
 
     let mut list = Vec::new();
     for (id, path, modified, worktree_folder) in files {
-        if list.len() >= LISTED {
+        if list.len() >= most {
             break;
         }
         let Some(found) = scan(&path) else { continue };
@@ -468,13 +506,21 @@ fn conversations_in(folders: &Path, project: &str) -> Vec<Conversation> {
             }
             (project.to_owned(), None)
         };
+        let (name, summary) = (found.named.clone(), found.generated.clone());
+        let (first, last) = (found.first.clone(), found.prompt.clone());
         let Some(title) = found.title() else { continue };
-        list.push(Conversation {
-            id,
-            title,
-            modified,
-            dir: display_path(Path::new(&dir)),
-            worktree,
+        list.push(Described {
+            conversation: Conversation {
+                id,
+                title,
+                modified,
+                dir: display_path(Path::new(&dir)),
+                worktree,
+            },
+            name,
+            summary,
+            first,
+            last,
         });
     }
     list
@@ -693,6 +739,62 @@ mod tests {
         assert!(fs::metadata(&path).unwrap().len() > WHOLE);
         assert!(scan(&path).unwrap().title().is_some());
         assert_eq!(conversations_in(&scratch.folders(), project).len(), 3);
+    }
+
+    #[test]
+    fn what_is_said_of_a_conversation_is_each_short_thing_apart_and_nothing_else() {
+        let scratch = Scratch::new("described");
+        let project = scratch.0.join("work/storefront");
+        fs::create_dir_all(&project).unwrap();
+        let project = project.to_str().unwrap();
+        let long = "the cart total is off by a cent ".repeat(40);
+        scratch.transcript(
+            project,
+            "all-four",
+            &[
+                user(project, &long),
+                json!({ "type": "assistant", "message": { "role": "assistant",
+                    "content": "a secret answer that is never listed" } })
+                .to_string(),
+                note("ai-title", "aiTitle", "Fix cart total rounding"),
+                note("custom-title", "customTitle", "rounding"),
+                note("last-prompt", "lastPrompt", "now run the tests"),
+            ],
+        );
+        scratch.transcript(project, "only-asked", &[user(project, "tidy the parser")]);
+        let list = described_in(&scratch.folders(), project, LISTED);
+        assert_eq!(list.len(), 2);
+        // Asked for fewer, only the most recent are read at all.
+        let newest = described_in(&scratch.folders(), project, 1);
+        assert_eq!(newest.len(), 1);
+        assert_eq!(newest[0], list[0]);
+        assert_eq!(described_in(&scratch.folders(), project, 0), Vec::new());
+        let all = list
+            .iter()
+            .find(|d| d.conversation.id == "all-four")
+            .unwrap();
+        assert_eq!(all.name.as_deref(), Some("rounding"));
+        assert_eq!(all.summary.as_deref(), Some("Fix cart total rounding"));
+        assert_eq!(all.last.as_deref(), Some("now run the tests"));
+        // One line, cut as a title is.
+        let first = all.first.as_deref().unwrap();
+        assert!(first.starts_with("the cart total is off by a cent"));
+        assert_eq!(first.chars().count(), TITLE);
+        assert_eq!(all.conversation.title, "rounding");
+        let plain = list
+            .iter()
+            .find(|d| d.conversation.id == "only-asked")
+            .unwrap();
+        assert_eq!(
+            (&plain.name, &plain.summary, &plain.last),
+            (&None, &None, &None)
+        );
+        assert_eq!(plain.first.as_deref(), Some("tidy the parser"));
+        // The plain listing is the same conversations, as it always was.
+        let titles: Vec<Conversation> = list.iter().map(|d| d.conversation.clone()).collect();
+        assert_eq!(conversations_in(&scratch.folders(), project), titles);
+        // Nothing an answer said is anywhere in it.
+        assert!(!format!("{list:?}").contains("secret"));
     }
 
     #[test]
