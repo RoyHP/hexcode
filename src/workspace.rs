@@ -1220,8 +1220,11 @@ impl AgentsMark {
     /// pixels, where a cell of the pill's text takes `cell` pixels. The
     /// marker sits in the bottom-left corner. It never takes more than the
     /// lower half of the preview, nor comes closer to its sides than the
-    /// margin it keeps from its corner, nor reaches into the top-right
-    /// `button` pixels, where the close button appears.
+    /// margin it keeps from its corner, nor reaches into the square of
+    /// `button` pixels in the top-right corner, which is the close
+    /// button's at its largest. (The button under or beside that one is
+    /// outside the square, and is kept to the preview's top half like it:
+    /// see `popout::preview_buttons`.)
     ///
     /// In a crowded stack only the bottom of a preview shows, `showing`
     /// pixels of it, under the label of the preview above: the marker
@@ -2859,13 +2862,14 @@ enum Stood<'a> {
     Other,
 }
 
-/// A session's window that is up: its tile, and its close button's
-/// middle and reach (the button is only drawn while it is pointed at, and
-/// its place is kept clear always).
+/// A session's window that is up: its tile, and the place at its
+/// top-right corner that is kept clear, by its middle and reach. (A close
+/// button used to appear there when the pointer came near. It is gone,
+/// and its room is kept: nothing in the window has moved for its going.)
 struct WindowUp {
     session: SessionId,
     window: TileParams,
-    close: (Vec2, f32),
+    corner: (Vec2, f32),
 }
 
 /// The window as a present finds it, given the tiles a frame draws in it,
@@ -2873,7 +2877,7 @@ struct WindowUp {
 /// are up and the bottom edge of the app's window, to rest on, and all
 /// that it must keep clear of, which is every tile there is (a window, a
 /// title, a button: whatever is read or clicked), the title bar, and the
-/// place of each window's close button. Of a title above a window only
+/// place kept clear at each window's corner. Of a title above a window only
 /// what is written counts: the rest of its tile is empty, and is where a
 /// present has room. The tag under the focused window is told apart: at
 /// the bottom a present may lie on it.
@@ -2924,7 +2928,7 @@ fn present_ground<'a>(
     for WindowUp {
         session,
         window,
-        close: (button, reach),
+        corner: (kept, reach),
     } in up
     {
         let [corner, opposite, ..] = Scene::corners(viewport, window);
@@ -2935,8 +2939,8 @@ fn present_ground<'a>(
             to: corner.x.max(opposite.x) - window.radius,
         });
         ground.taken.push(Block {
-            from: (*button - *reach).into(),
-            to: (*button + *reach).into(),
+            from: (*kept - *reach).into(),
+            to: (*kept + *reach).into(),
         });
     }
     // (The corners of the app's own window are round.)
@@ -3152,12 +3156,9 @@ enum Hover {
     None,
     Stack(SessionId),
     StackClose(SessionId),
-    /// Near a full-size window's close button, which makes it appear.
-    PaneCorner(SessionId),
-    PaneClose(SessionId),
-    /// On the button beside that one, which pops the window's session out
-    /// into a window of its own.
-    PanePop(SessionId),
+    /// On the button under that one, which pops the preview's session out
+    /// into a window of its own, or brings it back from one.
+    StackPop(SessionId),
     /// On the full-size window that does not have focus.
     Pane(SessionId),
     NewButton,
@@ -4934,7 +4935,11 @@ impl Workspace {
     }
 
     /// How far into a preview, from its top-right corner, its close button
-    /// reaches.
+    /// reaches at its largest, with the gap it keeps from the edges: the
+    /// side of the square that the marker of subagents keeps out of. (The
+    /// button that takes the session out is under it or beside it, past
+    /// that square and never past the middle of the preview: where and
+    /// how large they all are is `popout::preview_buttons`.)
     fn close_reach(&self) -> f32 {
         2.0 * self.badge_radius() + 3.0 * self.scale
     }
@@ -5344,43 +5349,17 @@ impl Workspace {
         (11.0 * self.scale).round()
     }
 
-    /// Centre of a tile's close button: its top-right corner, pulled in
-    /// where that would leave the window.
-    fn close_center(&self, slot: &Slot, pose: Pose, pane: bool) -> Vec2 {
-        let corner = Scene::corners(self.viewport, &self.tile_params(slot, pose, pane))[1];
+    /// The middle of the place kept clear at a full-size window's
+    /// top-right corner: the corner itself, pulled in where that would
+    /// leave the app's window. (Where its close button was: see
+    /// `WindowUp`. A preview's buttons are in `popout::buttons`.)
+    fn corner_kept(&self, slot: &Slot, pose: Pose) -> Vec2 {
+        let corner = Scene::corners(self.viewport, &self.tile_params(slot, pose, true))[1];
         let r = self.badge_radius() + 2.0;
-        if !pane {
-            // A preview's button sits inside its corner, clear of the
-            // project heading above it and the button at that heading's
-            // end, which is right over the corner.
-            let inset = self.close_reach() - self.badge_radius();
-            return Vec2::new(corner.x - inset, corner.y + inset);
-        }
         Vec2::new(
             corner.x.min(self.viewport.0 as f32 - r),
             corner.y.max(r + self.top_inset),
         )
-    }
-
-    fn close_params(&self, slot: &Slot, pose: Pose, pane: bool, pointed: bool) -> TileParams {
-        let r = self.badge_radius();
-        TileParams {
-            radius: r,
-            border_color: [1.0, 1.0, 1.0, 0.28],
-            border_width: self.scale.max(1.0),
-            glow_radius: 8.0 * self.scale,
-            shadow: 0.8,
-            icon: Icon::Cross,
-            fill: if pointed {
-                [0.86, 0.24, 0.22, 1.0]
-            } else {
-                [0.20, 0.22, 0.27, 0.96]
-            },
-            ..TileParams::plain(
-                self.close_center(slot, pose, pane).extend(0.0),
-                Vec2::splat(r * 2.0),
-            )
-        }
     }
 
     /// The button under the stack that opens the new-session panel.
@@ -5714,7 +5693,6 @@ impl Workspace {
 
     /// What is under a point, buttons first.
     fn hover_at(&self, point: Vec2) -> Hover {
-        let r = self.badge_radius();
         let panes: Vec<(SessionId, &Slot, Pose, [Vec2; 4])> = [self.active, self.second]
             .into_iter()
             .flatten()
@@ -5741,23 +5719,7 @@ impl Workspace {
         if let Some(part) = self.find_at(point) {
             return Hover::Find(part);
         }
-        // Buttons win over what they sit on: close buttons, then the tags.
-        for (id, slot, pose, _) in &panes {
-            // (Like the button under it, only once it has been seen: see
-            // `popout::button_takes`. A press there before that is one on
-            // the window's corner.)
-            if crate::popout::button_takes(
-                self.pops.close_drawn(*id, true),
-                point.into(),
-                self.close_center(slot, *pose, true).into(),
-                r,
-            ) {
-                return Hover::PaneClose(*id);
-            }
-            if self.pop_button_at(*id, slot, *pose, point) {
-                return Hover::PanePop(*id);
-            }
-        }
+        // Buttons win over what they sit on: the tags, then a preview's.
         for index in 0..self.tags.len() {
             // The version is not a button.
             if index != VERSION_TAG
@@ -5777,21 +5739,9 @@ impl Workspace {
         // Of a stack that is scrolled, only what can be seen can be
         // pointed at.
         let in_stack = self.in_stack_view(point.y);
-        // Only the stack entry under the pointer shows a close button, so
-        // only that one can be pressed.
-        // (And only once it has been drawn there: a press that comes
-        // with the pointer is one on the preview.)
-        let shown = match self.hover {
-            Hover::Stack(id) | Hover::StackClose(id) => Some(id),
-            _ => None,
-        }
-        .filter(|id| self.pops.close_drawn_in_stack() == Some(*id));
-        if let Some(slot) = shown.and_then(|id| self.slot(id))
-            && in_stack
-            && self.stack.contains(&slot.session.id)
-            && point.distance(self.close_center(slot, slot.motion.target(), false)) <= r
-        {
-            return Hover::StackClose(slot.session.id);
+        // The buttons of the preview under the pointer.
+        if let Some(button) = self.button_at(point, in_stack) {
+            return button;
         }
 
         // What holds typing back lies over the middle of its window: a
@@ -5808,14 +5758,10 @@ impl Workspace {
             }
         }
 
-        // Full-size windows. Near a window's own top-right corner its close
-        // button appears; that zone never reaches into the other window.
-        for (id, slot, pose, quad) in &panes {
+        // Full-size windows.
+        for (id, _, _, quad) in &panes {
             if !point_in_quad(point, quad) {
                 continue;
-            }
-            if point.distance(self.close_center(slot, *pose, true)) <= r * 5.0 {
-                return Hover::PaneCorner(*id);
             }
             // The window without focus takes it on a click anywhere.
             return if Some(*id) == self.active {
@@ -6793,7 +6739,7 @@ impl Workspace {
                 Some(WindowUp {
                     session: slot.session.id,
                     window: self.tile_params(slot, pose, true),
-                    close: (self.close_center(slot, pose, true), self.badge_radius()),
+                    corner: (self.corner_kept(slot, pose), self.badge_radius()),
                 })
             })
             .collect();
@@ -7473,6 +7419,13 @@ impl Workspace {
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
         self.draw_away(&mut encoder);
+        // A close button pressed once waits for its second press only
+        // while it is the one in this picture, where it was; and the
+        // picture is drawn again when it has waited long enough.
+        if let Some(until) = self.armed_tend(now) {
+            sooner(until);
+        }
+        self.draw_armed(&mut encoder);
         if self.term.atlas_generation() != atlas_before {
             self.launcher_dirty = true;
             // Glyph positions moved: every terminal and label must rebuild.
@@ -7692,51 +7645,14 @@ impl Workspace {
             tiles.push((&note.tile, params));
         }
         self.add_pet_bubble(&mut tiles);
-        // A close button appears on whichever tile the pointer is over.
+        // Its buttons appear on the preview the pointer is over, cut
+        // off where the preview is.
         self.pops.button_begins();
-        let (closing, pointed, pane) = match self.hover {
-            Hover::Stack(id) => (Some(id), false, false),
-            Hover::StackClose(id) => (Some(id), true, false),
-            Hover::PaneCorner(id) | Hover::PanePop(id) => (Some(id), false, true),
-            Hover::PaneClose(id) => (Some(id), true, true),
-            Hover::None
-            | Hover::NewButton
-            | Hover::Tag(_)
-            | Hover::Pane(_)
-            | Hover::Heading(_)
-            | Hover::HeadingStar(_)
-            | Hover::HeadingAdd(_)
-            | Hover::Pet
-            | Hover::PetBubble
-            | Hover::Usage(_)
-            | Hover::EdgeMark(_)
-            | Hover::Find(_)
-            | Hover::Guard(_)
-            | Hover::GuardButton(_) => (None, false, false),
-        };
-        if let Some(slot) = closing.and_then(|id| self.slot(id))
-            && let Some(pose) = if pane {
-                self.shown_pose(slot)
-            } else {
-                Some(slot.motion.pose())
-            }
-        {
-            let params = self.close_params(slot, pose, pane, pointed);
-            // A preview's button is cut off where the preview is.
-            let clip = if pane { None } else { clip };
-            self.pops.close_drawn_on(slot.session.id, pane);
-            tiles.push((&slot.close, TileParams { clip, ..params }));
-            // Beside a window's, the button that pops its session out
-            // into a window of its own.
-            if pane {
-                let pointed = self.hover == Hover::PanePop(slot.session.id);
-                self.pops.button_drawn_on(slot.session.id);
-                tiles.push((
-                    self.pops.button(),
-                    self.pop_button_params(slot, pose, pointed),
-                ));
-            }
-        }
+        tiles.extend(
+            self.button_tiles()
+                .into_iter()
+                .map(|(tile, params)| (tile, TileParams { clip, ..params })),
+        );
         // A present at rest lies in front of all there is in the window,
         // where the tiles leave it room; one in the air or opening is
         // over an open panel too, just under the sleigh.
@@ -8329,6 +8245,9 @@ impl Workspace {
         if focused && !self.window_focused {
             self.focused_at = Some(Instant::now());
         }
+        if !focused {
+            self.disarm();
+        }
         self.window_focused = focused;
         if focused {
             // What waited unseen is seen now.
@@ -8621,6 +8540,10 @@ impl Workspace {
     }
 
     pub fn key(&mut self, input: &KeyInput) -> KeyOutcome {
+        // Any key puts back a close button that waits for a second press.
+        if input.action == KeyAction::Press {
+            self.disarm();
+        }
         // The rest of a shortcut that moved the keyboard here from a
         // session's own window, or will move it to one, is nobody's.
         if self.pops.held_drops(input) {
@@ -8990,6 +8913,9 @@ impl Workspace {
     }
 
     pub fn text(&mut self, text: &str) {
+        // What is typed puts an armed close button back, as a key does:
+        // text composed by an input method comes without one.
+        self.disarm();
         self.pet_input();
         if self.typing_dropped() {
             return;
@@ -9039,6 +8965,9 @@ impl Workspace {
     /// With the new-session panel open, a folder dropped is where the new
     /// session is to be; other panels take nothing.
     pub fn drop_files(&mut self, at: Option<(f32, f32)>, paths: Vec<PathBuf>) {
+        // Something dropped puts an armed close button back, as a key or
+        // something typed does.
+        self.disarm();
         if paths.is_empty() {
             return;
         }
@@ -9523,7 +9452,8 @@ impl Workspace {
     }
 
     /// The top-left corner of a find bar of the given size: in the top
-    /// right of the focused window, clear of the window's close button.
+    /// right of the focused window, as far in from its corner as it was
+    /// when a close button was there (the room is kept: see `WindowUp`).
     fn find_corner(&self, size: Vec2) -> Vec2 {
         let pose = self.active_pose();
         let tile = Vec2::new(self.layout.tile.0, self.layout.tile.1);
@@ -9822,11 +9752,7 @@ impl Workspace {
     /// link could be clicked: on the terminal itself, with nothing lying
     /// over it there and nothing being dragged.
     fn link_point(&self, hover: Hover) -> Option<Vec2> {
-        let clear = match hover {
-            Hover::None => true,
-            Hover::PaneCorner(id) => Some(id) == self.active,
-            _ => false,
-        };
+        let clear = hover == Hover::None;
         let idle = self.mouse_inside
             && !self.panel_open()
             && self.drag.is_none()
@@ -10027,6 +9953,7 @@ impl Workspace {
     pub fn mouse_left(&mut self) {
         self.mouse_inside = false;
         self.hover = Hover::None;
+        self.pointer_gone();
         self.launcher_dirty |= self.panel_hover(None);
     }
 
@@ -10043,10 +9970,7 @@ impl Workspace {
         match hover {
             // The usage readout is read, not pressed.
             Hover::None | Hover::Usage(_) => return false,
-            // Near the focused window's close button but not on it: the
-            // click belongs to the terminal.
-            Hover::PaneCorner(id) if Some(id) == self.active => return false,
-            Hover::PaneCorner(id) | Hover::Pane(id) => self.activate(id),
+            Hover::Pane(id) => self.activate(id),
             Hover::NewButton => self.open_launcher(),
             Hover::Tag(PROMPTS_TAG) => self.open_prompts(),
             Hover::Tag(1) => self.toggle_split(),
@@ -10071,8 +9995,6 @@ impl Workspace {
                     self.new_session_in(&project);
                 }
             }
-            Hover::PaneClose(id) => self.remove(id),
-            Hover::PanePop(id) => self.ask_pop_out(id),
             Hover::Pet => {
                 if let Some(view) = &mut self.pet {
                     view.life.click(now);
@@ -10104,11 +10026,14 @@ impl Workspace {
                     self.activate(id);
                 }
             }
-            Hover::Stack(_) | Hover::StackClose(_) if settling => {}
+            Hover::Stack(_) | Hover::StackClose(_) | Hover::StackPop(_) if settling => {}
             // Pressed, not yet clicked: this may be the start of a drag to
             // another place in the stack. Letting go decides.
             Hover::EdgeMark(edge) => self.show_beyond(edge),
-            Hover::Stack(id) => {
+            // (On one of its buttons, it may be a click on that: see
+            // `stack_released`.)
+            Hover::Stack(id) | Hover::StackClose(id) | Hover::StackPop(id) => {
+                self.stack_pressed(hover);
                 let home = self.slot(id).map_or(self.mouse, |slot| {
                     let at = slot.motion.target();
                     Vec2::new(at.x, at.y)
@@ -10121,10 +10046,6 @@ impl Workspace {
                 });
                 self.drag_order = self.stack.clone();
             }
-            Hover::StackClose(id) => {
-                self.last_swap = Some(now);
-                self.remove(id);
-            }
         }
         self.hover = self.hover_at(self.mouse);
         true
@@ -10132,6 +10053,11 @@ impl Workspace {
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let mods = self.mods;
+        // A press anywhere but on a close button that waits for its
+        // second press puts that button back.
+        if pressed {
+            self.armed_pressed(button);
+        }
         // A click on the pet is its own business (see `click_stage`).
         if pressed && (self.panel_open() || self.hover_at(self.mouse) != Hover::Pet) {
             self.pet_input();
@@ -10147,7 +10073,7 @@ impl Workspace {
         {
             // Let go without having moved: a click, which shows the
             // session. Otherwise it was dropped where it now is.
-            if !drag.moved && !self.panel_open() {
+            if !drag.moved && !self.panel_open() && !self.stack_released(drag.id) {
                 self.activate(drag.id);
             }
             self.hover = if self.mouse_inside && !self.panel_open() {
@@ -10976,7 +10902,8 @@ impl Workspace {
     }
 
     /// Where a tag sits: in a row above the active window's top-right
-    /// corner, clear of its close button; or, the one for the prompts,
+    /// corner, short of the corner itself by the room a close button had
+    /// there (kept: see `WindowUp`); or, the one for the prompts,
     /// under the window's bottom-left corner.
     fn tag_params(&self, index: usize) -> Option<(&Label, TileParams)> {
         let tag = self.tags.get(index)?.as_ref()?;
@@ -11789,6 +11716,10 @@ impl Workspace {
             .chain(self.describe_session_options())
             // The sessions in windows of their own.
             .chain(self.describe_popouts())
+            // The buttons of the preview under the pointer, and a close
+            // button that waits for its second press.
+            .chain(self.describe_preview_buttons())
+            .chain(self.describe_armed())
             .collect()
     }
 
@@ -12169,6 +12100,9 @@ impl Workspace {
     /// whether anything on screen changed.
     fn tend_restarts(&mut self) -> bool {
         let mut changed = self.tend_session_options();
+        // (A panel open in a session's own window is that window's to
+        // draw again, and nothing the main window shows.)
+        self.tend_pop_options();
         let now = Instant::now();
         let mut due = Vec::new();
         let mut wake: Option<Duration> = None;
@@ -12848,7 +12782,8 @@ mod label_tests {
         );
 
         // At every size the marker is inside its preview, in the lower
-        // half, and clear of the corner where the close button appears.
+        // half, and clear of the square in the corner that is the close
+        // button's at its largest.
         let mut forms = Vec::new();
         for step in 1..=200 {
             let preview = full * (step as f32 / 200.0);
@@ -13601,7 +13536,7 @@ mod present_tests {
         let up = [WindowUp {
             session: 1,
             window: drawn.window,
-            close: (corner, 11.0 * SCALE),
+            corner: (corner, 11.0 * SCALE),
         }];
         present_ground(
             VIEW,
@@ -13662,8 +13597,8 @@ mod present_tests {
         };
         // The tag under the window is told apart, and it alone: the tags
         // above the window are kept clear of like everything else, and
-        // so is the window, the title bar, and the place of the window's
-        // close button.
+        // so is the window, the title bar, and the place kept clear at
+        // the window's corner.
         assert_eq!(ground.lain_on.len(), 1);
         assert!(has(&ground.lain_on, &drawn.under));
         assert!(!has(&ground.taken, &drawn.under));

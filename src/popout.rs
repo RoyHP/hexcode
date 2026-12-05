@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     font::CellMetrics,
-    session::{Grid, Key, KeyAction, KeyInput, Mods, SessionId},
+    session::{Grid, Key, KeyAction, KeyInput, Mods, SessionId, is_modifier},
     stage::{Glow, LABEL_SCALE},
 };
 
@@ -221,6 +221,17 @@ pub enum KeyRoute {
     Back,
     /// The prompt picker opens in this window, for this session.
     Prompts,
+    /// The find bar opens in this window, over this session.
+    Find,
+    /// What was last looked for is looked for here, and the nearest match
+    /// gone to: the next older one, or the next newer.
+    FindAgain {
+        older: bool,
+    },
+    /// What is selected in this session is looked for in it.
+    FindSelection,
+    /// This session's options open in this window.
+    Options,
     /// Typing is let through to a session billed per token.
     Accept,
     /// Focus goes on to the next thing on screen.
@@ -280,8 +291,12 @@ pub fn key_route(input: &KeyInput) -> KeyRoute {
         Key::Digit7 => KeyRoute::Show(6),
         Key::Digit8 => KeyRoute::Show(7),
         Key::Digit9 => KeyRoute::Show(8),
-        // Find, and a session's options, are the main window's for now:
-        // here they do nothing, rather than act on another session.
+        // Find and the session's options are about this one session, as
+        // they are about the focused one in the main window.
+        Key::F => KeyRoute::Find,
+        Key::G => KeyRoute::FindAgain { older: !shift },
+        Key::E => KeyRoute::FindSelection,
+        Key::I => KeyRoute::Options,
         _ => KeyRoute::Nothing,
     }
 }
@@ -567,18 +582,308 @@ pub fn first_place(
     )
 }
 
-/// Where the button that pops a session out is, given the middle of the
-/// close button at the window's top-right corner, the radius of both and
-/// the display's scale: under the close button, down the window's edge.
-/// (Beside it, it would lie on the end of the row of tags over the
-/// window, and take clicks meant for the last of them.)
-pub fn button_center(close: (f32, f32), radius: f32, scale: f32) -> (f32, f32) {
-    (close.0, close.1 + 2.0 * radius + 6.0 * scale)
+/// The size of a button on a preview at its largest, and the least it is
+/// ever drawn at (smaller, it is not a thing to hit, and is left out):
+/// radii, in points.
+pub const BUTTON_RADIUS: f32 = 11.0;
+pub const BUTTON_LEAST: f32 = 7.0;
+
+/// What is kept between a preview's two buttons, and between them and
+/// the preview's edges, in points.
+pub const BUTTON_GAP: f32 = 3.0;
+
+/// The buttons on a session's preview in the stack, while the pointer is
+/// over it: the one that closes the session, in the preview's top-right
+/// corner, and the one that takes the session out into a window of its
+/// own (or brings it back). Middles are measured from the preview's
+/// top-left corner, in pixels; one that is not shown is None.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewButtons {
+    pub radius: f32,
+    pub close: Option<(f32, f32)>,
+    pub pop: Option<(f32, f32)>,
+}
+
+impl PreviewButtons {
+    /// The square each button takes (left, top, width, height): the
+    /// close button's, then the other's.
+    pub fn rects(&self) -> [Option<(f32, f32, f32, f32)>; 2] {
+        let r = self.radius;
+        [self.close, self.pop].map(|at| at.map(|(x, y)| (x - r, y - r, 2.0 * r, 2.0 * r)))
+    }
+
+    /// The rectangle that holds every button shown, if any is.
+    pub fn bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let mut all = self.rects().into_iter().flatten();
+        let first = all.next()?;
+        Some(all.fold(first, |(x, y, w, h), (bx, by, bw, bh)| {
+            let (right, bottom) = ((x + w).max(bx + bw), (y + h).max(by + bh));
+            let (left, top) = (x.min(bx), y.min(by));
+            (left, top, right - left, bottom - top)
+        }))
+    }
+
+    /// Whether the second button is beside the first and not under it.
+    pub fn beside(&self) -> bool {
+        matches!((self.close, self.pop), (Some(close), Some(pop)) if close.1 == pop.1)
+    }
+}
+
+/// Where a preview's buttons are and how big, for a preview of `size`
+/// pixels on a display of the given scale.
+///
+/// They are a preview's own, and must leave it one: a click on a preview
+/// shows its session and a drag moves it, and neither can be done on a
+/// preview that is mostly buttons. So the buttons and the edge they keep
+/// from the preview's own (`BUTTON_GAP`) never reach past the middle of
+/// the preview, across or down, and their squares together never cover
+/// more than a third of it. Within that they are as large as they can be,
+/// up to `BUTTON_RADIUS`: one under the other while that is the larger
+/// way (it is on any preview a hundred points high), else side by side,
+/// the close button outermost. On a preview too small for two of the
+/// least size there is only the close button.
+///
+/// That one is let past the middle where it must be. A session has to be
+/// closable with the mouse from any preview that can hold the button at
+/// all; and it asks twice, so a press on it that was meant for the
+/// preview costs nothing. On a preview too small for it by the rule above
+/// it is there all the same, at the least size and its gap from the top
+/// and the right edge, wherever that is inside the preview: one of
+/// seventeen points or more each way. What is left of the preview, under
+/// it, still shows the session. On a preview smaller than that there is
+/// none: the keys remain. (Two buttons are clear of whatever is put in a
+/// preview's lower half at every size; the close button alone is on any
+/// preview thirty-four points high.)
+pub fn preview_buttons(size: (f32, f32), scale: f32) -> PreviewButtons {
+    let (w, h) = size;
+    let gap = BUTTON_GAP * scale;
+    let most = (BUTTON_RADIUS * scale).round();
+    let least = BUTTON_LEAST * scale;
+    // (A quarter of a pixel's leave, so that a preview drawn a hair
+    // under a round size is laid out as one of that size.)
+    let fit = |limits: [f32; 3]| {
+        let limit = limits.into_iter().fold(most, f32::min);
+        (limit + 0.25).floor().max(0.0)
+    };
+    let third = |squares: f32| (w * h / (12.0 * squares)).max(0.0).sqrt();
+    let under = fit([
+        (h / 2.0 - 2.0 * gap) / 4.0,
+        (w / 2.0 - gap) / 2.0,
+        third(2.0),
+    ]);
+    let beside = fit([
+        (h / 2.0 - gap) / 2.0,
+        (w / 2.0 - 2.0 * gap) / 4.0,
+        third(2.0),
+    ]);
+    let alone = fit([(h / 2.0 - gap) / 2.0, (w / 2.0 - gap) / 2.0, third(1.0)]);
+    let corner = |r: f32| (w - gap - r, gap + r);
+    if under >= least && under >= beside {
+        let (x, y) = corner(under);
+        PreviewButtons {
+            radius: under,
+            close: Some((x, y)),
+            pop: Some((x, y + 2.0 * under + gap)),
+        }
+    } else if beside >= least {
+        let (x, y) = corner(beside);
+        PreviewButtons {
+            radius: beside,
+            close: Some((x, y)),
+            pop: Some((x - 2.0 * beside - gap, y)),
+        }
+    } else if alone >= least {
+        PreviewButtons {
+            radius: alone,
+            close: Some(corner(alone)),
+            pop: None,
+        }
+    } else if w.min(h) + 0.25 >= gap + 2.0 * least {
+        PreviewButtons {
+            radius: least,
+            close: Some(corner(least)),
+            pop: None,
+        }
+    } else {
+        PreviewButtons {
+            radius: 0.0,
+            close: None,
+            pop: None,
+        }
+    }
+}
+
+/// How long a close button waits for its second press, from its first.
+pub const ARMED_FOR: Duration = Duration::from_secs(3);
+
+/// The least time between a press and the one that ends the session:
+/// longer than a double click takes, so that two presses are two
+/// decisions and a flurry of them is one.
+pub const SECOND_PRESS_AFTER: Duration = Duration::from_millis(500);
+
+/// How far a close button may be from where it was armed and still be
+/// the same button to the eye, in pixels.
+const ARMED_SLACK: f32 = 1.5;
+
+/// What came of a press on a close button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressed {
+    /// It waits for a second press now, and says so.
+    Armed,
+    /// A press that came with the one before it: nothing, and it waits on.
+    TooSoon,
+    /// The second press: the session ends.
+    Ends,
+}
+
+/// The close button that has been pressed once and waits for a second
+/// press before it ends its session: whose it is, when it was first
+/// pressed and last (a press is counted from when the button is let go
+/// on it, which is when it does anything), and where it was. Ending a
+/// session cannot be taken
+/// back, and a preview's close button is small and beside another, so
+/// one press only arms it; it shows that it is armed, and anything that
+/// is not a second press on it puts it back as it was. There is never
+/// more than one, and never one that cannot be seen. (Only a preview has
+/// one: a session at full size is closed from its preview, or by the
+/// key.)
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Armed(Option<Waiting>);
+
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    session: SessionId,
+    first: Instant,
+    last: Instant,
+    at: (f32, f32),
+}
+
+impl Armed {
+    /// A press on a session's close button, which is at `at`: `now` is
+    /// when the mouse button was let go on it, however long it was held.
+    /// (Counted from when it went down, a press held a while would arm
+    /// the button for what was left of its time only, or for none; and
+    /// the hold would pass for a pause between two presses.) The first
+    /// arms it (and so disarms any other); a later one on the same button
+    /// ends its session, unless it came too soon after the press before
+    /// it to be a decision of its own. A flurry of presses is one press:
+    /// each that comes too soon is the one the next is measured from. It
+    /// buys no time, though: the button waits `ARMED_FOR` from the first
+    /// press and no longer, so a flurry that goes on past that finds it
+    /// put back, and arms it afresh.
+    pub fn press(&mut self, session: SessionId, now: Instant, at: (f32, f32)) -> Pressed {
+        match &mut self.0 {
+            Some(waiting) if waiting.session == session && now < waiting.first + ARMED_FOR => {
+                if now < waiting.last + SECOND_PRESS_AFTER {
+                    waiting.last = now;
+                    Pressed::TooSoon
+                } else {
+                    self.0 = None;
+                    Pressed::Ends
+                }
+            }
+            _ => {
+                self.0 = Some(Waiting {
+                    session,
+                    first: now,
+                    last: now,
+                    at,
+                });
+                Pressed::Armed
+            }
+        }
+    }
+
+    /// The session whose close button is armed.
+    pub fn which(&self) -> Option<SessionId> {
+        self.0.map(|waiting| waiting.session)
+    }
+
+    /// When it stops waiting, if nothing else disarms it first: the
+    /// window is to be drawn again then.
+    pub fn until(&self) -> Option<Instant> {
+        self.0.map(|waiting| waiting.first + ARMED_FOR)
+    }
+
+    /// Put it back as it was: a key was pressed or something typed, the
+    /// window lost the keyboard, the pointer left. Returns whether one
+    /// was armed.
+    pub fn disarm(&mut self) -> bool {
+        self.0.take().is_some()
+    }
+
+    /// A mouse button went down: `on` the close button of this session,
+    /// if it is on one. Anywhere but on the armed one disarms it. Returns
+    /// whether it did.
+    pub fn pressed_on(&mut self, on: Option<SessionId>) -> bool {
+        if self.which().is_some() && self.which() != on {
+            return self.disarm();
+        }
+        false
+    }
+
+    /// The window is being drawn: `shown` is the session whose close
+    /// button is in the picture, if there is one, and where that is. The
+    /// armed one stays armed only while it is that button, where it was,
+    /// and has not waited too long: so it is never armed out of sight
+    /// (the pointer left its preview, a panel covers it), nor after the
+    /// stack moved under the pointer and put another session's button
+    /// there. Returns whether it was disarmed.
+    pub fn tend(&mut self, now: Instant, shown: Option<(SessionId, (f32, f32))>) -> bool {
+        let Some(waiting) = self.0 else {
+            return false;
+        };
+        let there = shown.is_some_and(|(session, here)| {
+            session == waiting.session
+                && (here.0 - waiting.at.0).abs() <= ARMED_SLACK
+                && (here.1 - waiting.at.1).abs() <= ARMED_SLACK
+        });
+        if there && now < waiting.first + ARMED_FOR {
+            return false;
+        }
+        self.0 = None;
+        true
+    }
+}
+
+/// What an armed close button says beside itself, in `cols` cells of
+/// room there on its preview: the question, with less around it in a
+/// narrow preview, or only its mark, or nothing (the button alone, lit).
+pub fn armed_words(cols: usize) -> &'static str {
+    match cols {
+        n if n >= 8 => " close? ",
+        n if n >= 6 => "close?",
+        n if n >= 3 => " ? ",
+        _ => "",
+    }
+}
+
+/// The left edge of an armed close button's words on a preview too
+/// narrow to hold them: `width` of them, over the middle of the preview
+/// (which is from `preview.0` to `preview.1`) and so out past its sides,
+/// but never out of the stack's column, which is `column` likewise.
+pub fn note_left(preview: (f32, f32), column: (f32, f32), width: f32) -> f32 {
+    let middle = (preview.0 + preview.1 - width) / 2.0;
+    middle.min(column.1 - width).max(column.0)
+}
+
+/// Whether a click on the preview of a session that is out in a window
+/// of its own does nothing yet. Such a click shows the session, which is
+/// to bring its window forward; but while that window has the keyboard
+/// the main one hears nothing of the pointer, so the buttons on the
+/// preview (one of which brings the session back) cannot be seen or
+/// pressed, and a click meant to get at them would only send the
+/// keyboard straight back. So a click that arrives with the pointer,
+/// the preview not yet `seen` under it in a picture, is taken for the
+/// main window alone, which has the keyboard by it: the buttons show,
+/// and the next click is one on what is seen.
+pub fn click_waits(out: bool, seen: bool) -> bool {
+    out && !seen
 }
 
 /// Whether the button takes a press at `point`: only if it was `drawn`
-/// in the picture now on screen. It appears when the pointer comes by the
-/// window's corner; but a click arrives as a move and a press with no
+/// in the picture now on screen. It appears when the pointer comes over
+/// its preview; but a click arrives as a move and a press with no
 /// picture drawn between them, and the first move a window hears after
 /// the keyboard was elsewhere is that one. A button nobody has seen is
 /// not one to press by accident.
@@ -830,6 +1135,184 @@ impl<K: PartialEq + Copy, T> Windows<K, T> {
     }
 }
 
+/// What has the keyboard in a session's own window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    /// The prompt picker, open over everything.
+    Picker,
+    /// The session's options, likewise.
+    Options,
+    /// The find bar: what is typed is looked for.
+    Find,
+    Session,
+}
+
+/// Which of what is open in a session's own window takes what is typed
+/// there. A panel lies over the find bar, as in the main window, and the
+/// bar takes typing back when the panel closes; under both is the
+/// session, which hears nothing while either is open.
+pub fn front(picker: bool, options: bool, find: bool) -> Front {
+    if picker {
+        Front::Picker
+    } else if options {
+        Front::Options
+    } else if find {
+        Front::Find
+    } else {
+        Front::Session
+    }
+}
+
+/// What comes of a key pressed while the find bar is open in a session's
+/// own window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindKey {
+    /// Not the bar's: it does what it does with no bar open.
+    Pass,
+    /// The bar's, and nothing comes of it: the session never hears it.
+    Nothing,
+    /// To the next older match, or the next newer one.
+    Step {
+        older: bool,
+    },
+    /// What the bar says is selected, to be typed over.
+    Select,
+    /// What is selected in the terminal is looked for.
+    Selection,
+    Close,
+    Backspace,
+    /// What the bar says is taken away, all of it.
+    Clear,
+    /// The clipboard is pasted into the bar.
+    Paste,
+    /// What the key types is added to what is looked for.
+    Type,
+}
+
+/// What a key does while the find bar is open in a session's own window:
+/// the same as in the main window, key for key. The bar has the keyboard,
+/// so nothing typed reaches the session; a shortcut that is not the bar's
+/// own passes, and does what it always does. `went_down_here` says the
+/// key went down while the bar was open (one held since before is not
+/// typing in it), `option_as_alt` that Option makes a command for the
+/// program of a key and not a letter to look for.
+pub fn find_key(input: &KeyInput, went_down_here: bool, option_as_alt: bool) -> FindKey {
+    // A key let go here went down before the bar was open: whoever heard
+    // it go down hears it come up.
+    if input.action == KeyAction::Release {
+        return FindKey::Pass;
+    }
+    let pressed = input.action == KeyAction::Press;
+    let shift = input.mods.contains(Mods::SHIFT);
+    if input.mods.contains(Mods::SUPER) {
+        return match input.key {
+            Key::G => FindKey::Step { older: !shift },
+            Key::F | Key::A if pressed => FindKey::Select,
+            Key::E if pressed => FindKey::Selection,
+            // The bar is what is closed, not the window it is in.
+            Key::W if pressed => FindKey::Close,
+            Key::Backspace => FindKey::Clear,
+            Key::V if pressed => FindKey::Paste,
+            Key::F | Key::A | Key::E | Key::W | Key::V => FindKey::Nothing,
+            _ => FindKey::Pass,
+        };
+    }
+    if is_modifier(input.key) || !(pressed || went_down_here) {
+        return FindKey::Nothing;
+    }
+    let ctrl = input.mods.contains(Mods::CTRL);
+    let alt = input.mods.contains(Mods::ALT) && option_as_alt;
+    match input.key {
+        Key::Escape if pressed => FindKey::Close,
+        Key::Escape => FindKey::Nothing,
+        Key::Enter | Key::NumpadEnter => FindKey::Step { older: !shift },
+        Key::ArrowUp => FindKey::Step { older: true },
+        Key::ArrowDown => FindKey::Step { older: false },
+        Key::Backspace => FindKey::Backspace,
+        Key::U if ctrl => FindKey::Clear,
+        _ if !ctrl && !alt && input.text.is_some() => FindKey::Type,
+        _ => FindKey::Nothing,
+    }
+}
+
+/// How many cells across there is room for a find bar in a terminal
+/// `tile_w` wide: all of it but the space the bar keeps from the
+/// terminal's edges (`inset`, each side) and inside its own (`pad`).
+/// There is no close button to stay clear of in a window of one session.
+pub fn find_room(tile_w: f32, cell_w: u32, inset: f32, pad: f32) -> usize {
+    let room = (tile_w - 2.0 * inset - 2.0 * pad) / cell_w.max(1) as f32;
+    room.max(0.0) as usize
+}
+
+/// The top-left corner of a find bar of the given size: in the top right
+/// of the terminal, whose own corner and size are given, and under
+/// whatever is said across its top (`said` high: that a session is billed
+/// per token, say). In a narrow window the bar is nearly as wide as the
+/// terminal, and would hide all of that.
+pub fn find_corner(
+    origin: (f32, f32),
+    tile: (f32, f32),
+    size: (f32, f32),
+    said: f32,
+    inset: f32,
+) -> (f32, f32) {
+    (
+        (origin.0 + tile.0 - inset - size.0).round(),
+        (origin.1 + said + inset).round(),
+    )
+}
+
+/// The part of the terminal a find bar lies over: so many rows at the
+/// top, from such a column on. A match gone to is brought out from under
+/// it. `first` is where the terminal's first cell is.
+pub fn find_covers(
+    corner: (f32, f32),
+    size: (f32, f32),
+    first: (f32, f32),
+    cell: (u32, u32),
+) -> (u16, u16) {
+    let rows = ((corner.1 + size.1 - first.1) / cell.1.max(1) as f32).ceil();
+    let from = ((corner.0 - first.0) / cell.0.max(1) as f32).floor();
+    (rows.max(0.0) as u16, from.max(0.0) as u16)
+}
+
+/// What the tag for a session's options says under the terminal of the
+/// session's own window, after the tag for the prompts, in `cols` cells
+/// of room there: nothing for a session that has none to change (a shell,
+/// one that has ended), and the key alone where the two tags with their
+/// words would not fit side by side.
+pub fn options_tag(cols: usize, offered: bool) -> &'static str {
+    match cols {
+        _ if !offered => "",
+        n if n >= 30 => " options ⌘I ",
+        n if n >= 20 => " ⌘I ",
+        _ => "",
+    }
+}
+
+/// What a panel keeps clear of the edges of a session's own window, in
+/// points, each side.
+const PANEL_MARGIN: f32 = 4.0;
+
+/// The factor a session's options are drawn at in its own window, and
+/// their top-left corner: at their own size wherever the window holds
+/// them (which the window as it first opens does), and shrunk to fit
+/// where it does not, as a panel is in a main window too small for it.
+/// They are never laid out narrower: what they say is in columns.
+pub fn options_fit(view: (f32, f32), size: (f32, f32), scale: f32) -> (f32, (f32, f32)) {
+    let margin = 2.0 * PANEL_MARGIN * scale;
+    let fit = ((view.0 - margin) / size.0.max(1.0))
+        .min((view.1 - margin) / size.1.max(1.0))
+        .clamp(0.05, 1.0);
+    (
+        fit,
+        (
+            ((view.0 - size.0 * fit) / 2.0).floor(),
+            ((view.1 - size.1 * fit) / 2.0).floor(),
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -1033,10 +1516,18 @@ mod tests {
         assert_eq!(cmd(Key::Digit1), KeyRoute::Show(0));
         assert_eq!(cmd(Key::Digit3), KeyRoute::Show(2));
         assert_eq!(cmd(Key::Digit9), KeyRoute::Show(8));
-        // Find is not in a session's own window yet, and a session's
-        // options are changed from the main one: those keys do nothing
-        // here, rather than act on whichever session the main window has.
-        for key in [Key::F, Key::G, Key::E, Key::I] {
+        // Find and the session's options are this window's own, for the
+        // session in it, and never the main window's.
+        assert_eq!(cmd(Key::F), KeyRoute::Find);
+        assert_eq!(cmd(Key::G), KeyRoute::FindAgain { older: true });
+        assert_eq!(
+            key_route(&press(Key::G, Mods::SUPER | Mods::SHIFT)),
+            KeyRoute::FindAgain { older: false }
+        );
+        assert_eq!(cmd(Key::E), KeyRoute::FindSelection);
+        assert_eq!(cmd(Key::I), KeyRoute::Options);
+        // A shortcut that means nothing anywhere means nothing here.
+        for key in [Key::B, Key::K, Key::L, Key::X, Key::Z] {
             assert_eq!(cmd(key), KeyRoute::Nothing, "{key:?}");
         }
         // No shortcut with Cmd is ever typing.
@@ -1583,34 +2074,37 @@ mod tests {
     }
 
     #[test]
-    fn the_button_that_pops_a_session_out_is_clear_of_the_tags_and_is_pressed_only_when_shown() {
-        // The close button sits on the window's top-right corner, and the
-        // tags are in the row over the window's top edge, ending beside
-        // it. Under the close button, the other is wholly below that
-        // edge, whatever the display.
-        for scale in [1.0_f32, 2.0, 3.0] {
-            let r = 11.0 * scale;
-            for corner in [(650.0_f32, 60.0_f32), (1290.0, 56.0), (2422.0, 112.0)] {
-                let (x, y) = button_center(corner, r, scale);
-                assert_eq!(x, corner.0);
-                // Its top is under the close button's bottom, which is
-                // under the window's top edge: no point of it is in the
-                // row of tags.
-                assert!(y - r > corner.1 + r, "{scale} {corner:?}");
-                // A press on the end of the last tag (left of the close
-                // button, in the row over the edge) is not on it.
-                for tag in [
-                    (corner.0 - 2.0 * r, corner.1 - 4.0 * scale),
-                    (corner.0 - r - 1.0, corner.1 - 1.0),
-                    (corner.0 - 3.0 * r, corner.1 - r),
-                ] {
-                    assert!(!button_takes(true, tag, (x, y), r), "{scale} {tag:?}");
-                }
-                // Shown, it takes a press on it; not shown, none.
-                assert!(button_takes(true, (x + r * 0.5, y - r * 0.5), (x, y), r));
-                assert!(!button_takes(false, (x, y), (x, y), r));
-                assert!(!button_takes(true, (x + r + 1.0, y), (x, y), r));
+    fn a_previews_buttons_are_pressed_only_when_shown_and_a_press_on_one_is_not_on_the_other() {
+        // Under the close button or beside it, at whatever size: a press
+        // anywhere on one of the two is never on the other.
+        for (size, scale) in [
+            ((156.0_f32, 100.0_f32), 1.0_f32),
+            ((312.0, 200.0), 2.0),
+            ((120.0, 78.0), 1.0),
+            ((71.0, 46.0), 1.0),
+            ((142.0, 92.0), 2.0),
+        ] {
+            let b = preview_buttons(size, scale);
+            let (r, close, other) = (b.radius, b.close.unwrap(), b.pop.unwrap());
+            for (dx, dy) in [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)] {
+                let on_close = (close.0 + dx, close.1 + dy);
+                assert!(button_takes(true, on_close, close, r));
+                assert!(!button_takes(true, on_close, other, r), "{size:?}");
+                let on_other = (other.0 + dx, other.1 + dy);
+                assert!(button_takes(true, on_other, other, r));
+                assert!(!button_takes(true, on_other, close, r), "{size:?}");
             }
+            // Shown, it takes a press on it; not shown, none: a click
+            // that arrives with the pointer finds no button.
+            assert!(button_takes(
+                true,
+                (other.0 + r * 0.5, other.1 - r * 0.5),
+                other,
+                r
+            ));
+            assert!(!button_takes(false, other, other, r));
+            assert!(!button_takes(false, close, close, r));
+            assert!(!button_takes(true, (other.0 + r + 1.0, other.1), other, r));
         }
     }
 
@@ -1673,5 +2167,577 @@ mod tests {
         assert_eq!(title_line(60, left, fixed, 0, &details).detail, None);
         // A short title is never cut for the sake of it.
         assert_eq!(title_line(30, 8, fixed, 0, &details).cut, None);
+    }
+
+    fn typed(key: Key, mods: Mods, text: &str) -> KeyInput {
+        KeyInput {
+            text: Some(text.to_owned()),
+            ..press(key, mods)
+        }
+    }
+
+    #[test]
+    fn what_is_typed_in_a_pop_out_goes_to_the_panel_then_the_find_bar_then_the_session() {
+        assert_eq!(front(false, false, false), Front::Session);
+        assert_eq!(front(false, false, true), Front::Find);
+        // A panel lies over the bar, and the bar is still there under it.
+        assert_eq!(front(false, true, true), Front::Options);
+        assert_eq!(front(true, false, true), Front::Picker);
+        assert_eq!(front(true, true, false), Front::Picker);
+        assert_eq!(front(false, true, false), Front::Options);
+    }
+
+    #[test]
+    fn nothing_typed_with_the_find_bar_open_in_a_pop_out_reaches_its_session() {
+        // Every key by itself is the bar's, whatever it is.
+        for key in LETTERS.into_iter().chain([
+            Key::Enter,
+            Key::Escape,
+            Key::Tab,
+            Key::Backspace,
+            Key::Digit1,
+            Key::ArrowUp,
+            Key::ArrowDown,
+        ]) {
+            for mods in [Mods::empty(), Mods::SHIFT, Mods::CTRL, Mods::ALT] {
+                for action in [KeyAction::Press, KeyAction::Repeat] {
+                    for here in [true, false] {
+                        let input = KeyInput {
+                            action,
+                            ..typed(key, mods, "x")
+                        };
+                        assert_ne!(find_key(&input, here, false), FindKey::Pass, "{key:?}");
+                    }
+                }
+            }
+        }
+        // A letter is looked for; with Control it is not, nor with Option
+        // where Option is Alt.
+        assert_eq!(
+            find_key(&typed(Key::A, Mods::empty(), "a"), true, false),
+            FindKey::Type
+        );
+        assert_eq!(
+            find_key(&typed(Key::A, Mods::SHIFT, "A"), true, false),
+            FindKey::Type
+        );
+        assert_eq!(
+            find_key(&typed(Key::A, Mods::CTRL, "a"), true, false),
+            FindKey::Nothing
+        );
+        assert_eq!(
+            find_key(&typed(Key::A, Mods::ALT, "å"), true, false),
+            FindKey::Type
+        );
+        assert_eq!(
+            find_key(&typed(Key::A, Mods::ALT, "å"), true, true),
+            FindKey::Nothing
+        );
+        // A key with no text types nothing.
+        assert_eq!(
+            find_key(&press(Key::Tab, Mods::empty()), true, false),
+            FindKey::Nothing
+        );
+        // A key held since before the bar was open is not typing in it,
+        // and the session does not hear it either.
+        let held = KeyInput {
+            action: KeyAction::Repeat,
+            ..typed(Key::A, Mods::empty(), "a")
+        };
+        assert_eq!(find_key(&held, false, false), FindKey::Nothing);
+        assert_eq!(find_key(&held, true, false), FindKey::Type);
+        // Let go, it is whoever heard it go down that hears it come up.
+        let up = KeyInput {
+            action: KeyAction::Release,
+            ..press(Key::A, Mods::empty())
+        };
+        assert_eq!(find_key(&up, false, false), FindKey::Pass);
+    }
+
+    #[test]
+    fn the_find_bars_own_keys_are_the_same_in_a_pop_out_as_in_the_main_window() {
+        let plain = |key| find_key(&press(key, Mods::empty()), true, false);
+        let cmd = |key| find_key(&press(key, Mods::SUPER), true, false);
+        assert_eq!(plain(Key::Escape), FindKey::Close);
+        assert_eq!(plain(Key::Enter), FindKey::Step { older: true });
+        assert_eq!(
+            find_key(&press(Key::Enter, Mods::SHIFT), true, false),
+            FindKey::Step { older: false }
+        );
+        assert_eq!(plain(Key::ArrowUp), FindKey::Step { older: true });
+        assert_eq!(plain(Key::ArrowDown), FindKey::Step { older: false });
+        assert_eq!(plain(Key::Backspace), FindKey::Backspace);
+        assert_eq!(
+            find_key(&press(Key::U, Mods::CTRL), true, false),
+            FindKey::Clear
+        );
+        assert_eq!(cmd(Key::G), FindKey::Step { older: true });
+        assert_eq!(
+            find_key(&press(Key::G, Mods::SUPER | Mods::SHIFT), true, false),
+            FindKey::Step { older: false }
+        );
+        assert_eq!(cmd(Key::F), FindKey::Select);
+        assert_eq!(cmd(Key::A), FindKey::Select);
+        assert_eq!(cmd(Key::E), FindKey::Selection);
+        assert_eq!(cmd(Key::Backspace), FindKey::Clear);
+        assert_eq!(cmd(Key::V), FindKey::Paste);
+        // Cmd+W closes the bar and not the window: the session stays out.
+        assert_eq!(cmd(Key::W), FindKey::Close);
+        // Escape held on after it closed the bar closes nothing more.
+        let again = KeyInput {
+            action: KeyAction::Repeat,
+            ..press(Key::Escape, Mods::empty())
+        };
+        assert_eq!(find_key(&again, true, false), FindKey::Nothing);
+        // Cmd+G held goes on from match to match; the others act once.
+        let hold = |key| {
+            find_key(
+                &KeyInput {
+                    action: KeyAction::Repeat,
+                    ..press(key, Mods::SUPER)
+                },
+                true,
+                false,
+            )
+        };
+        assert_eq!(hold(Key::G), FindKey::Step { older: true });
+        for key in [Key::F, Key::A, Key::E, Key::W, Key::V] {
+            assert_eq!(hold(key), FindKey::Nothing, "{key:?}");
+        }
+        // Every other shortcut does what it does with no bar open: the
+        // options, the picker, going back, the main window's own.
+        for key in [
+            Key::I,
+            Key::P,
+            Key::O,
+            Key::Q,
+            Key::C,
+            Key::N,
+            Key::T,
+            Key::J,
+            Key::Digit1,
+        ] {
+            assert_eq!(cmd(key), FindKey::Pass, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn the_find_bar_sits_in_the_top_right_of_a_pop_outs_terminal_and_fits_a_narrow_one() {
+        // A terminal 672 wide in cells of 8: all but the bar's own edges.
+        assert_eq!(find_room(672.0, 8, 6.0, 5.0), 81);
+        // The narrowest window there is still has room for some bar.
+        assert_eq!(find_room(352.0, 8, 6.0, 5.0), 41);
+        // And none at all is no room, not a wrapped number.
+        assert_eq!(find_room(10.0, 8, 6.0, 5.0), 0);
+        assert_eq!(find_room(672.0, 0, 6.0, 5.0), 650);
+        // Its right edge keeps the inset from the terminal's, its top
+        // from the terminal's top, whatever the size of either.
+        let corner = find_corner((14.0, 36.0), (672.0, 850.0), (378.0, 25.0), 0.0, 6.0);
+        assert_eq!(corner, (302.0, 42.0));
+        assert_eq!(corner.0 + 378.0 + 6.0, 14.0 + 672.0);
+        let narrow = find_corner((14.0, 36.0), (392.0, 550.0), (338.0, 25.0), 0.0, 6.0);
+        assert!(narrow.0 >= 14.0 && narrow.0 + 338.0 <= 14.0 + 392.0);
+        // Under a line said across the terminal's top, not over it.
+        let under = find_corner((14.0, 36.0), (392.0, 550.0), (338.0, 25.0), 15.0, 6.0);
+        assert_eq!(under, (narrow.0, narrow.1 + 15.0));
+    }
+
+    #[test]
+    fn a_match_under_the_find_bar_in_a_pop_out_is_known_to_be_covered() {
+        // The bar above: 25 high from 42, over cells of 8 by 15 that
+        // start at (19, 41). It covers the first two rows from the
+        // thirty-sixth column on.
+        assert_eq!(
+            find_covers((302.0, 42.0), (378.0, 25.0), (19.0, 41.0), (8, 15)),
+            (2, 35)
+        );
+        // A bar as wide as the terminal covers its rows from the start.
+        assert_eq!(
+            find_covers((10.0, 42.0), (680.0, 25.0), (19.0, 41.0), (8, 15)),
+            (2, 0)
+        );
+        // Cells of no size (no font yet) divide nothing by zero.
+        assert_eq!(
+            find_covers((302.0, 42.0), (378.0, 25.0), (19.0, 41.0), (0, 0)).1,
+            283
+        );
+    }
+
+    #[test]
+    fn a_close_button_ends_its_session_on_the_second_press_and_not_the_first() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let at = (100.0, 50.0);
+        let mut armed = Armed::default();
+        assert_eq!(armed.which(), None);
+        assert_eq!(armed.until(), None);
+        // The first press arms it, and it waits three seconds.
+        assert_eq!(armed.press(4, t, at), Pressed::Armed);
+        assert_eq!(armed.which(), Some(4));
+        assert_eq!(armed.until(), Some(t + ARMED_FOR));
+        // The second ends the session, and nothing is armed after it.
+        assert_eq!(armed.press(4, t + ms(900), at), Pressed::Ends);
+        assert_eq!(armed.which(), None);
+        // So a third press only arms again.
+        assert_eq!(armed.press(4, t + ms(1500), at), Pressed::Armed);
+        // A second press that is plainly meant, early and late.
+        for after in [600, 2900] {
+            let mut armed = Armed::default();
+            assert_eq!(armed.press(4, t, at), Pressed::Armed);
+            assert_eq!(armed.press(4, t + ms(after), at), Pressed::Ends, "{after}");
+        }
+    }
+
+    #[test]
+    fn a_flurry_of_clicks_on_a_close_button_is_one_decision_and_ends_nothing() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let at = (0.0, 0.0);
+        // Three quick clicks: the third is as hasty as the second.
+        let mut armed = Armed::default();
+        assert_eq!(armed.press(4, t, at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(170), at), Pressed::TooSoon);
+        assert_eq!(armed.press(4, t + ms(340), at), Pressed::TooSoon);
+        assert_eq!(armed.press(4, t + ms(510), at), Pressed::TooSoon);
+        assert_eq!(armed.which(), Some(4));
+        // A slow double click, as slow as the system lets one be.
+        for apart in [120, 360, 499] {
+            let mut armed = Armed::default();
+            assert_eq!(armed.press(4, t, at), Pressed::Armed);
+            assert_eq!(
+                armed.press(4, t + ms(apart), at),
+                Pressed::TooSoon,
+                "{apart}"
+            );
+            assert_eq!(armed.which(), Some(4));
+            // It is the hasty press that the next is measured from.
+            assert_eq!(armed.press(4, t + ms(apart + 300), at), Pressed::TooSoon);
+            assert_eq!(armed.press(4, t + ms(apart + 300 + 500), at), Pressed::Ends);
+        }
+        // A flurry buys no time: the button waits three seconds from the
+        // first press, however many came after.
+        let mut armed = Armed::default();
+        armed.press(4, t, at);
+        for n in 1..=7 {
+            assert_eq!(armed.press(4, t + ms(400 * n), at), Pressed::TooSoon, "{n}");
+            assert_eq!(armed.until(), Some(t + ARMED_FOR));
+        }
+        // Kept up past that, it arms the button afresh and still ends
+        // nothing: no click of it is ever a second decision.
+        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Armed);
+        assert_eq!(armed.until(), Some(t + ms(3200) + ARMED_FOR));
+        assert_eq!(armed.press(4, t + ms(3600), at), Pressed::TooSoon);
+        // And a pause after it, then a click, is a decision.
+        assert_eq!(armed.press(4, t + ms(4200), at), Pressed::Ends);
+    }
+
+    #[test]
+    fn an_armed_close_button_is_put_back_by_everything_but_a_second_press_on_it() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let at = (100.0, 50.0);
+        let arm = || {
+            let mut armed = Armed::default();
+            armed.press(4, t, at);
+            armed
+        };
+        // Time: after three seconds a press arms it afresh.
+        let mut armed = arm();
+        assert!(!armed.tend(t + ms(2999), Some((4, at))));
+        assert!(armed.tend(t + ARMED_FOR, Some((4, at))));
+        assert_eq!(armed.which(), None);
+        let mut armed = arm();
+        assert_eq!(armed.press(4, t + ms(3100), at), Pressed::Armed);
+        assert_eq!(armed.until(), Some(t + ms(3100) + ARMED_FOR));
+        // The pointer left its preview, or a panel opened over it: no
+        // close button is in the picture.
+        let mut armed = arm();
+        assert!(armed.tend(t + ms(500), None));
+        assert_eq!(armed.which(), None);
+        // Another session's button is shown: the pointer went to it.
+        let mut armed = arm();
+        assert!(armed.tend(t + ms(500), Some((5, (100.0, 120.0)))));
+        // The stack moved under the pointer: the same session's button,
+        // somewhere else; or another session's, in the very place.
+        let mut armed = arm();
+        assert!(armed.tend(t + ms(500), Some((4, (100.0, 80.0)))));
+        let mut armed = arm();
+        assert!(armed.tend(t + ms(500), Some((5, at))));
+        // A pixel's wobble in where it is drawn is not a move; nor is the
+        // pointer moving off the button, on the same preview.
+        let mut armed = arm();
+        assert!(!armed.tend(t + ms(500), Some((4, (101.0, 49.0)))));
+        assert_eq!(armed.which(), Some(4));
+        // A key, something typed, the keyboard gone elsewhere, the
+        // pointer out of the window.
+        let mut armed = arm();
+        assert!(armed.disarm());
+        assert!(!armed.disarm());
+        assert_eq!(armed.press(4, t + ms(900), at), Pressed::Armed);
+        // A press of the mouse anywhere else, or on another button.
+        let mut armed = arm();
+        assert!(armed.pressed_on(None));
+        assert_eq!(armed.which(), None);
+        let mut armed = arm();
+        assert!(armed.pressed_on(Some(5)));
+        let mut armed = arm();
+        assert!(!armed.pressed_on(Some(4)));
+        assert_eq!(armed.which(), Some(4));
+        // With nothing armed, none of these is anything.
+        let mut none = Armed::default();
+        assert!(!none.tend(t, None));
+        assert!(!none.pressed_on(None));
+        assert!(!none.disarm());
+    }
+
+    #[test]
+    fn arming_one_close_button_disarms_any_other() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut armed = Armed::default();
+        armed.press(4, t, (0.0, 0.0));
+        // A press on another arms that one: it is not a second press.
+        assert_eq!(armed.press(5, t + ms(600), (0.0, 70.0)), Pressed::Armed);
+        assert_eq!(armed.which(), Some(5));
+        // And the first is as it was: a press on it is a first press.
+        assert_eq!(armed.press(4, t + ms(1200), (0.0, 0.0)), Pressed::Armed);
+        assert_eq!(armed.which(), Some(4));
+    }
+
+    #[test]
+    fn a_previews_buttons_are_full_size_where_there_is_room_and_one_under_the_other() {
+        // A preview as the stack shows one in a wide window: the close
+        // button in the corner, the other under it, as large as they get.
+        for scale in [1.0_f32, 2.0] {
+            let size = (156.0 * scale, 100.0 * scale);
+            let b = preview_buttons(size, scale);
+            assert_eq!(b.radius, 11.0 * scale);
+            assert_eq!(b.close, Some((142.0 * scale, 14.0 * scale)));
+            assert_eq!(b.pop, Some((142.0 * scale, 39.0 * scale)));
+            assert!(!b.beside());
+            assert_eq!(
+                b.bounds(),
+                Some((131.0 * scale, 3.0 * scale, 22.0 * scale, 47.0 * scale))
+            );
+        }
+        // Lower than that, they are side by side, still full size: the
+        // close button outermost.
+        let b = preview_buttons((120.0, 78.0), 1.0);
+        assert_eq!(b.radius, 11.0);
+        assert_eq!(b.close, Some((106.0, 14.0)));
+        assert_eq!(b.pop, Some((81.0, 14.0)));
+        assert!(b.beside());
+    }
+
+    #[test]
+    fn a_small_previews_buttons_shrink_and_then_go_rather_than_take_it_over() {
+        // Two to a row in a full stack: both, smaller, side by side.
+        let b = preview_buttons((71.0, 46.0), 1.0);
+        assert_eq!(b.radius, 7.0);
+        assert_eq!(b.close, Some((61.0, 10.0)));
+        assert_eq!(b.pop, Some((44.0, 10.0)));
+        // Smaller still: no room for two that can be hit, so only the
+        // close button.
+        let b = preview_buttons((52.0, 37.0), 1.0);
+        assert_eq!((b.radius, b.pop), (8.0, None));
+        assert_eq!(b.close, Some((41.0, 11.0)));
+        assert_eq!(b.rects(), [Some((33.0, 3.0, 16.0, 16.0)), None]);
+        // Too small for that by the rule that keeps buttons to a
+        // preview's corner: the close button all the same, as small as
+        // it gets, in the corner with its gap. In a window split in two
+        // the previews of a full stack are like this, and each has to be
+        // closable with the mouse.
+        for size in [(40.0, 30.0), (24.0, 37.0), (26.0, 37.0), (18.0, 37.0)] {
+            let b = preview_buttons(size, 1.0);
+            assert_eq!((b.radius, b.pop), (7.0, None), "{size:?}");
+            assert_eq!(b.close, Some((size.0 - 10.0, 10.0)), "{size:?}");
+        }
+        let b = preview_buttons((36.0, 74.0), 2.0);
+        assert_eq!(b.rects(), [Some((2.0, 6.0, 28.0, 28.0)), None]);
+        // It is there on any preview that holds it: seventeen points
+        // each way. On a smaller one there is none; the keys remain.
+        assert!(preview_buttons((17.0, 17.0), 1.0).close.is_some());
+        for size in [(16.0, 37.0), (40.0, 16.0), (0.0, 0.0)] {
+            let b = preview_buttons(size, 1.0);
+            assert_eq!((b.close, b.pop, b.bounds()), (None, None, None));
+        }
+    }
+
+    #[test]
+    fn an_armed_close_buttons_words_overhang_a_narrow_preview_but_not_the_stack() {
+        // Over the middle of the preview, out past both its sides.
+        assert_eq!(note_left((48.0, 72.0), (34.0, 151.0), 46.0), 37.0);
+        // Against the side of the column where that would leave it.
+        assert_eq!(note_left((36.0, 60.0), (34.0, 151.0), 46.0), 34.0);
+        assert_eq!(note_left((126.0, 150.0), (34.0, 151.0), 46.0), 105.0);
+        // On a preview that holds them they are over its middle too.
+        assert_eq!(note_left((40.0, 100.0), (34.0, 151.0), 46.0), 47.0);
+    }
+
+    #[test]
+    fn a_press_held_on_a_close_button_counts_from_when_it_is_let_go() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let at = (0.0, 0.0);
+        let shown = Some((4, at));
+        // A click arms it. A second press goes down a second later and
+        // is held for two and a half: the button is put back under it,
+        // having waited its three seconds; and letting go then arms it
+        // afresh, for all of three seconds and not for a sliver of them.
+        let mut armed = Armed::default();
+        assert_eq!(armed.press(4, t, at), Pressed::Armed);
+        assert!(!armed.pressed_on(Some(4)));
+        assert!(!armed.tend(t + ms(2999), shown));
+        assert!(armed.tend(t + ms(3000), shown));
+        assert_eq!(armed.press(4, t + ms(3500), at), Pressed::Armed);
+        assert_eq!(armed.until(), Some(t + ms(3500) + ARMED_FOR));
+        // So a click right after it ends nothing, and the button waits.
+        assert_eq!(armed.press(4, t + ms(3650), at), Pressed::TooSoon);
+        assert!(!armed.tend(t + ms(6400), shown));
+        assert!(armed.tend(t + ms(6500), shown));
+        // A first press held for more than three seconds: armed when it
+        // is let go, and still armed in the picture drawn then.
+        let mut armed = Armed::default();
+        assert!(!armed.tend(t + ms(3200), None));
+        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Armed);
+        assert!(!armed.tend(t + ms(3200), shown));
+        assert!(!armed.tend(t + ms(6199), shown));
+        assert_eq!(armed.until(), Some(t + ms(3200) + ARMED_FOR));
+        // A first press held for two seconds, then a click 300 ms after
+        // letting go: the hold was no pause, and nothing ends.
+        let mut armed = Armed::default();
+        assert_eq!(armed.press(4, t + ms(2000), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(2300), at), Pressed::TooSoon);
+        assert_eq!(armed.which(), Some(4));
+        // And the pause after that is measured from the click let go
+        // last, as in any flurry.
+        assert_eq!(armed.press(4, t + ms(2700), at), Pressed::TooSoon);
+        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Ends);
+    }
+
+    #[test]
+    fn two_buttons_keep_to_a_previews_corner_and_the_close_button_alone_to_the_preview() {
+        for scale in [1.0_f32, 2.0, 3.0] {
+            let gap = BUTTON_GAP * scale;
+            let least = BUTTON_LEAST * scale;
+            // (A quarter of a pixel's leave on each button: see the rule.)
+            let slack = 1.0;
+            for w in (8..400).step_by(3).map(|w| w as f32 * scale) {
+                for h in (8..260).step_by(3).map(|h| h as f32 * scale) {
+                    let b = preview_buttons((w, h), scale);
+                    // The least a preview is that holds the close button
+                    // and its gap from the top and the right edge.
+                    let holds = w.min(h) + 0.25 >= gap + 2.0 * least;
+                    let Some((x, y, bw, bh)) = b.bounds() else {
+                        // None at all only where not even that fits.
+                        assert_eq!((b.close, b.pop), (None, None));
+                        assert!(!holds, "{w}x{h}");
+                        continue;
+                    };
+                    assert!(holds, "{w}x{h}");
+                    assert!(b.radius >= least, "{w}x{h}");
+                    assert!(b.radius <= BUTTON_RADIUS * scale, "{w}x{h}");
+                    // In the top-right corner, the gap kept from the top
+                    // and the right edge; and the close button is never
+                    // the one left out.
+                    assert_eq!((x + bw, y), (w - gap, gap), "{w}x{h}");
+                    assert!(b.close.is_some(), "{w}x{h}");
+                    let squares = b.rects().into_iter().flatten().count() as f32;
+                    let covered = squares * (2.0 * b.radius).powi(2);
+                    let quarter = x >= w / 2.0 - slack && y + bh <= h / 2.0 + slack;
+                    let third = covered <= w * h / 3.0 + 4.0 * b.radius + 1.0;
+                    if let (Some(close), Some(pop)) = (b.close, b.pop) {
+                        // Two: in the preview's top-right quarter, their
+                        // squares no more than a third of it, apart by
+                        // the gap.
+                        assert!(quarter && third, "{w}x{h}");
+                        let apart = (close.0 - pop.0).abs().max((close.1 - pop.1).abs());
+                        assert_eq!(apart, 2.0 * b.radius + gap, "{w}x{h}");
+                    } else if !(quarter && third) {
+                        // The close button alone, where it cannot keep
+                        // to that: the least there is, wholly inside the
+                        // preview, whatever share of it that is (at the
+                        // very most 14 points square of 17, two thirds;
+                        // of a preview 37 points high, a third).
+                        assert_eq!(b.radius, least, "{w}x{h}");
+                        assert!(x >= -0.25 && y + bh <= h + 0.25, "{w}x{h}");
+                        assert!(covered <= w * h * 0.68 + slack, "{w}x{h}");
+                        if h >= 37.0 * scale {
+                            assert!(covered <= w * h / 3.0 + slack, "{w}x{h}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_armed_close_button_asks_in_words_where_there_is_room_for_them() {
+        assert_eq!(armed_words(40), " close? ");
+        assert_eq!(armed_words(8), " close? ");
+        // A small preview: the word, with nothing round it.
+        assert_eq!(armed_words(7), "close?");
+        assert_eq!(armed_words(6), "close?");
+        assert_eq!(armed_words(5), " ? ");
+        assert_eq!(armed_words(3), " ? ");
+        assert_eq!(armed_words(2), "");
+        assert_eq!(armed_words(0), "");
+        // Whatever it says fits in the room it was given.
+        for cols in 0..40 {
+            assert!(armed_words(cols).chars().count() <= cols, "{cols}");
+        }
+    }
+
+    #[test]
+    fn the_first_click_on_the_preview_of_a_session_that_is_out_only_brings_the_keyboard() {
+        // It arrived with the pointer, the main window having heard
+        // nothing of it while the session's own had the keyboard: the
+        // session's window is not brought forward again.
+        assert!(click_waits(true, false));
+        // The preview seen under the pointer, buttons and all: a click
+        // on it shows the session, as ever.
+        assert!(!click_waits(true, true));
+        // A session in the main window is shown by any click.
+        assert!(!click_waits(false, false));
+        assert!(!click_waits(false, true));
+    }
+
+    #[test]
+    fn the_tag_for_a_sessions_options_is_there_only_for_a_session_that_has_some() {
+        assert_eq!(options_tag(80, true), " options ⌘I ");
+        assert_eq!(options_tag(30, true), " options ⌘I ");
+        // Beside " prompts ⌘P " there is room for the key alone.
+        assert_eq!(options_tag(29, true), " ⌘I ");
+        assert_eq!(options_tag(20, true), " ⌘I ");
+        assert_eq!(options_tag(19, true), "");
+        // A shell has no options, however wide its window.
+        for cols in [0, 19, 20, 30, 200] {
+            assert_eq!(options_tag(cols, false), "");
+        }
+    }
+
+    #[test]
+    fn a_sessions_options_are_full_size_in_the_window_as_it_opens_and_shrink_in_a_narrow_one() {
+        // 84 cells of 8 and the panel's own edges, in the window as it
+        // first opens and in one a little narrower: nothing is shrunk.
+        let size = (692.0, 420.0);
+        let (fit, at) = options_fit((FIRST_SIZE.0 as f32, FIRST_SIZE.1 as f32), size, 1.0);
+        assert_eq!(fit, 1.0);
+        assert_eq!(at, (14.0, 220.0));
+        assert_eq!(options_fit((700.0, 900.0), size, 1.0).0, 1.0);
+        // In a narrow window it is shrunk until it is inside, and stays
+        // in the middle.
+        let (fit, at) = options_fit((420.0, 600.0), size, 1.0);
+        assert!(fit < 1.0 && fit > 0.55, "{fit}");
+        assert!(at.0 >= 4.0 && at.0 + size.0 * fit <= 416.5, "{at:?}");
+        assert!(at.1 > 0.0 && at.1 + size.1 * fit < 600.0);
+        // A low window shrinks it by its height.
+        let (fit, _) = options_fit((720.0, 260.0), size, 1.0);
+        assert!((fit - 252.0 / 420.0).abs() < 1e-6);
+        // On a display of double scale the same holds in its pixels.
+        assert_eq!(options_fit((1400.0, 1800.0), (1384.0, 840.0), 2.0).0, 1.0);
+        // And a window of no size at all gives a factor that can be
+        // drawn with.
+        assert!(options_fit((0.0, 0.0), size, 1.0).0 > 0.0);
     }
 }

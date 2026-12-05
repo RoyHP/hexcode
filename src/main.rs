@@ -120,6 +120,7 @@ Testing (no window):
   --claude-bin PATH    Run PATH instead of claude
   --do STEP            wait:MS | text:S | paste:S | find:S |
                        key:SPEC[:repeat|:release] | click:X,Y |
+                       rclick:X,Y (the right button) |
                        move:X,Y | drag:X1,Y1,X2,Y2 | press[:X,Y] | release | mods:SPEC |
                        scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |

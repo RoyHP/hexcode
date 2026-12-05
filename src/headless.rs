@@ -427,7 +427,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             )?,
             "text" => workspace.text_in(aim, arg),
             "paste" => workspace.paste_in(aim, arg),
-            "find" => workspace.find(arg),
+            "find" => workspace.find_in(aim, arg),
             "key" => {
                 let input = parse_key(arg)?;
                 windows.heard(aim, input.mods);
@@ -704,7 +704,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (rc and skip are on or off; mode, model, effort and
             // autocompact take a value the row offers, or default), and
             // options:go presses its button.
-            "options" => workspace.session_options_command(arg)?,
+            "options" => workspace.session_options_command_in(aim, arg)?,
             // update:ready has an update downloaded and waiting to go in,
             // as far as the app can tell (nothing is downloaded and
             // nothing is ever put in), and update:click is the user
@@ -861,14 +861,20 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // pointer's move to the place and the press, with no picture
             // drawn between the two, then the release. (So nothing that
             // only appears when the pointer comes near can be pressed by
-            // it: for that, move there, wait, and click.)
-            "click" => {
+            // it: for that, move there, wait, and click.) rclick is the
+            // same with the right button.
+            "click" | "rclick" => {
                 let (x, y) = arg
                     .split_once(',')
-                    .ok_or_else(|| anyhow!("click:<x>,<y>"))?;
+                    .ok_or_else(|| anyhow!("{verb}:<x>,<y>"))?;
+                let button = if verb == "rclick" {
+                    MouseButton::Right
+                } else {
+                    MouseButton::Left
+                };
                 workspace.mouse_move_in(aim, x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
-                workspace.mouse_button_in(aim, MouseButton::Left, true);
-                workspace.mouse_button_in(aim, MouseButton::Left, false);
+                workspace.mouse_button_in(aim, button, true);
+                workspace.mouse_button_in(aim, button, false);
             }
             // press and release work the left button where the pointer is;
             // mods:shift+cmd holds modifiers down for what follows (mods:

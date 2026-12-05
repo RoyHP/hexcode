@@ -23,13 +23,21 @@
 //! the top in the colour of its status, the session's label in the title
 //! bar's row, the tag for the prompts under it, and over it whatever the
 //! main window would lay over it (the sign of no connection, what holds
-//! typing back, the prompt picker). None of the winter things, and no pet.
+//! typing back, the prompt picker, the session's options: `options`).
+//! The find bar is there too, in the terminal's top right (`find`). None
+//! of the winter things, and no pet.
 //!
 //! The pointer, the keyboard, what is selected and what is held are kept
 //! for each window apart: a press in one is never finished in another.
 
 use super::*;
 use crate::popout::{self, Bar, KeyRoute, Order, Place, Seats, Stop, Win};
+
+mod buttons;
+mod find;
+mod options;
+
+use find::PopFind;
 
 /// How much the preview of a session that is in a window of its own is
 /// set back in the stack.
@@ -44,11 +52,15 @@ const EDGE: (f32, f32) = (0.34, 0.13);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PopHover {
     None,
-    /// The tag under the terminal that opens the prompts.
+    /// The tag under the terminal that opens the prompts, and the one
+    /// after it that opens the session's options.
     Tag,
+    OptionsTag,
     /// What holds typing back, and the button in it.
     Guard,
     GuardButton,
+    /// The find bar: its field or one of its buttons.
+    Find(search::Part),
 }
 
 /// Some words and what they are written on: how that is drawn, the words,
@@ -104,6 +116,14 @@ pub(super) struct PopOut {
     guard_button: TileGpu,
     /// The prompt picker, while it is open here, and its picture.
     prompts: Option<Picker>,
+    /// The session's options, while they are open here. They are drawn
+    /// in the picker's picture: only one of the two is ever open.
+    options: Option<SessionOptions>,
+    options_tag: Option<Label>,
+    /// The find bar, while it is open here, and the keys that went down
+    /// in it.
+    find: Option<PopFind>,
+    find_held: Vec<Key>,
     panel: Option<LauncherGpu>,
     panel_dirty: bool,
     backdrop: TileGpu,
@@ -144,16 +164,22 @@ pub(super) struct Pops {
     list: Vec<PopOut>,
     /// What is asked of whoever keeps the windows, in the order asked.
     orders: Vec<Order>,
-    /// The button under a full-size window's close button that pops its
-    /// session out; and the session on whose window it was drawn in the
-    /// main window's last picture, if it was drawn at all.
+    /// The button under a preview's close button that pops its session
+    /// out, or brings it back. It is drawn whenever that close button is.
     button: TileGpu,
-    button_drawn: std::cell::Cell<Option<SessionId>>,
-    /// The session whose close button was drawn in the main window's
-    /// last picture, and whether on its window (or on its preview in the
-    /// stack): like the button above, it shows only under the pointer,
-    /// and takes a press only once it has been seen.
-    close_drawn: std::cell::Cell<Option<(SessionId, bool)>>,
+    /// The close button that waits for its second press, what it says
+    /// beside itself (and the glyphs that was drawn from), and the button
+    /// of a session the mouse went down on and has not yet been let go.
+    armed: popout::Armed,
+    armed_note: Option<(Label, u64)>,
+    pressed: Option<Hover>,
+    /// The session whose preview was drawn with the pointer on it in the
+    /// main window's last picture, its buttons with it: they show only
+    /// under the pointer, and take a press only once they have been seen.
+    seen: std::cell::Cell<Option<SessionId>>,
+    /// The preview of a session that is out, pressed before it was seen
+    /// so: letting go there does nothing (see `popout::click_waits`).
+    cold: Option<SessionId>,
     /// Something done in a session's own window changed what the main
     /// window shows.
     main_stale: bool,
@@ -193,8 +219,11 @@ impl Pops {
             list: Vec::new(),
             orders: Vec::new(),
             button: scene.create_button(gpu),
-            button_drawn: std::cell::Cell::new(None),
-            close_drawn: std::cell::Cell::new(None),
+            armed: popout::Armed::default(),
+            armed_note: None,
+            pressed: None,
+            seen: std::cell::Cell::new(None),
+            cold: None,
             main_stale: false,
             faces_stale: false,
             held: popout::Held::default(),
@@ -329,40 +358,16 @@ impl Pops {
         self.left_at.map(|at| at.elapsed())
     }
 
-    /// The main window's picture is being put together: the button is
-    /// not in it yet.
+    /// The main window's picture is being put together: no preview is
+    /// in it yet with the pointer on it.
     pub(super) fn button_begins(&self) {
-        self.button_drawn.set(None);
-        self.close_drawn.set(None);
-    }
-
-    /// A close button is in the main window's picture: this session's,
-    /// on its window (`pane`) or on its preview in the stack.
-    pub(super) fn close_drawn_on(&self, id: SessionId, pane: bool) {
-        self.close_drawn.set(Some((id, pane)));
-    }
-
-    /// Whether that close button was drawn in the picture now on screen.
-    pub(super) fn close_drawn(&self, id: SessionId, pane: bool) -> bool {
-        self.close_drawn.get() == Some((id, pane))
-    }
-
-    /// The session whose preview had its close button drawn there.
-    pub(super) fn close_drawn_in_stack(&self) -> Option<SessionId> {
-        self.close_drawn
-            .get()
-            .and_then(|(id, pane)| (!pane).then_some(id))
-    }
-
-    /// The button is in the main window's picture, on this session's
-    /// window.
-    pub(super) fn button_drawn_on(&self, id: SessionId) {
-        self.button_drawn.set(Some(id));
+        self.seen.set(None);
     }
 
     /// The fonts the windows draw with are out of date.
     pub(super) fn refont(&mut self) {
         self.away = None;
+        self.armed_note = None;
         for pop in &mut self.list {
             pop.refont = true;
             pop.redraw = true;
@@ -556,15 +561,14 @@ fn cut_title(text: &mut LabelText, cells: usize) {
 /// The session a file dropped on the main window is for, from what is
 /// under the point it was dropped at: the session whose window, preview
 /// or buttons that is; None where it is on none of those, and the
-/// session with the keyboard takes it. (A window's buttons are part of
-/// the window: a file let go over one of them was aimed at the window.)
+/// session with the keyboard takes it. (A preview's buttons are part of
+/// the preview: a file let go over one of them was aimed at the preview.)
 pub(super) fn dropped_on(under: Option<Hover>) -> Option<SessionId> {
     match under? {
         Hover::Pane(id)
-        | Hover::PaneCorner(id)
-        | Hover::PaneClose(id)
-        | Hover::PanePop(id)
         | Hover::Stack(id)
+        | Hover::StackClose(id)
+        | Hover::StackPop(id)
         | Hover::Guard(id)
         | Hover::GuardButton(id) => Some(id),
         _ => None,
@@ -624,6 +628,10 @@ impl PopOut {
             guard_face: button(),
             guard_button: button(),
             prompts: None,
+            options: None,
+            options_tag: None,
+            find: None,
+            find_held: Vec::new(),
             panel: None,
             panel_dirty: false,
             backdrop: button(),
@@ -661,7 +669,11 @@ impl PopOut {
         self.unlinked_note = None;
         self.billing_note = None;
         self.guard_note = None;
+        self.options_tag = None;
         self.panel = None;
+        if let Some(find) = &mut self.find {
+            find.forget();
+        }
     }
 
     /// Lay the window out for the size it has now.
@@ -936,6 +948,36 @@ impl PopOut {
         ))
     }
 
+    /// Where the tag for the session's options goes: after the tag for
+    /// the prompts.
+    fn options_tag_params(&self) -> Option<(&Label, TileParams)> {
+        let tag = self.options_tag.as_ref()?;
+        let p = &self.place;
+        let size =
+            Vec2::new(tag.surface.width() as f32, tag.surface.height() as f32) * p.label_scale;
+        let (left, top) = p.origin();
+        let gap = 6.0 * self.scale;
+        let from = self.tag_params().map_or(left + gap, |(_, prompts)| {
+            prompts.center.x + prompts.size.x / 2.0 + gap
+        });
+        let center = Vec2::new(
+            from + size.x / 2.0,
+            top + p.tile.1 + p.label_gap + size.y / 2.0,
+        );
+        Some((
+            tag,
+            TileParams {
+                radius: 4.0 * self.scale,
+                dim: if self.hover == PopHover::OptionsTag {
+                    0.0
+                } else {
+                    0.3
+                },
+                ..TileParams::plain(center.round().extend(0.0), size)
+            },
+        ))
+    }
+
     /// What the tag says, in the room there is under the terminal.
     fn tag_text(&self) -> &'static str {
         match self
@@ -950,10 +992,19 @@ impl PopOut {
 
     /// What is under a point, buttons first.
     fn hover_at(&self, slot: &Slot, point: Vec2, guard_on: bool) -> PopHover {
+        // The find bar lies over the terminal and whatever is said there.
+        if let Some(part) = self.find_at(point) {
+            return PopHover::Find(part);
+        }
         if let Some((_, params)) = self.tag_params()
             && on_tile(point, &params)
         {
             return PopHover::Tag;
+        }
+        if let Some((_, params)) = self.options_tag_params()
+            && on_tile(point, &params)
+        {
+            return PopHover::OptionsTag;
         }
         if let Some((face, button, ..)) = self.guard_params(slot, guard_on, Instant::now()) {
             if on_tile(point, &button) {
@@ -972,7 +1023,7 @@ impl PopOut {
     /// Returns whether the link under the pointer changed.
     fn point_link(&mut self, slot: &mut Slot, fresh: bool) -> bool {
         let idle = self.mouse_inside
-            && self.prompts.is_none()
+            && !self.panel_up()
             && self.hover == PopHover::None
             && !self.selecting
             && !self.captured;
@@ -1025,7 +1076,7 @@ impl PopOut {
         guard_on: bool,
         links_out: &mut Vec<String>,
     ) -> bool {
-        if self.prompts.is_some() {
+        if self.panel_up() {
             self.clicks.cancel();
             return true;
         }
@@ -1110,10 +1161,7 @@ impl PopOut {
     /// and the second of a double click there.
     fn title_pressed(&mut self) -> bool {
         let at = self.mouse;
-        let empty = match &self.prompts {
-            Some(_) => self.panel_cell(at).is_none(),
-            None => true,
-        };
+        let empty = !self.panel_up() || self.panel_cell(at).is_none();
         if !(empty && self.mouse_inside && (0.0..self.top_inset).contains(&at.y)) {
             self.title_press = None;
             return false;
@@ -1165,11 +1213,15 @@ impl PopOut {
     /// the factor it is shrunk by when the window is too small even for
     /// the least it can be laid out in.
     fn panel_geometry(&self) -> Option<(Grid, Vec2, f32)> {
-        let panel = self.prompts.as_ref()?;
+        let (cols, rows) = match (&self.prompts, &self.options) {
+            (Some(panel), _) => (panel.cols(), panel.rows()),
+            (None, Some(panel)) => (session_options::COLS, panel.rows()),
+            (None, None) => return None,
+        };
         let cell = self.term.cell_metrics();
         let grid = Grid {
-            cols: panel.cols(),
-            rows: panel.rows(),
+            cols,
+            rows,
             cell_w: cell.width,
             cell_h: cell.height,
             pad: (10.0 * self.scale).round() as u32,
@@ -1180,6 +1232,12 @@ impl PopOut {
             (u32::from(grid.rows) * grid.cell_h + 2 * grid.pad) as f32,
         );
         let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        // The options are laid out at one width, and take all the window
+        // has for them rather than be shrunk in one that holds them.
+        if self.prompts.is_none() {
+            let (fit, origin) = popout::options_fit(view.into(), size.into(), self.scale);
+            return Some((grid, origin.into(), fit));
+        }
         let fit = (view * 0.94 / size).min_element().min(1.0);
         let origin = ((view - size * fit) / 2.0).floor();
         Some((grid, origin, fit))
@@ -1224,6 +1282,9 @@ impl PopOut {
         if let (Some(picker), Some(panel)) = (&mut self.prompts, &mut self.panel) {
             self.term
                 .draw(gpu, encoder, &mut panel.surface, picker.frame());
+        } else if let (Some(options), Some(panel)) = (&mut self.options, &mut self.panel) {
+            self.term
+                .draw(gpu, encoder, &mut panel.surface, options.frame());
         }
     }
 
@@ -1331,6 +1392,23 @@ impl PopOut {
                 scene,
                 encoder,
                 &tag,
+                LABEL_COLOR,
+                Some(TAG_FACE),
+            ));
+        }
+        // The tag for the session's options after it, for a session that
+        // has some to change.
+        let said = popout::options_tag(p.label_cols(p.tile.0, cell), Workspace::has_options(slot))
+            .to_owned();
+        if said.is_empty() {
+            self.options_tag = None;
+        } else if self.options_tag.as_ref().is_none_or(|l| l.text != said) {
+            self.options_tag = Some(chip_label(
+                &mut self.term,
+                gpu,
+                scene,
+                encoder,
+                &said,
                 LABEL_COLOR,
                 Some(TAG_FACE),
             ));
@@ -1549,6 +1627,8 @@ impl PopOut {
         };
         if self.surface.has_content() {
             tiles.push((&self.tile, window));
+            // What was found is lit over the terminal.
+            tiles.extend(self.find_marks(&window));
         }
         if let Some(note) = &self.link_note {
             let size = Vec2::new(note.surface.width() as f32, note.surface.height() as f32)
@@ -1626,6 +1706,10 @@ impl PopOut {
         if let Some((tag, params)) = self.tag_params() {
             tiles.push((&tag.tile, params));
         }
+        if let Some((tag, params)) = self.options_tag_params() {
+            tiles.push((&tag.tile, params));
+        }
+        tiles.extend(self.find_params());
         tiles.extend(self.panel_tiles().into_iter().flatten());
         tiles
     }
@@ -1690,12 +1774,20 @@ impl PopOut {
         }
         // Text moves under a still pointer: another link, or none, may
         // be under it now.
-        self.hover = if self.mouse_inside && self.prompts.is_none() {
+        self.hover = if self.mouse_inside && !self.panel_up() {
             self.hover_at(slot, self.mouse, ctx.guard_on)
         } else {
             PopHover::None
         };
         self.point_link(slot, false);
+
+        // What is being looked for is looked for again in what has been
+        // printed since, now or in a moment.
+        if self.find.is_some()
+            && let Some(at) = slot.session.search_tick(now)
+        {
+            sooner(at);
+        }
 
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let atlas_before = self.term.atlas_generation();
@@ -1722,6 +1814,7 @@ impl PopOut {
                 }
             }
         }
+        self.draw_find(slot, gpu, scene, &mut encoder);
         self.draw_labels(slot, gpu, scene, &mut encoder, &ctx);
         self.draw_panel(gpu, scene, &mut encoder);
         if self.term.atlas_generation() != atlas_before {
@@ -1736,6 +1829,7 @@ impl PopOut {
             // not without them. (Should that move the glyphs once more,
             // they wait for the next frame after all.)
             let moved = self.term.atlas_generation();
+            self.draw_find(slot, gpu, scene, &mut encoder);
             self.draw_labels(slot, gpu, scene, &mut encoder, &ctx);
             self.draw_panel(gpu, scene, &mut encoder);
             if self.term.atlas_generation() != moved {
@@ -1814,6 +1908,7 @@ impl Workspace {
         let Some(pop) = self.pops.close(id) else {
             return;
         };
+        self.pop_find_left(&pop);
         if pop.focused {
             self.keyboard_to_main();
         }
@@ -2001,6 +2096,7 @@ impl Workspace {
         let Some(pop) = self.pops.close(id) else {
             return false;
         };
+        self.pop_find_left(&pop);
         self.let_go(&pop);
         self.restore_picture(id);
         let back = popout::comes_back(pop.focused, self.active.is_some());
@@ -2055,6 +2151,7 @@ impl Workspace {
         let Some(pop) = self.pops.close(id) else {
             return;
         };
+        self.pop_find_left(&pop);
         self.let_go(&pop);
         self.restore_picture(id);
         self.show_back(id);
@@ -2281,53 +2378,6 @@ impl Workspace {
         ))
     }
 
-    /// Centre of the button that pops a full-size window's session out:
-    /// under its close button, clear of the tags over the window.
-    pub(super) fn pop_center(&self, slot: &Slot, pose: Pose) -> Vec2 {
-        let close = self.close_center(slot, pose, true);
-        popout::button_center(close.into(), self.badge_radius(), self.scale).into()
-    }
-
-    /// Whether a press at `point` is on that button of the window `id`
-    /// is the session of: only if the button was drawn there in the
-    /// picture now on screen (see `popout::button_takes`).
-    pub(super) fn pop_button_at(
-        &self,
-        id: SessionId,
-        slot: &Slot,
-        pose: Pose,
-        point: Vec2,
-    ) -> bool {
-        popout::button_takes(
-            self.pops.button_drawn.get() == Some(id),
-            point.into(),
-            self.pop_center(slot, pose).into(),
-            self.badge_radius(),
-        )
-    }
-
-    /// How that button is drawn; `pointed`, with the pointer on it.
-    pub(super) fn pop_button_params(&self, slot: &Slot, pose: Pose, pointed: bool) -> TileParams {
-        let r = self.badge_radius();
-        TileParams {
-            radius: r,
-            border_color: [1.0, 1.0, 1.0, 0.28],
-            border_width: self.scale.max(1.0),
-            glow_radius: 8.0 * self.scale,
-            shadow: 0.8,
-            icon: Icon::PopOut,
-            fill: if pointed {
-                [0.24, 0.42, 0.78, 1.0]
-            } else {
-                [0.20, 0.22, 0.27, 0.96]
-            },
-            ..TileParams::plain(
-                self.pop_center(slot, pose).extend(0.0),
-                Vec2::splat(r * 2.0),
-            )
-        }
-    }
-
     /// The size of a session's own window changed, or it is on a display
     /// with another scale.
     pub fn set_popout_viewport(
@@ -2512,6 +2562,23 @@ impl Workspace {
                 _ => return KeyOutcome::Handled,
             }
         }
+        // A key that went down in the find bar: letting it go is no news
+        // to anyone, and held on after the bar has closed (Escape, which
+        // interrupts Claude; Enter) it types nothing.
+        if let Some(held) = pop.find_held.iter().position(|key| *key == input.key) {
+            match input.action {
+                // Down again: it came up while nobody was looking.
+                KeyAction::Press => {
+                    pop.find_held.swap_remove(held);
+                }
+                KeyAction::Release => {
+                    pop.find_held.swap_remove(held);
+                    return KeyOutcome::Handled;
+                }
+                _ if pop.find.is_none() => return KeyOutcome::Handled,
+                _ => {}
+            }
+        }
         if let Some(picker) = &mut pop.prompts {
             // The picker takes the keyboard while it is open.
             self.last_key = (input.action == KeyAction::Press)
@@ -2540,6 +2607,22 @@ impl Workspace {
             }
             return KeyOutcome::Handled;
         }
+        let (options, find) = (pop.options.is_some(), pop.find.is_some());
+        match popout::front(false, options, find) {
+            popout::Front::Options => return self.pop_options_key(id, input),
+            popout::Front::Find => {
+                if let Some(outcome) = self.pop_find_key(id, input) {
+                    if input.action == KeyAction::Press
+                        && let Some(pop) = self.pops.get_mut(id)
+                        && !pop.find_held.contains(&input.key)
+                    {
+                        pop.find_held.push(input.key);
+                    }
+                    return outcome;
+                }
+            }
+            popout::Front::Picker | popout::Front::Session => {}
+        }
         match popout::key_route(input) {
             KeyRoute::Session => self.pop_session_key(id, input),
             KeyRoute::Quit => return KeyOutcome::Quit,
@@ -2559,6 +2642,12 @@ impl Workspace {
                 }
             }
             KeyRoute::Prompts => self.open_prompts_in(id),
+            KeyRoute::Find => self.pop_find_open(id),
+            KeyRoute::FindAgain { older } => self.pop_find_again(id, older),
+            KeyRoute::FindSelection => self.pop_find_selection(id),
+            KeyRoute::Options => {
+                self.open_options_in(id);
+            }
             KeyRoute::Accept => {
                 // (The rest of this key press is not for the session.)
                 if self.accept_guard(id)
@@ -2697,6 +2786,11 @@ impl Workspace {
             pop.panel_dirty |= changed;
             return changed;
         }
+        if let Some(panel) = &mut pop.options {
+            let changed = panel.hover(at);
+            pop.panel_dirty |= changed;
+            return changed;
+        }
         // A press kept back on a link: still a click, or by now a drag.
         let mut relinked = false;
         if pop.clicks.holding() {
@@ -2716,6 +2810,17 @@ impl Workspace {
                 slot.session.select_drag(local.x, local.y);
             }
             return true;
+        }
+        // Over the find bar the pointer is the bar's: the program under
+        // it hears nothing of it, and no link under it is pointed at.
+        if !pop.captured
+            && let Some(part) = pop.find_at(pop.mouse)
+        {
+            let hover = PopHover::Find(part);
+            let changed = hover != pop.hover;
+            pop.hover = hover;
+            let linked = pop.point_link(slot, false);
+            return changed || linked || relinked;
         }
         if let Some(local) = pop.term_point(pop.mouse, pop.captured) {
             // A held button travels with the motion, or programs see a
@@ -2779,6 +2884,13 @@ impl Workspace {
             }
             return;
         }
+        if pop.options.is_some() {
+            if pressed && button == MouseButton::Left {
+                pop.title_pressed();
+                self.pop_options_click(id);
+            }
+            return;
+        }
         if pressed {
             if button == MouseButton::Left {
                 // A press still kept back had its release go astray.
@@ -2791,6 +2903,10 @@ impl Workspace {
                         self.open_prompts_in(id);
                         return;
                     }
+                    PopHover::OptionsTag => {
+                        self.open_options_in(id);
+                        return;
+                    }
                     PopHover::GuardButton => {
                         self.accept_guard(id);
                         return;
@@ -2798,6 +2914,15 @@ impl Workspace {
                     // A click beside the button, on what holds the typing
                     // back, is not one on what is under that.
                     PopHover::Guard => return,
+                    PopHover::Find(part) => {
+                        match part {
+                            search::Part::Field => {}
+                            search::Part::Older => self.pop_find_step(id, true),
+                            search::Part::Newer => self.pop_find_step(id, false),
+                            search::Part::Close => self.pop_find_close(id),
+                        }
+                        return;
+                    }
                     PopHover::None => {}
                 }
             }
@@ -2837,7 +2962,7 @@ impl Workspace {
         let Some((pop, slot)) = self.pop_parts(id) else {
             return;
         };
-        if pop.prompts.is_some() {
+        if pop.panel_up() {
             return;
         }
         let cell_h = pop.surface.grid().cell_h as f32;
@@ -2878,6 +3003,16 @@ impl Workspace {
             picker.text(text);
             pop.panel_dirty = true;
             return;
+        }
+        // The session's options take no typing. The find bar takes all
+        // of it: typed, pasted or composed, it is something to look for.
+        match popout::front(false, pop.options.is_some(), pop.find.is_some()) {
+            popout::Front::Options => return,
+            popout::Front::Find => {
+                self.pop_find_typed(id, text);
+                return;
+            }
+            popout::Front::Picker | popout::Front::Session => {}
         }
         if slot.exited {
             return;
@@ -2964,6 +3099,9 @@ impl Workspace {
                     if let Some(picker) = &mut pop.prompts {
                         pop.panel_dirty |= picker.hover(None);
                     }
+                    if let Some(panel) = &mut pop.options {
+                        pop.panel_dirty |= panel.hover(None);
+                    }
                     pop.redraw = true;
                 }
             }
@@ -3015,7 +3153,7 @@ impl Workspace {
         match win {
             Win::Main => self.drop_files(at, paths),
             Win::Pop(id) => {
-                let free = self.pops.get(id).is_some_and(|pop| pop.prompts.is_none());
+                let free = self.pops.get(id).is_some_and(|pop| !pop.panel_up());
                 if free && !paths.is_empty() {
                     self.drop_on(id, paths);
                     if let Some(pop) = self.pops.get_mut(id) {
@@ -3054,6 +3192,9 @@ impl Workspace {
                     pop.point_link(slot, false);
                     if let Some(picker) = &mut pop.prompts {
                         pop.panel_dirty |= picker.hover(None);
+                    }
+                    if let Some(panel) = &mut pop.options {
+                        pop.panel_dirty |= panel.hover(None);
                     }
                 }
                 slot.session.set_focused(focused);
@@ -3204,6 +3345,10 @@ impl Workspace {
                     let at = params.center / s;
                     line.push_str(&format!(" tag={:.0},{:.0}", at.x, at.y));
                 }
+                if let Some((_, params)) = pop.options_tag_params() {
+                    let at = params.center / s;
+                    line.push_str(&format!(" options_tag={:.0},{:.0}", at.x, at.y));
+                }
                 if let Some(slot) = self.slot(pop.session) {
                     let on = self.options.config.billing_guard;
                     if let Some((_, button, ..)) = pop.guard_params(slot, on, now) {
@@ -3236,11 +3381,36 @@ impl Workspace {
                 if pop.prompts.is_some() {
                     line.push_str(" prompt picker: open");
                 }
+                if pop.options.is_some() {
+                    line.push_str(" session options: open");
+                    if let Some((_, at, fit)) = pop.panel_geometry() {
+                        line.push_str(&format!(" at={:.0},{:.0} drawn at {fit:.2}", at.x / s, at.y / s));
+                    }
+                }
                 if let Some((info, drawn)) = pop.last {
                     let wake = info.deadline.map_or("none".to_owned(), |at| {
                         format!("{}ms", at.saturating_duration_since(drawn).as_millis())
                     });
                     line.push_str(&format!(" frame: animating={} wake={wake}", info.animating));
+                }
+                // The find bar and the options open in this window, as
+                // the main window's are described.
+                let mut more = Vec::new();
+                if let Some(slot) = self.slot(pop.session) {
+                    more.extend(pop.describe_find(slot));
+                }
+                if let Some(panel) = &pop.options {
+                    let id = pop.session;
+                    more.extend(
+                        panel
+                            .describe()
+                            .into_iter()
+                            .map(|said| format!("session {id}'s own window: {said}")),
+                    );
+                }
+                for said in more {
+                    line.push('\n');
+                    line.push_str(&said);
                 }
                 line
             })
@@ -3253,15 +3423,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_dropped_on_a_windows_buttons_is_for_that_windows_session() {
-        // On the window, by its corner, or on either of the buttons
-        // there: the session of that window, whichever has the keyboard.
+    fn a_file_dropped_on_a_previews_buttons_is_for_that_previews_session() {
+        // On a window or a preview, or on either of a preview's buttons:
+        // the session that is there, whichever has the keyboard.
         for under in [
             Hover::Pane(7),
-            Hover::PaneCorner(7),
-            Hover::PaneClose(7),
-            Hover::PanePop(7),
             Hover::Stack(7),
+            Hover::StackClose(7),
+            Hover::StackPop(7),
             Hover::Guard(7),
             Hover::GuardButton(7),
         ] {
