@@ -64,14 +64,19 @@ that.
   it and the size you left it.
 - **Finds past conversations.** Browse earlier conversations by project,
   search them, and resume one with Enter.
+- **Changes a session's options without losing it.** Cmd+I restarts a
+  session's Claude Code with another auto-compact window, model, effort,
+  permission mode or remote control, in the same place and on the same
+  conversation, on this Mac or another; a past conversation can be resumed
+  with options of its own too.
 - **Starts a session quickly.** Your favorites, recent folders, your
   repositories, paths completed as you type, and Claude Code's options
   (model, effort, permission mode, worktree, remote control, how full a
   conversation may get before it is compacted), remembered for next time.
   Click the star by a project to make it a favorite.
 - **Labels that say something.** Each session shows its title, how full its
-  context window is, its model and effort, and its cost when it is not
-  covered by your plan.
+  context is and of how large a window ("37% of 500k"), its model and
+  effort, and its cost when it is not covered by your plan.
 - **Says when a session is not on your plan.** A session that is not on
   your Claude plan says so where it cannot be missed, on its preview and
   above its terminal: one billed per token (an API key is in use, or the
@@ -94,9 +99,11 @@ that.
   turn it off.
 - **A little winter.** From November to January a few pixel flakes fall
   behind your sessions, now lighter and now heavier, with a snowstorm
-  once in a while; the pet wears a red hat; and once or twice an hour
-  something flies across the window. None of it ever covers what you are
-  reading for long, and "Snow" in the settings turns it off.
+  once in a while, and some of it settles until a small plow comes by;
+  the pet wears a red hat; and once or twice an hour something flies
+  across the window, and may leave something behind to click. None of it
+  ever covers what you are reading for long, and "Snow" in the settings
+  turns it off.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session. Eight come with the app to start from (interview me first,
   find the root cause, step back, show the evidence it works, have a
@@ -241,6 +248,7 @@ it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)
 | Cmd+D | One window, or two side by side |
 | Cmd+F | Find in the terminal and its scrollback |
 | Cmd+R | Past conversations |
+| Cmd+I | The session's options, to restart it with others |
 | Cmd+P | Saved prompts |
 | Cmd+M | Remote machines |
 | Cmd+, | Settings |

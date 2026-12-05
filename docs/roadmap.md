@@ -37,6 +37,8 @@ version it is meant for, not yet released), *done* (in the version named).
 | A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.6.1 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
 | A9 | A session not on the Claude plan cannot be missed | done, in 0.6.2 | A session billed per token (an API key, a cloud provider), on paid credits or not signed in says so above its terminal and on its preview. Typing into one billed per token is held back until you say to go on. |
 | A10 | What a session on another Mac copies is on this Mac's clipboard | built | Ask Claude Code on another Mac to copy something and it can be pasted here: what a command it runs there hands to `pbcopy` comes across, one way, and nothing else on that Mac is watched. The session's label says when it happens, and "Remote clipboard" in the settings turns it off. |
+| A11 | Change a session's options without losing it | done, in 0.7.1 | Cmd+I restarts the focused session's Claude Code with another auto-compact window, model, effort, permission mode or remote control, on the same conversation and in the same place; a past conversation can be resumed with options of its own. |
+| A12 | The size of the window beside how full it is | done, in 0.7.1 | A session's label says what its percentage is of ("37% of 500k"): exactly where it is known, as a marked estimate where it has to be worked out, and not at all until then. |
 
 ## Decided against
 

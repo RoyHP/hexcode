@@ -147,7 +147,17 @@ too. In the stack the folder is said once, in the project's heading, and
 each preview has its title under it (after the worktree's name, or `shell`,
 where that applies). Claude sessions also show a status line: how full the context window
 is (amber from 70%, red from 90%) and, above a full-size window, the model
-and effort. Two marks appear only when they apply:
+and effort. The percentage is of the session's auto-compact window, the
+point at which Claude Code compacts the conversation by itself, and where
+that window is known it is said too: "37% of 500k". It is known at once for
+a session started with a number for "Auto-compact" (see
+[Session options](#session-options)). For any other it is worked out from
+what Claude Code reports as the conversation grows, and said only once that
+pins it down: exactly when it is the model's whole window ("of 1M"), and
+otherwise as an estimate with a mark ("of ~960k"), which is within two
+percent. Until then the percentage stands alone. Where a label is short of
+room the effort goes first, then the model, then the window; under a
+preview the window is said only where the title keeps room. Two marks appear only when they apply:
 
 - **RC** in green while remote control is on, whether it was started with
   the session or switched on with `/remote-control`, and gone again when it
@@ -397,6 +407,60 @@ project there leads to its conversations. Of a large transcript only the
 two ends are read, so a long history lists at once. A conversation nobody
 named goes by the first thing asked in it, and a worktree's conversation is
 offered only while the worktree is still there to resume in.
+
+Enter resumes a conversation with the remembered options. Cmd+Return, or a
+click on "options" at the end of its row, opens its
+[session options](#session-options) first, to resume it with others.
+
+## Session options
+
+Claude Code takes its options when it starts: how full the conversation may
+get before it is compacted, the model, the effort, the permission mode,
+remote control. To change them for a conversation that is already going,
+it has to be started again with them, and that is what this panel does.
+Cmd+I, or the "options" tag above the active window, opens it for the
+focused Claude session (a shell has none), showing what that session was
+started with: remote control, skipping permission prompts, permission mode,
+model, effort and "Auto-compact". Change what you like and press
+**Restart**: Claude Code is ended in that session and started again with
+the new options, resuming the same conversation, in the same place, with
+the same title. What you choose is for that session only. It is remembered
+with the session, so it comes back that way next time, and what new
+sessions start with (the choices of the new-session panel) stays as it is.
+Arguments the panel has no row for are passed on as they were.
+
+A restart stops whatever Claude Code is doing. If the session is working,
+has subagents running or has a question open, the panel says so and the
+button reads **Stop and restart**. If nothing was changed the button does
+nothing. A session in which nothing has been asked yet has no conversation
+to resume and simply starts afresh. While it restarts, its label says so
+and what you type is not taken.
+
+The new program is never started before the old one has gone. On this Mac
+the old one is asked to end, and ended after five seconds if it has not;
+"gone" means the program itself, also where your shell starts it through a
+function of its own. On another Mac the app's helper there does the same
+and says when it is done. If that Mac cannot be reached to be asked, the
+restart is given up after half a minute, the session stays as it was, and
+its label says so. Once it has been asked, the restart is not given up: the
+label says it waits for that Mac, and it is finished when the Mac answers,
+however long that is. If you quit the app meanwhile, it is finished the
+next time the app starts. (To call it off, close the session with Cmd+W.)
+Whatever the program left running in its own process group that ignores
+being asked to end is ended with it after those five seconds, when a
+session is restarted or closed; what was started to outlive it, in a group
+or session of its own, is left alone. (A session on another Mac that was started before
+version 0.7.1 is looked after by the helper of that time, which cannot say
+when the program has gone: for those the app waits five seconds after
+asking. From their first restart on they have the new one.) If Claude Code
+cannot resume the conversation after all, the session stays on screen with
+what Claude Code said, its label says the restart failed, and the
+conversation is still among the
+[past conversations](#past-conversations).
+
+From the list of past conversations the same panel resumes one with options
+of your choosing: it starts from the remembered ones, and its button reads
+**Resume**. Escape goes back to the list.
 
 ## The terminal
 
@@ -716,8 +780,8 @@ copied a second time.
 
 ## Canned prompts
 
-Cmd+P (or the "prompts" tag above the active window) lists your saved
-prompts. Choosing one types it into the active session without pressing
+Cmd+P (or the "prompts" tag under the active window, below where you
+type) lists your saved prompts. Choosing one types it into the active session without pressing
 Enter, so it can be added to what you are already writing. Type to search;
 "+ new prompt" saves another.
 
@@ -761,6 +825,7 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+P | Canned prompts |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+R | Past conversations by project, to resume one |
+| Cmd+I | The focused session's options, to restart it with others (see [Session options](#session-options)) |
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
 | Cmd+C / Cmd+V | Copy the selection / paste |
 | Cmd+F | Find in the terminal (see [Search](#search)) |
@@ -886,9 +951,15 @@ file; see [Copying from a session on another Mac](#copying-from-a-session-on-ano
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and now and then a storm blows up for a few minutes: several times as many flakes, falling
 faster and leaning with the wind. They never cover text, and they stop while the window is covered or minimized (a
-storm that was on then is still on when the window is seen again). Once or twice an hour in those months, while
+storm that was on then is still on when the window is seen again). Some of it settles: a thin line along the tops
+of the full-size windows, and a bank along the bottom of the app's window, under the sessions, that is low after an
+ordinary fall, deeper after a storm, and melts over some minutes. It lies around the "prompts" tag there and never
+over it, nor over anything else that is read or clicked. After a storm a small plow drives along the bottom, once,
+and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
-can be seen just then and is large enough for it; a click where it is goes to what is under it. "Pet" turns the small pixel creature above the stack on and off, and
+can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
+three it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
+may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
