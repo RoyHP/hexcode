@@ -5,10 +5,13 @@
 //! nothing to keep but that. Flakes move in whole steps of one of their own
 //! pixels, a few times a second: they look drawn by hand, and cost little.
 //!
-//! How heavily it snows wanders, and now and then there is a storm. The
-//! weather is worked out too, from a seed and from how far it has snowed
-//! and nothing else: a storm comes so many seconds of fall along, not at a
-//! time of day. Whether a flake is there is settled once each time it
+//! How heavily it snows wanders, and storms come one after another: half
+//! an hour to fifty-five minutes apart, four to six minutes long, the first
+//! three to fifty-five minutes after the snow begins, by the clock on the
+//! wall while the snow falls in a window that can be seen. The weather is
+//! worked out too, from a seed and from how far it has snowed and nothing
+//! else: a storm comes so many seconds of fall along, not at a time of
+//! day. Whether a flake is there is settled once each time it
 //! comes round, above the window, by the weather as it was then: so as the
 //! weather changes, more of them come in from the top, fewer are followed
 //! by fewer, and none appears or goes in sight.
@@ -81,18 +84,24 @@ const HEAVY: f64 = 1.7;
 /// How long the fall takes to change, in seconds: it wanders two ways at
 /// once, quickly and slowly, which never come round together.
 const WANDER: [f64; 2] = [300.0, 780.0];
-/// A spell has one storm in it or none: how long one is, in seconds of an
-/// ordinary fall, and how many of them have a storm.
-const SPELL: f64 = 3600.0;
-const STORMS: f64 = 0.25;
+/// Storms come one after another, and these are in seconds by the clock on
+/// the wall, as long as it snows in a window that can be seen: how long it
+/// is from one storm's start to the next one's, at the least and at the
+/// most; how long one lasts, from its wind beginning to rise to its having
+/// dropped; and when the first comes after the snow begins.
+const BETWEEN: (f64, f64) = (1800.0, 3300.0);
+const LASTS: (f64, f64) = (240.0, 360.0);
+const FIRST: (f64, f64) = (180.0, 3300.0);
+/// How many storms are worked out together, as a run: a run takes the same
+/// seconds of fall every time, so which one a moment is in is a division.
+const RUN: usize = 8;
 /// A storm, in seconds of an ordinary fall (which it gets through faster
 /// than that): how long the flakes take to thicken and to thin, how long
-/// the wind takes to rise, how long the storm is at its height at the
-/// least and at the most, how long the wind keeps on over the thinning
-/// fall, and how long it takes to drop.
+/// the wind takes to rise, how long the wind keeps on over the thinning
+/// fall, and how long it takes to drop. How long it is at its height is
+/// whatever makes it last as long as it is to.
 const THICKEN: f64 = 20.0;
 const RISE: f64 = 50.0;
-const HEIGHT: (f64, f64) = (330.0, 630.0);
 const LINGER: f64 = 45.0;
 const DROP: f64 = 70.0;
 /// What a storm is at its height, at the least and at the most: how many
@@ -174,7 +183,7 @@ pub enum Stage {
 
 /// One storm: when it comes, in seconds of an ordinary fall, and what it
 /// is at its height.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Storm {
     /// When the flakes begin to thicken and the wind to rise.
     begins: f64,
@@ -200,26 +209,146 @@ fn eased(along: f64) -> f64 {
     along * along * along * (1.0 - along / 2.0)
 }
 
-impl Storm {
-    /// The storm of a spell, if it has one. All of it is within the spell.
-    fn of(seed: u64, spell: i64) -> Option<Storm> {
-        let roll = |salt: u64| roll(seed, spell, salt);
-        if roll(10) >= STORMS {
-            return None;
-        }
+/// How long the wind takes to rise (or to drop) by the clock on the wall,
+/// for each second of fall it takes, in a storm `speed` times as fast at
+/// its height: the snow's clock goes as fast as the flakes fall.
+fn ramp(speed: f64) -> f64 {
+    // (Simpson's rule: the wind rises smoothly, and this is near enough
+    // to the last hundredth of a second.)
+    const PARTS: usize = 24;
+    let slow = |part: usize| 1.0 / (1.0 + (speed - 1.0) * ease(part as f64 / PARTS as f64));
+    let weight = |part: usize| match part {
+        0 | PARTS => 1.0,
+        odd if odd % 2 == 1 => 4.0,
+        _ => 2.0,
+    };
+    (0..=PARTS)
+        .map(|part| slow(part) * weight(part))
+        .sum::<f64>()
+        / (3 * PARTS) as f64
+}
+
+/// How long a storm is at its height, in seconds of fall, for it to last
+/// so long by the clock on the wall at that speed; and how many seconds of
+/// fall more than that it takes in all.
+fn stretched(lasts: f64, speed: f64) -> (f64, f64) {
+    let height = speed * (lasts - (RISE + DROP) * ramp(speed)) - LINGER;
+    (height, RISE + height + LINGER + DROP - lasts)
+}
+
+/// How many seconds of fall a run of storms takes: as long as its storms
+/// and the time between them take on the clock on the wall, on the
+/// whole, and as much more as storms of the middling length and speed get
+/// through ahead of it.
+fn run_length() -> f64 {
+    let middle = |(least, most): (f64, f64)| (least + most) / 2.0;
+    let (_, gained) = stretched(middle(LASTS), middle(STORM_SPEED));
+    RUN as f64 * (middle(BETWEEN) + gained)
+}
+
+/// When a seed's first storm begins, in seconds of fall: before it the
+/// clock goes as the clock on the wall does.
+fn first(seed: u64) -> f64 {
+    FIRST.0 + (FIRST.1 - FIRST.0) * roll(seed, 0, 19)
+}
+
+/// A seed's storms from the `RUN` times `run`th on, worked out together.
+/// What each storm is and how long it lasts is its own chance. How long
+/// it is from its start to the next one's, by the clock on the wall, is
+/// spread evenly over `BETWEEN`: the run's storms between them take each
+/// of so many equal parts of it once, in an order and at a place within
+/// the part that chance says, and are then moved a little, all the same
+/// way, so that the run ends where the next begins: on the whole by half
+/// a minute, at the very worst by some eight minutes, and never out of
+/// `BETWEEN` (the move only ever draws a gap towards one end of it or
+/// scales how far along it is by no more than one). So each run of
+/// storms is worked out alone, and none from all of those before it.
+fn run(seed: u64, run: i64) -> [Storm; RUN] {
+    let first_of = run * RUN as i64;
+    let length = run_length();
+    let storms: [(Storm, f64); RUN] = std::array::from_fn(|index| {
+        let storm = first_of + index as i64;
+        let roll = |salt: u64| roll(seed, storm, salt);
         let between = |(least, most): (f64, f64), salt: u64| least + (most - least) * roll(salt);
-        let height = between(HEIGHT, 11);
-        let whole = RISE + height + LINGER + DROP;
-        let begins = spell as f64 * SPELL + roll(12) * (SPELL - whole);
+        let speed = between(STORM_SPEED, 14);
+        let (height, gained) = stretched(between(LASTS, 11), speed);
         // The wind is from one side for the whole storm.
         let side = if roll(16) < 0.5 { -1.0 } else { 1.0 };
-        Some(Storm {
-            begins,
-            thins: begins + RISE + height,
+        let storm = Storm {
+            begins: 0.0,
+            thins: RISE + height,
             amount: between(STORM_AMOUNT, 13),
-            speed: between(STORM_SPEED, 14),
+            speed,
             lean: between(STORM_LEAN, 15) * side,
-        })
+        };
+        (storm, gained)
+    });
+    // Which part of `BETWEEN` each one has, and where in it.
+    let order: [f64; RUN] = std::array::from_fn(|index| roll(seed, first_of + index as i64, 17));
+    let along: [f64; RUN] = std::array::from_fn(|index| {
+        let part = order.iter().filter(|other| **other < order[index]).count();
+        (part as f64 + roll(seed, first_of + index as i64, 18)) / RUN as f64
+    });
+    // What the times between come to, on the clock on the wall, is the
+    // run's length less what its storms get through ahead of it.
+    let wide = BETWEEN.1 - BETWEEN.0;
+    let gained: f64 = storms.iter().map(|(_, gained)| gained).sum();
+    let want = (length - gained - RUN as f64 * BETWEEN.0) / wide;
+    let have: f64 = along.iter().sum();
+    let along = along.map(|along| {
+        let moved = if want > have {
+            along + (want - have) * (1.0 - along) / (RUN as f64 - have)
+        } else {
+            along - (have - want) * along / have
+        };
+        moved.clamp(0.0, 1.0)
+    });
+    let mut begins = first(seed) + run as f64 * length;
+    std::array::from_fn(|index| {
+        let (storm, gained) = storms[index];
+        let storm = Storm {
+            begins,
+            thins: begins + storm.thins,
+            ..storm
+        };
+        begins += BETWEEN.0 + wide * along[index] + gained;
+        storm
+    })
+}
+
+/// Which spell a moment of a seed's weather is in, and its storm. A spell
+/// begins with its storm and lasts until the next one begins; before the
+/// first storm it is spell -1, which has none.
+fn spell_of(seed: u64, at: f64) -> (i64, Option<Storm>) {
+    let first = first(seed);
+    if at.is_nan() || at < first {
+        return (-1, None);
+    }
+    let length = run_length();
+    // (Never further on than a run so far that nothing counted from it
+    // overflows: some hundreds of millions of years.)
+    let mut which = ((at - first) / length).floor().min(1e12) as i64;
+    // (Where a rounding puts it short of the next run's start.)
+    if at >= first + (which + 1) as f64 * length {
+        which += 1;
+    }
+    let storms = run(seed, which);
+    let Some(index) = storms.iter().rposition(|storm| storm.begins <= at) else {
+        // (Short of the run's start by a rounding: the last of the run
+        // before.)
+        let spell = which * RUN as i64 - 1;
+        return (spell, Storm::of(seed, spell));
+    };
+    (which * RUN as i64 + index as i64, Some(storms[index]))
+}
+
+impl Storm {
+    /// The storm of a spell: each has one, at its start, but the one
+    /// before the first storm. All of it, and the plow after it, is
+    /// within the spell.
+    fn of(seed: u64, spell: i64) -> Option<Storm> {
+        let spell = usize::try_from(spell).ok()?;
+        Some(run(seed, (spell / RUN) as i64)[spell % RUN])
     }
 
     /// When the wind begins to drop, and when it has.
@@ -260,11 +389,6 @@ impl Storm {
     }
 }
 
-/// Which spell a moment is in.
-fn spell(at: f64) -> i64 {
-    (at / SPELL).floor() as i64
-}
-
 /// How heavily it snows with no storm: it wanders between a light fall and
 /// a heavy one, and is near an ordinary one most of the time.
 fn wander(seed: u64, at: f64) -> f64 {
@@ -291,7 +415,7 @@ fn wander(seed: u64, at: f64) -> f64 {
 /// It is the same whenever it is asked for: nothing here looks at a clock
 /// or at chance.
 pub fn weather(seed: u64, at: f64) -> Weather {
-    weather_of(wander(seed, at), Storm::of(seed, spell(at)), at)
+    weather_of(wander(seed, at), spell_of(seed, at).1, at)
 }
 
 /// The weather at a moment, given how heavily it would snow with no storm
@@ -345,7 +469,8 @@ impl Look {
 /// height with every flake of it in, or a second before it thins.
 pub fn when(seed: u64, from: f64, look: Look) -> Option<f64> {
     // Far enough on to find any of them.
-    let spells = spell(from)..spell(from) + 400;
+    let spell = spell_of(seed, from).0;
+    let spells = spell..spell + 400;
     let storm = |at: fn(&Storm) -> f64| {
         spells
             .clone()
@@ -371,7 +496,7 @@ pub fn when(seed: u64, from: f64, look: Look) -> Option<f64> {
     };
     (0..)
         .map(|step| from + f64::from(step) * 5.0)
-        .take_while(|at| spells.contains(&spell(*at)))
+        .take_while(|at| spells.contains(&spell_of(seed, *at).0))
         // No storm's flakes are still falling either.
         .find(|at| settled(*at) && weather(seed, at - 240.0).storm.is_none())
 }
@@ -397,9 +522,10 @@ pub struct Clock {
     /// The weather there.
     weather: Weather,
     /// The spell it is in, and the storms of the one before it, of it and
-    /// of the one after: the only ones a flake now falling can have met
-    /// or can meet. They are asked for by every flake, every frame.
-    near: (i64, [Option<Storm>; 3]),
+    /// of the two after: those of the spells a flake now falling can have
+    /// met or can meet, and where the last of those ends. They are asked
+    /// for by every flake, every frame.
+    near: (i64, [Option<Storm>; 4]),
     /// Time gone by that has not come to a whole tick yet.
     owed: Duration,
     last: Option<Instant>,
@@ -417,15 +543,24 @@ impl Clock {
             seed,
             fallen,
             weather: weather(seed, fallen),
-            near: Self::near(seed, fallen),
+            near: Self::near(seed, spell_of(seed, fallen).0),
             owed: Duration::ZERO,
             last: None,
         }
     }
 
-    fn near(seed: u64, fallen: f64) -> (i64, [Option<Storm>; 3]) {
-        let spell = spell(fallen);
-        (spell, [-1, 0, 1].map(|by| Storm::of(seed, spell + by)))
+    fn near(seed: u64, spell: i64) -> (i64, [Option<Storm>; 4]) {
+        // (Mostly all of one run, worked out once.)
+        let mut kept: Option<(i64, [Storm; RUN])> = None;
+        let storms = [-1, 0, 1, 2].map(|by| {
+            let spell = usize::try_from(spell + by).ok()?;
+            let which = (spell / RUN) as i64;
+            if kept.is_none_or(|(kept, _)| kept != which) {
+                kept = Some((which, run(seed, which)));
+            }
+            kept.map(|(_, storms)| storms[spell % RUN])
+        });
+        (spell, storms)
     }
 
     pub fn seed(&self) -> u64 {
@@ -439,20 +574,40 @@ impl Clock {
     /// The storm of a spell, if it has one.
     fn storm(&self, spell: i64) -> Option<Storm> {
         match usize::try_from(spell - self.near.0 + 1) {
-            Ok(near) if near < 3 => self.near.1[near],
+            Ok(near) if near < 4 => self.near.1[near],
             _ => Storm::of(self.seed, spell),
         }
     }
 
+    /// Which spell a moment is in: told from the storms kept, where it is
+    /// in one of their spells, and otherwise worked out.
+    fn spell(&self, at: f64) -> i64 {
+        let (spell, storms) = &self.near;
+        for (index, pair) in storms.windows(2).enumerate().take(3) {
+            let this = spell - 1 + index as i64;
+            let begins = match pair[0] {
+                Some(storm) => storm.begins,
+                // (The spell before the first storm goes back as far as
+                // there is.)
+                None if this == -1 => f64::NEG_INFINITY,
+                None => continue,
+            };
+            if pair[1].is_some_and(|next| begins <= at && at < next.begins) {
+                return this;
+            }
+        }
+        spell_of(self.seed, at).0
+    }
+
     /// The weather at another moment than now.
     fn weather_at(&self, at: f64) -> Weather {
-        weather_of(wander(self.seed, at), self.storm(spell(at)), at)
+        weather_of(wander(self.seed, at), self.storm(self.spell(at)), at)
     }
 
     /// How far sideways the wind takes a flake between two moments, for
     /// each point it falls in a second of an ordinary fall.
     fn blown(&self, from: f64, to: f64) -> f64 {
-        (spell(from)..=spell(to))
+        (self.spell(from)..=self.spell(to))
             .filter_map(|spell| self.storm(spell))
             .map(|storm| storm.lean * (storm.blown(to) - storm.blown(from)))
             .sum()
@@ -464,7 +619,7 @@ impl Clock {
     /// heavy fall of them.
     fn stormy(&self, trip: f64) -> bool {
         let (from, to) = (self.fallen - trip, self.fallen + trip);
-        (spell(from)..=spell(to))
+        (self.spell(from)..=self.spell(to))
             .filter_map(|spell| self.storm(spell))
             .any(|storm| storm.begins < to && storm.ends() > from)
     }
@@ -481,10 +636,11 @@ impl Clock {
     /// Move the flakes once.
     fn step(&mut self) {
         self.fallen += self.tick().as_secs_f64() * self.weather.speed;
-        self.weather = weather(self.seed, self.fallen);
-        if spell(self.fallen) != self.near.0 {
-            self.near = Self::near(self.seed, self.fallen);
+        let spell = self.spell(self.fallen);
+        if spell != self.near.0 {
+            self.near = Self::near(self.seed, spell);
         }
+        self.weather = self.weather_at(self.fallen);
     }
 
     /// Let time pass, if it is snowing; returns when the flakes next move.
@@ -915,7 +1071,8 @@ pub fn describe(clock: &Clock, sky: Sky) -> String {
 mod tests {
     use super::*;
 
-    /// A seed whose first spell has no storm.
+    /// A seed whose first storm comes late: for its first fifty minutes or
+    /// so the fall is an ordinary one.
     const CALM: u64 = 1;
 
     fn after(secs: f64) -> Clock {
@@ -993,7 +1150,7 @@ mod tests {
 
     #[test]
     fn flakes_fall_in_whole_pixel_steps_and_come_round_again() {
-        assert!(Storm::of(CALM, 0).is_none());
+        assert!(storms(CALM, 1)[0].begins > 3000.0);
         let sky = sky(2400.0, 1500.0, Some(380.0));
         let (mut fell, mut came_round) = (0, 0);
         for index in 0..sky.within(false) {
@@ -1521,8 +1678,8 @@ mod tests {
         assert_ne!(weather(9, 5000.0), weather(10, 5000.0));
         // A clock that has come to a moment tick by tick, through spell
         // after spell, has the weather and the wind of one put there.
-        let mut walked = Clock::at(CALM, storms(CALM, 40)[0].begins - 3700.0);
-        while walked.fallen < storms(CALM, 40)[0].begins + 200.0 {
+        let mut walked = Clock::at(CALM, storms(CALM, 40)[1].begins - 3700.0);
+        while walked.fallen < storms(CALM, 40)[1].begins + 200.0 {
             walked.step();
         }
         let put = Clock::at(CALM, walked.fallen);
@@ -1532,13 +1689,15 @@ mod tests {
         assert_eq!(walked.blown(from, to), put.blown(from, to));
         assert!(walked.blown(from, to).abs() > 1.0);
         assert_eq!(walked.weather_at(from), weather(CALM, from));
-        // And from wherever a clock is, a spell or two either way, a
-        // storm is the storm it is.
+        // And from wherever a clock is, a spell or two either way (where
+        // it keeps the storm, and where it works it out), a storm is the
+        // storm it is.
+        let spell = run_length() / RUN as f64;
         for storm in storms(CALM, 40) {
             let at = storm.begins + RISE + 1.0;
             assert_eq!(weather(CALM, at).storm, Some(Stage::Height));
             for spells in -2..=2 {
-                let clock = Clock::at(CALM, (at + f64::from(spells) * SPELL).max(0.0));
+                let clock = Clock::at(CALM, (at + f64::from(spells) * spell).max(0.0));
                 assert_eq!(clock.weather_at(at), weather(CALM, at), "{spells}");
                 let blown = clock.blown(storm.begins, storm.ends());
                 assert_eq!(blown, storm.lean * storm.blown(storm.ends()));
@@ -1623,24 +1782,24 @@ mod tests {
     }
 
     #[test]
-    fn storms_come_about_one_hour_in_four_and_last_a_few_minutes() {
-        let spells = 4000;
+    fn storms_blow_as_hard_as_ever_from_either_side_and_each_is_all_in_its_own_spell() {
         for seed in [CALM, 2, 0xdead_beef] {
-            let storms = storms(seed, spells);
-            let share = storms.len() as f64 / spells as f64;
-            assert!((0.22..=0.28).contains(&share), "{share}");
-            // An afternoon of five hours has one more often than not.
-            let afternoons = (0..spells / 5)
-                .filter(|five| (0..5).any(|hour| Storm::of(seed, five * 5 + hour).is_some()))
-                .count() as f64;
-            assert!(afternoons / (spells / 5) as f64 > 0.7);
+            let storms = storms(seed, 600);
+            // Every spell has one, at its start, but the time before the
+            // first storm, which has none.
+            assert_eq!(Storm::of(seed, -1), None);
+            assert_eq!(spell_of(seed, storms[0].begins - 0.01), (-1, None));
+            for (spell, storm) in storms.iter().enumerate() {
+                assert_eq!(spell_of(seed, storm.begins), (spell as i64, Some(*storm)));
+            }
             // Not always from the same side.
             let left = storms.iter().filter(|storm| storm.lean < 0.0).count() as f64;
             assert!((0.4..=0.6).contains(&(left / storms.len() as f64)));
             for storm in &storms {
-                // Each is within its own spell, so there is never more
-                // than one at a time.
-                assert_eq!(spell(storm.begins), spell(storm.ends()));
+                // Each is within its own spell, and the plow after it too,
+                // so there is never more than one at a time.
+                let spell = spell_of(seed, storm.begins).0;
+                assert_eq!(spell_of(seed, storm.ends() + 30.0).0, spell);
                 let height = weather(seed, (storm.begins + RISE + storm.thins) / 2.0);
                 assert_eq!(height.storm, Some(Stage::Height));
                 assert!((STORM_AMOUNT.0..=STORM_AMOUNT.1).contains(&height.amount));
@@ -1652,6 +1811,176 @@ mod tests {
                     assert_eq!((calm.storm, calm.speed, calm.lean), (None, 1.0, 0.0));
                     assert!(calm.amount <= HEAVY);
                 }
+            }
+        }
+    }
+
+    /// A seed's first storms as the window lets the snow fall, tick by
+    /// tick: when each begins and when it is over, by the clock on the
+    /// wall (in seconds since the snow began), and the storm.
+    fn timed(seed: u64, count: usize) -> Vec<(f64, f64, Storm)> {
+        let mut clock = Clock::new(seed);
+        let (mut wall, mut began) = (0.0, None);
+        let mut timed = Vec::new();
+        while timed.len() < count {
+            wall += clock.tick().as_secs_f64();
+            clock.step();
+            match (began, clock.weather.storm) {
+                (None, Some(_)) => began = Some(wall),
+                (Some(from), None) => {
+                    let storm = Storm::of(seed, timed.len() as i64).unwrap();
+                    assert!(storm.ends() <= clock.fallen && storm.ends() > clock.fallen - 0.3);
+                    timed.push((from, wall, storm));
+                    began = None;
+                }
+                _ => {}
+            }
+        }
+        timed
+    }
+
+    /// Which share of some lengths of time is in each of so many equal
+    /// parts of a stretch of them.
+    fn spread(lengths: &[f64], (least, most): (f64, f64), parts: usize) -> Vec<f64> {
+        let mut counts = vec![0; parts];
+        for length in lengths {
+            let part = ((length - least) / (most - least) * parts as f64) as usize;
+            counts[part.min(parts - 1)] += 1;
+        }
+        let all = lengths.len() as f64;
+        counts
+            .into_iter()
+            .map(|count| f64::from(count) / all)
+            .collect()
+    }
+
+    #[test]
+    fn storms_come_one_after_another_thirty_to_fifty_five_minutes_apart_by_the_clock_on_the_wall() {
+        // As the clock goes, faster in a storm's wind: over thirty storms
+        // of each of eight seeds. The faster clock in a storm takes
+        // nothing off the time to the next.
+        let mut gaps = Vec::new();
+        for seed in [CALM, 2, 3, 4, 5, 6, 0xdead_beef, u64::MAX] {
+            let timed = timed(seed, 31);
+            for pair in timed.windows(2) {
+                let gap = pair[1].0 - pair[0].0;
+                assert!(
+                    (BETWEEN.0 - 0.2..=BETWEEN.1 + 0.2).contains(&gap),
+                    "{seed}: {gap}"
+                );
+                // And the next storm begins long after this one is over.
+                assert!(pair[1].0 - pair[0].1 > BETWEEN.0 - LASTS.1 - 0.2);
+                gaps.push(gap);
+            }
+        }
+        // Evenly spread from half an hour to fifty-five minutes, a fifth
+        // of them in each five minutes of that.
+        let shares = spread(&gaps, BETWEEN, 5);
+        assert!(
+            shares.iter().all(|share| (0.15..=0.25).contains(share)),
+            "{shares:?}"
+        );
+        let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+        assert!((2450.0..=2650.0).contains(&mean), "{mean}");
+    }
+
+    #[test]
+    fn a_storm_lasts_four_to_six_minutes_by_the_clock_on_the_wall() {
+        let mut lasted = Vec::new();
+        for seed in [CALM, 2, 3, 4, 5, 6, 0xdead_beef, u64::MAX] {
+            for (begins, ends, storm) in timed(seed, 30) {
+                let length = ends - begins;
+                assert!(
+                    (LASTS.0 - 0.3..=LASTS.1 + 0.3).contains(&length),
+                    "{length}"
+                );
+                // As long as the clock's speed in its wind makes it, to a
+                // tick or two.
+                let ramp = ramp(storm.speed);
+                let full = (storm.calms() - storm.begins - RISE) / storm.speed;
+                let worked_out = (RISE + DROP) * ramp + full;
+                assert!((length - worked_out).abs() < 0.2, "{length} {worked_out}");
+                lasted.push(length);
+            }
+        }
+        // Spread evenly, not all of a length.
+        let shares = spread(&lasted, LASTS, 4);
+        assert!(
+            shares.iter().all(|share| (0.15..=0.35).contains(share)),
+            "{shares:?}"
+        );
+    }
+
+    #[test]
+    fn the_first_storm_comes_three_to_fifty_five_minutes_after_the_snow_begins() {
+        // Before it the clock goes as the clock on the wall.
+        let firsts: Vec<f64> = (0..400u64)
+            .map(|seed| storms(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 1)[0].begins)
+            .collect();
+        assert!(
+            firsts
+                .iter()
+                .all(|first| (FIRST.0..=FIRST.1).contains(first))
+        );
+        // Any time from soon to late: one who opens the app often sees
+        // storms as often as one who leaves it open.
+        let shares = spread(&firsts, FIRST, 4);
+        assert!(
+            shares.iter().all(|share| (0.17..=0.33).contains(share)),
+            "{shares:?}"
+        );
+        for seed in [CALM, 2, 3] {
+            let (begins, _, storm) = timed(seed, 1)[0];
+            assert!((begins - storm.begins).abs() <= TICK.as_secs_f64());
+        }
+    }
+
+    #[test]
+    fn the_weather_is_the_same_whatever_order_it_is_asked_in() {
+        // Late moments first and early ones after, or the other way: the
+        // same weather, storms and spells.
+        let moments = [
+            2.6e6,
+            9.0,
+            86_400.0,
+            3600.0,
+            1e9,
+            0.0,
+            41_000.5,
+            2.6e6 - 3000.0,
+        ];
+        for seed in [CALM, 2, 0xdead_beef] {
+            let ask = |at: &f64| {
+                let easing = when(seed, *at, Look::Easing);
+                (weather(seed, *at), spell_of(seed, *at), easing)
+            };
+            let late_first: Vec<_> = moments.iter().map(ask).collect();
+            let early_first: Vec<_> = moments.iter().rev().map(ask).collect();
+            assert!(late_first.iter().eq(early_first.iter().rev()));
+            // The thousandth storm asked for before the first is the storm
+            // it is when they are counted from the first.
+            let backwards: Vec<_> = (0..1000)
+                .rev()
+                .map(|spell| Storm::of(seed, spell))
+                .collect();
+            let forwards: Vec<_> = (0..1000).map(|spell| Storm::of(seed, spell)).collect();
+            assert!(forwards.iter().eq(backwards.iter().rev()));
+            // A clock put a month on, and then one put at the start, each
+            // asked about the other's time.
+            let late = Clock::at(seed, 2.6e6);
+            let early = Clock::at(seed, 500.0);
+            for at in [400.0, 4000.0, 2.6e6 - 4000.0, 2.6e6 + 100.0] {
+                assert_eq!(late.weather_at(at), weather(seed, at));
+                assert_eq!(early.weather_at(at), weather(seed, at));
+                assert_eq!(late.spell(at), early.spell(at));
+                assert_eq!(late.spell(at), spell_of(seed, at).0);
+            }
+            // Nor does a moment past any that will come, or none at all,
+            // break anything.
+            for at in [1e300, f64::INFINITY, f64::NAN, -1e300] {
+                let clock = Clock::at(seed, at);
+                assert_eq!(clock.spell(at), spell_of(seed, at).0);
+                assert!(weather(seed, at).storm.is_none() || at > 0.0);
             }
         }
     }
@@ -1683,11 +2012,14 @@ mod tests {
                 was = now;
             }
             // By the clock on the wall: half a minute or so to build, a
-            // few minutes at its height, a minute or so to ease.
+            // few minutes at its height, a minute or so to ease; four to
+            // six minutes in all.
             let [building, height, easing] = ticks.map(|time| time.as_secs_f64());
             assert!((25.0..=40.0).contains(&building), "{building}");
-            assert!((110.0..=280.0).contains(&height), "{height}");
+            assert!((140.0..=280.0).contains(&height), "{height}");
             assert!((50.0..=80.0).contains(&easing), "{easing}");
+            let all = building + height + easing;
+            assert!((LASTS.0 - 0.3..=LASTS.1 + 0.3).contains(&all), "{all}");
         }
     }
 

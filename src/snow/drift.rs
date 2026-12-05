@@ -528,9 +528,10 @@ mod tests {
         Clock::at(CALM, secs)
     }
 
-    /// The first storm of the seed.
+    /// A storm of the seed, its fifth: one as strong as the one these
+    /// tests were written for, which left as much lying.
     fn storm() -> Storm {
-        (0..40).find_map(|spell| Storm::of(CALM, spell)).unwrap()
+        Storm::of(CALM, 4).unwrap()
     }
 
     fn patch(from: (f32, f32), to: (f32, f32)) -> Patch {

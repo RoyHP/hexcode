@@ -32,7 +32,7 @@ mod art;
 
 use std::time::{Duration, Instant};
 
-use super::{Clock, drift, pixel, spell};
+use super::{Clock, drift, pixel};
 
 pub use art::{HEIGHT, WIDTH};
 
@@ -61,10 +61,9 @@ const AIR: f32 = 0.5;
 /// The last moment a plow set out at, of those `within` allows, if any is
 /// near enough to tell: one for each storm, `AFTER` its end.
 fn last(clock: &Clock, within: impl Fn(f64) -> bool) -> Option<f64> {
-    // (A storm is all in one spell; its plow may set out in the next.
-    // The weather goes back before the snow began, but nothing lay then
-    // and no plow came.)
-    (spell(clock.fallen - drift::BACK) - 1..=spell(clock.fallen))
+    // (A storm is all in one spell, and its plow too. The weather goes
+    // back before the snow began, but nothing lay then and no plow came.)
+    (clock.spell(clock.fallen - drift::BACK) - 1..=clock.spell(clock.fallen))
         .filter(|spell| *spell >= 0)
         .filter_map(|spell| clock.storm(spell))
         .map(|storm| storm.ends() + AFTER)
@@ -76,7 +75,7 @@ fn last(clock: &Clock, within: impl Fn(f64) -> bool) -> Option<f64> {
 /// comes after is on or just over.
 pub fn due(clock: &Clock) -> Option<f64> {
     let at = clock.fallen;
-    (spell(at) - 1..=spell(at))
+    (clock.spell(at) - 1..=clock.spell(at))
         .filter(|spell| *spell >= 0)
         .filter_map(|spell| clock.storm(spell))
         .find(|storm| storm.begins <= at && at < storm.ends() + AFTER)
@@ -88,9 +87,9 @@ pub fn due(clock: &Clock) -> Option<f64> {
 /// sets out after it. For putting the weather there.
 pub fn next(clock: &Clock) -> Option<(f64, f64)> {
     let at = clock.fallen;
-    // (The storm of the spell before may have its plow in this one.) Far
-    // enough on to find one.
-    (spell(at) - 1..spell(at) + 400)
+    // (The storm of the spell it is in may have set out its plow, or be
+    // still to.) Far enough on to find one.
+    (clock.spell(at)..clock.spell(at) + 400)
         .filter(|spell| *spell >= 0)
         .filter_map(|spell| clock.storm(spell))
         .map(|storm| (storm.ends(), storm.ends() + AFTER))
@@ -547,7 +546,8 @@ mod tests {
         room: 62.0,
         scale: 2.0,
     };
-    /// A seed whose first spell has no storm.
+    /// A seed whose first storm comes late: for its first fifty minutes or
+    /// so the fall is an ordinary one.
     const CALM: u64 = 1;
 
     /// The same window with a band so many pixels high.
@@ -599,8 +599,11 @@ mod tests {
     #[test]
     fn it_sets_out_once_after_every_storm_when_the_wind_has_dropped_and_at_no_other_time() {
         let start = Instant::now();
-        let storms = storms(CALM, 60);
-        assert!(storms.len() > 8);
+        let storms: Vec<Storm> = storms(CALM, 100)
+            .into_iter()
+            .filter(|storm| storm.ends() + AFTER < 60.0 * 3600.0)
+            .collect();
+        assert!(storms.len() > 60);
         let mut plow = Plow::default();
         let mut crossings = Vec::new();
         // Every second of sixty hours of weather, the plow put away
@@ -622,11 +625,14 @@ mod tests {
             assert_eq!(*set_out, (storm.ends() + AFTER).ceil());
             assert!(*set_out >= storm.thins + 115.0);
         }
-        // A spell with no storm has none, however heavily it snows: in
-        // the first hour of this seed there is a heavy fall and no plow.
-        assert!(Storm::of(CALM, 0).is_none());
-        assert!(when(CALM, 0.0, Weather::Heavy).unwrap() < storms[0].begins);
-        assert!(crossings[0] > 3600.0);
+        // However heavily it snows between storms, no plow comes then:
+        // this seed's first heavy fall is between its first storm's plow
+        // and its second storm, and the next plow is the second's. Nor
+        // does one come before the first storm.
+        let heavy = when(CALM, 0.0, Weather::Heavy).unwrap();
+        assert!(storms[0].ends() + AFTER < heavy && heavy < storms[1].begins);
+        assert!(crossings[1] > storms[1].ends());
+        assert!(Storm::of(CALM, -1).is_none() && crossings[0] > storms[0].ends());
         // The same storm has no second plow, though its moment is asked
         // about again and again.
         let mut plow = Plow::default();
@@ -655,6 +661,43 @@ mod tests {
         assert_eq!(due(&after(moment() - 1.0)), Some(1.0));
         assert_eq!(due(&after(moment())), None);
         assert_eq!(due(&after(100.0)), None);
+    }
+
+    #[test]
+    fn no_storm_comes_before_the_plow_of_the_one_before_is_across() {
+        // Storms come one after another, half an hour apart at the least:
+        // none is on while another is, and after each the plow has set
+        // out and crossed (nine seconds of an ordinary fall, which is the
+        // clock on the wall's) long before the next begins.
+        let crossing = CROSSING.as_secs_f64();
+        let mut shortest = f64::MAX;
+        for seed in (0..40).chain([u64::MAX]) {
+            let storms = storms(seed, 200);
+            for pair in storms.windows(2) {
+                let (storm, following) = (pair[0], pair[1]);
+                let across = storm.ends() + AFTER + crossing;
+                assert!(storm.ends() < following.begins);
+                assert!(across + 1000.0 < following.begins, "{seed}");
+                shortest = shortest.min(following.begins - across);
+                // All that time is an ordinary fall, and the plow's moment
+                // is the only one in it.
+                for at in [storm.ends(), across, following.begins - 0.01] {
+                    let clock = Clock::at(seed, at);
+                    assert_eq!((clock.weather.storm, clock.weather.speed), (None, 1.0));
+                    let moment = storm.ends() + AFTER;
+                    let coming = (at < moment).then_some((storm.ends(), moment));
+                    let coming = coming.unwrap_or((following.ends(), following.ends() + AFTER));
+                    assert_eq!(next(&clock), Some(coming));
+                }
+                assert_eq!(due(&Clock::at(seed, across)), None);
+            }
+        }
+        // (Half an hour less the longest storm, its ten seconds and its
+        // crossing.)
+        assert!(
+            shortest > 1800.0 - 360.0 - AFTER - crossing - 1.0,
+            "{shortest}"
+        );
     }
 
     #[test]

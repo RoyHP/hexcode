@@ -916,13 +916,15 @@ mod tests {
             assert!(!kinds.contains(&Outside::Easing) && !kinds.contains(&Outside::Storm));
         }
         // A fall well over the heavy mark all the way down is heavy; one
-        // that has only just come up to it is not yet.
+        // that has only just come up to it is not yet. (Not a storm's,
+        // which is a storm.)
         let heavy = (0..200_000)
             .map(|step| f64::from(step) * 10.0)
             .find(|at| {
-                [0.0, 50.0, 90.0]
-                    .iter()
-                    .all(|ago| snow::weather(seed, at - ago).amount > HEAVY + 0.05)
+                [0.0, 50.0, 90.0].iter().all(|ago| {
+                    let weather = snow::weather(seed, at - ago);
+                    weather.amount > HEAVY + 0.05 && weather.storm.is_none()
+                })
             })
             .unwrap();
         assert!(kinds(heavy, 800.0).contains(&Outside::Heavy));
