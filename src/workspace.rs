@@ -12,6 +12,7 @@ use std::{
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 
+mod badge;
 mod drift;
 mod eve;
 mod popout;
@@ -407,6 +408,9 @@ struct Slot {
     /// number in words or alone, or failing room for that, a dot.
     agents_mark: Option<Label>,
     agents_dot: TileGpu,
+    /// What its preview says in its bottom-right corner, and how it and
+    /// the marker share the preview's bottom edge (see `badge`).
+    badge: badge::Kept,
     /// The sign of a connection that is down: on its preview and on its
     /// window, and the line under the one on its window with what that
     /// line is written on.
@@ -3674,6 +3678,7 @@ impl Workspace {
             edge_gain: EDGE_GAIN,
             agents_mark: None,
             agents_dot,
+            badge: badge::Kept::default(),
             unlinked,
             unlinked_pane,
             unlinked_note: None,
@@ -4913,18 +4918,11 @@ impl Workspace {
     }
 
     /// The marker on a session's preview while it has subagents running,
-    /// for a preview the size the stack's are (or are about to be).
+    /// for a preview the size the stack's are (or are about to be): as it
+    /// was settled, with the badge in the other corner, when the labels
+    /// were last seen to.
     fn agents_mark(&self, slot: &Slot) -> AgentsMark {
-        let l = &self.layout;
-        let cell = self.term.cell_metrics();
-        AgentsMark::fitting(
-            slot.tracker.agents(),
-            Vec2::new(l.tile.0, l.tile.1) * l.stack_scale,
-            self.preview_showing(slot.session.id),
-            Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE,
-            self.close_reach(),
-            self.scale,
-        )
+        slot.badge.row().agents.clone()
     }
 
     /// How much of a session's preview shows, measured up from its bottom
@@ -4979,7 +4977,7 @@ impl Workspace {
                         radius: size.y * shrink / 2.0,
                         border_color: [color[0], color[1], color[2], 0.7],
                         border_width: s.max(1.0),
-                        dim: pose.dim,
+                        dim: self.preview_dim(slot, pose),
                         ..place(size)
                     },
                 ))
@@ -4995,7 +4993,7 @@ impl Workspace {
                         border_width: s.max(1.0),
                         icon: Icon::Blank,
                         fill: [color[0], color[1], color[2], 1.0],
-                        dim: pose.dim,
+                        dim: self.preview_dim(slot, pose),
                         ..place(size)
                     },
                 ))
@@ -5913,13 +5911,12 @@ impl Workspace {
         let beside_cols = columns(tile_w - margin);
         let preview = Vec2::new(tile_w, self.layout.tile.1) * self.layout.stack_scale;
         let mark_cell = Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE;
-        let close_reach = self.close_reach();
-        let showing: Vec<f32> = self
+        let rooms: Vec<badge::Room> = self
             .slots
             .iter()
-            .map(|slot| self.preview_showing(slot.session.id))
+            .map(|slot| self.preview_room(slot))
             .collect();
-        for (slot, showing) in self.slots.iter_mut().zip(showing) {
+        for (slot, room) in self.slots.iter_mut().zip(rooms) {
             let id = Some(slot.session.id);
             let text = slot.label_text();
             // Under its preview, always.
@@ -5931,31 +5928,33 @@ impl Workspace {
                 pad: 0,
                 top: 0,
             };
+            // What its preview says of it along its own bottom edge is
+            // not said under it again. That is worked out here, once, and
+            // only when what it depends on has changed; and the line is
+            // drawn again only when what it says has.
+            slot.badge.settle(&text, room, stack_cols);
+            let under = slot.badge.under(&text);
             if !slot
                 .label
                 .as_ref()
-                .is_some_and(|l| l.text == text && l.surface.grid() == grid)
+                .is_some_and(|l| l.text == *under && l.surface.grid() == grid)
             {
                 slot.label = Some(session_label(
                     &mut self.term,
                     &self.gpu,
                     &self.scene,
                     encoder,
-                    &text,
+                    under,
                     grid,
                     true,
                 ));
             }
+            // In its preview's bottom-right corner: remote control, and
+            // how full the context window is.
+            slot.badge
+                .draw(&mut self.term, &self.gpu, &self.scene, encoder, grid);
             // On its preview, while it has subagents running: how many.
-            let mark = AgentsMark::fitting(
-                text.agents,
-                preview,
-                showing,
-                mark_cell,
-                close_reach,
-                self.scale,
-            );
-            match mark {
+            match slot.badge.row().agents.clone() {
                 AgentsMark::Count(count) => {
                     let grid = Grid {
                         cols: count.chars().count() as u16,
@@ -7450,6 +7449,7 @@ impl Workspace {
                 slot.label = None;
                 slot.pane_label = None;
                 slot.agents_mark = None;
+                slot.badge.redraw();
                 slot.unlinked_note = None;
                 slot.billing_mark = None;
                 slot.billing_note = None;
@@ -7487,6 +7487,9 @@ impl Workspace {
             }
             if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
                 tiles.push((marker, clipped(params)));
+            }
+            for (badge, params) in self.badge_params(slot, pose).into_iter().flatten() {
+                tiles.push((badge, clipped(params)));
             }
             if let Some((band, params)) = self.billing_mark_params(slot, pose) {
                 tiles.push((&band.tile, clipped(params)));
@@ -7541,6 +7544,7 @@ impl Workspace {
             if let Some(marker) = self.agents_mark_params(slot, pose) {
                 tiles.push(marker);
             }
+            tiles.extend(self.badge_params(slot, pose).into_iter().flatten());
             if let Some((band, params)) = self.billing_mark_params(slot, pose) {
                 tiles.push((&band.tile, params));
             }
@@ -11720,6 +11724,8 @@ impl Workspace {
             // button that waits for its second press.
             .chain(self.describe_preview_buttons())
             .chain(self.describe_armed())
+            // What each preview says along its bottom edge.
+            .chain(self.describe_badges())
             .collect()
     }
 

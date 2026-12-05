@@ -569,6 +569,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                         "auth" | "billing" => report[name] = json!(value),
                         "subscribed_before" => report[name] = json!(value == "true"),
                         "cost" => report[name] = json!(value.parse::<f64>()?),
+                        // Whether remote control is on (`rc=true`), and
+                        // what Claude Code calls the conversation (`name`,
+                        // which may have no comma in it here).
+                        "rc" => report[name] = json!(value == "true"),
+                        "name" => report["session_name"] = json!(value),
                         // How full the conversation is: the percentage
                         // Claude Code gives, the model's window and the
                         // tokens in the conversation, from which the cap

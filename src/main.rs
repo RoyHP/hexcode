@@ -126,6 +126,7 @@ Testing (no window):
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
                        status:ID:FIELD=VALUE,... (a field may be
+                       rc=true | name=TITLE |
                        autocompact=exact:TOKENS:PLACE[:model] | off:PLACE |
                        tuned | unknown:PLACE, what the window is found
                        set to and where: env, flag, managed, local,
