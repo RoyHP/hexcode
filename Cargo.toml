@@ -1,6 +1,6 @@
 [package]
 name = "hexcode"
-version = "0.7.2"
+version = "0.8.1"
 edition = "2024"
 rust-version = "1.90"
 description = "Stage-Manager-style Metal workspace for multiple Claude Code terminal sessions"
