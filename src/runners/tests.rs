@@ -905,16 +905,18 @@ fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
 /// Common windows, at one and two pixels to a point, and how high the
 /// strip under the sessions' windows is in each, in points (as the app
 /// lays them out: the `runner:` line of a dump says).
-const WINDOWS: [((u32, u32), f32, f32); 12] = [
+const WINDOWS: [((u32, u32), f32, f32); 14] = [
     ((1300, 800), 1.0, 37.0),
     ((1440, 900), 1.0, 34.0),
     ((1600, 1000), 1.0, 32.0),
+    ((1728, 1000), 1.0, 32.0),
     ((1920, 1080), 1.0, 34.0),
     ((2560, 1440), 1.0, 34.0),
     ((800, 500), 1.0, 37.0),
     ((1300, 800), 2.0, 36.5),
     ((1440, 900), 2.0, 34.0),
     ((1600, 1000), 2.0, 31.5),
+    ((1728, 1000), 2.0, 31.5),
     ((1920, 1080), 2.0, 34.0),
     ((2560, 1440), 2.0, 34.0),
     ((800, 500), 2.0, 36.5),
@@ -942,24 +944,56 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
                 assert_eq!(plan.pixel, pixel, "{width}x{height}@{scale} {kind:?}");
             }
             // Standing on the bottom edge, it reaches up over the windows
-            // by so much: two and a half points at the most, in these.
+            // by so much: two and a half points at the most, in these; the
+            // reindeer, on its long legs, by its height (44 points) less
+            // the strip, twelve and a half at the most.
             let high = kind.tallest();
             let over = (high as f32 * pixel as f32 - band.room).max(0.0) / scale;
-            assert!(over <= 2.5, "{width}x{height}@{scale} {kind:?}: {over}");
+            let most_over = if kind == Kind::Reindeer { 12.5 } else { 2.5 };
+            assert!(
+                over <= most_over,
+                "{width}x{height}@{scale} {kind:?}: {over}"
+            );
             // On snow of any depth: on it, but over the windows by no more
-            // than a third of its height, or what it reaches on the edge.
+            // than a third of its height (of the dog's, for the taller
+            // reindeer), or what it reaches on the edge.
             let most = highest(band.room, high, pixel);
+            let reaches = REACH * (high as f32).min(REACH_UP_TO);
             for bank in 0..40 {
                 let lift = Glide::new(bank as f32, most, 0.0).lift;
                 assert!(lift <= bank as f32);
                 let reach = (lift + high as f32) * pixel as f32 - band.room;
-                let allowed = (REACH * high as f32 * pixel as f32).max(over * scale);
+                let allowed = (reaches * pixel as f32).max(over * scale);
                 assert!(reach <= allowed + 0.01, "{width}x{height}@{scale} {bank}");
-                if bank <= 3 {
-                    assert_eq!(lift, bank as f32, "{width}x{height}@{scale} {kind:?}");
-                }
+            }
+            // In a shallow bank, on top of it; the reindeer only as high
+            // as that lets it, and otherwise in the snow, on the bottom
+            // edge.
+            if kind == Kind::Reindeer {
+                assert!(most <= 2.0, "{width}x{height}@{scale}: {most}");
+            } else {
+                assert!(most >= 3.0, "{width}x{height}@{scale} {kind:?}: {most}");
             }
         }
+    }
+    // The others are no taller than the height up to which a taller
+    // figure reaches further: for them the rule is a third of their
+    // height, as it was.
+    for shape in [Shape::Penguin, Shape::Gingerbread, Shape::Dog] {
+        assert!(shape.size().1 as f32 <= REACH_UP_TO, "{shape:?}");
+    }
+    assert!(art::REINDEER.height as f32 > REACH_UP_TO);
+    // The reindeer stands at most a pixel above the bottom edge of a
+    // window of 1300 by 800 at two pixels to a point, two at one, and on
+    // the edge of one of 1728 by 1000. (By a third of its own height it
+    // would stand two higher, and reach into the last row of text.)
+    for (room, pixel, most) in [
+        (73.0, 4, 1.0),
+        (37.0, 2, 2.0),
+        (63.0, 4, 0.0),
+        (32.0, 2, 0.0),
+    ] {
+        assert_eq!(highest(room, art::REINDEER.height, pixel), most, "{room}");
     }
     // Only where there is no strip at all, or no window, none comes.
     assert_eq!(Band { room: 0.0, ..BAND }.pixel(), None);
@@ -1168,6 +1202,19 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
         .max()
         .unwrap();
     assert!(red.iter().any(|(x, _)| *x + 2 >= tip), "{red:?}");
+    // Its feet may stand in deep snow, up to four of its rows (and the
+    // outline under them) hidden: its hooves are all in those rows, and
+    // above them its legs still show, the hind ones and the fore ones.
+    let high = art::REINDEER.height;
+    for (index, frame) in art::REINDEER.frames.iter().enumerate() {
+        for (y, row) in frame.iter().enumerate() {
+            assert!(!row.contains('g') || y + 5 >= high, "{index} {y}");
+        }
+        let shown = frame[high - 6];
+        let leg = |c: char| c == 'o' || c == 'd';
+        assert!(shown[..10].contains(leg), "{index}: {shown}");
+        assert!(shown[10..].contains(leg), "{index}: {shown}");
+    }
 }
 
 #[test]

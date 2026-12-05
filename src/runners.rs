@@ -14,10 +14,13 @@
 //! the strip under the sessions' windows simply reaches up over what is
 //! there: the bottom of a window, the tag, a present. It stands on the
 //! snow, but reaches up over the windows by no more than `REACH` of its
-//! height: in a deeper bank it stands lower, in the snow, drawn in front
-//! of it, so that it never covers more than the edge of a window. A
-//! figure follows the snow up and down smoothly, a pixel at a time and
-//! not on every lump, so that it glides rather than trembles.
+//! height, and the tall reindeer by no more than the dog: in a deeper
+//! bank it stands lower, in the snow, drawn in front of it, so that it
+//! covers no more than the edge of a window and the space under its last
+//! row, unless its height alone takes it further. None is ever made
+//! smaller to fit. A figure follows the snow up and down smoothly, a
+//! pixel at a time and not on every lump, so that it glides rather than
+//! trembles.
 //!
 //! When each comes is worked out from a seed, the hour and the sleigh's
 //! flights, as the birds' visits are: every hour has a reindeer and
@@ -89,6 +92,12 @@ const FRAME: f32 = 0.016;
 /// stands on the snow. Over a window that is its bottom edge and the
 /// space under its last row; any more and it covers text.
 const REACH: f32 = 1.0 / 3.0;
+/// But a figure taller than so many of its pixels reaches up no further
+/// on the snow than one this tall: the space under a window's last row is
+/// the same whatever stands under it. (The dog is this tall; the reindeer,
+/// on its long legs, is taller, and in most windows stands on the bottom
+/// edge, in whatever snow there is, reaching over by its height alone.)
+const REACH_UP_TO: f32 = 17.0;
 /// How far a figure stops clear of the tag under the window, in its own
 /// pixels.
 const CLEAR: f32 = 2.0;
@@ -426,11 +435,14 @@ impl Band {
 /// How high above the bottom edge of the window a figure `high` of its
 /// pixels high may stand in a band `room` high (in physical pixels), in
 /// its pixels: so high that it reaches up over the band by no more than
-/// `REACH` of its height, or by what it does standing on the bottom
-/// edge, if that is more.
+/// `REACH` of its height (of `REACH_UP_TO`, if it is taller), or by what
+/// it does standing on the bottom edge, if that is more. It is never made
+/// smaller, nor cut off.
 pub fn highest(room: f32, high: usize, pixel: u32) -> f32 {
     let (pixel, high) = (pixel as f32, high as f32);
-    (room / pixel + REACH * high - high).floor().max(0.0)
+    (room / pixel + REACH * high.min(REACH_UP_TO) - high)
+        .floor()
+        .max(0.0)
 }
 
 /// How high a figure stands above the bottom edge of the window, in its
