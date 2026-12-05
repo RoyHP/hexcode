@@ -700,7 +700,12 @@ impl Workspace {
         let room = kept.room()?;
         let cols = kept.row.badge.cols();
         let id = slot.session.id;
-        let pointed = self.hover == Hover::Stack(id) || self.hover == Hover::StackClose(id);
+        // (On the preview or on either of its buttons: the buttons show
+        // for all three.)
+        let pointed = matches!(
+            self.hover,
+            Hover::Stack(on) | Hover::StackClose(on) | Hover::StackPop(on) if on == id
+        );
         if pointed && room.makes_way(cols, &self.preview_buttons(room.preview)) {
             return None;
         }
