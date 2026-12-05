@@ -18,8 +18,9 @@ use crate::{
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
     links,
+    popout::{self, Order, Win},
     protocol::{self, STATUS_EVENT},
-    session::{Key, KeyAction, KeyInput, Mods, MouseButton},
+    session::{Key, KeyAction, KeyInput, Mods, MouseButton, SessionId},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
 
@@ -143,6 +144,191 @@ fn hook_payload(name: &str, detail: Option<&str>) -> String {
     payload.to_string()
 }
 
+/// Something to draw a window into, in place of a window.
+fn offscreen_target(gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::TextureView) {
+    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("headless target"),
+        size: wgpu::Extent3d {
+            width: size.0.max(1),
+            height: size.1.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TEXTURE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    (target, view)
+}
+
+/// What stands in for the window of a session that was popped out.
+struct PopTarget {
+    session: SessionId,
+    viewport: (u32, u32),
+    scale: f32,
+    /// It fills its screen: no title bar lies over its content.
+    full: bool,
+    target: wgpu::Texture,
+    view: wgpu::TextureView,
+}
+
+/// The windows there would be besides the main one, and what has been
+/// done with windows since the last dump.
+struct Windows {
+    /// What stands in for the main window, and its size in pixels.
+    main: (wgpu::Texture, wgpu::TextureView, (u32, u32)),
+    pops: Vec<PopTarget>,
+    /// Which window the steps that type, point and drop are for.
+    aim: Win,
+    /// A window opened from the app (the button, the key) is this large,
+    /// in points, on a display of this scale; and has this much of a
+    /// title bar.
+    first: ((f32, f32), f32),
+    top_inset: f32,
+    log: Vec<String>,
+    /// The modifiers each window last heard were down, from the keys
+    /// pressed in it.
+    mods: Vec<(Win, Mods)>,
+}
+
+impl Windows {
+    /// A key with these modifiers down was pressed in a window, or they
+    /// were set there.
+    fn heard(&mut self, win: Win, mods: Mods) {
+        self.mods.retain(|(of, _)| *of != win);
+        if !mods.is_empty() {
+            self.mods.push((win, mods));
+        }
+    }
+
+    /// A window loses the keyboard as the system has it: told first that
+    /// every modifier is up, if it took any to be down, whatever is still
+    /// held; and then that the keyboard is gone.
+    fn unfocus(&mut self, workspace: &mut Workspace, win: Win) {
+        if self.mods.iter().any(|(of, _)| *of == win) {
+            self.heard(win, Mods::empty());
+            workspace.set_mods_in(win, Mods::empty());
+        }
+        workspace.set_focused_in(win, false);
+    }
+
+    fn scale(&self, win: Win, main: f32) -> f32 {
+        match win {
+            Win::Main => main,
+            Win::Pop(id) => self
+                .pops
+                .iter()
+                .find(|pop| pop.session == id)
+                .map_or(main, |pop| pop.scale),
+        }
+    }
+
+    /// Give a window the keyboard, as the system does: every other
+    /// window of the app loses it.
+    fn focus(&mut self, workspace: &mut Workspace, win: Win) {
+        let all: Vec<Win> = std::iter::once(Win::Main)
+            .chain(self.pops.iter().map(|p| Win::Pop(p.session)))
+            .collect();
+        for other in all {
+            if other == win {
+                workspace.set_focused_in(other, true);
+            } else {
+                self.unfocus(workspace, other);
+            }
+        }
+        workspace.set_visible_in(win, true);
+    }
+
+    /// Pop a session out into a window `size` points large on a display
+    /// of `scale`. A new window takes the keyboard.
+    fn open(
+        &mut self,
+        workspace: &mut Workspace,
+        session: SessionId,
+        size: (f32, f32),
+        scale: f32,
+    ) -> Result<bool> {
+        let viewport = (
+            (size.0 * scale).round() as u32,
+            (size.1 * scale).round() as u32,
+        );
+        let inset = (self.top_inset * scale).round();
+        if !workspace.pop_out(session, viewport, scale, inset)? {
+            return Ok(false);
+        }
+        let (target, view) = offscreen_target(workspace.gpu(), viewport);
+        self.pops.push(PopTarget {
+            session,
+            viewport,
+            scale,
+            full: false,
+            target,
+            view,
+        });
+        self.focus(workspace, Win::Pop(session));
+        Ok(true)
+    }
+
+    /// Do with the windows what the workspace asks, as the app does
+    /// after whatever happens.
+    fn serve(&mut self, workspace: &mut Workspace) -> Result<()> {
+        loop {
+            let orders = workspace.take_window_orders();
+            if orders.is_empty() {
+                return Ok(());
+            }
+            for order in orders {
+                match order {
+                    Order::Open(session) => {
+                        let (size, scale) = self.first;
+                        if self.open(workspace, session, size, scale)? {
+                            self.log.push(format!("window opened: session {session}"));
+                        }
+                    }
+                    Order::Close(session) => {
+                        self.pops.retain(|pop| pop.session != session);
+                        self.mods.retain(|(of, _)| *of != Win::Pop(session));
+                        if self.aim == Win::Pop(session) {
+                            self.aim = Win::Main;
+                        }
+                        self.log.push(format!("window closed: session {session}"));
+                    }
+                    Order::Raise(win) => {
+                        let known = match win {
+                            Win::Main => true,
+                            Win::Pop(id) => self.pops.iter().any(|pop| pop.session == id),
+                        };
+                        if known {
+                            self.focus(workspace, win);
+                            self.log.push(match win {
+                                Win::Main => "window raised: main".to_owned(),
+                                Win::Pop(id) => format!("window raised: session {id}"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Draw every window of a session's own.
+    fn render(&self, workspace: &mut Workspace) -> Result<()> {
+        for pop in &self.pops {
+            workspace.render_popout(pop.session, &pop.view)?;
+        }
+        Ok(())
+    }
+}
+
+/// The session a step names, as in `popin:2`.
+fn parse_session(arg: &str) -> Result<SessionId> {
+    arg.parse()
+        .with_context(|| format!("'{arg}' is no session"))
+}
+
 pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Config) -> Result<()> {
     // Nothing here happens by the clock on the wall: a test comes out the
     // same whenever it is run.
@@ -155,21 +341,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
         (config.size.1 as f32 * scale).round() as u32,
     );
 
-    let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("headless target"),
-        size: wgpu::Extent3d {
-            width: viewport.0,
-            height: viewport.1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: TEXTURE_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
+    let (target, view) = offscreen_target(&gpu, viewport);
 
     // No event loop to wake: the loop below polls.
     let mut workspace = Workspace::new(
@@ -182,6 +354,18 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
         options,
     )?;
     workspace.start(launches, nowhere)?;
+    let mut windows = Windows {
+        main: (target, view, viewport),
+        pops: Vec::new(),
+        aim: Win::Main,
+        first: (
+            (popout::FIRST_SIZE.0 as f32, popout::FIRST_SIZE.1 as f32),
+            scale,
+        ),
+        top_inset: config.top_inset,
+        log: Vec::new(),
+        mods: Vec::new(),
+    };
 
     // What the system would have been told of sessions that wait unseen,
     // gathered as the app gathers it (after whatever happens), and said at
@@ -212,31 +396,89 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
         }
     };
 
-    let run_for = |workspace: &mut Workspace, duration: Duration| -> Result<()> {
-        let end = Instant::now() + duration;
-        loop {
-            workspace.pump();
-            workspace.render(&view)?;
-            tell(workspace);
-            if Instant::now() >= end {
-                return Ok(());
+    let run_for =
+        |workspace: &mut Workspace, windows: &mut Windows, duration: Duration| -> Result<()> {
+            let end = Instant::now() + duration;
+            loop {
+                workspace.pump();
+                windows.serve(workspace)?;
+                workspace.render(&windows.main.1)?;
+                windows.render(workspace)?;
+                tell(workspace);
+                if Instant::now() >= end {
+                    return Ok(());
+                }
+                thread::sleep(Duration::from_millis(8));
             }
-            thread::sleep(Duration::from_millis(8));
-        }
-    };
+        };
 
     for step in &config.steps {
         let (verb, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
+        // The window the steps that type, point and drop are for (see
+        // `on`), and the scale of its display.
+        let aim = windows.aim;
+        let main_scale = scale;
+        let scale = windows.scale(aim, main_scale);
         match verb {
-            "wait" => run_for(&mut workspace, Duration::from_millis(arg.parse()?))?,
-            "text" => workspace.text(arg),
-            "paste" => workspace.paste(arg),
+            "wait" => run_for(
+                &mut workspace,
+                &mut windows,
+                Duration::from_millis(arg.parse()?),
+            )?,
+            "text" => workspace.text_in(aim, arg),
+            "paste" => workspace.paste_in(aim, arg),
             "find" => workspace.find(arg),
             "key" => {
                 let input = parse_key(arg)?;
-                if workspace.key(&input) == KeyOutcome::Quit {
+                windows.heard(aim, input.mods);
+                if workspace.key_in(aim, &input) == KeyOutcome::Quit {
                     break;
                 }
+            }
+            // popout:ID[:WxH[:SCALE]] pops a session out into a window of
+            // its own, that many points large on a display of that scale
+            // (as large as the app first makes one, on the main window's
+            // display); popin:ID brings it back, as closing its window
+            // does. on:pop:ID has the steps that type, point and drop
+            // (key, text, paste, click, move, press, release, drag,
+            // scroll, wheel, mods, drop) go to that session's window from
+            // then on, and on:main to the main window again.
+            "popout" => {
+                let mut parts = arg.splitn(3, ':');
+                let session = parse_session(parts.next().unwrap_or(""))?;
+                let (size, on) = windows.first;
+                let size = match parts.next() {
+                    Some(size) => {
+                        let (w, h) = size
+                            .split_once('x')
+                            .ok_or_else(|| anyhow!("popout:<session>[:<w>x<h>[:<scale>]]"))?;
+                        (w.parse()?, h.parse()?)
+                    }
+                    None => size,
+                };
+                let on = parts.next().map(str::parse).transpose()?.unwrap_or(on);
+                if !windows.open(&mut workspace, session, size, on)? {
+                    bail!("popout: session {session} cannot be popped out");
+                }
+            }
+            "popin" => {
+                let session = parse_session(arg)?;
+                if !workspace.pop_in(session) {
+                    bail!("popin: session {session} is not in a window of its own");
+                }
+            }
+            "on" => {
+                windows.aim = match arg.split_once(':') {
+                    None if arg == "main" => Win::Main,
+                    Some(("pop", session)) => {
+                        let session = parse_session(session)?;
+                        if !workspace.popouts().contains(&session) {
+                            bail!("on: session {session} is not in a window of its own");
+                        }
+                        Win::Pop(session)
+                    }
+                    _ => bail!("on:main|pop:<session>"),
+                };
             }
             "hook" => {
                 // hook:<session>:<event>[:<detail>]
@@ -367,18 +609,82 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     None => None,
                 };
                 let paths = paths.split('|').map(std::path::PathBuf::from).collect();
-                workspace.drop_files(at, paths);
+                workspace.drop_files_in(aim, at, paths);
             }
             // The window going out of use and coming back into it
             // (another app is in front), and out of sight and back
             // (covered whole, or minimized).
-            "window" => match arg {
-                "unfocused" => workspace.set_window_focused(false),
-                "focused" => workspace.set_window_focused(true),
-                "hidden" => workspace.set_window_visible(false),
-                "shown" => workspace.set_window_visible(true),
-                _ => bail!("window:unfocused|focused|hidden|shown"),
-            },
+            // (window:pop:ID:… is the same of that session's own window.)
+            "window" => {
+                let (win, what) = match arg.strip_prefix("pop:").map(|rest| rest.split_once(':')) {
+                    Some(Some((session, what))) => (Win::Pop(parse_session(session)?), what),
+                    Some(None) => bail!("window:pop:<session>:unfocused|focused|hidden|shown"),
+                    None => (Win::Main, arg),
+                };
+                // (window:pop:ID:WxH[:SCALE] is its being dragged to that
+                // size, in points, or to a display of that scale; and
+                // window:WxH the main window's being dragged to that
+                // size.)
+                let size = what
+                    .split_once('x')
+                    .and_then(|(w, rest)| Some((w.parse::<f32>().ok()?, rest)));
+                if let (Win::Main, Some((w, h))) = (win, size) {
+                    let h = h.parse::<f32>()?;
+                    let viewport = (
+                        (w * main_scale).round() as u32,
+                        (h * main_scale).round() as u32,
+                    );
+                    let (target, view) = offscreen_target(workspace.gpu(), viewport);
+                    windows.main = (target, view, viewport);
+                    let inset = (windows.top_inset * main_scale).round();
+                    workspace.set_viewport(viewport, main_scale, inset)?;
+                } else if let (Win::Pop(session), Some((w, rest))) = (win, size) {
+                    let (h, on) = match rest.split_once(':') {
+                        Some((h, on)) => (h.parse::<f32>()?, Some(on.parse::<f32>()?)),
+                        None => (rest.parse::<f32>()?, None),
+                    };
+                    let Some(pop) = windows.pops.iter_mut().find(|pop| pop.session == session)
+                    else {
+                        bail!("window: session {session} is not in a window of its own");
+                    };
+                    pop.scale = on.unwrap_or(pop.scale);
+                    pop.viewport = (
+                        (w * pop.scale).round() as u32,
+                        (h * pop.scale).round() as u32,
+                    );
+                    (pop.target, pop.view) = offscreen_target(workspace.gpu(), pop.viewport);
+                    let inset = if pop.full {
+                        0.0
+                    } else {
+                        (windows.top_inset * pop.scale).round()
+                    };
+                    workspace.set_viewport_in(win, pop.viewport, pop.scale, inset)?;
+                } else if let (Win::Pop(session), "full" | "windowed") = (win, what) {
+                    // (window:pop:ID:full is its filling its screen, where
+                    // no title bar lies over its content, at the size it
+                    // has; window:pop:ID:windowed is its being a window
+                    // again.)
+                    let Some(pop) = windows.pops.iter_mut().find(|pop| pop.session == session)
+                    else {
+                        bail!("window: session {session} is not in a window of its own");
+                    };
+                    pop.full = what == "full";
+                    let inset = if pop.full {
+                        0.0
+                    } else {
+                        (windows.top_inset * pop.scale).round()
+                    };
+                    workspace.set_viewport_in(win, pop.viewport, pop.scale, inset)?;
+                } else {
+                    match what {
+                        "unfocused" => windows.unfocus(&mut workspace, win),
+                        "focused" => workspace.set_focused_in(win, true),
+                        "hidden" => workspace.set_visible_in(win, false),
+                        "shown" => workspace.set_visible_in(win, true),
+                        _ => bail!("window:[pop:<session>:]unfocused|focused|hidden|shown"),
+                    }
+                }
+            }
             // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it
             // say something, pet:winter has it say a winter line as it
             // would now (pet:winter:N its Nth, pet:winter:KIND one of that
@@ -399,6 +705,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // autocompact take a value the row offers, or default), and
             // options:go presses its button.
             "options" => workspace.session_options_command(arg)?,
+            // update:ready has an update downloaded and waiting to go in,
+            // as far as the app can tell (nothing is downloaded and
+            // nothing is ever put in), and update:click is the user
+            // saying not to wait: dump says whether it is due to go in.
+            "update" => workspace.update_command(arg)?,
             // santa:fly sets the sleigh out across the window now,
             // santa:at:FRACTION keeps it that far along its way (0 is
             // just out of sight on the left, 1 on the right) for a
@@ -437,7 +748,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // place, so a frame that looks is drawn first.
             "present" => {
                 workspace.survey_for_present();
-                run_for(&mut workspace, Duration::ZERO)?;
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
                 workspace.present_command(arg)?;
             }
             // drift:after:SECONDS puts the snow where the next storm ended
@@ -473,7 +784,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // come to the window as a frame finds it, so one is drawn first.
             "perch" => {
                 workspace.survey_for_perch();
-                run_for(&mut workspace, Duration::ZERO)?;
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
                 workspace.perch_command(arg)?;
             }
             // runner:reindeer, runner:penguins and runner:chase set one of
@@ -491,7 +802,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             }
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
-                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                workspace.mouse_move_in(aim, x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
             }
             "drag" => {
                 // drag:<x1>,<y1>,<x2>,<y2> presses, moves and releases.
@@ -503,11 +814,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 let [x1, y1, x2, y2] = n[..] else {
                     bail!("drag:<x1>,<y1>,<x2>,<y2>");
                 };
-                workspace.mouse_move(x1, y1);
-                workspace.mouse_button(MouseButton::Left, true);
-                workspace.mouse_move((x1 + x2) / 2.0, (y1 + y2) / 2.0);
-                workspace.mouse_move(x2, y2);
-                workspace.mouse_button(MouseButton::Left, false);
+                workspace.mouse_move_in(aim, x1, y1);
+                workspace.mouse_button_in(aim, MouseButton::Left, true);
+                workspace.mouse_move_in(aim, (x1 + x2) / 2.0, (y1 + y2) / 2.0);
+                workspace.mouse_move_in(aim, x2, y2);
+                workspace.mouse_button_in(aim, MouseButton::Left, false);
             }
             "press" => {
                 // press:<x>,<y> holds the button down there, for a drag in
@@ -517,11 +828,15 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     let (x, y) = arg
                         .split_once(',')
                         .ok_or_else(|| anyhow!("press[:<x>,<y>]"))?;
-                    workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                    workspace.mouse_move_in(
+                        aim,
+                        x.parse::<f32>()? * scale,
+                        y.parse::<f32>()? * scale,
+                    );
                 }
-                workspace.mouse_button(MouseButton::Left, true);
+                workspace.mouse_button_in(aim, MouseButton::Left, true);
             }
-            "release" => workspace.mouse_button(MouseButton::Left, false),
+            "release" => workspace.mouse_button_in(aim, MouseButton::Left, false),
             "scroll" | "wheel" => {
                 // scroll:<x>,<y>,<dy> scrolls what is at a point by so many
                 // points, as two fingers on a trackpad do (positive is
@@ -535,56 +850,105 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 let [x, y, amount] = n[..] else {
                     bail!("{verb}:<x>,<y>,<amount>");
                 };
-                workspace.mouse_move(x * scale, y * scale);
+                workspace.mouse_move_in(aim, x * scale, y * scale);
                 if verb == "scroll" {
-                    workspace.scroll(amount * scale);
+                    workspace.scroll_in(aim, amount * scale);
                 } else {
-                    workspace.wheel(amount);
+                    workspace.wheel_in(aim, amount);
                 }
             }
+            // click:<x>,<y> is a click as the system sends one: the
+            // pointer's move to the place and the press, with no picture
+            // drawn between the two, then the release. (So nothing that
+            // only appears when the pointer comes near can be pressed by
+            // it: for that, move there, wait, and click.)
             "click" => {
                 let (x, y) = arg
                     .split_once(',')
                     .ok_or_else(|| anyhow!("click:<x>,<y>"))?;
-                workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
-                workspace.mouse_button(MouseButton::Left, true);
-                workspace.mouse_button(MouseButton::Left, false);
+                workspace.mouse_move_in(aim, x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);
+                workspace.mouse_button_in(aim, MouseButton::Left, true);
+                workspace.mouse_button_in(aim, MouseButton::Left, false);
             }
             // press and release work the left button where the pointer is;
             // mods:shift+cmd holds modifiers down for what follows (mods:
             // lets them go).
-            "mods" => workspace.set_mods(parse_mods(arg)?),
+            "mods" => {
+                let mods = parse_mods(arg)?;
+                windows.heard(aim, mods);
+                workspace.set_mods_in(aim, mods);
+            }
+            // shot:pop:ID:FILE is a picture of that session's own window
+            // (shot:pop:FILE of the first there is).
             "shot" => {
-                run_for(&mut workspace, Duration::ZERO)?;
-                let rgba = gpu::read_texture(workspace.gpu(), &target)?;
-                save_png(Path::new(arg), viewport.0, viewport.1, &rgba)?;
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                match arg.strip_prefix("pop:") {
+                    None => {
+                        let (target, _, viewport) = &windows.main;
+                        let rgba = gpu::read_texture(workspace.gpu(), target)?;
+                        save_png(Path::new(arg), viewport.0, viewport.1, &rgba)?;
+                    }
+                    Some(rest) => {
+                        let named = rest.split_once(':').and_then(|(session, file)| {
+                            let session = session.parse::<SessionId>().ok()?;
+                            let pop = windows.pops.iter().find(|pop| pop.session == session)?;
+                            Some((pop, file))
+                        });
+                        let (pop, file) = match named {
+                            Some(found) => found,
+                            None => match windows.pops.first() {
+                                Some(pop) => (pop, rest),
+                                None => bail!("shot:pop: no session is in a window of its own"),
+                            },
+                        };
+                        let rgba = gpu::read_texture(workspace.gpu(), &pop.target)?;
+                        save_png(Path::new(file), pop.viewport.0, pop.viewport.1, &rgba)?;
+                    }
+                }
             }
             "record" => {
                 // record:<file>:<ms> adds that long to a film of the
                 // window: raw RGBA frames, thirty a second, one after
-                // another in the file (see scripts/demos.sh).
+                // another in the file (see scripts/demos.sh). With a
+                // session in a window of its own, a film of that window
+                // is made beside it, of the same frames: <file>.pop<ID>.
                 let (file, ms) = arg
                     .rsplit_once(':')
                     .ok_or_else(|| anyhow!("record:<file>:<ms>"))?;
-                let mut film = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(file)
-                    .with_context(|| format!("open {file}"))?;
+                let open = |file: &str| {
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(file)
+                        .with_context(|| format!("open {file}"))
+                };
+                let mut film = open(file)?;
+                let mut films = Vec::new();
+                for pop in &windows.pops {
+                    films.push((pop.session, open(&format!("{file}.pop{}", pop.session))?));
+                }
                 let frame = Duration::from_micros(1_000_000 / 30);
                 let frames = ms.parse::<u64>()? * 30 / 1000;
                 let mut due = Instant::now();
                 for _ in 0..frames.max(1) {
                     workspace.pump();
-                    workspace.render(&view)?;
-                    let rgba = gpu::read_texture(workspace.gpu(), &target)?;
+                    windows.serve(&mut workspace)?;
+                    windows.render(&mut workspace)?;
+                    workspace.render(&windows.main.1)?;
+                    let rgba = gpu::read_texture(workspace.gpu(), &windows.main.0)?;
                     std::io::Write::write_all(&mut film, &rgba)?;
+                    for (session, film) in &mut films {
+                        if let Some(pop) = windows.pops.iter().find(|pop| pop.session == *session) {
+                            let rgba = gpu::read_texture(workspace.gpu(), &pop.target)?;
+                            std::io::Write::write_all(film, &rgba)?;
+                        }
+                    }
                     due += frame;
                     thread::sleep(due.saturating_duration_since(Instant::now()));
                 }
             }
             "texture" => {
-                run_for(&mut workspace, Duration::ZERO)?;
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
                 match workspace.read_active_texture()? {
                     Some((w, h, rgba)) => save_png(Path::new(arg), w, h, &rgba)?,
                     None => bail!("no active session to capture"),
@@ -608,14 +972,29 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // frame when something arrives, while something moves, or
                 // when one is due, and none in between. Says how many
                 // were drawn, to see what a state costs to show.
+                // Each window of a session's own is counted apart: it
+                // is drawn when its session prints or what it says of
+                // the session changes, and when its own frame is due.
                 let end = Instant::now() + Duration::from_millis(arg.parse()?);
                 let mut frames = 0u32;
                 let mut due = Some(Instant::now());
+                // (One that cannot be seen is not drawn to begin with
+                // either: nothing asks for it.)
+                let mut pops: Vec<(SessionId, u32, Option<Instant>)> = windows
+                    .pops
+                    .iter()
+                    .map(|pop| {
+                        let seen = workspace.popout_seen(pop.session);
+                        (pop.session, 0, due.filter(|_| seen))
+                    })
+                    .collect();
                 while Instant::now() < end {
                     let arrived = workspace.pump();
+                    windows.serve(&mut workspace)?;
+                    let stale = workspace.take_redraws();
                     let now = Instant::now();
-                    if arrived || due.is_some_and(|at| at <= now) {
-                        let info = workspace.render(&view)?;
+                    if arrived || stale.contains(&Win::Main) || due.is_some_and(|at| at <= now) {
+                        let info = workspace.render(&windows.main.1)?;
                         frames += 1;
                         due = if info.animating {
                             Some(now + Duration::from_millis(16))
@@ -623,9 +1002,27 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                             info.deadline
                         };
                     }
+                    for (session, drawn, due) in &mut pops {
+                        let Some(pop) = windows.pops.iter().find(|pop| pop.session == *session)
+                        else {
+                            continue;
+                        };
+                        if stale.contains(&Win::Pop(*session)) || due.is_some_and(|at| at <= now) {
+                            let info = workspace.render_popout(*session, &pop.view)?;
+                            *drawn += 1;
+                            *due = if info.animating {
+                                Some(now + Duration::from_millis(16))
+                            } else {
+                                info.deadline
+                            };
+                        }
+                    }
                     thread::sleep(Duration::from_millis(4));
                 }
                 println!("frames: {frames} in {arg} ms");
+                for (session, drawn, _) in pops {
+                    println!("frames: {drawn} in {arg} ms (session {session}'s own window)");
+                }
             }
             "dump" => {
                 for line in workspace.describe() {
@@ -648,6 +1045,20 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 if workspace.take_title_double_click() {
                     println!("title bar: double-clicked");
                 }
+                // What was done with windows since the last dump, and
+                // which one the steps are for if not the main one.
+                windows.serve(&mut workspace)?;
+                for line in windows.log.drain(..) {
+                    println!("{line}");
+                }
+                for session in workspace.popouts() {
+                    if workspace.take_title_double_click_in(Win::Pop(session)) {
+                        println!("title bar: double-clicked (session {session}'s own window)");
+                    }
+                }
+                if let Win::Pop(session) = windows.aim {
+                    println!("steps are for: session {session}'s own window");
+                }
                 // Links that were clicked. Tests never open one: nothing
                 // here starts a browser.
                 for target in workspace.take_links() {
@@ -664,6 +1075,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             }
             other => bail!("unknown step '{other}'"),
         }
+        windows.serve(&mut workspace)?;
         tell(&mut workspace);
     }
     // As at quit: remembered sessions on other machines carry on, the

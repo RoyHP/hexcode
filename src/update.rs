@@ -851,6 +851,28 @@ pub struct Updater {
 }
 
 impl Updater {
+    /// For tests: an updater with an update downloaded and waiting to go
+    /// in, as far as anyone who asks it can tell. Nothing was downloaded,
+    /// and there is nothing it could put in.
+    pub fn pretend_ready(waker: Waker) -> Self {
+        Self {
+            bundle: PathBuf::new(),
+            state: State::Ready(
+                Found {
+                    version: "0.0.0".to_owned(),
+                    url: String::new(),
+                    size: None,
+                },
+                PathBuf::new(),
+            ),
+            events: mpsc::channel(),
+            waker,
+            now: false,
+            arrived: Arc::new(AtomicU64::new(0)),
+            shown: 0,
+        }
+    }
+
     /// Start looking for updates, if this copy is one that updates itself.
     pub fn start(waker: Waker) -> Option<Self> {
         let bundle = bundle()?;

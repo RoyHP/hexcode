@@ -23,6 +23,7 @@ mod notify;
 mod perch;
 mod pet;
 mod picker;
+mod popout;
 mod protocol;
 mod pty;
 mod remote;
@@ -82,7 +83,10 @@ Keys:
   Cmd+Shift+N  new Claude session in the same directory, remembered options
   Cmd+W  close the active one    Cmd+J  jump to the longest-waiting session
   Cmd+P  canned prompts          Cmd+C  copy the selection
-  Cmd+D  one window or two       Cmd+O  focus the other window
+  Cmd+D  one window or two       Cmd+O  focus the other window, and on
+         round the sessions popped out into windows of their own
+  Cmd+Shift+O  pop the focused session out into a window of its own; in
+         that window, bring it back (so does closing it, and Cmd+W there)
   Cmd+F  find in the terminal    Cmd+G  next match (Shift: the other way)
   Cmd+E  find what is selected
   Cmd+M  machines: status and agent updates
@@ -157,7 +161,23 @@ Testing (no window):
                        runner:reindeer|penguins|chase[:SEED] |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
                        frames:MS | window:unfocused|focused|hidden|shown |
-                       drop:X,Y:PATH[|PATH...]
+                       window:WxH (the window is dragged to that size) |
+                       update:ready | update:click (an update is ready,
+                       as far as the app can tell; the user says not to
+                       wait: dump says whether it is due) |
+                       drop:X,Y:PATH[|PATH...] |
+                       popout:ID[:WxH[:SCALE]] (pop a session out into a
+                       window of its own, so many points large on a
+                       display of that scale) | popin:ID |
+                       on:pop:ID | on:main (which window key, text, paste,
+                       click, move, press, release, drag, scroll, wheel,
+                       mods and drop are for from then on) |
+                       window:pop:ID:unfocused|focused|hidden|shown |
+                       window:pop:ID:full|windowed (it fills its screen) |
+                       window:pop:ID:WxH[:SCALE] (it is dragged to that
+                       size, or to a display of that scale) |
+                       shot:pop:[ID:]FILE (frames: counts each window's
+                       frames apart, and dump has a line for each)
 ";
 
 /// The folder in `~/.config` holding the settings and the list of open

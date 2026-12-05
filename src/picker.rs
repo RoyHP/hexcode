@@ -16,6 +16,11 @@ use crate::{
 pub const COLS: u16 = 92;
 /// Most prompts listed at once; typing narrows the list.
 const VISIBLE: usize = 12;
+/// The narrowest and shortest the picker is laid out, where there is
+/// less room than it likes (a small window of a session's own): columns,
+/// and prompts listed at once.
+const LEAST_COLS: u16 = 26;
+const LEAST_VISIBLE: usize = 3;
 
 const BG: [u8; 3] = [0x1b, 0x1e, 0x25];
 const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
@@ -71,6 +76,10 @@ pub struct Picker {
     form: Option<Form>,
     note: Option<String>,
     hits: Vec<Hit>,
+    /// How wide it is laid out, and how many prompts it lists at once:
+    /// `COLS` and `VISIBLE` unless there is less room (see `fit`).
+    cols: u16,
+    visible: usize,
 }
 
 fn shorten(text: &str, width: usize) -> String {
@@ -101,7 +110,26 @@ impl Picker {
             form: None,
             note: None,
             hits: Vec::new(),
+            cols: COLS,
+            visible: VISIBLE,
         }
+    }
+
+    /// Lay the picker out for a place of so many columns and rows, where
+    /// that is less than it likes: its text stays the size it is, and it
+    /// is the columns that get narrower (names and prompts cut short with
+    /// an ellipsis, the words around them fewer) and the list shorter.
+    pub fn fit(&mut self, cols: u16, rows: u16) {
+        self.cols = cols.clamp(LEAST_COLS, COLS);
+        self.visible = VISIBLE;
+        while self.visible > LEAST_VISIBLE && self.rows() > rows {
+            self.visible -= 1;
+        }
+    }
+
+    /// How many columns it is laid out in.
+    pub fn cols(&self) -> u16 {
+        self.cols
     }
 
     /// The prompts matching what was typed, with their real positions.
@@ -115,7 +143,7 @@ impl Picker {
                     || p.name.to_lowercase().contains(&needle)
                     || p.text.to_lowercase().contains(&needle)
             })
-            .take(VISIBLE)
+            .take(self.visible)
             .collect()
     }
 
@@ -301,13 +329,23 @@ impl Picker {
         let mut rows: Vec<Vec<Cell>> = Vec::new();
         let mut hits: Vec<Hit> = Vec::new();
         let mut cursor = None;
-        let right = COLS - 2;
+        let cols = self.cols;
+        let right = cols - 2;
+        // Laid out narrower than it likes, the words around the list are
+        // fewer and the names are given less of the row.
+        let wide = |needed: u16| cols >= needed;
+        let name_w = if wide(COLS) {
+            26
+        } else {
+            (usize::from(cols) / 3).clamp(8, 26)
+        };
+        let text_x = 4 + name_w as u16 + 2;
 
-        fn put(row: &mut Vec<Cell>, x: u16, text: &str, fg: [u8; 3], flags: u8) -> u16 {
+        let put = |row: &mut Vec<Cell>, x: u16, text: &str, fg: [u8; 3], flags: u8| -> u16 {
             let mut at = x;
             for ch in text.chars() {
                 let cells = char_cells(ch);
-                if at + cells > COLS {
+                if at + cells > cols {
                     break;
                 }
                 if ch != ' ' {
@@ -328,9 +366,9 @@ impl Picker {
                 at += cells;
             }
             at
-        }
-        fn band(row: &mut Vec<Cell>, from: u16, to: u16, bg: [u8; 3]) {
-            for x in from..to.min(COLS) {
+        };
+        let band = |row: &mut Vec<Cell>, from: u16, to: u16, bg: [u8; 3]| {
+            for x in from..to.min(cols) {
                 match row.iter_mut().find(|c| c.x == x) {
                     Some(cell) => cell.bg = Some(bg),
                     None => row.push(Cell {
@@ -345,7 +383,7 @@ impl Picker {
                 }
             }
             row.sort_by_key(|c| c.x);
-        }
+        };
         let face = |item: Item| {
             if self.focus == item {
                 Some(FOCUS_BG)
@@ -374,13 +412,14 @@ impl Picker {
         rows.push(Vec::new());
         let mut row = Vec::new();
         let end = put(&mut row, 3, "Prompts", FG, cell_flags::BOLD);
-        put(
-            &mut row,
-            end + 2,
-            "typed into the session; Enter is left to you",
-            DIM,
-            cell_flags::ITALIC,
-        );
+        let about = if wide(60) {
+            "typed into the session; Enter is left to you"
+        } else if wide(36) {
+            "Enter is left to you"
+        } else {
+            ""
+        };
+        put(&mut row, end + 2, about, DIM, cell_flags::ITALIC);
         rows.push(row);
         rows.push(Vec::new());
 
@@ -415,12 +454,15 @@ impl Picker {
         for (i, (_, prompt)) in listed.iter().enumerate() {
             let item = Item::Prompt(i);
             let mut row = Vec::new();
-            let name = shorten(&prompt.name, 26);
+            let name = shorten(&prompt.name, name_w);
             put(&mut row, 4, &name, FG, cell_flags::BOLD);
             put(
                 &mut row,
-                32,
-                &shorten(&prompt.text, usize::from(right) - 34),
+                text_x,
+                &shorten(
+                    &prompt.text,
+                    usize::from(right).saturating_sub(usize::from(text_x) + 2),
+                ),
                 DIM,
                 0,
             );
@@ -434,16 +476,15 @@ impl Picker {
             });
             rows.push(row);
         }
-        let more = self.prompts.len().saturating_sub(VISIBLE);
+        let more = self.prompts.len().saturating_sub(self.visible);
         if more > 0 && self.search.trim().is_empty() {
             let mut row = Vec::new();
-            put(
-                &mut row,
-                5,
-                &format!("+{more} more — type to search"),
-                DIM,
-                cell_flags::ITALIC,
-            );
+            let text = if wide(36) {
+                format!("+{more} more — type to search")
+            } else {
+                format!("+{more} more")
+            };
+            put(&mut row, 5, &text, DIM, cell_flags::ITALIC);
             rows.push(row);
         }
         rows.push(Vec::new());
@@ -451,17 +492,18 @@ impl Picker {
         if let Some(form) = &self.form {
             let mut row = Vec::new();
             put(&mut row, 4, "Name", DIM, 0);
+            let name_field = 30.min(right - 9);
             cursor = cursor.or(field(
                 &mut row,
                 rows.len(),
                 9,
-                30,
+                name_field,
                 &form.name,
                 Item::FormName,
             ));
             hits.push(Hit {
                 row: rows.len() as u16,
-                cols: 9..39,
+                cols: 9..9 + name_field,
                 item: Item::FormName,
             });
             rows.push(row);
@@ -504,10 +546,12 @@ impl Picker {
         } else {
             let mut row = Vec::new();
             let mut x = 3;
-            for (item, label) in [
-                (Item::New, " + new prompt "),
-                (Item::EditFile, " edit in config file "),
-            ] {
+            let labels = if wide(44) {
+                [" + new prompt ", " edit in config file "]
+            } else {
+                [" + new ", " edit file "]
+            };
+            for (item, label) in [(Item::New, labels[0]), (Item::EditFile, labels[1])] {
                 let start = x;
                 x = put(&mut row, x, label, DIM, 0);
                 if let Some(bg) = face(item) {
@@ -521,20 +565,21 @@ impl Picker {
                 x += 2;
             }
             if let Some(note) = &self.note {
-                let room = usize::from(COLS).saturating_sub(usize::from(x) + 6);
+                let room = usize::from(cols).saturating_sub(usize::from(x) + 6);
                 put(&mut row, x + 2, &shorten(note, room), WARN, 0);
             }
             rows.push(row);
         }
         rows.push(Vec::new());
         let mut row = Vec::new();
-        put(
-            &mut row,
-            3,
-            "type to search · ↑↓ move · enter insert · esc close",
-            DIM,
-            0,
-        );
+        let keys = if wide(57) {
+            "type to search · ↑↓ move · enter insert · esc close"
+        } else if wide(39) {
+            "↑↓ move · enter insert · esc close"
+        } else {
+            "↑↓ · enter · esc"
+        };
+        put(&mut row, 3, keys, DIM, 0);
         rows.push(row);
         rows.push(Vec::new());
         (rows, hits, cursor)
@@ -633,5 +678,64 @@ mod tests {
             p.click(10, row),
             Action::Insert("Add tests for the change.".into())
         );
+    }
+
+    #[test]
+    fn laid_out_narrow_it_keeps_inside_its_columns_and_what_it_lists_can_be_clicked() {
+        let prompts = |count: usize| -> Vec<Prompt> {
+            (1..=count)
+                .map(|n| Prompt {
+                    name: format!("a rather long name for prompt {n}"),
+                    text: format!("Explain what failing test number {n} is about."),
+                })
+                .collect()
+        };
+        let mut p = Picker::new(prompts(8));
+        let liked = p.rows();
+        for cols in [20, LEAST_COLS, 40, 47, 68, COLS, 120] {
+            for rows in [6, 10, 14, 40] {
+                p.fit(cols, rows);
+                let cols = p.cols();
+                assert!((LEAST_COLS..=COLS).contains(&cols));
+                let frame = p.frame();
+                assert_eq!(frame.rows, p.rows());
+                // Nothing is drawn past the last column, and nothing
+                // that can be clicked reaches past it.
+                for (_, row) in &frame.changed {
+                    for cell in row {
+                        assert!(cell.x < cols, "{cols} columns: a cell at {}", cell.x);
+                    }
+                }
+                let listed: Vec<(u16, usize)> = p
+                    .hits
+                    .iter()
+                    .inspect(|hit| assert!(hit.cols.end <= cols))
+                    .filter_map(|hit| match hit.item {
+                        Item::Prompt(at) => Some((hit.row, at)),
+                        _ => None,
+                    })
+                    .collect();
+                // The list gets shorter where there are few rows, never
+                // shorter than three; with rows to spare all of it shows.
+                assert!(listed.len() >= LEAST_VISIBLE);
+                if rows >= liked {
+                    assert_eq!(listed.len(), 8);
+                }
+                // The new prompt can be reached however narrow it is.
+                assert!(p.hits.iter().any(|hit| hit.item == Item::New));
+                let (row, at) = listed[listed.len() - 1];
+                assert_eq!(
+                    p.click(5, row),
+                    Action::Insert(format!(
+                        "Explain what failing test number {} is about.",
+                        at + 1
+                    ))
+                );
+            }
+        }
+        // With all the room it likes it is as it always was.
+        p.fit(COLS, 100);
+        assert_eq!(p.rows(), liked);
+        assert_eq!(p.rows(), Picker::new(prompts(8)).rows());
     }
 }

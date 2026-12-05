@@ -14,6 +14,7 @@ use glam::{Vec2, Vec3};
 
 mod drift;
 mod eve;
+mod popout;
 mod runners;
 mod strand;
 mod visits;
@@ -2222,6 +2223,8 @@ pub struct Workspace {
     /// When the browser last showed something else: a click just after
     /// was aimed at what was there before.
     browser_changed: Option<Instant>,
+    /// The sessions that have been popped out into windows of their own.
+    pops: popout::Pops,
 }
 
 /// A list of projects or conversations, read for the browser.
@@ -3149,6 +3152,9 @@ enum Hover {
     /// Near a full-size window's close button, which makes it appear.
     PaneCorner(SessionId),
     PaneClose(SessionId),
+    /// On the button beside that one, which pops the window's session out
+    /// into a window of its own.
+    PanePop(SessionId),
     /// On the full-size window that does not have focus.
     Pane(SessionId),
     NewButton,
@@ -3277,6 +3283,7 @@ impl Workspace {
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
+        let pops = popout::Pops::new(&scene, &gpu);
         let scroll = StackScroll {
             offset: 0.0,
             followed: None,
@@ -3396,6 +3403,7 @@ impl Workspace {
             nowhere: false,
             loading: None,
             browser_changed: None,
+            pops,
         })
     }
 
@@ -3750,6 +3758,12 @@ impl Workspace {
         if self.active == Some(id) || self.slot(id).is_none() {
             return;
         }
+        // One in a window of its own is shown there, and nowhere else:
+        // that window comes forward.
+        if self.pops.has(id) {
+            self.pops.raise(crate::popout::Win::Pop(id));
+            return;
+        }
         self.state_dirty = true;
         self.clicks.cancel();
         let focused = self.window_focused;
@@ -3813,14 +3827,13 @@ impl Workspace {
             .iter()
             .copied()
             .chain(self.slots.iter().map(|s| s.session.id))
-            .find(|id| Some(*id) != active && self.slot(*id).is_some());
+            .find(|id| Some(*id) != active && self.slot(*id).is_some() && !self.pops.has(*id));
     }
 
-    /// Move focus to the other column.
+    /// Move focus to the other column, and on round whatever sessions
+    /// are in windows of their own.
     pub fn focus_other(&mut self) {
-        if let Some(id) = self.second {
-            self.activate(id);
-        }
+        self.focus_around(crate::popout::Win::Main);
     }
 
     /// Show the earliest-started session, e.g. after opening several at
@@ -3913,6 +3926,13 @@ impl Workspace {
 
     /// Jump to the session that has been waiting for input the longest.
     pub fn activate_next_awaiting(&mut self) {
+        if let Some(id) = self.next_to_jump() {
+            self.activate(id);
+        }
+    }
+
+    /// The session that jump goes to, if there is one.
+    fn next_to_jump(&self) -> Option<SessionId> {
         // Those waiting for the user come before those whose own turn has
         // ended while their subagents work on: these will carry on by
         // themselves, and are only gone to when nothing else waits.
@@ -3922,7 +3942,7 @@ impl Workspace {
             .slots
             .iter()
             .filter(|s| {
-                self.column_of(s.session.id).is_none()
+                !self.in_view(s.session.id)
                     && !s.exited
                     && s.rank(now) == 0
                     && !s.tracker.waiting_on_agents()
@@ -3934,12 +3954,9 @@ impl Workspace {
         // the longest-waiting each time would go back and forth between
         // two of them. So it would between those waiting on subagents,
         // which are not answered when gone to: they too are taken in turn.
-        let next = fresh
+        fresh
             .or_else(|| self.next_awaiting(false))
-            .or_else(|| self.next_awaiting(true));
-        if let Some(id) = next {
-            self.activate(id);
-        }
+            .or_else(|| self.next_awaiting(true))
     }
 
     /// The next down the stack, from the active session, of the sessions
@@ -3954,7 +3971,7 @@ impl Workspace {
         (0..count)
             .map(|step| self.stack[(from + step) % count])
             .find(|&id| {
-                self.column_of(id).is_none()
+                !self.in_view(id)
                     && self.slot(id).is_some_and(|s| {
                         !s.exited
                             && s.tracker.status() == Status::Awaiting
@@ -3976,6 +3993,8 @@ impl Workspace {
             slot.session.end();
         }
         let place = self.stack.iter().position(|&s| s == id).unwrap_or(0);
+        // Its own window, if it was in one, closes with it.
+        self.pop_gone(id);
         self.slots.retain(|s| s.session.id != id);
         self.stack.retain(|&s| s != id);
         if self.drag.is_some_and(|d| d.id == id) {
@@ -3992,8 +4011,9 @@ impl Workspace {
             self.selecting = false;
             let second = self.second;
             // The session below it in the stack takes the closed window's
-            // place, or failing that the one above.
-            let free = |s: &SessionId| Some(*s) != second;
+            // place, or failing that the one above. (Never one that is in
+            // a window of its own.)
+            let free = |s: &SessionId| Some(*s) != second && !self.pops.has(*s);
             let below = self.stack.iter().skip(place).copied().find(free);
             let above = self.stack.iter().take(place).rev().copied().find(free);
             if let Some(next) = below.or(above) {
@@ -4003,7 +4023,11 @@ impl Workspace {
                 self.active = Some(other);
                 self.focus_right = !self.focus_right;
             } else {
-                self.active = self.slots.first().map(|s| s.session.id);
+                self.active = self
+                    .slots
+                    .iter()
+                    .map(|s| s.session.id)
+                    .find(|s| !self.pops.has(*s));
             }
             let focused = self.window_focused;
             if let Some(slot) = self.active_slot_mut() {
@@ -4102,7 +4126,10 @@ impl Workspace {
             let result = slot.session.pump();
             // (Its connection going or coming back is such a report: the
             // markers at the stack's edges count it or leave it out.)
-            changed |= (result.changed && !hidden) || result.link_changed;
+            // What a session in a window of its own prints is drawn
+            // there, wherever its preview is, and not here.
+            let drawn = self.pops.output(slot.session.id, result.changed, hidden);
+            changed |= drawn || result.link_changed;
             more |= result.more;
             // What the session's program copied on another machine comes
             // with its events, and is taken out from among them first.
@@ -4265,7 +4292,9 @@ impl Workspace {
         for id in exited {
             // What was being typed into it must not land in the session
             // that takes its place, where Enter might approve something.
-            if self.active == Some(id) {
+            // (Nor, typed in a window of its own that closes with it, in
+            // the main window, which the keyboard then goes to.)
+            if self.active == Some(id) || self.pops.focused(id) {
                 let now = Instant::now();
                 self.keys_quiet = Some((now + KEYS_QUIET, now + KEYS_QUIET_MOST));
             }
@@ -4330,6 +4359,10 @@ impl Workspace {
             (self.waker)();
         }
         self.save_state(false);
+        // (What a session reported may be for its own window to say.)
+        if changed {
+            self.pops.news();
+        }
         changed
     }
 
@@ -4366,6 +4399,8 @@ impl Workspace {
         if let Some(view) = &mut self.pet {
             view.words = None;
         }
+        // (Each window of a session's own loads them for its own display.)
+        self.pops.refont();
     }
 
     /// The font, as it is in use: its family and its size in points.
@@ -4395,7 +4430,9 @@ impl Workspace {
         // the rows for that kept clear.)
         let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
         for (slot, grid) in self.slots.iter_mut().zip(grids) {
-            if rebuild || slot.surface.grid() != grid {
+            // (One in a window of its own has that window's grid, and
+            // its preview here keeps the picture it had.)
+            if (rebuild || slot.surface.grid() != grid) && !self.pops.has(slot.session.id) {
                 slot.session.resize(grid);
                 slot.surface = self.term.create_surface(&self.gpu, grid, false);
                 slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
@@ -4843,13 +4880,17 @@ impl Workspace {
             // A remote session whose connection is down shows its last
             // screen, visibly set back.
             // So does the window of one that typing is held back from.
-            dim: if slot.offline() {
-                pose.dim.max(0.45)
-            } else if pane && slot.guarded(self.options.config.billing_guard) {
-                pose.dim.max(0.3)
-            } else {
-                pose.dim
-            },
+            // And the preview of one that is in a window of its own.
+            dim: self.popped_dim(
+                slot,
+                if slot.offline() {
+                    pose.dim.max(0.45)
+                } else if pane && slot.guarded(self.options.config.billing_guard) {
+                    pose.dim.max(0.3)
+                } else {
+                    pose.dim
+                },
+            ),
             shadow: 1.0,
             progress: slot.glow_progress,
             // A preview's edge can say something its glow does not (that
@@ -4863,6 +4904,7 @@ impl Workspace {
             icon: Icon::None,
             fill: [0.0; 4],
             clip: None,
+            crop: self.popped_crop(slot),
         }
     }
 
@@ -5150,7 +5192,8 @@ impl Workspace {
         let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
         let mut changed = false;
         for (slot, grid) in self.slots.iter_mut().zip(grids) {
-            if slot.surface.grid() == grid {
+            // (One in a window of its own is fitted to that window.)
+            if slot.surface.grid() == grid || self.pops.has(slot.session.id) {
                 continue;
             }
             slot.session.resize(grid);
@@ -5697,8 +5740,19 @@ impl Workspace {
         }
         // Buttons win over what they sit on: close buttons, then the tags.
         for (id, slot, pose, _) in &panes {
-            if point.distance(self.close_center(slot, *pose, true)) <= r {
+            // (Like the button under it, only once it has been seen: see
+            // `popout::button_takes`. A press there before that is one on
+            // the window's corner.)
+            if crate::popout::button_takes(
+                self.pops.close_drawn(*id, true),
+                point.into(),
+                self.close_center(slot, *pose, true).into(),
+                r,
+            ) {
                 return Hover::PaneClose(*id);
+            }
+            if self.pop_button_at(*id, slot, *pose, point) {
+                return Hover::PanePop(*id);
             }
         }
         for index in 0..self.tags.len() {
@@ -5722,10 +5776,13 @@ impl Workspace {
         let in_stack = self.in_stack_view(point.y);
         // Only the stack entry under the pointer shows a close button, so
         // only that one can be pressed.
+        // (And only once it has been drawn there: a press that comes
+        // with the pointer is one on the preview.)
         let shown = match self.hover {
             Hover::Stack(id) | Hover::StackClose(id) => Some(id),
             _ => None,
-        };
+        }
+        .filter(|id| self.pops.close_drawn_in_stack() == Some(*id));
         if let Some(slot) = shown.and_then(|id| self.slot(id))
             && in_stack
             && self.stack.contains(&slot.session.id)
@@ -7073,6 +7130,9 @@ impl Workspace {
 
     /// Draw everything into `target`.
     pub fn render(&mut self, target: &wgpu::TextureView) -> Result<FrameInfo> {
+        // (Whatever had this window drawn may be for a session's own to
+        // show as well.)
+        self.pops.news();
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -7290,7 +7350,14 @@ impl Workspace {
                 }
                 intensity = intensity.min(OFFLINE_GLOW);
                 animated = false;
-            } else if animated && panes.contains(&Some(slot.session.id)) {
+            } else if animated
+                && crate::popout::glow_steady(
+                    panes.contains(&Some(slot.session.id)),
+                    self.pops.visible(slot.session.id),
+                )
+            {
+                // (So does one in a window of its own that can be seen,
+                // where the bar says the same: see `glow_steady`.)
                 // The active window shows only a border tint, where the
                 // pulse cannot be seen: hold it steady and just refresh the
                 // countdown now and then instead of redrawing every frame.
@@ -7364,11 +7431,13 @@ impl Workspace {
             .map(|slot| self.out_of_sight(slot))
             .collect();
         for (slot, _) in self.slots.iter_mut().zip(&hidden).filter(|(_, h)| !**h) {
-            if !slot.session.needs_frame() {
+            // The picture of one in a window of its own is drawn there:
+            // its preview here keeps the one it had.
+            if !slot.session.needs_frame() || self.pops.has(slot.session.id) {
                 continue;
             }
             let is_active = panes.contains(&Some(slot.session.id));
-            if !is_active
+            if crate::popout::pace(is_active, false) == crate::popout::Pace::Preview
                 && let Some(last) = slot.last_draw
                 && now.duration_since(last) < PREVIEW_INTERVAL
             {
@@ -7400,6 +7469,7 @@ impl Workspace {
         self.draw_find(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
+        self.draw_away(&mut encoder);
         if self.term.atlas_generation() != atlas_before {
             self.launcher_dirty = true;
             // Glyph positions moved: every terminal and label must rebuild.
@@ -7456,6 +7526,9 @@ impl Workspace {
                 tiles.push((&label.tile, clipped(params)));
             }
             tiles.push((&slot.tile, clipped(self.tile_params(slot, pose, false))));
+            if let Some((sign, params)) = self.popped_sign_params(slot, pose) {
+                tiles.push((sign, clipped(params)));
+            }
             if let Some((marker, params)) = self.agents_mark_params(slot, pose) {
                 tiles.push((marker, clipped(params)));
             }
@@ -7506,6 +7579,9 @@ impl Workspace {
                 tiles.push((&label.tile, params));
             }
             tiles.push((&slot.tile, self.tile_params(slot, pose, false)));
+            if let Some(sign) = self.popped_sign_params(slot, pose) {
+                tiles.push(sign);
+            }
             if let Some(marker) = self.agents_mark_params(slot, pose) {
                 tiles.push(marker);
             }
@@ -7596,6 +7672,11 @@ impl Workspace {
                 tiles.push((&tag.tile, params));
             }
         }
+        // (With every session in a window of its own: why nothing is
+        // here.)
+        if let Some((away, params)) = self.away_params() {
+            tiles.push((&away.tile, params));
+        }
         if let Some((readout, params)) = self.usage_params() {
             tiles.push((&readout.tile, params));
         }
@@ -7609,10 +7690,11 @@ impl Workspace {
         }
         self.add_pet_bubble(&mut tiles);
         // A close button appears on whichever tile the pointer is over.
+        self.pops.button_begins();
         let (closing, pointed, pane) = match self.hover {
             Hover::Stack(id) => (Some(id), false, false),
             Hover::StackClose(id) => (Some(id), true, false),
-            Hover::PaneCorner(id) => (Some(id), false, true),
+            Hover::PaneCorner(id) | Hover::PanePop(id) => (Some(id), false, true),
             Hover::PaneClose(id) => (Some(id), true, true),
             Hover::None
             | Hover::NewButton
@@ -7639,7 +7721,18 @@ impl Workspace {
             let params = self.close_params(slot, pose, pane, pointed);
             // A preview's button is cut off where the preview is.
             let clip = if pane { None } else { clip };
+            self.pops.close_drawn_on(slot.session.id, pane);
             tiles.push((&slot.close, TileParams { clip, ..params }));
+            // Beside a window's, the button that pops its session out
+            // into a window of its own.
+            if pane {
+                let pointed = self.hover == Hover::PanePop(slot.session.id);
+                self.pops.button_drawn_on(slot.session.id);
+                tiles.push((
+                    self.pops.button(),
+                    self.pop_button_params(slot, pose, pointed),
+                ));
+            }
         }
         // A present at rest lies in front of all there is in the window,
         // where the tiles leave it room; one in the air or opening is
@@ -7703,7 +7796,10 @@ impl Workspace {
         }
         // (One out of sight has no picture because none has been asked of
         // it, and is not waited for.)
-        let pictured = |(slot, hidden): (&Slot, &bool)| *hidden || slot.surface.has_content();
+        // (Nor is one in a window of its own, whose picture is there.)
+        let pictured = |(slot, hidden): (&Slot, &bool)| {
+            *hidden || slot.surface.has_content() || self.pops.has(slot.session.id)
+        };
         if !self.slots.iter().zip(&hidden).all(pictured) {
             sooner(now + Duration::from_millis(16));
         }
@@ -8214,6 +8310,7 @@ impl Workspace {
 
     pub fn set_mods(&mut self, mods: Mods) {
         self.mods = mods;
+        self.pops.cmd(crate::popout::Win::Main, mods);
     }
 
     /// The window has come into sight, or gone out of it.
@@ -8241,6 +8338,14 @@ impl Workspace {
             // Whatever was held is let go where it is.
             self.drop_dragged();
             self.clicks.cancel();
+        }
+        if !focused && self.pops.len() > 0 {
+            // With a session in a window of its own, the keyboard may be
+            // there for a long while, and nothing is heard here of where
+            // the pointer moves meanwhile: it is on nothing here until it
+            // is heard of again, or a button would stay lit under it.
+            self.mouse_left();
+            self.point_links(Hover::None, false);
         }
         if let Some(slot) = self.active_slot_mut() {
             slot.session.set_focused(focused);
@@ -8477,7 +8582,12 @@ impl Workspace {
     }
 
     fn new_session_like_active(&mut self, shell: bool) {
-        let beside = self.active.and_then(|id| self.slot(id));
+        self.new_session_like(self.active, shell);
+    }
+
+    /// A new session where `beside` is: in its folder, on its machine.
+    fn new_session_like(&mut self, beside: Option<SessionId>, shell: bool) {
+        let beside = beside.and_then(|id| self.slot(id));
         let like = beside.map(|s| s.launch.clone());
         // It belongs to the same project, whatever way that one's
         // directory happens to be written in how it was started.
@@ -8508,6 +8618,30 @@ impl Workspace {
     }
 
     pub fn key(&mut self, input: &KeyInput) -> KeyOutcome {
+        // The rest of a shortcut that moved the keyboard here from a
+        // session's own window, or will move it to one, is nobody's.
+        if self.pops.held_drops(input) {
+            return KeyOutcome::Handled;
+        }
+        // So is Cmd+W straight after it brought a session back from one;
+        // and Enter or Escape, if what came back has ended and would be
+        // dismissed by them.
+        let exited = self
+            .pops
+            .back_was()
+            .and_then(|id| self.slot(id))
+            .is_some_and(|slot| slot.exited);
+        if self.pops.back_drops(input, exited) {
+            return KeyOutcome::Handled;
+        }
+        let asked = self.pops.asked();
+        let outcome = self.window_key(input);
+        self.pops.key_done(input, asked);
+        outcome
+    }
+
+    /// A key in the main window, whatever it is for.
+    fn window_key(&mut self, input: &KeyInput) -> KeyOutcome {
         self.pet_input();
         if self.swallow == Some(input.key) {
             match input.action {
@@ -8707,6 +8841,12 @@ impl Workspace {
                 Key::G => self.find_again(!shift),
                 Key::E => self.find_selection(),
                 Key::D => self.toggle_split(),
+                // Out into a window of its own.
+                Key::O if shift => {
+                    if let Some(id) = self.active {
+                        self.ask_pop_out(id);
+                    }
+                }
                 Key::O => self.focus_other(),
                 Key::T => self.new_session_like_active(true),
                 Key::W => self.close_active(),
@@ -8919,20 +9059,17 @@ impl Workspace {
             return;
         }
         let on = at.map(|(x, y)| self.hover_at(Vec2::new(x, y)));
-        let id = match on {
-            Some(
-                Hover::Pane(id)
-                | Hover::PaneCorner(id)
-                | Hover::Stack(id)
-                | Hover::Guard(id)
-                | Hover::GuardButton(id),
-            ) => Some(id),
-            _ => self.active,
-        };
+        let id = popout::dropped_on(on).or(self.active);
         let Some(id) = id else { return };
         if Some(id) != self.active {
             self.activate(id);
         }
+        self.drop_on(id, paths);
+    }
+
+    /// Type the paths of dropped files into a session, whichever window
+    /// it is in: see `drop_files`.
+    fn drop_on(&mut self, id: SessionId, paths: Vec<PathBuf>) {
         let ssh = self.options.ssh.clone();
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(id) else {
@@ -9721,6 +9858,10 @@ impl Workspace {
         let active = self.active;
         let mut changed = false;
         for slot in &mut self.slots {
+            // (The pointer in a session's own window is that window's.)
+            if self.pops.has(slot.session.id) {
+                continue;
+            }
             let at = at.filter(|_| Some(slot.session.id) == active);
             if at.is_some() {
                 slot.session.set_file_bases(slot.file_bases());
@@ -9928,6 +10069,7 @@ impl Workspace {
                 }
             }
             Hover::PaneClose(id) => self.remove(id),
+            Hover::PanePop(id) => self.ask_pop_out(id),
             Hover::Pet => {
                 if let Some(view) = &mut self.pet {
                     view.life.click(now);
@@ -10425,6 +10567,10 @@ impl Workspace {
         // not come back to: restarting would take their notifications
         // away, and the new copy knows nothing of what they said.
         let busy = busy || self.desk.unseen() > 0;
+        // Nor while a session is in a window of its own: where it is is
+        // not remembered, and it would come back in the main window.
+        // Nor in the moment after the last of them came back.
+        let busy = busy || crate::popout::holds_update(self.pops.len(), self.pops.back_ago());
         self.updater
             .as_ref()
             .is_some_and(|updater| updater.due(busy).is_some())
@@ -11233,7 +11379,7 @@ impl Workspace {
         if !self.options.config.notify {
             self.desk.seen();
         }
-        let wanted = self.options.config.notify && !self.window_focused;
+        let wanted = self.options.config.notify && !self.in_front();
         let now = Instant::now();
         for slot in &mut self.slots {
             // A window that cannot be seen is not drawn, and it is in
@@ -11375,6 +11521,8 @@ impl Workspace {
                     "active "
                 } else if self.split && Some(id) == self.second {
                     "beside "
+                } else if self.pops.has(id) {
+                    "popped out "
                 } else {
                     ""
                 };
@@ -11636,6 +11784,8 @@ impl Workspace {
                 std::iter::once("machines view: open".to_owned()).chain(panel.describe())
             }))
             .chain(self.describe_session_options())
+            // The sessions in windows of their own.
+            .chain(self.describe_popouts())
             .collect()
     }
 
@@ -11989,6 +12139,7 @@ impl Workspace {
     /// one that can no longer be taken back.
     fn begin_restart(&mut self, id: SessionId, to_come: Saved, again: bool) {
         let now = Instant::now();
+        self.pop_back_for_restart(id);
         let Some(slot) = self.slot_mut(id) else {
             return;
         };

@@ -707,7 +707,7 @@ const FLOOR_SLACK: f32 = 0.9;
 /// and tags above a window and the titles under the previews; and the
 /// projects' headings in the stack, with their buttons, which are a size
 /// up from those.
-const LABEL_SCALE: f32 = 0.95;
+pub(crate) const LABEL_SCALE: f32 = 0.95;
 const HEADING_SCALE: f32 = 1.05;
 
 impl Layout {

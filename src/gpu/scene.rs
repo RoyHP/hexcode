@@ -33,7 +33,8 @@ struct TileUniform {
     fill: [f32; 4],
     accent_color: [f32; 4],
     icon: f32,
-    _pad: [f32; 3],
+    _pad: f32,
+    crop: [f32; 2],
 }
 
 /// The symbol drawn on a button tile.
@@ -56,6 +57,9 @@ pub enum Icon {
     /// No connection: a dot with two arcs of signal fanning out above it,
     /// struck through, in the accent colour on the fill.
     Unlinked,
+    /// Out into a window of its own: an arrow leaving the corner of a
+    /// square, on the fill.
+    PopOut,
 }
 
 /// How to draw one tile this frame.
@@ -88,6 +92,9 @@ pub struct TileParams {
     /// first, and the one after the last. Whatever of the tile, its glow
     /// and its shadow is outside them is not drawn.
     pub clip: Option<(f32, f32)>,
+    /// How much of the picture is shown, from its top-left corner, across
+    /// and down: all of it at (1, 1).
+    pub crop: Vec2,
 }
 
 impl TileParams {
@@ -110,6 +117,7 @@ impl TileParams {
             icon: Icon::None,
             fill: [0.0; 4],
             clip: None,
+            crop: Vec2::ONE,
         }
     }
 
@@ -386,8 +394,10 @@ impl Scene {
                     Icon::FadeDown => 6.0,
                     Icon::FadeUp => 7.0,
                     Icon::Unlinked => 8.0,
+                    Icon::PopOut => 9.0,
                 },
-                _pad: [0.0; 3],
+                _pad: 0.0,
+                crop: p.crop.into(),
             };
             gpu.queue
                 .write_buffer(&tile.buffer, 0, bytemuck::bytes_of(&uniform));

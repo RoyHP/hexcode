@@ -1,5 +1,7 @@
 //! The windowed application: one native window whose contents are drawn by
-//! the workspace.
+//! the workspace, and a small one more for each session popped out of it
+//! (see `popout`). Every window is drawn by the same workspace on the same
+//! GPU device; events are told apart by the window they name.
 
 use std::{
     process::{Command, Stdio},
@@ -18,14 +20,15 @@ use winit::{
         ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent,
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    platform::macos::{OptionAsAlt, WindowAttributesExtMacOS},
+    platform::macos::{ActiveEventLoopExtMacOS, OptionAsAlt, WindowAttributesExtMacOS},
     window::{CursorIcon, Window, WindowId},
 };
 
 use crate::{
     gpu::{self, Gpu},
     keymap, links, notify,
-    session::{Mods, MouseButton},
+    popout::{self, Closing, Order, Win},
+    session::{Mods, MouseButton, SessionId},
     state::{Screen, WindowPlace},
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
@@ -45,10 +48,35 @@ enum UserEvent {
     Wake,
 }
 
+/// The window of a session that was popped out of the main one, and
+/// what is kept for it.
+struct PopWindow {
+    window: Arc<Window>,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    mods: Mods,
+    /// When it is next to be drawn if nothing happens before.
+    deadline: Option<Instant>,
+    /// The pointer in it is shown as a pointing hand.
+    hand: bool,
+    /// Files dropped on it and not yet handed on.
+    dropped: Vec<std::path::PathBuf>,
+    /// What the system calls it: its session's title, as last given.
+    title: String,
+    /// It fills its screen, where it has no title bar and no buttons of
+    /// its own over the content.
+    full: bool,
+}
+
 struct State {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    /// What windows are made on the GPU with, kept for the ones that are
+    /// made later; and the windows of sessions popped out.
+    instance: wgpu::Instance,
+    pops: popout::Windows<WindowId, PopWindow>,
+    option_as_alt: OptionAsAlt,
     workspace: Workspace,
     mods: Mods,
     deadline: Option<Instant>,
@@ -351,6 +379,13 @@ impl App {
             window,
             surface,
             config,
+            instance,
+            pops: popout::Windows::default(),
+            option_as_alt: if self.options.option_as_alt {
+                OptionAsAlt::Both
+            } else {
+                OptionAsAlt::None
+            },
             workspace,
             mods: Mods::empty(),
             deadline: None,
@@ -539,12 +574,14 @@ impl State {
         if let Some(session) = notify::mac::take_clicked() {
             // (The click itself brings the app to the front; a window put
             // away in the Dock is brought back out.)
-            if self.window.is_minimized() == Some(true) {
-                self.window.set_minimized(false);
-            }
-            self.window.focus_window();
+            // The session's own window, if it is in one.
+            let window = match self.pops.get(self.workspace.window_of(session)) {
+                Some(pop) => &pop.window,
+                None => &self.window,
+            };
+            raise(window);
             self.workspace.activate(session);
-            self.window.request_redraw();
+            window.request_redraw();
         }
         if let Some(orders) = self.workspace.take_notices() {
             notify::mac::carry_out(&orders);
@@ -601,6 +638,363 @@ impl State {
         }
         Ok(())
     }
+
+    /// What a window the system names is for. None for one that is not
+    /// kept: an event for a window that has closed is nobody's.
+    fn win_of(&self, id: WindowId) -> Option<Win> {
+        if id == self.window.id() {
+            Some(Win::Main)
+        } else {
+            self.pops.of(id)
+        }
+    }
+
+    /// When the app is next to wake if nothing happens before: for the
+    /// window that is due first.
+    fn next_wake(&self) -> Option<Instant> {
+        popout::next_wake(
+            std::iter::once(self.deadline).chain(self.pops.iter().map(|(_, pop)| pop.deadline)),
+        )
+    }
+
+    /// Where a session's own window first appears: by the main window's
+    /// corner, on the display the main window is on. None where either
+    /// cannot be told, and the system places it.
+    fn pop_position(&self) -> Option<LogicalPosition<f64>> {
+        // In points, which are the same on every display.
+        let main = self
+            .window
+            .outer_position()
+            .ok()?
+            .to_logical::<f64>(self.window.scale_factor());
+        let monitor = self.window.current_monitor()?;
+        let scale = monitor.scale_factor();
+        let corner = monitor.position().to_logical::<f64>(scale);
+        let size = monitor.size().to_logical::<f64>(scale);
+        let (x, y) = popout::first_place(
+            (main.x, main.y),
+            ((corner.x, corner.y), (size.width, size.height)),
+            popout::FIRST_SIZE,
+            self.pops.len(),
+        );
+        Some(LogicalPosition::new(x, y))
+    }
+
+    /// Make a window for a session and pop the session out into it. If
+    /// the window cannot be made, or the session cannot be popped out
+    /// after all, nothing has changed.
+    fn open_pop(&mut self, event_loop: &ActiveEventLoop, session: SessionId) -> Result<()> {
+        // Asked first, so that no window is made for one that cannot be.
+        if !self.workspace.may_pop_out(session) {
+            return Ok(());
+        }
+        let title = self.workspace.session_title(session).unwrap_or_default();
+        // A small window of the same kind as the main one: the content
+        // under a transparent title bar, where the session's bar and
+        // label are drawn. It is not shown until there is a picture in
+        // it: whatever goes wrong before then, nothing was seen.
+        let attributes = Window::default_attributes()
+            .with_visible(false)
+            .with_title(&title)
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
+            .with_title_hidden(true)
+            .with_option_as_alt(self.option_as_alt)
+            .with_inner_size(LogicalSize::new(popout::FIRST_SIZE.0, popout::FIRST_SIZE.1))
+            .with_min_inner_size(LogicalSize::new(popout::LEAST_SIZE.0, popout::LEAST_SIZE.1));
+        let attributes = match self.pop_position() {
+            Some(at) => attributes.with_position(at),
+            None => attributes,
+        };
+        let window = Arc::new(
+            event_loop
+                .create_window(attributes)
+                .context("create window")?,
+        );
+        window.set_ime_allowed(true);
+        let surface = self
+            .instance
+            .create_surface(window.clone())
+            .context("create surface")?;
+        let gpu = self.workspace.gpu();
+        // Drawn as the main window is: the same format, which everything
+        // that draws was built for.
+        let caps = surface.get_capabilities(&gpu.adapter);
+        if !caps.formats.contains(&self.config.format) {
+            return Err(anyhow!("no suitable surface format"));
+        }
+        let size = window.inner_size();
+        let mut config = self.config.clone();
+        config.width = size.width.max(1);
+        config.height = size.height.max(1);
+        surface.configure(&gpu.device, &config);
+        let scale = window.scale_factor() as f32;
+        let popped = self.workspace.pop_out(
+            session,
+            (config.width, config.height),
+            scale,
+            (TITLEBAR_POINTS * scale).round(),
+        )?;
+        if !popped {
+            return Ok(());
+        }
+        let win = Win::Pop(session);
+        let mut pop = PopWindow {
+            window,
+            surface,
+            config,
+            mods: Mods::empty(),
+            deadline: None,
+            hand: false,
+            dropped: Vec::new(),
+            title,
+            full: false,
+        };
+        // Its first picture is drawn here and now if it can be, and then
+        // it is shown, which brings it forward with the keyboard. A
+        // window that is not shown yet may be refused a picture (it
+        // counts as covered): it is asked for one again the moment it is
+        // shown, below, and whenever it is said to have come into sight
+        // (`Occluded(false)`). Nothing waits on this first one.
+        if let Err(e) = pop.redraw(&mut self.workspace, win) {
+            self.workspace.pop_in(session);
+            return Err(e);
+        }
+        pop.window.set_visible(true);
+        self.workspace.set_focused_in(win, pop.window.has_focus());
+        pop.window.request_redraw();
+        self.window.request_redraw();
+        self.pops.insert(pop.window.id(), win, pop);
+        Ok(())
+    }
+
+    /// Something happened in a session's own window.
+    fn pop_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        win: Win,
+        event: WindowEvent,
+    ) -> Result<()> {
+        let Some(pop) = self.pops.get_mut(win) else {
+            return Ok(());
+        };
+        match event {
+            // Its session goes back to the main window, and the window
+            // goes when the workspace says so (see `serve_windows`).
+            WindowEvent::CloseRequested => match popout::closing(win) {
+                Closing::Back(session) => {
+                    self.workspace.pop_in(session);
+                }
+                Closing::Quit => event_loop.exit(),
+            },
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                return pop.resize(&mut self.workspace, win);
+            }
+            WindowEvent::DroppedFile(path) => pop.dropped.push(path),
+            WindowEvent::RedrawRequested => return pop.redraw(&mut self.workspace, win),
+            WindowEvent::Occluded(covered) => {
+                self.workspace.set_visible_in(win, !covered);
+                if !covered {
+                    pop.window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(focused) => {
+                self.workspace.set_focused_in(win, focused);
+                pop.window.request_redraw();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                pop.mods = keymap::mods(modifiers.state());
+                self.workspace.set_mods_in(win, pop.mods);
+            }
+            WindowEvent::KeyboardInput { event, .. } => {
+                let input = keymap::key_input(&event, pop.mods);
+                match self.workspace.key_in(win, &input) {
+                    KeyOutcome::Quit => event_loop.exit(),
+                    KeyOutcome::Paste => self.workspace.paste_in(win, &clipboard_text()),
+                    KeyOutcome::Handled => {}
+                }
+                pop.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                self.workspace.text_in(win, &text);
+                pop.window.request_redraw();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                if self
+                    .workspace
+                    .mouse_move_in(win, position.x as f32, position.y as f32)
+                {
+                    pop.window.request_redraw();
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.workspace.mouse_left_in(win);
+                pop.window.request_redraw();
+            }
+            WindowEvent::MouseInput {
+                state: pressed,
+                button,
+                ..
+            } => {
+                let button = match button {
+                    WinitButton::Left => Some(MouseButton::Left),
+                    WinitButton::Right => Some(MouseButton::Right),
+                    WinitButton::Middle => Some(MouseButton::Middle),
+                    _ => None,
+                };
+                if let Some(button) = button {
+                    self.workspace
+                        .mouse_button_in(win, button, pressed == ElementState::Pressed);
+                    pop.window.request_redraw();
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                match delta {
+                    MouseScrollDelta::LineDelta(_, y) => self.workspace.wheel_in(win, -y),
+                    MouseScrollDelta::PixelDelta(p) => self.workspace.scroll_in(win, -p.y as f32),
+                }
+                pop.window.request_redraw();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// See to the windows of sessions popped out, after whatever has
+    /// happened: hand on what was dropped on them, open, close and raise
+    /// the ones the workspace asks for, have drawn again those that show
+    /// something new, and keep their titles and pointers as they should
+    /// be.
+    fn serve_windows(&mut self, event_loop: &ActiveEventLoop) {
+        for (win, pop) in self.pops.iter_mut() {
+            if !pop.dropped.is_empty() {
+                let paths = std::mem::take(&mut pop.dropped);
+                let at = pointer_in(&pop.window);
+                self.workspace.drop_files_in(win, at, paths);
+                pop.window.request_redraw();
+            }
+        }
+        for order in self.workspace.take_window_orders() {
+            match order {
+                Order::Open(session) => {
+                    if let Err(e) = self.open_pop(event_loop, session) {
+                        log::error!("could not open a window for a session: {e:#}");
+                    }
+                }
+                // (The window goes with what is kept for it.)
+                Order::Close(session) => drop(self.pops.remove(Win::Pop(session))),
+                Order::Raise(Win::Main) => raise(&self.window),
+                Order::Raise(win) => {
+                    if let Some(pop) = self.pops.get(win) {
+                        raise(&pop.window);
+                    }
+                }
+            }
+        }
+        for win in self.workspace.take_redraws() {
+            match self.pops.get(win) {
+                Some(pop) => pop.window.request_redraw(),
+                None if win == Win::Main => self.window.request_redraw(),
+                None => {}
+            }
+        }
+        for (win, pop) in self.pops.iter_mut() {
+            let Win::Pop(session) = win else { continue };
+            if let Some(title) = self.workspace.session_title(session)
+                && title != pop.title
+            {
+                pop.window.set_title(&title);
+                pop.title = title;
+            }
+            let hand = self.workspace.pointing_in(win);
+            if hand != pop.hand {
+                pop.hand = hand;
+                pop.window.set_cursor(if hand {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                });
+            }
+            if self.workspace.take_title_double_click_in(win) {
+                title_double_click(&pop.window);
+            }
+            // Filling its screen, or no longer: the title's row is laid
+            // out again. (Asked here, after whatever happens, since the
+            // window's size changes before it is known to be so.)
+            if pop.window.fullscreen().is_some() != pop.full
+                && let Err(e) = pop.resize(&mut self.workspace, win)
+            {
+                log::error!("a session's own window could not be laid out: {e:#}");
+            }
+        }
+    }
+}
+
+/// Bring a window to the front and give it the keyboard; one put away in
+/// the Dock is brought back out.
+fn raise(window: &Window) {
+    if window.is_minimized() == Some(true) {
+        window.set_minimized(false);
+    }
+    window.focus_window();
+}
+
+impl PopWindow {
+    fn resize(&mut self, workspace: &mut Workspace, win: Win) -> Result<()> {
+        let size = self.window.inner_size();
+        if size.width == 0 || size.height == 0 {
+            return Ok(());
+        }
+        self.config.width = size.width;
+        self.config.height = size.height;
+        self.surface
+            .configure(&workspace.gpu().device, &self.config);
+        let scale = self.window.scale_factor() as f32;
+        // Filling its screen it has no title bar over the content, and
+        // none of the window's own buttons there to keep clear of.
+        self.full = self.window.fullscreen().is_some();
+        let top_inset = if self.full {
+            0.0
+        } else {
+            (TITLEBAR_POINTS * scale).round()
+        };
+        workspace.set_viewport_in(win, (size.width, size.height), scale, top_inset)?;
+        self.window.request_redraw();
+        Ok(())
+    }
+
+    fn redraw(&mut self, workspace: &mut Workspace, win: Win) -> Result<()> {
+        use wgpu::CurrentSurfaceTexture as T;
+        // Its session has gone back to the main window (the key that sent
+        // it there asks for this window to be drawn once more before it
+        // closes): there is nothing to draw, and no picture is taken to
+        // show empty.
+        if let Win::Pop(session) = win
+            && workspace.window_of(session) != win
+        {
+            return Ok(());
+        }
+        let frame = match self.surface.get_current_texture() {
+            T::Success(frame) | T::Suboptimal(frame) => frame,
+            T::Outdated | T::Lost => {
+                self.surface
+                    .configure(&workspace.gpu().device, &self.config);
+                self.window.request_redraw();
+                return Ok(());
+            }
+            // Not visible right now; try again when something changes.
+            T::Timeout | T::Occluded => return Ok(()),
+            T::Validation => return Err(anyhow!("surface validation error")),
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let info = workspace.render_in(win, &view)?;
+        workspace.gpu().queue.present(frame);
+        self.deadline = info.deadline;
+        if info.animating {
+            self.window.request_redraw();
+        }
+        Ok(())
+    }
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -608,6 +1002,12 @@ impl ApplicationHandler<UserEvent> for App {
         if self.state.is_some() {
             return;
         }
+        // The app's windows are never tabs of one another: a session
+        // popped out is to be a window of its own, also when the main one
+        // fills its screen or the system prefers tabs. (Said before any
+        // window is made; it is a setting of the app's windows as a
+        // whole.)
+        event_loop.set_allows_automatic_window_tabbing(false);
         match self.create(event_loop) {
             Ok(mut state) => {
                 state.window.request_redraw();
@@ -625,11 +1025,24 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn new_events(&mut self, _event_loop: &ActiveEventLoop, cause: StartCause) {
-        if matches!(cause, StartCause::ResumeTimeReached { .. })
+        if let StartCause::ResumeTimeReached {
+            requested_resume, ..
+        } = cause
             && let Some(state) = &mut self.state
         {
-            state.deadline = None;
-            state.window.request_redraw();
+            // The app woke for the window that was due first: that one is
+            // drawn, and any other that is due by now. (With no session
+            // popped out there is only the main window to have woken for.)
+            for (_, pop) in state.pops.iter_mut() {
+                if popout::wake_due(pop.deadline, requested_resume) {
+                    pop.deadline = None;
+                    pop.window.request_redraw();
+                }
+            }
+            if state.pops.is_empty() || popout::wake_due(state.deadline, requested_resume) {
+                state.deadline = None;
+                state.window.request_redraw();
+            }
             // (A window that cannot be seen is not drawn: what the wait
             // was for is looked at here as well.)
             state.tell();
@@ -657,11 +1070,24 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let file = self.window_file();
         let Some(state) = &mut self.state else { return };
+        let Some(win) = state.win_of(id) else { return };
         let mut result = Ok(());
         match event {
+            // What happens in a session's own window is seen to apart;
+            // what follows any event follows it too.
+            // (What goes wrong there costs that window and not the app:
+            // its session goes back to the main one.)
+            event if win != Win::Main => {
+                if let Err(e) = state.pop_event(event_loop, win, event) {
+                    log::error!("a session's own window failed: {e:#}");
+                    if let Win::Pop(session) = win {
+                        state.workspace.pop_in(session);
+                    }
+                }
+            }
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 result = state.resize();
@@ -818,7 +1244,10 @@ impl ApplicationHandler<UserEvent> for App {
             state.workspace.drop_files(at, paths);
             state.window.request_redraw();
         }
-        let deadline = self.state.as_ref().and_then(|s| s.deadline);
+        if let Some(state) = &mut self.state {
+            state.serve_windows(event_loop);
+        }
+        let deadline = self.state.as_ref().and_then(State::next_wake);
         event_loop.set_control_flow(match deadline {
             Some(at) => ControlFlow::WaitUntil(at),
             None => ControlFlow::Wait,

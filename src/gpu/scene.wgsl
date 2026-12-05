@@ -31,8 +31,9 @@ struct Tile {
     accent_color: vec4<f32>,
     icon: f32,
     _pad0: f32,
-    _pad1: f32,
-    _pad2: f32,
+    // How much of the texture is shown, from its top-left corner: all of
+    // it at (1, 1).
+    crop: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> tile: Tile;
@@ -132,9 +133,38 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let aa = max(fwidth(d), 0.0001);
     let inside = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
 
-    let uv = in.local / tile.content + vec2<f32>(0.5);
+    let uv = (in.local / tile.content + vec2<f32>(0.5)) * tile.crop;
     var color = textureSample(content_tex, content_sampler, uv);
-    if tile.icon > 7.5 {
+    if tile.icon > 8.5 {
+        // Out into a window of its own: a square with its top-right
+        // corner left open, and an arrow going out through the opening.
+        // Sizes are parts of `r`, a little under half the tile.
+        color = vec4<f32>(tile.fill.rgb * tile.fill.a, tile.fill.a);
+        let r = max(min(half.x, half.y) * 0.46, 0.5);
+        let p = vec2<f32>(in.local.x, -in.local.y) / r;
+        let px = 1.0 / r;
+        let w = max(0.11, 0.75 * px);
+        let box = min(
+            min(
+                segment(p, vec2<f32>(-0.95, 0.55), vec2<f32>(-0.95, -0.95)),
+                segment(p, vec2<f32>(-0.95, -0.95), vec2<f32>(0.55, -0.95)),
+            ),
+            min(
+                segment(p, vec2<f32>(-0.95, 0.55), vec2<f32>(-0.25, 0.55)),
+                segment(p, vec2<f32>(0.55, -0.95), vec2<f32>(0.55, -0.25)),
+            ),
+        );
+        let arrow = min(
+            segment(p, vec2<f32>(-0.2, -0.2), vec2<f32>(0.95, 0.95)),
+            min(
+                segment(p, vec2<f32>(0.95, 0.95), vec2<f32>(0.3, 0.95)),
+                segment(p, vec2<f32>(0.95, 0.95), vec2<f32>(0.95, 0.3)),
+            ),
+        );
+        let soft = 0.75 * px;
+        let ink = (1.0 - smoothstep(-soft, soft, min(box, arrow) - w)) * 0.92;
+        color = mix(color, vec4<f32>(1.0), ink);
+    } else if tile.icon > 7.5 {
         // No connection: a dot with two arcs of signal fanning out above
         // it, and a stroke through them from the top left, with the arcs
         // cut back a little way from the stroke on either side. Sizes are
