@@ -37,6 +37,14 @@ pub struct Saved {
     /// It had the keyboard, or was the second full-size window.
     pub active: bool,
     pub second: bool,
+    /// A session on another machine that was being started again with
+    /// other arguments, these, when the app went: its program had been
+    /// asked to go, or was about to be, and had not been seen out. All
+    /// the rest is the session as it was (its old arguments, and the name
+    /// its agent knows it by), so that it is not lost sight of while it
+    /// may still be running. The next run asks it to go once more, sees
+    /// it out, and only then starts its successor with these.
+    pub restart: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,23 +55,39 @@ pub struct SavedState {
 }
 
 /// Arguments for `claude` without the ones that pick a conversation or make
-/// a worktree: those were a decision about the first start only.
+/// a worktree: those were a decision about the first start only. (After a
+/// `--` nothing is an option, and all of it is kept.)
 pub fn base_args(args: &[String]) -> Vec<String> {
+    let options = crate::launcher::options_end(args);
     let mut kept = Vec::new();
-    let mut args = args.iter().peekable();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--continue" | "-c" => {}
+    let mut words = args[..options].iter().peekable();
+    while let Some(arg) = words.next() {
+        // A value may be joined to its flag with `=`.
+        let (flag, joined) = match arg.split_once('=') {
+            Some((flag, _)) if flag.starts_with("--") => (flag, true),
+            _ => (arg.as_str(), false),
+        };
+        match flag {
+            "--continue" | "-c" if !joined => {}
             "--resume" | "-r" | "--worktree" | "-w" => {
                 // Each takes an optional value.
-                if args.peek().is_some_and(|next| !next.starts_with('-')) {
-                    args.next();
+                if !joined && words.peek().is_some_and(|next| !next.starts_with('-')) {
+                    words.next();
                 }
             }
             _ => kept.push(arg.clone()),
         }
     }
+    kept.extend(args[options..].iter().cloned());
     kept
+}
+
+/// The arguments with the conversation to resume said among them: where
+/// the options end, which is before a `--` if there is one.
+pub fn resuming(mut args: Vec<String>, id: &str) -> Vec<String> {
+    let at = crate::launcher::options_end(&args);
+    args.splice(at..at, ["--resume".to_owned(), id.to_owned()]);
+    args
 }
 
 impl Saved {
@@ -71,11 +95,11 @@ impl Saved {
     /// options, resuming the conversation if there is one.
     pub fn relaunch(&self) -> Launch {
         let resume = |args: &[String]| {
-            let mut args = base_args(args);
-            if let (true, Some(id)) = (self.resumable, &self.claude_session) {
-                args.extend(["--resume".to_owned(), id.clone()]);
+            let args = base_args(args);
+            match (self.resumable, &self.claude_session) {
+                (true, Some(id)) => resuming(args, id),
+                _ => args,
             }
-            args
         };
         match &self.launch {
             Launch::Claude { cwd, args } => Launch::Claude {
@@ -123,6 +147,11 @@ impl Saved {
         fields.insert("project".into(), json!(self.project));
         fields.insert("active".into(), json!(self.active));
         fields.insert("second".into(), json!(self.second));
+        // (Said only where there is one: a build from before this takes
+        // the entry for the session as it was, which it still is.)
+        if let Some(args) = &self.restart {
+            fields.insert("restart".into(), json!({ "args": args }));
+        }
         Some(entry)
     }
 
@@ -170,18 +199,36 @@ impl Saved {
             }
             _ => return None,
         };
+        // Only what the agent itself would call a session.
+        let remote_id = text("remote_id").filter(|id| {
+            !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
+        });
+        // Only of a session on another machine that can be found there
+        // again: nothing else is seen out before it is started.
+        let restart = entry
+            .get("restart")
+            .and_then(|restart| restart.get("args"))
+            .and_then(Value::as_array)
+            .filter(|_| {
+                matches!(launch, Launch::Remote { shell: false, .. }) && remote_id.is_some()
+            })
+            // (All of it or none: a list that is not all text is not
+            // read for what text there is in it.)
+            .and_then(|list| {
+                list.iter()
+                    .map(|arg| arg.as_str().map(str::to_owned))
+                    .collect()
+            });
         Some(Self {
             launch,
-            // Only what the agent itself would call a session.
-            remote_id: text("remote_id").filter(|id| {
-                !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric())
-            }),
+            remote_id,
             claude_session: text("claude_session").filter(|id| crate::history::valid_id(id)),
             resumable: flag("resumable"),
             title: text("title"),
             project: text("project"),
             active: flag("active"),
             second: flag("second"),
+            restart,
         })
     }
 }
@@ -464,6 +511,7 @@ mod tests {
             project: None,
             active: true,
             second: false,
+            restart: None,
         }
     }
 
@@ -648,6 +696,62 @@ mod tests {
     }
 
     #[test]
+    fn a_session_being_started_again_is_remembered_as_it_was_with_what_is_to_come() {
+        let waiting = Saved {
+            launch: Launch::Remote {
+                machine: Machine {
+                    name: "mini".into(),
+                    host: "user@mini".into(),
+                },
+                dir: "~/api".into(),
+                args: strings(&["--model", "opus"]),
+                shell: false,
+            },
+            remote_id: Some("00ab12".into()),
+            restart: Some(strings(&["--model", "opus", "--effort", "low"])),
+            ..claude(&[])
+        };
+        let state = SavedState {
+            split: false,
+            sessions: vec![waiting.clone()],
+        };
+        let json = state.to_json();
+        assert_eq!(SavedState::from_json(&json), state);
+        // The entry is the session that may still be running: its name
+        // there, and what it was started with. A build from before this
+        // reads it as that and no more.
+        let entry = &json["sessions"][0];
+        assert_eq!(entry["remote_id"], "00ab12");
+        assert_eq!(entry["args"], json!(["--model", "opus"]));
+        assert_eq!(
+            entry["restart"]["args"],
+            json!(["--model", "opus", "--effort", "low"])
+        );
+        // Nothing is said of it for a session that is not being started
+        // again.
+        let plain = Saved {
+            restart: None,
+            ..waiting.clone()
+        };
+        assert!(plain.to_json().unwrap().get("restart").is_none());
+        // It is only taken of a session that can be found again on its
+        // machine to be seen out: not of one with no name there, nor of
+        // one on this Mac, whatever a file says.
+        let mut nameless = waiting.to_json().unwrap();
+        nameless["remote_id"] = Value::Null;
+        assert_eq!(Saved::from_json(&nameless).unwrap().restart, None);
+        let mut here = claude(&[]).to_json().unwrap();
+        here["restart"] = json!({ "args": ["--effort", "low"] });
+        assert_eq!(Saved::from_json(&here).unwrap().restart, None);
+        // Nor is part of one taken that is not all text.
+        let mut mixed = waiting.to_json().unwrap();
+        mixed["restart"] = json!({ "args": [1, "--effort", null, "low"] });
+        assert_eq!(Saved::from_json(&mixed).unwrap().restart, None);
+        mixed["restart"] = json!("x");
+        assert_eq!(Saved::from_json(&mixed).unwrap().restart, None);
+    }
+
+    #[test]
     fn arbitrary_commands_are_not_saved() {
         let state = SavedState {
             split: false,
@@ -696,6 +800,62 @@ mod tests {
             Launch::Claude {
                 cwd: Some("/w".into()),
                 args: strings(&["--remote-control", "--model", "opus"]),
+            }
+        );
+    }
+
+    #[test]
+    fn the_conversation_to_resume_is_said_among_the_options_however_they_are_written() {
+        // Which conversation, and whether in a worktree, were decisions
+        // about the first start, joined to their flags or not. What comes
+        // after a `--` is no option, and is kept whatever it looks like.
+        assert_eq!(
+            base_args(&strings(&[
+                "--resume=an-older-id",
+                "--worktree=fix",
+                "--model=opus",
+                "--continue",
+                "-r",
+                "another",
+                "--",
+                "--resume",
+                "x",
+                "-c"
+            ])),
+            strings(&["--model=opus", "--", "--resume", "x", "-c"])
+        );
+        // The conversation is said before the `--`, where it is an
+        // option, and not after it, where it would be something said to
+        // Claude Code.
+        assert_eq!(
+            resuming(strings(&["--model", "opus", "--", "say", "this"]), "an-id"),
+            strings(&["--model", "opus", "--resume", "an-id", "--", "say", "this"])
+        );
+        assert_eq!(
+            resuming(strings(&["--model", "opus"]), "an-id"),
+            strings(&["--model", "opus", "--resume", "an-id"])
+        );
+        let saved = claude(&[
+            "--resume=an-older-id",
+            "--model",
+            "opus",
+            "--",
+            "say",
+            "this",
+        ]);
+        assert_eq!(
+            saved.relaunch(),
+            Launch::Claude {
+                cwd: Some("/w".into()),
+                args: strings(&[
+                    "--model",
+                    "opus",
+                    "--resume",
+                    "7bdbdd9c-999e",
+                    "--",
+                    "say",
+                    "this"
+                ]),
             }
         );
     }

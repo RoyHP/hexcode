@@ -12,9 +12,12 @@ use std::{
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 
+mod drift;
+
 use crate::{
     billing::{self, Billed, Guard, Leave, Ledger, Sent},
     browser::{self, Browser},
+    cap,
     config::{Change, Config, Favorite},
     dirs::{Listing, display_path, expand_path},
     font::Fonts,
@@ -36,6 +39,7 @@ use crate::{
         MouseAction, MouseButton, MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
         char_cells, is_modifier,
     },
+    session_options::{self, Restart, SessionOptions},
     settings::{self, Settings},
     snow,
     stage::{AGENT_SILENCE, Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
@@ -462,9 +466,126 @@ struct Slot {
     regroup: bool,
     /// A status-line update has come from it since it was opened here.
     reported: bool,
+    /// What its reports have said of how large its auto-compact window
+    /// is: the cap said beside the context meter.
+    gauge: cap::Gauge,
+    /// It is being started again with other options: its program has been
+    /// asked to stop, and the session that takes its place waits for that.
+    restart: Option<Restart>,
+    /// When it took the place of a session that was started again, for
+    /// as long as it matters how its program fares: one that fails at
+    /// once is not started afresh (see `fate`).
+    restarted: Option<Instant>,
+    /// What there is to say of a restart that came to nothing, in the
+    /// title's place: that it was given up, until the session is next
+    /// typed into, or that its program failed at once, for as long as
+    /// what is left of it is on screen.
+    unrestarted: Option<String>,
+}
+
+/// What becomes of a session whose program has ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fate {
+    /// Nothing, now: it is being started again and its program's end is
+    /// what was waited for, or it is known to have ended already.
+    Nothing,
+    /// Its tile closes, as that of any program that ended well does.
+    Closes,
+    /// It was brought back from the last run by resuming a conversation
+    /// that cannot be resumed: a fresh session takes its place.
+    Afresh,
+    /// What is left of it stays on screen to be read. `unrestarted`: it
+    /// had just been started again by the user, and that did not take.
+    Stays { unrestarted: bool },
+}
+
+/// What a session's program having ended means for the session.
+///
+/// `keep`: it ended in a failure, or at once. `resumed` and `restarted`
+/// are how long ago it was brought back on a conversation, and how long
+/// ago that was by a restart the user asked for. A conversation that
+/// fails to resume when the app brings its sessions back is started
+/// afresh: better a session in its place than none. Not so after a
+/// restart: there the user had the conversation open a moment ago and
+/// asked for other options, not for another conversation, and a fresh one
+/// put quietly in its place would look like the old one emptied. It stays
+/// as any session that failed does, with what Claude Code said of why.
+fn fate(
+    restarting: bool,
+    exited: bool,
+    keep: bool,
+    spawned: bool,
+    resumed: Option<Duration>,
+    restarted: Option<Duration>,
+) -> Fate {
+    if restarting || (exited && keep) {
+        return Fate::Nothing;
+    }
+    if !keep {
+        return Fate::Closes;
+    }
+    let fresh = resumed.is_some_and(|ago| ago < RESUME_GRACE);
+    match restarted {
+        Some(ago) => Fate::Stays {
+            unrestarted: ago < RESUME_GRACE,
+        },
+        // (Only if this run started the program: one found running on
+        // another machine and joined, which then ends, has ended for
+        // reasons of its own.)
+        None if fresh && spawned => Fate::Afresh,
+        None => Fate::Stays { unrestarted: false },
+    }
+}
+
+/// What a session calls for, as far as telling its user goes; nothing to
+/// go by while it is being started again. What a program does on its way
+/// out, and that it has gone, is no news then, and nobody is told of it.
+fn calls_for(restarting: bool, exited: bool, tracker: &Tracker) -> Option<notify::Call> {
+    if restarting {
+        None
+    } else if exited {
+        Some(notify::Call::Quiet)
+    } else {
+        Some(notify::Call::of(tracker))
+    }
+}
+
+/// Whether word from a session's program is taken in. Not from a helper
+/// that outlived its program; nor the last word of a program that was
+/// told to stop so that its session can be started again: its turn ending
+/// that way is no news.
+fn hears(restarting: bool, exited: bool) -> bool {
+    !restarting && !exited
 }
 
 impl Slot {
+    /// The arguments Claude Code was started with in this session.
+    fn args(&self) -> &[String] {
+        match &self.launch {
+            Launch::Claude { args, .. } | Launch::Remote { args, .. } => args,
+            _ => &[],
+        }
+    }
+
+    /// The cap to say beside the context meter: the auto-compact window,
+    /// where that is known (see `cap`).
+    fn cap(&self) -> Option<cap::Cap> {
+        if !self.is_claude() {
+            return None;
+        }
+        self.gauge.cap(cap::asked_in(self.args()))
+    }
+
+    /// What the session is in the middle of, that starting it again
+    /// would cut off.
+    fn doing(&self) -> session_options::Doing {
+        session_options::Doing {
+            working: self.tracker.status() == Status::Working,
+            asking: self.tracker.asking(),
+            agents: self.tracker.agents(),
+        }
+    }
+
     /// Stop moving: everything is where it was heading.
     fn snap(&mut self) {
         self.motion.snap();
@@ -514,16 +635,23 @@ impl Slot {
 
     /// Whether a remote session's connection is down.
     fn offline(&self) -> bool {
-        self.session
-            .link()
-            .is_some_and(|(state, _)| state != LinkState::Connected)
+        // (One being started again was ended there on purpose: that its
+        // connection goes with it is no trouble, and is not shown as any.)
+        self.restart.is_none()
+            && self
+                .session
+                .link()
+                .is_some_and(|(state, _)| state != LinkState::Connected)
     }
 
     /// Why the session has the sign of no connection on its pictures, if
     /// it has.
     fn unlinked(&self) -> Option<Unlinked> {
         // (One that has ended has no connection to miss.)
-        let (state, problem) = self.session.link().filter(|_| !self.exited)?;
+        let (state, problem) = self
+            .session
+            .link()
+            .filter(|_| !self.exited && self.restart.is_none())?;
         Unlinked::of(state, problem.is_some())
     }
 
@@ -553,8 +681,7 @@ impl Slot {
     /// anything new, and a report that changes nothing must not cost a
     /// redraw.
     fn apply_seen(&mut self, event: &HookEvent, at: Instant) -> (bool, bool) {
-        // Word from a helper that outlived its program changes nothing.
-        if self.exited {
+        if !hears(self.restart.is_some(), self.exited) {
             return (false, false);
         }
         let shown = |slot: &Self| {
@@ -620,6 +747,7 @@ impl Slot {
             changed = true;
         }
         changed |= status.name != self.status.name || status.dir != self.status.dir;
+        self.gauge.take(status.share, status.tokens, status.window);
         self.status = status.clone();
         self.reported = true;
         // Leave to type into it stands only while it stays billed as it
@@ -647,6 +775,17 @@ impl Slot {
     /// there is none of while typing is held back from it (but for what
     /// interrupts the program).
     fn leave(&mut self, on: bool, what: Sent) -> Option<Leave> {
+        // Nothing typed is for a program that is on its way out, nor for
+        // the one that has yet to take its place.
+        if self.restart.is_some() {
+            return None;
+        }
+        // That a restart was given up has been read by whoever goes on
+        // typing here. (What is left of a session that ended says what
+        // it says for as long as it is there.)
+        if what != Sent::Passing && !self.exited {
+            self.unrestarted = None;
+        }
         let billed = self.billed();
         self.guard.leave(billed, on, what, Instant::now())
     }
@@ -757,6 +896,7 @@ impl Slot {
             title: self.title(),
             problem: false,
             context: self.status.context,
+            cap: self.cap(),
             details: status_details(&self.status),
             paid: self.paid(),
             unsigned: self.billed() == Some(Billed::SignedOut),
@@ -767,12 +907,22 @@ impl Slot {
         if let Some(note) = &self.note {
             text.title = Some(note.text.clone());
             text.problem = note.problem;
+        } else if let Some(said) = &self.unrestarted {
+            // A restart that came to nothing is said whole before the
+            // model and effort are: they make way for it.
+            text.title = Some(said.clone());
+            text.problem = true;
+            text.details.clear();
         }
         let Some(machine) = self.machine() else {
             return text;
         };
         match self.session.link() {
             Some((LinkState::Connected, _)) | None => {
+                text.chip = Some((machine.name.clone(), None, CHIP_REMOTE));
+            }
+            // Ended there to be started again: nothing is wrong.
+            Some(_) if self.restart.is_some() => {
                 text.chip = Some((machine.name.clone(), None, CHIP_REMOTE));
             }
             Some((state, problem)) => {
@@ -809,6 +959,9 @@ struct LabelText {
     problem: bool,
     /// Share of the context window in use, in percent.
     context: Option<u8>,
+    /// What that is a share of, in tokens, when it is known: said after
+    /// the percentage where there is room.
+    cap: Option<cap::Cap>,
     /// Model and effort, in the order they are dropped when space is
     /// short: the fullest form first.
     details: Vec<String>,
@@ -1127,7 +1280,21 @@ impl LabelText {
         };
         Some((format!("{used}%"), color))
     }
+
+    /// What that is a percentage of, as it is said after it where there
+    /// is room: ` of 500k`, or ` of ~970k` for a cap that was worked out.
+    /// Nothing where the cap is not known.
+    fn cap_words(&self) -> Option<String> {
+        self.context?;
+        Some(format!(" of {}", self.cap?.words()))
+    }
 }
+
+/// What the percentage is of is said more quietly than the percentage.
+const CAP_COLOR: [u8; 3] = [0x72, 0x78, 0x86];
+/// Under a preview the cap is said only where the title keeps this many
+/// cells beside it (or all it needs, if that is less).
+const CAP_LEAVES: usize = 14;
 
 /// Model and effort as text: the fullest form first, then shorter ones
 /// for when space is short.
@@ -1249,6 +1416,7 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
     // coloured chip, so it is never mistaken for a local one.
     let meter = text.meter();
     let meter_cells = meter.as_ref().map_or(0, |(m, _)| text_cells(m));
+    let cap = text.cap_words();
     if let Some((machine, doing, color)) = &text.chip {
         // The chip never runs into the cost of a session being paid for,
         // or else the meter, and under a preview never crowds out the
@@ -1325,6 +1493,7 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
         let width = |right: &[(&str, [u8; 3], bool)]| -> usize {
             right.iter().map(|(t, ..)| text_cells(t) + 1).sum()
         };
+        let all = right.len();
         while let Some(goes) = right.iter().position(|(_, _, chip)| !chip) {
             // The mark makes way while the title has less than a word or
             // two; the meter only when the title would have next to
@@ -1340,6 +1509,11 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
             right.remove(goes);
         }
         let room = cols.saturating_sub(x + width(&right));
+        // What the percentage is of comes after it, and is the first
+        // thing to go: it is said only where nothing else has had to make
+        // way, and (below) where the title and the subagents keep their
+        // room beside it.
+        let cap = cap.filter(|_| meter.is_some() && right.len() == all);
         let mut runs: Vec<(&str, [u8; 3])> = Vec::new();
         if !text.lead.is_empty() {
             runs.push((&text.lead, LABEL_COLOR));
@@ -1360,12 +1534,20 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
             None if runs.is_empty() => runs.push((&text.name, TITLE_COLOR)),
             None => {}
         }
+        let cap = cap.filter(|cap| {
+            let left: usize = runs.iter().map(|(t, _)| text_cells(t)).sum();
+            let less = room.saturating_sub(text_cells(cap));
+            left.min(CAP_LEAVES) + text_cells(cap) <= room
+                && (agents_fit(&runs, less) || !agents_fit(&runs, room))
+        });
+        let cap_cells = cap.as_ref().map_or(0, |cap| text_cells(cap));
+        let room = room - cap_cells;
         if agents_fit(&runs, room) {
             runs.push((DOT, TITLE_COLOR));
             runs.push((&agents, AGENTS_COLOR));
         }
         write(&mut first, x, room, &runs);
-        let mut at = cols.saturating_sub(width(&right).saturating_sub(1));
+        let mut at = cols.saturating_sub(width(&right).saturating_sub(1) + cap_cells);
         first.retain(|c| usize::from(c.x) < at);
         for (item, color, chip) in &right {
             let cells = text_cells(item);
@@ -1374,6 +1556,10 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
                 as_chip(&mut first, at, cells);
             }
             at += cells + 1;
+        }
+        // (The meter is the last of them: the cap goes straight after it.)
+        if let Some(cap) = &cap {
+            write(&mut first, at - 1, cap_cells, &[(cap, CAP_COLOR)]);
         }
         first.retain(|c| usize::from(c.x) < cols);
         return vec![first];
@@ -1404,9 +1590,29 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
         right.push((paid, CHIP_TEXT, true));
     }
     let kept: usize = right.iter().map(|(t, ..)| text_cells(t) + 3).sum();
-    let detail = text.details.iter().find(|d| {
+    let mut detail = text.details.iter().find(|d| {
         wanted + 3 + kept + text_cells(d) + if meter_cells > 0 { meter_cells + 3 } else { 0 }
             <= cols
+    });
+    // What the percentage is of comes straight after it. Where there is
+    // a cap to say, it is the name and title that come first, whole: the
+    // cap is said only where they lose nothing by it. The effort makes
+    // way for it, and then the model; when the cap will not fit beside
+    // the whole title even with those gone, it goes too, and only then
+    // is the title cut short, to all the room there is.
+    let whole = x + left;
+    let cap = cap.filter(|_| meter_cells > 0).and_then(|cap| {
+        let beside = |detail: Option<&String>| {
+            whole
+                + 3
+                + kept
+                + detail.map_or(0, |d| text_cells(d) + 3)
+                + meter_cells
+                + text_cells(&cap)
+                <= cols
+        };
+        detail = text.details.iter().find(|d| beside(Some(d)));
+        (detail.is_some() || beside(None)).then_some(cap)
     });
     if let Some(detail) = &detail {
         right.push((detail, TITLE_COLOR, false));
@@ -1425,6 +1631,8 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
         runs.push((DOT, TITLE_COLOR));
         runs.push((title, title_color));
     }
+    let cap_cells = cap.as_ref().map_or(0, |cap| text_cells(cap));
+    let (right_cells, room) = (right_cells + cap_cells, room.saturating_sub(cap_cells));
     if agents_fit(&runs, room) {
         runs.push((DOT, TITLE_COLOR));
         runs.push((&agents, AGENTS_COLOR));
@@ -1443,6 +1651,10 @@ fn label_rows(text: &LabelText, cols: usize, in_stack: bool) -> Vec<Vec<Cell>> {
             as_chip(&mut first, at, cells);
         }
         at += cells;
+    }
+    // (The meter is the last of them: the cap goes straight after it.)
+    if let Some(cap) = &cap {
+        write(&mut first, at, cap_cells, &[(cap, CAP_COLOR)]);
     }
     first.retain(|c| usize::from(c.x) < cols);
     vec![first]
@@ -1565,18 +1777,25 @@ fn clean_title(raw: &str) -> String {
     }
 }
 
+/// The tag that lists the saved prompts. It alone is under the focused
+/// window, below where a session is typed into: what is picked from it is
+/// added to what is being typed there.
+const PROMPTS_TAG: usize = 0;
 /// Which of the tags above the focused window is the offer of an update.
 const UPDATE_TAG: usize = 4;
 /// And which says what version of the app this is. It is only read, and
 /// goes in the window's title bar row, at its far end, when the window has
 /// one; otherwise it is the outermost of the tags.
 const VERSION_TAG: usize = 5;
-/// The tags in the order they are laid out, leftwards from the corner: the
-/// version outermost (unless it is in the title bar), an update beside it,
-/// then the everyday ones.
-const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 0, 1, 2, 3, SETTINGS_TAG];
+/// The tags above the window in the order they are laid out, leftwards
+/// from the corner: the version outermost (unless it is in the title bar),
+/// an update beside it, then the everyday ones.
+const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 1, 2, 3, SETTINGS_TAG, OPTIONS_TAG];
 /// The tag that opens the settings: the innermost of the everyday ones.
 const SETTINGS_TAG: usize = 6;
+/// The tag that opens the focused session's options, nearest its label.
+/// It is there only for a Claude session.
+const OPTIONS_TAG: usize = 7;
 const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -1862,6 +2081,11 @@ pub struct Workspace {
     /// picture while it is in the air.
     santa: santa::Santa,
     santa_view: Option<SantaView>,
+    /// The present the sleigh has let go, if there is one, and what it is
+    /// drawn with.
+    gift: PresentView,
+    /// The snow that has settled, and the plow that clears it.
+    settling: drift::Settling,
     /// The small pixel creature above the stack, while it is turned on.
     pet: Option<PetView>,
     /// What the pointer is over, for showing and clicking buttons.
@@ -1875,6 +2099,8 @@ pub struct Workspace {
     prompts: Option<Picker>,
     /// The settings panel, when open.
     settings: Option<Settings>,
+    /// The session-options panel, when open.
+    session_options: Option<SessionOptions>,
     /// The set of open sessions changed in a way worth saving.
     state_dirty: bool,
     state_saved: Option<Instant>,
@@ -1898,8 +2124,9 @@ pub struct Workspace {
     /// been put to machines so far.
     fleet_installing: Vec<Machine>,
     fleet_asked: u64,
-    /// The clickable tags above the active window: prompts, layout.
-    tags: [Option<Label>; 7],
+    /// The clickable tags about the active window: the layout and the
+    /// panels above it, the prompts under it.
+    tags: [Option<Label>; 8],
     /// How much of each machine's subscription is used, as its sessions
     /// report it, and the readout of it at the top right.
     usage: Usage,
@@ -2417,6 +2644,13 @@ struct PetView {
     saved: Instant,
 }
 
+/// How round the corners of a session's picture are, in pixels: ten
+/// points at full size, less as a preview (`size` is how large it is
+/// drawn, 1 being a window at full size).
+fn pane_radius(scale: f32, size: f32) -> f32 {
+    10.0 * scale * (0.45 + 0.55 * size)
+}
+
 /// The part of the window a label or a button is drawn in, which the snow
 /// keeps clear of: such a tile is lower than `low`. Of one that is cut off
 /// at the edge of a scrolled stack, only the part that is drawn counts:
@@ -2454,17 +2688,24 @@ fn snow_covered(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
     })
 }
 
-/// What a frame draws, from the back to the front: the snow behind
-/// everything, then all there is in the window, then a panel that is open
-/// over it, and over everything the sleigh, the last thing drawn.
+/// What a frame draws, from the back to the front: the falling snow
+/// behind everything, then all there is in the window, then the snow that
+/// has settled about it (which no window's shadow falls on, and which is
+/// no part of the window for anything that goes through its tiles), a
+/// present at rest in front of that, then a panel that is open over it,
+/// and over everything the sleigh, the last thing drawn.
 fn frame_layers<T>(
     snow: Vec<T>,
     window: Vec<T>,
+    settled: Vec<T>,
+    present: Option<T>,
     panel: impl IntoIterator<Item = T>,
     sleigh: Option<T>,
 ) -> Vec<T> {
     let mut layers = snow;
     layers.extend(window);
+    layers.extend(settled);
+    layers.extend(present);
     layers.extend(panel);
     layers.extend(sleigh);
     layers
@@ -2503,6 +2744,272 @@ struct SantaView {
     sprite: TileGpu,
     pixels: wgpu::Texture,
     drawn: Option<usize>,
+}
+
+/// The present the sleigh lets go, and what it is drawn with.
+#[derive(Default)]
+struct PresentView {
+    present: santa::present::Present,
+    /// Its picture: a tile, and which present and what of it is in the
+    /// tile's texture now. There is none while there is no present.
+    picture: Option<(
+        TileGpu,
+        wgpu::Texture,
+        std::cell::Cell<Option<PresentDrawn>>,
+    )>,
+    /// The window as the last frame drawn had it: where a present can
+    /// rest, and what it must keep clear of.
+    ground: santa::present::Ground,
+    /// The present as the last frame drew it, which is what a click is
+    /// on: none if it was not drawn.
+    look: Option<santa::present::Look>,
+    /// Where the one last opened by a click lay, and when it was clicked
+    /// (see `present_press`).
+    opened: Option<(santa::present::Block, Instant)>,
+    /// For tests: a step is about to ask for a present, and the next
+    /// frame is to look the window over for it (see `present_surveyed`).
+    survey: bool,
+    /// How many frames have looked the window over, for diagnostics: it
+    /// is work that only frames with a present to place should do.
+    surveys: std::cell::Cell<u64>,
+}
+
+/// Which present is in the texture, and what of it.
+type PresentDrawn = (usize, santa::present::Shown);
+
+/// The parts of a session's title above its window that are written in,
+/// given all that its tile takes up. (The tile is as wide as the window
+/// has room for, and most of it is empty: the name and title at its left,
+/// and what is said of the model and the cost at its right.)
+fn written_in(
+    text: &LabelText,
+    cols: usize,
+    within: santa::present::Block,
+) -> Vec<santa::present::Block> {
+    let cols = cols.max(1);
+    let cell = (within.to.0 - within.from.0) / cols as f32;
+    let mut cells: Vec<(usize, usize)> = label_rows(text, cols, false)
+        .iter()
+        .flatten()
+        .map(|cell| {
+            let wide = usize::from(cell.flags & cell_flags::WIDE != 0);
+            (usize::from(cell.x), usize::from(cell.x) + 1 + wide)
+        })
+        .collect();
+    cells.sort_unstable();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in cells {
+        match runs.last_mut() {
+            Some(run) if from <= run.1 => run.1 = run.1.max(to),
+            _ => runs.push((from, to)),
+        }
+    }
+    runs.into_iter()
+        .map(|(from, to)| santa::present::Block {
+            from: (within.from.0 + from as f32 * cell, within.from.1),
+            to: (within.from.0 + to as f32 * cell, within.to.1),
+        })
+        .collect()
+}
+
+/// What a tile a frame draws in the window is to a present.
+enum Stood<'a> {
+    /// A session's title above its window: what it says, and how many
+    /// cells across its tile is. Only what is written is kept clear of.
+    Title(&'a LabelText, usize),
+    /// The tag under the focused window: the one thing a present at the
+    /// bottom may lie on.
+    Under,
+    /// Anything else, which is read or clicked: kept clear of.
+    Other,
+}
+
+/// A session's window that is up: its tile, and its close button's
+/// middle and reach (the button is only drawn while it is pointed at, and
+/// its place is kept clear always).
+struct WindowUp {
+    session: SessionId,
+    window: TileParams,
+    close: (Vec2, f32),
+}
+
+/// The window as a present finds it, given the tiles a frame draws in it,
+/// each told for what it is: the top edges of the session windows that
+/// are up and the bottom edge of the app's window, to rest on, and all
+/// that it must keep clear of, which is every tile there is (a window, a
+/// title, a button: whatever is read or clicked), the title bar, and the
+/// place of each window's close button. Of a title above a window only
+/// what is written counts: the rest of its tile is empty, and is where a
+/// present has room. The tag under the focused window is told apart: at
+/// the bottom a present may lie on it.
+fn present_ground<'a>(
+    viewport: (u32, u32),
+    scale: f32,
+    top_inset: f32,
+    tiles: impl IntoIterator<Item = (Stood<'a>, TileParams)>,
+    up: &[WindowUp],
+    sessions: Vec<SessionId>,
+) -> santa::present::Ground {
+    use santa::present::{Block, Ground, Home, Ledge};
+    let (width, height) = (viewport.0 as f32, viewport.1 as f32);
+    // Of a tile cut off at the edge of a scrolled stack, the part that is
+    // drawn; of one that cannot be seen, nothing.
+    let bounds = |p: &TileParams| {
+        let corners = Scene::corners(viewport, p);
+        let from = corners.iter().fold(Vec2::MAX, |least, at| least.min(*at));
+        let to = corners.iter().fold(Vec2::MIN, |most, at| most.max(*at));
+        let (first, last) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+        let (top, bottom) = (from.y.max(first), to.y.min(last));
+        (p.opacity > 0.01 && bottom > top && to.x > from.x).then_some(Block {
+            from: (from.x, top),
+            to: (to.x, bottom),
+        })
+    };
+    let mut ground = Ground {
+        sessions,
+        ..Ground::default()
+    };
+    // The title bar is the system's, to move the window by.
+    if top_inset > 0.0 {
+        ground.taken.push(Block {
+            from: (0.0, 0.0),
+            to: (width, top_inset),
+        });
+    }
+    for (stood, p) in tiles {
+        let Some(block) = bounds(&p) else {
+            continue;
+        };
+        match stood {
+            Stood::Title(text, cols) => ground.taken.extend(written_in(text, cols, block)),
+            Stood::Under => ground.lain_on.push(block),
+            Stood::Other => ground.taken.push(block),
+        }
+    }
+    for WindowUp {
+        session,
+        window,
+        close: (button, reach),
+    } in up
+    {
+        let [corner, opposite, ..] = Scene::corners(viewport, window);
+        ground.ledges.push(Ledge {
+            home: Home::Window(*session),
+            y: corner.y.min(opposite.y),
+            from: corner.x.min(opposite.x) + window.radius,
+            to: corner.x.max(opposite.x) - window.radius,
+        });
+        ground.taken.push(Block {
+            from: (*button - *reach).into(),
+            to: (*button + *reach).into(),
+        });
+    }
+    // (The corners of the app's own window are round.)
+    let corner = 10.0 * scale;
+    ground.ledges.push(Ledge {
+        home: Home::Floor,
+        y: height,
+        from: corner,
+        to: width - corner,
+    });
+    ground
+}
+
+/// Whether a frame is to look the window over for where a present can be
+/// (`present_ground`): only one that has a present to place, in the air,
+/// at rest or opening, or a flight under way with one still to let go;
+/// or, in a test, one a step asked to. On every other frame of the winter
+/// nothing of the kind is worked out.
+fn present_surveyed(lies: bool, carried: bool, asked: bool) -> bool {
+    lies || carried || asked
+}
+
+/// Where a present is drawn among a frame's layers: one at rest in front
+/// of all there is in the window and under a panel open over it (the
+/// first of these), and one in the air or opening over the panel too,
+/// just under the sleigh (the second). It is never among the window's
+/// own tiles: nothing that keeps clear of those keeps clear of it.
+fn present_layers<T>(present: Option<(T, bool)>) -> (Option<T>, Option<T>) {
+    match present {
+        Some((tile, false)) => (Some(tile), None),
+        Some((tile, true)) => (None, Some(tile)),
+        None => (None, None),
+    }
+}
+
+/// Whether a point is on the present, given the present as the last
+/// frame drew it: anywhere a present at rest is drawn, whatever lies
+/// under it there (at the bottom it may have come down on the tag under
+/// a window). One in the air or opening is not there to be pointed at.
+fn press_is_the_presents(look: Option<santa::present::Look>, point: Vec2) -> bool {
+    look.is_some_and(|look| look.holds(point.into()))
+}
+
+/// Whose a press of a mouse button is, as far as the present goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PresentPress {
+    /// The present's, and it opens: the left button on one at rest.
+    Opens,
+    /// The present's, and nothing comes of it: another button on one at
+    /// rest, or any button where one has only just been opened.
+    Kept,
+    /// Not the present's: it goes to whatever is there, as ever.
+    Passes,
+}
+
+/// Whose a press at a point is: `look` is the present as the last frame
+/// drew it, `opened` where the one last opened lay and when, `panel`
+/// whether a panel is open over the window, `left` whether it is the left
+/// button.
+///
+/// A panel and its backdrop are in front of a present at rest, and a
+/// press with one open is the panel's. Otherwise a press anywhere on a
+/// present at rest is the present's and nothing else's, whatever is under
+/// it: no button is clicked, no session is given the focus, nothing is
+/// selected. The left button opens it; the others do nothing. And for as
+/// long as a double click takes after it opened, a press where it lay is
+/// kept too: that is the second click of a double click on the present,
+/// not a click on what it was lying on.
+fn present_press(
+    look: Option<santa::present::Look>,
+    opened: Option<(santa::present::Block, Instant)>,
+    panel: bool,
+    left: bool,
+    point: Vec2,
+    now: Instant,
+) -> PresentPress {
+    if panel {
+        return PresentPress::Passes;
+    }
+    if press_is_the_presents(look, point) {
+        return if left {
+            PresentPress::Opens
+        } else {
+            PresentPress::Kept
+        };
+    }
+    let hasty = opened.is_some_and(|(lay, at)| {
+        now.saturating_duration_since(at) < links::DOUBLE_CLICK
+            && (lay.from.0..lay.to.0).contains(&point.x)
+            && (lay.from.1..lay.to.1).contains(&point.y)
+    });
+    if hasty {
+        PresentPress::Kept
+    } else {
+        PresentPress::Passes
+    }
+}
+
+/// A number given to one of the `present:` steps of a test: it has to be
+/// one (not NaN, not endless) and within what the step can take.
+fn present_number(what: &str, text: &str, from: f32, to: f32) -> Result<f32> {
+    let number: f32 = text
+        .parse()
+        .map_err(|_| anyhow::anyhow!("present: {what} must be a number, not {text:?}"))?;
+    if !(number >= from && number <= to) {
+        anyhow::bail!("present: {what} must be from {from} to {to}, not {text:?}");
+    }
+    Ok(number)
 }
 
 /// Where the pet stands, in pixels.
@@ -2616,7 +3123,7 @@ enum Hover {
     /// On the full-size window that does not have focus.
     Pane(SessionId),
     NewButton,
-    /// One of the tags above the active window: prompts, layout.
+    /// One of the tags above the active window, or the one under it.
     Tag(usize),
     /// The heading over a project's sessions in the stack, the star
     /// before it and the button at its end.
@@ -2802,6 +3309,8 @@ impl Workspace {
             snow_tiles: Default::default(),
             santa,
             santa_view: None,
+            gift: PresentView::default(),
+            settling: Default::default(),
             pet: None,
             hover: Hover::None,
             mouse_inside: false,
@@ -2809,6 +3318,7 @@ impl Workspace {
             launcher: None,
             prompts: None,
             settings: None,
+            session_options: None,
             state_dirty: false,
             state_saved: None,
             moved: Vec::new(),
@@ -2912,7 +3422,7 @@ impl Workspace {
                         "--settings".into(),
                         settings,
                     ];
-                    argv.extend(args.iter().cloned());
+                    argv.extend(launcher::passed(args));
                     argv
                 } else {
                     // Not on our PATH (e.g. launched from the Finder): let a
@@ -2920,7 +3430,7 @@ impl Workspace {
                     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
                     // No `exec`: claude may be an alias or shell function.
                     let mut line = format!("claude --settings {}", sh_quote(&settings));
-                    for arg in args {
+                    for arg in &launcher::passed(args) {
                         line.push(' ');
                         line.push_str(&sh_quote(arg));
                     }
@@ -2970,6 +3480,31 @@ impl Workspace {
     /// is already known, as it is for one started beside another.
     fn spawn_into(
         &mut self,
+        launch: Launch,
+        saved: Option<&Saved>,
+        project: Option<String>,
+    ) -> Result<SessionId> {
+        let id = self.spawn_behind(launch, saved, project)?;
+        self.activate(id);
+        // Its window grows where it has landed, which with two columns
+        // may be the other one.
+        if let Some(column) = self.column_of(id) {
+            let at = self.pane_pose(column);
+            if let Some(slot) = self.slot_mut(id) {
+                let mut pane = Motion::at(Pose { scale: 0.9, ..at });
+                pane.set_target(at);
+                slot.pane = Some(pane);
+            }
+        }
+        Ok(id)
+    }
+
+    /// Start a session without showing it: it is the last in the stack,
+    /// and whichever session had the keyboard has it still, with nothing
+    /// of its own disturbed. (For one that takes another's place: see
+    /// `finish_restart`.)
+    fn spawn_behind(
+        &mut self,
         mut launch: Launch,
         saved: Option<&Saved>,
         project: Option<String>,
@@ -3011,7 +3546,7 @@ impl Workspace {
             } => {
                 let spec = RemoteSpec {
                     dir: dir.clone(),
-                    args: args.clone(),
+                    args: launcher::passed(args),
                     shell: *shell,
                     size: grid.wire_size(),
                 };
@@ -3027,9 +3562,13 @@ impl Workspace {
                     saved.and_then(|s| s.remote_id.clone()),
                     // Remembered sessions carry on if the app goes away.
                     self.sessions_file().is_some(),
-                    saved
-                        .and_then(|s| s.remote_id.as_ref())
-                        .is_some_and(|id| self.moved.contains(id)),
+                    // (Nor is one started that the last run was ending,
+                    // to be started again with other options: if it has
+                    // gone, that is what was wanted of it.)
+                    saved.is_some_and(|s| s.restart.is_some())
+                        || saved
+                            .and_then(|s| s.remote_id.as_ref())
+                            .is_some_and(|id| self.moved.contains(id)),
                 );
                 Session::remote(id, link, grid, option_as_alt)?
             }
@@ -3118,6 +3657,10 @@ impl Workspace {
             project,
             regroup: false,
             reported: false,
+            gauge: cap::Gauge::default(),
+            restart: None,
+            restarted: None,
+            unrestarted: None,
             launch,
         });
         if let (Some(wanted), Some(slot)) = (wanted, self.slots.last_mut()) {
@@ -3134,17 +3677,6 @@ impl Workspace {
             let home = stack_home(&self.layout, at, 0.0);
             if let Some(slot) = self.slot_mut(id) {
                 slot.motion = Motion::at(home);
-            }
-        }
-        self.activate(id);
-        // Its window grows where it has landed, which with two columns
-        // may be the other one.
-        if let Some(column) = self.column_of(id) {
-            let at = self.pane_pose(column);
-            if let Some(slot) = self.slot_mut(id) {
-                let mut pane = Motion::at(Pose { scale: 0.9, ..at });
-                pane.set_target(at);
-                slot.pane = Some(pane);
             }
         }
         self.state_dirty = true;
@@ -3580,25 +4112,32 @@ impl Workspace {
                     slot.tracker.seen_idle(now)
                 };
             }
-            match slot.session.exit() {
-                Some(exit) if !exit.keep => exited.push(slot.session.id),
+            let Some(exit) = slot.session.exit() else {
+                continue;
+            };
+            match fate(
+                slot.restart.is_some(),
+                slot.exited,
+                exit.keep,
+                slot.session.spawned(),
+                slot.resumed.map(|at| at.elapsed()),
+                slot.restarted.map(|at| at.elapsed()),
+            ) {
+                // (One being started again: see `tend_restarts`.)
+                Fate::Nothing => {}
+                Fate::Closes => exited.push(slot.session.id),
                 // Failed straight after being brought back by resuming its
                 // conversation: the conversation is gone, or cannot be
                 // resumed from there.
-                // (Only if this run started the program: one found
-                // running on another machine and joined, which then ends,
-                // has ended for reasons of its own.)
-                Some(_)
-                    if !slot.exited
-                        && slot.session.spawned()
-                        && slot.resumed.is_some_and(|at| at.elapsed() < RESUME_GRACE) =>
-                {
+                Fate::Afresh => {
                     slot.resumed = None;
                     retry.push(slot.session.id);
                 }
                 // Kept on screen so its last output can be read; say so in
                 // the stack label.
-                Some(_) if !slot.exited => {
+                Fate::Stays { unrestarted } => {
+                    slot.unrestarted =
+                        unrestarted.then(|| session_options::DID_NOT_TAKE.to_owned());
                     slot.exited = true;
                     slot.exited_at = Some(Instant::now());
                     // It is neither working nor waiting any more.
@@ -3612,7 +4151,6 @@ impl Workspace {
                     }
                     self.state_dirty = true;
                 }
-                _ => {}
             }
         }
         if ended && let Some(view) = &mut self.pet {
@@ -3653,6 +4191,7 @@ impl Workspace {
                 slot.project.clone(),
             );
             let front = self.active.filter(|front| *front != id);
+            let place = self.stack.iter().position(|&s| s == id);
             self.remove(id);
             let started = self
                 .spawn_into(launch.clone(), None, Some(kept.3.clone()))
@@ -3669,6 +4208,13 @@ impl Workspace {
                         slot.saved_title = kept.2;
                         slot.project = kept.3;
                     }
+                    // Where the old one was in the stack, not after
+                    // everything else.
+                    if let Some(place) = place {
+                        self.stack.retain(|&s| s != new);
+                        self.stack.insert(place.min(self.stack.len()), new);
+                        self.arrange();
+                    }
                     if let Some(front) = front {
                         self.activate(front);
                     }
@@ -3677,6 +4223,7 @@ impl Workspace {
             }
             changed = true;
         }
+        changed |= self.tend_restarts();
         if copied.is_some() {
             self.clipboard_out = copied;
         }
@@ -4245,7 +4792,7 @@ impl Workspace {
         TileParams {
             center: Vec3::new(pose.x, pose.y, pose.z),
             size: Vec2::new(self.layout.tile.0, self.layout.tile.1) * pose.scale,
-            radius: 10.0 * s * (0.45 + 0.55 * pose.scale),
+            radius: pane_radius(s, pose.scale),
             border_color: [1.0, 1.0, 1.0, edge],
             border_width: (s * if is_active { 1.0 } else { 1.5 }).max(1.0),
             // A full-size window shows its status as a border tint only;
@@ -5098,6 +5645,12 @@ impl Workspace {
             })
             .collect();
 
+        // A present at rest lies over whatever it came down on (the tag
+        // under a window, it may be): the pointer on it is on nothing
+        // under it, and nothing under it lights up.
+        if press_is_the_presents(self.gift.look, point) {
+            return Hover::None;
+        }
         // The pet's bubble lies over whatever it reaches, and the pet over
         // the reach of the buttons beside it: they are asked first.
         if let Some(pet) = self.pet_at(point) {
@@ -5307,6 +5860,7 @@ impl Workspace {
         // A full-size window has room for the whole title: its width, less
         // the tags that share the strip above the focused one.
         let tags: f32 = (0..self.tags.len())
+            .filter(|i| *i != PROMPTS_TAG)
             .map(|i| self.tag_text(i).chars().count() as f32 * cell_w + 6.0 * self.scale)
             .sum();
         let margin = 48.0 * self.scale;
@@ -5801,12 +6355,19 @@ impl Workspace {
 
     /// The text of a tag above the focused window. In a narrow window the
     /// tags shrink to their shortcuts, and in a very narrow one they go
-    /// (empty text), so the window's own label always has room.
+    /// (empty text), so the window's own label always has room. The tag
+    /// under the window has its strip to itself, and is only cut short
+    /// under a window hardly wider than it is.
     fn tag_text(&self, index: usize) -> String {
         // Cells across the focused window, less what the label needs.
         const LABEL: usize = 30;
-        const FULL: usize = 74;
-        const SHORT: usize = 29;
+        const FULL: usize = 62;
+        const SHORT: usize = 25;
+        // And what the tag under the window needs for itself.
+        const ALONE: (usize, usize) = (16, 6);
+        // What the tag for a session's options adds to the row, in full
+        // and cut short, where the focused session has options.
+        const OPTIONS: (usize, usize) = (13, 5);
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
         let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
         // An update is said whenever there is one, cut short if the window
@@ -5834,17 +6395,37 @@ impl Workspace {
         if index == VERSION_TAG {
             return format!(" v{} ", crate::update::VERSION);
         }
+        if index == PROMPTS_TAG {
+            let across = (self.layout.tile.0 / cell.max(1.0)) as usize;
+            return match across {
+                n if n >= ALONE.0 => " prompts ⌘P ",
+                n if n >= ALONE.1 => " ⌘P ",
+                _ => "",
+            }
+            .to_owned();
+        }
+        // A session's options are offered only where it has some, and
+        // only then do the others make room for that tag.
+        let offered = self.options_offered().is_some();
+        if index == OPTIONS_TAG && !offered {
+            return String::new();
+        }
+        let (full_cells, short_cells) = if offered {
+            (FULL + OPTIONS.0, SHORT + OPTIONS.1)
+        } else {
+            (FULL, SHORT)
+        };
         let (full, short) = match index {
-            0 => (" prompts ⌘P ", " ⌘P "),
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
             2 => (" machines ⌘M ", " ⌘M "),
             SETTINGS_TAG => (" settings ⌘, ", " ⌘, "),
+            OPTIONS_TAG => (" options ⌘I ", " ⌘I "),
             _ => (" history ⌘R ", " ⌘R "),
         };
-        if room >= LABEL + FULL {
+        if room >= LABEL + full_cells {
             full.to_owned()
-        } else if room >= LABEL + SHORT {
+        } else if room >= LABEL + short_cells {
             short.to_owned()
         } else {
             String::new()
@@ -6033,7 +6614,7 @@ impl Workspace {
         let mut parts = command.split(':');
         let held = match parts.next() {
             Some("fly") => None,
-            Some("at") => Some(parts.next().ok_or_else(usage)?.parse::<f32>()?),
+            Some("at") => Some(drift::held_at(parts.next().ok_or_else(usage)?)?),
             Some("off") => {
                 self.santa.land();
                 return Ok(());
@@ -6053,6 +6634,342 @@ impl Workspace {
             );
         }
         self.santa.fly(Instant::now(), seed, held);
+        Ok(())
+    }
+
+    // ---- the present the sleigh lets go --------------------------------
+
+    /// How large each of the present's pixels is: as the sleigh's are, and
+    /// none where the sleigh cannot fly.
+    fn present_pixel(&self) -> Option<u32> {
+        santa::pixel(self.viewport, self.scale).filter(|_| self.santa_grounded().is_none())
+    }
+
+    /// The window as a present finds it, given the tiles this frame draws
+    /// in it (see `present_ground`). This is where each tile is told for
+    /// what it is: a session's title, the tag under the focused window,
+    /// or anything else.
+    fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
+        let title = |tile: &TileGpu| {
+            let mut titles = self
+                .slots
+                .iter()
+                .filter_map(|slot| slot.pane_label.as_ref());
+            let label = titles.find(|label| std::ptr::eq(tile, &label.tile))?;
+            match &label.text {
+                LabelKey::Session(text) => Some((text, usize::from(label.surface.grid().cols))),
+                _ => None,
+            }
+        };
+        let under = self.tags[PROMPTS_TAG].as_ref();
+        let stood = tiles.iter().map(|(tile, p)| {
+            let stood = match title(tile) {
+                Some((text, cols)) => Stood::Title(text, cols),
+                None if under.is_some_and(|tag| std::ptr::eq(*tile, &tag.tile)) => Stood::Under,
+                None => Stood::Other,
+            };
+            (stood, *p)
+        });
+        let up: Vec<WindowUp> = [self.active, self.second.filter(|_| self.split)]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.slot(id))
+            .filter_map(|slot| {
+                let pose = self.shown_pose(slot)?;
+                Some(WindowUp {
+                    session: slot.session.id,
+                    window: self.tile_params(slot, pose, true),
+                    close: (self.close_center(slot, pose, true), self.badge_radius()),
+                })
+            })
+            .collect();
+        let sessions = self.slots.iter().map(|slot| slot.session.id).collect();
+        self.gift.surveys.set(self.gift.surveys.get() + 1);
+        present_ground(
+            self.viewport,
+            self.scale,
+            self.top_inset,
+            stood,
+            &up,
+            sessions,
+        )
+    }
+
+    /// Let the present's time pass: take one the sleigh lets go, and have
+    /// its picture ready while there is one. Returns what it needs next:
+    /// frames while it is in the air, opening or fading, a frame when
+    /// one at rest is due to go, and otherwise nothing.
+    fn tend_present(&mut self, now: Instant) -> santa::Next {
+        let grounded = self.santa_grounded();
+        let pixel = self.present_pixel();
+        let wall = santa::present::wall();
+        let gift = &mut self.gift;
+        // (Where it can land is as the last frame had it; which sessions
+        // there are, as they are now: one closed since takes its present
+        // with it.)
+        if gift.present.lies() {
+            gift.ground.sessions = self.slots.iter().map(|slot| slot.session.id).collect();
+        }
+        let leaving = self.santa.lets_go(now, self.viewport, self.scale);
+        if let Some((leaving, pixel)) = leaving.zip(pixel) {
+            gift.present
+                .let_go(leaving, wall, &gift.ground, pixel, None);
+        }
+        let next = gift
+            .present
+            .tend(now, wall, grounded, &gift.ground, pixel, self.scale);
+        if !gift.present.lies() {
+            gift.picture = None;
+            gift.look = None;
+        } else if gift.picture.is_none() {
+            let (width, height) = (santa::present::WIDTH, santa::present::HEIGHT);
+            let (sprite, pixels) = self
+                .scene
+                .create_pixels(&self.gpu, width as u32, height as u32);
+            gift.picture = Some((sprite, pixels, std::cell::Cell::new(None)));
+        }
+        next
+    }
+
+    /// The window as a present finds it this frame, and the present as it
+    /// is to be drawn in it, with its picture put in its texture when
+    /// that has changed. While the sleigh cannot fly (it is not the
+    /// season, the snow is off, the window is too small or cannot be
+    /// seen) there is neither, and nothing is worked out. Nor is it on
+    /// any other frame that has no use for it (see `present_surveyed`),
+    /// which is nearly every frame of the winter.
+    fn present_seen(
+        &self,
+        now: Instant,
+        tiles: &[(&TileGpu, TileParams)],
+    ) -> (santa::present::Ground, Option<santa::present::Look>) {
+        let wanted = present_surveyed(
+            self.gift.present.lies(),
+            self.santa.carries(),
+            self.gift.survey,
+        );
+        let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
+            return Default::default();
+        };
+        let ground = self.present_survey(tiles);
+        let wall = santa::present::wall();
+        let look = self
+            .gift
+            .present
+            .look(now, wall, &ground, Some(pixel), self.scale);
+        if let Some(look) = look
+            && let Some((_, pixels, drawn)) = &self.gift.picture
+            && drawn.get() != Some((look.design, look.shown))
+        {
+            let rgba = santa::present::picture(look.design, look.shown);
+            Scene::write_pixels(&self.gpu, pixels, &rgba);
+            drawn.set(Some((look.design, look.shown)));
+        }
+        (ground, look)
+    }
+
+    /// The present's tile, if it is drawn this frame, and whether it is
+    /// drawn over everything, as the sleigh is (see `present_layers`).
+    fn present_tile(
+        &self,
+        look: Option<santa::present::Look>,
+    ) -> Option<((&TileGpu, TileParams), bool)> {
+        let look = look?;
+        let (sprite, ..) = self.gift.picture.as_ref()?;
+        let size = Vec2::new(santa::present::WIDTH as f32, santa::present::HEIGHT as f32)
+            * look.pixel as f32;
+        let center = Vec2::new(look.x, look.y) + size / 2.0;
+        let params = TileParams {
+            opacity: look.opacity,
+            ..TileParams::plain(center.extend(0.0), size)
+        };
+        Some(((sprite, params), look.over))
+    }
+
+    /// Whether the pointer is on a present at rest, to be shown as a
+    /// pointing hand: it can be clicked.
+    pub fn over_present(&self) -> bool {
+        self.mouse_inside && !self.panel_open() && press_is_the_presents(self.gift.look, self.mouse)
+    }
+
+    /// Whose a press of a button is, where the pointer is now: the
+    /// present's or not (see `present_press`).
+    fn press_on_present(&self, button: MouseButton, now: Instant) -> PresentPress {
+        present_press(
+            self.gift.look,
+            self.gift.opened,
+            self.panel_open(),
+            button == MouseButton::Left,
+            self.mouse,
+            now,
+        )
+    }
+
+    /// A click where a present lies opens it: it goes in a sparkle, and
+    /// the pet, if there is one, says something about it. Returns false
+    /// if the pointer is not on a present, and the click is another's.
+    /// For tests, `wherever` opens it wherever the pointer is, and `held`
+    /// keeps the sparkle so far in, for a picture.
+    fn open_present(&mut self, wherever: bool, held: Option<Duration>) -> bool {
+        let now = Instant::now();
+        let on = |look: &santa::present::Look| {
+            wherever || press_is_the_presents(Some(*look), self.mouse)
+        };
+        let Some(look) = self.gift.look.filter(on) else {
+            return false;
+        };
+        if !self.gift.present.open(now, &look, held) {
+            return false;
+        }
+        // (What was drawn is no longer there to be clicked; and a second
+        // click there straight after is the rest of this one.)
+        self.gift.look = None;
+        if !wherever {
+            self.gift.opened = Some((look.bounds(), now));
+        }
+        if let Some(view) = &mut self.pet {
+            view.life.present(now);
+        }
+        true
+    }
+
+    /// For tests: have the next frame look the window over for where a
+    /// present can be, as it does of itself only while there is one to
+    /// place. A step that asks for a present draws that frame first, so
+    /// that it finds the window as it is.
+    pub fn survey_for_present(&mut self) {
+        self.gift.survey = true;
+    }
+
+    /// For tests. `fly` sets the sleigh out now with a present to let go
+    /// on its way, and `fall:FRACTION` keeps one that much of the way
+    /// through its fall, with the sleigh where it would be by then, for a
+    /// picture: both on the way of seed 1 or, with `:SEED` after, of
+    /// another, with the present that seed gives or, with `:DESIGN` after
+    /// that, the one of that number (1 to 6), let go as far along the
+    /// way as that seed gives or, with `:ALONG` after that, so far (0 to
+    /// 1). `rest` puts one at rest on the focused session's window,
+    /// `rest:ID` on that session's and `rest:bottom` at the bottom of the
+    /// app's window, each as near the middle of that edge as there is
+    /// room; `rest:at:X,Y` puts one with the middle of
+    /// its foot at that point whatever is there, to see who is given a
+    /// click on one that lies over something; each is of the design
+    /// numbered after it, if one is. `open` opens the one at rest as a
+    /// click on it does, and `open:MS` keeps its sparkle that far in;
+    /// `age:SECONDS` has it lain there that much longer; `off` takes it
+    /// away. Whatever cannot be done says so: a test that asks for a
+    /// present and gets none must not pass for it.
+    pub fn present_command(&mut self, command: &str) -> Result<()> {
+        use santa::present::{DESIGNS, Drop, Home, Leaving};
+        let usage = || {
+            anyhow::anyhow!(
+                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|age:SECONDS|off"
+            )
+        };
+        let design = |given: Option<&str>| -> Result<Option<usize>> {
+            let Some(number) = given.map(str::parse::<usize>).transpose()? else {
+                return Ok(None);
+            };
+            if !(1..=DESIGNS).contains(&number) {
+                anyhow::bail!("present: there are designs 1 to {DESIGNS}");
+            }
+            Ok(Some(number - 1))
+        };
+        let (now, wall) = (Instant::now(), santa::present::wall());
+        let mut parts = command.split(':');
+        let verb = parts.next().unwrap_or("");
+        match verb {
+            "off" => {
+                self.gift.present.clear();
+                return Ok(());
+            }
+            "age" => {
+                let secs = parts.next().ok_or_else(usage)?;
+                let secs = present_number("how much older", secs, 0.0, 1e6)?;
+                self.gift.present.age(Duration::from_secs_f32(secs));
+                return Ok(());
+            }
+            "open" => {
+                let held = parts.next().map(str::parse::<u64>).transpose()?;
+                if !self.open_present(true, held.map(Duration::from_millis)) {
+                    anyhow::bail!("present:open: no present was at rest in the last frame");
+                }
+                return Ok(());
+            }
+            "fly" | "fall" | "rest" => {}
+            _ => return Err(usage()),
+        }
+        let Some(pixel) = self.present_pixel() else {
+            anyhow::bail!(
+                "present:{command}: there can be no present: {}",
+                self.santa_grounded()
+                    .map_or("the window is too small", santa::Grounded::why)
+            );
+        };
+        if verb == "rest" {
+            let home = match parts.next() {
+                Some("bottom") => Home::Floor,
+                Some("at") => {
+                    let (x, y) = parts
+                        .next()
+                        .and_then(|at| at.split_once(','))
+                        .ok_or_else(usage)?;
+                    let x = present_number("where it is put", x, -1e6, 1e6)?;
+                    let y = present_number("where it is put", y, -1e6, 1e6)?;
+                    let at = Vec2::new(x, y) * self.scale;
+                    Home::Put(at.x.round() as i32, at.y.round() as i32)
+                }
+                Some(id) => Home::Window(id.parse()?),
+                None => Home::Window(self.active.ok_or_else(|| {
+                    anyhow::anyhow!("present:rest: no session is up (try rest:bottom)")
+                })?),
+            };
+            let design = design(parts.next())?.unwrap_or(0);
+            // (In the middle of its edge, or the nearest place to that
+            // with room.)
+            if self.gift.ground.place(home, 0.5, pixel).is_none() {
+                anyhow::bail!("present:{command}: there is no room for a present there");
+            }
+            self.gift.present.rest(now, wall, design, home, 0.5);
+            return Ok(());
+        }
+        let held = match verb {
+            "fall" => {
+                let part = parts.next().ok_or_else(usage)?;
+                Some(present_number("how far through its fall", part, 0.0, 1.0)?)
+            }
+            _ => None,
+        };
+        let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
+        let drop = Drop::sure(seed, 0, 0);
+        let design = design(parts.next())?.unwrap_or(drop.design);
+        let along = match parts.next() {
+            Some(along) => present_number("how far along it is let go", along, 0.0, 1.0)?,
+            None => drop.along,
+        };
+        let drop = Drop { along, design };
+        self.gift.present.clear();
+        let Some(held) = held else {
+            self.santa.fly(now, seed, None);
+            self.santa.carry(drop);
+            return Ok(());
+        };
+        let sleigh = santa::Way::of(seed, 0, 0).place(drop.along, self.viewport, pixel);
+        let leaving = Leaving::off(sleigh, pixel, drop.design, now);
+        let taken = self
+            .gift
+            .present
+            .let_go(leaving, wall, &self.gift.ground, pixel, Some(held));
+        let fall = self
+            .gift
+            .present
+            .falls_for(&self.gift.ground, pixel, self.scale);
+        let Some(fall) = fall.filter(|_| taken) else {
+            anyhow::bail!("present:{command}: there is nowhere for a present to land");
+        };
+        let later = fall.mul_f32(held.clamp(0.0, 1.0)).as_secs_f32();
+        let along = drop.along + later / santa::CROSSING.as_secs_f32();
+        self.santa.fly(now, seed, Some(along));
         Ok(())
     }
 
@@ -6225,6 +7142,10 @@ impl Workspace {
             sooner(at);
         }
         heed_sleigh(self.tend_santa(now), &mut animating, &mut sooner);
+        heed_sleigh(self.tend_present(now), &mut animating, &mut sooner);
+        if let Some(at) = self.tend_drift(now) {
+            sooner(at);
+        }
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -6658,12 +7579,21 @@ impl Workspace {
             let clip = if pane { None } else { clip };
             tiles.push((&slot.close, TileParams { clip, ..params }));
         }
+        // A present at rest lies in front of all there is in the window,
+        // where the tiles leave it room; one in the air or opening is
+        // over an open panel too, just under the sleigh.
+        let (ground, present) = self.present_seen(now, &tiles);
+        let (resting, over) = present_layers(self.present_tile(present));
         // The snow is behind everything, and the sleigh flies over
-        // everything, an open panel too.
+        // everything, an open panel too. What has settled lies over the
+        // window and under a panel.
+        let settled = self.settled_over(&tiles);
         let tiles = frame_layers(
             self.snow_behind(&tiles),
             tiles,
-            self.launcher_tiles().into_iter().flatten(),
+            settled,
+            resting,
+            self.launcher_tiles().into_iter().flatten().chain(over),
             self.santa_tile(now),
         );
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
@@ -6677,6 +7607,8 @@ impl Workspace {
         );
         drop(tiles);
         self.gpu.queue.submit([encoder.finish()]);
+        (self.gift.ground, self.gift.look) = (ground, present);
+        self.gift.survey = false;
 
         if pulsing && !animating {
             sooner(
@@ -7418,37 +8350,25 @@ impl Workspace {
                 dir,
                 id,
                 title,
+            } => self.resume_conversation(machine, dir, id, title, args()),
+            // The conversation's options first: to resume it with, or if
+            // a session has it open, to start that session again with.
+            browser::Action::Options {
+                machine,
+                dir,
+                id,
+                title,
             } => {
-                let mut args = args();
-                args.extend(["--resume".to_owned(), id.clone()]);
-                let launch = launch(machine, dir, args);
-                // A tile left from an earlier try at this conversation
-                // gives way: remembered beside the new session, it would
-                // have the conversation resumed twice next time.
-                let stale: Vec<SessionId> = self
-                    .slots
-                    .iter()
-                    .filter(|slot| slot.exited && slot.claude_session.as_deref() == Some(&id))
-                    .map(|slot| slot.session.id)
-                    .collect();
-                for old in stale {
-                    self.remove(old);
+                // The list stays open under them: leaving the options
+                // without choosing comes back to it. Where there are none
+                // to open, the list says why.
+                if let Err(why) = self.open_options_from_browser(machine, dir, id, title)
+                    && let Some(view) = &mut self.browser
+                {
+                    view.say(why);
+                    self.launcher_dirty = true;
                 }
-                // As if remembered from the last run: it has a
-                // conversation and a title from the start, and if the
-                // conversation cannot be resumed after all, a fresh
-                // session takes its place.
-                let saved = Saved {
-                    launch: launch.clone(),
-                    remote_id: None,
-                    claude_session: Some(id),
-                    resumable: true,
-                    title: Some(title),
-                    project: None,
-                    active: false,
-                    second: false,
-                };
-                self.spawn_as(launch, Some(&saved)).map(drop)
+                return;
             }
         };
         self.browser = None;
@@ -7519,8 +8439,12 @@ impl Workspace {
             }
         }
         if self.panel_open() {
+            // (A session's options may be open over the list they were
+            // chosen from: the key that closes them is not the list's.)
+            let options = self.session_options.is_some();
             let outcome = self.panel_key(input);
-            if !self.panel_open() && input.action == KeyAction::Press {
+            let closed = !self.panel_open() || (options && self.session_options.is_none());
+            if closed && input.action == KeyAction::Press {
                 self.swallow = Some(input.key);
             }
             return outcome;
@@ -7538,6 +8462,9 @@ impl Workspace {
     fn panel_key(&mut self, input: &KeyInput) -> KeyOutcome {
         if input.action == KeyAction::Press {
             self.last_key = Some(Instant::now());
+        }
+        if self.session_options.is_some() {
+            return self.session_options_key(input);
         }
         if self.settings.is_some() {
             if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
@@ -7676,6 +8603,7 @@ impl Workspace {
                 Key::P => self.open_prompts(),
                 Key::M => self.open_machines(),
                 Key::R => self.open_browser(None),
+                Key::I => self.open_session_options(),
                 Key::Comma => self.open_settings(),
                 Key::F => self.find_open(),
                 Key::G => self.find_again(!shift),
@@ -7826,7 +8754,7 @@ impl Workspace {
             return;
         }
         self.last_key = Some(Instant::now());
-        if self.fleet.is_some() {
+        if self.fleet.is_some() || self.session_options.is_some() {
             return;
         }
         if let Some(panel) = &mut self.settings {
@@ -8037,7 +8965,7 @@ impl Workspace {
             return;
         }
         self.last_key = Some(Instant::now());
-        if self.fleet.is_some() {
+        if self.fleet.is_some() || self.session_options.is_some() {
             return;
         }
         if let Some(panel) = &mut self.settings {
@@ -8876,11 +9804,12 @@ impl Workspace {
             Hover::PaneCorner(id) if Some(id) == self.active => return false,
             Hover::PaneCorner(id) | Hover::Pane(id) => self.activate(id),
             Hover::NewButton => self.open_launcher(),
-            Hover::Tag(0) => self.open_prompts(),
+            Hover::Tag(PROMPTS_TAG) => self.open_prompts(),
             Hover::Tag(1) => self.toggle_split(),
             Hover::Tag(2) => self.open_machines(),
             Hover::Tag(3) => self.open_browser(None),
             Hover::Tag(SETTINGS_TAG) => self.open_settings(),
+            Hover::Tag(OPTIONS_TAG) => self.open_session_options(),
             // The update: fetch it, or stop waiting and restart.
             Hover::Tag(UPDATE_TAG) => {
                 if let Some(updater) = &mut self.updater {
@@ -8988,6 +9917,12 @@ impl Workspace {
         if pressed && button == MouseButton::Left && self.panel_open() {
             self.title_pressed();
         }
+        if self.session_options.is_some() {
+            if pressed && button == MouseButton::Left {
+                self.session_options_click();
+            }
+            return;
+        }
         if self.browser.is_some() {
             if pressed && button == MouseButton::Left {
                 // The second click of a double click lands on a list that
@@ -9073,9 +10008,19 @@ impl Workspace {
                 if self.title_pressed() {
                     return;
                 }
-                if self.click_stage() {
+            }
+            // A present takes a press on it, whichever button it is, and
+            // nothing under it is pressed: no button, and no terminal.
+            match self.press_on_present(button, Instant::now()) {
+                PresentPress::Opens => {
+                    self.open_present(false, None);
                     return;
                 }
+                PresentPress::Kept => return,
+                PresentPress::Passes => {}
+            }
+            if button == MouseButton::Left && self.click_stage() {
+                return;
             }
             let twice = match self.press_link(button) {
                 links::Press::Held => return,
@@ -9141,43 +10086,34 @@ impl Workspace {
                     || (slot.is_claude() && slot.claude_session.is_some()))
                     && !matches!(slot.launch, Launch::Command { .. })
             })
-            .map(|slot| {
-                // Where the session works now: a worktree session moved
-                // into its worktree after it started.
-                let dir = slot.status.dir.clone();
-                let launch = match &slot.launch {
-                    Launch::Claude { cwd, args } => Launch::Claude {
-                        cwd: dir.map(PathBuf::from).or_else(|| cwd.clone()),
-                        args: state::base_args(args),
-                    },
-                    Launch::Remote {
-                        machine,
-                        dir: started_in,
-                        args,
-                        shell,
-                    } => Launch::Remote {
-                        machine: machine.clone(),
-                        dir: dir.unwrap_or_else(|| started_in.clone()),
-                        args: state::base_args(args),
-                        shell: *shell,
-                    },
-                    other => other.clone(),
-                };
-                Saved {
-                    launch,
-                    remote_id: slot.session.remote_id().map(str::to_owned),
-                    claude_session: slot.claude_session.clone(),
-                    resumable: slot.resumable,
-                    title: slot.title(),
-                    project: Some(slot.project.clone()),
-                    active: self.active == Some(slot.session.id),
-                    second: self.split && self.second == Some(slot.session.id),
-                }
-            })
+            .map(|slot| self.remembered(slot))
             .collect();
         SavedState {
             sessions,
             split: self.split,
+        }
+    }
+
+    /// One open session, as it would be brought back.
+    fn remembered(&self, slot: &Slot) -> Saved {
+        let (active, second) = (
+            self.active == Some(slot.session.id),
+            self.split && self.second == Some(slot.session.id),
+        );
+        let as_it_is = Saved {
+            launch: remembered_launch(&slot.launch, slot.status.dir.clone()),
+            remote_id: slot.session.remote_id().map(str::to_owned),
+            claude_session: slot.claude_session.clone(),
+            resumable: slot.resumable,
+            title: slot.title(),
+            project: Some(slot.project.clone()),
+            active,
+            second,
+            restart: None,
+        };
+        match &slot.restart {
+            Some(restart) => remembered_restarting(as_it_is, restart),
+            None => as_it_is,
         }
     }
 
@@ -9201,7 +10137,7 @@ impl Workspace {
         self.state_dirty = false;
         self.state_saved = Some(Instant::now());
         let state = self.saved_state();
-        if self.last_state.as_ref() == Some(&state) {
+        if !unsaved(self.last_state.as_ref(), &state) {
             return;
         }
         match state.save(&file) {
@@ -9224,6 +10160,7 @@ impl Workspace {
             return 0;
         };
         let (mut state, damaged) = SavedState::load(&file);
+        let read = state.clone();
         // A machine whose address has been changed in the settings since:
         // its sessions are looked for (or ended) at the new address, not
         // the one they were started at.
@@ -9242,7 +10179,6 @@ impl Workspace {
                 self.moved.extend(saved.remote_id.clone());
             }
         }
-        let moved = !self.moved.is_empty();
         if damaged {
             // What could not be read may name sessions still running on
             // other machines: keep it where it can be looked at before the
@@ -9304,6 +10240,18 @@ impl Workspace {
                         slot.launch = saved.launch.clone();
                         slot.missing = true;
                     }
+                    // The last run went while this one was being started
+                    // again: what was joined just now is the old session,
+                    // if it is still there, and the restart goes on from
+                    // where it was (see `Saved::restart`).
+                    if let Some(args) = &saved.restart {
+                        let as_it_was = Saved {
+                            restart: None,
+                            ..saved.clone()
+                        };
+                        let to_come = session_options::restarted(&as_it_was, args.clone());
+                        self.begin_restart(id, to_come, true);
+                    }
                     if saved.active {
                         active = Some(id);
                     }
@@ -9337,11 +10285,15 @@ impl Workspace {
                 self.second = Some(id);
             }
         }
-        // What was just read is what is open: nothing new to write,
-        // unless what was read was damaged, which is put right at once (a
-        // copy of it has been kept).
-        self.last_state = (!damaged && !moved).then(|| self.saved_state());
-        self.state_dirty |= damaged || moved;
+        // The file holds what was read, which need not be what is open
+        // now: a session may have been started under a new name on its
+        // machine, be looked for at another address, or not have come
+        // back. So the list is compared with the file as soon as may be,
+        // and written if it differs: a session that is running is never
+        // left with no file naming it. (What was damaged is written
+        // again whatever it held; a copy of it has been kept.)
+        self.last_state = held_after_restore(read, damaged);
+        self.state_dirty = true;
         self.moved.clear();
         count
     }
@@ -9405,10 +10357,13 @@ impl Workspace {
             || self.settings.is_some()
             || self.fleet.is_some()
             || self.browser.is_some()
+            || self.session_options.is_some()
     }
 
     fn panel_hover(&mut self, at: Option<(u16, u16)>) -> bool {
-        if let Some(panel) = &mut self.launcher {
+        if let Some(panel) = &mut self.session_options {
+            panel.hover(at)
+        } else if let Some(panel) = &mut self.launcher {
             panel.hover(at)
         } else if let Some(panel) = &mut self.prompts {
             panel.hover(at)
@@ -9613,6 +10568,7 @@ impl Workspace {
         self.prompts = None;
         self.fleet = None;
         self.browser = None;
+        self.session_options = None;
         let file = match &self.options.config_path {
             Some(path) => crate::dirs::display_path(path),
             None => "memory only: this run has no config file".to_owned(),
@@ -9771,7 +10727,8 @@ impl Workspace {
     }
 
     /// Where a tag sits: in a row above the active window's top-right
-    /// corner, clear of its close button.
+    /// corner, clear of its close button; or, the one for the prompts,
+    /// under the window's bottom-left corner.
     fn tag_params(&self, index: usize) -> Option<(&Label, TileParams)> {
         let tag = self.tags.get(index)?.as_ref()?;
         // Above where the focused window rests, whether or not it has got
@@ -9812,10 +10769,18 @@ impl Workspace {
             .sum();
         let size = Vec2::new(width(tag), tag.surface.height() as f32 * l.label_scale);
         let tile = Vec2::new(l.tile.0, l.tile.1) * pose.scale;
-        let center = Vec2::new(
-            pose.x + tile.x / 2.0 - size.x / 2.0 - 30.0 * self.scale - before,
-            pose.y - tile.y / 2.0 - l.label_gap - size.y / 2.0,
-        );
+        let center = if index == PROMPTS_TAG {
+            // Under the window as far in as its title is above it.
+            Vec2::new(
+                pose.x - tile.x / 2.0 + size.x / 2.0 + 6.0 * self.scale,
+                pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0,
+            )
+        } else {
+            Vec2::new(
+                pose.x + tile.x / 2.0 - size.x / 2.0 - 30.0 * self.scale - before,
+                pose.y - tile.y / 2.0 - l.label_gap - size.y / 2.0,
+            )
+        };
         let pointed = self.hover == Hover::Tag(index);
         Some((
             tag,
@@ -9958,7 +10923,9 @@ impl Workspace {
     /// Size and placement of the panel: its grid, top-left corner, and the
     /// factor it is shrunk by when the window is too small for it.
     fn launcher_geometry(&self) -> Option<(Grid, Vec2, f32)> {
-        let (cols, rows) = if let Some(panel) = &self.launcher {
+        let (cols, rows) = if let Some(panel) = &self.session_options {
+            (session_options::COLS, panel.rows())
+        } else if let Some(panel) = &self.launcher {
             (launcher::COLS, panel.rows())
         } else if let Some(panel) = &self.prompts {
             (picker::COLS, panel.rows())
@@ -10032,7 +10999,9 @@ impl Workspace {
             return;
         }
         self.launcher_dirty = false;
-        let frame = if let Some(panel) = &mut self.launcher {
+        let frame = if let Some(panel) = &mut self.session_options {
+            Some(panel.frame())
+        } else if let Some(panel) = &mut self.launcher {
             Some(panel.frame())
         } else if let Some(panel) = &mut self.prompts {
             Some(panel.frame())
@@ -10092,6 +11061,10 @@ impl Workspace {
     /// that.
     pub fn scroll(&mut self, pixels: f32) {
         self.pet_input();
+        if self.session_options.is_some() {
+            // Nothing in it scrolls, and nothing under it is to.
+            return;
+        }
         if let Some(panel) = &mut self.browser {
             // The list of conversations scrolls, a row at a time.
             self.scroll_accum += pixels;
@@ -10169,10 +11142,10 @@ impl Workspace {
             if !self.window_visible {
                 slot.tracker.expire_agents(now);
             }
-            let call = if slot.exited {
-                notify::Call::Quiet
-            } else {
-                notify::Call::of(&slot.tracker)
+            // Nothing a session does on its way to being started again
+            // is news: it calls for nobody until the new one does.
+            let Some(call) = calls_for(slot.restart.is_some(), slot.exited, &slot.tracker) else {
+                continue;
             };
             let asked = slot.tracker.asking_about().map(str::to_owned);
             // Old word, of a session nothing else is known of yet, is
@@ -10499,6 +11472,23 @@ impl Workspace {
                 self.viewport,
                 self.scale,
             )))
+            // The present: whether there is one, where, and what it is
+            // doing; and how many frames so far have looked the window
+            // over for it, which none does that has no present to place.
+            .chain(std::iter::once(format!(
+                "{} (window looked over {} times)",
+                self.gift.present.describe(
+                    Instant::now(),
+                    santa::present::wall(),
+                    self.santa_grounded(),
+                    &self.gift.ground,
+                    santa::pixel(self.viewport, self.scale),
+                    self.scale,
+                ),
+                self.gift.surveys.get()
+            )))
+            // What has settled, and the plow.
+            .chain(self.describe_drift())
             .chain(self.describe_usage())
             .chain(self.pointer_link().map(|link| {
                 let cells: Vec<String> = link
@@ -10531,6 +11521,7 @@ impl Workspace {
             .chain(self.fleet.iter().flat_map(|panel| {
                 std::iter::once("machines view: open".to_owned()).chain(panel.describe())
             }))
+            .chain(self.describe_session_options())
             .collect()
     }
 
@@ -10541,6 +11532,622 @@ impl Workspace {
         };
         let data = crate::gpu::read_texture(&self.gpu, &slot.surface.texture)?;
         Ok(Some((slot.surface.width(), slot.surface.height(), data)))
+    }
+}
+
+// ---- session options -------------------------------------------------------
+//
+// The options of one conversation (see `session_options`): resuming a past
+// one with options chosen for it, and starting an open session again with
+// other options, in place.
+
+/// What a session was started as, as it is remembered: with the options
+/// that were not about its first start only, and in the directory it
+/// works in now (`working_in`, from its own reports), which for a session
+/// that made a worktree is no longer the one it was started in.
+fn remembered_launch(launch: &Launch, working_in: Option<String>) -> Launch {
+    match launch {
+        Launch::Claude { cwd, args } => Launch::Claude {
+            cwd: working_in.map(PathBuf::from).or_else(|| cwd.clone()),
+            args: state::base_args(args),
+        },
+        Launch::Remote {
+            machine,
+            dir: started_in,
+            args,
+            shell,
+        } => Launch::Remote {
+            machine: machine.clone(),
+            dir: working_in.unwrap_or_else(|| started_in.clone()),
+            args: state::base_args(args),
+            shell: *shell,
+        },
+        other => other.clone(),
+    }
+}
+
+/// What is remembered of a session while it is being started again, for
+/// a run of the app that finds the restart unfinished. `as_it_is` is the
+/// session as it would be remembered otherwise.
+///
+/// On this Mac the old program goes when the app does, so it is the
+/// session to come that is remembered: the same conversation with the new
+/// arguments. On another machine the old session outlives the app, and
+/// while it has not been seen out it is the one that must not be lost
+/// sight of: it is remembered as it is, under the name its agent knows it
+/// by, with the new arguments beside it (see `Saved::restart`). The next
+/// run joins it, asks it to go again, sees it out and starts its
+/// successor, as this run would have. Only when the successor has been
+/// started is that what is remembered, under its own name.
+fn remembered_restarting(as_it_is: Saved, restart: &Restart) -> Saved {
+    match (&as_it_is.launch, &restart.saved.launch) {
+        (Launch::Remote { .. }, Launch::Remote { args, .. }) if as_it_is.remote_id.is_some() => {
+            Saved {
+                restart: Some(args.clone()),
+                ..as_it_is
+            }
+        }
+        _ => Saved {
+            active: as_it_is.active,
+            second: as_it_is.second,
+            ..restart.saved.clone()
+        },
+    }
+}
+
+/// What the file of sessions is known to hold once the sessions of the
+/// last run have been brought back: what was read from it. Nothing is
+/// known of one that could not be read in full.
+fn held_after_restore(read: SavedState, damaged: bool) -> Option<SavedState> {
+    (!damaged).then_some(read)
+}
+
+/// Whether the list of open sessions is to be written: it is not what the
+/// file is known to hold.
+fn unsaved(held: Option<&SavedState>, open: &SavedState) -> bool {
+    held != Some(open)
+}
+
+impl Workspace {
+    /// Whether a session's options can be changed: it is Claude Code,
+    /// running, and not already on its way to being started again.
+    fn has_options(slot: &Slot) -> bool {
+        slot.is_claude() && !slot.exited && !slot.missing && slot.restart.is_none()
+    }
+
+    /// The session the "options" tag and its key are for: the focused
+    /// one, if it has options to change. A shell has none.
+    fn options_offered(&self) -> Option<SessionId> {
+        let slot = self.active.and_then(|id| self.slot(id))?;
+        Self::has_options(slot).then_some(slot.session.id)
+    }
+
+    /// Open the options of the focused session.
+    pub fn open_session_options(&mut self) {
+        if let Some(id) = self.options_offered() {
+            self.open_options_of(id);
+        }
+    }
+
+    /// Open the options of an open session, filled in with what it was
+    /// started with. Returns false if it has none to change.
+    fn open_options_of(&mut self, id: SessionId) -> bool {
+        let Some(slot) = self.slot(id).filter(|slot| Self::has_options(slot)) else {
+            return false;
+        };
+        let panel = SessionOptions::open(
+            id,
+            slot.title().unwrap_or_else(|| slot.name.clone()),
+            slot.project.clone(),
+            slot.machine().map(|machine| machine.name.clone()),
+            slot.args(),
+        );
+        self.launcher = None;
+        self.prompts = None;
+        self.settings = None;
+        self.fleet = None;
+        self.session_options = Some(panel);
+        self.tend_session_options();
+        self.panel_opened();
+        true
+    }
+
+    /// Open the options of a conversation chosen in the list of past
+    /// ones: those it would be resumed with, which start as the options
+    /// remembered for new sessions; or, if a session has it open, that
+    /// session's. If that session has none to change just now, why not.
+    fn open_options_from_browser(
+        &mut self,
+        machine: Option<Machine>,
+        dir: String,
+        id: String,
+        title: String,
+    ) -> Result<(), &'static str> {
+        let open = self.slots.iter().find(|slot| {
+            !slot.exited
+                && slot.machine() == machine.as_ref()
+                && slot.claude_session.as_deref() == Some(&id)
+        });
+        if let Some(slot) = open {
+            let session = slot.session.id;
+            let why = if slot.restart.is_some() {
+                "its session is being restarted: its options can be changed once it is back"
+            } else {
+                // (Its machine no longer has it, or it is not Claude's.)
+                "its session is no longer running: close that one, then resume it from here"
+            };
+            return if self.open_options_of(session) {
+                Ok(())
+            } else {
+                Err(why)
+            };
+        }
+        let remembered = self.choices().picks();
+        self.session_options = Some(SessionOptions::past(machine, dir, id, title, remembered));
+        self.panel_opened();
+        Ok(())
+    }
+
+    /// Keep what the open panel says of its session true: what a restart
+    /// would cut off changes as the session works. A panel whose session
+    /// has gone closes. Returns whether the panel changed.
+    fn tend_session_options(&mut self) -> bool {
+        let Some(panel) = &mut self.session_options else {
+            return false;
+        };
+        let Some(id) = panel.session() else {
+            return false;
+        };
+        let slot = self.slots.iter().find(|slot| slot.session.id == id);
+        let changed = match slot.filter(|slot| Self::has_options(slot)) {
+            Some(slot) => panel.set_state(
+                slot.doing(),
+                // Nothing has been asked in it: there is no conversation
+                // to bring back, and it starts afresh.
+                !(slot.resumable
+                    && slot
+                        .claude_session
+                        .as_deref()
+                        .is_some_and(history::valid_id)),
+                slot.offline(),
+            ),
+            None => {
+                self.session_options = None;
+                true
+            }
+        };
+        self.launcher_dirty |= changed;
+        changed
+    }
+
+    /// A key while the session-options panel is open.
+    fn session_options_key(&mut self, input: &KeyInput) -> KeyOutcome {
+        if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+            match input.key {
+                Key::Q => return KeyOutcome::Quit,
+                Key::W | Key::I => {
+                    self.session_options = None;
+                    return KeyOutcome::Handled;
+                }
+                Key::Comma => {
+                    self.open_settings();
+                    return KeyOutcome::Handled;
+                }
+                _ => {}
+            }
+        }
+        let action = self
+            .session_options
+            .as_mut()
+            .map_or(session_options::Action::None, |panel| panel.key(input));
+        self.launcher_dirty = true;
+        self.apply_session_options(action);
+        KeyOutcome::Handled
+    }
+
+    /// A click while the session-options panel is open: on it, or
+    /// outside it, which dismisses it.
+    fn session_options_click(&mut self) {
+        let action = match self.launcher_cell(self.mouse) {
+            Some((col, row)) => self
+                .session_options
+                .as_mut()
+                .map_or(session_options::Action::None, |panel| panel.click(col, row)),
+            None => session_options::Action::Close,
+        };
+        self.launcher_dirty = true;
+        self.apply_session_options(action);
+    }
+
+    fn apply_session_options(&mut self, action: session_options::Action) {
+        match action {
+            session_options::Action::None => {}
+            session_options::Action::Close => self.session_options = None,
+            session_options::Action::Resume {
+                machine,
+                dir,
+                id,
+                title,
+                args,
+            } => {
+                // (And the list it was chosen from, which was open under
+                // the panel, has done its work.)
+                self.session_options = None;
+                self.browser = None;
+                if let Err(e) = self.resume_conversation(machine, dir, id, title, args) {
+                    log::error!("could not start session: {e:#}");
+                }
+            }
+            session_options::Action::Restart { session, args } => {
+                self.session_options = None;
+                self.browser = None;
+                self.restart_session(session, args);
+            }
+        }
+    }
+
+    /// Pick a past conversation up again as a new session started with
+    /// `args`, where it was.
+    fn resume_conversation(
+        &mut self,
+        machine: Option<Machine>,
+        dir: String,
+        id: String,
+        title: String,
+        args: Vec<String>,
+    ) -> Result<()> {
+        let args = state::resuming(args, &id);
+        let launch = match machine {
+            Some(machine) => Launch::Remote {
+                machine,
+                dir,
+                args,
+                shell: false,
+            },
+            None => Launch::Claude {
+                cwd: Some(expand_path(&dir)),
+                args,
+            },
+        };
+        // A tile left from an earlier try at this conversation
+        // gives way: remembered beside the new session, it would
+        // have the conversation resumed twice next time.
+        let stale: Vec<SessionId> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.exited && slot.claude_session.as_deref() == Some(&id))
+            .map(|slot| slot.session.id)
+            .collect();
+        for old in stale {
+            self.remove(old);
+        }
+        // As if remembered from the last run: it has a
+        // conversation and a title from the start, and if the
+        // conversation cannot be resumed after all, a fresh
+        // session takes its place.
+        let saved = Saved {
+            launch: launch.clone(),
+            remote_id: None,
+            claude_session: Some(id),
+            resumable: true,
+            title: Some(title),
+            project: None,
+            active: false,
+            second: false,
+            restart: None,
+        };
+        self.spawn_as(launch, Some(&saved)).map(drop)
+    }
+
+    /// Start an open session again with other arguments: its program is
+    /// asked to stop, and when it has gone (see `tend_restarts`) the
+    /// session is brought back the way one remembered from the last run
+    /// is, on the same conversation and in the same place. Returns false
+    /// if nothing is done: the session has no options to change, its
+    /// machine is out of reach, or the arguments are those it has.
+    pub fn restart_session(&mut self, id: SessionId, args: Vec<String>) -> bool {
+        let Some(slot) = self.slot(id).filter(|slot| Self::has_options(slot)) else {
+            return false;
+        };
+        // The old program can only be ended over a connection that is up.
+        if slot.offline() {
+            return false;
+        }
+        // Nothing changed, nothing done; nor is anything done to
+        // arguments that are not understood well enough to change.
+        let had = state::base_args(slot.args());
+        if launcher::Picks::read(&args) == launcher::Picks::read(&had)
+            || !launcher::Picks::understood(&had)
+        {
+            return false;
+        }
+        let saved = session_options::restarted(&self.remembered(slot), args);
+        self.begin_restart(id, saved, false);
+        // (Which also arranges for the app to be woken when there is next
+        // something to do about it.)
+        self.tend_restarts();
+        true
+    }
+
+    /// Ask a session's program to stop so that `to_come` can be started
+    /// in its place once it has gone. `again`: the last run of the app
+    /// began this and may have got as far as asking, so the request is
+    /// one that can no longer be taken back.
+    fn begin_restart(&mut self, id: SessionId, to_come: Saved, again: bool) {
+        let now = Instant::now();
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        if again {
+            slot.session.stop_again();
+        } else {
+            slot.session.stop(false);
+        }
+        slot.restart = Some(Restart::new(to_come, now));
+        slot.unrestarted = None;
+        // Said in its title's place until the new program is up.
+        slot.note = Some(Note {
+            text: session_options::RESTARTING.to_owned(),
+            problem: false,
+            until: None,
+        });
+        self.state_dirty = true;
+    }
+
+    /// See to the sessions that are being started again: one whose old
+    /// program has gone is brought back, one whose program will not go
+    /// is made to, and one of which nothing is heard is left as it was if
+    /// it was never asked to go, and waited for if it was. Returns
+    /// whether anything on screen changed.
+    fn tend_restarts(&mut self) -> bool {
+        let mut changed = self.tend_session_options();
+        let now = Instant::now();
+        let mut due = Vec::new();
+        let mut wake: Option<Duration> = None;
+        for slot in &mut self.slots {
+            if slot.restart.is_none() {
+                continue;
+            }
+            let old = session_options::Old {
+                over: slot.session.exit().is_some(),
+                alive: slot.session.alive(),
+                remote: slot.machine().is_some(),
+                sees_out: slot.session.sees_out(),
+                asked: slot.session.stop_sent(),
+            };
+            let machine = slot.machine().map(|machine| machine.name.clone());
+            let Some(restart) = &mut slot.restart else {
+                continue;
+            };
+            match restart.step(old, now) {
+                session_options::Step::Wait => {
+                    // Asked to go, and its machine has not answered for a
+                    // while: the restart stands, and says what it waits
+                    // for.
+                    if let Some(machine) = machine.as_deref().filter(|_| restart.late(now)) {
+                        let waiting = session_options::waiting_for(machine);
+                        if slot.note.as_ref().is_none_or(|note| note.text != waiting) {
+                            slot.note = Some(Note {
+                                text: waiting,
+                                problem: false,
+                                until: None,
+                            });
+                            changed = true;
+                        }
+                    }
+                }
+                session_options::Step::Force => slot.session.stop(true),
+                session_options::Step::Start => {
+                    due.push(slot.session.id);
+                    continue;
+                }
+                // Only if the stop can be taken back: one that has gone
+                // out in the moment since it was looked at stands, and
+                // the restart with it.
+                session_options::Step::GiveUp if !slot.session.unstop() => {}
+                session_options::Step::GiveUp => {
+                    // As it was, with what it was started with: the stop,
+                    // which never got through, has been taken back, and
+                    // the session says in its title's place what happened.
+                    slot.restart = None;
+                    slot.note = None;
+                    slot.unrestarted = Some(session_options::not_restarted(machine.as_deref()));
+                    self.state_dirty = true;
+                    changed = true;
+                    continue;
+                }
+            }
+            // Nothing else brings the app back to this at the moment it
+            // next matters.
+            if let Some(after) = restart.wake(old, now) {
+                wake = Some(wake.map_or(after, |sooner| sooner.min(after)));
+            }
+        }
+        if let Some(after) = wake {
+            let waker = self.waker.clone();
+            thread::spawn(move || {
+                thread::sleep(after + Duration::from_millis(20));
+                waker();
+            });
+        }
+        for id in due {
+            self.finish_restart(id);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Bring a session that was being started again back in the place of
+    /// the old one: the same tile in the stack, the same window if it has
+    /// one, and the keyboard where it was. If it is not the session with
+    /// the keyboard, nothing of the one that has it is touched: not what
+    /// is selected there, nor a press that is held, nor its find bar.
+    fn finish_restart(&mut self, old: SessionId) {
+        let Some(saved) = self
+            .slot_mut(old)
+            .and_then(|slot| slot.restart.take())
+            .map(|restart| restart.saved)
+        else {
+            return;
+        };
+        let was = (self.active, self.second);
+        // Started the way a session of the last run is brought back, but
+        // behind the others, and with one difference in what follows: if
+        // its conversation cannot be resumed it is not started afresh
+        // (see `fate`). A session that cannot be started at all leaves a
+        // notice in its place.
+        let project = saved.project.clone();
+        let started = self.spawn_behind(saved.relaunch(), Some(&saved), project.clone());
+        let new = match started {
+            Ok(new) => Some(new),
+            Err(e) => {
+                log::error!("could not start a session again: {e:#}");
+                let what = format!(
+                    "could not start {}: {}.",
+                    session_name(&saved.launch),
+                    format!("{e:#}").replace(['\n', '\r'], " ")
+                );
+                let stood = self.spawn_behind(notice(&what), Some(&saved), project).ok();
+                if let Some(slot) = stood.and_then(|id| self.slot_mut(id)) {
+                    slot.name = format!("{} (not started)", session_name(&saved.launch));
+                    slot.launch = saved.launch.clone();
+                    slot.missing = true;
+                }
+                stood
+            }
+        };
+        let Some(new) = new else {
+            // Nothing could be put in its place: what is left of the old
+            // one stays, and is seen for what it is.
+            if let Some(slot) = self.slot_mut(old) {
+                slot.note = None;
+            }
+            return;
+        };
+        let Some(at) = self.slots.iter().position(|slot| slot.session.id == old) else {
+            return;
+        };
+        let gone = self.slots.remove(at);
+        // On another machine the old session is ended there, however
+        // long that takes to confirm, as one that is closed is.
+        gone.session.end();
+        if let Some(slot) = self.slot_mut(new) {
+            // Where the old one was, without a move: its preview, and
+            // its window if it had one.
+            slot.motion = gone.motion;
+            slot.pane = gone.pane;
+            slot.restarted = Some(Instant::now());
+        }
+        (self.active, self.second) = session_options::take_place(&mut self.stack, was, old, new);
+        // A present on its window is on that window still.
+        self.gift.present.follow(old, new);
+        if self.drag.is_some_and(|drag| drag.id == old) {
+            self.drag = None;
+        }
+        if self.held_in == Some(old) {
+            self.clicks.cancel();
+            self.held_in = None;
+        }
+        if self.active == Some(new) {
+            // The old one had the keyboard: what was held or selected in
+            // it went with it, and what was being typed at it must not
+            // land in the new one as it starts, where Enter might approve
+            // something.
+            self.clicks.cancel();
+            self.mouse_captured = false;
+            self.mouse_held = None;
+            self.selecting = false;
+            let now = Instant::now();
+            self.keys_quiet = Some((now + KEYS_QUIET, now + KEYS_QUIET_MOST));
+            let focused = self.window_focused;
+            if let Some(slot) = self.slot_mut(new) {
+                slot.session.set_focused(focused);
+            }
+            self.find_follow();
+        }
+        self.arrange();
+        self.state_dirty = true;
+    }
+
+    /// For tests: of each Claude session, the cap said beside its context
+    /// meter and what that was worked out from, the conversation it would
+    /// come back to, and whether it is being started again; then the
+    /// session-options panel, if it is open. (What each session was
+    /// started with is on its own line, as `launch`.)
+    fn describe_session_options(&self) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .slots
+            .iter()
+            .filter(|slot| slot.is_claude())
+            .map(|slot| {
+                format!(
+                    "session {}: context={} cap={} ({}) conversation={}{}{}{}",
+                    slot.session.id,
+                    slot.status
+                        .context
+                        .map_or("none".to_owned(), |used| format!("{used}%")),
+                    slot.cap().map_or("unknown".to_owned(), cap::Cap::words),
+                    slot.gauge.describe(),
+                    slot.claude_session.as_deref().unwrap_or("none"),
+                    if slot.resumable {
+                        ""
+                    } else {
+                        " (not yet resumable)"
+                    },
+                    if slot.restart.is_some() {
+                        " restarting"
+                    } else {
+                        ""
+                    },
+                    slot.unrestarted
+                        .as_ref()
+                        .map_or(String::new(), |said| format!(" said={said:?}")),
+                )
+            })
+            .collect();
+        if let Some(panel) = &self.session_options {
+            lines.extend(panel.describe());
+        }
+        lines
+    }
+
+    /// Act on the session-options panel as a test does: `open` (the
+    /// focused session's) or `open:ID`, `set:NAME=VALUE,…` on the panel
+    /// that is open, and `go`, which presses its button.
+    pub fn session_options_command(&mut self, command: &str) -> Result<()> {
+        let (verb, arg) = command.split_once(':').unwrap_or((command, ""));
+        match verb {
+            "open" => {
+                let id = match arg {
+                    "" => self.options_offered(),
+                    id => Some(id.parse()?),
+                };
+                if !id.is_some_and(|id| self.open_options_of(id)) {
+                    anyhow::bail!("options:{command}: no session with options to change");
+                }
+            }
+            "set" | "go" => {
+                let Some(panel) = &mut self.session_options else {
+                    anyhow::bail!("options:{command}: the panel is not open");
+                };
+                self.launcher_dirty = true;
+                if verb == "go" {
+                    let action = panel.go();
+                    self.apply_session_options(action);
+                    return Ok(());
+                }
+                for field in arg.split(',').filter(|field| !field.is_empty()) {
+                    let (name, value) = field
+                        .split_once('=')
+                        .ok_or_else(|| anyhow::anyhow!("options:set:<name>=<value>,…"))?;
+                    panel
+                        .set(name, value)
+                        .map_err(|problem| anyhow::anyhow!("options:{command}: {problem}"))?;
+                }
+            }
+            _ => anyhow::bail!("options:open[:ID] | options:set:NAME=VALUE,… | options:go"),
+        }
+        Ok(())
     }
 }
 
@@ -10700,6 +12307,7 @@ mod label_tests {
             title: Some("Fix the login bug".into()),
             problem: false,
             context: Some(45),
+            cap: None,
             details: vec!["Fable 5.2 · high".into(), "Fable 5.2".into()],
             paid: Some((" credits $12.34 ".into(), " $12.34 ".into())),
             unsigned: false,
@@ -11480,27 +13088,46 @@ mod sleigh_tests {
     #[test]
     fn the_sleigh_is_the_last_thing_drawn_whatever_else_is() {
         // By name, in the order a frame draws them.
-        let window = || vec!["stack", "pet", "session", "labels"];
+        let window = || vec!["stack", "pet", "session", "labels", "tags"];
         let panel = ["backdrop", "settings"];
         for snow in [vec![], vec!["flake", "flake"]] {
-            for panel in [&panel[..], &[]] {
-                let panel = || panel.iter().copied();
-                let flown = frame_layers(snow.clone(), window(), panel(), Some("sleigh"));
-                assert_eq!(flown.last(), Some(&"sleigh"));
-                assert_eq!(flown.iter().filter(|layer| **layer == "sleigh").count(), 1);
-                // Everything else is as it is without the sleigh, under it.
-                let without = frame_layers(snow.clone(), window(), panel(), None);
-                assert_eq!(flown[..flown.len() - 1], without[..]);
-                // The snow is behind everything, and a panel over all but
-                // the sleigh.
-                assert!(without.starts_with(&snow));
-                assert!(without[snow.len()..].starts_with(&window()));
-                assert!(without.ends_with(&panel().collect::<Vec<_>>()));
-                assert_eq!(without.len(), snow.len() + window().len() + panel().count());
+            for settled in [vec![], vec!["bank", "drift", "plow"]] {
+                for panel in [&panel[..], &[]] {
+                    let panel = || panel.iter().copied();
+                    let (snow, settled) = (|| snow.clone(), || settled.clone());
+                    let flown =
+                        frame_layers(snow(), window(), settled(), None, panel(), Some("sleigh"));
+                    assert_eq!(flown.last(), Some(&"sleigh"));
+                    assert_eq!(flown.iter().filter(|layer| **layer == "sleigh").count(), 1);
+                    // Everything else is as it is without the sleigh,
+                    // under it.
+                    let without = frame_layers(snow(), window(), settled(), None, panel(), None);
+                    assert_eq!(flown[..flown.len() - 1], without[..]);
+                    // The falling snow is behind everything. What has
+                    // settled, and the plow, come after all there is in
+                    // the window: over the sessions' windows and their
+                    // shadows, their labels and the tags. A panel and
+                    // its backdrop are over that, and under the sleigh
+                    // alone.
+                    let mut wanted = snow();
+                    wanted.extend(window());
+                    wanted.extend(settled());
+                    wanted.extend(panel());
+                    assert_eq!(without, wanted);
+                    let at = |name: &str| without.iter().position(|layer| *layer == name);
+                    if let Some(bank) = at("bank") {
+                        assert!(at("session") < Some(bank) && at("tags") < Some(bank));
+                        assert!(at("plow") > Some(bank));
+                        assert!(
+                            at("backdrop").is_none_or(|backdrop| backdrop > at("plow").unwrap())
+                        );
+                    }
+                }
             }
         }
         // In a window with nothing else in it, too.
-        assert_eq!(frame_layers(vec![], vec![], [], Some("sleigh")), ["sleigh"]);
+        let alone = frame_layers(vec![], vec![], vec![], None, [], Some("sleigh"));
+        assert_eq!(alone, ["sleigh"]);
     }
 
     #[test]
@@ -11597,5 +13224,1316 @@ mod sleigh_tests {
         ] {
             assert_eq!(sleigh_grounded(season, snow, room, seen), Some(why));
         }
+    }
+}
+
+#[cfg(test)]
+mod present_tests {
+    use super::*;
+    use santa::present::{Block, Ground, Home, Leaving, Ledge, Look, Present};
+
+    /// A window of 1300 by 800 points at two pixels to a point, with a
+    /// title bar; and the sleigh's pixels there, which are a present's.
+    const VIEW: (u32, u32) = (2600, 1600);
+    const SCALE: f32 = 2.0;
+    const INSET: f32 = 56.0;
+    const PIXEL: u32 = 6;
+    /// A moment by the clock on the wall.
+    const WALL: f64 = 1_800_000_000.0;
+
+    fn metrics() -> crate::font::CellMetrics {
+        crate::font::CellMetrics {
+            width: 16,
+            height: 34,
+            baseline: 26.0,
+            underline_y: 29.0,
+            strike_y: 18.0,
+            stroke: 2.0,
+        }
+    }
+
+    fn titled(title: &str) -> LabelText {
+        LabelText {
+            chip: None,
+            name: "storefront".into(),
+            lead: String::new(),
+            title: Some(title.into()),
+            problem: false,
+            context: Some(34),
+            cap: None,
+            details: vec!["opus high".into(), "opus".into()],
+            paid: None,
+            unsigned: false,
+            rc: false,
+            agents: 0,
+        }
+    }
+
+    /// The tiles of a frame with one session up, placed as the app
+    /// places them: the session's window, its title in the strip above
+    /// it, three tags above its right corner, and the tag under its
+    /// bottom-left corner.
+    struct Drawn {
+        window: TileParams,
+        title: TileParams,
+        cols: usize,
+        above: Vec<TileParams>,
+        under: TileParams,
+    }
+
+    fn drawn() -> Drawn {
+        let l = Layout::new(VIEW, SCALE, INSET, metrics(), 1);
+        let (middle, size) = (Vec2::from(l.centers[0]), Vec2::from(l.tile));
+        let window = TileParams {
+            radius: 10.0 * SCALE,
+            ..TileParams::plain(middle.extend(0.0), size)
+        };
+        let cell = metrics().width as f32 * l.label_scale;
+        let tag = |cells: usize| Vec2::new(cells as f32 * cell, l.label_h);
+        let left = middle.x - size.x / 2.0 + 6.0 * SCALE;
+        let over = middle.y - size.y / 2.0 - l.label_gap - l.label_h / 2.0;
+        // The title's tile is as wide as the window has room for.
+        let cols = ((size.x - 12.0 * SCALE) / cell) as usize;
+        let wide = tag(cols);
+        let title = TileParams::plain(Vec3::new(left + wide.x / 2.0, over, 0.0), wide);
+        let mut right = middle.x + size.x / 2.0 - 30.0 * SCALE;
+        let above = (0..3)
+            .map(|_| {
+                let size = tag(14);
+                let at = Vec3::new(right - size.x / 2.0, over, 0.0);
+                right -= size.x + 6.0 * SCALE;
+                TileParams::plain(at, size)
+            })
+            .collect();
+        // (As `tag_params` puts the one for the prompts.)
+        let small = tag(12);
+        let under = middle.y + size.y / 2.0 + l.label_gap + small.y / 2.0;
+        let under = TileParams::plain(Vec3::new(left + small.x / 2.0, under, 0.0), small);
+        Drawn {
+            window,
+            title,
+            cols,
+            above,
+            under,
+        }
+    }
+
+    /// The window as a present finds it in a frame that draws those
+    /// tiles, the session's title saying `text`.
+    fn found(drawn: &Drawn, text: &LabelText) -> Ground {
+        let tiles = [
+            (Stood::Other, drawn.window),
+            (Stood::Title(text, drawn.cols), drawn.title),
+            (Stood::Under, drawn.under),
+        ];
+        let above = drawn.above.iter().map(|tag| (Stood::Other, *tag));
+        let corner = drawn.window.center.truncate() + drawn.window.size * Vec2::new(0.5, -0.5);
+        let up = [WindowUp {
+            session: 1,
+            window: drawn.window,
+            close: (corner, 11.0 * SCALE),
+        }];
+        present_ground(
+            VIEW,
+            SCALE,
+            INSET,
+            tiles.into_iter().chain(above),
+            &up,
+            vec![1],
+        )
+    }
+
+    /// All that a tile takes up.
+    fn block(tile: &TileParams) -> Block {
+        let (middle, half) = (tile.center.truncate(), tile.size / 2.0);
+        Block {
+            from: (middle - half).into(),
+            to: (middle + half).into(),
+        }
+    }
+
+    fn close(a: &Block, b: &Block) -> bool {
+        let off = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        off(a.from, b.from) < 1.0 && off(a.to, b.to) < 1.0
+    }
+
+    fn meet(a: &Block, b: &Block) -> bool {
+        a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
+    }
+
+    /// A present let go so that a plain toss brings its picture down
+    /// with its left side at `x`, and the present as it is some seconds
+    /// after: where it has come to rest.
+    fn let_go_for(ground: &Ground, x: f32) -> Option<(Present, Look, Instant)> {
+        let now = Instant::now();
+        let leaving = Leaving {
+            design: 0,
+            // (Its room is 4 of its pixels into its picture, and a
+            // plain toss carries it 20 on.)
+            from: (x - (20.0 - 4.0) * PIXEL as f32, 700.0),
+            at: now,
+        };
+        let mut present = Present::default();
+        if !present.let_go(leaving, WALL, ground, PIXEL, None) {
+            return None;
+        }
+        let later = now + Duration::from_secs(5);
+        present.tend(later, WALL + 5.0, None, ground, Some(PIXEL), SCALE);
+        let look = present.look(later, WALL + 5.0, ground, Some(PIXEL), SCALE)?;
+        Some((present, look, later))
+    }
+
+    #[test]
+    fn the_window_is_found_as_a_frame_draws_it_and_only_the_tag_under_it_may_be_lain_on() {
+        let drawn = drawn();
+        let ground = found(&drawn, &titled("fixing the checkout"));
+        let has = |blocks: &[Block], tile: &TileParams| {
+            blocks.iter().any(|taken| close(taken, &block(tile)))
+        };
+        // The tag under the window is told apart, and it alone: the tags
+        // above the window are kept clear of like everything else, and
+        // so is the window, the title bar, and the place of the window's
+        // close button.
+        assert_eq!(ground.lain_on.len(), 1);
+        assert!(has(&ground.lain_on, &drawn.under));
+        assert!(!has(&ground.taken, &drawn.under));
+        for tag in &drawn.above {
+            assert!(has(&ground.taken, tag) && !has(&ground.lain_on, tag));
+        }
+        assert!(has(&ground.taken, &drawn.window));
+        let bar = Block {
+            from: (0.0, 0.0),
+            to: (2600.0, INSET),
+        };
+        assert!(ground.taken.contains(&bar));
+        let window = block(&drawn.window);
+        let button = |taken: &Block| {
+            let middle = (
+                (taken.from.0 + taken.to.0) / 2.0,
+                (taken.from.1 + taken.to.1) / 2.0,
+            );
+            (middle.0 - window.to.0).abs() < 1.0 && (middle.1 - window.from.1).abs() < 1.0
+        };
+        assert!(ground.taken.iter().any(button));
+        // The edges to rest on: the window's top, less its round
+        // corners, and the bottom of the app's window, less its own.
+        assert_eq!(ground.sessions, [1]);
+        assert_eq!(ground.ledges.len(), 2);
+        let top = ground.ledges[0];
+        assert_eq!(top.home, Home::Window(1));
+        assert!((top.y - window.from.1).abs() < 1.0);
+        assert!((top.from - window.from.0 - 20.0).abs() < 1.0);
+        assert!((top.to - window.to.0 + 20.0).abs() < 1.0);
+        let floor = Ledge {
+            home: Home::Floor,
+            y: 1600.0,
+            from: 20.0,
+            to: 2580.0,
+        };
+        assert_eq!(ground.ledges[1], floor);
+        // There is a strip under the window with the tag in it, at the
+        // window's left, and it is as high as a present: one fits there.
+        let tag = ground.lain_on[0];
+        assert!(tag.from.1 >= window.to.1 && tag.to.1 <= 1600.0);
+        assert!((tag.from.0 - window.from.0 - 12.0).abs() < 1.0);
+        assert!(1600.0 - window.to.1 >= (8 * PIXEL) as f32);
+        // With a short title there is room above the window, and what
+        // the sleigh lets go over the window is tossed up there: clear
+        // of the title and the tags.
+        let (_, look, _) = let_go_for(&ground, window.from.0 + 900.0).unwrap();
+        let lies = look.bounds();
+        assert!(!look.over && (lies.to.1 - window.from.1).abs() < 1.0);
+        assert!(!ground.taken.iter().any(|taken| meet(taken, &lies)));
+        // With a title that fills the strip above, it drops: onto the
+        // tag, where it comes down, and it is not moved off it. It
+        // stands on the bottom edge, in the strip, clear of the window.
+        let ground = found(&drawn, &titled(&"long ".repeat(80)));
+        let (_, look, _) = let_go_for(&ground, tag.from.0).unwrap();
+        let lies = look.bounds();
+        assert!(!look.over);
+        assert_eq!(lies.to.1, 1600.0);
+        assert!(meet(&lies, &tag), "{lies:?} {tag:?}");
+        assert!(lies.from.0 >= tag.from.0 && lies.to.0 <= tag.to.0);
+        assert!(!ground.taken.iter().any(|taken| meet(taken, &lies)));
+        // A tag of the other kind drawn in that strip would not be
+        // lain on: told as anything else is, it is kept clear of.
+        let tiles = [(Stood::Other, drawn.window), (Stood::Other, drawn.under)];
+        let other = present_ground(VIEW, SCALE, INSET, tiles, &[], vec![]);
+        assert!(other.lain_on.is_empty());
+        let (_, look, _) = let_go_for(&other, tag.from.0).unwrap();
+        assert!(!meet(&look.bounds(), &tag));
+        // A tile that is not drawn (it has faded out, or is cut off
+        // altogether where the stack is scrolled) takes up nothing.
+        let faded = TileParams {
+            opacity: 0.0,
+            ..drawn.under
+        };
+        let cut = TileParams {
+            clip: Some((0.0, 10.0)),
+            ..drawn.above[0]
+        };
+        let tiles = [(Stood::Under, faded), (Stood::Other, cut)];
+        let none = present_ground(VIEW, SCALE, 0.0, tiles, &[], vec![]);
+        assert!(none.lain_on.is_empty() && none.taken.is_empty());
+    }
+
+    /// Who a press at a point goes to. The present is asked as
+    /// `mouse_button` asks it, with the function it calls; only a press
+    /// that passes goes on to what is under the pointer, here the tag
+    /// under the window or the window itself.
+    fn goes_to(press: PresentPress, tag: &TileParams, point: Vec2) -> &'static str {
+        match press {
+            PresentPress::Opens => "the present, which opens",
+            PresentPress::Kept => "the present",
+            PresentPress::Passes if on_tile(point, tag) => "the tag",
+            PresentPress::Passes => "what is there",
+        }
+    }
+
+    #[test]
+    fn a_present_lying_on_the_tag_takes_the_click_and_once_it_is_open_the_tag_does() {
+        let drawn = drawn();
+        let ground = found(&drawn, &titled(&"long ".repeat(80)));
+        let tag = ground.lain_on[0];
+        // It drops so as to lie half on the tag and half beyond its end.
+        let (mut present, look, now) = let_go_for(&ground, tag.to.0 - 60.0).unwrap();
+        let lies = look.bounds();
+        assert!(lies.from.0 < tag.to.0 && lies.to.0 > tag.to.0, "{lies:?}");
+        let row = (lies.from.1.max(tag.from.1) + tag.to.1) / 2.0;
+        let on_both = Vec2::new(tag.to.0 - 4.0, row);
+        let on_the_tag = Vec2::new(tag.from.0 + 10.0, row);
+        let on_the_present = Vec2::new(tag.to.0 + 6.0, row);
+        let elsewhere = Vec2::new(tag.to.0 + 400.0, row);
+        assert!(on_tile(on_both, &drawn.under) && on_tile(on_the_tag, &drawn.under));
+        let press = |look, opened, point, left, at| {
+            let whose = present_press(look, opened, false, left, point, at);
+            goes_to(whose, &drawn.under, point)
+        };
+        // A click where it lies on the tag is the present's, and opens
+        // it: the tag is not clicked, and no prompts open. So is one on
+        // the rest of it. One on the part of the tag it does not cover
+        // is the tag's, and one on neither goes where it would.
+        let (lying, look) = (look, Some(look));
+        assert_eq!(
+            press(look, None, on_both, true, now),
+            "the present, which opens"
+        );
+        assert_eq!(
+            press(look, None, on_the_present, true, now),
+            "the present, which opens"
+        );
+        assert_eq!(press(look, None, on_the_tag, true, now), "the tag");
+        assert_eq!(press(look, None, elsewhere, true, now), "what is there");
+        // The other buttons on it are the present's too, and nothing
+        // comes of them: they do not go through to the tag, nor would
+        // they to a terminal under it.
+        assert_eq!(press(look, None, on_both, false, now), "the present");
+        assert_eq!(press(look, None, on_the_tag, false, now), "the tag");
+        // The click opens it. While it sparkles it is not there to be
+        // clicked, but a press where it lay, so soon after, is the rest
+        // of a double click on it: that is kept from the tag too, with
+        // any button. Beside where it lay it is not.
+        let opened = Some((lies, now));
+        assert!(present.open(now, &lying, None));
+        let soon = now + Duration::from_millis(120);
+        present.tend(soon, WALL + 5.1, None, &ground, Some(PIXEL), SCALE);
+        let sparkle = present.look(soon, WALL + 5.1, &ground, Some(PIXEL), SCALE);
+        assert!(sparkle.is_some_and(|look| look.over));
+        assert_eq!(press(sparkle, opened, on_both, true, soon), "the present");
+        assert_eq!(press(sparkle, opened, on_both, false, soon), "the present");
+        assert_eq!(press(sparkle, opened, on_the_tag, true, soon), "the tag");
+        let last = now + links::DOUBLE_CLICK - Duration::from_millis(1);
+        assert_eq!(press(None, opened, on_both, true, last), "the present");
+        // After that the same click is the tag's, and opens the prompts.
+        let after = now + links::DOUBLE_CLICK;
+        present.tend(after, WALL + 6.0, None, &ground, Some(PIXEL), SCALE);
+        let gone = present.look(after, WALL + 6.0, &ground, Some(PIXEL), SCALE);
+        assert_eq!(gone, None);
+        assert_eq!(press(gone, opened, on_both, true, after), "the tag");
+        assert_eq!(press(gone, None, on_both, true, after), "the tag");
+        // A panel open over the window, with its backdrop, is in front
+        // of a present at rest: a press then is the panel's, wherever it
+        // is, and the present stays shut. Nor is a press kept from a
+        // panel that has opened since the present did.
+        let panel = |look, opened, left| present_press(look, opened, true, left, on_both, now);
+        assert_eq!(panel(look, None, true), PresentPress::Passes);
+        assert_eq!(panel(look, None, false), PresentPress::Passes);
+        assert_eq!(panel(None, opened, true), PresentPress::Passes);
+        // One still in the air over the tag takes no press either.
+        let leaving = Leaving {
+            design: 0,
+            from: (tag.from.0 - 96.0, 700.0),
+            at: now,
+        };
+        let mut present = Present::default();
+        assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
+        let early = now + Duration::from_millis(300);
+        let flying = present.look(early, WALL + 0.3, &ground, Some(PIXEL), SCALE);
+        let Some(Block { from, to }) = flying.map(|look| look.bounds()) else {
+            panic!("it is in the air and is drawn");
+        };
+        let middle = (Vec2::from(from) + Vec2::from(to)) / 2.0;
+        let whose = present_press(flying, None, false, true, middle, early);
+        assert_eq!(whose, PresentPress::Passes);
+    }
+
+    #[test]
+    fn a_present_at_rest_has_a_layer_of_its_own_over_the_window_and_under_a_panel() {
+        // By name, in the order a frame draws them.
+        let window = || vec!["stack", "session", "title", "tag", "bubble"];
+        let frame = |present: Option<(&'static str, bool)>, panel: &[&'static str]| {
+            let (resting, over) = present_layers(present);
+            let panel = panel.iter().copied().chain(over);
+            frame_layers(
+                vec!["flake"],
+                window(),
+                vec!["bank"],
+                resting,
+                panel,
+                Some("sleigh"),
+            )
+        };
+        // At rest: in front of all there is in the window (the tag it
+        // may lie on at the bottom too) and of the snow that has settled
+        // there, and under a panel.
+        assert_eq!(
+            frame(Some(("present", false)), &["backdrop", "settings"]),
+            [
+                "flake", "stack", "session", "title", "tag", "bubble", "bank", "present",
+                "backdrop", "settings", "sleigh"
+            ]
+        );
+        // In the air, or opening: over the panel, under the sleigh.
+        assert_eq!(
+            frame(Some(("present", true)), &["backdrop", "settings"]),
+            [
+                "flake", "stack", "session", "title", "tag", "bubble", "bank", "backdrop",
+                "settings", "present", "sleigh"
+            ]
+        );
+        assert_eq!(frame(Some(("present", true)), &[]).last(), Some(&"sleigh"));
+        // It is never one of the window's own tiles, which the snow is
+        // kept clear of where they are read: with one or without, they
+        // are the same, and the frame is otherwise as it ever was.
+        assert_eq!(
+            present_layers(Some(("present", false))),
+            (Some("present"), None)
+        );
+        assert_eq!(
+            present_layers(Some(("present", true))),
+            (None, Some("present"))
+        );
+        assert_eq!(present_layers::<&str>(None), (None, None));
+        for present in [("present", false), ("present", true)] {
+            let with: Vec<&str> = frame(Some(present), &["backdrop"])
+                .into_iter()
+                .filter(|layer| *layer != "present")
+                .collect();
+            assert_eq!(with, frame(None, &["backdrop"]));
+        }
+        assert_eq!(
+            frame(None, &["backdrop"]),
+            [
+                "flake", "stack", "session", "title", "tag", "bubble", "bank", "backdrop", "sleigh"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_a_frame_with_a_present_to_place_looks_the_window_over() {
+        // Nearly every frame of the winter: no present, and no flight
+        // with one to let go. Nothing is looked for.
+        assert!(!present_surveyed(false, false, false));
+        // One in the air, at rest or opening has to be placed; a flight
+        // that has one still to let go needs to know where it can land;
+        // and a test's step asks for it before it puts one somewhere.
+        assert!(present_surveyed(true, false, false));
+        assert!(present_surveyed(false, true, false));
+        assert!(present_surveyed(false, false, true));
+        // A sleigh that flies with nothing to let go asks for nothing,
+        // and neither does one that has let its present go already,
+        // unless that present was taken.
+        let now = Instant::now();
+        let mut sleigh = santa::Santa::new(santa::SEED, false);
+        assert!(!sleigh.carries());
+        sleigh.fly(now, 1, None);
+        assert!(!sleigh.carries());
+        sleigh.carry(santa::present::Drop::sure(1, 0, 0));
+        assert!(sleigh.carries());
+        let mut let_go = 0;
+        for frame in 0..432 {
+            let at = now + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            sleigh.tend(at, None, None);
+            // (It carries it until the frame it lets it go.)
+            assert_eq!(sleigh.carries(), let_go == 0, "frame {frame}");
+            let_go += usize::from(sleigh.lets_go(at, VIEW, SCALE).is_some());
+        }
+        assert_eq!(let_go, 1);
+        assert!(!sleigh.carries());
+        assert!(!present_surveyed(false, sleigh.carries(), false));
+    }
+
+    #[test]
+    fn a_step_that_gives_what_is_no_number_is_told_so() {
+        // How much older, how far through its fall, how far along the
+        // way: each has to be a number, and one the step can take.
+        assert_eq!(
+            present_number("how much older", "5", 0.0, 1e6).ok(),
+            Some(5.0)
+        );
+        assert_eq!(present_number("how far", "0.25", 0.0, 1.0).ok(), Some(0.25));
+        for (text, from, to) in [
+            ("-5", 0.0, 1e6),
+            ("NaN", 0.0, 1.0),
+            ("nan", 0.0, 1e6),
+            ("inf", 0.0, 1e6),
+            ("-inf", -1e6, 1e6),
+            ("1e30", 0.0, 1e6),
+            ("1.5", 0.0, 1.0),
+            ("soon", 0.0, 1.0),
+            ("", 0.0, 1.0),
+        ] {
+            let said = present_number("how far", text, from, to);
+            let said = said.err().map(|err| err.to_string());
+            assert!(
+                said.as_ref().is_some_and(|said| said.contains("how far")),
+                "{text:?}: {said:?}"
+            );
+        }
+        // What is taken makes a length of time without more ado.
+        let secs = present_number("how much older", "1e6", 0.0, 1e6).unwrap();
+        assert_eq!(
+            Duration::from_secs_f32(secs),
+            Duration::from_secs(1_000_000)
+        );
+    }
+
+    #[test]
+    fn of_a_title_above_a_window_only_what_is_written_is_kept_clear() {
+        let text = titled("fixing the checkout");
+        // A title's tile is as wide as its window has room for: here a
+        // hundred cells of fifteen pixels, starting at 410.
+        let (cols, cell) = (100usize, 15.0f32);
+        let tile = Block {
+            from: (410.0, 74.0),
+            to: (410.0 + cols as f32 * cell, 104.0),
+        };
+        let blocks = written_in(&text, cols, tile);
+        let written: Vec<usize> = label_rows(&text, cols, false)[0]
+            .iter()
+            .map(|cell| usize::from(cell.x))
+            .collect();
+        assert!(written.len() > 20 && blocks.len() >= 2, "{blocks:?}");
+        // Every cell that has something in it is in one of them, each is
+        // as high as the tile and within it, and they come one after
+        // another without meeting.
+        for x in &written {
+            let (from, to) = (410.0 + *x as f32 * cell, 410.0 + (*x + 1) as f32 * cell);
+            let holds = |block: &Block| block.from.0 <= from && to <= block.to.0;
+            assert!(blocks.iter().any(holds), "cell {x}");
+        }
+        for block in &blocks {
+            assert_eq!((block.from.1, block.to.1), (74.0, 104.0));
+            assert!(block.from.0 >= tile.from.0 && block.to.0 <= tile.to.0);
+        }
+        for pair in blocks.windows(2) {
+            assert!(pair[0].to.0 < pair[1].from.0, "{pair:?}");
+        }
+        // No more than what is written: they are as wide, all told, as
+        // the cells written in.
+        let wide: f32 = blocks.iter().map(|block| block.to.0 - block.from.0).sum();
+        assert_eq!(wide, written.len() as f32 * cell);
+        // The name and title are at the left and the model at the right:
+        // between them is the room a present has on that window's edge,
+        // and it lands there, not on the words.
+        let gap = blocks.windows(2).map(|pair| pair[1].from.0 - pair[0].to.0);
+        let gap = gap.fold(0.0, f32::max);
+        assert!(gap > 40.0 * cell, "{gap}");
+        let edge = Ledge {
+            home: Home::Window(1),
+            y: 118.0,
+            from: 420.0,
+            to: tile.to.0,
+        };
+        let ground = Ground {
+            ledges: vec![edge],
+            taken: blocks.clone(),
+            sessions: vec![1],
+            ..Ground::default()
+        };
+        let mut landed = 0;
+        for x in [450.0, 600.0, 1000.0, 1500.0] {
+            let Some((_, look, _)) = let_go_for(&ground, x) else {
+                continue;
+            };
+            let lies = look.bounds();
+            assert!(
+                !blocks.iter().any(|block| meet(block, &lies)),
+                "{x}: {lies:?}"
+            );
+            landed += 1;
+        }
+        assert!(landed >= 2, "{landed}");
+        // The whole tile, by contrast, would leave it nowhere.
+        let ground = Ground {
+            taken: vec![tile],
+            ..ground
+        };
+        assert!(let_go_for(&ground, 1000.0).is_none());
+        // A title that fills its tile leaves none either.
+        let blocks = written_in(&titled(&"a".repeat(200)), cols, tile);
+        let gap = blocks.windows(2).map(|pair| pair[1].from.0 - pair[0].to.0);
+        assert!(gap.fold(0.0, f32::max) < 120.0);
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::*;
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    /// A session on another machine, as it is remembered while nothing
+    /// is being done to it.
+    fn on_mini(args: &[&str], name: Option<&str>) -> Saved {
+        Saved {
+            launch: Launch::Remote {
+                machine: Machine {
+                    name: "mini".into(),
+                    host: "user@mini.local".into(),
+                },
+                dir: "~/work/billing-api".into(),
+                args: words(args),
+                shell: false,
+            },
+            remote_id: name.map(str::to_owned),
+            claude_session: Some("7bdbdd9c-999e".into()),
+            resumable: true,
+            title: Some("Fix cart total rounding".into()),
+            project: Some("~/work/billing-api".into()),
+            active: true,
+            second: false,
+            restart: None,
+        }
+    }
+
+    #[test]
+    fn what_comes_back_under_a_new_name_is_written_down_at_once() {
+        // The last run left a session with no name on its machine (it
+        // had ended there, or never got one). Brought back, it is started
+        // under a new one: the file must come to say so, or nothing would
+        // name a session that is running.
+        let read = SavedState {
+            sessions: vec![on_mini(&["--effort", "low"], None)],
+            split: false,
+        };
+        let open = SavedState {
+            sessions: vec![on_mini(&["--effort", "low"], Some("18ee3da9b2229280"))],
+            split: false,
+        };
+        let held = held_after_restore(read.clone(), false);
+        assert!(unsaved(held.as_ref(), &open));
+        // And so for anything else that is not as it was read: a session
+        // that did not come back, say.
+        let none = SavedState::default();
+        assert!(unsaved(held.as_ref(), &none));
+        // What came back just as it was read is not written again.
+        assert!(!unsaved(held.as_ref(), &read));
+        // Of a file that could not be read in full nothing is known: it
+        // is written whatever is open.
+        let held = held_after_restore(read.clone(), true);
+        assert!(unsaved(held.as_ref(), &read));
+    }
+
+    #[test]
+    fn a_session_being_started_again_on_another_machine_is_not_lost_sight_of() {
+        let as_it_is = on_mini(&["--model", "opus"], Some("00ab12"));
+        let to_come =
+            session_options::restarted(&as_it_is, words(&["--model", "opus", "--effort", "low"]));
+        let restart = Restart::new(to_come.clone(), Instant::now());
+        // Until its successor is started, whatever has become of the
+        // request to end it, what is remembered is the old session: its
+        // name on its machine, what it was started with, and beside them
+        // what it is to be started with next.
+        let waiting = remembered_restarting(as_it_is.clone(), &restart);
+        assert_eq!(
+            waiting,
+            Saved {
+                restart: Some(words(&["--model", "opus", "--effort", "low"])),
+                ..as_it_is.clone()
+            }
+        );
+        // That is what the file says, and what the next run reads.
+        let state = SavedState {
+            sessions: vec![waiting.clone()],
+            split: false,
+        };
+        let read = SavedState::from_json(&state.to_json());
+        assert_eq!(read, state);
+        // The next run joins the session by that name, to see it out
+        // (never to start it: see `spawn_behind`), and what it then
+        // starts in its place is what this run would have started.
+        let read = &read.sessions[0];
+        assert_eq!(read.remote_id.as_deref(), Some("00ab12"));
+        let as_it_was = Saved {
+            restart: None,
+            ..read.clone()
+        };
+        let again = session_options::restarted(&as_it_was, read.restart.clone().unwrap());
+        assert_eq!(again, to_come);
+        assert_eq!(again.remote_id, None);
+        assert!(matches!(
+            again.relaunch(),
+            Launch::Remote { args, .. } if args == words(&[
+                "--model", "opus", "--effort", "low", "--resume", "7bdbdd9c-999e"
+            ])
+        ));
+
+        // On this Mac the old program goes when the app does: what is
+        // remembered is the session to come, and nothing is left to see
+        // out.
+        let here = Saved {
+            launch: Launch::Claude {
+                cwd: Some("/work/storefront".into()),
+                args: words(&["--model", "opus"]),
+            },
+            remote_id: None,
+            ..as_it_is
+        };
+        let to_come = session_options::restarted(&here, words(&["--effort", "low"]));
+        let restart = Restart::new(to_come.clone(), Instant::now());
+        assert_eq!(remembered_restarting(here, &restart), to_come);
+        assert_eq!(to_come.restart, None);
+    }
+
+    #[test]
+    fn a_restarted_session_comes_back_where_its_own_reports_say_it_works() {
+        // Started in a new worktree of the project, as the app started
+        // it: in the project's directory, with the flag.
+        let started = Launch::Claude {
+            cwd: Some("/work/storefront".into()),
+            args: vec![
+                "--worktree".into(),
+                "fix".into(),
+                "--model".into(),
+                "opus".into(),
+            ],
+        };
+        let saved = |launch: Launch| Saved {
+            launch,
+            remote_id: None,
+            claude_session: Some("7bdbdd9c-999e".into()),
+            resumable: true,
+            title: None,
+            project: Some("~/work/storefront".into()),
+            active: true,
+            second: false,
+            restart: None,
+        };
+        let restart = |launch: Launch| {
+            session_options::restarted(
+                &saved(launch),
+                vec![
+                    "--model".into(),
+                    "opus".into(),
+                    "--effort".into(),
+                    "high".into(),
+                ],
+            )
+            .relaunch()
+        };
+        let resumed: Vec<String> = [
+            "--model",
+            "opus",
+            "--effort",
+            "high",
+            "--resume",
+            "7bdbdd9c-999e",
+        ]
+        .map(str::to_owned)
+        .into();
+        // Before it has said where it works, all there is to go by is
+        // where it was started; no second worktree is asked for.
+        assert_eq!(
+            restart(remembered_launch(&started, None)),
+            Launch::Claude {
+                cwd: Some("/work/storefront".into()),
+                args: resumed.clone(),
+            }
+        );
+        // It moved into its worktree, and its status reports say so: the
+        // conversation lives there, and is resumed there.
+        let report = br#"4
+{"hook_event_name":"StatusLine","session_id":"7bdbdd9c-999e","dir":"/work/storefront/.claude/worktrees/fix","project":"~/work/storefront"}"#;
+        let status = HookEvent::parse(report).unwrap().status.unwrap();
+        assert_eq!(
+            restart(remembered_launch(&started, status.dir.clone())),
+            Launch::Claude {
+                cwd: Some("/work/storefront/.claude/worktrees/fix".into()),
+                args: resumed.clone(),
+            }
+        );
+        // The same of a session on another machine.
+        let mini = Machine {
+            name: "mini".into(),
+            host: "user@mini.local".into(),
+        };
+        let started = Launch::Remote {
+            machine: mini.clone(),
+            dir: "/work/storefront".into(),
+            args: vec!["-w".into(), "--model=opus".into()],
+            shell: false,
+        };
+        assert_eq!(
+            restart(remembered_launch(&started, status.dir)),
+            Launch::Remote {
+                machine: mini,
+                dir: "/work/storefront/.claude/worktrees/fix".into(),
+                args: resumed,
+                shell: false,
+            }
+        );
+    }
+
+    fn event(name: &str) -> HookEvent {
+        let payload = format!(r#"{{"hook_event_name":"{name}"}}"#);
+        HookEvent::from_payload(1, payload.as_bytes()).unwrap()
+    }
+
+    /// What `take_notices` does about one session, with the app out of
+    /// sight and notifications wanted.
+    fn tell(
+        desk: &mut notify::Desk,
+        id: SessionId,
+        restarting: bool,
+        exited: bool,
+        tracker: &Tracker,
+        call: &mut notify::Call,
+    ) {
+        let Some(now) = calls_for(restarting, exited, tracker) else {
+            return;
+        };
+        if now == *call {
+            return;
+        }
+        let was = std::mem::replace(call, now);
+        desk.changed(id, was, now, true, notify::About::default);
+    }
+
+    #[test]
+    fn a_restart_raises_no_notification_no_badge_and_leaves_no_failure_tile() {
+        let start = Instant::now();
+        let mut desk = notify::Desk::default();
+        let mut tracker = Tracker::new(start);
+        let mut call = notify::Call::default();
+        tracker.on_hook(&event("UserPromptSubmit"), start);
+        tell(&mut desk, 1, false, false, &tracker, &mut call);
+        assert_eq!(call, notify::Call::Busy);
+        assert_eq!(desk.take(), None);
+
+        // It is restarted in the middle of its turn. The program's last
+        // word, as it is stopped, is that its turn is over: that is not
+        // taken in.
+        assert!(!hears(true, false));
+        // (Taken in and told like any other, it would be a notification
+        // and a count on the Dock: the session has "finished".)
+        let mut heard = Tracker::new(start);
+        heard.on_hook(&event("UserPromptSubmit"), start);
+        heard.on_hook(&event("Stop"), start);
+        let mut other = notify::Desk::default();
+        let mut was = notify::Call::Busy;
+        tell(&mut other, 1, false, false, &heard, &mut was);
+        assert_eq!(other.unseen(), 1);
+        // Even with that word taken in, nothing is told of a session on
+        // its way to being started again.
+        tell(&mut desk, 1, true, false, &heard, &mut call);
+        tell(&mut desk, 1, true, false, &tracker, &mut call);
+        assert_eq!(desk.take(), None);
+
+        // Its program ends, well or badly, at once or after a while:
+        // nothing becomes of the session for that. It is not closed, not
+        // started afresh, and not left as a tile that says it failed.
+        for keep in [false, true] {
+            for exited in [false, true] {
+                for spawned in [false, true] {
+                    for resumed in [None, Some(Duration::from_secs(1))] {
+                        assert_eq!(
+                            fate(true, exited, keep, spawned, resumed, resumed),
+                            Fate::Nothing
+                        );
+                    }
+                }
+            }
+        }
+        tell(&mut desk, 1, true, true, &tracker, &mut call);
+        assert_eq!(desk.take(), None);
+
+        // The new session takes its place under a number of its own, and
+        // waits at its prompt: still nothing to tell.
+        let fresh = Tracker::new(start);
+        let mut its_call = notify::Call::default();
+        tell(&mut desk, 2, false, false, &fresh, &mut its_call);
+        desk.keep(|id| id == 2);
+        assert_eq!(desk.take(), None);
+        assert_eq!(desk.unseen(), 0);
+    }
+
+    #[test]
+    fn what_was_told_of_a_session_goes_when_it_is_restarted() {
+        // It finished and was told of, unseen; then it is restarted (from
+        // its options, with the app in front again or not). The notice
+        // was of a session that is no more: it is taken away, and the
+        // count with it. Nothing new is put up.
+        let start = Instant::now();
+        let mut desk = notify::Desk::default();
+        let mut tracker = Tracker::new(start);
+        let mut call = notify::Call::default();
+        tracker.on_hook(&event("UserPromptSubmit"), start);
+        tell(&mut desk, 1, false, false, &tracker, &mut call);
+        tracker.on_hook(&event("Stop"), start);
+        tell(&mut desk, 1, false, false, &tracker, &mut call);
+        let told = desk.take().unwrap();
+        assert_eq!((told.post.len(), told.badge), (1, Some(1)));
+        tell(&mut desk, 1, true, false, &tracker, &mut call);
+        assert_eq!(desk.take(), None);
+        desk.keep(|id| id == 2);
+        let after = desk.take().unwrap();
+        assert!(after.post.is_empty());
+        assert_eq!((after.withdraw, after.badge), (vec![1], Some(0)));
+    }
+
+    #[test]
+    fn a_resume_that_fails_after_a_restart_is_not_replaced_by_a_fresh_session() {
+        let secs = Duration::from_secs;
+        // Brought back from the last run, its conversation cannot be
+        // resumed: a fresh session takes its place, as ever.
+        assert_eq!(
+            fate(false, false, true, true, Some(secs(1)), None),
+            Fate::Afresh
+        );
+        // Started again by the user, the same failure, whenever in the
+        // time a failed resume is looked for it comes: the session stays,
+        // and says that the restart did not take. Never a fresh one.
+        for ms in (0..RESUME_GRACE.as_millis() as u64).step_by(250) {
+            let ago = Some(Duration::from_millis(ms));
+            for spawned in [false, true] {
+                assert_eq!(
+                    fate(false, false, true, spawned, ago, ago),
+                    Fate::Stays { unrestarted: true },
+                    "{ms}"
+                );
+            }
+        }
+        // Later, a failure is a failure like any other: it stays to be
+        // read, and no restart is blamed.
+        assert_eq!(
+            fate(false, false, true, true, Some(secs(300)), Some(secs(300))),
+            Fate::Stays { unrestarted: false }
+        );
+        // One that ends well closes, restarted or not.
+        for restarted in [None, Some(secs(40))] {
+            assert_eq!(
+                fate(false, false, false, true, restarted, restarted),
+                Fate::Closes
+            );
+        }
+        // A session found running on another machine and joined, which
+        // then ends, ended for reasons of its own: it stays too.
+        assert_eq!(
+            fate(false, false, true, false, Some(secs(1)), None),
+            Fate::Stays { unrestarted: false }
+        );
+        // What is left on screen of one that failed is left alone.
+        assert_eq!(
+            fate(false, true, true, true, Some(secs(1)), Some(secs(1))),
+            Fate::Nothing
+        );
+    }
+}
+
+#[cfg(test)]
+mod cap_label_tests {
+    use super::*;
+    use crate::cap::Cap;
+
+    const TITLE: &str = "Fix cart total rounding";
+    const LONG: &str =
+        "Rework the invoice reconciliation job so that it streams rows instead of loading them";
+
+    /// A label with no cap to say: every kind of label there was before
+    /// a cap was ever said.
+    fn base() -> LabelText {
+        LabelText {
+            chip: None,
+            name: "storefront".into(),
+            lead: String::new(),
+            title: Some(TITLE.into()),
+            problem: false,
+            context: Some(37),
+            cap: None,
+            details: vec!["Opus 4.5 · high".into(), "Opus 4.5".into()],
+            paid: None,
+            unsigned: false,
+            rc: false,
+            agents: 0,
+        }
+    }
+
+    fn text() -> LabelText {
+        LabelText {
+            cap: Some(Cap::Exact(500_000)),
+            rc: true,
+            ..base()
+        }
+    }
+
+    fn labels() -> Vec<LabelText> {
+        vec![
+            base(),
+            LabelText {
+                title: Some(LONG.into()),
+                ..base()
+            },
+            LabelText {
+                title: None,
+                ..base()
+            },
+            LabelText {
+                rc: true,
+                agents: 3,
+                ..base()
+            },
+            LabelText {
+                title: Some(LONG.into()),
+                rc: true,
+                agents: 12,
+                context: Some(93),
+                ..base()
+            },
+            LabelText {
+                chip: Some(("mini".into(), None, CHIP_REMOTE)),
+                lead: "tree-a shell".into(),
+                ..base()
+            },
+            LabelText {
+                chip: Some(("mini".into(), Some("reconnecting"), CHIP_OFFLINE)),
+                title: Some("no answer: is it awake?".into()),
+                problem: true,
+                context: Some(71),
+                ..base()
+            },
+            LabelText {
+                paid: Some((" API $1.25 ".into(), " $1.25 ".into())),
+                rc: true,
+                ..base()
+            },
+            LabelText {
+                paid: Some((" not signed in ".into(), " no login ".into())),
+                unsigned: true,
+                details: vec!["Opus 4.5".into()],
+                ..base()
+            },
+            LabelText {
+                context: None,
+                ..base()
+            },
+            LabelText {
+                details: Vec::new(),
+                lead: "exited".into(),
+                ..base()
+            },
+            LabelText {
+                name: "\u{30b9}\u{30c8}\u{30a2}".into(),
+                title: Some("\u{30ab}\u{30fc}\u{30c8}\u{306e}\u{5408}\u{8a08}".into()),
+                agents: 1,
+                ..base()
+            },
+        ]
+    }
+
+    /// What a label's one row says, its cells in order (blank cells are
+    /// not drawn, so it reads without its spaces), and the row itself.
+    fn said(text: &LabelText, cols: usize, in_stack: bool) -> (String, Vec<Cell>) {
+        let mut row = label_rows(text, cols, in_stack).remove(0);
+        row.sort_by_key(|c| c.x);
+        assert!(row.iter().all(|c| usize::from(c.x) < cols), "{cols}");
+        for pair in row.windows(2) {
+            assert_ne!(pair[0].x, pair[1].x, "two cells at column {}", pair[0].x);
+        }
+        let line = row
+            .iter()
+            .map(|c| match &c.text {
+                CellText::Char(c) => *c,
+                _ => ' ',
+            })
+            .collect();
+        (line, row)
+    }
+
+    /// The same without its spaces, as `said` gives a line.
+    fn close(words: &str) -> String {
+        words.chars().filter(|c| *c != ' ').collect()
+    }
+
+    /// The name and title of a row: its cells up to the first gap wider
+    /// than the one between two words. (What is at the right end of a
+    /// label is always further from them than that.)
+    fn left_of(row: &[Cell]) -> Vec<Cell> {
+        let mut left: Vec<Cell> = Vec::new();
+        for cell in row {
+            if let Some(last) = left.last() {
+                let ends =
+                    usize::from(last.x) + 1 + usize::from(last.flags & cell_flags::WIDE != 0);
+                if usize::from(cell.x) > ends + 1 {
+                    break;
+                }
+            }
+            left.push(cell.clone());
+        }
+        left
+    }
+
+    #[test]
+    fn the_cap_is_said_after_the_percentage_and_more_quietly() {
+        for in_stack in [false, true] {
+            let (line, row) = said(&text(), 90, in_stack);
+            assert!(line.ends_with("37%of500k"), "{line:?}");
+            // The words end where the label does, a blank between each.
+            let last = row.last().map(|c| usize::from(c.x));
+            assert_eq!(last, Some(89), "{line:?}");
+            let cells = &row[row.len() - 9..];
+            assert_eq!(usize::from(cells[0].x), 90 - "37% of 500k".len());
+            // The percentage in its colour, as it was; what it is of in
+            // a quieter one.
+            assert!(cells[..3].iter().all(|c| c.fg == TITLE_COLOR));
+            assert!(cells[3..].iter().all(|c| c.fg == CAP_COLOR));
+        }
+        assert_ne!(CAP_COLOR, TITLE_COLOR);
+        // Nearly full, the percentage warns as it did; the cap does not.
+        let full = LabelText {
+            context: Some(93),
+            cap: Some(Cap::Exact(1_000_000)),
+            ..text()
+        };
+        let (line, row) = said(&full, 90, false);
+        assert!(line.ends_with("93%of1M"), "{line:?}");
+        let cells = &row[row.len() - 7..];
+        assert!(cells[..3].iter().all(|c| c.fg == METER_FULL));
+        assert!(cells[3..].iter().all(|c| c.fg == CAP_COLOR));
+        // A cap that was worked out is never said without its mark.
+        let about = LabelText {
+            cap: Some(Cap::About(970_000)),
+            ..text()
+        };
+        for in_stack in [false, true] {
+            for cols in 4..=140 {
+                let (line, _) = said(&about, cols, in_stack);
+                assert_eq!(
+                    line.contains("970k"),
+                    line.ends_with("37%of~970k"),
+                    "{line:?}"
+                );
+            }
+            assert!(said(&about, 90, in_stack).0.ends_with("37%of~970k"));
+        }
+        // No cap known, or nothing it would be the cap of: none is said.
+        let unknown = LabelText {
+            cap: None,
+            ..text()
+        };
+        assert!(said(&unknown, 90, false).0.ends_with("high·37%"));
+        let unmeasured = LabelText {
+            context: None,
+            ..text()
+        };
+        assert!(!said(&unmeasured, 90, false).0.contains("500k"));
+    }
+
+    #[test]
+    fn above_a_window_the_effort_goes_first_then_the_model_then_the_cap_and_then_the_title_is_cut()
+    {
+        let cases = [
+            text(),
+            LabelText {
+                title: Some(LONG.into()),
+                ..text()
+            },
+            LabelText {
+                agents: 3,
+                ..text()
+            },
+            LabelText {
+                rc: false,
+                cap: Some(Cap::About(970_000)),
+                ..text()
+            },
+            LabelText {
+                chip: Some(("mini".into(), None, CHIP_REMOTE)),
+                paid: Some((" API $1.25 ".into(), " $1.25 ".into())),
+                ..text()
+            },
+            LabelText {
+                title: None,
+                ..text()
+            },
+        ];
+        for case in cases {
+            let cap = close(&case.cap_words().unwrap());
+            let whole = close(&match &case.title {
+                Some(title) => format!("{} · {title}", case.name),
+                None => case.name.clone(),
+            });
+            // The same label with no model, effort or cap to say: what
+            // the name and title have when nothing competes with them.
+            // (And with no subagents to count, which are said after the
+            // title where there is room to spare, and are the first
+            // thing of all to go.)
+            let bare = LabelText {
+                cap: None,
+                details: Vec::new(),
+                ..case.clone()
+            };
+            let alone = LabelText {
+                agents: 0,
+                ..bare.clone()
+            };
+            // Each of the three, once gone, stays gone as room shrinks.
+            let (mut effort_gone, mut model_gone, mut cap_gone) = (false, false, false);
+            let mut seen = [false; 4];
+            for cols in (1..=200).rev() {
+                let (line, row) = said(&case, cols, false);
+                let effort = line.contains("Opus4.5·high");
+                let model = line.contains("Opus4.5");
+                let capped = line.contains(&cap);
+                let what = format!("{cols} columns: {line:?}");
+                // In that order: no effort without the model, no model
+                // without the cap, and none of the three beside a title
+                // that has been cut.
+                assert!(!effort || model, "{what}");
+                assert!(!model || capped, "{what}");
+                assert!(!capped || line.contains(&whole), "{what}");
+                assert!(!(effort && effort_gone), "the effort is back at {what}");
+                assert!(!(model && model_gone), "the model is back at {what}");
+                assert!(!(capped && cap_gone), "the cap is back at {what}");
+                (effort_gone, model_gone, cap_gone) = (
+                    effort_gone | !effort,
+                    model_gone | !model,
+                    cap_gone | !capped,
+                );
+                // The cap takes nothing from the name and title: they
+                // are, cell for cell, what they are with nothing at
+                // their side but the percentage.
+                let (plain, plain_row) = said(&bare, cols, false);
+                if capped {
+                    let kept = left_of(&said(&alone, cols, false).1);
+                    let left = left_of(&row);
+                    assert!(
+                        left.len() >= kept.len() && left[..kept.len()] == kept[..],
+                        "{what}"
+                    );
+                }
+                // The percentage is there wherever it was before any of
+                // this, straight before the cap where there is one.
+                assert_eq!(line.contains("37%"), plain.contains("37%"), "{what}");
+                if capped {
+                    assert!(line.ends_with(&format!("37%{cap}")), "{what}");
+                } else if line.contains("37%") {
+                    assert!(line.ends_with("37%"), "{what}");
+                    // With the cap gone there is only the title left to
+                    // cut: the label is the bare one.
+                    assert_eq!(row, plain_row, "{what}");
+                }
+                seen[usize::from(effort) + usize::from(model) + usize::from(capped)] = true;
+            }
+            // (Every stage was met with on the way down.)
+            assert_eq!(seen, [true; 4], "{:?}", case.title);
+        }
+    }
+
+    #[test]
+    fn under_a_preview_the_cap_is_said_only_where_nothing_makes_way_for_it() {
+        let busy = LabelText {
+            agents: 3,
+            ..text()
+        };
+        let long = LabelText {
+            title: Some(LONG.into()),
+            ..text()
+        };
+        for capped in [text(), busy, long] {
+            let plain = LabelText {
+                cap: None,
+                ..capped.clone()
+            };
+            let mut shown = 0;
+            for cols in (4..=140).rev() {
+                let (with, row) = said(&capped, cols, true);
+                let (without, bare) = said(&plain, cols, true);
+                let what = format!("{cols} columns: {with:?}");
+                if !with.contains("of500k") {
+                    // Without it, the label is the one there was before
+                    // caps were said at all, cell for cell.
+                    assert_eq!(row, bare, "{what}");
+                    continue;
+                }
+                shown += 1;
+                assert!(with.ends_with("37%of500k"), "{what}");
+                // Nothing at the right has made way for it, nor the
+                // count of subagents where that was said.
+                for kept in ["RC", "3agents"] {
+                    assert_eq!(with.contains(kept), without.contains(kept), "{what}");
+                }
+                // And the title keeps a fair length beside it: all of
+                // it, or the fourteen cells a cut one is left.
+                let cells = left_of(&row).len();
+                assert!(
+                    cells >= left_of(&bare).len().min(CAP_LEAVES),
+                    "{cells} cells of title at {what}"
+                );
+            }
+            assert!(shown > 0);
+        }
+        // An ordinary preview has room for it beside a short title, and
+        // a narrow one has not.
+        assert!(said(&text(), 40, true).0.ends_with("RC37%of500k"));
+        let narrow = said(&text(), 20, true).0;
+        assert!(
+            narrow.ends_with("RC37%") && !narrow.contains("500k"),
+            "{narrow:?}"
+        );
+    }
+
+    #[test]
+    fn a_label_with_no_cap_to_say_is_cell_for_cell_what_it_was_before_caps_were_said() {
+        // Every cell of labels of every kind, at every width, above a
+        // window and under a preview, as one number: the number they came
+        // to in the version before a cap was ever said. (A change to how
+        // labels are drawn changes it, and is then to be made with that
+        // in mind; this is here so that the cap is never what changes a
+        // label that has none.)
+        const AS_IT_WAS: u64 = 0xbb03_c46c_954d_390e;
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut eat = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        for text in labels() {
+            for in_stack in [false, true] {
+                for cols in 1..=170usize {
+                    for mut row in label_rows(&text, cols, in_stack) {
+                        row.sort_by_key(|cell| cell.x);
+                        eat(&[0xff]);
+                        for cell in row {
+                            eat(format!("{cell:?}").as_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(hash, AS_IT_WAS, "{hash:#018x}");
     }
 }

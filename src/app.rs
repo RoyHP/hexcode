@@ -764,8 +764,9 @@ impl ApplicationHandler<UserEvent> for App {
             for file in files {
                 open_file(file, editor.clone());
             }
-            // On a link the pointer is a pointing hand.
-            let hand = state.workspace.over_link();
+            // On a link the pointer is a pointing hand, and on a present
+            // that can be opened.
+            let hand = state.workspace.over_link() || state.workspace.over_present();
             if hand != state.hand {
                 state.hand = hand;
                 state.window.set_cursor(if hand {

@@ -1064,6 +1064,26 @@ impl Pet {
         }
     }
 
+    /// A present the sleigh let go was opened: it is pleased, and says
+    /// something about it, whatever it was saying and however lately it
+    /// spoke (a present does not come often). One that was asleep wakes
+    /// for it. Returns whether it had room to say anything: where it has
+    /// none, what it was saying is left as it is.
+    pub fn present(&mut self, now: Instant) -> bool {
+        self.last_input = now;
+        self.moods.lift(0.08);
+        let clip = if self.sleeping() { "wake" } else { "cheer" };
+        self.once(clip, Then::Stand);
+        // (However lately it spoke; but if nothing comes of it, it has
+        // still spoken as lately as it had.)
+        let spoke = self.said_at.take();
+        let said = self.say(When::Present, 1.0);
+        if !said {
+            self.said_at = spoke;
+        }
+        said
+    }
+
     /// Its bubble was clicked: the bubble goes.
     pub fn dismiss(&mut self) {
         if self.bubble.take().is_some()
@@ -1407,12 +1427,13 @@ mod tests {
             WelcomeBack,
             Winter,
             Friday,
+            Present,
         ];
         for when in &all {
             match when {
                 Hello | Idle | Morning | Afternoon | Evening | LateNight | Working | Finished
                 | Waiting | ManySessions | NoSessions | Petted | Dizzy | Sleepy | Waking
-                | WelcomeBack | Winter | Friday => {}
+                | WelcomeBack | Winter | Friday | Present => {}
             }
         }
         all
@@ -1866,6 +1887,88 @@ mod tests {
         assert!(life.pet.say(When::Petted, 1.0));
         let line = life.pet.recent.back().cloned().unwrap();
         assert!(dogs.iter().any(|(_, said)| *said == line), "{line}");
+    }
+
+    #[test]
+    fn when_a_present_is_opened_it_says_one_of_its_lines_about_presents() {
+        for skin in Skin::ALL {
+            let lines: Vec<&str> = skin
+                .sayings()
+                .iter()
+                .filter(|(when, _)| *when == When::Present)
+                .map(|(_, line)| *line)
+                .collect();
+            assert_eq!(lines.len(), 8, "{skin:?}");
+            let mut life = Life::new(5);
+            life.pet.set_skin(skin);
+            life.pet.tick(life.now, Some(ROOM));
+            // It has only just said hello: it speaks of the present all
+            // the same, in place of that, and is pleased.
+            let hello = life.pet.look().bubble.unwrap().0.to_owned();
+            let cheer = life.pet.moods.cheer;
+            assert!(life.pet.present(life.now));
+            let said = life.pet.look().bubble.unwrap().0.to_owned();
+            assert!(lines.contains(&said.as_str()), "{skin:?}: {said}");
+            assert_ne!(said, hello);
+            assert_eq!(life.clip(), "cheer");
+            assert!(life.pet.moods.cheer > cheer);
+            // Present after present, it is always a line of this look's
+            // about presents, never the same twice running, and in time
+            // most of them.
+            let mut all = vec![said];
+            for _ in 0..60 {
+                assert!(life.pet.present(life.now));
+                let said = life.pet.look().bubble.unwrap().0.to_owned();
+                assert!(lines.contains(&said.as_str()), "{skin:?}: {said}");
+                assert_ne!(all.last(), Some(&said));
+                all.push(said);
+            }
+            let different = lines
+                .iter()
+                .filter(|line| all.iter().any(|said| said == *line));
+            assert!(different.count() >= 6, "{skin:?}");
+            // It never says them unasked.
+            for _ in 0..500 {
+                assert_ne!(life.pet.occasion(), When::Present);
+            }
+            // Asleep, it wakes for it.
+            assert!(life.pet.play_now("sleep"));
+            assert!(life.pet.present(life.now));
+            assert_eq!(life.clip(), "wake");
+            let said = life.pet.look().bubble.unwrap().0;
+            assert!(lines.contains(&said), "{skin:?}: {said}");
+            // Where its bubble has no room for any of them (a narrow
+            // window), it is pleased and says nothing new: what it was
+            // saying, which does fit, is left where it is.
+            let narrow = Room { line: 8, ..ROOM };
+            life.pet.tick(life.now, Some(narrow));
+            life.pet.show("Mm.");
+            let cheer = life.pet.moods.cheer;
+            assert!(!life.pet.present(life.now));
+            assert_eq!(life.pet.look().bubble.map(|bubble| bubble.0), Some("Mm."));
+            assert!(life.pet.moods.cheer >= cheer);
+            assert_eq!(life.clip(), "cheer");
+            // It has still spoken as lately as it had: it does not take
+            // that for leave to chatter at once.
+            assert_eq!(life.pet.said_at, Some(life.pet.clock));
+            // With no room for a bubble at all, the same.
+            let none = Room { lines: 0, ..ROOM };
+            life.pet.tick(life.now, Some(none));
+            assert!(!life.pet.present(life.now));
+        }
+        // The two looks have none of these lines in common.
+        let of = |skin: Skin| -> Vec<&str> {
+            let lines = skin.sayings().iter();
+            let about = lines.filter(|(when, _)| *when == When::Present);
+            about.map(|(_, line)| *line).collect()
+        };
+        let (own, dogs) = (of(Skin::Pixel), of(Skin::Shepherd));
+        assert!(own.iter().all(|line| !dogs.contains(line)));
+        // The dog barks in some and talks in others.
+        let barks = ["Woof", "Arf", "Awoo"];
+        let barked = |line: &&&str| barks.iter().any(|bark| line.contains(bark));
+        let noisy = dogs.iter().filter(barked).count();
+        assert!((2..=5).contains(&noisy), "{noisy}");
     }
 
     #[test]

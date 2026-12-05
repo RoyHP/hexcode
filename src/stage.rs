@@ -733,7 +733,10 @@ impl Layout {
         // title bar, which takes clicks for itself.
         let strip = label_h + 2.0 * label_gap;
         let top_margin = (top_inset + strip).max(margin / 2.0 + strip);
-        let area_h = (h - top_margin - margin).max(1.0);
+        // There is a strip as high under the windows, for the tag that
+        // belongs with what is typed at the foot of a session.
+        let bottom_margin = margin / 2.0 + strip;
+        let area_h = (h - top_margin - bottom_margin).max(1.0);
         let columns = columns.clamp(1, 2);
         let gap = margin;
         let column_w = ((area_w - gap * (columns - 1) as f32) / columns as f32)
@@ -2044,6 +2047,27 @@ mod tests {
         assert!(left >= l.preview_left + l.preview_w);
         assert!(left + l.tile.0 <= 3200.0);
         assert!(top + l.tile.1 <= 2000.0);
+    }
+
+    #[test]
+    fn there_is_a_strip_under_the_windows_as_there_is_above_them() {
+        // Room for a tag and the space either side of it, under the
+        // window as above it, in one column and in two, with a title bar
+        // and without one, on either kind of screen.
+        for (size, scale) in [((3200, 2000), 2.0), ((1300, 800), 1.0), ((900, 500), 1.0)] {
+            for inset in [0.0, 28.0 * scale] {
+                for columns in [1, 2] {
+                    let l = Layout::new(size, scale, inset, metrics(), columns);
+                    let strip = l.label_h + 2.0 * l.label_gap;
+                    for (_, y) in l.centers {
+                        let under = size.1 as f32 - (y + l.tile.1 / 2.0);
+                        assert!(under >= strip, "{size:?} {scale} {inset} {columns}");
+                        let over = y - l.tile.1 / 2.0 - inset;
+                        assert!(over >= strip, "{size:?} {scale} {inset} {columns}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

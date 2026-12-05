@@ -7,8 +7,11 @@
 //! seed and the hour and nothing else. A moment the app or its window was
 //! not there for has no flight: none is made up later, and one cut short
 //! (the window covered, the Mac put to sleep) is over.
+//!
+//! On some flights it lets a present go on its way: see `present`.
 
 mod art;
+pub mod present;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -320,6 +323,8 @@ struct Flight {
     looked: (Instant, Option<f64>),
     /// For a still: how far along it is kept, and it goes no further.
     held: Option<f32>,
+    /// The present it has still to let go, if it has one.
+    drop: Option<present::Drop>,
 }
 
 impl Flight {
@@ -451,6 +456,7 @@ impl Santa {
                     began: now,
                     looked: (now, Some(wall.secs())),
                     held: None,
+                    drop: present::Drop::of(self.seed, wall.hour, which),
                 });
                 Next::Flying
             }
@@ -461,14 +467,55 @@ impl Santa {
     }
 
     /// For tests: set out now on the way a seed gives, or be kept so far
-    /// along it for a picture.
+    /// along it for a picture. (Kept nowhere that is a place, it is kept
+    /// at the start.)
     pub fn fly(&mut self, now: Instant, seed: u64, held: Option<f32>) {
+        let held = held.map(|along| if along.is_nan() { 0.0 } else { along });
         self.flight = Some(Flight {
             way: Way::of(seed, 0, 0),
             began: now,
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
+            drop: None,
         });
+    }
+
+    /// Whether the flight in the air has a present still to let go: only
+    /// then does where it could land need looking for.
+    pub fn carries(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.drop.is_some())
+    }
+
+    /// For tests: have the flight in the air let this present go on its
+    /// way. (One set out by `fly` has none of its own.)
+    pub fn carry(&mut self, drop: present::Drop) {
+        if let Some(flight) = &mut self.flight {
+            flight.drop = Some(drop);
+        }
+    }
+
+    /// The present the flight lets go, once it is as far along as it lets
+    /// it go, and only once: where it leaves from and when that was. A
+    /// flight that is over before then (cut short, as any flight may be)
+    /// has let nothing go, and nothing is made up for it later.
+    pub fn lets_go(
+        &mut self,
+        now: Instant,
+        viewport: (u32, u32),
+        scale: f32,
+    ) -> Option<present::Leaving> {
+        let flight = self.flight.as_mut()?;
+        let pixel = pixel(viewport, scale)?;
+        let drop = flight.drop.filter(|_| flight.held.is_none())?;
+        if flight.along(now)? < drop.along {
+            return None;
+        }
+        flight.drop = None;
+        let sleigh = flight.way.place(drop.along, viewport, pixel);
+        let at = flight.began + CROSSING.mul_f32(drop.along);
+        Some(present::Leaving::off(sleigh, pixel, drop.design, at))
     }
 
     /// For tests: fly by the clock from now on, as in the app, at the
@@ -1042,6 +1089,30 @@ mod tests {
         assert_eq!(held.frame, frame(CROSSING / 2));
         santa.land();
         assert_eq!(look(&santa, 0), None);
+    }
+
+    #[test]
+    fn kept_nowhere_that_is_a_place_it_is_at_the_start_of_its_way_and_nothing_breaks() {
+        let now = Instant::now();
+        let mut santa = Santa::new(SEED, false);
+        santa.fly(now, 3, Some(0.0));
+        let start = santa.look(now, WINDOW, 2.0);
+        assert!(start.is_some());
+        // Not a number at all: as at the start.
+        santa.fly(now, 3, Some(f32::NAN));
+        assert_eq!(santa.look(now, WINDOW, 2.0), start);
+        santa.tend(now, None, None);
+        assert_eq!(
+            santa.look(now + Duration::from_secs(60), WINDOW, 2.0),
+            start
+        );
+        // Past either end: at that end.
+        santa.fly(now, 3, Some(f32::NEG_INFINITY));
+        assert_eq!(santa.look(now, WINDOW, 2.0), start);
+        santa.fly(now, 3, Some(1.0));
+        let end = santa.look(now, WINDOW, 2.0);
+        santa.fly(now, 3, Some(f32::INFINITY));
+        assert_eq!(santa.look(now, WINDOW, 2.0), end);
     }
 
     #[test]

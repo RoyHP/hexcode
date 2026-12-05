@@ -36,6 +36,8 @@ pub enum When {
     Winter,
     /// A Friday afternoon or evening.
     Friday,
+    /// A present the sleigh let go has just been opened.
+    Present,
 }
 
 /// The pet's name.
@@ -348,6 +350,15 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Friday, "Friday. Nap plans pending."),
     (When::Friday, "Friday. I’m wearing my nice pixels."),
     (When::Friday, "Friday. The quiet’s nearly here."),
+    // Present: one that fell from the sleigh has just been opened.
+    (When::Present, "A present! For us?"),
+    (When::Present, "Oh! It came off the sleigh."),
+    (When::Present, "Ooh. Sparkly."),
+    (When::Present, "I’ll keep the ribbon."),
+    (When::Present, "It’s the wrapping I like best."),
+    (When::Present, "*shakes it gently* …pixels, I think."),
+    (When::Present, "Somebody up there has good aim."),
+    (When::Present, "A present. I didn’t get you anything."),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -659,4 +670,13 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Friday, "Friday. The week got herded in."),
     (When::Friday, "Happy Friday. Paws up."),
     (When::Friday, "Friday. I’ll guard the weekend."),
+    // Present: one that fell from the sleigh has just been opened.
+    (When::Present, "Woof! Something fell off the sleigh."),
+    (When::Present, "*sniffs the ribbon* Smells like snow."),
+    (When::Present, "A present. I didn’t chew it. Much."),
+    (When::Present, "Arf! Is it a stick? Tell me it’s a stick."),
+    (When::Present, "*tail thumps* Open another."),
+    (When::Present, "I heard it land. Ears never miss."),
+    (When::Present, "Awoo! Presents!"),
+    (When::Present, "Fetched from the sky. Good sleigh."),
 ];

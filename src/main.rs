@@ -4,6 +4,7 @@ mod agent;
 mod app;
 mod billing;
 mod browser;
+mod cap;
 mod config;
 mod dirs;
 mod font;
@@ -24,6 +25,7 @@ mod remote;
 mod santa;
 mod search;
 mod session;
+mod session_options;
 mod settings;
 mod snow;
 mod sprite;
@@ -78,7 +80,9 @@ Keys:
   Cmd+F  find in the terminal    Cmd+G  next match (Shift: the other way)
   Cmd+E  find what is selected
   Cmd+M  machines: status and agent updates
-  Cmd+R  past conversations, by project, to resume one
+  Cmd+R  past conversations, by project, to resume one (Cmd+Return there
+         resumes it with options chosen for it)
+  Cmd+I  the focused Claude session's options, to restart it with others
   Cmd+,  settings: machines, repository folders, prompts, snow, the pet
   Cmd+1..9  show that stack entry at full size
   Drag a preview in the stack to move it (and its project with it)
@@ -111,12 +115,21 @@ Testing (no window):
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
                        status:ID:FIELD=VALUE,... |
+                       options:open[:ID] | options:set:NAME=VALUE,... |
+                       options:go |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
                        snow:seed:N | snow:at:SECS |
                        snow:light|usual|heavy|building|storm|easing |
                        santa:fly[:SEED] | santa:at:FRACTION[:SEED] | santa:off |
-                       santa:clock:SEED |
+                       santa:clock:SEED (one flight in three lets a
+                       present go, as in the app) |
+                       present:fly[:SEED[:DESIGN[:ALONG]]] |
+                       present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
+                       present:rest[:ID|bottom|at:X,Y[:DESIGN]] |
+                       present:open[:MS] | present:age:SECS | present:off |
+                       drift:after:SECS |
+                       plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
                        frames:MS | window:unfocused|focused|hidden|shown |
                        drop:X,Y:PATH[|PATH...]
 ";

@@ -429,6 +429,9 @@ pub struct Session {
     link_state: Option<(LinkState, Option<String>)>,
     started: Instant,
     exit: Option<Exit>,
+    /// The program was asked to stop so that the session can be started
+    /// again: its end is expected, and is not written up as one to read.
+    stopping: bool,
 }
 
 /// How a session ended.
@@ -630,6 +633,7 @@ impl Session {
             option_as_alt,
             started: Instant::now(),
             exit: None,
+            stopping: false,
         })
     }
 
@@ -683,6 +687,75 @@ impl Session {
     pub fn end(&self) {
         if let Backend::Remote(link) = &self.backend {
             link.end();
+        }
+    }
+
+    /// Ask the session's program to stop while the session stays: it is
+    /// being started again, and whatever takes its place waits to see
+    /// this one end (see [`exit`](Self::exit)). On another machine the
+    /// agent is asked to end the session there. `hard` is for a program
+    /// on this Mac that was asked and has not gone.
+    pub fn stop(&mut self, hard: bool) {
+        self.stopping = true;
+        match &mut self.backend {
+            Backend::Local(pty) => pty.stop(hard),
+            Backend::Remote(link) => link.stop(),
+        }
+    }
+
+    /// A [`stop`](Self::stop) of a session on another machine that an
+    /// earlier run of the app asked for, and may have got as far as
+    /// saying there: it is said again, and cannot be taken back.
+    pub fn stop_again(&mut self) {
+        self.stopping = true;
+        if let Backend::Remote(link) = &self.backend {
+            link.stop_again();
+        }
+    }
+
+    /// Take back a [`stop`](Self::stop) that has not gone out to the
+    /// other machine: the session is as it was before it was asked to
+    /// end. Returns false if it has gone out, or may have: then it stands.
+    /// (A program on this Mac has always been asked.)
+    pub fn unstop(&mut self) -> bool {
+        let withdrawn = match &self.backend {
+            Backend::Remote(link) => link.unstop(),
+            Backend::Local(_) => true,
+        };
+        if withdrawn {
+            self.stopping = false;
+        }
+        withdrawn
+    }
+
+    /// Whether a request to end the session has gone out to the other
+    /// machine, or may have: from then on it may be ending. (A program
+    /// on this Mac is asked the moment it is to stop.)
+    pub fn stop_sent(&self) -> bool {
+        match &self.backend {
+            Backend::Remote(link) => link.stop_sent(),
+            Backend::Local(_) => self.stopping,
+        }
+    }
+
+    /// Whether the session's program is known to be alive still. That is
+    /// only ever known of one on this Mac.
+    pub fn alive(&mut self) -> bool {
+        match &mut self.backend {
+            Backend::Local(pty) => pty.alive(),
+            Backend::Remote(_) => false,
+        }
+    }
+
+    /// Whether word that the session is over means that its program has
+    /// gone. It does on this Mac; on another machine it does when it came
+    /// from an agent that had seen the program out (see `Frame::Exit`).
+    /// An older agent's word means only that the program was asked, and
+    /// so does finding the session gone with nothing said of how.
+    pub fn sees_out(&self) -> bool {
+        match &self.backend {
+            Backend::Local(_) => true,
+            Backend::Remote(link) => link.sees_out(),
         }
     }
 
@@ -765,7 +838,7 @@ impl Session {
             // (a crash, or a command that failed at once) stays on screen
             // so its last output can be read.
             let keep = code != Some(0) || self.started.elapsed() < QUICK_EXIT;
-            if keep {
+            if keep && !self.stopping {
                 let status = code.map_or("unknown status".to_owned(), |c| format!("status {c}"));
                 let note = format!(
                     "\x1b[0m\x1b[?25l\r\n\x1b[2m[exited with {status} \u{b7} press Enter to close]\x1b[0m"

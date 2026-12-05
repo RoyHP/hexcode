@@ -98,14 +98,78 @@ struct Shared {
     detached: AtomicBool,
     /// The first connection found the program newly started by it.
     fresh: AtomicBool,
+    /// The session was heard to be over from an agent that had seen its
+    /// program out (see `Frame::Exit`). Not so of one whose agent said
+    /// only that it is over, or could not see the program go, or had
+    /// itself gone when it was next looked for.
+    sees_out: AtomicBool,
+    /// Where a request to end the session stands.
+    stop: Mutex<Ask>,
     /// Whether the worker has finished, and whether the link's end was
     /// counted among the endings a quitting app waits for.
     ending: Mutex<(bool, bool)>,
 }
 
+/// Where a request to end the session stands (see [`RemoteLink::stop`]).
+/// It is kept where both the app and the link's worker see it, and
+/// changed in one step by each: the worker takes it as gone out at the
+/// moment it hands it to a connection, and the app can take it back only
+/// before that. So a stop is never taken back and said all the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Nothing is asked.
+    No,
+    /// The app has asked, and no connection has been given it to say.
+    Wanted,
+    /// It has been handed to a connection, in this run of the app or an
+    /// earlier one. Whether it arrived is not known until the session is
+    /// heard to be over: from here on it may have.
+    Sent,
+}
+
+impl Ask {
+    fn want(&mut self) {
+        if *self == Ask::No {
+            *self = Ask::Wanted;
+        }
+    }
+
+    /// Take it back. Returns false if it has gone out, or may have: then
+    /// it stands.
+    fn withdraw(&mut self) -> bool {
+        if *self == Ask::Sent {
+            return false;
+        }
+        *self = Ask::No;
+        true
+    }
+
+    /// The agent can be told now: whether there is anything to tell it.
+    /// If there is, it counts as gone out from this moment, and is said
+    /// again over every later connection until the session is over.
+    fn say(&mut self) -> bool {
+        if *self == Ask::No {
+            return false;
+        }
+        *self = Ask::Sent;
+        true
+    }
+}
+
+/// Whether a request to end the session, made over a connection at
+/// `asked`, has gone unanswered for so long that the connection is taken
+/// to have died (see [`STOP_UNHEARD`]).
+fn unheard(asked: Option<Instant>, now: Instant) -> bool {
+    asked.is_some_and(|at| now.saturating_duration_since(at) > STOP_UNHEARD)
+}
+
 enum Message {
     Input(Vec<u8>),
     Resize(Size),
+    /// A request to end the session has been made (see `Shared::stop`):
+    /// it is to be said to the agent, which is then stayed with to hear
+    /// that the session has ended.
+    Stop,
     Close,
     Frame(u64, Frame),
     /// The connection with this number ended.
@@ -119,7 +183,17 @@ pub struct RemoteLink {
     id: String,
     host: String,
     pending: Option<PathBuf>,
+    /// Whether the session was to outlive the link when it was made.
+    kept: bool,
 }
+
+/// How long a session that was asked to end is waited on over one
+/// connection before the connection is taken to have died and another is
+/// made to ask over. An agent that sees its program out answers within
+/// ten seconds (five for the program to go by itself, and as many again
+/// for it to be seen gone once it is killed); an older one hangs up at
+/// once.
+const STOP_UNHEARD: Duration = Duration::from_secs(12);
 
 fn ssh_command(ssh: &Path, host: &str) -> Command {
     let mut command = Command::new(ssh);
@@ -973,6 +1047,8 @@ impl RemoteLink {
             detached: AtomicBool::new(keep),
             noted: Mutex::new(Vec::new()),
             fresh: AtomicBool::new(false),
+            sees_out: AtomicBool::new(false),
+            stop: Mutex::new(Ask::No),
             ending: Mutex::new((false, false)),
         });
         let (messages, inbox) = mpsc::channel();
@@ -984,6 +1060,7 @@ impl RemoteLink {
             id: id.clone(),
             host: host.clone(),
             pending: pending.clone(),
+            kept: keep,
         };
         let (far, name, record) = (host.clone(), id.clone(), pending.clone());
         let worker = move || {
@@ -1045,6 +1122,58 @@ impl RemoteLink {
     /// running for a later run of the app to rejoin.
     pub fn end(&self) {
         self.shared.detached.store(false, Ordering::SeqCst);
+    }
+
+    /// Have the agent end the session now, with the link left up: the
+    /// session is then seen to be over the way one that ended by itself
+    /// is. Asked while the connection is down, it is asked when the
+    /// connection is back; and asked over a connection that then says
+    /// nothing, it is asked again over a new one (see [`STOP_UNHEARD`]).
+    /// Should the app go meanwhile, the session is ended as any closed
+    /// one is.
+    pub fn stop(&self) {
+        self.end();
+        if let Ok(mut ask) = self.shared.stop.lock() {
+            ask.want();
+        }
+        let _ = self.messages.send(Message::Stop);
+    }
+
+    /// A [`stop`](Self::stop) that an earlier run of the app asked for
+    /// and may have got as far as saying: it is said again, and is not
+    /// one that can be taken back.
+    pub fn stop_again(&self) {
+        self.end();
+        if let Ok(mut ask) = self.shared.stop.lock() {
+            *ask = Ask::Sent;
+        }
+        let _ = self.messages.send(Message::Stop);
+    }
+
+    /// Take back a [`stop`](Self::stop) that has not gone out: the
+    /// session is asked no more to end, and outlives the link as it did
+    /// before. Returns false, and changes nothing, if the request has
+    /// been handed to a connection: then the session may be ending, and
+    /// what was asked stands.
+    pub fn unstop(&self) -> bool {
+        let withdrawn = self.shared.stop.lock().is_ok_and(|mut ask| ask.withdraw());
+        // (The worker has nothing to be told: it had not said it, and
+        // finds nothing to say when the agent next answers.)
+        if withdrawn {
+            self.shared.detached.store(self.kept, Ordering::SeqCst);
+        }
+        withdrawn
+    }
+
+    /// Whether a request to end the session has gone out, or may have.
+    pub fn stop_sent(&self) -> bool {
+        self.shared.stop.lock().is_ok_and(|ask| *ask == Ask::Sent)
+    }
+
+    /// Whether the session is over on the word of an agent that had seen
+    /// its program out: see `Frame::Exit`.
+    pub fn sees_out(&self) -> bool {
+        self.shared.sees_out.load(Ordering::SeqCst)
     }
 
     /// Whether this link started the program itself, as opposed to having
@@ -1253,6 +1382,18 @@ impl Worker {
         );
     }
 
+    /// Whether the app has asked for the session to be ended, and waits
+    /// to hear that it has.
+    fn stopping(&self) -> bool {
+        self.shared.stop.lock().is_ok_and(|ask| *ask != Ask::No)
+    }
+
+    /// Whether the agent, which can be told now, is to be told to end the
+    /// session (see [`Ask::say`]).
+    fn say_stop(&self) -> bool {
+        self.shared.stop.lock().is_ok_and(|mut ask| ask.say())
+    }
+
     fn finish(&mut self, code: Option<u32>) {
         self.ended = true;
         if let Ok(mut exit) = self.shared.exit.lock() {
@@ -1330,6 +1471,8 @@ impl Worker {
                         return self.close();
                     }
                     Ok(Message::Resize(size)) => self.spec.size = size,
+                    // (A request to end the session is said on the next
+                    // connection: it is kept where that will find it.)
                     Ok(_) => {}
                     Err(RecvTimeoutError::Timeout) => break,
                 }
@@ -1450,12 +1593,20 @@ impl Worker {
         let began = Instant::now();
         let mut welcomed = false;
         let mut agent_said = false;
-        // Whether the agent was asked to end the session on this connection.
+        // When the agent was asked to end the session on this connection,
+        // and whether it is one that sees a program out when asked.
+        let mut asked: Option<Instant> = None;
+        let mut sees_out = false;
         let mut outcome = Outcome::Lost;
         // Whether ssh was found to have gone with nothing said of it.
         let mut gone = false;
 
         loop {
+            // Nor is a request to end the session that nothing comes of:
+            // it is asked again over another connection.
+            if unheard(asked, Instant::now()) {
+                break;
+            }
             // No answer in a reasonable time is a failed connection, not
             // something to wait on for ever.
             let left = if welcomed {
@@ -1509,12 +1660,27 @@ impl Worker {
                     self.spec.size = size;
                     let _ = outgoing.send(Frame::Resize(size));
                 }
+                // The agent ends the session and says that it is over,
+                // or (an older one) hangs up at once, and what came of it
+                // is found on the next connection. Before the agent has
+                // answered, it is asked when it does.
+                Message::Stop => {
+                    if welcomed && self.say_stop() {
+                        let _ = outgoing.send(Frame::Kill);
+                        asked = Some(Instant::now());
+                    }
+                }
                 Message::Frame(from, _) | Message::Ended(from) if from != connection => {}
                 Message::Ended(_) => break,
                 Message::Frame(_, frame) => match frame {
                     Frame::Welcome(welcome) => {
                         if !self.started {
                             self.shared.fresh.store(welcome.fresh, Ordering::SeqCst);
+                        }
+                        sees_out = welcome.sees_out;
+                        if self.say_stop() {
+                            let _ = outgoing.send(Frame::Kill);
+                            asked = Some(Instant::now());
                         }
                         // On joining a session from its start, what the
                         // agent no longer holds was not lost while this
@@ -1561,9 +1727,21 @@ impl Worker {
                             (self.waker)();
                         }
                     }
-                    Frame::Exit { code } => {
+                    Frame::Exit { code, seen_out } => {
                         // Tell the agent the result arrived so it can go.
                         let _ = outgoing.send(Frame::Kill);
+                        // Whether its program was seen out, for whoever
+                        // waits to start another in its place: known
+                        // before the end itself is.
+                        self.shared.sees_out.store(seen_out, Ordering::SeqCst);
+                        if sees_out && !seen_out && self.stopping() {
+                            log::warn!(
+                                "the agent on {} could not see the program of session {} out: \
+                                 its end is taken as that of one that was only asked to go",
+                                self.host,
+                                self.id
+                            );
+                        }
                         self.finish(code);
                         outcome = Outcome::Finished;
                         break;
@@ -1573,8 +1751,12 @@ impl Worker {
                         agent_said = true;
                         if self.started || !self.spawn {
                             // The session itself is gone (the machine
-                            // restarted, say); retrying cannot bring it back.
-                            self.note(&reason);
+                            // restarted, say); retrying cannot bring it
+                            // back. Nothing is said of one that was asked
+                            // to end: that it is gone is what was wanted.
+                            if !self.stopping() {
+                                self.note(&reason);
+                            }
                             self.finish(None);
                             outcome = Outcome::Finished;
                         }
@@ -1646,6 +1828,71 @@ mod tests {
     use super::*;
 
     const OURS: &str = "aaaaaaaabbbbbbbb";
+
+    #[test]
+    fn a_stop_is_said_on_every_connection_until_the_session_is_over() {
+        // Asked while the connection is down: nothing has gone out, and
+        // it is said as soon as the agent next answers.
+        let mut ask = Ask::No;
+        assert!(!ask.say(), "nothing was asked");
+        ask.want();
+        assert_eq!(ask, Ask::Wanted);
+        assert!(ask.say());
+        assert_eq!(ask, Ask::Sent);
+        // The connection goes, and another is made: said again, and on
+        // each one after it. Asking again changes nothing.
+        assert!(ask.say());
+        ask.want();
+        assert_eq!(ask, Ask::Sent);
+        assert!(ask.say());
+        // One that an earlier run of the app left is said the same way.
+        let mut left = Ask::Sent;
+        assert!(left.say());
+    }
+
+    #[test]
+    fn a_stop_is_taken_back_only_if_it_never_went_out() {
+        // Not yet said: taken back, and the agent is told nothing when it
+        // answers.
+        let mut ask = Ask::No;
+        ask.want();
+        assert!(ask.withdraw());
+        assert_eq!(ask, Ask::No);
+        assert!(!ask.say());
+        // (Taking back what was never asked is nothing.)
+        assert!(ask.withdraw());
+        // Handed to a connection: it may have arrived, whatever became of
+        // the connection, and stands. The session is still to be ended on
+        // every connection.
+        ask.want();
+        assert!(ask.say());
+        assert!(!ask.withdraw());
+        assert_eq!(ask, Ask::Sent);
+        assert!(ask.say());
+        // The two cannot cross: whichever of taking back and saying comes
+        // first decides, and the other finds it so.
+        let mut said_first = Ask::Wanted;
+        assert!(said_first.say() && !said_first.withdraw());
+        let mut taken_first = Ask::Wanted;
+        assert!(taken_first.withdraw() && !taken_first.say());
+    }
+
+    #[test]
+    fn a_stop_that_nothing_is_heard_of_is_said_again_over_another_connection() {
+        let now = Instant::now();
+        let ago = |seconds: u64| now.checked_sub(Duration::from_secs(seconds));
+        // Not asked on this connection: nothing to hear of.
+        assert!(!unheard(None, now));
+        // An agent that sees its program out takes up to ten seconds over
+        // it: that long, the connection is not given up on.
+        assert!(!unheard(ago(0), now));
+        assert!(!unheard(ago(11), now));
+        assert!(!unheard(ago(12), now));
+        // Longer, it is taken to have died, and the next one asks again
+        // (see `a_stop_is_said_on_every_connection_until_the_session_is_over`).
+        assert!(unheard(ago(13), now));
+        assert!(unheard(ago(600), now));
+    }
 
     #[test]
     fn what_was_copied_before_the_app_joined_a_session_is_history() {

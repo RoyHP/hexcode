@@ -327,6 +327,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                         "auth" | "billing" => report[name] = json!(value),
                         "subscribed_before" => report[name] = json!(value == "true"),
                         "cost" => report[name] = json!(value.parse::<f64>()?),
+                        // How full the conversation is: the percentage
+                        // Claude Code gives, the model's window and the
+                        // tokens in the conversation, from which the cap
+                        // beside the meter is worked out.
+                        "context" | "context_size" | "context_tokens" => {
+                            report[name] = json!(value.parse::<f64>()?);
+                        }
                         window => {
                             limits.push(json!({ "name": window, "used": value.parse::<f64>()? }));
                         }
@@ -374,6 +381,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // before its wind rises, at its height, or a second before it
             // thins.
             "snow" => workspace.snow_command(arg)?,
+            // options:open opens the session-options panel for the focused
+            // session (options:open:ID for another), options:set:NAME=VALUE,…
+            // sets rows of the panel that is open, however it was opened
+            // (rc and skip are on or off; mode, model, effort and
+            // autocompact take a value the row offers, or default), and
+            // options:go presses its button.
+            "options" => workspace.session_options_command(arg)?,
             // santa:fly sets the sleigh out across the window now,
             // santa:at:FRACTION keeps it that far along its way (0 is
             // just out of sight on the left, 1 on the right) for a
@@ -382,8 +396,44 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (not the season, Snow off, a window too small or not seen)
             // those two are errors. santa:clock:SEED has it fly by the
             // clock from then on, as it does in the app, at the moments
-            // that seed gives.
+            // that seed gives: and as in the app, about one of those
+            // flights in three lets a present go.
             "santa" => workspace.santa_command(arg)?,
+            // present:fly sets the sleigh out with a present to let go on
+            // its way, and present:fall:FRACTION keeps one that much of
+            // the way through its fall for a picture (`:SEED` after either
+            // is which way the sleigh goes, `:DESIGN` after that which of
+            // the six presents it is, 1 to 6, and `:ALONG` after that how
+            // far along its way the sleigh lets it go). present:rest puts
+            // one at rest on the focused session's window, present:rest:ID on
+            // that session's, present:rest:bottom at the bottom of the
+            // app's window, and present:rest:at:X,Y wherever it is told,
+            // over whatever is there (`:DESIGN` after any of them).
+            // present:open opens it as a click does (present:open:MS
+            // keeps its sparkle that far in), present:age:SECONDS has it
+            // lain there that much longer, and present:off takes it away.
+            // No present ever comes in a test that did not ask for one,
+            // or for the flights the clock gives (santa:clock). Where a
+            // present can be is only looked for while there is one to
+            // place, so a frame that looks is drawn first.
+            "present" => {
+                workspace.survey_for_present();
+                run_for(&mut workspace, Duration::ZERO)?;
+                workspace.present_command(arg)?;
+            }
+            // drift:after:SECONDS puts the snow where the next storm ended
+            // that long ago: what the storm left lying, then (ten seconds
+            // on) the plow, then the thaw.
+            "drift" => workspace.drift_command(arg)?,
+            // plow:go sends the plow across the bottom now, plow:at:FRACTION
+            // keeps it that far along for a picture, and plow:off puts it
+            // away. Where it cannot drive (not the season, Snow off, a
+            // window not seen, no room under the sessions' windows) the
+            // first two are errors. plow:due[:SECONDS] puts the snow a
+            // little short of the moment it next sets out by itself: after
+            // the storm now on or just over, if its plow is still to come,
+            // and otherwise after the next one.
+            "plow" => workspace.plow_command(arg)?,
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
                 workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);

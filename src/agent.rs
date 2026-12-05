@@ -35,6 +35,7 @@ use std::{
 };
 
 use crate::protocol::{Frame, HookNotice, RemoteSpec, Size, Welcome};
+use crate::pty::Groups;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 /// Output kept for replay after a reconnect.
@@ -937,6 +938,16 @@ struct Shared {
     exit: Option<(Option<u32>, Instant)>,
     /// The app has been told the session ended.
     exit_delivered: bool,
+    /// The app has asked for the session to be ended: its program is
+    /// being seen out (see `end_program`), and no more of what it prints
+    /// is passed on.
+    ending: bool,
+    /// How seeing it out went, once that is known: whether nothing of the
+    /// program was left. Until then the app is not told that the session
+    /// is over, though the program that was started may have gone.
+    seen_out: Option<bool>,
+    /// The session is over and the daemon is leaving: connections are
+    /// hung up.
     killed: bool,
 }
 
@@ -1096,7 +1107,6 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
     let mut reader = pair.master.try_clone_reader().map_err(other)?;
     let mut pty_writer = pair.master.take_writer().map_err(other)?;
     let master: Arc<Mutex<Box<dyn MasterPty + Send>>> = Arc::new(Mutex::new(pair.master));
-    let mut killer = child.clone_killer();
 
     let hub = Arc::new(Hub {
         shared: Mutex::new(Shared {
@@ -1111,10 +1121,25 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             hook_seq: 0,
             exit: None,
             exit_delivered: false,
+            ending: false,
+            seen_out: None,
             killed: false,
         }),
         changed: Condvar::new(),
     });
+    // What is seen out when the session is ended: the group the program
+    // leads (it was started in a session of its own, so that is its id),
+    // and whatever has the terminal at the time, which is Claude Code
+    // when the shell that found it runs it as a job.
+    let leader = child.process_id().and_then(|pid| i32::try_from(pid).ok());
+    let noting = master.clone();
+    let note = move || {
+        let front = noting
+            .lock()
+            .ok()
+            .and_then(|master| master.process_group_leader());
+        Groups::noted(leader, front)
+    };
 
     // Program output goes into the replay buffer; client writers pick it up
     // from there. This thread never waits on the app, so nothing about the
@@ -1136,9 +1161,26 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
                 drop(s);
                 hub.changed.notify_all();
             }
-            let code = child.wait().ok().map(|status| status.exit_code());
-            if let Ok(mut s) = hub.shared.lock() {
-                s.exit = Some((code, Instant::now()));
+            // Waited for with the lock held, and `exit` set in the same
+            // breath: whoever holds the lock and finds `exit` unset knows
+            // that the program's id is still its own (see `end_program`).
+            // (Looked for often at first, as it nearly always follows at
+            // once, and then ever less often: a program can close its
+            // terminal and live on.)
+            let mut pause = Duration::from_millis(10);
+            loop {
+                let Ok(mut s) = hub.shared.lock() else { return };
+                match child.try_wait() {
+                    Ok(None) => {}
+                    waited => {
+                        let code = waited.ok().flatten().map(|status| status.exit_code());
+                        s.exit = Some((code, Instant::now()));
+                        break;
+                    }
+                }
+                drop(s);
+                thread::sleep(pause);
+                pause = (pause * 5 / 4).min(Duration::from_millis(250));
             }
             hub.changed.notify_all();
         });
@@ -1201,13 +1243,25 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
     // Wait for the session to be over.
     let mut marked = Instant::now();
     loop {
-        thread::sleep(Duration::from_millis(250));
+        {
+            // A quarter of a second at a time, and no time at all once
+            // the app has asked for the session to be ended.
+            let Ok(s) = hub.shared.lock() else { break };
+            let quarter = Duration::from_millis(250);
+            if hub
+                .changed
+                .wait_timeout_while(s, quarter, |s| !s.ending)
+                .is_err()
+            {
+                break;
+            }
+        }
         if marked.elapsed() > Duration::from_secs(3600) {
             marked = Instant::now();
             mark_in_use();
         }
         let Ok(mut s) = hub.shared.lock() else { break };
-        if s.killed {
+        if s.ending {
             break;
         }
         let copied = s.copied;
@@ -1224,9 +1278,127 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             _ => {}
         }
     }
-    let _ = killer.kill();
+    // The program is seen out before the session is said to be over: the
+    // app may be waiting to open the same conversation again, and must not
+    // while this one still has it open.
+    let gone = end_program(&hub, note, END_GRACE, END_WAIT);
+    if let Ok(mut s) = hub.shared.lock() {
+        // Whoever is connected hears how that went before the daemon
+        // goes: that the program has gone, or that it could not be seen
+        // to. (Not for long: a daemon that has gone says nothing either
+        // way, and is taken to have seen nothing out.)
+        s.seen_out = Some(gone);
+        hub.changed.notify_all();
+        let deadline = Instant::now() + END_TOLD;
+        while s.client.is_some() && !s.exit_delivered {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s = match hub.changed.wait_timeout(s, left) {
+                Ok((guard, _)) => guard,
+                Err(_) => return Ok(()),
+            };
+        }
+        s.killed = true;
+    }
     hub.changed.notify_all();
     Ok(())
+}
+
+/// How long a program is given to go when its session is ended, before it
+/// is made to: as long as one on the app's own machine is given.
+const END_GRACE: Duration = Duration::from_secs(5);
+/// How long it is then waited for. It cannot refuse, but its terminal is
+/// only seen to close when nothing else holds it open either.
+const END_WAIT: Duration = Duration::from_secs(5);
+/// How often the groups a program was in are looked at while it is seen
+/// out: nothing says when the last process of one has gone.
+const END_LOOK: Duration = Duration::from_millis(50);
+/// How long the app is given to take in that the session is over, before
+/// the daemon goes regardless.
+const END_TOLD: Duration = Duration::from_secs(2);
+
+/// What seeing a program out asks of the process groups it may be in:
+/// [`Groups`], in earnest.
+trait Seen {
+    fn signal(&mut self, signal: i32);
+    fn left(&mut self) -> bool;
+}
+
+impl Seen for Groups {
+    fn signal(&mut self, signal: i32) {
+        Groups::signal(self, signal);
+    }
+
+    fn left(&mut self) -> bool {
+        Groups::left(self)
+    }
+}
+
+/// See a session's program out: ask it to go, wait for it, and make it go
+/// if it will not. `note` says which process groups it may be in (see
+/// [`Groups`]), and is asked before anything is signalled. Returns
+/// whether it was seen to have gone: the program that was started has
+/// been waited for (the session's `exit` is set) and nothing is left in
+/// those groups. The first alone says too little: a shell that was
+/// started to find Claude Code is gone as soon as it is hung up on, with
+/// Claude Code still running.
+///
+/// A program that had ended before this is not signalled at all, and
+/// nothing is noted of it: its id may be another program's by now. One
+/// that has not is noted and signalled with the lock held under which it
+/// is waited for, so its id is its own when that is done.
+fn end_program<S: Seen>(
+    hub: &Hub,
+    note: impl FnOnce() -> S,
+    grace: Duration,
+    wait: Duration,
+) -> bool {
+    let Ok(mut s) = hub.shared.lock() else {
+        return false;
+    };
+    if s.exit.is_some() {
+        return true;
+    }
+    let mut groups = note();
+    for (signal, limit) in [(libc::SIGHUP, grace), (libc::SIGKILL, wait)] {
+        groups.signal(signal);
+        let deadline = Instant::now() + limit;
+        loop {
+            if s.exit.is_some() && !groups.left() {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            s = match hub.changed.wait_timeout(s, left.min(END_LOOK)) {
+                Ok((guard, _)) => guard,
+                Err(_) => return false,
+            };
+        }
+    }
+    false
+}
+
+/// What the app is told of a session's end, once there is something to
+/// tell: how the program that was started ended, if it has, and whether
+/// the session's program was seen out. A session that ended by itself is
+/// over when that program has been waited for. One the app asked to end
+/// is over when it has been seen out, or when that has been given up, and
+/// not before.
+fn said_over(
+    exit: Option<(Option<u32>, Instant)>,
+    ending: bool,
+    seen_out: Option<bool>,
+) -> Option<(Option<u32>, bool)> {
+    let code = exit.and_then(|(code, _)| code);
+    if ending {
+        seen_out.map(|seen| (code, seen))
+    } else {
+        exit.map(|_| (code, false))
+    }
 }
 
 /// Read one event from a session's helper: all of it, if it is to be
@@ -1379,6 +1551,8 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                     hooks,
                     copied,
                     exit,
+                    ending,
+                    seen_out,
                     killed,
                     ..
                 } = &mut *s;
@@ -1389,6 +1563,11 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                 if *killed {
                     let _ = stream.shutdown(Shutdown::Both);
                     return;
+                }
+                // Asked to end the session, the app wants one thing more
+                // of it: word that its program has gone.
+                if *ending {
+                    client.cursor = *total;
                 }
                 if let Some(welcome) = client.welcome.take() {
                     frames.push(Frame::Welcome(welcome));
@@ -1416,12 +1595,12 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                         ring.range(start..start + n).copied().collect(),
                     ));
                     client.cursor += n as u64;
-                } else if let Some((code, _)) = *exit
-                    && !client.exit_sent
+                } else if !client.exit_sent
+                    && let Some((code, seen_out)) = said_over(*exit, *ending, *seen_out)
                 {
                     // Only once all the output has gone.
                     client.exit_sent = true;
-                    frames.push(Frame::Exit { code });
+                    frames.push(Frame::Exit { code, seen_out });
                 }
                 if !frames.is_empty() {
                     break;
@@ -1442,6 +1621,8 @@ fn client_writer(hub: &Hub, me: u64, mut stream: UnixStream) {
                 && let Ok(mut s) = hub.shared.lock()
             {
                 s.exit_delivered = true;
+                drop(s);
+                hub.changed.notify_all();
             }
         }
     }
@@ -1513,6 +1694,7 @@ fn client(
                 gap,
                 live_from: s.total,
                 fresh,
+                sees_out: true,
             }),
             exit_sent: false,
         });
@@ -1540,12 +1722,13 @@ fn client(
                 let _ = input.try_send(data);
             }
             Ok(Some(Frame::Resize(size))) => resize(size),
+            // The session is ended (see `end_program`). The connection
+            // stays: word that the program has gone comes over it.
             Ok(Some(Frame::Kill)) => {
                 if let Ok(mut s) = hub.shared.lock() {
-                    s.killed = true;
+                    s.ending = true;
                 }
                 hub.changed.notify_all();
-                return;
             }
             Ok(Some(_)) => {}
             Ok(None) | Err(_) => break,
@@ -1558,6 +1741,202 @@ fn client(
 mod tests {
     use super::*;
     use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A session with nobody connected to it, whose program runs.
+    fn quiet_hub() -> Arc<Hub> {
+        Arc::new(Hub {
+            shared: Mutex::new(Shared {
+                ring: VecDeque::new(),
+                total: 0,
+                client: None,
+                next_client: 1,
+                first_token: None,
+                last_client: Instant::now(),
+                hooks: VecDeque::new(),
+                copied: None,
+                hook_seq: 0,
+                exit: None,
+                exit_delivered: false,
+                ending: false,
+                seen_out: None,
+                killed: false,
+            }),
+            changed: Condvar::new(),
+        })
+    }
+
+    /// A stand-in for the groups a session's program is in: the shell
+    /// that was started (waiting for it is what sets the session's
+    /// `exit`) and the program it runs, each of which goes a moment after
+    /// one signal and for no other.
+    struct Stood {
+        hub: Arc<Hub>,
+        sent: Arc<Mutex<Vec<i32>>>,
+        program_left: Arc<AtomicBool>,
+        shell_goes_on: Option<i32>,
+        program_goes_on: Option<i32>,
+    }
+
+    impl Seen for Stood {
+        fn signal(&mut self, signal: i32) {
+            self.sent.lock().unwrap().push(signal);
+            let ms = Duration::from_millis;
+            if Some(signal) == self.shell_goes_on {
+                let hub = self.hub.clone();
+                thread::spawn(move || {
+                    thread::sleep(ms(40));
+                    hub.shared.lock().unwrap().exit = Some((Some(0), Instant::now()));
+                    hub.changed.notify_all();
+                });
+            }
+            if Some(signal) == self.program_goes_on {
+                let left = self.program_left.clone();
+                thread::spawn(move || {
+                    thread::sleep(ms(120));
+                    left.store(false, Ordering::SeqCst);
+                });
+            }
+        }
+
+        fn left(&mut self) -> bool {
+            self.program_left.load(Ordering::SeqCst)
+        }
+    }
+
+    #[test]
+    fn a_program_is_seen_out_when_its_session_is_ended_and_killed_if_it_will_not_go() {
+        let ms = Duration::from_millis;
+        let run = |shell: Option<i32>, program: Option<i32>, grace: Duration, wait: Duration| {
+            let hub = quiet_hub();
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let stood = Stood {
+                hub: hub.clone(),
+                sent: sent.clone(),
+                program_left: Arc::new(AtomicBool::new(true)),
+                shell_goes_on: shell,
+                program_goes_on: program,
+            };
+            let began = Instant::now();
+            let gone = end_program(&hub, || stood, grace, wait);
+            let sent = sent.lock().unwrap().clone();
+            (gone, sent, began.elapsed())
+        };
+        let (hup, kill) = (Some(libc::SIGHUP), Some(libc::SIGKILL));
+        // One that goes when asked is only asked, and the wait is over as
+        // soon as it has gone: not when the time it was given is up.
+        let (gone, sent, took) = run(hup, hup, ms(5000), ms(5000));
+        assert!(gone);
+        assert_eq!(sent, [libc::SIGHUP]);
+        assert!(took >= ms(120) && took < ms(2000), "{took:?}");
+        // The shell that was started goes at once and the program it ran
+        // takes no notice: the session is not over with the shell. The
+        // program is given its time and then killed, and seen gone.
+        let (gone, sent, took) = run(hup, kill, ms(300), ms(5000));
+        assert!(gone);
+        assert_eq!(sent, [libc::SIGHUP, libc::SIGKILL]);
+        assert!(took >= ms(420) && took < ms(3000), "{took:?}");
+        // One of which something is left even then: that is said, after
+        // both waits.
+        let (gone, sent, took) = run(hup, None, ms(100), ms(150));
+        assert!(!gone);
+        assert_eq!(sent, [libc::SIGHUP, libc::SIGKILL]);
+        assert!(took >= ms(250), "{took:?}");
+        // Nor has it gone while the program that was started has not been
+        // waited for (its terminal is held open by something else),
+        // though nothing is left in its groups.
+        let (gone, sent, _) = run(None, hup, ms(200), ms(200));
+        assert!(!gone);
+        assert_eq!(sent, [libc::SIGHUP, libc::SIGKILL]);
+        // One that had ended already is sent nothing, and nothing is
+        // noted of it: its process id may be another program's by now.
+        let hub = quiet_hub();
+        hub.shared.lock().unwrap().exit = Some((Some(1), Instant::now()));
+        let never = || -> Stood { panic!("looked for a program that has ended") };
+        assert!(end_program(&hub, never, ms(5000), ms(5000)));
+    }
+
+    #[test]
+    fn a_session_the_app_asked_to_end_is_not_said_to_be_over_before_it_is_seen_out() {
+        let now = Instant::now();
+        let ended = Some((Some(0), now));
+        // One that ends by itself is over when its program has been
+        // waited for; nothing was seen out.
+        assert_eq!(said_over(None, false, None), None);
+        assert_eq!(said_over(ended, false, None), Some((Some(0), false)));
+        // Asked to end: not while it is being seen out, whatever has
+        // become of the program that was started.
+        assert_eq!(said_over(None, true, None), None);
+        assert_eq!(said_over(ended, true, None), None);
+        // Seen out, or not: said either way, and which.
+        assert_eq!(said_over(ended, true, Some(true)), Some((Some(0), true)));
+        assert_eq!(said_over(ended, true, Some(false)), Some((Some(0), false)));
+        assert_eq!(said_over(None, true, Some(false)), Some((None, false)));
+    }
+
+    #[test]
+    fn the_app_is_told_a_session_is_over_only_once_its_program_has_gone() {
+        let hub = quiet_hub();
+        let (mut app, agent) = UnixStream::pair().unwrap();
+        let pair = native_pty_system()
+            .openpty(pty_size(Size::default()))
+            .unwrap();
+        let master: Mutex<Box<dyn MasterPty + Send>> = Mutex::new(pair.master);
+        let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
+        thread::scope(|scope| {
+            let served = scope.spawn(|| client(agent, &hub, &input, &master));
+            Frame::Hello(protocol::Hello::default())
+                .write(&mut app)
+                .unwrap();
+            let Frame::Welcome(welcome) = Frame::read(&mut app).unwrap().unwrap() else {
+                panic!("not welcomed");
+            };
+            // This is how the app knows whose word it has: an agent from
+            // before this says nothing of the kind.
+            assert!(welcome.sees_out);
+            Frame::Kill.write(&mut app).unwrap();
+            // The session is ending, and the connection stays: nothing is
+            // said while the program is still there, and what it prints
+            // on its way out is not passed on.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !hub.shared.lock().unwrap().ending {
+                assert!(Instant::now() < deadline, "the request was not taken in");
+                thread::sleep(Duration::from_millis(5));
+            }
+            {
+                let mut s = hub.shared.lock().unwrap();
+                s.ring.extend(b"Goodbye!\r\n");
+                s.total += 10;
+            }
+            hub.changed.notify_all();
+            app.set_read_timeout(Some(Duration::from_millis(300)))
+                .unwrap();
+            assert!(Frame::read(&mut app).is_err(), "something was said early");
+            // The program that was started has gone. That alone is not
+            // the end: it may be a shell, and what it ran still there.
+            hub.shared.lock().unwrap().exit = Some((Some(0), Instant::now()));
+            hub.changed.notify_all();
+            assert!(Frame::read(&mut app).is_err(), "something was said early");
+            // Seen out: now the app hears that the session is over, how
+            // it ended, and that nothing of it is left.
+            hub.shared.lock().unwrap().seen_out = Some(true);
+            hub.changed.notify_all();
+            app.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            assert_eq!(
+                Frame::read(&mut app).unwrap(),
+                Some(Frame::Exit {
+                    code: Some(0),
+                    seen_out: true,
+                })
+            );
+            // (The daemon leaves, which hangs up and lets go of the app.)
+            hub.shared.lock().unwrap().killed = true;
+            hub.changed.notify_all();
+            drop(app);
+            served.join().unwrap();
+        });
+        assert!(hub.shared.lock().unwrap().exit_delivered);
+    }
 
     #[test]
     fn a_session_runs_under_a_copy_whose_path_no_build_changes() {
@@ -1897,6 +2276,8 @@ mod tests {
                 hook_seq: 2,
                 exit: None,
                 exit_delivered: false,
+                ending: false,
+                seen_out: None,
                 killed: false,
             }),
             changed: Condvar::new(),

@@ -47,28 +47,30 @@ fn composed(text: &str) -> String {
     text.nfc().collect()
 }
 
-const BG: [u8; 3] = [0x1b, 0x1e, 0x25];
-const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
+pub(crate) const BG: [u8; 3] = [0x1b, 0x1e, 0x25];
+pub(crate) const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
 const SOFT: [u8; 3] = [0xb4, 0xba, 0xc6];
-const DIM: [u8; 3] = [0x7f, 0x87, 0x96];
-const ACCENT: [u8; 3] = [0x4c, 0xe0, 0x82];
-const REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
+pub(crate) const DIM: [u8; 3] = [0x7f, 0x87, 0x96];
+pub(crate) const ACCENT: [u8; 3] = [0x4c, 0xe0, 0x82];
+pub(crate) const REMOTE: [u8; 3] = [0x7a, 0xb0, 0xff];
 /// Favorites: a light gold, and the one that is chosen.
 const GOLD: [u8; 3] = [0xe6, 0xcf, 0x8e];
 const GOLD_CHOSEN: [u8; 3] = [0xff, 0xd3, 0x54];
-const WARN: [u8; 3] = [0xff, 0x7a, 0x5c];
-const FOCUS_BG: [u8; 3] = [0x33, 0x3a, 0x48];
-const HOVER_BG: [u8; 3] = [0x27, 0x2c, 0x37];
+pub(crate) const WARN: [u8; 3] = [0xff, 0x7a, 0x5c];
+pub(crate) const FOCUS_BG: [u8; 3] = [0x33, 0x3a, 0x48];
+pub(crate) const HOVER_BG: [u8; 3] = [0x27, 0x2c, 0x37];
 const FIELD_BG: [u8; 3] = [0x12, 0x14, 0x19];
-const BUTTON_HOVER_BG: [u8; 3] = [0x40, 0x48, 0x58];
+pub(crate) const BUTTON_HOVER_BG: [u8; 3] = [0x40, 0x48, 0x58];
 
-const MODES: &[&str] = &["default", "acceptEdits", "auto", "plan"];
-const MODELS: &[&str] = &["default", "fable", "opus", "sonnet", "haiku"];
-const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
+/// What each row that goes round a list of values offers, the first being
+/// "say nothing of it". The session-options panel offers the same.
+pub(crate) const MODES: &[&str] = &["default", "acceptEdits", "auto", "plan"];
+pub(crate) const MODELS: &[&str] = &["default", "fable", "opus", "sonnet", "haiku"];
+pub(crate) const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh", "max"];
 /// How full the conversation may get before Claude Code compacts it by
 /// itself: its own choice ("default": nothing is said), "auto", or a
 /// number of tokens (Claude Code takes 100k at the least).
-const AUTOCOMPACTS: &[&str] = &[
+pub(crate) const AUTOCOMPACTS: &[&str] = &[
     "default", "auto", "100k", "150k", "200k", "300k", "400k", "500k", "600k", "800k",
 ];
 const CONVERSATIONS: &[&str] = &["new", "continue last", "choose from list"];
@@ -149,35 +151,35 @@ impl Choices {
         .args()
     }
 
+    /// What the rows shared with the session-options panel say, as the
+    /// words that go to `claude`.
+    pub fn picks(&self) -> Picks {
+        let said = |list: &[&str], at: usize| (at != 0).then(|| list[at].to_owned());
+        Picks {
+            remote_control: self.remote_control,
+            remote_name: None,
+            skip_permissions: self.skip_permissions,
+            mode: said(MODES, self.mode),
+            model: said(MODELS, self.model),
+            effort: said(EFFORTS, self.effort),
+            autocompact: said(AUTOCOMPACTS, self.autocompact),
+        }
+    }
+
     /// Extra arguments for `claude`.
     pub fn args(&self) -> Vec<String> {
-        let mut args: Vec<&str> = Vec::new();
-        if self.remote_control {
-            args.push("--remote-control");
-        }
-        if self.skip_permissions {
-            args.push("--dangerously-skip-permissions");
-        } else if self.mode != 0 {
-            args.extend(["--permission-mode", MODES[self.mode]]);
-        }
+        let picks = self.picks();
+        let mut args = picks.leading();
         if self.worktree {
-            args.push("--worktree");
+            args.push("--worktree".to_owned());
         }
         match self.conversation {
-            1 => args.push("--continue"),
-            2 => args.push("--resume"),
+            1 => args.push("--continue".to_owned()),
+            2 => args.push("--resume".to_owned()),
             _ => {}
         }
-        if self.model != 0 {
-            args.extend(["--model", MODELS[self.model]]);
-        }
-        if self.effort != 0 {
-            args.extend(["--effort", EFFORTS[self.effort]]);
-        }
-        if self.autocompact != 0 {
-            args.extend(["--autocompact", AUTOCOMPACTS[self.autocompact]]);
-        }
-        args.into_iter().map(str::to_owned).collect()
+        args.extend(picks.trailing());
+        args
     }
 
     fn to_json(&self) -> Value {
@@ -254,6 +256,255 @@ impl Choices {
     }
 }
 
+/// What the option rows say of one session, as the words that go to
+/// `claude`: the rows this panel shares with the session-options panel,
+/// which reads them out of the arguments a session was started with and
+/// writes them back. `None` is a row left at "default": nothing is said.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picks {
+    pub remote_control: bool,
+    /// The name remote control was started under, if it was given one:
+    /// no row shows it, and it stays with the flag for as long as that
+    /// does.
+    pub remote_name: Option<String>,
+    pub skip_permissions: bool,
+    pub mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub autocompact: Option<String>,
+}
+
+/// The flags that take a value, in the order they are written.
+const VALUED: [&str; 4] = ["--permission-mode", "--model", "--effort", "--autocompact"];
+
+impl Picks {
+    fn valued(&mut self, flag: &str) -> Option<&mut Option<String>> {
+        match flag {
+            "--permission-mode" => Some(&mut self.mode),
+            "--model" => Some(&mut self.model),
+            "--effort" => Some(&mut self.effort),
+            "--autocompact" => Some(&mut self.autocompact),
+            _ => None,
+        }
+    }
+
+    /// The flags that come before the new-session panel's own two.
+    fn leading(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.remote_control {
+            args.push("--remote-control".to_owned());
+            args.extend(self.remote_name.clone());
+        }
+        // Skipping permission prompts takes the place of any mode.
+        if self.skip_permissions {
+            args.push("--dangerously-skip-permissions".to_owned());
+        } else if let Some(mode) = &self.mode {
+            args.extend(["--permission-mode".to_owned(), mode.clone()]);
+        }
+        args
+    }
+
+    /// And those that come after.
+    fn trailing(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        for (flag, value) in [
+            ("--model", &self.model),
+            ("--effort", &self.effort),
+            ("--autocompact", &self.autocompact),
+        ] {
+            if let Some(value) = value {
+                args.extend([flag.to_owned(), value.clone()]);
+            }
+        }
+        args
+    }
+
+    /// The rows' flags as a session remembers them. Skipping permission
+    /// prompts takes the place of any mode, but the mode it took the
+    /// place of is kept beside it, so that it is there again when the
+    /// skipping is turned off, in this panel or after a restart. (Only
+    /// one of the two is ever passed to Claude Code: see [`passed`].)
+    fn kept(&self) -> Vec<String> {
+        let mut args = Vec::new();
+        if self.remote_control {
+            args.push("--remote-control".to_owned());
+            args.extend(self.remote_name.clone());
+        }
+        if self.skip_permissions {
+            args.push("--dangerously-skip-permissions".to_owned());
+        }
+        if let Some(mode) = &self.mode {
+            args.extend(["--permission-mode".to_owned(), mode.clone()]);
+        }
+        args.extend(self.trailing());
+        args
+    }
+
+    /// Read the rows out of a session's arguments. What no row stands for
+    /// is given back as it was, in its order, to be passed on untouched.
+    /// (A flag said twice is read as Claude Code reads it: the last time
+    /// counts. A value may be joined to its flag with `=`. After a `--`
+    /// nothing is an option any more, and all of it is passed on.)
+    pub fn read(args: &[String]) -> (Self, Vec<String>) {
+        let (picks, rest, _) = Self::parse(args);
+        (picks, rest)
+    }
+
+    /// Whether a session's arguments can be taken apart and put together
+    /// again (see [`with`](Self::with)) without changing what any of them
+    /// means. The rows' flags are moved to the front, and that is safe
+    /// but for one thing: an option the app does not know may take any
+    /// number of words after it, and one of the rows' flags in the middle
+    /// of the arguments may be all that ends them. `--add-dir a --model
+    /// opus b` adds one directory and says `b`; with `--model opus` moved
+    /// or taken out it would add two. Arguments like that are not
+    /// understood well enough to change, and are left alone.
+    pub fn understood(args: &[String]) -> bool {
+        Self::parse(args).2
+    }
+
+    fn parse(args: &[String]) -> (Self, Vec<String>, bool) {
+        let mut picks = Self::default();
+        let mut rest = Vec::new();
+        let mut order = Order::default();
+        let options = options_end(args);
+        let mut words = args[..options].iter().peekable();
+        while let Some(arg) = words.next() {
+            let (flag, joined) = match arg.split_once('=') {
+                Some((flag, value)) if VALUED.contains(&flag) || NAMED.contains(&flag) => {
+                    (flag, Some(value))
+                }
+                _ => (arg.as_str(), None),
+            };
+            // What follows a flag as its value: joined to it, or the next
+            // word if that is no option.
+            let mut value = || {
+                joined
+                    .map(str::to_owned)
+                    .or_else(|| words.next_if(|next| !next.starts_with('-')).cloned())
+            };
+            match flag {
+                "--remote-control" | "--rc" => {
+                    picks.remote_control = true;
+                    // It may be followed by a name for the session.
+                    picks.remote_name = value().filter(|name| !name.is_empty());
+                    order.ours();
+                }
+                "--dangerously-skip-permissions" => {
+                    picks.skip_permissions = true;
+                    order.ours();
+                }
+                _ => match picks.valued(flag).map(|pick| (pick, value())) {
+                    Some((pick, Some(value))) => {
+                        *pick = Some(value);
+                        order.ours();
+                    }
+                    // One of ours with nothing after it says nothing, and
+                    // is not ours to tidy away.
+                    _ => {
+                        order.other(arg);
+                        rest.push(arg.clone());
+                    }
+                },
+            }
+        }
+        rest.extend(args[options..].iter().cloned());
+        (picks, rest, !order.broken)
+    }
+
+    /// The arguments for a session with these rows: their flags, then
+    /// whatever else it was started with. Nothing is put after a `--`.
+    pub fn with(&self, rest: &[String]) -> Vec<String> {
+        let (others, own) = rest.split_at(options_end(rest));
+        let flags = self.kept();
+        // Remote control with no name takes the next word for its name,
+        // if that is no option. With nothing of the rows' to come between
+        // it and such a word, it goes after the others instead.
+        let nameless = self.remote_control && self.remote_name.is_none() && flags.len() == 1;
+        let named = nameless && others.first().is_some_and(|word| !word.starts_with('-'));
+        let mut args = Vec::new();
+        if named {
+            args.extend(others.iter().cloned());
+            args.extend(flags);
+        } else {
+            args.extend(flags);
+            args.extend(others.iter().cloned());
+        }
+        args.extend(own.iter().cloned());
+        args
+    }
+}
+
+/// What is kept track of while a session's arguments are read, to tell
+/// whether moving the rows' flags could change what the others mean (see
+/// [`Picks::understood`]).
+#[derive(Default)]
+struct Order {
+    /// An option that is none of the rows' may still be taking words.
+    open: bool,
+    /// The last thing read was one of the rows' flags, and such an option
+    /// was open when the run of them began.
+    ours: bool,
+    ended: bool,
+    /// A word followed that run which, but for it, would have gone to
+    /// that option.
+    broken: bool,
+}
+
+impl Order {
+    fn ours(&mut self) {
+        if !self.ours {
+            self.ended = self.open;
+        }
+        (self.ours, self.open) = (true, false);
+    }
+
+    fn other(&mut self, arg: &str) {
+        let option = arg.len() > 1 && arg.starts_with('-');
+        self.broken |= !option && self.ours && self.ended;
+        self.ours = false;
+        self.open |= option;
+    }
+}
+
+/// The flags that may have a name joined to them with `=`.
+const NAMED: [&str; 2] = ["--remote-control", "--rc"];
+
+/// How many of a session's arguments may be options: all before a `--`.
+pub fn options_end(args: &[String]) -> usize {
+    args.iter()
+        .position(|arg| arg == "--")
+        .unwrap_or(args.len())
+}
+
+/// A session's arguments as they are passed to Claude Code: what it
+/// remembers, but that where permission prompts are skipped no mode is
+/// said (a session remembers the mode it had, for when they are not).
+pub fn passed(args: &[String]) -> Vec<String> {
+    const SKIP: &str = "--dangerously-skip-permissions";
+    const MODE: &str = "--permission-mode";
+    let options = options_end(args);
+    if !args[..options].iter().any(|arg| arg == SKIP) {
+        return args.to_vec();
+    }
+    let mut passed = Vec::new();
+    let mut words = args[..options].iter().peekable();
+    while let Some(arg) = words.next() {
+        if arg == MODE && words.next_if(|next| !next.starts_with('-')).is_some() {
+            continue;
+        }
+        if arg
+            .strip_prefix(MODE)
+            .is_some_and(|rest| rest.starts_with('='))
+        {
+            continue;
+        }
+        passed.push(arg.clone());
+    }
+    passed.extend(args[options..].iter().cloned());
+    passed
+}
+
 /// What the panel wants done after an input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -278,10 +529,10 @@ enum Known {
     Failed(String),
 }
 
-struct Hit {
-    row: u16,
-    cols: std::ops::Range<u16>,
-    item: Item,
+pub(crate) struct Hit {
+    pub(crate) row: u16,
+    pub(crate) cols: std::ops::Range<u16>,
+    pub(crate) item: Item,
 }
 
 #[derive(Default)]
@@ -373,30 +624,122 @@ pub(crate) fn fit_head(text: &str, width: usize) -> String {
     kept
 }
 
-/// The cells of the panel being laid out, with what each area does.
-struct Canvas {
-    rows: Vec<Vec<Cell>>,
-    hits: Vec<Hit>,
+/// A row with a box to tick.
+pub(crate) struct Check<'a> {
+    pub(crate) item: Item,
+    pub(crate) on: bool,
+    pub(crate) label: &'a str,
+    pub(crate) flag: &'a str,
+    /// Switched on, it is written as a warning is.
+    pub(crate) dangerous: bool,
+}
+
+/// A row that goes round a list of values.
+pub(crate) struct Cycle<'a> {
+    pub(crate) item: Item,
+    pub(crate) label: &'a str,
+    pub(crate) value: &'a str,
+    pub(crate) flag: &'a str,
+}
+
+impl Picks {
+    /// The two rows with a box to tick that every panel of options has.
+    pub(crate) fn checks(&self) -> [Check<'static>; 2] {
+        [
+            Check {
+                item: Item::RemoteControl,
+                on: self.remote_control,
+                label: "Remote control",
+                flag: "--remote-control",
+                dangerous: false,
+            },
+            Check {
+                item: Item::SkipPermissions,
+                on: self.skip_permissions,
+                label: "Skip all permission prompts",
+                flag: "--dangerously-skip-permissions",
+                dangerous: true,
+            },
+        ]
+    }
+
+    /// And the four that go round a list of values, each at the value it
+    /// has. (With permission prompts skipped there is no mode to be in.)
+    pub(crate) fn cycles(&self) -> [Cycle<'_>; 4] {
+        fn said(value: &Option<String>) -> &str {
+            value.as_deref().unwrap_or("default")
+        }
+        let skipping = self.skip_permissions;
+        [
+            Cycle {
+                item: Item::Mode,
+                label: "Permission mode",
+                value: if skipping {
+                    "skipped"
+                } else {
+                    said(&self.mode)
+                },
+                flag: if skipping { "" } else { "--permission-mode" },
+            },
+            Cycle {
+                item: Item::Model,
+                label: "Model",
+                value: said(&self.model),
+                flag: "--model",
+            },
+            Cycle {
+                item: Item::Effort,
+                label: "Effort",
+                value: said(&self.effort),
+                flag: "--effort",
+            },
+            Cycle {
+                item: Item::Autocompact,
+                label: "Auto-compact",
+                value: said(&self.autocompact),
+                flag: "--autocompact",
+            },
+        ]
+    }
+}
+
+/// The cells of a panel being laid out, with what each area does. (The
+/// session-options panel is laid out on one too, narrower.)
+pub(crate) struct Canvas {
+    /// How many cells wide the panel is.
+    pub(crate) cols: u16,
+    pub(crate) rows: Vec<Vec<Cell>>,
+    pub(crate) hits: Vec<Hit>,
     /// The room above and below text fields: a click there is one on the
     /// field, but it is no stop of its own when moving with the arrows.
     pads: Vec<Hit>,
 }
 
 impl Canvas {
-    fn row(&mut self) -> u16 {
+    pub(crate) fn new(cols: u16) -> Self {
+        Self {
+            cols,
+            rows: Vec::new(),
+            hits: Vec::new(),
+            pads: Vec::new(),
+        }
+    }
+
+    pub(crate) fn row(&mut self) -> u16 {
         self.rows.push(Vec::new());
         (self.rows.len() - 1) as u16
     }
 
     /// Write text on the last row; returns the column after it.
-    fn put(&mut self, x: u16, text: &str, fg: [u8; 3], flags: u8) -> u16 {
+    pub(crate) fn put(&mut self, x: u16, text: &str, fg: [u8; 3], flags: u8) -> u16 {
+        let cols = self.cols;
         let Some(row) = self.rows.last_mut() else {
             return x;
         };
         let mut at = x;
         for ch in text.chars() {
             let cells = char_cells(ch);
-            if at + cells > COLS {
+            if at + cells > cols {
                 break;
             }
             if ch != ' ' {
@@ -420,11 +763,12 @@ impl Canvas {
     }
 
     /// Give a span of the last row a background.
-    fn band(&mut self, from: u16, to: u16, bg: [u8; 3]) {
+    pub(crate) fn band(&mut self, from: u16, to: u16, bg: [u8; 3]) {
+        let cols = self.cols;
         let Some(row) = self.rows.last_mut() else {
             return;
         };
-        for x in from..to.min(COLS) {
+        for x in from..to.min(cols) {
             match row.iter_mut().find(|c| c.x == x) {
                 Some(cell) => cell.bg = Some(bg),
                 None => row.push(Cell {
@@ -441,14 +785,82 @@ impl Canvas {
         row.sort_by_key(|c| c.x);
     }
 
-    fn hit(&mut self, cols: std::ops::Range<u16>, item: Item) {
+    pub(crate) fn hit(&mut self, cols: std::ops::Range<u16>, item: Item) {
         let row = (self.rows.len().max(1) - 1) as u16;
         self.hits.push(Hit { row, cols, item });
     }
 
-    fn heading(&mut self, text: &str) {
+    pub(crate) fn heading(&mut self, text: &str) {
         self.row();
         self.put(3, text, DIM, 0);
+    }
+
+    /// A row with a box to tick, on a row of its own as wide as the panel
+    /// is to `right`: what it switches on, and the flag that stands for.
+    /// `face` is the background the row has, if any (the focus is on it,
+    /// or the pointer).
+    pub(crate) fn check_row(&mut self, right: u16, check: &Check, face: Option<[u8; 3]>) {
+        self.row();
+        let color = match (check.on, check.dangerous) {
+            (true, true) => WARN,
+            (true, false) => ACCENT,
+            _ => DIM,
+        };
+        self.put(
+            3,
+            if check.on { "[✓]" } else { "[ ]" },
+            color,
+            cell_flags::BOLD,
+        );
+        self.put(
+            7,
+            check.label,
+            if check.on && check.dangerous {
+                WARN
+            } else {
+                FG
+            },
+            0,
+        );
+        self.put(40, check.flag, DIM, 0);
+        if let Some(bg) = face {
+            self.band(2, right, bg);
+        }
+        self.hit(2..right, check.item);
+    }
+
+    /// A row that goes round a list of values: the one it is at, between
+    /// arrows, and the flag that stands for it unless it is at "default".
+    pub(crate) fn cycle_row(&mut self, right: u16, cycle: &Cycle, face: Option<[u8; 3]>) {
+        self.row();
+        let is_default = matches!(cycle.value, "default" | "new" | "skipped");
+        self.put(7, cycle.label, FG, 0);
+        self.put(24, "‹", DIM, 0);
+        let end = self.put(26, cycle.value, if is_default { DIM } else { ACCENT }, 0);
+        self.put(end + 1, "›", DIM, 0);
+        if !is_default {
+            self.put(46.max(end + 4), cycle.flag, DIM, 0);
+        }
+        if let Some(bg) = face {
+            self.band(2, right, bg);
+        }
+        self.hit(2..right, cycle.item);
+    }
+
+    /// A clickable button face on the current row, in the colour of its
+    /// words and on `face`; returns the next column.
+    pub(crate) fn button(
+        &mut self,
+        x: u16,
+        label: &str,
+        color: [u8; 3],
+        face: [u8; 3],
+        item: Item,
+    ) -> u16 {
+        let end = self.put(x, label, color, cell_flags::BOLD);
+        self.band(x, end, face);
+        self.hit(x..end, item);
+        end
     }
 
     /// A row that is half the fields' colour across each span: the room
@@ -1454,7 +1866,6 @@ impl Launcher {
 
     /// A clickable button face on the current row; returns the next column.
     fn button(&self, c: &mut Canvas, x: u16, label: &str, color: [u8; 3], item: Item) -> u16 {
-        let end = c.put(x, label, color, cell_flags::BOLD);
         let face = if self.focus == item {
             FOCUS_BG
         } else if self.hover == Some(item) {
@@ -1462,9 +1873,7 @@ impl Launcher {
         } else {
             HOVER_BG
         };
-        c.band(x, end, face);
-        c.hit(x..end, item);
-        end
+        c.button(x, label, color, face, item)
     }
 
     /// A text field on the current row. Returns where its cursor goes.
@@ -1541,11 +1950,7 @@ impl Launcher {
     }
 
     fn build(&self) -> (Canvas, Option<Cursor>) {
-        let mut c = Canvas {
-            rows: Vec::new(),
-            hits: Vec::new(),
-            pads: Vec::new(),
-        };
+        let mut c = Canvas::new(COLS);
         let mut cursor = None;
         let right = COLS - 2;
 
@@ -1839,90 +2244,27 @@ impl Launcher {
 
         // Options.
         c.heading("Options");
-        let checks = [
-            (
-                Item::RemoteControl,
-                self.choices.remote_control,
-                "Remote control",
-                "--remote-control",
-                false,
-            ),
-            (
-                Item::SkipPermissions,
-                self.choices.skip_permissions,
-                "Skip all permission prompts",
-                "--dangerously-skip-permissions",
-                true,
-            ),
-            (
-                Item::Worktree,
-                self.choices.worktree,
-                "New git worktree",
-                "--worktree",
-                false,
-            ),
-        ];
-        for (item, on, label, flag, dangerous) in checks {
-            c.row();
-            let color = match (on, dangerous) {
-                (true, true) => WARN,
-                (true, false) => ACCENT,
-                _ => DIM,
-            };
-            c.put(3, if on { "[✓]" } else { "[ ]" }, color, cell_flags::BOLD);
-            c.put(7, label, if on && dangerous { WARN } else { FG }, 0);
-            c.put(40, flag, DIM, 0);
-            if let Some(bg) = self.highlight(item) {
-                c.band(2, right, bg);
-            }
-            c.hit(2..right, item);
+        // The rows every panel of options has, and this one's own two: a
+        // new worktree, and which conversation.
+        let picks = self.choices.picks();
+        let worktree = Check {
+            item: Item::Worktree,
+            on: self.choices.worktree,
+            label: "New git worktree",
+            flag: "--worktree",
+            dangerous: false,
+        };
+        for check in picks.checks().iter().chain([&worktree]) {
+            c.check_row(right, check, self.highlight(check.item));
         }
-        let skipping = self.choices.skip_permissions;
-        let cycles: [(Item, &str, &str, &str); 5] = [
-            (
-                Item::Conversation,
-                "Conversation",
-                CONVERSATIONS[self.choices.conversation],
-                ["", "--continue", "--resume"][self.choices.conversation],
-            ),
-            (
-                Item::Mode,
-                "Permission mode",
-                if skipping {
-                    "skipped"
-                } else {
-                    MODES[self.choices.mode]
-                },
-                if skipping { "" } else { "--permission-mode" },
-            ),
-            (Item::Model, "Model", MODELS[self.choices.model], "--model"),
-            (
-                Item::Effort,
-                "Effort",
-                EFFORTS[self.choices.effort],
-                "--effort",
-            ),
-            (
-                Item::Autocompact,
-                "Auto-compact",
-                AUTOCOMPACTS[self.choices.autocompact],
-                "--autocompact",
-            ),
-        ];
-        for (item, label, value, flag) in cycles {
-            c.row();
-            let is_default = value == "default" || value == "new" || value == "skipped";
-            c.put(7, label, FG, 0);
-            c.put(24, "‹", DIM, 0);
-            let end = c.put(26, value, if is_default { DIM } else { ACCENT }, 0);
-            c.put(end + 1, "›", DIM, 0);
-            if !is_default {
-                c.put(46, flag, DIM, 0);
-            }
-            if let Some(bg) = self.highlight(item) {
-                c.band(2, right, bg);
-            }
-            c.hit(2..right, item);
+        let conversation = Cycle {
+            item: Item::Conversation,
+            label: "Conversation",
+            value: CONVERSATIONS[self.choices.conversation],
+            flag: ["", "--continue", "--resume"][self.choices.conversation],
+        };
+        for cycle in [&conversation].into_iter().chain(&picks.cycles()) {
+            c.cycle_row(right, cycle, self.highlight(cycle.item));
         }
         c.row();
 
@@ -2053,6 +2395,324 @@ mod tests {
                 .contains(&"--dangerously-skip-permissions".to_owned())
         );
         assert!(!c.args().contains(&"--permission-mode".to_owned()));
+    }
+
+    fn words(list: &[&str]) -> Vec<String> {
+        list.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_rows_are_read_out_of_a_sessions_arguments_and_written_back() {
+        // Whatever the new-session panel can start a session with comes
+        // back as the same rows.
+        let chosen = Choices {
+            remote_control: true,
+            mode: 3,
+            model: 2,
+            effort: 4,
+            autocompact: 6,
+            ..Default::default()
+        };
+        let (picks, rest) = Picks::read(&chosen.args());
+        assert_eq!(picks, chosen.picks());
+        assert!(rest.is_empty());
+        assert_eq!(picks.with(&rest), chosen.args());
+        // Nothing said: every row at its default, and nothing to pass.
+        assert_eq!(Picks::read(&[]), (Picks::default(), Vec::new()));
+        assert!(Picks::default().with(&[]).is_empty());
+        // A value no list offers is kept as it is, and so is a flag
+        // written with its value joined on.
+        let (picks, rest) = Picks::read(&words(&[
+            "--model=claude-opus-4-5",
+            "--effort",
+            "ludicrous",
+            "--autocompact=350k",
+            "--dangerously-skip-permissions",
+        ]));
+        assert_eq!(picks.model.as_deref(), Some("claude-opus-4-5"));
+        assert_eq!(picks.effort.as_deref(), Some("ludicrous"));
+        assert_eq!(picks.autocompact.as_deref(), Some("350k"));
+        assert!(picks.skip_permissions && rest.is_empty());
+        assert_eq!(
+            picks.with(&rest),
+            words(&[
+                "--dangerously-skip-permissions",
+                "--model",
+                "claude-opus-4-5",
+                "--effort",
+                "ludicrous",
+                "--autocompact",
+                "350k"
+            ])
+        );
+    }
+
+    #[test]
+    fn arguments_no_row_stands_for_are_passed_on_as_they_were() {
+        let args = words(&[
+            "--add-dir",
+            "../shared",
+            "--model",
+            "sonnet",
+            "--verbose",
+            "--rc",
+            "storefront",
+            "--mcp-config=tools.json",
+            "--model",
+            "opus",
+            "--effort",
+        ]);
+        let (picks, rest) = Picks::read(&args);
+        // Said twice, the last counts; remote control keeps its name.
+        assert_eq!(picks.model.as_deref(), Some("opus"));
+        assert!(picks.remote_control);
+        assert_eq!(picks.remote_name.as_deref(), Some("storefront"));
+        // In their order, values with their flags; and a flag of ours
+        // with nothing after it is not ours to tidy away.
+        assert_eq!(
+            rest,
+            words(&[
+                "--add-dir",
+                "../shared",
+                "--verbose",
+                "--mcp-config=tools.json",
+                "--effort"
+            ])
+        );
+        // Changing a row changes its flag and nothing else.
+        let changed = Picks {
+            model: None,
+            autocompact: Some("400k".into()),
+            ..picks.clone()
+        };
+        assert_eq!(
+            changed.with(&rest),
+            words(&[
+                "--remote-control",
+                "storefront",
+                "--autocompact",
+                "400k",
+                "--add-dir",
+                "../shared",
+                "--verbose",
+                "--mcp-config=tools.json",
+                "--effort"
+            ])
+        );
+        // Read again, what was written is what was meant.
+        assert_eq!(Picks::read(&changed.with(&rest)), (changed, rest));
+        // Remote control switched off takes its name with it.
+        let off = Picks {
+            remote_control: false,
+            ..picks
+        };
+        assert!(!off.with(&[]).iter().any(|arg| arg == "storefront"));
+    }
+
+    #[test]
+    fn the_rows_flags_are_moved_only_where_that_changes_nothing_else() {
+        // A word to begin with is something said to Claude Code. Remote
+        // control, switched on with no name, must not take it for one.
+        let (picks, rest) = Picks::read(&words(&["do the thing"]));
+        assert_eq!(picks, Picks::default());
+        let on = Picks {
+            remote_control: true,
+            ..picks
+        };
+        assert_eq!(on.with(&rest), words(&["do the thing", "--remote-control"]));
+        assert_eq!(Picks::read(&on.with(&rest)), (on.clone(), rest.clone()));
+        // With another of the rows' flags to come between them, it is
+        // where it always is.
+        let more = Picks {
+            model: Some("opus".into()),
+            ..on.clone()
+        };
+        assert_eq!(
+            more.with(&rest),
+            words(&["--remote-control", "--model", "opus", "do the thing"])
+        );
+        assert_eq!(Picks::read(&more.with(&rest)), (more, rest));
+
+        // After a `--` nothing is an option: it is not read as one, and
+        // nothing the rows say is put after it.
+        let args = words(&["--model", "opus", "--", "--effort", "high", "--rc"]);
+        let (picks, rest) = Picks::read(&args);
+        assert_eq!(
+            picks,
+            Picks {
+                model: Some("opus".into()),
+                ..Default::default()
+            }
+        );
+        assert_eq!(rest, words(&["--", "--effort", "high", "--rc"]));
+        let changed = Picks {
+            remote_control: true,
+            autocompact: Some("400k".into()),
+            ..picks
+        };
+        let written = changed.with(&rest);
+        assert_eq!(
+            written,
+            words(&[
+                "--remote-control",
+                "--model",
+                "opus",
+                "--autocompact",
+                "400k",
+                "--",
+                "--effort",
+                "high",
+                "--rc"
+            ])
+        );
+        assert_eq!(Picks::read(&written), (changed, rest));
+        // (Remote control alone, before words that are not options and a
+        // `--`: after the words, before the `--`.)
+        let alone = Picks {
+            remote_control: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            alone.with(&words(&["say", "--", "-x"])),
+            words(&["say", "--remote-control", "--", "-x"])
+        );
+
+        // A value joined to its flag is read as one that follows it.
+        let (picks, rest) = Picks::read(&words(&[
+            "--remote-control=storefront",
+            "--permission-mode=plan",
+            "--model=opus",
+            "--effort=high",
+            "--autocompact=400k",
+        ]));
+        assert!(rest.is_empty());
+        assert_eq!(
+            picks,
+            Picks {
+                remote_control: true,
+                remote_name: Some("storefront".into()),
+                skip_permissions: false,
+                mode: Some("plan".into()),
+                model: Some("opus".into()),
+                effort: Some("high".into()),
+                autocompact: Some("400k".into()),
+            }
+        );
+        assert_eq!(
+            Picks::read(&words(&["--rc=", "--model", "opus"]))
+                .0
+                .remote_name,
+            None
+        );
+
+        // An option the app does not know may take any number of words.
+        // Where one of the rows' flags is all that ends them, moving it
+        // or taking it out would hand the next word to that option: such
+        // arguments are not understood well enough to change.
+        for unsure in [
+            &["--add-dir", "a", "--model", "opus", "b"][..],
+            &["--add-dir", "a", "--dangerously-skip-permissions", "b"],
+            &["--add-dir", "a", "--rc", "name", "--effort=high", "b"],
+            &["--verbose", "--model=opus", "b"],
+            &[
+                "say",
+                "--add-dir",
+                "a",
+                "b",
+                "--autocompact",
+                "400k",
+                "c",
+                "--",
+                "d",
+            ],
+        ] {
+            assert!(!Picks::understood(&words(unsure)), "{unsure:?}");
+        }
+        for sure in [
+            &[][..],
+            &["do the thing"],
+            &["--model", "opus", "b"],
+            &["say", "--model", "opus", "more"],
+            &["--add-dir", "a", "--model", "opus", "--verbose"],
+            &["--add-dir", "a", "--model", "opus"],
+            &["--add-dir", "a", "b", "--rc", "name"],
+            &["--add-dir", "a", "--", "--model", "opus", "b"],
+            &["--model", "opus", "--add-dir", "a", "b"],
+            &["--effort", "--add-dir", "a"],
+        ] {
+            let args = words(sure);
+            assert!(Picks::understood(&args), "{sure:?}");
+            // And written back with nothing changed, what no row stands
+            // for is in its order, and reads as the same again.
+            let (picks, rest) = Picks::read(&args);
+            let written = picks.with(&rest);
+            assert_eq!(Picks::read(&written), (picks, rest), "{sure:?}");
+            assert!(Picks::understood(&written), "{sure:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_remembers_its_permission_mode_while_prompts_are_skipped_and_passes_only_one() {
+        let (picks, rest) = Picks::read(&words(&["--permission-mode", "plan", "--model", "opus"]));
+        // Skipping switched on: the mode stays with the session's
+        // arguments, and is not passed to Claude Code beside the skipping.
+        let skipping = Picks {
+            skip_permissions: true,
+            ..picks
+        };
+        let kept = skipping.with(&rest);
+        assert_eq!(
+            kept,
+            words(&[
+                "--dangerously-skip-permissions",
+                "--permission-mode",
+                "plan",
+                "--model",
+                "opus"
+            ])
+        );
+        assert_eq!(
+            passed(&kept),
+            words(&["--dangerously-skip-permissions", "--model", "opus"])
+        );
+        // Read back after a restart and switched off again, the mode is
+        // there as it was.
+        let (again, rest) = Picks::read(&kept);
+        assert_eq!(again, skipping);
+        let back = Picks {
+            skip_permissions: false,
+            ..again
+        };
+        let kept = back.with(&rest);
+        assert_eq!(
+            kept,
+            words(&["--permission-mode", "plan", "--model", "opus"])
+        );
+        assert_eq!(passed(&kept), kept);
+        // However it was written; and what follows a `--` is not looked
+        // at.
+        assert_eq!(
+            passed(&words(&[
+                "--permission-mode=plan",
+                "--dangerously-skip-permissions",
+                "--",
+                "--permission-mode",
+                "x"
+            ])),
+            words(&[
+                "--dangerously-skip-permissions",
+                "--",
+                "--permission-mode",
+                "x"
+            ])
+        );
+        let untouched = words(&[
+            "--permission-mode",
+            "plan",
+            "--",
+            "--dangerously-skip-permissions",
+        ]);
+        assert_eq!(passed(&untouched), untouched);
     }
 
     #[test]

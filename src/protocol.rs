@@ -102,6 +102,13 @@ pub enum Frame {
     /// The session's process ended (agent to app).
     Exit {
         code: Option<u32>,
+        /// The agent was asked to end the session, and saw its program
+        /// out: nothing of it is left running. An agent that could not
+        /// (the program outlived being killed, as far as could be seen)
+        /// says so by this being false; and so, by saying nothing of it,
+        /// does an agent from before this was said, and one whose session
+        /// ended by itself.
+        seen_out: bool,
     },
     /// End the session (app to agent).
     Kill,
@@ -148,6 +155,13 @@ pub struct Welcome {
     /// This is the first connection the session has ever had: the app that
     /// made it is the one that started the program, just now.
     pub fresh: bool,
+    /// Asked to end the session, this agent sees its program out first,
+    /// killing one that will not go, and says the session is over only
+    /// once it has gone. An agent from before that was so says nothing
+    /// here, and is known by that: it asked the program to go and left at
+    /// once, so its word that a session is over is no word that the
+    /// program has ended.
+    pub sees_out: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -198,6 +212,7 @@ impl Frame {
                     "gap": w.gap,
                     "live_from": w.live_from,
                     "fresh": w.fresh,
+                    "sees_out": w.sees_out,
                 })),
             ),
             Frame::Output(data) => (b'O', data.clone()),
@@ -207,7 +222,9 @@ impl Frame {
                 b'E',
                 json(json!({ "seq": n.seq, "age_ms": n.age_ms, "payload": n.payload })),
             ),
-            Frame::Exit { code } => (b'X', json(json!({ "code": code }))),
+            Frame::Exit { code, seen_out } => {
+                (b'X', json(json!({ "code": code, "seen_out": seen_out })))
+            }
             Frame::Kill => (b'K', Vec::new()),
             Frame::Unknown(kind) => (*kind, Vec::new()),
             Frame::Error(message) => (b'!', message.clone().into_bytes()),
@@ -236,6 +253,7 @@ impl Frame {
                     gap: v.get("gap").and_then(Value::as_bool).unwrap_or(false),
                     live_from: number(&v, "live_from"),
                     fresh: v.get("fresh").and_then(Value::as_bool).unwrap_or(false),
+                    sees_out: v.get("sees_out").and_then(Value::as_bool).unwrap_or(false),
                 })
             }
             b'O' => Frame::Output(payload),
@@ -257,6 +275,7 @@ impl Frame {
                 let v = parse(&payload)?;
                 Frame::Exit {
                     code: v.get("code").and_then(Value::as_u64).map(|c| c as u32),
+                    seen_out: v.get("seen_out").and_then(Value::as_bool).unwrap_or(false),
                 }
             }
             b'K' => Frame::Kill,
@@ -1086,6 +1105,24 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
             slim.insert(name.into(), value);
         }
     }
+    // The model's whole window and the tokens in it now: the percentage
+    // above is of the auto-compact window, which is said nowhere, and with
+    // the tokens it gives that window away (see `cap`). Whole numbers
+    // within bounds, or not passed on.
+    for (name, path) in [
+        (
+            "context_size",
+            &["context_window", "context_window_size"][..],
+        ),
+        ("context_tokens", &["context_window", "total_input_tokens"]),
+    ] {
+        if let Some(tokens) = at(path)
+            .and_then(|v| v.as_f64())
+            .filter(|tokens| (0.0..=crate::cap::MOST as f64).contains(tokens))
+        {
+            slim.insert(name.into(), json!(tokens as u64));
+        }
+    }
     // The project the session belongs to: where it was started, or for a
     // session in a worktree, the directory the worktree was made in. As a
     // person would write it, so that it reads the same from any machine.
@@ -1515,10 +1552,13 @@ mod tests {
             gap: true,
             live_from: 120,
             fresh: true,
+            sees_out: true,
         }));
         // A kind of frame from a newer build is skipped, not an error; and
         // a welcome from an older one, which says nothing of whether the
-        // session is new, is taken as joining one already running.
+        // session is new, is taken as joining one already running. Nor
+        // does it say that it sees a program out, and it is taken as one
+        // that does not.
         let mut wire: &[u8] = &[b'Z', 0, 0, 0, 2, b'{', b'}', b'K', 0, 0, 0, 0];
         assert_eq!(Frame::read(&mut wire).unwrap(), Some(Frame::Unknown(b'Z')));
         assert_eq!(Frame::read(&mut wire).unwrap(), Some(Frame::Kill));
@@ -1532,6 +1572,7 @@ mod tests {
                 gap: false,
                 live_from: 9,
                 fresh: false,
+                sees_out: false,
             }))
         );
         round_trip(Frame::Output(vec![0, 27, b'[', 255, b'\n']));
@@ -1542,8 +1583,27 @@ mod tests {
             age_ms: 42_000,
             payload: r#"{"hook_event_name":"Stop"}"#.into(),
         }));
-        round_trip(Frame::Exit { code: Some(3) });
-        round_trip(Frame::Exit { code: None });
+        round_trip(Frame::Exit {
+            code: Some(3),
+            seen_out: false,
+        });
+        round_trip(Frame::Exit {
+            code: None,
+            seen_out: true,
+        });
+        // An agent from before it said whether it saw the program out
+        // says nothing of it, which is no.
+        let mut wire = vec![b'X'];
+        let old = br#"{"code":0}"#;
+        wire.extend((old.len() as u32).to_be_bytes());
+        wire.extend(old);
+        assert_eq!(
+            Frame::read(&mut wire.as_slice()).unwrap(),
+            Some(Frame::Exit {
+                code: Some(0),
+                seen_out: false,
+            })
+        );
         round_trip(Frame::Kill);
         round_trip(Frame::Error("no such session".into()));
     }
@@ -1852,6 +1912,7 @@ mod status_tests {
                 "hook_event_name": "StatusLine", "session_id": "abc", "session_name": "Fix it",
                 "model": "Fable 5.2", "effort": "high", "context": 5, "cost": 0.4122,
                 "cache_left": 600, "dir": "/w", "project": "/w", "billing": "plan",
+                "context_size": 1_000_000,
                 "limits": [{ "name": "seven_day", "used": 52.0, "resets_in": 16465 }],
             })
         );
@@ -1919,6 +1980,48 @@ mod status_tests {
             json!({ "hook_event_name": "StatusLine", "session_id": "abc", "model": "Fable 5.2" })
         );
         assert!(slim_status(b"not json", unasked).is_none());
+    }
+
+    #[test]
+    fn a_status_update_carries_the_window_and_the_tokens_in_it_within_bounds() {
+        let slim = |window: &str| -> Value {
+            let report = format!(r#"{{"session_id":"abc","context_window":{window}}}"#);
+            serde_json::from_str(&slim_status_at(report.as_bytes(), 0, Known::default()).unwrap())
+                .unwrap()
+        };
+        let both = slim(
+            r#"{"used_percentage":37,"context_window_size":1000000,"total_input_tokens":185000,
+                "total_output_tokens":4000}"#,
+        );
+        assert_eq!(
+            both,
+            json!({
+                "hook_event_name": "StatusLine", "session_id": "abc", "context": 37,
+                "context_size": 1_000_000, "context_tokens": 185_000,
+            })
+        );
+        // Before the first answer there are no tokens, and that is said.
+        assert_eq!(slim(r#"{"total_input_tokens":0}"#)["context_tokens"], 0);
+        // A figure with a fraction is cut to a whole number of tokens.
+        assert_eq!(
+            slim(r#"{"total_input_tokens":1200.9}"#)["context_tokens"],
+            1200
+        );
+        // What is no number of tokens, or is out of bounds, is left out
+        // rather than passed on or cut down to something believable.
+        for odd in [
+            r#"{"context_window_size":"1000000","total_input_tokens":null}"#,
+            r#"{"context_window_size":-200000,"total_input_tokens":-1}"#,
+            r#"{"context_window_size":1e300,"total_input_tokens":99999999999999999999}"#,
+            r#"{"context_window_size":[200000],"total_input_tokens":{"n":5}}"#,
+            r#"{"context_window_size":100000001,"total_input_tokens":true}"#,
+        ] {
+            let slim = slim(odd);
+            assert!(
+                slim.get("context_size").is_none() && slim.get("context_tokens").is_none(),
+                "{odd}: {slim}"
+            );
+        }
     }
 
     #[test]

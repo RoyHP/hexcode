@@ -21,6 +21,13 @@
 //! and those come and go at once, wherever they are. Only a window made
 //! taller or wider than a whole stretch (some two thousand points), or put
 //! on a screen with pixels of another size, scatters them all anew.
+//!
+//! What has fallen settles (`drift`): a thin line of it along the tops of
+//! the sessions' windows and the bottom of the app's, thicker after a
+//! storm, which a little plow then clears from the bottom (`plow`).
+
+pub mod drift;
+pub mod plow;
 
 use std::time::{Duration, Instant};
 

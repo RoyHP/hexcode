@@ -55,6 +55,75 @@ pub fn wait_for_children(limit: Duration) {
     }
 }
 
+/// The process groups a session's program may be in, noted before it is
+/// asked to go, and what is left in them since.
+///
+/// A session is started as one program, in a group of its own, and that
+/// program is what is waited for. It need not be the program that
+/// matters. Where a shell was started to find Claude Code and runs it as
+/// a job of its own (`claude` is a function there, or a trap keeps the
+/// shell from handing over to it), Claude Code is in another group, the
+/// one that has the terminal; and the shell is gone the moment it is hung
+/// up on, while Claude Code is still putting its work away or has no mind
+/// to go at all. So both groups are noted while the terminal can still
+/// say which one has it, and the program has gone when the one that was
+/// started has been waited for and nothing is left in either group.
+///
+/// A group once seen empty is never looked at or signalled again: its
+/// number is then free for the system to give to something else.
+#[derive(Debug, Default)]
+pub struct Groups {
+    left: Vec<i32>,
+}
+
+impl Groups {
+    /// The group the program that was started leads (its process id),
+    /// and the one that has the terminal. To be called while that program
+    /// has not been waited for, so that its id is still its own.
+    pub fn noted(leader: Option<i32>, front: Option<i32>) -> Self {
+        let mut left = Vec::new();
+        for group in [leader, front].into_iter().flatten() {
+            if group > 1 && !left.contains(&group) {
+                left.push(group);
+            }
+        }
+        Self { left }
+    }
+
+    /// Whether any process is left in them.
+    pub fn left(&mut self) -> bool {
+        self.left_by(reach)
+    }
+
+    /// Send a signal to each that has not been seen empty.
+    pub fn signal(&mut self, signal: i32) {
+        self.signal_by(signal, reach);
+    }
+
+    fn left_by(&mut self, reach: impl FnMut(i32, i32) -> bool) -> bool {
+        self.signal_by(0, reach);
+        !self.left.is_empty()
+    }
+
+    /// `reach` sends a signal to a group (or none, for 0) and says
+    /// whether anything was there for it.
+    fn signal_by(&mut self, signal: i32, mut reach: impl FnMut(i32, i32) -> bool) {
+        self.left.retain(|group| reach(*group, signal));
+    }
+}
+
+/// Send a signal to a process group, or only look for it with signal 0.
+/// Returns whether there was anything in the group.
+fn reach(group: i32, signal: i32) -> bool {
+    // SAFETY: a signal to a process group of a session this program
+    // started, which has not been seen empty since it was noted.
+    let sent = unsafe { libc::killpg(group, signal) } == 0;
+    // Not allowed is not the same as nothing there: it is what is said of
+    // a group in which only processes that have ended and not yet been
+    // waited for remain.
+    sent || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
 /// What to run inside a session.
 #[derive(Clone, Debug)]
 pub struct SpawnSpec {
@@ -110,6 +179,8 @@ pub struct Pty {
     /// Bytes queued for the child that it has not been handed yet.
     waiting: Arc<AtomicUsize>,
     output: Arc<Output>,
+    /// Where the program may be, noted when it was first asked to stop.
+    groups: Option<Groups>,
 }
 
 impl Pty {
@@ -236,6 +307,7 @@ impl Pty {
             input: Some(in_tx),
             waiting,
             output,
+            groups: None,
         })
     }
 
@@ -338,6 +410,46 @@ impl Pty {
         self.output.eof.load(Ordering::SeqCst)
     }
 
+    /// Ask the program to stop, as closing its session does, but leave
+    /// the session as it is: the program's going is then seen like any
+    /// other end. `hard` is for one that was asked and has not gone.
+    pub fn stop(&mut self, hard: bool) {
+        let Some(child) = self.child.as_mut() else {
+            return;
+        };
+        if self.groups.is_none() {
+            // Long gone: its process id may be someone else's by now.
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            // The same two groups that closing the session signals: the
+            // program's own, and that of whatever has the terminal just
+            // now. Noted before the first signal, which may take the
+            // program that was started away and leave the other running.
+            let group = child.process_id().and_then(|pid| i32::try_from(pid).ok());
+            let front = self
+                .master
+                .as_ref()
+                .and_then(|master| master.process_group_leader());
+            self.groups = Some(Groups::noted(group, front));
+        }
+        let signal = if hard { libc::SIGKILL } else { libc::SIGHUP };
+        if let Some(groups) = &mut self.groups {
+            groups.signal(signal);
+        }
+    }
+
+    /// Whether the program is still running: the one that was started has
+    /// not been seen to end, or something is left of what it ran (see
+    /// [`Groups`]) after it was asked to stop.
+    pub fn alive(&mut self) -> bool {
+        let started = self
+            .child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(None)));
+        started || self.groups.as_mut().is_some_and(Groups::left)
+    }
+
     /// The child's exit code, waiting briefly for it to become available.
     /// `None` if the child is somehow still running.
     pub fn exit_code(&mut self, patience: Duration) -> Option<u32> {
@@ -367,6 +479,7 @@ impl Drop for Pty {
             .master
             .as_ref()
             .and_then(|master| master.process_group_leader());
+        let noted = self.groups.take();
         // Closing the input queue ends the writer thread.
         self.input = None;
         self.master = None;
@@ -378,37 +491,42 @@ impl Drop for Pty {
             REAPING.fetch_add(1, Ordering::SeqCst);
             let reap = move || {
                 let _done = Reaped;
-                // Long gone (its tile was left on screen to be read): its
-                // process id may be someone else's by now.
-                if matches!(child.try_wait(), Ok(Some(_))) {
+                let mut ended = matches!(child.try_wait(), Ok(Some(_)));
+                let mut groups = match noted {
+                    // Asked to stop before this: what was noted then.
+                    Some(groups) => groups,
+                    // Long gone (its tile was left on screen to be read):
+                    // its process id may be someone else's by now.
+                    None if ended => return,
+                    // The child leads a process group of its own (it was
+                    // started in a new session), so the group is its id.
+                    None => Groups::noted(
+                        child.process_id().and_then(|pid| i32::try_from(pid).ok()),
+                        front,
+                    ),
+                };
+                groups.signal(libc::SIGHUP);
+                // Gone when the program that was started has been waited
+                // for and nothing is left of what it ran.
+                let mut gone_by = |deadline: Instant, groups: &mut Groups, ended: &mut bool| loop {
+                    *ended = *ended || !matches!(child.try_wait(), Ok(None));
+                    if *ended && !groups.left() {
+                        return true;
+                    }
+                    if Instant::now() >= deadline {
+                        return false;
+                    }
+                    thread::sleep(Duration::from_millis(25));
+                };
+                if gone_by(Instant::now() + CLOSE_GRACE, &mut groups, &mut ended) {
                     return;
                 }
-                // The child leads a process group of its own (it was
-                // started in a new session), so the group is its id.
-                let group = child.process_id().and_then(|pid| i32::try_from(pid).ok());
-                let signal = |signal: i32| {
-                    for group in [group, front.filter(|f| Some(*f) != group)] {
-                        if let Some(group) = group.filter(|g| *g > 1) {
-                            // SAFETY: a signal to a process group that
-                            // belongs to the session we started.
-                            unsafe { libc::killpg(group, signal) };
-                        }
-                    }
-                };
-                signal(libc::SIGHUP);
-                let deadline = Instant::now() + CLOSE_GRACE;
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => return,
-                        Ok(None) if Instant::now() < deadline => {
-                            thread::sleep(Duration::from_millis(25));
-                        }
-                        _ => break,
-                    }
+                groups.signal(libc::SIGKILL);
+                gone_by(Instant::now() + CLOSE_GRACE, &mut groups, &mut ended);
+                if !ended {
+                    let _ = child.kill();
+                    let _ = child.wait();
                 }
-                signal(libc::SIGKILL);
-                let _ = child.kill();
-                let _ = child.wait();
             };
             if thread::Builder::new()
                 .name("pty-reap".into())
@@ -419,5 +537,99 @@ impl Drop for Pty {
                 log::warn!("could not start a thread to reap a child process");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn a_program_has_gone_when_nothing_is_left_in_the_groups_noted_of_it() {
+        // Two groups: the shell that was started (41) and the program it
+        // runs as a job (57). What is there to be reached is said by a
+        // stand-in for the system.
+        let mut there = vec![41, 57];
+        let mut sent: Vec<(i32, i32)> = Vec::new();
+        let mut groups = Groups::noted(Some(41), Some(57));
+        groups.signal_by(libc::SIGHUP, |group, signal| {
+            sent.push((group, signal));
+            there.contains(&group)
+        });
+        assert_eq!(sent, [(41, libc::SIGHUP), (57, libc::SIGHUP)]);
+        // The shell goes at once; the program is still there, and so the
+        // session's program has not gone.
+        there.retain(|group| *group != 41);
+        assert!(groups.left_by(|group, _| there.contains(&group)));
+        // Made to go, only what is left is signalled: the shell's number
+        // may be something else's by now, and even if something answers
+        // to it again it is not touched.
+        there.push(41);
+        sent.clear();
+        groups.signal_by(libc::SIGKILL, |group, signal| {
+            sent.push((group, signal));
+            there.contains(&group)
+        });
+        assert_eq!(sent, [(57, libc::SIGKILL)]);
+        there.retain(|group| *group != 57);
+        assert!(!groups.left_by(|group, _| there.contains(&group)));
+        // And from then on nothing is looked for or signalled at all.
+        groups.signal_by(libc::SIGKILL, |_, _| {
+            panic!("a group seen empty was signalled")
+        });
+        assert!(!groups.left_by(|_, _| panic!("a group seen empty was looked for")));
+
+        // One group noted twice is one group; none, and the two numbers
+        // that are never a session's, are nothing to wait for.
+        assert_eq!(Groups::noted(Some(41), Some(41)).left, [41]);
+        assert!(!Groups::noted(None, None).left());
+        assert!(!Groups::noted(Some(0), Some(1)).left());
+    }
+
+    #[test]
+    fn real_programs_are_seen_to_go_and_one_that_ignores_the_hangup_is_seen_to_stay() {
+        // Each in a group of its own, as a session's program is.
+        let start = |script: &str| {
+            Command::new("/bin/sh")
+                .args(["-c", script])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .unwrap()
+        };
+        let within = |groups: &mut Groups, limit: Duration, left: bool| {
+            let deadline = Instant::now() + limit;
+            while groups.left() != left {
+                if Instant::now() > deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            true
+        };
+        // One that goes when hung up on. It is still there (as what is
+        // left of a process not yet waited for) until it is waited for.
+        let mut meek = start("exec /bin/sleep 60");
+        let mut groups = Groups::noted(i32::try_from(meek.id()).ok(), None);
+        assert!(groups.left());
+        groups.signal(libc::SIGHUP);
+        meek.wait().unwrap();
+        assert!(within(&mut groups, Duration::from_secs(5), false));
+
+        // A shell that goes at once, leaving in its group a program that
+        // ignores the hangup: waiting for the shell says nothing of it.
+        let mut shell = start("trap '' HUP; /bin/sleep 60 & exit 0");
+        let mut groups = Groups::noted(i32::try_from(shell.id()).ok(), None);
+        shell.wait().unwrap();
+        assert!(groups.left());
+        groups.signal(libc::SIGHUP);
+        assert!(!within(&mut groups, Duration::from_millis(300), false));
+        // It cannot ignore being killed.
+        groups.signal(libc::SIGKILL);
+        assert!(within(&mut groups, Duration::from_secs(5), false));
     }
 }

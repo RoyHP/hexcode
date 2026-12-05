@@ -23,6 +23,7 @@ use serde_json::Value;
 
 use crate::{
     billing::{Auth, Report},
+    cap::{self, Share},
     protocol,
     pty::Waker,
     session::SessionId,
@@ -65,6 +66,14 @@ pub struct StatusInfo {
     pub effort: Option<String>,
     /// Share of the context window in use, in percent.
     pub context: Option<u8>,
+    /// The same share as exactly as it was given, the model's whole
+    /// window in tokens, and the tokens in it now: together they give the
+    /// auto-compact window away (see `cap`). A helper from before these
+    /// were passed on, as a session on another Mac may still have, sends
+    /// none of the last two.
+    pub share: Option<Share>,
+    pub window: Option<u64>,
+    pub tokens: Option<u64>,
     /// Estimated cost so far, in cents.
     pub cost_cents: Option<u64>,
     /// The conversation's name: generated, or set with /rename.
@@ -156,10 +165,20 @@ impl StatusInfo {
     fn from_json(payload: &Value) -> Self {
         let text = |name: &str| payload.get(name).and_then(Value::as_str).map(str::to_owned);
         let number = |name: &str| payload.get(name).and_then(Value::as_f64);
+        let tokens = |name: &str| {
+            number(name)
+                .filter(|tokens| (0.0..=cap::MOST as f64).contains(tokens))
+                .map(|tokens| tokens as u64)
+        };
         Self {
             model: text("model"),
             effort: text("effort"),
             context: number("context").map(|v| v.clamp(0.0, 100.0).round() as u8),
+            share: number("context").and_then(Share::read),
+            // From another program, and for a remote session from another
+            // machine: a figure out of bounds is no figure.
+            window: tokens("context_size"),
+            tokens: tokens("context_tokens"),
             cost_cents: number("cost").map(|v| (v.max(0.0) * 100.0).round() as u64),
             name: text("session_name").filter(|n| !n.trim().is_empty()),
             cache_left: number("cache_left")
@@ -496,6 +515,9 @@ mod tests {
                 model: Some("Fable 5.2".into()),
                 effort: Some("high".into()),
                 context: Some(5),
+                share: Share::read(5.4),
+                window: None,
+                tokens: None,
                 cost_cents: Some(41),
                 name: Some("Fix it".into()),
                 cache_left: Some(3000),
@@ -519,6 +541,42 @@ mod tests {
                 ],
             })
         );
+    }
+
+    #[test]
+    fn the_window_and_its_tokens_are_read_within_bounds_or_not_at_all() {
+        let status = |fields: &str| -> StatusInfo {
+            let msg = format!(r#"{{"hook_event_name":"StatusLine"{fields}}}"#);
+            HookEvent::from_payload(1, msg.as_bytes())
+                .unwrap()
+                .status
+                .unwrap()
+        };
+        let read = status(r#","context":37,"context_size":1000000,"context_tokens":185000"#);
+        assert_eq!(
+            (read.context, read.share, read.window, read.tokens),
+            (Some(37), Share::read(37.0), Some(1_000_000), Some(185_000))
+        );
+        // A helper from before these were passed on: the share alone.
+        let old = status(r#","context":37"#);
+        assert_eq!(
+            (old.context, old.window, old.tokens),
+            (Some(37), None, None)
+        );
+        // Out of bounds, or no number: not there, whatever else is.
+        for odd in [
+            r#","context_size":-1,"context_tokens":-5"#,
+            r#","context_size":1e300,"context_tokens":100000001"#,
+            r#","context_size":"200000","context_tokens":[1]"#,
+            r#","context_size":null,"context_tokens":true"#,
+        ] {
+            let read = status(odd);
+            assert_eq!((read.window, read.tokens), (None, None), "{odd}");
+        }
+        // A share that is out of bounds is shown as the nearest that is
+        // not, as it always was, and nothing is worked out from it.
+        let over = status(r#","context":140"#);
+        assert_eq!((over.context, over.share), (Some(100), None));
     }
 
     #[test]

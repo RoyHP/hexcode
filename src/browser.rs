@@ -68,6 +68,14 @@ pub enum Action {
         machine: Option<Machine>,
         id: String,
     },
+    /// Show the conversation's options before anything is done with it:
+    /// to resume it with, or, if a session has it open, that session's.
+    Options {
+        machine: Option<Machine>,
+        dir: String,
+        id: String,
+        title: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,9 +85,15 @@ enum Item {
     Place(usize),
     /// A row of the list, counted from its top (not from what is shown).
     Row(usize),
+    /// The marker at the end of a conversation's row that leads to its
+    /// options. It is clicked, and no stop of its own for the arrows.
+    Options(usize),
     New,
     Up,
 }
+
+/// The marker at the end of a conversation's row.
+const OPTIONS_MARK: &str = "options";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum List {
@@ -109,6 +123,9 @@ pub struct Browser {
     hover: Option<Item>,
     /// The first row of the list shown.
     top: usize,
+    /// Why what was last asked for was not done, said over the list
+    /// until the next key or click.
+    said: Option<String>,
     hits: Vec<Hit>,
 }
 
@@ -230,8 +247,15 @@ impl Browser {
             focus: Item::Search,
             hover: None,
             top: 0,
+            said: None,
             hits: Vec::new(),
         }
+    }
+
+    /// Say over the list why what was just asked for was not done. It
+    /// stays until the next key or click.
+    pub fn say(&mut self, why: &str) {
+        self.said = Some(why.to_owned());
     }
 
     /// Take the answer to a query, if it is still the one being shown.
@@ -339,6 +363,32 @@ impl Browser {
                     List::Waiting | List::Failed(_) => Action::None,
                 }
             }
+            Item::Options(row) => {
+                let Some(&at) = self.listed().get(row) else {
+                    return Action::None;
+                };
+                match &self.list {
+                    List::Conversations(list) => Action::Options {
+                        machine: self.query.machine.clone(),
+                        dir: list[at].dir.clone(),
+                        id: list[at].id.clone(),
+                        title: list[at].title.clone(),
+                    },
+                    // A project has none: it is opened, as ever.
+                    List::Projects(_) => self.activate(Item::Row(row)),
+                    List::Waiting | List::Failed(_) => Action::None,
+                }
+            }
+        }
+    }
+
+    /// The row Enter would take: the one with the focus, or from the
+    /// search field the first match.
+    fn chosen(&self) -> Option<usize> {
+        match self.focus {
+            Item::Search => Some(0),
+            Item::Row(row) => Some(row),
+            _ => None,
         }
     }
 
@@ -388,6 +438,7 @@ impl Browser {
         if input.action == KeyAction::Release {
             return Action::None;
         }
+        self.said = None;
         let ctrl = input.mods.contains(Mods::CTRL);
         // A key held down types and moves again and again, but chooses
         // only once: its repeats must not act on a list that has changed
@@ -403,6 +454,12 @@ impl Browser {
             Key::Escape => return Action::Close,
             Key::Enter | Key::NumpadEnter | Key::Tab if !fresh => {}
             Key::Space if !fresh && self.focus != Item::Search => {}
+            // With Cmd, the conversation's options come first.
+            Key::Enter | Key::NumpadEnter
+                if input.mods.contains(Mods::SUPER) && self.chosen().is_some() =>
+            {
+                return self.activate(Item::Options(self.chosen().unwrap_or(0)));
+            }
             Key::Enter | Key::NumpadEnter => {
                 return match self.focus {
                     // From the search field, Enter takes the first match.
@@ -465,6 +522,7 @@ impl Browser {
     }
 
     pub fn click(&mut self, col: u16, row: u16) -> Action {
+        self.said = None;
         match self.item_at(col, row) {
             Some(item) => self.activate(item),
             None => Action::None,
@@ -508,6 +566,9 @@ impl Browser {
             "browsing {place}: {}",
             self.query.project.as_deref().unwrap_or("projects")
         )];
+        if let Some(why) = &self.said {
+            lines.push(format!("  said: {why}"));
+        }
         let listed = self.listed();
         match &self.list {
             List::Waiting => lines.push("  reading".to_owned()),
@@ -648,7 +709,10 @@ impl Browser {
                 Some(("no past conversations in this project".to_owned(), DIM))
             }
             _ if listed.is_empty() => Some(("nothing matches".to_owned(), DIM)),
-            _ => None,
+            _ => self
+                .said
+                .as_ref()
+                .map(|why| (shorten(why, usize::from(right) - 8), WARN)),
         };
         if let Some((text, color)) = note {
             let mut row = Vec::new();
@@ -667,12 +731,23 @@ impl Browser {
             );
             rows.push(row);
         }
+        // A conversation's row ends with a marker that leads to its
+        // options, in a column of its own past the ages. It is shown on
+        // the row Enter would take and on the one pointed at, so the list
+        // is not a column of the same word.
+        let marked = matches!(self.list, List::Conversations(_));
+        let edge = if marked {
+            right - cells_of(OPTIONS_MARK) - 2
+        } else {
+            right
+        };
         for (place, &at) in listed.iter().enumerate().skip(top).take(VISIBLE) {
             let item = Item::Row(place);
+            let options = Item::Options(place);
             let mut row = Vec::new();
             // From the right: how long ago, then what else there is to
             // say; the title has the rest.
-            let mut end = right - 1;
+            let mut end = edge - 1;
             let (title, when, tags): (&str, u64, Vec<(String, [u8; 3])>) = match &self.list {
                 List::Projects(list) => (&list[at].dir, list[at].modified, Vec::new()),
                 List::Conversations(list) => {
@@ -692,7 +767,7 @@ impl Browser {
             end -= cells_of(&when);
             put(&mut row, end, &when, DIM, 0);
             // Ages line up in a column of their own.
-            end = right - 7;
+            end = edge - 7;
             for (tag, color) in tags {
                 end -= cells_of(&tag);
                 put(&mut row, end, &tag, color, 0);
@@ -700,7 +775,21 @@ impl Browser {
             }
             let room = usize::from(end.saturating_sub(5));
             put(&mut row, 4, &shorten(title, room), FG, 0);
-            if let Some(bg) = face(item) {
+            let pointed = self.hover == Some(options);
+            if marked {
+                if pointed || self.hover == Some(item) || self.chosen() == Some(place) {
+                    let color = if pointed { FG } else { DIM };
+                    put(&mut row, edge + 1, OPTIONS_MARK, color, 0);
+                }
+                // Before the row's own: where they overlap, it is the
+                // marker that is clicked.
+                hits.push(Hit {
+                    row: rows.len() as u16,
+                    cols: edge..right,
+                    item: options,
+                });
+            }
+            if let Some(bg) = face(item).or(pointed.then_some(HOVER_BG)) {
                 band(&mut row, 2, right, bg);
             }
             hits.push(Hit {
@@ -749,7 +838,9 @@ impl Browser {
         }
         let mut row = Vec::new();
         let help = match (&self.query.project, self.machines.is_empty()) {
-            (Some(_), _) => "type to search · ↑↓ move · enter resume · ⌫ all projects · esc close",
+            (Some(_), _) => {
+                "type to search · ↑↓ move · enter resume · ⌘enter options · ⌫ all projects · esc close"
+            }
             (None, true) => "type to search · ↑↓ move · enter open · esc close",
             (None, false) => {
                 "type to search · ↑↓ move · enter open · tab other machines · esc close"
@@ -900,6 +991,128 @@ mod tests {
         assert!(
             other.contains("fix") && !other.contains("open"),
             "{other:?}"
+        );
+    }
+
+    #[test]
+    fn why_nothing_was_done_is_said_over_the_list_until_the_next_key() {
+        let mut browser = browser();
+        let rows = browser.rows();
+        browser.say("its session is being restarted");
+        let lines = text_of(&browser.frame());
+        let said = lines
+            .iter()
+            .position(|l| l.contains("its session is being restarted"))
+            .expect("said");
+        // Over the list, which is all still there under it.
+        let first = lines.iter().position(|l| l.contains("Fix the login bug"));
+        assert_eq!(first, Some(said + 1), "{lines:?}");
+        assert_eq!(browser.rows(), rows + 1);
+        // Letting the key go that asked changes nothing; the next one
+        // pressed takes it away.
+        browser.key(&KeyInput {
+            action: KeyAction::Release,
+            ..press(Key::Enter)
+        });
+        assert!(text_of(&browser.frame()).join("\n").contains("restarted"));
+        browser.key(&press(Key::ArrowDown));
+        assert!(!text_of(&browser.frame()).join("\n").contains("restarted"));
+        assert_eq!(browser.rows(), rows);
+    }
+
+    #[test]
+    fn a_conversations_options_are_a_key_or_a_click_away_and_enter_is_as_it_was() {
+        let mut browser = browser();
+        let with_cmd = |key: Key| KeyInput {
+            mods: Mods::SUPER,
+            ..press(key)
+        };
+        let options = |id: &str, title: &str| Action::Options {
+            machine: None,
+            dir: "~/work/app".into(),
+            id: id.into(),
+            title: title.into(),
+        };
+        // From the search field it is the first match, as with Enter,
+        // which still resumes it with no more asked.
+        assert_eq!(
+            browser.key(&with_cmd(Key::Enter)),
+            options("a", "Fix the login bug")
+        );
+        assert!(matches!(
+            browser.key(&press(Key::Enter)),
+            Action::Resume { id, .. } if id == "a"
+        ));
+        // The key held down asks once.
+        let held = KeyInput {
+            action: KeyAction::Repeat,
+            ..with_cmd(Key::Enter)
+        };
+        assert_eq!(browser.key(&held), Action::None);
+        // One that a session has open: Enter goes to it, and the same key
+        // leads to options (that session's, which is for the app to see).
+        browser.key(&press(Key::ArrowDown));
+        browser.key(&press(Key::ArrowDown));
+        assert_eq!(
+            browser.key(&with_cmd(Key::Enter)),
+            options("b", "Add tests")
+        );
+        assert!(matches!(
+            browser.key(&press(Key::Enter)),
+            Action::Jump { .. }
+        ));
+        // The row Enter would take ends with the marker; the others do
+        // not, until they are pointed at.
+        let lines = text_of(&browser.frame());
+        let row_of = |lines: &[String], title: &str| -> usize {
+            lines.iter().position(|l| l.contains(title)).unwrap()
+        };
+        let (open, first) = (row_of(&lines, "Add tests"), row_of(&lines, "Fix the login"));
+        assert!(lines[open].trim_end().ends_with("options"), "{lines:?}");
+        assert!(!lines[first].contains("options"), "{lines:?}");
+        assert!(browser.hover(Some((10, first as u16))));
+        let lines = text_of(&browser.frame());
+        assert!(lines[first].trim_end().ends_with("options"), "{lines:?}");
+        // Ages keep their column whichever rows are marked.
+        let age = |line: &str| line.find(" ago").or_else(|| line.find("now"));
+        assert!(lines.iter().any(|l| l.contains("⌘enter options")));
+        assert_eq!(
+            age(&lines[open]).map(|at| lines[open][..at].chars().count()),
+            age(&lines[first]).map(|at| lines[first][..at].chars().count()),
+            "{lines:?}"
+        );
+        // A click on the marker is for the options; one anywhere else on
+        // the row is the row's, as it was.
+        let mark = COLS - 2 - 4;
+        assert_eq!(
+            browser.click(mark, first as u16),
+            options("a", "Fix the login bug")
+        );
+        assert!(matches!(
+            browser.click(10, first as u16),
+            Action::Resume { id, .. } if id == "a"
+        ));
+        // Every cell is on the panel, and no two in one place.
+        browser.hover(Some((mark, open as u16)));
+        assert!(browser.frame().changed.iter().all(|(_, cells)| {
+            cells.iter().all(|c| c.x < COLS) && cells.windows(2).all(|pair| pair[0].x != pair[1].x)
+        }));
+        // A project has no options: the key opens it, as Enter does.
+        let query = here(None);
+        let mut browser = Browser::new(Vec::new(), Vec::new(), 10_000, query.clone());
+        let projects = vec![Project {
+            dir: "~/work/app".into(),
+            modified: 9_000,
+        }];
+        browser.set(&query, Ok(Reply::Projects(projects)));
+        assert!(
+            !text_of(&browser.frame())
+                .iter()
+                .any(|l| l.contains("options"))
+        );
+        assert_eq!(
+            browser.key(&with_cmd(Key::Enter)),
+            Action::Load(here(Some("~/work/app")))
         );
     }
 
