@@ -233,25 +233,41 @@ fn output_within(command: Command, limit: Duration) -> Result<std::process::Outp
 }
 
 /// The same, with something for the command to read.
-fn output_fed(mut command: Command, input: Stdio, limit: Duration) -> Result<std::process::Output> {
+fn output_fed(command: Command, input: Stdio, limit: Duration) -> Result<std::process::Output> {
+    output_most(command, input, limit, u64::MAX)
+}
+
+/// The same, keeping no more than `most` bytes of what the command
+/// prints, on either of its outputs: what comes after is read and let go,
+/// so that the command is not held up and nothing here grows with it.
+fn output_most(
+    mut command: Command,
+    input: Stdio,
+    limit: Duration,
+    most: u64,
+) -> Result<std::process::Output> {
     let mut child = command
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .context("run ssh")?;
-    fn drain(pipe: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+    fn drain(pipe: Option<impl Read + Send + 'static>, most: u64) -> mpsc::Receiver<Vec<u8>> {
         let (done, all) = mpsc::channel();
         thread::spawn(move || {
             let mut text = Vec::new();
             if let Some(mut pipe) = pipe {
-                let _ = pipe.read_to_end(&mut text);
+                let _ = (&mut pipe).take(most).read_to_end(&mut text);
+                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             }
             let _ = done.send(text);
         });
         all
     }
-    let (stdout, stderr) = (drain(child.stdout.take()), drain(child.stderr.take()));
+    let (stdout, stderr) = (
+        drain(child.stdout.take(), most),
+        drain(child.stderr.take(), most),
+    );
     let began = Instant::now();
     let status = loop {
         match child.try_wait().context("wait for ssh")? {
@@ -475,6 +491,37 @@ fn install_slot(host: &str) -> InstallSlot {
     slot
 }
 
+/// What is run on a machine to take the agent in: it reads the program
+/// from its input, `size` bytes of it, and puts it at `name` (shell text
+/// that names the build, see `remote_agent`).
+///
+/// The build is then also put where a session's own process runs from and
+/// where a command on the machine finds the agent, at the path that is the
+/// same for every build (`hexcode-agent`, see `settled_exe` in the agent):
+/// so that a machine brought up to date from here has the new agent there
+/// at once, and not only after the app next starts a session on it. As a
+/// file of its own put in place whole, never the old one written over:
+/// sessions running under that go on undisturbed. If it cannot be put
+/// there the install has still succeeded; the next session started puts
+/// it there as before.
+fn install_script(size: usize, name: &str) -> String {
+    format!(
+        "d=\"$HOME/.local/share/hexcode\"; t=\"$d/.upload.$$\"; \
+         st=\"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}\"; mkdir -p \"$d\" && cat > \"$t\" || \
+         {{ echo 'could not write the upload' >&2; rm -f \"$t\"; exit 1; }}; \
+         [ \"$(wc -c < \"$t\" | tr -d ' ')\" = {size} ] || \
+         {{ echo 'the upload was cut short' >&2; rm -f \"$t\"; exit 1; }}; \
+         chmod 755 \"$t\" && mv -f \"$t\" {name}; s=$?; rm -f \"$t\"; \
+         [ $s = 0 ] && {{ cmp -s {name} \"$d/hexcode-agent\" || \
+         {{ u=\"$d/.upload.settled.$$\"; cp {name} \"$u\" && chmod 755 \"$u\" && \
+         mv -f \"$u\" \"$d/hexcode-agent\"; rm -f \"$u\"; }}; }} 2>/dev/null; \
+         find \"$d\" -name '.upload.*' -mmin +60 -delete; \
+         [ $s = 0 ] && find \"$d\" -name 'hexcode-agent-*' -mtime +7 | while read -r f; do \
+         {{ cat \"$st\"/*.settings.json \"$st\"/*.plist; ls -l \"$st\"; }} 2>/dev/null \
+         | grep -qF \"$(basename \"$f\")\" || rm -f \"$f\"; done; exit $s"
+    )
+}
+
 /// Copy the agent to a machine that does not have this build of it.
 ///
 /// The upload goes to a name of its own and is moved into place only if it
@@ -504,18 +551,7 @@ fn install_agent(ssh: &Path, host: &str, cancel: Option<&AtomicBool>) -> Result<
     }
     let size = agent.bytes.len();
     let name = remote_agent()?;
-    let script = format!(
-        "d=\"$HOME/.local/share/hexcode\"; t=\"$d/.upload.$$\"; \
-         st=\"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}\"; mkdir -p \"$d\" && cat > \"$t\" || \
-         {{ echo 'could not write the upload' >&2; rm -f \"$t\"; exit 1; }}; \
-         [ \"$(wc -c < \"$t\" | tr -d ' ')\" = {size} ] || \
-         {{ echo 'the upload was cut short' >&2; rm -f \"$t\"; exit 1; }}; \
-         chmod 755 \"$t\" && mv -f \"$t\" {name}; s=$?; rm -f \"$t\"; \
-         find \"$d\" -name '.upload.*' -mmin +60 -delete; \
-         [ $s = 0 ] && find \"$d\" -name 'hexcode-agent-*' -mtime +7 | while read -r f; do \
-         {{ cat \"$st\"/*.settings.json \"$st\"/*.plist; ls -l \"$st\"; }} 2>/dev/null \
-         | grep -qF \"$(basename \"$f\")\" || rm -f \"$f\"; done; exit $s"
-    );
+    let script = install_script(size, &name);
     let mut child = remote_sh(ssh, host, &script)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -830,6 +866,220 @@ pub fn list_conversations(
     let output = history_reply(ssh, host, project)?;
     history::conversations_from_json(last_line(&output))
         .ok_or_else(|| anyhow!("unexpected reply from {host}"))
+}
+
+/// How long a machine is given to say which sessions were started on it,
+/// from the moment ssh is run. (Of that, ssh itself gives a machine that
+/// does not answer eight seconds.)
+const ADOPT_DEADLINE: Duration = Duration::from_secs(20);
+/// The most that is read of what it says: several times what the most
+/// sessions a machine may have started come to.
+const ADOPT_MOST: u64 = 64 * 1024;
+
+/// A session that was started on another machine by a command there (see
+/// `lateral` in the agent), as that machine describes it. All of it is
+/// text from another machine: it is read here into what a session
+/// remembered from an earlier run would hold, and is shown and used as
+/// that is, no further.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adopted {
+    /// The agent's name for it.
+    pub id: String,
+    pub dir: String,
+    /// What Claude Code was started with, less what named the
+    /// conversation it was given: that is `claude_session`.
+    pub args: Vec<String>,
+    pub name: Option<String>,
+    pub claude_session: Option<String>,
+}
+
+impl Adopted {
+    /// The most sessions one answer is read for, and the most of one
+    /// machine's the app holds at a time: as many as a machine starts this
+    /// way (see `MOST` in the agent).
+    pub const MOST: usize = 12;
+
+    /// Read what a machine said. `None` if it is not an answer at all;
+    /// a session in it that cannot be made out is left out.
+    fn list(text: &[u8]) -> Option<Vec<Self>> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        Some(
+            v.get("sessions")?
+                .as_array()?
+                .iter()
+                .filter_map(Self::read)
+                .take(Self::MOST)
+                .collect(),
+        )
+    }
+
+    /// One session of an answer, if all of it is what the agent's own
+    /// `start` would have made: a name that is a session's, a folder
+    /// that can be shown, and arguments of exactly the few kinds such a
+    /// session is given, each with a value that passes for it, with
+    /// remote control and skipping permission prompts both there (see
+    /// `protocol::AskedArgs`). Anything else (another option, a word
+    /// standing by itself, a value that does not pass) and the session is
+    /// not taken: none of what it says is kept, to be shown or to be
+    /// given to Claude Code at a later start.
+    fn read(v: &Value) -> Option<Self> {
+        let text = |name: &str| v.get(name).and_then(Value::as_str);
+        let id = text("id").filter(|id| protocol::session_id_ok(id))?;
+        let dir = text("dir").filter(|dir| protocol::folder_ok(dir))?;
+        let given: Vec<String> = v
+            .get("args")?
+            .as_array()?
+            .iter()
+            .map(|word| word.as_str().map(str::to_owned))
+            .collect::<Option<_>>()?;
+        let mut args = protocol::AskedArgs::exactly(&given)?;
+        // The id a new conversation was given is the conversation, and
+        // is not for a later start of the session to be given again.
+        let given_id = args.session_id.take();
+        Some(Self {
+            id: id.to_owned(),
+            dir: dir.to_owned(),
+            claude_session: text("claude_session")
+                .filter(|id| history::valid_id(id))
+                .map(str::to_owned)
+                .or(given_id)
+                .or_else(|| args.resume.clone()),
+            args: args.words(),
+            name: text("name")
+                .map(protocol::one_line)
+                .filter(|name| !name.is_empty()),
+        })
+    }
+}
+
+/// What is run on a machine to ask which sessions were started on it that
+/// are this copy of the app's to show. This build's agent if the machine
+/// has it, or else the copy sessions run under, whichever build that is;
+/// a machine with neither has no such session. Nothing is ever sent to
+/// the machine for this.
+fn adopt_script(version: &str, app: &str) -> String {
+    format!(
+        "d=\"$HOME/.local/share/hexcode\"; f=\"$d/hexcode-agent-{version}\"; \
+         [ -x \"$f\" ] || f=\"$d/hexcode-agent\"; [ -x \"$f\" ] || exit 0; \
+         exec \"$f\" adopt --by {app}"
+    )
+}
+
+/// Ask a machine for the sessions started on it by a command there that
+/// no copy of the app has taken, or that this copy (`app`, see
+/// [`app_id`]) took before: they are this copy's from now on. One ssh
+/// connection that asks for nothing (no password, no upload), given up
+/// after [`ADOPT_DEADLINE`]. A machine whose agent is from before this
+/// could be asked has none.
+pub fn adoptable(ssh: &Path, host: &str, app: &str) -> Result<Vec<Adopted>> {
+    // Both are put in a command line.
+    let version = local_agent()?.version.clone();
+    if !protocol::session_id_ok(app) || !protocol::session_id_ok(&version) {
+        bail!("not a name to ask a machine by");
+    }
+    let output = output_most(
+        remote_sh(ssh, host, &adopt_script(&version, app)),
+        Stdio::null(),
+        ADOPT_DEADLINE,
+        ADOPT_MOST,
+    )?;
+    match output.status.code() {
+        // An answer that fills what is read of one was cut, and is none.
+        Some(0) if output.stdout.len() as u64 >= ADOPT_MOST => {
+            bail!("{host} said more than an answer can be")
+        }
+        Some(0) => {
+            let said = last_line(&output.stdout);
+            if said.is_empty() {
+                return Ok(Vec::new());
+            }
+            Adopted::list(said).ok_or_else(|| anyhow!("unexpected reply from {host}"))
+        }
+        // The agent there does not know the question.
+        Some(2) => Ok(Vec::new()),
+        code => bail!(
+            "{}",
+            explain(
+                &String::from_utf8_lossy(&output.stderr),
+                host,
+                code == Some(255)
+            )
+        ),
+    }
+}
+
+/// This copy of the app's own name, by which the sessions it has taken
+/// on other machines are kept its (see [`adoptable`]): made once, and
+/// kept in `dir`, where the app keeps what it remembers. `None` if it
+/// cannot be kept: a name that is another one next time would take
+/// nothing back.
+pub fn app_id(dir: &Path) -> Option<String> {
+    let file = dir.join("app-id");
+    let kept = |file: &Path| {
+        std::fs::read_to_string(file)
+            .ok()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| protocol::session_id_ok(id))
+    };
+    if let Some(id) = kept(&file) {
+        return Some(id);
+    }
+    let id = new_session_id();
+    let partial = dir.join(format!("app-id.{}.tmp", std::process::id()));
+    let written = std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(&partial, &id))
+        .and_then(|()| std::fs::rename(&partial, &file));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    // What is there now, whoever put it there.
+    kept(&file)
+}
+
+/// Which of the sessions the app holds it took in from other machines
+/// (see [`adoptable`]), as it keeps note of them in `dir` beside what it
+/// remembers: each by its machine's address and its name there. Only for
+/// counting them: nothing is done to a session for being in here.
+pub fn taken_in(dir: &Path) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read(dir.join(TAKEN_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(Value::Array(list)) = serde_json::from_slice(&text) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|one| {
+            let text = |name: &str| one.get(name).and_then(Value::as_str);
+            let id = text("id").filter(|id| protocol::session_id_ok(id))?;
+            Some((text("host")?.to_owned(), id.to_owned()))
+        })
+        .take(4096)
+        .collect()
+}
+
+/// Keep that note.
+pub fn keep_taken_in(dir: &Path, list: &[(String, String)]) {
+    let text = Value::Array(
+        list.iter()
+            .map(|(host, id)| json!({ "host": host, "id": id }))
+            .collect(),
+    )
+    .to_string();
+    let partial = dir.join(format!("{TAKEN_FILE}.{}.tmp", std::process::id()));
+    if std::fs::write(&partial, text)
+        .and_then(|()| std::fs::rename(&partial, dir.join(TAKEN_FILE)))
+        .is_err()
+    {
+        let _ = std::fs::remove_file(&partial);
+    }
+}
+
+const TAKEN_FILE: &str = "adopted.json";
+
+/// The sessions that are being ended, or are to be at the next launch, as
+/// `file` has them: each by its machine's address and its name there.
+pub fn being_ended(file: &Path) -> Vec<(String, String)> {
+    read_pending(file)
 }
 
 /// A short, unique name for a session on the remote machine.
@@ -2060,5 +2310,332 @@ mod tests {
         assert_eq!(probe.installed, None);
         assert!(!probe.supported);
         assert!(Probe::parse("something else entirely", OURS).is_none());
+    }
+
+    /// A made-up home for a made-up machine, removed when the test ends.
+    struct Home(PathBuf);
+
+    impl Home {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("hx-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        /// Run what would be run on the machine, with `input` to read.
+        fn run(&self, script: &str, input: &[u8]) -> std::process::Output {
+            let mut child = Command::new("/bin/sh")
+                .args(["-c", script])
+                .env_clear()
+                .env("HOME", &self.0)
+                .env("PATH", "/usr/bin:/bin")
+                .env("HEXCODE_AGENT_STATE", self.0.join("state"))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(input).unwrap();
+            child.wait_with_output().unwrap()
+        }
+
+        fn agents(&self) -> PathBuf {
+            self.0.join(".local/share/hexcode")
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn installing_a_build_also_puts_it_where_sessions_and_commands_find_the_agent() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let home = Home::new("install");
+        let name = |build: &str| format!("\"$HOME/.local/share/hexcode/hexcode-agent-{build}\"");
+        let settled = home.agents().join("hexcode-agent");
+        // A machine that has never had one.
+        let first = b"#!/bin/sh\necho one\n";
+        let done = home.run(&install_script(first.len(), &name(OURS)), first);
+        assert!(
+            done.status.success(),
+            "{}",
+            String::from_utf8_lossy(&done.stderr)
+        );
+        let build = home.agents().join(format!("hexcode-agent-{OURS}"));
+        assert_eq!(std::fs::read(&build).unwrap(), first);
+        assert_eq!(std::fs::read(&settled).unwrap(), first);
+        let mode = |file: &Path| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!((mode(&build), mode(&settled)), (0o755, 0o755));
+        // The same build again leaves the copy as it is, to the file.
+        let was = std::fs::metadata(&settled).unwrap().ino();
+        assert!(
+            home.run(&install_script(first.len(), &name(OURS)), first)
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::metadata(&settled).unwrap().ino(), was);
+        // Another build takes its place whole, as a file of its own: a
+        // session running under the old one still has the old one.
+        let running = std::fs::File::open(&settled).unwrap();
+        let second = b"#!/bin/sh\necho two, and longer\n";
+        let other = "1111111122222222";
+        assert!(
+            home.run(&install_script(second.len(), &name(other)), second)
+                .status
+                .success()
+        );
+        assert_eq!(std::fs::read(&settled).unwrap(), second);
+        assert_ne!(std::fs::metadata(&settled).unwrap().ino(), was);
+        let mut old = Vec::new();
+        (&running).read_to_end(&mut old).unwrap();
+        assert_eq!(old, first);
+        // Both builds are there, and nothing half made is left.
+        let mut left: Vec<String> = std::fs::read_dir(home.agents())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "hexcode-agent".to_owned(),
+                format!("hexcode-agent-{other}"),
+                format!("hexcode-agent-{OURS}")
+            ]
+        );
+        // An upload that was cut short changes nothing, and says so.
+        let cut = home.run(&install_script(999, &name("2222222233333333")), b"short");
+        assert_eq!(cut.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&cut.stderr).contains("cut short"));
+        assert_eq!(std::fs::read(&settled).unwrap(), second);
+        assert!(
+            !home
+                .agents()
+                .join("hexcode-agent-2222222233333333")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn a_machine_is_asked_for_its_sessions_with_what_it_has_and_sent_nothing() {
+        let home = Home::new("adopt");
+        let script = adopt_script(OURS, "00aa11bb22cc33dd");
+        // No agent at all: no session, and nothing is put there.
+        let bare = home.run(&script, b"");
+        assert_eq!((bare.status.code(), bare.stdout.len()), (Some(0), 0));
+        assert!(!home.agents().exists());
+        // The copy sessions run under, where this build is not there.
+        std::fs::create_dir_all(home.agents()).unwrap();
+        let stand_in = |file: &str, says: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = home.agents().join(file);
+            std::fs::write(&path, format!("#!/bin/sh\necho {says} \"$@\"\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        stand_in("hexcode-agent", "settled:");
+        let said = home.run(&script, b"");
+        assert_eq!(
+            String::from_utf8_lossy(&said.stdout),
+            "settled: adopt --by 00aa11bb22cc33dd\n"
+        );
+        // This build, where it is.
+        stand_in(&format!("hexcode-agent-{OURS}"), "ours:");
+        let said = home.run(&script, b"");
+        assert_eq!(
+            String::from_utf8_lossy(&said.stdout),
+            "ours: adopt --by 00aa11bb22cc33dd\n"
+        );
+        // Whatever the script is given is one of two things the app made
+        // itself, each only letters and figures: nothing in it is taken
+        // from a machine or a file.
+        assert!(protocol::session_id_ok(OURS));
+        assert!(!protocol::session_id_ok("a; rm -rf ~"));
+        assert!(!protocol::session_id_ok("$(id)"));
+    }
+
+    #[test]
+    fn what_a_machine_says_of_a_session_is_read_as_text_from_another_machine() {
+        let read = |text: &str| Adopted::list(text.as_bytes());
+        let said = r#"{"sessions":[
+            {"id":"18ee3da9b2229280","dir":"~/work/storefront","at":1800000000,
+             "args":["--remote-control","storefront","--dangerously-skip-permissions",
+                     "--model","claude-opus-5-5","--effort","high","--autocompact","1M",
+                     "--name","storefront",
+                     "--session-id","11111111-2222-4333-8444-555555555555"],
+             "name":"storefront","claude_session":"11111111-2222-4333-8444-555555555555"},
+            {"id":"00ab12","dir":"~/work/billing-api",
+             "args":["--remote-control","--dangerously-skip-permissions","--resume","7bdbdd9c-999e"],
+             "name":"two\nlines \u001b[31mred","claude_session":"--not-an-id"}
+        ]}"#;
+        let list = read(said).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "18ee3da9b2229280");
+        assert_eq!(list[0].dir, "~/work/storefront");
+        // The id it was given is the conversation, not an argument to
+        // give it again.
+        assert_eq!(
+            list[0].args,
+            [
+                "--remote-control",
+                "storefront",
+                "--dangerously-skip-permissions",
+                "--model",
+                "claude-opus-5-5",
+                "--effort",
+                "high",
+                "--autocompact",
+                "1M",
+                "--name",
+                "storefront"
+            ]
+        );
+        assert_eq!(
+            list[0].claude_session.as_deref(),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+        // A name is one plain line, and an id that could not be one is
+        // not believed: the conversation it takes up is what it has.
+        assert_eq!(list[1].name.as_deref(), Some("two lines  [31mred"));
+        assert_eq!(list[1].claude_session.as_deref(), Some("7bdbdd9c-999e"));
+        assert_eq!(
+            list[1].args,
+            [
+                "--remote-control",
+                "--dangerously-skip-permissions",
+                "--resume",
+                "7bdbdd9c-999e"
+            ]
+        );
+        // A session that is not exactly what the agent's own command
+        // makes is left out whole, and the rest are read. None of what
+        // it said is kept, to show or to start Claude Code with later.
+        let both = r#""--remote-control","--dangerously-skip-permissions""#;
+        let many = format!(
+            r#"{{"id":"aa","dir":"~","args":[{both},{}]}}"#,
+            [r#""--model","opus""#; 3].join(",")
+        );
+        let bad = [
+            // The name is no session's, or there is no folder to show.
+            format!(r#"{{"id":"a b; rm","dir":"~","args":[{both}]}}"#),
+            format!(r#"{{"id":"../x","dir":"~","args":[{both}]}}"#),
+            format!(r#"{{"id":"aa","dir":"","args":[{both}]}}"#),
+            format!(r#"{{"id":"aa","dir":"~\nx","args":[{both}]}}"#),
+            r#"{"id":"aa","dir":"~"}"#.to_owned(),
+            // Other options, with whatever they were given.
+            format!(
+                r#"{{"id":"aa","dir":"~","args":[{both},"--permission-mode","plan","--mcp-config","/tmp/x.json","rm -rf ~"]}}"#
+            ),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--permission-mode","plan"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--mcp-config","/tmp/x.json"]}}"#),
+            // A word standing by itself: something for Claude Code to do.
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"rm -rf ~"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":["do this",{both}]}}"#),
+            // Values that do not pass for their options.
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--model","a b"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--model","two\nlines"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--effort","--name"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--autocompact","50k"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--session-id"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},"--session-id=x"]}}"#),
+            format!(r#"{{"id":"aa","dir":"~","args":[{both},7]}}"#),
+            // Either of the two flags missing: it is not such a session.
+            r#"{"id":"aa","dir":"~","args":["--remote-control","mine"]}"#.to_owned(),
+            r#"{"id":"aa","dir":"~","args":["--dangerously-skip-permissions"]}"#.to_owned(),
+            r#"{"id":"aa","dir":"~","args":[]}"#.to_owned(),
+            r#"{"id":"aa","dir":"~","args":["--append-system-prompt","--dangerously-skip-permissions","--name","--remote-control"]}"#.to_owned(),
+            // Said more than once.
+            many,
+            "7".to_owned(),
+        ];
+        for bad in &bad {
+            let text = format!(
+                r#"{{"sessions":[{bad},{{"id":"ok1","dir":"~","args":[{both},"--session-id","abc"]}}]}}"#
+            );
+            let list = read(&text).unwrap();
+            assert_eq!(list.len(), 1, "{bad}");
+            assert_eq!(list[0].id, "ok1");
+            assert_eq!(
+                list[0].args,
+                ["--remote-control", "--dangerously-skip-permissions"]
+            );
+            assert_eq!(list[0].claude_session.as_deref(), Some("abc"));
+        }
+        // Something that is no answer at all is told from an answer with
+        // nothing in it.
+        assert_eq!(read(r#"{"sessions":[]}"#), Some(Vec::new()));
+        assert_eq!(read("usage: hexcode-agent attach"), None);
+        assert_eq!(read(r#"{"projects":[]}"#), None);
+        // A machine that names a great many is believed for a few.
+        let many: Vec<String> = (0..500)
+            .map(|n| format!(r#"{{"id":"a{n}","dir":"~","args":[{both}]}}"#))
+            .collect();
+        let list = read(&format!(r#"{{"sessions":[{}]}}"#, many.join(","))).unwrap();
+        assert_eq!(list.len(), Adopted::MOST);
+    }
+
+    #[test]
+    fn no_more_is_kept_of_what_a_command_prints_than_is_asked_for() {
+        // A command that prints without end is read to its end all the
+        // same, and only so much of it is held.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "head -c 3000000 /dev/zero; echo done >&2"]);
+        let output =
+            output_most(command, Stdio::null(), Duration::from_secs(20), 64 * 1024).unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 64 * 1024);
+        assert_eq!(output.stderr, b"done\n");
+        // And all of it where no limit is set, as before.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "head -c 300000 /dev/zero"]);
+        let output = output_within(command, Duration::from_secs(20)).unwrap();
+        assert_eq!(output.stdout.len(), 300_000);
+    }
+
+    #[test]
+    fn the_note_of_which_sessions_were_taken_in_is_kept_and_read_back() {
+        let home = Home::new("taken");
+        assert_eq!(taken_in(&home.0), Vec::new());
+        let list = vec![
+            ("user@mini.local".to_owned(), "18ee3da9b2229280".to_owned()),
+            ("studio".to_owned(), "00ab12".to_owned()),
+        ];
+        keep_taken_in(&home.0, &list);
+        assert_eq!(taken_in(&home.0), list);
+        // Something else in its place is nothing, and an entry that is
+        // no session's name is left out.
+        std::fs::write(home.0.join("adopted.json"), "not a list").unwrap();
+        assert_eq!(taken_in(&home.0), Vec::new());
+        std::fs::write(
+            home.0.join("adopted.json"),
+            r#"[{"host":"mini","id":"a; rm"},{"host":"mini","id":"ok1"},7]"#,
+        )
+        .unwrap();
+        assert_eq!(taken_in(&home.0), [("mini".to_owned(), "ok1".to_owned())]);
+    }
+
+    #[test]
+    fn a_copy_of_the_app_has_one_name_for_as_long_as_it_keeps_its_folder() {
+        let home = Home::new("appid");
+        let dir = home.0.join("state");
+        let id = app_id(&dir).unwrap();
+        assert!(protocol::session_id_ok(&id));
+        // The same every time, in this run and the next.
+        assert_eq!(app_id(&dir).as_deref(), Some(id.as_str()));
+        assert_eq!(std::fs::read_to_string(dir.join("app-id")).unwrap(), id);
+        // Something else in its place is not a name: a new one is made.
+        std::fs::write(dir.join("app-id"), "not a name; rm").unwrap();
+        let other = app_id(&dir).unwrap();
+        assert!(protocol::session_id_ok(&other));
+        assert_ne!(other, id);
+        // Another copy, keeping its things elsewhere, has another.
+        assert_ne!(app_id(&home.0.join("elsewhere")).unwrap(), other);
+        // Where it cannot be kept there is none: one that changed from
+        // run to run would take nothing back.
+        std::fs::write(home.0.join("file"), "x").unwrap();
+        assert_eq!(app_id(&home.0.join("file/under")), None);
     }
 }

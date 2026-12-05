@@ -12,6 +12,7 @@ use std::{
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 
+mod adopt;
 mod badge;
 mod drift;
 mod eve;
@@ -2164,6 +2165,9 @@ pub struct Workspace {
     /// been put to machines so far.
     fleet_installing: Vec<Machine>,
     fleet_asked: u64,
+    /// Looking on other machines for sessions started there by a command
+    /// (see `adopt`).
+    adopting: adopt::Adopting,
     /// The clickable tags about the active window: the layout and the
     /// panels above it, the prompts under it.
     tags: [Option<Label>; 8],
@@ -3380,6 +3384,7 @@ impl Workspace {
             fleet_replies: mpsc::channel(),
             fleet_installing: Vec::new(),
             fleet_asked: 0,
+            adopting: adopt::Adopting::default(),
             tags: Default::default(),
             usage: Usage::default(),
             readout: Readout::default(),
@@ -3855,6 +3860,9 @@ impl Workspace {
         self.nowhere = nowhere;
         let fresh = self.options.fresh;
         self.restore(fresh);
+        // And, in the background, whatever was started on other machines
+        // meanwhile by a command there (see `adopt`).
+        self.look_for_started();
         let restored = self.slots.len();
         let mut first = None;
         for launch in launches {
@@ -4158,6 +4166,11 @@ impl Workspace {
             // their age, so a status reached while disconnected is dated
             // from when it really happened.
             for (age, payload) in events {
+                // Word that another session was started on its machine
+                // is none of this session's status (see `adopt`).
+                if self.adopting.hears(slot.machine(), &payload) {
+                    continue;
+                }
                 if let Some(event) = HookEvent::from_payload(slot.session.id, payload.as_bytes()) {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
@@ -4310,6 +4323,7 @@ impl Workspace {
             self.remove(id);
             changed = true;
         }
+        changed |= self.tend_adopting();
         while let Ok(reply) = self.fleet_replies.1.try_recv() {
             let mut again = None;
             match reply {
@@ -10616,6 +10630,9 @@ impl Workspace {
             if let Some(panel) = &mut self.fleet {
                 panel.asking(&machine, asked);
             }
+            // Asked how it is, a machine is also asked what was started
+            // on it (see `adopt`).
+            self.look_at(machine.clone());
             let ssh = self.options.ssh.clone();
             let reply = self.fleet_replies.0.clone();
             let waker = self.waker.clone();
@@ -11723,6 +11740,7 @@ impl Workspace {
                 std::iter::once("machines view: open".to_owned()).chain(panel.describe())
             }))
             .chain(self.describe_session_options())
+            .chain(self.describe_adopted())
             // The sessions in windows of their own.
             .chain(self.describe_popouts())
             // The buttons of the preview under the pointer, and a close
