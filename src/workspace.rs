@@ -1301,11 +1301,14 @@ impl LabelText {
     }
 
     /// What that is a percentage of, as it is said after it where there
-    /// is room: ` of 500k`, or ` of ~970k` for a cap that was worked out.
+    /// is room: `·500k`, or `·~970k` for a cap that was worked out. A dot
+    /// and no spaces, where it used to say " of ": the cap is in a quieter
+    /// colour than the percentage, which is what tells the two apart, and
+    /// under a preview three cells are a good part of the title's room.
     /// Nothing where the cap is not known.
     fn cap_words(&self) -> Option<String> {
         self.context?;
-        Some(format!(" of {}", self.cap?.words()))
+        Some(format!("·{}", self.cap?.words()))
     }
 }
 
@@ -14566,12 +14569,12 @@ mod cap_label_tests {
     fn the_cap_is_said_after_the_percentage_and_more_quietly() {
         for in_stack in [false, true] {
             let (line, row) = said(&text(), 90, in_stack);
-            assert!(line.ends_with("37%of500k"), "{line:?}");
+            assert!(line.ends_with("37%·500k"), "{line:?}");
             // The words end where the label does, a blank between each.
             let last = row.last().map(|c| usize::from(c.x));
             assert_eq!(last, Some(89), "{line:?}");
-            let cells = &row[row.len() - 9..];
-            assert_eq!(usize::from(cells[0].x), 90 - "37% of 500k".len());
+            let cells = &row[row.len() - 8..];
+            assert_eq!(usize::from(cells[0].x), 90 - "37%·500k".chars().count());
             // The percentage in its colour, as it was; what it is of in
             // a quieter one.
             assert!(cells[..3].iter().all(|c| c.fg == TITLE_COLOR));
@@ -14585,8 +14588,8 @@ mod cap_label_tests {
             ..text()
         };
         let (line, row) = said(&full, 90, false);
-        assert!(line.ends_with("93%of1M"), "{line:?}");
-        let cells = &row[row.len() - 7..];
+        assert!(line.ends_with("93%·1M"), "{line:?}");
+        let cells = &row[row.len() - 6..];
         assert!(cells[..3].iter().all(|c| c.fg == METER_FULL));
         assert!(cells[3..].iter().all(|c| c.fg == CAP_COLOR));
         // A cap that was worked out is never said without its mark.
@@ -14599,11 +14602,11 @@ mod cap_label_tests {
                 let (line, _) = said(&about, cols, in_stack);
                 assert_eq!(
                     line.contains("970k"),
-                    line.ends_with("37%of~970k"),
+                    line.ends_with("37%·~970k"),
                     "{line:?}"
                 );
             }
-            assert!(said(&about, 90, in_stack).0.ends_with("37%of~970k"));
+            assert!(said(&about, 90, in_stack).0.ends_with("37%·~970k"));
         }
         // No cap known, or nothing it would be the cap of: none is said.
         let unknown = LabelText {
@@ -14739,14 +14742,14 @@ mod cap_label_tests {
                 let (with, row) = said(&capped, cols, true);
                 let (without, bare) = said(&plain, cols, true);
                 let what = format!("{cols} columns: {with:?}");
-                if !with.contains("of500k") {
+                if !with.contains("·500k") {
                     // Without it, the label is the one there was before
                     // caps were said at all, cell for cell.
                     assert_eq!(row, bare, "{what}");
                     continue;
                 }
                 shown += 1;
-                assert!(with.ends_with("37%of500k"), "{what}");
+                assert!(with.ends_with("37%·500k"), "{what}");
                 // Nothing at the right has made way for it, nor the
                 // count of subagents where that was said.
                 for kept in ["RC", "3agents"] {
@@ -14764,7 +14767,7 @@ mod cap_label_tests {
         }
         // An ordinary preview has room for it beside a short title, and
         // a narrow one has not.
-        assert!(said(&text(), 40, true).0.ends_with("RC37%of500k"));
+        assert!(said(&text(), 40, true).0.ends_with("RC37%·500k"));
         let narrow = said(&text(), 20, true).0;
         assert!(
             narrow.ends_with("RC37%") && !narrow.contains("500k"),

@@ -75,7 +75,7 @@ that.
   conversation may get before it is compacted), remembered for next time.
   Click the star by a project to make it a favorite.
 - **Labels that say something.** Each session shows its title, how full its
-  context is and of how large a window ("37% of 500k", read from where
+  context is and of how large a window ("37%·500k", read from where
   Claude Code takes it), its model and effort, and its cost when it is not
   covered by your plan.
 - **Says when a session is not on your plan.** A session that is not on

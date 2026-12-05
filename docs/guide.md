@@ -149,7 +149,7 @@ where that applies). Claude sessions also show a status line: how full the conte
 is (amber from 70%, red from 90%) and, above a full-size window, the model
 and effort. The percentage is of the session's auto-compact window, the
 point at which Claude Code compacts the conversation by itself, and where
-that window is known it is said too: "37% of 500k". It is known at once
+that window is known it is said too: "37%·500k". It is known at once
 wherever a number is set for it, read from where Claude Code itself takes
 it, on the Mac where the session runs: the `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
 variable, a number for "Auto-compact" when the session was started (see
