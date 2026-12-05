@@ -566,13 +566,17 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                         .split_once('=')
                         .ok_or_else(|| anyhow!("status:<session>:<field>=<value>,…"))?;
                     match name {
-                        "auth" | "billing" => report[name] = json!(value),
-                        "subscribed_before" => report[name] = json!(value == "true"),
+                        // (And what its label says of it: `model`, `effort`
+                        // and `session_name` as words, `rc=true` that
+                        // remote control is on.)
+                        "auth" | "billing" | "model" | "effort" | "session_name" => {
+                            report[name] = json!(value);
+                        }
+                        "subscribed_before" | "rc" => report[name] = json!(value == "true"),
                         "cost" => report[name] = json!(value.parse::<f64>()?),
-                        // Whether remote control is on (`rc=true`), and
-                        // what Claude Code calls the conversation (`name`,
-                        // which may have no comma in it here).
-                        "rc" => report[name] = json!(value == "true"),
+                        // What Claude Code calls the conversation, by
+                        // its shorter name here too (it may have no comma
+                        // in it).
                         "name" => report["session_name"] = json!(value),
                         // How full the conversation is: the percentage
                         // Claude Code gives, the model's window and the

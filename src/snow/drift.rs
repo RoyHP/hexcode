@@ -1,9 +1,12 @@
 //! Snow settles. A thin drift lies along the top of each session's window
-//! and along the bottom edge of the app's own: a broken line of single
-//! pixels in an ordinary fall, a few pixels deep after a storm, and gone
-//! back to a line some minutes later. Along the bottom, where there is a
-//! band of the window with next to nothing in it, a storm leaves more: a
-//! little bank that fills a good part of the band.
+//! and along the bottom edge of the app's own: in an ordinary fall a layer
+//! a pixel deep, two on its lumps and bare in a place here and there; a
+//! bank after a storm, and gone back to the thin layer some minutes later.
+//! Along the bottom, where there is a band of the window with next to
+//! nothing in it, a storm's bank fills the band, its lumps up against the
+//! lower edge of the sessions' windows and its hollows some way below it.
+//! On a window it comes up behind the window's title, two thirds of the
+//! way up the row the title is in.
 //!
 //! How much lies is worked out, like the weather it comes of: it is all
 //! that has fallen so far, each bit of it melting away as the snow goes
@@ -16,7 +19,12 @@
 //! between two. The lumps are worked out too, from which stretch it is and
 //! which column. It keeps below whatever is to be read: a column under a
 //! label or a button stops short of it, and one that would meet it is not
-//! there.
+//! there. Only some things are not in its way: the buttons at the foot of
+//! the window (the one under the stack and the tag under the focused
+//! window), and over a window its title and the tags beside that. A storm's
+//! snow passes behind those, and they are drawn over it with nothing of it
+//! showing through (see `Lie::reaches`, and `workspace::drift`, which
+//! tells it what is what and gives what has no face of its own a plate).
 //!
 //! It is snow to look at, not a white bar: a bright crust where the light
 //! falls on it, from the upper left, and under the crust a few shades
@@ -29,11 +37,8 @@ use std::ops::Range;
 
 use super::{Clock, HEAVY, Patch, chance, ease, pixel};
 
-/// How many of its pixels a drift on a window is high at the most,
-/// whatever has fallen and whatever room there is over the window (as
-/// things are there is room for two); and the bank along the bottom,
-/// whatever room it has.
-pub const DEEPEST: usize = 3;
+/// How many of its pixels a drift is high at the most, whatever has
+/// fallen and whatever room it has.
 pub const BANK: usize = 24;
 /// How long what has fallen takes to melt, in seconds of an ordinary fall:
 /// after this long, a little over a third of it is left.
@@ -45,21 +50,36 @@ pub const BACK: f64 = 6.0 * MELT;
 /// changes too slowly to need more.
 pub const STEP: f64 = 4.0;
 /// How many pixels deep an ordinary fall lies that has gone on for long,
-/// where there is a lump: so that only its lumps show, a broken line.
-const ROWS: f64 = 1.0;
-/// How much of the room it has the bank along the bottom fills where
-/// there is a lump, once as much lies as a storm leaves at its thickest
-/// (so many times what an ordinary fall leaves).
-const FILLS: f64 = 0.75;
+/// where there is a lump. It is that deep soon after it has begun to lie,
+/// and no deeper however heavy the fall: by the time this much lies (an
+/// ordinary fall that has gone on for long leaving 1), it is two thirds of
+/// the way there.
+const THIN: f64 = 2.0;
+const SETTLES: f64 = 0.3;
+/// How that thin layer lies: of the columns of a stretch, from the lowest
+/// to the highest (see `rise`), those below the first of these are bare
+/// and those above the second two pixels high; the rest, most of them,
+/// are one. So it is a layer with lumps on it and a gap here and there,
+/// not a ruled line and not a scatter of single pixels.
+const BARE: f64 = 0.21;
+const DOUBLE: f64 = 0.56;
+/// How much of the room it has a storm's snow fills where there is a
+/// lump, once as much lies as a storm leaves at its thickest (so many
+/// times what an ordinary fall leaves). Along the bottom, all of it and a
+/// little over, so that the highest lumps come up to the edge the room is
+/// under and lie level along it for a few columns, and no hollow does. On
+/// a window, where there is no edge over it to lie against, all of it.
+const FILLS: f64 = 1.1;
+const FILLS_ON_A_WINDOW: f64 = 1.0;
 const BANKED: f64 = 3.8;
 /// A column is a pixel higher once it is this much short of it.
 const NEARLY: f64 = 0.25;
 /// How high a column between two lumps is, one on a lump being 1.
 const HOLLOW: f64 = 0.45;
-/// How uneven a drift is. On a window, where it is a pixel or two high,
-/// the lumps are short and every column much its own; along the bottom,
-/// where it can bank up, they are longer, on swells that are longer
-/// still, and the columns of one are much alike.
+/// How uneven a drift is: its lumps are some columns long, on swells that
+/// are longer still, and the columns of one lump are much alike. (On a
+/// window as along the bottom: a line a pixel or two high whose every
+/// column is its own looks like a fault in the picture, not like snow.)
 struct Uneven {
     /// How many columns it is from one lump to the next, and from one
     /// swell to the next.
@@ -70,13 +90,7 @@ struct Uneven {
     swells: f64,
     grain: f64,
 }
-const ON_A_WINDOW: Uneven = Uneven {
-    lump: 5.0,
-    swell: 23.0,
-    swells: 0.2,
-    grain: 0.4,
-};
-const ALONG_THE_BOTTOM: Uneven = Uneven {
+const UNEVEN: Uneven = Uneven {
     lump: 8.0,
     swell: 37.0,
     swells: 0.4,
@@ -137,27 +151,39 @@ pub fn lying(clock: &Clock, since: f64) -> f64 {
     lies
 }
 
-/// How many pixels deep that much snow lies on a window, where there is a
-/// lump.
-pub fn depth(lying: f64) -> f64 {
-    (lying * ROWS).min(DEEPEST as f64)
-}
-
-/// How many pixels deep it lies along the bottom, where there is room for
-/// `room` of them: what no storm has added to lies as it does on a window,
-/// thin; a storm's snow banks up, the more of the room the more of it
-/// there is.
-pub fn bank(lying: f64, room: usize) -> f64 {
-    let room = room as f64;
-    let more = (room * FILLS - BANKED * ROWS).max(0.0);
+/// How many pixels deep that much snow lies where there is a lump and
+/// room for `room` of them, a storm's snow filling `fills` of the room:
+/// what no storm has added to lies thin, as deep as an ordinary fall ever
+/// does soon after it begins to lie; a storm's snow banks up on that, the
+/// more of the room the more of it there is. Where it fills more than all
+/// of the room this is deeper than the room, which is for `Lie` to bring
+/// down to the room column by column, and for nobody else to be told.
+fn deep(lying: f64, room: usize, fills: f64) -> f64 {
+    let thin = THIN * (1.0 - (-lying.max(0.0) / SETTLES).exp());
+    let more = (room as f64 * fills - THIN).max(0.0);
     let storm = ((lying - HEAVY) / (BANKED - HEAVY)).clamp(0.0, 1.0);
-    (lying * ROWS + more * storm).min(room)
+    thin + more * storm
 }
 
-/// How high a column is where the snow lies deepest, from `HOLLOW` in a
-/// hollow to 1 on a lump: the lumps rise and sink gently along a stretch,
-/// and no two columns are quite alike.
-fn lump(uneven: &Uneven, which: u64, index: usize) -> f64 {
+/// How many pixels high that much snow stands on a window, where there is
+/// a lump, with room for `room` of them: never more than the room.
+pub fn depth(lying: f64, room: usize) -> f64 {
+    deep(lying, room, FILLS_ON_A_WINDOW).min(room as f64)
+}
+
+/// How many pixels high it stands along the bottom, where there is a lump,
+/// with room for `room` of them: never more than the room. (This is the
+/// one place that says how high the bank is: whatever stands on it, or
+/// says how high it is, asks here or asks a `Lie` for its columns.)
+pub fn bank(lying: f64, room: usize) -> f64 {
+    deep(lying, room, FILLS).min(room as f64)
+}
+
+/// Where a column is between the lowest of a stretch and the highest,
+/// from 0 to 1: the lumps rise and sink gently along a stretch, and no two
+/// columns are quite alike. (Most are near the middle: few are under a
+/// quarter or over three quarters.)
+fn rise(uneven: &Uneven, which: u64, index: usize) -> f64 {
     // Chance numbers so many columns apart, going gently from one to the
     // next.
     let wave = |apart: f64, salt: u64| {
@@ -168,16 +194,27 @@ fn lump(uneven: &Uneven, which: u64, index: usize) -> f64 {
     };
     let grain = chance(index, 0x5e79 + which * 4);
     let lumps = 1.0 - uneven.swells - uneven.grain;
-    let high = lumps * wave(uneven.lump, 0x5e77)
+    lumps * wave(uneven.lump, 0x5e77)
         + uneven.swells * wave(uneven.swell, 0x5e78)
-        + uneven.grain * grain;
-    HOLLOW + (1.0 - HOLLOW) * high
+        + uneven.grain * grain
 }
 
-/// How many pixels high a column is where the snow lies so deep and a
-/// lump is so high.
-fn height(depth: f64, lump: f64) -> u8 {
-    (depth * lump + NEARLY).floor().clamp(0.0, BANK as f64) as u8
+/// How high a column stands, in pixels and parts of one, where the snow
+/// lies `depth` deep on a lump and the column is so far up between the
+/// lowest and the highest. The first of the depth, as much as an ordinary
+/// fall leaves, lies thin: nothing in the lowest columns, a pixel in most
+/// and two in the highest, however much of it there is. What a storm adds
+/// to that banks up: the higher the column the more of it, a hollow
+/// having `HOLLOW` of what a lump has.
+fn stands(depth: f64, rise: f64) -> f64 {
+    let thin = ((rise - BARE) / (DOUBLE - BARE) + 1.0 - NEARLY).clamp(0.0, THIN);
+    let lump = HOLLOW + (1.0 - HOLLOW) * rise;
+    depth.clamp(0.0, THIN) / THIN * thin + (depth - THIN).max(0.0) * lump
+}
+
+/// How many pixels high a column is that stands so high.
+pub fn height(stands: f64) -> u8 {
+    (stands + NEARLY).floor().clamp(0.0, BANK as f64) as u8
 }
 
 /// One stretch of drift: where it lies, in physical pixels.
@@ -203,11 +240,14 @@ impl Lie {
     /// The drift along the bottom of a window of the app, from edge to
     /// edge. `room` is how much of the window is free above its bottom
     /// edge, in physical pixels: the band under the sessions' windows. The
-    /// bank keeps half a pixel of its own below that, and is no higher
-    /// than any bank may be.
+    /// bank may fill it up to the windows' lower edge, but for a pixel of
+    /// the screen at the least, as on a window: it lies under the windows
+    /// and never on one. And it is no higher than any bank may be.
     pub fn along_the_bottom(viewport: (u32, u32), room: f32, scale: f32) -> Option<Lie> {
         let pixel = pixel(scale);
-        let deepest = (room / pixel as f32 - 0.5).floor().clamp(0.0, BANK as f32) as usize;
+        let deepest = ((room - 1.0) / pixel as f32)
+            .floor()
+            .clamp(0.0, BANK as f32) as usize;
         (viewport.0 > 0 && viewport.1 > 0 && deepest > 0).then(|| Lie {
             left: 0.0,
             foot: viewport.1 as f32,
@@ -222,31 +262,33 @@ impl Lie {
     /// The drift on a session's window, given the two ends of the window's
     /// top edge and how round its corners are: it lies on the edge, above
     /// the window and not on it, between the corners. `room` is how much
-    /// is free above the edge, in physical pixels, before the window's
-    /// title and the tags over it: the drift is the same height all the
-    /// way along, and keeps a pixel of the screen below them at the
-    /// least. `session` is which session's window it is.
+    /// of what is above the edge it may fill, in physical pixels (the
+    /// window says: two thirds of the row its title is in); it keeps a
+    /// pixel of the screen below that at the least, and is no higher than
+    /// any bank may be. `place` is which of the places a window can be up
+    /// in this is: the drift is the place's, and is the same whichever
+    /// session's window is there.
     pub fn on_a_window(
         (left, top): (f32, f32),
         right: f32,
         radius: f32,
         room: f32,
         scale: f32,
-        session: u64,
+        place: u64,
     ) -> Option<Lie> {
         let pixel = pixel(scale);
         let from = (left + radius).ceil();
         let columns = ((right - radius - from) / pixel as f32).floor();
         let deepest = ((room - 1.0) / pixel as f32)
             .floor()
-            .clamp(0.0, DEEPEST as f32) as usize;
+            .clamp(0.0, BANK as f32) as usize;
         (columns >= 8.0 && deepest > 0).then(|| Lie {
             left: from,
             foot: top.round(),
             columns: columns as usize,
             pixel,
             deepest,
-            which: session + 1,
+            which: place + 1,
             tapers: true,
         })
     }
@@ -310,30 +352,69 @@ impl Lie {
         (from_end + 1).min(self.deepest)
     }
 
-    /// How high one of its columns is, in its own pixels, where the snow
-    /// lies `deep`; `near` is what it keeps clear of. Where the column has
-    /// less room than the snow is deep, it is as if the snow lay only a
-    /// little deeper there than there is room for: lower, and still
-    /// uneven, not cut off straight.
-    pub fn height(&self, index: usize, deep: f64, near: &[Patch]) -> u8 {
-        let uneven = if self.tapers {
-            &ON_A_WINDOW
-        } else {
-            &ALONG_THE_BOTTOM
-        };
-        let room = self.taper(index).min(self.room(index, near));
-        let deep = deep.min(room as f64 * HEAPED);
-        height(deep, lump(uneven, self.which, index)).min(room as u8)
+    /// Whether any of it, its columns as high as `heights` says, lies
+    /// where a part of the window is: whether the bank reaches a button
+    /// it passes behind, which is then to be drawn over it.
+    pub fn reaches(&self, heights: &[u8], patch: &Patch) -> bool {
+        let pixel = self.pixel as f32;
+        if patch.from.1 >= self.foot {
+            return false;
+        }
+        // (The columns any of which is under it, whatever the sums that
+        // gave its edges came out as.)
+        let first = ((patch.from.0 - self.left) / pixel).floor().max(0.0) as usize;
+        let last = ((patch.to.0 - self.left) / pixel).ceil().max(0.0) as usize;
+        let under = heights.get(first..last.min(heights.len())).unwrap_or(&[]);
+        under.iter().enumerate().any(|(index, high)| {
+            let left = self.column(first + index);
+            let top = self.foot - (u32::from(*high) * self.pixel) as f32;
+            *high > 0 && left < patch.to.0 && left + pixel > patch.from.0 && top < patch.to.1
+        })
     }
 
-    /// How high each of its columns is. `deep` is how deep the snow lies
-    /// at a column (along the bottom it is not the same all the way where
-    /// the plow has been). The window asks column by column, and only
-    /// for those that can have changed; this is all of them, for tests.
+    /// How deep the snow lies on it where there is a lump, when so much
+    /// lies: as deep as its room and its kind make it (see `deep`), which
+    /// along the bottom is a little deeper than the room.
+    fn deep(&self, lying: f64) -> f64 {
+        let fills = if self.tapers {
+            FILLS_ON_A_WINDOW
+        } else {
+            FILLS
+        };
+        deep(lying, self.deepest, fills)
+    }
+
+    /// How high one of its columns stands, in its own pixels and parts of
+    /// one, where the snow lies `deep` on a lump; `near` is what it keeps
+    /// clear of. Where the column has less room than the snow is deep, it
+    /// is as if the snow lay only a little deeper there than there is
+    /// room for: lower, and still uneven, not cut off straight. And it is
+    /// never higher than its room: this is the one place that sees to
+    /// that, whatever is asked.
+    fn piled(&self, index: usize, deep: f64, near: &[Patch]) -> f64 {
+        let room = self.taper(index).min(self.room(index, near)) as f64;
+        let deep = deep.min(room * HEAPED);
+        stands(deep, rise(&UNEVEN, self.which, index)).min(room)
+    }
+
+    /// How high one of its columns stands when so much snow lies, in its
+    /// own pixels and parts of one; `near` is what it keeps clear of. Its
+    /// height is the whole pixels of this (see `height`). It changes
+    /// little by little as the snow does, where the height goes a pixel
+    /// at a time: what is to fade in or out with the snow goes by this.
+    pub fn stands(&self, index: usize, lying: f64, near: &[Patch]) -> f64 {
+        self.piled(index, self.deep(lying), near)
+    }
+
+    /// How high each of its columns is where the snow lies `deep` on a
+    /// lump (along the bottom it is not the same all the way where the
+    /// plow has been). The window asks column by column, by how much
+    /// lies, and only for those that can have changed; this is all of
+    /// them by how deep it is, for tests.
     #[cfg(test)]
     pub fn heights(&self, deep: impl Fn(usize) -> f64, near: &[Patch]) -> Vec<u8> {
         (0..self.columns)
-            .map(|index| self.height(index, deep(index), near))
+            .map(|index| height(self.piled(index, deep(index), near)))
             .collect()
     }
 }
@@ -497,22 +578,23 @@ impl Settled {
 /// cleared, 1 being all of it; where it cleared only a part, the bottom
 /// is said for both parts.
 pub fn describe(lies: Lies, reach: f32, (windows, bottom): (usize, usize)) -> String {
+    let bank = |lying: f64| bank(lying, bottom);
     let along = if reach >= 1.0 {
-        format!("bottom={:.2} of {bottom}", bank(lies.behind, bottom))
+        format!("bottom={:.2} of {bottom}", bank(lies.behind))
     } else if reach <= 0.0 {
-        format!("bottom={:.2} of {bottom}", bank(lies.ahead, bottom))
+        format!("bottom={:.2} of {bottom}", bank(lies.ahead))
     } else {
         format!(
             "bottom={:.2} of {bottom} where the plow got to (the first {:.0}% of it) and {:.2} beyond",
-            bank(lies.behind, bottom),
+            bank(lies.behind),
             reach * 100.0,
-            bank(lies.ahead, bottom),
+            bank(lies.ahead),
         )
     };
     format!(
         "drift: lying={:.2} windows={:.2} of {windows} {along}",
         lies.all,
-        depth(lies.all).min(windows as f64),
+        depth(lies.all, windows),
     )
 }
 
@@ -539,10 +621,11 @@ mod tests {
     }
 
     /// The drift on a window from 400 to 2580 across, its top edge at 118
-    /// and its corners twenty pixels round, with ten pixels free above it
-    /// (five points, at two pixels to a point): as the app lays one out.
-    fn on_a_window(session: u64) -> Lie {
-        Lie::on_a_window((400.0, 118.0), 2580.0, 20.0, 10.0, 2.0, session).unwrap()
+    /// and its corners twenty pixels round, which may fill thirty-three
+    /// pixels of what is above it (two thirds of a row forty-nine high,
+    /// at two pixels to a point): as the app lays one out.
+    fn on_a_window(place: u64) -> Lie {
+        Lie::on_a_window((400.0, 118.0), 2580.0, 20.0, 33.0, 2.0, place).unwrap()
     }
 
     /// The drift along the bottom of a window of 1300 by 800 points, at
@@ -563,66 +646,117 @@ mod tests {
     }
 
     #[test]
-    fn on_a_window_an_ordinary_fall_leaves_a_broken_line_and_a_storm_a_thicker_one() {
-        let lie = on_a_window(7);
-        assert_eq!((lie.columns, lie.pixel, lie.deepest), (535, 4, 2));
-        // An ordinary fall that has gone on for long: a broken line, one
-        // pixel high where there is any, and bare in between.
+    fn an_ordinary_fall_leaves_a_thin_layer_with_lumps_on_it_and_few_gaps() {
+        // On a window and along the bottom alike, whatever room there is.
+        let (window, low, high) = (on_a_window(0), bottom(42.0), bottom(73.0));
+        assert_eq!((window.columns, window.pixel, window.deepest), (535, 4, 8));
+        assert_eq!((low.deepest, high.deepest), (10, 18));
+        // An ordinary fall that has gone on for long: a layer a pixel
+        // deep, two on its lumps, with a gap here and there, and nothing
+        // higher. Most columns are one pixel, a fair share two, few bare.
         let usual = when(CALM, 3000.0, Look::Usual).unwrap();
-        let deep = depth(lying(&after(usual), 0.0));
-        assert!((0.9..1.4).contains(&deep), "{deep}");
-        let [bare, one, two] = tally(&lie, deep)[..] else {
-            panic!()
-        };
-        assert!(bare > 250 && one > 120 && two == 0, "{bare} {one} {two}");
-        // A light one leaves next to nothing, and the heaviest there is
-        // without a storm a line with few gaps, two pixels high on a lump
-        // here and there.
-        let [bare, _, two] = tally(&lie, depth(0.5))[..] else {
-            panic!()
-        };
-        assert!(bare > 500 && two == 0, "{bare} {two}");
-        let [bare, one, two] = tally(&lie, depth(1.7))[..] else {
-            panic!()
-        };
-        assert!(bare < 20 && one > 400 && two < 80, "{bare} {one} {two}");
-        // When a storm begins to thin, it lies deeper than there is room
-        // for: no column is bare but the one at either end may be, and
-        // most are as high as any may be there.
-        let deep = depth(lying(&after(storm().thins), 0.0));
-        assert_eq!(deep, DEEPEST as f64);
-        let [bare, one, two] = tally(&lie, deep)[..] else {
-            panic!()
-        };
-        assert!(bare <= 2 && two > 300 && one > 80, "{bare} {one} {two}");
+        let lies = lying(&after(usual), 0.0);
+        assert!((0.9..1.4).contains(&lies), "{lies}");
+        for lie in [window, low, high] {
+            let tally = tally(&lie, lie.deep(lies));
+            let (bare, one, two) = (tally[0], tally[1], tally[2]);
+            assert_eq!(bare + one + two, lie.columns, "{tally:?}");
+            assert!(bare * 100 < lie.columns * 15, "{tally:?}");
+            assert!(one * 100 > lie.columns * 45, "{tally:?}");
+            assert!(two * 100 > lie.columns * 15, "{tally:?}");
+            assert!(two * 100 < lie.columns * 50, "{tally:?}");
+        }
+        // Over many stretches of it: one column in twenty or so is bare,
+        // a third are two pixels high, and the rest one.
+        let (mut bare, mut two, mut all) = (0, 0, 0);
+        for which in 0..40 {
+            let lie = Lie { which, ..high };
+            let tally = tally(&lie, lie.deep(1.0));
+            (bare, two, all) = (bare + tally[0], two + tally[2], all + lie.columns);
+            assert_eq!(tally[3..].iter().sum::<usize>(), 0, "{which}");
+        }
+        assert!(
+            bare * 100 > all * 2 && bare * 100 < all * 10,
+            "{bare} of {all}"
+        );
+        assert!(
+            two * 100 > all * 25 && two * 100 < all * 45,
+            "{two} of {all}"
+        );
+        // It is as deep as that soon after it begins to lie, and no
+        // deeper however heavy the fall: with half as much lying as an
+        // ordinary fall leaves (the lightest there is, gone on for long)
+        // it is the layer without its lumps, with a few more gaps; and
+        // with the most there is without a storm it is still no higher
+        // than two.
+        for lie in [window, high] {
+            let light = tally(&lie, lie.deep(0.5));
+            assert!(light[0] * 100 < lie.columns * 20, "{light:?}");
+            assert!(light[1] * 100 > lie.columns * 75, "{light:?}");
+            assert!(light[2] * 100 < lie.columns * 5, "{light:?}");
+            for tenth in 0..=17 {
+                let lies = f64::from(tenth) / 10.0;
+                assert!(lie.deep(lies) <= THIN, "{lies}");
+                let heights = lie.heights(|_| lie.deep(lies), &[]);
+                assert!(heights.iter().all(|high| *high <= 2), "{lies}");
+            }
+        }
+        // It comes little by little: nothing at first, a pixel here and
+        // there, then the layer, each with more covered than the last.
+        let covered = |lies: f64| high.columns - tally(&high, high.deep(lies))[0];
+        assert_eq!((covered(0.05), covered(0.1)), (0, 0));
+        let mut was = 0;
+        for lies in [0.15, 0.2, 0.3, 0.5, 1.0] {
+            let now = covered(lies);
+            assert!(now > was, "{lies}: {was} {now}");
+            was = now;
+        }
+        assert!(covered(0.15) < high.columns / 2 && covered(0.3) > high.columns * 2 / 3);
     }
 
     #[test]
-    fn along_the_bottom_a_storm_banks_up_in_the_room_there_is_and_an_ordinary_fall_stays_low() {
-        // With no storm it lies there as it does on a window, whatever
-        // room there is: a pixel or two.
+    fn a_storm_banks_up_on_that_in_the_room_there_is() {
+        // With no storm it is as deep as an ordinary fall leaves it,
+        // whatever room there is: nearly two pixels, and no more.
+        let much = |deep: f64, of: f64| (deep - of).abs() < 1e-9;
         for room in [3, 9, 15, BANK] {
             assert_eq!(bank(0.0, room), 0.0);
-            assert_eq!(bank(1.0, room), ROWS);
-            assert_eq!(bank(HEAVY, room), HEAVY * ROWS);
+            assert!((1.9..THIN).contains(&bank(1.0, room)), "{room}");
+            assert!((1.99..THIN).contains(&bank(HEAVY, room)), "{room}");
+            assert_eq!(bank(1.0, room), depth(1.0, room));
         }
-        // A storm's snow banks up: three quarters of the room is filled
-        // where there is a lump, once there is as much as a storm leaves
-        // at its thickest; and never more than there is room for.
-        assert_eq!(bank(BANKED, 15), 11.25);
-        assert_eq!(bank(BANKED, 9), 6.75);
-        assert!(bank(100.0, 15) == 15.0 && bank(100.0, 3) == 3.0);
-        // In a band with little room it is as on a window, and no more
-        // than there is room for.
-        assert_eq!(bank(BANKED, 4), BANKED * ROWS);
-        assert!(bank(3.0, 4) == 3.0 * ROWS && bank(3.0, 5) == 3.0 * ROWS);
-        assert_eq!(bank(BANKED, 2), 2.0);
-        // The more lies, the higher the bank, steadily.
+        // A storm's snow banks up on that. Along the bottom all of the
+        // room is filled where there is a lump, and a tenth over, once
+        // there is as much as a storm leaves at its thickest; and never
+        // more than that. On a window, all of the room and none over.
+        // (The two pixels an ordinary fall leaves are all but there.)
+        let near = |deep: f64, of: f64| (deep - of).abs() < 1e-3;
+        assert!(near(deep(BANKED, 15, FILLS), 16.5) && near(deep(BANKED, 9, FILLS), 9.9));
+        assert!(near(deep(100.0, 15, FILLS), 16.5) && near(deep(100.0, 3, FILLS), 3.3));
+        assert!(near(deep(BANKED, 8, FILLS_ON_A_WINDOW), 8.0));
+        // Nobody who asks how high the bank is gets told more than the
+        // room: only a stretch's own columns know of the tenth over, and
+        // no column is higher than the room for it (see the next test
+        // but one).
+        for room in [1, 2, 3, 8, 9, 15, BANK] {
+            for lies in [0.0, 0.5, 1.0, 2.0, 3.0, BANKED, 4.4, 100.0] {
+                assert!(bank(lies, room) <= room as f64, "{room} {lies}");
+                assert!(depth(lies, room) <= room as f64, "{room} {lies}");
+            }
+            assert!(much(bank(BANKED, room), room as f64));
+            assert!(near(depth(BANKED, room), room as f64));
+        }
+        // Half-way to its thickest from the heaviest fall there is
+        // without a storm, it is half-way up.
+        let half = (HEAVY + BANKED) / 2.0;
+        assert!(near(deep(half, 15, FILLS), (THIN + 16.5) / 2.0));
+        // The more lies, the higher the bank, steadily: in the highest
+        // band there is, little more than a pixel for a tenth more.
         for room in [5, 9, 15, BANK] {
             let mut was = 0.0;
             for tenth in 1..60 {
-                let now = bank(f64::from(tenth) / 10.0, room);
-                assert!(now >= was && now - was < 0.8, "{room}: {was} {now}");
+                let now = deep(f64::from(tenth) / 10.0, room, FILLS);
+                assert!(now >= was && now - was < 1.2, "{room}: {was} {now}");
                 was = now;
             }
         }
@@ -631,23 +765,32 @@ mod tests {
         let (low, high) = (bottom(42.0), bottom(62.0));
         assert_eq!((low.deepest, high.deepest), (10, 15));
         assert_eq!((low.columns, low.pixel), (650, 4));
-        // When a storm begins to thin, the bank is some ten pixels high
-        // on its lumps in the higher band and half that in its hollows;
-        // an ordinary fall is a broken line of single pixels in either.
+        // When a storm begins to thin (this one is not of the thickest),
+        // the bank is some fourteen pixels high on its lumps in the higher
+        // band, one short of the room there is, and little over half that
+        // in its hollows.
         let lies = lying(&after(storm().thins), 0.0);
-        let heights = high.heights(|_| bank(lies, 15), &[]);
+        assert!(lies < BANKED, "{lies}");
+        let heights = high.heights(|_| high.deep(lies), &[]);
         let (least, most) = (
             *heights.iter().min().unwrap(),
             *heights.iter().max().unwrap(),
         );
-        assert!((4..=6).contains(&least) && (9..=11).contains(&most));
-        let heights = low.heights(|_| bank(lies, 10), &[]);
-        assert!(heights.iter().all(|high| (3..=8).contains(high)));
-        for lie in [low, high] {
-            let tally = tally(&lie, bank(1.0, lie.deepest));
-            assert!(tally[0] > 150 && tally[1] > 250, "{tally:?}");
-            assert_eq!(tally[2..].iter().sum::<usize>(), 0);
-        }
+        assert!(
+            (6..=9).contains(&least) && (13..=15).contains(&most),
+            "{least} {most}"
+        );
+        let heights = low.heights(|_| low.deep(lies), &[]);
+        assert!(heights.iter().all(|high| (4..=10).contains(high)));
+        // And on a window it comes up to within a pixel or two of all it
+        // may fill there, on its lumps, and thins to nothing at its ends.
+        let window = on_a_window(0);
+        let heights = window.heights(|_| window.deep(lies), &[]);
+        let most = *heights.iter().max().unwrap();
+        assert!((6..=8).contains(&most), "{most}");
+        assert!(heights[0] <= 1 && heights[534] <= 1);
+        let middle = &heights[20..515];
+        assert!(middle.iter().all(|high| *high >= 3), "{middle:?}");
     }
 
     #[test]
@@ -697,9 +840,10 @@ mod tests {
                 let clock = Clock::at(seed, at);
                 let lies = lying(&clock, 0.0);
                 assert!((0.0..=STORM_AMOUNT.1).contains(&lies), "{seed}: {lies}");
-                assert!(depth(lies) <= DEEPEST as f64);
                 for room in [1, 9, 15, BANK] {
+                    assert!(depth(lies, room) <= room as f64);
                     assert!(bank(lies, room) <= room as f64);
+                    assert!(deep(lies, room, FILLS) <= (room as f64 * FILLS).max(THIN));
                 }
                 let since = lying(&clock, at - 700.0);
                 assert!((0.0..=lies).contains(&since), "{seed}: {since} {lies}");
@@ -721,14 +865,21 @@ mod tests {
                 }
             }
             let lie = on_a_window(which);
-            for deep in [0.3, 1.0, 2.5, 1e9] {
+            for deep in [0.3, 1.0, 2.5, 9.0, 1e9] {
+                let heights = lie.heights(|_| deep, &[]);
+                assert!(heights.iter().all(|high| *high <= 8), "{which} {deep}");
+            }
+            // (And where the row over a window is as low as it once was
+            // taken to be, two pixels.)
+            let lie = Lie::on_a_window((400.0, 118.0), 2580.0, 20.0, 10.0, 2.0, which).unwrap();
+            for deep in [0.3, 1.0, 2.5, 9.0, 1e9] {
                 let heights = lie.heights(|_| deep, &[]);
                 assert!(heights.iter().all(|high| *high <= 2), "{which} {deep}");
             }
         }
         // Buried, every column is as high as it may be where it is, and
-        // none higher: on a window two pixels, along the bottom what the
-        // band has room for, and never more than a bank may be.
+        // none higher: what the row over a window or the band along the
+        // bottom has room for, and never more than a bank may be.
         for lie in [on_a_window(1), bottom(42.0), bottom(62.0)] {
             for deep in [0.0, 0.5, 1.0, 3.0, 1000.0] {
                 let heights = lie.heights(|_| deep, &[]);
@@ -743,12 +894,16 @@ mod tests {
             let buried = tally(&lie, 1000.0);
             assert!(buried[0] <= 2, "{buried:?}");
             assert!(buried[lie.deepest] > lie.columns / 5, "{buried:?}");
+            // (On a window the few columns at either end are low.)
             let low: usize = buried[..lie.deepest / 2].iter().sum();
-            assert!(low <= 2, "{buried:?}");
+            assert!(
+                low <= if lie.tapers { 2 * lie.deepest } else { 2 },
+                "{buried:?}"
+            );
         }
         assert_eq!(bottom(10_000.0).deepest, BANK);
         let roomy = Lie::on_a_window((0.0, 100.0), 900.0, 20.0, 500.0, 2.0, 1).unwrap();
-        assert_eq!(roomy.deepest, DEEPEST);
+        assert_eq!(roomy.deepest, BANK);
     }
 
     #[test]
@@ -772,8 +927,8 @@ mod tests {
         let heights = |at: f64| {
             let lies = lying(&after(at), 0.0);
             (
-                window.heights(|_| depth(lies), &[]),
-                bottom.heights(|_| bank(lies, bottom.deepest), &[]),
+                window.heights(|_| window.deep(lies), &[]),
+                bottom.heights(|_| bottom.deep(lies), &[]),
             )
         };
         let mut was = heights(storm.begins);
@@ -802,7 +957,7 @@ mod tests {
         assert_eq!(lying(&after(0.0), 0.0), 0.0);
         assert!(lying(&after(30.0), 0.0) < 0.2);
         let lie = on_a_window(1);
-        assert_eq!(tally(&lie, depth(lying(&after(30.0), 0.0)))[0], 535);
+        assert_eq!(tally(&lie, lie.deep(lying(&after(30.0), 0.0)))[0], 535);
         assert!(lying(&after(600.0), 0.0) > 0.5);
         // Cleared a moment ago there is none, whatever lay before, and
         // what falls from then on builds it again as it did at first.
@@ -879,54 +1034,59 @@ mod tests {
             .windows(40)
             .filter(|run| run.iter().all(|high| *high == run[0]));
         assert_eq!(level.count(), 0);
-        // On a window after a storm, a pixel or two: never level for long
-        // there either.
-        let heights = on_a_window(1).heights(|_| 3.0, &[]);
+        // On a window after a storm it is never level for long either.
+        let heights = on_a_window(1).heights(|_| 7.0, &[]);
         let level = heights
             .windows(40)
             .filter(|run| run.iter().all(|high| *high == run[0]));
         assert_eq!(level.count(), 0, "{heights:?}");
-        // Another window's drift has other lumps, and a window made
+        // The drift in another place has other lumps, and a window made
         // wider moves none of those it had (but where it thins to its
         // end).
         let (one, two) = (on_a_window(1), on_a_window(2));
         assert_ne!(one.heights(|_| 3.0, &[]), two.heights(|_| 3.0, &[]));
-        let narrow = Lie::on_a_window((400.0, 118.0), 1500.0, 20.0, 10.0, 2.0, 1).unwrap();
+        let narrow = Lie::on_a_window((400.0, 118.0), 1500.0, 20.0, 33.0, 2.0, 1).unwrap();
         let (a, b) = (narrow.heights(|_| 3.0, &[]), one.heights(|_| 3.0, &[]));
-        assert_eq!(a[..a.len() - 2], b[..a.len() - 2]);
+        assert_eq!(a[..a.len() - 8], b[..a.len() - 8]);
     }
 
     #[test]
     fn on_a_window_it_lies_on_the_top_edge_between_the_round_corners_and_thins_to_its_ends() {
         let lie = on_a_window(7);
         assert_eq!((lie.left, lie.foot, lie.pixel), (420.0, 118.0, 4));
-        assert_eq!((lie.columns, lie.deepest), (535, 2));
+        assert_eq!((lie.columns, lie.deepest), (535, 8));
         let ((left, top), (wide, high)) = lie.place();
         // All of it is above the edge and none on the window, it ends
-        // short of both corners, and it stops two pixels of the screen
-        // below the window's title, ten above the edge.
-        assert_eq!((top + high, high), (118.0, 8.0));
+        // short of both corners, and it is no higher than what it may
+        // fill of the row over the window, thirty-three pixels.
+        assert_eq!((top + high, high), (118.0, 32.0));
         assert!(left >= 420.0 && left + wide <= 2560.0);
         // Buried, it still comes down to a single pixel at each end, or
-        // to none.
+        // to none, a pixel more with each column from the end.
         let heights = lie.heights(|_| 1000.0, &[]);
         assert!(heights[0] <= 1 && heights[heights.len() - 1] <= 1);
+        for from_end in 0..8 {
+            assert!(usize::from(heights[from_end]) <= from_end + 1);
+            assert!(usize::from(heights[534 - from_end]) <= from_end + 1);
+        }
         assert!(heights[1..heights.len() - 1].iter().all(|high| *high >= 1));
-        assert!(heights.contains(&2));
-        // With more room over the window it is higher, up to what a
-        // drift on a window may be; with none it is not there.
+        assert!(heights.contains(&8));
+        // With more of the row to fill it is higher, up to what a bank
+        // may be; with none it is not there.
         let on = |room: f32| Lie::on_a_window((400.0, 118.0), 2580.0, 20.0, room, 2.0, 7);
         assert_eq!(on(13.0).map(|lie| lie.deepest), Some(3));
-        assert_eq!(on(40.0).map(|lie| lie.deepest), Some(DEEPEST));
+        assert_eq!(on(40.0).map(|lie| lie.deepest), Some(9));
+        assert_eq!(on(400.0).map(|lie| lie.deepest), Some(BANK));
         assert_eq!(on(5.0).map(|lie| lie.deepest), Some(1));
         assert_eq!(on(4.0), None);
         // Along the bottom it goes from edge to edge, at full height, and
-        // keeps half a pixel of its own below the band's upper edge.
+        // keeps a pixel of the screen below the band's upper edge.
         let low = bottom(42.0);
         assert_eq!(low.place(), ((0.0, 1560.0), (2600.0, 40.0)));
         assert_eq!(low.heights(|_| 1000.0, &[])[0], 10);
         assert_eq!(bottom(40.0).deepest, 9);
-        assert_eq!(bottom(41.9).deepest, 9);
+        assert_eq!(bottom(40.9).deepest, 9);
+        assert_eq!(bottom(41.0).deepest, 10);
         // A window whose width is not a whole number of its pixels is
         // covered all the way, the last column cut off by the edge.
         let odd = Lie::along_the_bottom((2601, 1600), 42.0, 2.0).unwrap();
@@ -937,8 +1097,15 @@ mod tests {
         // No window, no drift; nor with no band under the sessions, nor
         // on a window with no room between its corners.
         assert_eq!(Lie::along_the_bottom((0, 0), 42.0, 2.0), None);
-        assert_eq!(Lie::along_the_bottom((2600, 1600), 5.0, 2.0), None);
+        assert_eq!(Lie::along_the_bottom((2600, 1600), 4.9, 2.0), None);
+        let least = Lie::along_the_bottom((2600, 1600), 5.0, 2.0).unwrap();
+        assert_eq!(least.deepest, 1);
         assert_eq!(Lie::on_a_window((0.0, 0.0), 60.0, 20.0, 10.0, 2.0, 1), None);
+        // The drift is the place's: whichever session's window is there,
+        // it lies the same.
+        assert_eq!(on_a_window(0).which, 1);
+        assert_eq!(on_a_window(0), on_a_window(0));
+        assert_ne!(on_a_window(0).which, on_a_window(1).which);
     }
 
     /// Whether a column so high, its left edge at `left`, meets a patch.
@@ -992,9 +1159,8 @@ mod tests {
                 assert!(!meets(&lie, left, *high, patch), "column {index}");
             }
             if left + 4.0 > 412.0 && left < 760.0 {
-                // Under the title there is room for two pixels, as
-                // everywhere on this window.
-                assert_eq!(high, free, "column {index}");
+                // Under the title there is room for two pixels.
+                assert!(*high <= 2 && high <= free, "column {index}");
                 under[0] += 1;
             } else if left + 4.0 > 1500.0 && left < 1700.0 {
                 // Under the tag for one.
@@ -1013,26 +1179,30 @@ mod tests {
     }
 
     #[test]
-    fn along_the_bottom_it_banks_up_beside_a_tag_and_stops_below_it() {
-        // The band sixty-two pixels high, and in it a tag: from 412 to
-        // 588 across, its lower edge twenty pixels above the window's.
+    fn along_the_bottom_it_banks_up_beside_a_label_and_stops_below_it() {
+        // The band sixty-two pixels high, and in it a label, such as the
+        // one that says how many sessions wait further down a stack: from
+        // 412 to 588 across, its lower edge twenty pixels above the
+        // window's. (Not the tag under the focused window, nor the button
+        // under the stack: those are not among what it is told to keep
+        // clear of, see the test of what it passes behind.)
         let lie = bottom(62.0);
-        let tag = patch((412.0, 1552.0), (588.0, 1580.0));
+        let label = patch((412.0, 1552.0), (588.0, 1580.0));
         // A label well above the band has no say, one standing on the
         // window's edge has no snow under it.
         let above = patch((800.0, 1400.0), (1000.0, 1530.0));
         let standing = patch((1200.0, 1560.0), (1400.0, 1600.0));
-        assert_eq!(lie.near(&[tag, above, standing]), [tag, standing]);
-        let near = [tag, standing];
+        assert_eq!(lie.near(&[label, above, standing]), [label, standing]);
+        let near = [label, standing];
         for deep in [1.0, 4.0, 11.0, 1000.0] {
             let heights = lie.heights(|_| deep, &near);
             let free = lie.heights(|_| deep, &[]);
             for (index, (high, free)) in heights.iter().zip(&free).enumerate() {
                 let left = lie.column(index);
-                assert!(!meets(&lie, left, *high, &tag), "column {index}");
+                assert!(!meets(&lie, left, *high, &label), "column {index}");
                 assert!(!meets(&lie, left, *high, &standing), "column {index}");
                 if left + 4.0 > 412.0 && left < 588.0 {
-                    // Under the tag: four pixels at the most, a pixel of
+                    // Under the label: four pixels at the most, a pixel of
                     // the screen and more to spare.
                     assert!(*high <= 4 && high <= free, "column {index}");
                 } else if left + 4.0 > 1200.0 && left < 1400.0 {
@@ -1043,7 +1213,7 @@ mod tests {
                 }
             }
         }
-        // Deep snow is higher beside the tag than under it, and under it
+        // Deep snow is higher beside the label than under it, and under it
         // still uneven.
         let heights = lie.heights(|_| 11.0, &near);
         assert!(heights[100] > 4 && heights[149] > 4, "{heights:?}");
@@ -1162,10 +1332,10 @@ mod tests {
                 assert!(other > 25 && other < 75, "{under}: {other}");
             }
         }
-        // A thin drift has no dark in it: a pixel or two high, on a
-        // window after a storm, it is crust and the shade under it.
+        // A thin drift has no dark in it: a pixel or two high, as an
+        // ordinary fall leaves it, it is crust and the shade under it.
         let lie = on_a_window(3);
-        let heights = lie.heights(|_| 3.0, &[]);
+        let heights = lie.heights(|_| 2.0, &[]);
         let (mut crust, mut body) = (0, 0);
         for (column, high) in heights.iter().enumerate() {
             for up in 1..=*high {
@@ -1177,7 +1347,7 @@ mod tests {
             }
         }
         assert!(crust > body && body > 100, "{crust} {body}");
-        // An ordinary fall's broken line is mostly crust.
+        // The line a light fall leaves is mostly crust.
         let heights = lie.heights(|_| 1.0, &[]);
         let colours: Vec<[u8; 3]> = (0..lie.columns)
             .filter_map(|column| shade(&heights, lie.which, column, 1))
@@ -1328,6 +1498,166 @@ mod tests {
     }
 
     #[test]
+    fn along_the_bottom_it_fills_the_band_up_to_the_windows_edge_and_is_never_on_a_window() {
+        // The band under the sessions' windows as the app lays it out, in
+        // a window of 1300 by 800 points and in one of 1728 by 1000, at
+        // two pixels to a point and at one: how many of its pixels the
+        // bank may be high, and how far its top then is from the windows'
+        // lower edge.
+        for (viewport, scale, band, deepest, short) in [
+            ((2600, 1600), 2.0, 73.0, 18, 1.0),
+            ((3456, 2000), 2.0, 63.0, 15, 3.0),
+            ((1300, 800), 1.0, 37.0, 18, 1.0),
+            ((1728, 1000), 1.0, 32.0, 15, 2.0),
+        ] {
+            let lie = Lie::along_the_bottom(viewport, band, scale).unwrap();
+            let ((_, top), (_, high)) = lie.place();
+            let edge = viewport.1 as f32 - band;
+            assert_eq!(lie.deepest, deepest, "{viewport:?}");
+            assert_eq!((top + high, top - edge), (viewport.1 as f32, short));
+        }
+        // Whatever the band and the scale: its foot is the bottom of the
+        // window, and its top a pixel of the screen under the windows'
+        // edge at the least, and as near that as its own pixels let it
+        // be (unless it is as high as any bank may be).
+        let height = 1600.0;
+        let mut seen = 0;
+        for scale in [1.0, 1.5, 2.0, 3.0] {
+            let pixel = pixel(scale) as f32;
+            for tenth in 20..1300 {
+                let band = tenth as f32 / 10.0;
+                let edge = height - band;
+                let Some(lie) = Lie::along_the_bottom((2600, 1600), band, scale) else {
+                    assert!(band - 1.0 < pixel, "{band} at {scale}");
+                    continue;
+                };
+                let ((_, top), (_, high)) = lie.place();
+                assert_eq!(top + high, height);
+                assert!(top >= edge + 1.0, "{band} at {scale}: {top}");
+                if lie.deepest < BANK {
+                    assert!(top < edge + 1.0 + pixel, "{band} at {scale}: {top}");
+                }
+                // Buried, it comes up to there under a window at rest,
+                // which takes nothing from it, and no column is on the
+                // window.
+                let window = patch((400.0, 100.0), (2580.0, edge));
+                let buried = lie.heights(|_| 1e9, &lie.near(&[window]));
+                assert_eq!(buried, lie.heights(|_| 1e9, &[]));
+                assert!(buried.contains(&(lie.deepest as u8)));
+                // Nor on one that is lower than the band says (a window
+                // on its way, or one the layout has yet to move): under
+                // that one it stops short, as under anything.
+                let low = patch((400.0, 100.0), (2580.0, edge + 2.0 * pixel + 1.5));
+                let under = lie.heights(|_| 1e9, &lie.near(&[low]));
+                for (index, high) in buried.iter().zip(&under).enumerate() {
+                    let left = lie.column(index);
+                    assert!(!meets(&lie, left, *high.0, &window), "{band} {index}");
+                    assert!(!meets(&lie, left, *high.1, &low), "{band} {index}");
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen > 4 * 1200, "{seen}");
+        // When as much lies as a storm leaves at its thickest, the highest
+        // lumps are up against the windows' edge, a few columns of each,
+        // and every hollow is well below it.
+        let lie = bottom(73.0);
+        let thickest = lie.heights(|_| lie.deep(BANKED), &[]);
+        let tally = tally(&lie, lie.deep(BANKED));
+        assert_eq!(thickest.iter().max(), Some(&18));
+        assert!(tally[18] > 5 && tally[18] < lie.columns / 20, "{tally:?}");
+        assert_eq!(tally[..10].iter().sum::<usize>(), 0, "{tally:?}");
+        assert!(tally[10..=13].iter().sum::<usize>() > 150, "{tally:?}");
+        // A storm that leaves less does not bring it up to the edge.
+        let lesser = lie.heights(|_| lie.deep(3.1), &[]);
+        let most = *lesser.iter().max().unwrap();
+        assert!((12..=14).contains(&most), "{most}");
+        // And with no storm it is the thin layer an ordinary fall leaves:
+        // no column is higher than two pixels, whatever falls and
+        // whatever room there is.
+        for tenth in 0..=17 {
+            let lies = f64::from(tenth) / 10.0;
+            let line = lie.heights(|_| lie.deep(lies), &[]);
+            assert!(line.iter().all(|high| *high <= 2), "{lies}");
+        }
+    }
+
+    #[test]
+    fn it_passes_behind_what_it_is_not_told_to_keep_clear_of_and_says_where_it_reaches_it() {
+        // The band as the app lays it out, seventy-three pixels high. In
+        // it the tag under the focused window, ten pixels under the
+        // window's edge and thirty-six over the bottom; over a part of it
+        // the button under a full stack, its lower edge forty-eight
+        // pixels over the bottom; and a label, as high as the tag is.
+        let lie = bottom(73.0);
+        let tag = patch((412.0, 1537.0), (588.0, 1564.0));
+        let button = patch((68.0, 1484.0), (620.0, 1552.0));
+        let label = patch((700.0, 1537.0), (900.0, 1564.0));
+        // It is told of the label, and not of the two it passes behind.
+        let near = lie.near(&[label]);
+        assert_eq!(near, [label]);
+        let thickest = lie.deep(BANKED);
+        for deep in [1.0, 6.0, 12.0, 14.0, thickest, 1000.0] {
+            let heights = lie.heights(|_| deep, &near);
+            let free = lie.heights(|_| deep, &[]);
+            for (index, (high, free)) in heights.iter().zip(&free).enumerate() {
+                let left = lie.column(index);
+                if left + 4.0 > 700.0 && left < 900.0 {
+                    // Under the label it stops short, as it ever did.
+                    assert!(!meets(&lie, left, *high, &label), "column {index}");
+                    assert!(*high <= 8 && high <= free, "column {index}");
+                } else {
+                    // Everywhere else, behind the tag and the button
+                    // too, it is as high as with nothing there.
+                    assert_eq!(high, free, "column {index}");
+                }
+            }
+            // It has reached the tag once a column under it is higher
+            // than the tag's lower edge, nine of its pixels over the
+            // bottom; the button, once one is higher than twelve; and
+            // the label never.
+            let highest = |columns: Range<usize>| heights[columns].iter().copied().max();
+            assert_eq!(lie.reaches(&heights, &tag), highest(103..147) > Some(9));
+            assert_eq!(lie.reaches(&heights, &button), highest(17..155) > Some(12));
+            assert!(!lie.reaches(&heights, &label), "{deep}");
+            // A line of single pixels reaches neither, and a bank as a
+            // storm leaves it both.
+            if deep <= 6.0 {
+                assert!(!lie.reaches(&heights, &tag) && !lie.reaches(&heights, &button));
+            }
+            if deep >= thickest {
+                assert!(lie.reaches(&heights, &tag) && lie.reaches(&heights, &button));
+            }
+        }
+        // Level snow ten pixels high, its top at 1560: what comes down
+        // into it is reached, what ends on it or above it is not.
+        let level = vec![10u8; lie.columns];
+        assert!(lie.reaches(&level, &patch((100.0, 1500.0), (200.0, 1561.0))));
+        assert!(!lie.reaches(&level, &patch((100.0, 1500.0), (200.0, 1560.0))));
+        assert!(!lie.reaches(&level, &patch((100.0, 1400.0), (200.0, 1500.0))));
+        // Where nothing lies nothing is reached, nor is anything by a
+        // picture that has no columns yet.
+        assert!(!lie.reaches(&vec![0; lie.columns], &tag));
+        assert!(!lie.reaches(&[], &tag));
+        // Only the columns under a thing count: one column of snow, from
+        // 600 to 604 across.
+        let mut one = vec![0u8; lie.columns];
+        one[150] = 18;
+        assert!(lie.reaches(&one, &patch((603.0, 1540.0), (700.0, 1560.0))));
+        assert!(!lie.reaches(&one, &patch((604.0, 1540.0), (700.0, 1560.0))));
+        assert!(lie.reaches(&one, &patch((500.0, 1540.0), (601.0, 1560.0))));
+        assert!(!lie.reaches(&one, &patch((500.0, 1540.0), (600.0, 1560.0))));
+        // What is beside the window or under its bottom edge is not
+        // reached; what hangs over its side is, by the columns it is
+        // over.
+        assert!(!lie.reaches(&level, &patch((-300.0, 1540.0), (-10.0, 1590.0))));
+        assert!(!lie.reaches(&level, &patch((2600.0, 1540.0), (2900.0, 1590.0))));
+        assert!(!lie.reaches(&level, &patch((100.0, 1600.0), (200.0, 1650.0))));
+        assert!(lie.reaches(&level, &patch((-300.0, 1540.0), (2.0, 1590.0))));
+        assert!(lie.reaches(&level, &patch((2598.0, 1540.0), (2900.0, 1590.0))));
+    }
+
+    #[test]
     fn it_says_how_much_lies() {
         let line = describe(Lies::default(), 1.0, (2, 15));
         assert_eq!(
@@ -1341,22 +1671,40 @@ mod tests {
         let line = describe(lies, 1.0, (2, 15));
         assert!(line.starts_with("drift: lying=2."), "{line}");
         assert!(
-            line.contains(" windows=2.00 of 2 bottom=0.0") && line.ends_with(" of 15"),
+            line.contains(" windows=2.00 of 2 bottom=0.") && line.ends_with(" of 15"),
             "{line}"
         );
         // Where the plow got a third of the way: both parts.
         let line = describe(lies, 0.34, (2, 15));
-        assert!(line.contains(" windows=2.00 of 2 bottom=0.0"), "{line}");
-        assert!(
-            line.contains(" of 15 where the plow got to (the first 34% of it) and 5."),
-            "{line}"
+        assert!(line.contains(" windows=2.00 of 2 bottom=0."), "{line}");
+        // (How much a storm leaves is the storm's own: a good part of the
+        // room and no more than it, whichever storm this is.)
+        let banked = |line: &str, after: &str| -> f64 {
+            let rest = line.split(after).nth(1).unwrap_or_else(|| panic!("{line}"));
+            let figure: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            figure.parse().unwrap_or_else(|_| panic!("{line}"))
+        };
+        let beyond = banked(
+            &line,
+            " of 15 where the plow got to (the first 34% of it) and ",
         );
+        assert!((5.0..=15.0).contains(&beyond), "{line}");
         assert!(line.ends_with(" beyond"), "{line}");
         // And where it did not drive: what lay there before.
         let line = describe(lies, 0.0, (2, 15));
-        assert!(
-            line.contains(" bottom=5.") && line.ends_with(" of 15"),
-            "{line}"
-        );
+        assert_eq!(banked(&line, " bottom="), beyond, "{line}");
+        assert!(line.ends_with(" of 15"), "{line}");
+        // Deeper than the band has room for, it is said to be as high as
+        // the band.
+        let buried = Lies {
+            all: 4.5,
+            behind: 4.5,
+            ahead: 4.5,
+        };
+        let line = describe(buried, 1.0, (2, 15));
+        assert!(line.ends_with(" bottom=15.00 of 15"), "{line}");
     }
 }

@@ -1,10 +1,24 @@
 //! The settled snow and the plow, as the window keeps and draws them: a
-//! picture for the drift along the bottom and one for each session shown
-//! at full size, and the plow's while it crosses. They are drawn over all
-//! there is in the window, so that no window's shadow lies on the snow,
-//! and under a panel that is open; and they keep out of the way of
-//! everything in the window by themselves: no column of a drift meets
-//! anything, and the plow is not drawn where it would.
+//! picture for the drift along the bottom and one for each place a
+//! session's window can be up in, and the plow's while it crosses. They
+//! are drawn over all that stands in the window, so that no window's
+//! shadow lies on the snow, and under a panel that is open; and they keep
+//! out of the way of what stands there by themselves: no column of a
+//! drift meets it, and the plow is not drawn where it would.
+//!
+//! But some things a storm's snow passes behind, and those are drawn
+//! over it: at the foot of the window the button under the stack and the
+//! tag under the focused window, and over a window its title and the tags
+//! beside that. Nothing of the snow shows through them: a tag has a face
+//! of its own; the button, which is nearly all see-through, has a plate
+//! put behind it of the colour of the bare window; and so has each run
+//! of words in a title, as much of one as the snow has come up behind
+//! the words. And what is on its way across the window goes by in front
+//! of the bank, which lies as if it were not there: snow does not move
+//! because a window flies past. How the frame's tiles are put in order
+//! for all that is said at `settled_over`. None of it is anything but
+//! pictures: what a click on a button does is found as it ever was, and
+//! the snow is in no one's way.
 //!
 //! Nothing here asks for a frame but a crossing plow, and that only when
 //! it has moved. The drift changes slowly: it is looked at on the frames
@@ -24,31 +38,33 @@ use crate::snow::{drift, plow};
 #[derive(Debug, PartialEq)]
 struct Asked {
     lie: drift::Lie,
-    /// How deep the snow is in the columns the plow has cleared, and in
+    /// How much snow lies in the columns the plow has cleared, and in
     /// the rest; and how many columns, from the left, it has cleared.
     /// (Only along the bottom is there any difference.)
-    deep: (f64, f64),
+    lying: (f64, f64),
     cleared: usize,
     near: Vec<snow::Patch>,
 }
 
 impl Asked {
-    /// How deep the snow is at a column.
-    fn deep(&self, index: usize) -> f64 {
+    /// How much snow lies at a column.
+    fn lying(&self, index: usize) -> f64 {
         if index < self.cleared {
-            self.deep.0
+            self.lying.0
         } else {
-            self.deep.1
+            self.lying.1
         }
     }
 }
 
 /// What is in a stretch's picture now: what it was last drawn from, and
-/// how high each column came out. A new picture has nothing in it.
+/// how high each column came out, in whole pixels and as it stands (see
+/// `Lie::stands`). A new picture has nothing in it.
 #[derive(Default)]
 struct Drawn {
     asked: Option<Asked>,
     heights: Vec<u8>,
+    stands: Vec<f32>,
 }
 
 impl Drawn {
@@ -63,9 +79,10 @@ impl Drawn {
         }
         let columns = asked.lie.columns;
         self.heights.resize(columns, 0);
+        self.stands.resize(columns, 0.0);
         let again = match &self.asked {
             Some(was)
-                if (was.lie, was.deep) == (asked.lie, asked.deep) && was.near == asked.near =>
+                if (was.lie, was.lying) == (asked.lie, asked.lying) && was.near == asked.near =>
             {
                 was.cleared.min(asked.cleared)..was.cleared.max(asked.cleared)
             }
@@ -73,7 +90,9 @@ impl Drawn {
         };
         let mut changed: Option<(usize, usize)> = None;
         for index in again.start..again.end.min(columns) {
-            let high = asked.lie.height(index, asked.deep(index), &asked.near);
+            let stands = asked.lie.stands(index, asked.lying(index), &asked.near);
+            let high = drift::height(stands);
+            self.stands[index] = stands as f32;
             if self.heights[index] != high {
                 self.heights[index] = high;
                 changed = Some((changed.map_or(index, |(first, _)| first), index));
@@ -86,6 +105,30 @@ impl Drawn {
     /// Whether nothing lies anywhere in it.
     fn bare(&self) -> bool {
         self.heights.iter().all(|high| *high == 0)
+    }
+
+    /// The columns of it any of which is between two places across the
+    /// window, lying as `lie` says.
+    fn between(lie: &drift::Lie, from: f32, to: f32, columns: usize) -> Range<usize> {
+        let pixel = lie.pixel as f32;
+        let first = ((from - lie.left) / pixel).floor().max(0.0) as usize;
+        let last = ((to - lie.left) / pixel).ceil().max(0.0) as usize;
+        first.min(columns)..last.min(columns)
+    }
+
+    /// How high the snow stands between two places across the window at
+    /// its highest there, in pixels of the screen and parts of one: what
+    /// follows the snow little by little goes by this.
+    fn risen(&self, lie: &drift::Lie, from: f32, to: f32) -> f32 {
+        let stands = &self.stands[Self::between(lie, from, to, self.stands.len())];
+        stands.iter().copied().fold(0.0, f32::max) * lie.pixel as f32
+    }
+
+    /// How high it is drawn between two places across the window at its
+    /// highest there, in pixels of the screen.
+    fn high(&self, lie: &drift::Lie, from: f32, to: f32) -> f32 {
+        let heights = &self.heights[Self::between(lie, from, to, self.heights.len())];
+        (u32::from(heights.iter().copied().max().unwrap_or(0)) * lie.pixel) as f32
     }
 
     /// How high its highest column is, and how many of its columns have
@@ -200,13 +243,23 @@ pub(super) struct Settling {
     lies: drift::Lies,
     cleared: Option<plow::Cleared>,
     /// The pictures: of the drift along the bottom, and one for each
-    /// session shown at full size.
+    /// place a session's window can be up in; and in which of the places
+    /// the last frame drew one.
     bottom: Option<Stretch>,
     windows: Vec<Stretch>,
+    shown: Cell<[bool; 2]>,
     plow: plow::Plow,
     plow_view: Option<PlowView>,
     /// Where the plow is this frame, if it is crossing.
     plow_look: Option<plow::Look>,
+    /// The plate behind the button under the stack, where the bank has
+    /// come up behind it; and those under the words over a window that
+    /// the snow has come up behind.
+    plate: Option<TileGpu>,
+    plates: Vec<TileGpu>,
+    /// The plates the title in each place had when it was last at rest
+    /// there: they stay while the next window is on its way to the place.
+    titled: RefCell<[Vec<TileParams>; 2]>,
     written: Cell<Written>,
 }
 
@@ -217,6 +270,10 @@ impl Settling {
         self.windows.clear();
         self.plow_view = None;
         self.plow_look = None;
+        self.plate = None;
+        self.plates.clear();
+        self.titled.borrow_mut().iter_mut().for_each(Vec::clear);
+        self.shown.set([false; 2]);
     }
 
     /// Let the plow's time pass and see how much snow lies now. `band` is
@@ -300,6 +357,261 @@ fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
     })
 }
 
+/// A tile as a frame draws it.
+type Tile<'a> = (&'a TileGpu, TileParams);
+/// A run of rows of the frame, from one to just short of another.
+type Rows = (f32, f32);
+
+/// How far up the row over a window, in which its title is, a storm's
+/// snow may come: two thirds of it.
+const RISES: f32 = 2.0 / 3.0;
+/// How many runs of words over the windows can have a plate at one time.
+const PLATES: usize = 8;
+/// A plate under a run of words is all there once the snow has come this
+/// far up behind the words, measured in the height of their line: before
+/// it is behind any letter but a tail.
+const PLATED: f32 = 0.2;
+/// How far the plate under the button under the stack goes past the
+/// button's own edge, in pixels of the screen: so that the edge, which is
+/// faint and soft, is on the plate all round and not half on the snow.
+const PLATE_EDGE: f32 = 1.0;
+
+/// What a tile of the frame is to a stretch of drift.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Role {
+    /// It stands where it is, and the drift keeps clear of it: no column
+    /// under it comes up to it.
+    Stands,
+    /// It is on its way somewhere, or in somebody's hand: a window going
+    /// into the stack or coming out of it, a preview being dragged. The
+    /// drift lies as if it were not there. Snow does not move because a
+    /// window flies past.
+    Passes,
+    /// The drift passes behind it: a button with a face, or words that
+    /// are given a plate. But it never tops it. No column behind it comes
+    /// higher than `brow` pixels of the screen under its upper edge, where
+    /// a button's corners have done rounding: so that no crumb of snow
+    /// shows over it or in the round of a corner.
+    Hides { brow: f32 },
+}
+
+/// What a stretch of drift keeps clear of, of all that stands in the
+/// window (none for a tile of which nothing is drawn), each being to the
+/// drift what `roles` says: all of what stands, nothing of what passes,
+/// and of what it passes behind only the upper edge, as far down as the
+/// brow.
+fn kept_clear(stood: &[Option<snow::Patch>], roles: &[Role]) -> Vec<snow::Patch> {
+    let clear = |(patch, role): (&Option<snow::Patch>, &Role)| {
+        let patch = (*patch)?;
+        match *role {
+            Role::Stands => Some(patch),
+            Role::Passes => None,
+            Role::Hides { brow } => Some(snow::Patch {
+                from: patch.from,
+                to: (patch.to.0, (patch.from.1 + brow.max(0.0)).min(patch.to.1)),
+            }),
+        }
+    };
+    stood.iter().zip(roles).filter_map(clear).collect()
+}
+
+/// The rows a tile is drawn in, when it is kept to `clip` (to all of a
+/// window `height` high if to none), as two parts: what of them is
+/// outside a band of the window, and what is in it. The band is at the
+/// top of the window or at the bottom: so each part is one run of rows,
+/// and the two have no row in common and are all of the rows between
+/// them. (A part with nothing in it begins where it ends.)
+fn parted(clip: Option<(f32, f32)>, band: (f32, f32), height: f32) -> ((f32, f32), (f32, f32)) {
+    let whole = |row: f32| row.round().clamp(0.0, height);
+    let (top, bottom) = clip.unwrap_or((0.0, height));
+    let (top, bottom) = (whole(top), whole(bottom).max(whole(top)));
+    let (from, to) = (whole(band.0), whole(band.1));
+    let within = (top.max(from), bottom.min(to));
+    let within = (within.0, within.1.max(within.0));
+    let outside = if from <= 0.0 {
+        (top.max(to).min(bottom), bottom)
+    } else {
+        (top, bottom.min(from).max(top))
+    };
+    (outside, within)
+}
+
+/// The rows of a tile that are drawn again over the bank along the
+/// bottom, which can be in the rows of `band`, and the two runs of rows
+/// the tile is kept to where it was: those over the band, and those under
+/// what is drawn again. None if nothing of it is drawn again.
+///
+/// What is drawn again is the tile itself where it is in the band, and
+/// not what it throws round itself: `body` is how far down the tile
+/// itself comes if it has a shadow or a glow, and those stay under the
+/// snow below it, as a window's at rest do. (A window whose lower edge is
+/// over the band has nothing drawn again: its shadow lies under the bank
+/// as it ever did, and does not come and go on the snow as the window
+/// lands.)
+fn drawn_over(
+    clip: Option<(f32, f32)>,
+    body: Option<f32>,
+    band: (f32, f32),
+    height: f32,
+) -> Option<([Rows; 2], Rows)> {
+    let (outside, within) = parted(clip, band, height);
+    let foot = body.map_or(within.1, |body| body.ceil().clamp(within.0, within.1));
+    let (over, under) = ((within.0, foot), (foot, within.1));
+    (over.1 > over.0).then_some(([outside, under], over))
+}
+
+/// Whether two tiles are drawn alike in all but the rows they are kept
+/// to. A tile's look is written once for a frame, the last one given: one
+/// that is in a frame twice is drawn both times as the second says.
+fn same_look(a: &TileParams, b: &TileParams) -> bool {
+    a.center == b.center
+        && a.size == b.size
+        && a.radius == b.radius
+        && a.border_color == b.border_color
+        && a.border_width == b.border_width
+        && a.glow_color == b.glow_color
+        && a.glow_radius == b.glow_radius
+        && a.opacity == b.opacity
+        && a.dim == b.dim
+        && a.shadow == b.shadow
+        && a.progress == b.progress
+        && a.accent == b.accent
+        && a.accent_color == b.accent_color
+        && a.icon == b.icon
+        && a.fill == b.fill
+        && a.crop == b.crop
+}
+
+/// Whether nothing in a frame is drawn in a way the drawing cannot do:
+/// whichever of its tiles is there twice (`which` says which each is)
+/// looks the same both times, and the two are kept to rows that have none
+/// in common, so that no pixel of it is drawn twice. That is how a tile
+/// is drawn in two parts, one under the snow and one over it; anything
+/// else would show the wrong look, or show through itself.
+fn drawn_once(frame: &[(usize, TileParams)], height: u32) -> bool {
+    // (The rows a tile is kept to: all of them outside a band of none.)
+    let rows = |p: &TileParams| parted(p.clip, (0.0, 0.0), height as f32).0;
+    frame.iter().enumerate().all(|(index, (which, p))| {
+        frame[..index]
+            .iter()
+            .filter(|(other, _)| other == which)
+            .all(|(_, q)| {
+                let (a, b) = (rows(p), rows(q));
+                // One kept to no rows is not drawn at all: it was taken
+                // out of where it was, to be drawn once, elsewhere.
+                let nowhere = a.0 == a.1 || b.0 == b.1;
+                nowhere || (same_look(p, q) && (a.1 <= b.0 || b.1 <= a.0))
+            })
+    })
+}
+
+/// The runs of words in a line of a label: for each, the cell it begins
+/// in and the one after its last. Words a cell apart are one run (so is
+/// what has a dot between); two cells with nothing in them part two runs.
+/// `cells` are the cells there is something in, and how many wide each
+/// is, in any order.
+fn runs(cells: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+    let mut cells: Vec<(usize, usize)> = cells.map(|(at, wide)| (at, at + wide.max(1))).collect();
+    cells.sort_unstable();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in cells {
+        match runs.last_mut() {
+            Some(run) if from <= run.1 + 1 => run.1 = run.1.max(to),
+            _ => runs.push((from, to)),
+        }
+    }
+    runs
+}
+
+/// How much of a plate there is under a run of words: none while the
+/// snow behind them, `risen` pixels high at its highest, is below the
+/// line they are in, which begins `clear` pixels up; all of it once the
+/// snow is `span` pixels into the line; and in between as much as the
+/// snow has come. It follows the snow, which rises and sinks slowly: a
+/// plate is never there in one frame that was not in the last.
+fn plated(risen: f32, clear: f32, span: f32) -> f32 {
+    if clear < 0.0 {
+        // (Words that are not over the snow at all: a title on its way.)
+        return 0.0;
+    }
+    ((risen - clear) / span.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// How dark a window's shadow is so far above its top edge, the window's
+/// halo being `glow` pixels wide: how much of what is under it there it
+/// takes away. A window's title is drawn under its window, and so in its
+/// shadow; brought forward to be drawn over the snow, it is made this
+/// much darker itself, and so is its plate, and neither looks any other
+/// than it did. (The sums are the shadow's own: see `scene.wgsl`.)
+fn shadowed(above: f32, glow: f32) -> f32 {
+    let glow = glow.max(1.0);
+    0.55 * (-(above.max(0.0) + glow * 0.18) / (glow * 0.35)).exp()
+}
+
+/// How far up something is drawn for the snow on the edge it is on or is
+/// coming down to: its foot is `above` the edge, and the snow under it
+/// `high`. On the edge it stands on the snow; well over it, where it is;
+/// and in between it comes down onto the snow evenly, never going up as
+/// its foot goes down.
+fn lifted(above: f32, high: f32) -> f32 {
+    if high <= 0.0 || above < -1.0 {
+        return 0.0;
+    }
+    (high - above.max(0.0) / 3.0).max(0.0)
+}
+
+/// How far up one who looks over an edge from behind it is drawn for the
+/// snow on that edge: he is `over` the edge by so much, and the snow in
+/// front of him `high`. Looking out as far as he does, he looks over the
+/// snow as far as he would over the bare edge. He does not jump as he
+/// comes up: behind the edge he is where he is, and he comes up through
+/// the snow three times as fast as he comes up at all.
+fn peeking(over: f32, high: f32) -> f32 {
+    if high <= 0.0 || over <= 0.0 {
+        return 0.0;
+    }
+    high.min(over * 2.0)
+}
+
+/// The plate drawn behind the button under the stack where the bank has
+/// come up behind it: the colour of the window with nothing in it, the
+/// button's shape and a pixel more all round, as strong as the button is,
+/// and kept to the rows the bank can be in. The button's own fill is next
+/// to see-through and its sign is white: over snow it could not be read.
+/// Over its plate it is what it is on the bare window.
+fn plate_behind(button: &TileParams, rows: (f32, f32)) -> TileParams {
+    let [r, g, b] = BACKGROUND.map(|part| f32::from(part) / 255.0);
+    TileParams {
+        radius: button.radius + PLATE_EDGE,
+        icon: Icon::Blank,
+        fill: [r, g, b, 1.0],
+        opacity: button.opacity,
+        clip: Some(rows),
+        ..TileParams::plain(button.center, button.size + Vec2::splat(2.0 * PLATE_EDGE))
+    }
+}
+
+/// The plate under a run of words that the snow has come up behind: the
+/// colour the window has there under the shadow of the session's window,
+/// `shade` dark, with corners as round as a tag's; `strength` is how much
+/// of it there is.
+fn plate_under(
+    from: (f32, f32),
+    to: (f32, f32),
+    scale: f32,
+    shade: f32,
+    strength: f32,
+) -> TileParams {
+    let [r, g, b] = BACKGROUND.map(|part| f32::from(part) / 255.0 * (1.0 - shade));
+    let (from, to) = (Vec2::from(from), Vec2::from(to));
+    TileParams {
+        radius: 4.0 * scale,
+        icon: Icon::Blank,
+        fill: [r, g, b, strength.clamp(0.0, 1.0)],
+        ..TileParams::plain(((from + to) / 2.0).extend(0.0), to - from)
+    }
+}
+
 /// Whether the plow where it is would be drawn over any of what stands
 /// in the window.
 fn in_the_way(look: &plow::Look, there: &[snow::Patch]) -> bool {
@@ -325,6 +637,53 @@ fn band_under(layout: &Layout, viewport: (u32, u32), scale: f32, button: f32) ->
         viewport,
         room: viewport.1 as f32 - lowest,
         scale,
+    }
+}
+
+/// What some of a frame's tiles are to be kept to, for what is drawn of
+/// them again over the settled snow (see `Workspace::settled_over`): which
+/// of the tiles, and the rows of the window each is kept to where it is.
+/// Two runs of rows: what is over the part drawn again and what is under
+/// it, either of which may have nothing in it.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Cuts(Vec<(usize, [Rows; 2])>);
+
+impl Cuts {
+    /// Keep a tile to some rows. (Each tile is told once.)
+    fn keep(&mut self, index: usize, rows: [Rows; 2]) {
+        if !self.has(index) {
+            self.0.push((index, rows));
+        }
+    }
+
+    /// Whether a tile is kept to anything.
+    fn has(&self, index: usize) -> bool {
+        self.0.iter().any(|(at, _)| *at == index)
+    }
+
+    /// The frame's tiles, each kept to what it is to be kept to: where it
+    /// was among them, once for each run of rows that has any (and one
+    /// kept to none at all once, to no rows: it is then not drawn).
+    pub(super) fn of<T: Copy>(&self, tiles: Vec<(T, TileParams)>) -> Vec<(T, TileParams)> {
+        if self.0.is_empty() {
+            return tiles;
+        }
+        let mut kept = Vec::with_capacity(tiles.len() + self.0.len());
+        for (index, (tile, p)) in tiles.into_iter().enumerate() {
+            let Some((_, [first, second])) = self.0.iter().find(|(at, _)| *at == index) else {
+                kept.push((tile, p));
+                continue;
+            };
+            let to = |rows: &(f32, f32)| TileParams {
+                clip: Some(*rows),
+                ..p
+            };
+            kept.push((tile, to(first)));
+            if second.1 > second.0 {
+                kept.push((tile, to(second)));
+            }
+        }
+        kept
     }
 }
 
@@ -382,41 +741,64 @@ fn plow_order(command: &str) -> Result<PlowOrder> {
 impl Workspace {
     /// Where the drift along the bottom lies: in the band under the
     /// sessions' windows, as high as the band is (it is there whether or
-    /// not a session is open), and never up to a window's edge.
+    /// not a session is open): up to the windows' lower edge, and never
+    /// on a window.
     fn bottom_lie(&self) -> Option<drift::Lie> {
         let l = &self.layout;
         let room = self.viewport.1 as f32 - (l.centers[0].1 + l.tile.1 / 2.0);
         drift::Lie::along_the_bottom(self.viewport, room, self.scale)
     }
 
-    /// Where the drift on a session's window lies, if the window is up
-    /// and has come to rest: along its top edge, wherever that is now. A
-    /// window on its way in or out has none; once it is in place it has
-    /// what the others have, however lately it was opened.
-    fn window_lie(&self, slot: &Slot) -> Option<drift::Lie> {
-        let window = self.tile_params(slot, self.shown_pose(slot)?, true);
-        let half = window.size / 2.0;
-        drift::Lie::on_a_window(
-            (window.center.x - half.x, window.center.y - half.y),
-            window.center.x + half.x,
-            window.radius,
-            self.layout.label_gap,
-            self.scale,
-            slot.session.id,
-        )
+    /// How many places there are for a window to be up in: none with no
+    /// session open, one, or two side by side.
+    fn places(&self) -> usize {
+        match (self.active, self.split) {
+            (None, _) => 0,
+            (Some(_), false) => 1,
+            (Some(_), true) => 2,
+        }
+    }
+
+    /// Where the drift on the window in a place lies: along the top edge
+    /// a window at rest there has, and up to two thirds of the way up the
+    /// row over it, in which the window's title is. It is the place's,
+    /// not the session's: whichever window comes to rest there has it as
+    /// the one before left it.
+    fn place_lie(&self, place: usize) -> Option<drift::Lie> {
+        let (l, s) = (&self.layout, self.scale);
+        let (x, y) = l.centers[place.min(1)];
+        let (left, top) = (x - l.tile.0 / 2.0, y - l.tile.1 / 2.0);
+        // (Nothing is at the two thirds for it to keep a pixel short of:
+        // it may come all the way up to them.)
+        let room = (l.label_h + 2.0 * l.label_gap) * RISES + 1.0;
+        let radius = pane_radius(s, 1.0);
+        drift::Lie::on_a_window((left, top), left + l.tile.0, radius, room, s, place as u64)
+    }
+
+    /// Whether a tile is a session's window at rest in a place: there,
+    /// whole and full size, whichever session's it is (the one that is up
+    /// there, or the one before it, which holds the place until the next
+    /// has come to cover it).
+    fn rests_in(&self, place: usize, tile: &TileGpu, p: &TileParams) -> bool {
+        let l = &self.layout;
+        let (x, y) = l.centers[place.min(1)];
+        let there = p.center.z == 0.0
+            && (p.center.x - x).abs() < 0.5
+            && (p.center.y - y).abs() < 0.5
+            && (p.size.x - l.tile.0).abs() < 0.5
+            && (p.size.y - l.tile.1).abs() < 0.5;
+        there
+            && p.opacity >= 0.999
+            && self
+                .slots
+                .iter()
+                .any(|slot| std::ptr::eq(tile, &slot.pane_tile))
     }
 
     /// How many pixels high a drift on a window may be: what there is
-    /// room for under the window's title.
+    /// room for in the row over the window.
     fn window_room(&self) -> usize {
-        let (l, s) = (&self.layout, self.scale);
-        let edge = (
-            l.centers[0].0 - l.tile.0 / 2.0,
-            l.centers[0].1 - l.tile.1 / 2.0,
-        );
-        let radius = pane_radius(s, 1.0);
-        let lie = drift::Lie::on_a_window(edge, edge.0 + l.tile.0, radius, l.label_gap, s, 0);
-        lie.map_or(0, |lie| lie.deepest)
+        self.place_lie(0).map_or(0, |lie| lie.deepest)
     }
 
     /// The band the plow has to drive in, as the window is laid out now.
@@ -471,18 +853,25 @@ impl Workspace {
             }
         }
 
-        // A picture for the bottom, and for each window that has a drift,
-        // of the size it needs now.
+        // A picture for the bottom, and for each place a window can be up
+        // in, of the size it needs now; and the plates: the one behind
+        // the button under the stack, and those under the words over a
+        // window that the snow has come up behind.
+        if self.settling.plate.is_none() {
+            self.settling.plate = Some(self.scene.create_button(&self.gpu));
+        }
+        while self.settling.plates.len() < PLATES {
+            let plate = self.scene.create_button(&self.gpu);
+            self.settling.plates.push(plate);
+        }
         let bottom = self.bottom_lie();
         let fit = (self.settling.bottom.as_ref().zip(bottom.as_ref()))
             .is_some_and(|(stretch, lie)| stretch.fits(lie));
         if !fit {
             self.settling.bottom = bottom.map(|lie| Stretch::new(&self.scene, &self.gpu, &lie));
         }
-        let lies: Vec<drift::Lie> = self
-            .slots
-            .iter()
-            .filter_map(|slot| self.window_lie(slot))
+        let lies: Vec<drift::Lie> = (0..self.places())
+            .filter_map(|place| self.place_lie(place))
             .collect();
         let fit = self.settling.windows.len() == lies.len()
             && self
@@ -502,71 +891,344 @@ impl Workspace {
 
     /// What has settled, to draw over the tiles there are in the window:
     /// the drift along the bottom, the drift on each window at rest, and
-    /// the plow. None of it is drawn over any of those tiles: a column of
-    /// a drift stops short of whatever is over it, and the plow is left
-    /// out of a frame in which something is in its way. Only the tag
-    /// under a window is not in its way: it goes by in front of that.
+    /// the plow. `tiles` are the frame's, from the back to the front, and
+    /// `held` is where among them the preview being dragged begins (the
+    /// button under the stack comes next, then the windows).
+    ///
+    /// A drift is drawn over all that stands in the window, so that no
+    /// window's shadow lies on the snow, and keeps clear of it by itself:
+    /// a column stops short of whatever is over it. But some things it
+    /// does not keep clear of, and those are drawn over it in their turn:
+    ///
+    /// What is on its way (a window going into the stack or coming out, a
+    /// preview being dragged) has no say in how the snow lies: the snow
+    /// does not move because a window flies past. Along the bottom such a
+    /// thing goes by in front of the bank, as it goes by in front of the
+    /// button there.
+    ///
+    /// What the bank along the bottom passes behind (the button under the
+    /// stack and the tag under the focused window) is in front of it too,
+    /// the button on a plate.
+    ///
+    /// So along the bottom, in the rows the bank can be in, whatever the
+    /// bank has come up behind of all that the frame draws from the
+    /// dragged preview on is drawn after the bank, in the order it had,
+    /// and with it whatever lies over that: what of each tile is in those
+    /// rows, but not the shadow under it, which stays under the snow (so
+    /// a window at rest, whose lower edge is over those rows, is left as
+    /// it is). Where no snow is behind anything, nothing is drawn in any
+    /// other order than it ever was. Such
+    /// a tile is in the frame more than once, looking the same each time
+    /// and kept to other rows each time: no pixel of it is drawn twice
+    /// (see `drawn_over` and `drawn_once`). The first is still among
+    /// `tiles`: what it is to be kept to there is the second thing
+    /// returned, for the frame to do when it has no more to ask of the
+    /// tiles as they are.
+    ///
+    /// On a window a storm's drift comes up behind the window's title and
+    /// the tags beside it. A tag has a face; the title has none, and gets
+    /// a plate under each run of its words that the snow is behind, which
+    /// comes and goes with the snow. Whichever of them the snow has
+    /// reached is taken out of where it was and drawn after the drift and
+    /// the plates, once.
     ///
     /// These are only pictures. Nothing that finds what is under the
     /// pointer knows of them, and they are no part of what the flakes
     /// keep clear of or are hidden by.
     pub(super) fn settled_over<'a>(
         &'a self,
-        tiles: &[(&'a TileGpu, TileParams)],
-    ) -> Vec<(&'a TileGpu, TileParams)> {
+        tiles: &[Tile<'a>],
+        held: usize,
+    ) -> (Vec<Tile<'a>>, Cuts) {
         let settling = &self.settling;
+        let mut cuts = Cuts::default();
         if !settling.falling {
-            return Vec::new();
+            settling.shown.set([false; 2]);
+            return (Vec::new(), cuts);
         }
-        let tag = self.tags[PROMPTS_TAG].as_ref().map(|tag| &tag.tile);
-        let passed = |tile: &TileGpu| tag.is_some_and(|tag| std::ptr::eq(tile, tag));
-        let there: Vec<snow::Patch> = tiles
-            .iter()
-            .filter_map(|(_, p)| stands(self.viewport, p))
-            .collect();
-        let mut over = Vec::new();
+        let (viewport, s) = (self.viewport, self.scale);
+        let height = viewport.1 as f32;
+        let stood: Vec<Option<snow::Patch>> =
+            tiles.iter().map(|(_, p)| stands(viewport, p)).collect();
+        let which = |tile: &TileGpu| tiles.iter().position(|(at, _)| std::ptr::eq(*at, tile));
+        // What is what among the tiles: the button under the stack, the
+        // tags (and which of them), the windows and their titles.
+        let button = which(&self.new_button);
+        let tag_of = |tile: &TileGpu| {
+            (self.tags.iter()).position(|tag| {
+                tag.as_ref()
+                    .is_some_and(|tag| std::ptr::eq(tile, &tag.tile))
+            })
+        };
+        let tags: Vec<Option<usize>> = tiles.iter().map(|(tile, _)| tag_of(tile)).collect();
+        let first_tag = tags.iter().position(Option::is_some).unwrap_or(tiles.len());
+        let pane =
+            |tile: &TileGpu| (self.slots.iter()).any(|slot| std::ptr::eq(tile, &slot.pane_tile));
+        let title_of = |tile: &TileGpu| {
+            self.slots.iter().find_map(|slot| {
+                let label = slot.pane_label.as_ref()?;
+                std::ptr::eq(tile, &label.tile).then_some(label)
+            })
+        };
+        let at_rest =
+            |(tile, p): &Tile| (0..self.places()).any(|place| self.rests_in(place, tile, p));
+        // What is on its way: the dragged preview and all that goes with
+        // it, and every window that is not at rest with all that goes
+        // with that (its title comes before it, the rest after).
+        let windows = button.map_or(first_tag, |button| button + 1)..first_tag;
+        let mut moving = vec![false; tiles.len()];
+        let mut resting = None;
+        for index in 0..tiles.len() {
+            if button.is_some_and(|button| (held..button).contains(&index)) {
+                moving[index] = true;
+            } else if windows.contains(&index) {
+                let (tile, _) = tiles[index];
+                if title_of(tile).is_some() {
+                    let next = tiles[index + 1..windows.end.max(index + 1)]
+                        .iter()
+                        .find(|(tile, _)| pane(tile));
+                    resting = next.map(at_rest);
+                } else if pane(tile) {
+                    resting = Some(at_rest(&tiles[index]));
+                }
+                moving[index] = resting == Some(false);
+            }
+        }
+        let mut over: Vec<Tile<'a>> = Vec::new();
+
+        // The bank along the bottom.
         if let Some((lie, stretch)) = self.bottom_lie().zip(settling.bottom.as_ref())
             && stretch.fits(&lie)
         {
-            let cleared = lie.behind(settling.reach(self.viewport.0));
-            let (behind, ahead) = (
-                drift::bank(settling.lies.behind, lie.deepest),
-                drift::bank(settling.lies.ahead, lie.deepest),
-            );
+            let band = (lie.place().0.1, height);
+            let roles: Vec<Role> = (0..tiles.len())
+                .map(|index| {
+                    let p = &tiles[index].1;
+                    let low = stood[index].is_some_and(|patch| patch.from.1 >= band.0 - 1.0);
+                    // (A window has no say, at rest or not: how high the
+                    // bank may be under the windows is the layout's to
+                    // say, and one a hair out of its place as it lands
+                    // is not to take a row off the bank.)
+                    if moving[index] || windows.contains(&index) {
+                        Role::Passes
+                    } else if Some(index) == button || (tags[index].is_some() && low) {
+                        Role::Hides { brow: p.radius }
+                    } else {
+                        Role::Stands
+                    }
+                })
+                .collect();
+            let cleared = lie.behind(settling.reach(viewport.0));
+            let (behind, ahead) = (settling.lies.behind, settling.lies.ahead);
             let asked = Asked {
                 lie,
                 // (Where there is only the one part, it is all there is
                 // to ask about.)
-                deep: match cleared {
+                lying: match cleared {
                     0 => (ahead, ahead),
                     all if all == lie.columns => (behind, behind),
                     _ => (behind, ahead),
                 },
                 cleared,
-                near: lie.near(&there),
+                near: lie.near(&kept_clear(&stood, &roles)),
             };
-            over.extend(stretch.tile(&self.gpu, asked, &settling.written));
+            if let Some(bank) = stretch.tile(&self.gpu, asked, &settling.written) {
+                over.push(bank);
+                let drawn = stretch.drawn.borrow();
+                // The plate behind the button, where the bank has come up
+                // behind it.
+                if let Some(((button, patch), plate)) = button
+                    .and_then(|button| Some((button, stood[button]?)))
+                    .zip(settling.plate.as_ref())
+                    && lie.reaches(&drawn.heights, &patch)
+                {
+                    over.push((plate, plate_behind(&tiles[button].1, band)));
+                }
+                // And in the rows the bank can be in, whatever the bank
+                // has come up behind, of all that is drawn from the
+                // dragged preview on, comes after it: what of each is
+                // there, but not its shadow or its glow. So does whatever
+                // lies over one of those, to be over it still.
+                let mut ahead: Vec<snow::Patch> = Vec::new();
+                for index in held.min(tiles.len())..tiles.len() {
+                    let (tile, p) = tiles[index];
+                    let Some(patch) = stood[index] else {
+                        continue;
+                    };
+                    let body = (p.glow_radius > 0.0).then_some(patch.to.1);
+                    let met = |other: &snow::Patch| {
+                        other.from.0 < patch.to.0
+                            && other.to.0 > patch.from.0
+                            && other.from.1 < patch.to.1
+                            && other.to.1 > patch.from.1
+                    };
+                    if !(lie.reaches(&drawn.heights, &patch) || ahead.iter().any(met)) {
+                        continue;
+                    }
+                    ahead.push(snow::Patch {
+                        from: (patch.from.0, patch.from.1.max(band.0)),
+                        to: patch.to,
+                    });
+                    let Some((kept, again)) = drawn_over(p.clip, body, band, height) else {
+                        continue;
+                    };
+                    cuts.keep(index, kept);
+                    over.push((
+                        tile,
+                        TileParams {
+                            clip: Some(again),
+                            ..p
+                        },
+                    ));
+                }
+            }
         }
-        let lies = self.slots.iter().filter_map(|slot| self.window_lie(slot));
-        for (lie, stretch) in lies.zip(&settling.windows) {
-            if !stretch.fits(&lie) {
+
+        // The drift on each window at rest.
+        let mut shown = [false; 2];
+        let mut plates = settling.plates.iter();
+        let lies = (0..self.places()).filter_map(|place| Some((place, self.place_lie(place)?)));
+        let mut drifts = Vec::new();
+        for ((place, lie), stretch) in lies.zip(&settling.windows) {
+            if !stretch.fits(&lie) || !tiles.iter().any(|(tile, p)| self.rests_in(place, tile, p)) {
                 continue;
             }
-            let deep = drift::depth(settling.lies.all);
+            let roles: Vec<Role> = (0..tiles.len())
+                .map(|index| {
+                    let (tile, p) = tiles[index];
+                    // (Of the windows only the title of one at rest has
+                    // a say: the drift does not top it. The windows
+                    // themselves it lies on, and a title on its way up
+                    // with its window is not over it yet.)
+                    if windows.contains(&index) {
+                        if title_of(tile).is_some() && !moving[index] {
+                            Role::Hides { brow: 0.0 }
+                        } else {
+                            Role::Passes
+                        }
+                    } else if moving[index] {
+                        Role::Passes
+                    } else if tags[index].is_some_and(|tag| tag != VERSION_TAG) {
+                        Role::Hides { brow: p.radius }
+                    } else {
+                        Role::Stands
+                    }
+                })
+                .collect();
+            let lying = settling.lies.all;
             let asked = Asked {
                 lie,
-                deep: (deep, deep),
+                lying: (lying, lying),
                 cleared: 0,
-                near: lie.near(&there),
+                near: lie.near(&kept_clear(&stood, &roles)),
             };
-            over.extend(stretch.tile(&self.gpu, asked, &settling.written));
+            if let Some(drift) = stretch.tile(&self.gpu, asked, &settling.written) {
+                over.push(drift);
+                shown[place.min(1)] = true;
+                drifts.push((place.min(1), lie, stretch));
+            }
         }
-        // The plow drives in front of the snow it is clearing.
+        settling.shown.set(shown);
+        // What the snow has come up behind there. First the titles: each
+        // run of a title's words gets a plate, as much of one as the snow
+        // has come up behind it. While a window is on its way to a place
+        // (its title comes with it, and the one before has gone), the
+        // plates the place had stay as they were: the snow behind a title
+        // is not laid bare for the blink of a change of windows.
+        let mut forward: Vec<Tile<'a>> = Vec::new();
+        let mut kept = settling.titled.borrow_mut();
+        for place in 0..kept.len() {
+            if !shown[place] {
+                kept[place].clear();
+            }
+        }
+        for (place, lie, stretch) in &drifts {
+            let up =
+                (self.slots.iter()).find(|slot| self.column_of(slot.session.id) == Some(*place));
+            let title = up
+                .and_then(|slot| slot.pane_label.as_ref())
+                .and_then(|label| {
+                    let index = which(&label.tile)?;
+                    Some((index, label, stood[index]?))
+                });
+            if let Some((index, label, patch)) = title
+                && !moving[index]
+                && let LabelKey::Session(text) = &label.text
+            {
+                let p = &tiles[index].1;
+                let drawn = stretch.drawn.borrow();
+                let clear = lie.foot - patch.to.1;
+                let span = PLATED * (patch.to.1 - patch.from.1);
+                let risen = |from: f32, to: f32| plated(drawn.risen(lie, from, to), clear, span);
+                kept[*place].clear();
+                // (Only where the snow is as high as the line the words
+                // are in is any of this worked out.)
+                if risen(patch.from.0, patch.to.0) > 0.0 {
+                    let cols = usize::from(label.surface.grid().cols).max(1);
+                    let row = label_rows(text, cols, false).swap_remove(0);
+                    let wide = |flags: u8| 1 + usize::from(flags & cell_flags::WIDE != 0);
+                    let across = p.size.x / cols as f32;
+                    let left = p.center.x - p.size.x / 2.0;
+                    let shade = shadowed(self.layout.label_gap + p.size.y / 2.0, 30.0 * s);
+                    let cells = row.iter().map(|at| (usize::from(at.x), wide(at.flags)));
+                    for (from, to) in runs(cells) {
+                        let from = (left + from as f32 * across - across / 2.0).round();
+                        let to = (left + to as f32 * across + across / 2.0).round();
+                        let strength = risen(from, to) * p.opacity;
+                        if strength > 0.0 {
+                            let (top, bottom) = (patch.from.1, patch.to.1);
+                            let plate = plate_under((from, top), (to, bottom), s, shade, strength);
+                            kept[*place].push(plate);
+                        }
+                    }
+                }
+            }
+            let mut any = false;
+            for (under, plate) in kept[*place].iter().zip(plates.by_ref()) {
+                over.push((plate, *under));
+                any = true;
+            }
+            // The title itself comes after its plates: taken out of where
+            // it was, under its window's shadow, and as dark as that
+            // shadow made it.
+            if let Some((index, _, _)) = title
+                && any
+                && !cuts.has(index)
+            {
+                let (tile, p) = tiles[index];
+                let shade = shadowed(self.layout.label_gap + p.size.y / 2.0, 30.0 * s);
+                cuts.keep(index, [(0.0, 0.0); 2]);
+                let dim = 1.0 - (1.0 - p.dim) * (1.0 - shade);
+                forward.push((tile, TileParams { dim, ..p }));
+            }
+        }
+        drop(kept);
+        // Then the tags the snow has reached.
+        for (index, (tile, p)) in tiles.iter().enumerate() {
+            let Some(patch) = stood[index] else {
+                continue;
+            };
+            let reached = |(_, lie, stretch): &(usize, drift::Lie, &Stretch)| {
+                lie.reaches(&stretch.drawn.borrow().heights, &patch)
+            };
+            if tags[index].is_some_and(|tag| tag != VERSION_TAG)
+                && !cuts.has(index)
+                && drifts.iter().any(reached)
+            {
+                cuts.keep(index, [(0.0, 0.0); 2]);
+                forward.push((*tile, *p));
+            }
+        }
+        over.append(&mut forward);
+
+        // The plow drives in front of the snow it is clearing, and of the
+        // tag under a window; anything else in its way, and it is left
+        // out of the frame.
         if let Some((view, look)) = settling.plow_view.as_ref().zip(settling.plow_look) {
-            let fixed: Vec<snow::Patch> = tiles
-                .iter()
-                .filter(|(tile, _)| !passed(tile))
-                .filter_map(|(_, p)| stands(self.viewport, p))
+            let low = (self.tags[PROMPTS_TAG].as_ref()).and_then(|tag| which(&tag.tile));
+            let fixed: Vec<snow::Patch> = (stood.iter().enumerate())
+                .filter(|(index, _)| Some(*index) != low)
+                .filter_map(|(_, patch)| *patch)
                 .collect();
             if !in_the_way(&look, &fixed) {
                 let ((left, top), (wide, high)) = look.place();
@@ -575,7 +1237,109 @@ impl Workspace {
                 over.push((&view.sprite, TileParams::plain(center.extend(0.0), size)));
             }
         }
-        over
+        debug_assert!(
+            {
+                let id = |tile: &TileGpu| std::ptr::from_ref(tile) as usize;
+                let kept = cuts.of(tiles.to_vec());
+                let frame: Vec<(usize, TileParams)> = (kept.iter().chain(&over))
+                    .map(|(tile, p)| (id(tile), *p))
+                    .collect();
+                let twice = |tile: &TileGpu| tiles.iter().any(|(at, _)| std::ptr::eq(*at, tile));
+                let mine: Vec<(usize, TileParams)> = frame
+                    .iter()
+                    .filter(|(which, _)| {
+                        over.iter()
+                            .any(|(tile, _)| id(tile) == *which && twice(tile))
+                    })
+                    .copied()
+                    .collect();
+                drawn_once(&mine, viewport.1)
+            },
+            "a tile the settled snow draws again is drawn twice over the same rows, or with another look"
+        );
+        (over, cuts)
+    }
+
+    /// How far up a thing is to be drawn for the snow on the window it is
+    /// on or coming down to, given the part of the window its picture
+    /// covers: so that a bird on a window's top edge sits on the drift
+    /// there and not in it. By the drift as the last frame drew it.
+    pub(super) fn lift_on_the_drift(&self, from: (f32, f32), to: (f32, f32)) -> f32 {
+        self.up_for_the_drift(from, to, |lie, high| lifted(lie.foot - to.1, high))
+    }
+
+    /// How far up something is drawn for the snow on a window, by a rule
+    /// that is given each window's drift and how high it is drawn under
+    /// the middle of the thing.
+    fn up_for_the_drift(
+        &self,
+        from: (f32, f32),
+        to: (f32, f32),
+        rule: impl Fn(&drift::Lie, f32) -> f32,
+    ) -> f32 {
+        let settling = &self.settling;
+        if !settling.falling {
+            return 0.0;
+        }
+        let shown = settling.shown.get();
+        let lies = (0..self.places()).filter_map(|place| Some((place, self.place_lie(place)?)));
+        lies.zip(&settling.windows)
+            .filter(|((place, lie), stretch)| shown[(*place).min(1)] && stretch.fits(lie))
+            .map(|((_, lie), stretch)| {
+                // (Under the middle of it: its feet.)
+                let (middle, reach) = ((from.0 + to.0) / 2.0, (to.0 - from.0) / 4.0);
+                let drawn = stretch.drawn.borrow();
+                let high = drawn.high(&lie, middle - reach, middle + reach);
+                rule(&lie, high)
+            })
+            .fold(0.0, f32::max)
+    }
+
+    /// A present as it is drawn and found under the pointer: on the drift
+    /// of the window it lies on, as a bird is.
+    pub(super) fn present_on_the_drift(
+        &self,
+        look: Option<santa::present::Look>,
+    ) -> Option<santa::present::Look> {
+        let look = look?;
+        let bounds = look.bounds();
+        let lift = self.lift_on_the_drift(bounds.from, bounds.to).round();
+        Some(santa::present::Look {
+            y: look.y - lift,
+            ..look
+        })
+    }
+
+    /// A visitor's tile as it is drawn: on the drift of the window it is
+    /// on.
+    pub(super) fn tile_on_the_drift<'a>(&self, (tile, p): Tile<'a>) -> Tile<'a> {
+        let half = p.size / 2.0;
+        let from = (p.center.x - half.x, p.center.y - half.y);
+        let to = (p.center.x + half.x, p.center.y + half.y);
+        let lift = self.lift_on_the_drift(from, to).round();
+        let center = Vec3::new(p.center.x, p.center.y - lift, p.center.z);
+        (tile, TileParams { center, ..p })
+    }
+
+    /// The tile of one who looks over a window's top edge from behind the
+    /// window, as it is drawn: looking over the drift on that edge, which
+    /// is in front of him as the window is. (One who looks round a
+    /// window's side is not over its top edge, and stays where he is.)
+    pub(super) fn tile_behind_the_drift<'a>(&self, (tile, p): Tile<'a>) -> Tile<'a> {
+        let half = p.size / 2.0;
+        let from = (p.center.x - half.x, p.center.y - half.y);
+        let to = (p.center.x + half.x, p.center.y + half.y);
+        let lift = self.up_for_the_drift(from, to, |lie, high| {
+            let right = lie.left + (lie.columns as u32 * lie.pixel) as f32;
+            let behind = from.0 >= lie.left && to.0 <= right && to.1 > lie.foot;
+            if behind {
+                peeking(lie.foot - from.1, high)
+            } else {
+                0.0
+            }
+        });
+        let center = Vec3::new(p.center.x, p.center.y - lift.round(), p.center.z);
+        (tile, TileParams { center, ..p })
     }
 
     /// How high the bank along the bottom stands between two places across
@@ -783,57 +1547,63 @@ mod tests {
     #[test]
     fn of_a_picture_only_the_columns_that_change_are_made_again() {
         let lie = drift::Lie::along_the_bottom((2600, 1600), 62.0, 2.0).unwrap();
-        let asked = |deep: (f64, f64), cleared: usize, near: &[snow::Patch]| Asked {
+        let asked = |lying: (f64, f64), cleared: usize, near: &[snow::Patch]| Asked {
             lie,
-            deep,
+            lying,
             cleared,
             near: near.to_vec(),
         };
-        // What is in the picture is always what was last asked for.
+        // What is in the picture is always what was last asked for: each
+        // column as high as it stands when so much lies, in whole pixels.
         let right = |drawn: &Drawn| {
             let asked = drawn.asked.as_ref().unwrap();
-            drawn.heights == lie.heights(|index| asked.deep(index), &asked.near)
+            (0..lie.columns).all(|index| {
+                let stands = lie.stands(index, asked.lying(index), &asked.near);
+                drawn.stands[index] == stands as f32
+                    && drawn.heights[index] == drift::height(stands)
+            })
         };
         // A new picture has nothing in it, and while nothing lies there
         // nothing is put into it.
         let mut drawn = Drawn::default();
         assert_eq!(drawn.ask(asked((0.0, 0.0), 0, &[])), None);
         assert!(drawn.bare() && drawn.shown() == (0, 0));
-        // A storm's bank: all of it, once. Asked for again, nothing.
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 0, &[])), Some(0..650));
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 0, &[])), None);
+        // A storm's bank (so much lying, an ordinary fall leaving 1):
+        // all of it, once. Asked for again, nothing.
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 0, &[])), Some(0..650));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 0, &[])), None);
         assert!(!drawn.bare() && drawn.shown().1 == 650 && right(&drawn));
         let whole = drawn.heights.clone();
         // The plow comes: of the picture, only the columns its blade
         // has passed since the last frame and the one either side of
         // them. A frame in which it has not got to the next column makes
         // nothing again.
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 1, &[])), Some(0..2));
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 3, &[])), Some(0..4));
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 3, &[])), None);
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 4, &[])), Some(2..5));
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 200, &[])), Some(3..201));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 1, &[])), Some(0..2));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 3, &[])), Some(0..4));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 3, &[])), None);
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 4, &[])), Some(2..5));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 200, &[])), Some(3..201));
         assert!(drawn.heights[..200].iter().all(|high| *high == 0));
         assert_eq!(drawn.heights[200..], whole[200..]);
         assert!(right(&drawn));
         // (Put back a little, for a picture: those columns again.)
-        assert_eq!(drawn.ask(asked((0.0, 11.0), 198, &[])), Some(197..201));
+        assert_eq!(drawn.ask(asked((0.0, 2.8), 198, &[])), Some(197..201));
         assert_eq!(drawn.heights[198..], whole[198..]);
         // The snow a hair deeper, which makes no column higher: nothing.
-        assert_eq!(drawn.ask(asked((0.0, 11.001), 198, &[])), None);
+        assert_eq!(drawn.ask(asked((0.0, 2.8001), 198, &[])), None);
         // Deeper so that some columns are a pixel higher: from the first
         // of those to the last, and none that the plow has cleared.
-        let grown = drawn.ask(asked((0.0, 11.6), 198, &[])).unwrap();
+        let grown = drawn.ask(asked((0.0, 2.95), 198, &[])).unwrap();
         assert!(grown.start >= 197 && grown.end <= 650 && grown.len() > 50);
         assert!(right(&drawn));
-        // A tag comes to be over fifty of its columns: those, which now
+        // A label comes to be over fifty of its columns: those, which now
         // stop short of it, and the one either side.
-        let tag = lie.near(&[patch((1000.0, 1552.0), (1200.0, 1580.0))]);
-        assert_eq!(tag.len(), 1);
-        assert_eq!(drawn.ask(asked((0.0, 11.6), 198, &tag)), Some(249..301));
+        let label = lie.near(&[patch((1000.0, 1552.0), (1200.0, 1580.0))]);
+        assert_eq!(label.len(), 1);
+        assert_eq!(drawn.ask(asked((0.0, 2.95), 198, &label)), Some(249..301));
         assert!(drawn.heights[250..300].iter().all(|high| *high <= 4));
         assert!(right(&drawn));
-        assert_eq!(drawn.ask(asked((0.0, 11.6), 198, &tag)), None);
+        assert_eq!(drawn.ask(asked((0.0, 2.95), 198, &label)), None);
         // The same bank a little lower in the window (the window was
         // made taller): the picture is the same, and only goes
         // elsewhere.
@@ -842,11 +1612,11 @@ mod tests {
                 foot: 1700.0,
                 ..lie
             },
-            deep: (0.0, 11.6),
+            lying: (0.0, 2.95),
             cleared: 198,
             near: Vec::new(),
         };
-        let was = drawn.ask(asked((0.0, 11.6), 198, &[]));
+        let was = drawn.ask(asked((0.0, 2.95), 198, &[]));
         assert_eq!(was, Some(249..301));
         assert_eq!(drawn.ask(moved), None);
         // Across, and what it left melted: bare again.
@@ -1166,6 +1936,476 @@ mod tests {
         assert!(said.contains("must be a number"), "{said}");
         let said = plow_order("due:-5").unwrap_err().to_string();
         assert!(said.contains("after its moment no plow comes"), "{said}");
+    }
+
+    #[test]
+    fn the_bank_passes_behind_the_button_and_the_tag_keeps_clear_of_the_rest_and_does_not_move_for_what_flies_past()
+     {
+        // The foot of a window of 1300 by 800 points with a full stack, in
+        // the order it is drawn: the label of the last preview, the button
+        // under the stack, the focused window, the tag under it, and a
+        // label in the strip beside the tag, whatever it may be.
+        let label = patch((68.0, 1420.0), (300.0, 1447.0));
+        let button = patch((68.0, 1484.0), (620.0, 1552.0));
+        let window = patch((680.0, 120.0), (2572.0, 1527.0));
+        let tag = patch((692.0, 1537.0), (868.0, 1564.0));
+        let note = patch((1000.0, 1540.0), (1300.0, 1566.0));
+        let stood = [
+            Some(label),
+            Some(button),
+            Some(window),
+            Some(tag),
+            Some(note),
+        ];
+        // The button's corners are sixteen pixels round and the tag's
+        // eight: of each, the bank keeps clear of that much of the top.
+        let (behind_button, behind_tag) = (Role::Hides { brow: 16.0 }, Role::Hides { brow: 8.0 });
+        let roles = [
+            Role::Stands,
+            behind_button,
+            Role::Stands,
+            behind_tag,
+            Role::Stands,
+        ];
+        let brow = |of: snow::Patch, brow: f32| patch(of.from, (of.to.0, of.from.1 + brow));
+        let clear = kept_clear(&stood, &roles);
+        assert_eq!(
+            clear,
+            [label, brow(button, 16.0), window, brow(tag, 8.0), note]
+        );
+        // Told that all of it stands, it keeps clear of all there is.
+        assert_eq!(kept_clear(&stood, &[Role::Stands; 5]).len(), 5);
+
+        // The bank a storm leaves, by how much lies.
+        let lie = drift::Lie::along_the_bottom((2600, 1600), 73.0, 2.0).unwrap();
+        let heights = |stood: &[Option<snow::Patch>], roles: &[Role]| {
+            let mut drawn = Drawn::default();
+            drawn.ask(Asked {
+                lie,
+                lying: (3.8, 3.8),
+                cleared: 0,
+                near: lie.near(&kept_clear(stood, roles)),
+            });
+            drawn.heights
+        };
+        // (The columns any of which is under a thing: each is four
+        // pixels of the screen wide.)
+        let under = |patch: &snow::Patch| {
+            (patch.from.0 / 4.0).floor() as usize..(patch.to.0 / 4.0).ceil() as usize
+        };
+        let free = heights(&[], &[]);
+        let bank = heights(&stood, &roles);
+        // Behind the button, whose top is far above the band, it is as
+        // high as where nothing is, and so it is under the window beyond
+        // the label; it has come up behind the button and the tag, and
+        // still stops short of the label and is on no window.
+        let beyond = under(&note).end..under(&window).end;
+        for columns in [under(&button), beyond] {
+            assert_eq!(bank[columns.clone()], free[columns]);
+        }
+        assert!(lie.reaches(&bank, &button) && lie.reaches(&bank, &tag));
+        assert!(!lie.reaches(&bank, &note) && !lie.reaches(&bank, &window));
+        let stopped = &bank[under(&note)];
+        assert!(stopped.iter().all(|high| *high <= 8) && stopped.contains(&8));
+        assert!(free[under(&note)].iter().all(|high| *high > 8));
+        // Behind the tag it is high, but nothing of it shows over the tag
+        // or in the round of its corners: the tag's top is sixty-three
+        // pixels over the bottom, its corners have done rounding at
+        // fifty-five, and no column behind it is higher than thirteen of
+        // the snow's pixels, fifty-two. With nothing there, some of those
+        // columns would be: up to the window's edge, crumbs over the tag.
+        let behind = &bank[under(&tag)];
+        assert!(behind.iter().all(|high| *high <= 13), "{behind:?}");
+        assert!(behind.contains(&13) && behind.iter().all(|high| *high >= 6));
+        assert!(free[under(&tag)].iter().any(|high| *high > 15));
+        // Beside the tag it is as high as anywhere.
+        let beside = under(&tag).end..under(&note).start;
+        assert_eq!(bank[beside.clone()], free[beside]);
+
+        // A window on its way out of the stack crosses the button and the
+        // band: it has no say. The bank is column for column what it was.
+        // So it is with a preview dragged down over the button, and with
+        // all that goes with either.
+        let crossing = patch((300.0, 1300.0), (900.0, 1570.0));
+        let dragged = patch((60.0, 1400.0), (300.0, 1590.0));
+        let stood = [
+            Some(label),
+            Some(dragged),
+            Some(button),
+            Some(crossing),
+            Some(window),
+            Some(tag),
+            Some(note),
+        ];
+        let roles = [
+            Role::Stands,
+            Role::Passes,
+            behind_button,
+            Role::Passes,
+            Role::Stands,
+            behind_tag,
+            Role::Stands,
+        ];
+        assert_eq!(kept_clear(&stood, &roles), clear);
+        assert_eq!(heights(&stood, &roles), bank);
+        // (Were they taken to stand there, the bank would sink under
+        // them: that is what it must not do.)
+        let sunk = heights(&stood, &[Role::Stands; 7]);
+        assert!(sunk[under(&crossing)].iter().all(|high| *high <= 7));
+        assert_ne!(sunk, bank);
+        // What nothing is drawn of is nothing to it, whatever it is.
+        let stood = [None, Some(window), None];
+        let roles = [behind_button, Role::Stands, Role::Passes];
+        assert_eq!(kept_clear(&stood, &roles), [window]);
+        // Words it passes behind, which have no corners: it keeps clear
+        // of their upper edge and of no more.
+        let title = patch((412.0, 78.0), (760.0, 108.0));
+        let edge = kept_clear(&[Some(title)], &[Role::Hides { brow: 0.0 }]);
+        assert_eq!(edge, [patch((412.0, 78.0), (760.0, 78.0))]);
+        // (And a brow is never more than the thing.)
+        let low = kept_clear(&[Some(title)], &[Role::Hides { brow: 500.0 }]);
+        assert_eq!(low, [title]);
+    }
+
+    #[test]
+    fn what_is_drawn_again_over_the_snow_is_drawn_in_two_parts_that_share_no_row() {
+        // The band the bank can be in, at the bottom of a window 1600
+        // pixels high: from 1528 down. A tile kept to no rows in
+        // particular is parted there.
+        let band = (1528.0, 1600.0);
+        assert_eq!(
+            parted(None, band, 1600.0),
+            ((0.0, 1528.0), (1528.0, 1600.0))
+        );
+        // One that is kept to some rows already (a preview at the edge
+        // of a stack that scrolls) keeps to them in both parts.
+        let (outside, within) = parted(Some((900.0, 1560.0)), band, 1600.0);
+        assert_eq!((outside, within), ((900.0, 1528.0), (1528.0, 1560.0)));
+        // One with nothing in the band has nothing drawn again, and one
+        // wholly in it nothing left where it was.
+        let (outside, within) = parted(Some((200.0, 1500.0)), band, 1600.0);
+        assert_eq!(outside, (200.0, 1500.0));
+        assert_eq!(within.0, within.1);
+        let (outside, within) = parted(Some((1540.0, 1580.0)), band, 1600.0);
+        assert_eq!(outside.0, outside.1);
+        assert_eq!(within, (1540.0, 1580.0));
+        // A band at the top of the window: what is outside it is below.
+        let (outside, within) = parted(None, (0.0, 116.0), 1600.0);
+        assert_eq!((outside, within), ((116.0, 1600.0), (0.0, 116.0)));
+        // Whatever the rows and the band: the two parts have no row in
+        // common, and between them are all the rows there were. (Rows are
+        // whole, as the drawing takes them.)
+        let rows = |(top, bottom): (f32, f32)| (top as u32..bottom as u32).collect::<Vec<u32>>();
+        for clip in [
+            None,
+            Some((0.0, 1600.0)),
+            Some((-40.0, 700.4)),
+            Some((1527.6, 1528.4)),
+            Some((1500.5, 1900.0)),
+            Some((1590.0, 1590.0)),
+            Some((1700.0, 1800.0)),
+        ] {
+            for band in [(1528.0, 1600.0), (1543.0, 1600.0), (0.0, 116.0), (0.0, 0.0)] {
+                let (outside, within) = parted(clip, band, 1600.0);
+                let whole = parted(clip, (0.0, 0.0), 1600.0).0;
+                let mut both = rows(outside);
+                both.extend(rows(within));
+                both.sort_unstable();
+                assert_eq!(both, rows(whole), "{clip:?} {band:?}");
+            }
+        }
+
+        // A window flying past, its lower edge at 1570, which is in the
+        // band: what is drawn over the bank is the window from the band's
+        // top to that edge. Its shadow below the edge stays under the
+        // snow, with what of the window is over the band.
+        let window = TileParams {
+            radius: 20.0,
+            shadow: 1.0,
+            glow_radius: 60.0,
+            ..TileParams::plain(Vec3::new(600.0, 1400.0, -80.0), Vec2::new(900.0, 560.0))
+        };
+        let (under, over) = drawn_over(None, Some(1569.6), band, 1600.0).unwrap();
+        assert_eq!(over, (1528.0, 1570.0));
+        assert_eq!(under, [(0.0, 1528.0), (1570.0, 1600.0)]);
+        // A tile with nothing round it (a tag, a button) is drawn over
+        // the bank in all the rows of the band it is in.
+        let (under, over) = drawn_over(Some((1537.0, 1564.0)), None, band, 1600.0).unwrap();
+        assert_eq!(over, (1537.0, 1564.0));
+        assert!(under.iter().all(|rows| rows.0 == rows.1));
+        // A window at rest, its lower edge just over the band: nothing
+        // of it is drawn again, and so its shadow is never on the snow.
+        // Nor is anything of a tile that is not in the band at all.
+        assert_eq!(drawn_over(None, Some(1527.0), band, 1600.0), None);
+        assert_eq!(drawn_over(None, Some(1527.6), band, 1600.0), None);
+        assert_eq!(drawn_over(Some((0.0, 1500.0)), None, band, 1600.0), None);
+        // As the edge of a window going up comes out of the band, what is
+        // drawn again of it goes to nothing row by row: nothing comes or
+        // goes at once.
+        let mut was = 73.0;
+        for edge in (1520..=1600).rev() {
+            let again = drawn_over(None, Some(edge as f32), band, 1600.0);
+            let rows = again.map_or(0.0, |(_, over)| over.1 - over.0);
+            assert!(was - rows <= 1.0 && rows <= was, "{edge}");
+            was = rows;
+        }
+        assert_eq!(was, 0.0);
+        // Whatever of it is where, all the parts between them are all its
+        // rows, and no two have a row in common.
+        for clip in [None, Some((900.0, 1590.0)), Some((1540.0, 1560.0))] {
+            for body in [None, Some(1400.0), Some(1545.5), Some(1580.0), Some(1700.0)] {
+                let whole = rows(parted(clip, (0.0, 0.0), 1600.0).0);
+                let Some((under, over)) = drawn_over(clip, body, band, 1600.0) else {
+                    continue;
+                };
+                let mut all = rows(over);
+                all.extend(rows(under[0]));
+                all.extend(rows(under[1]));
+                all.sort_unstable();
+                assert_eq!(all, whole, "{clip:?} {body:?}");
+            }
+        }
+
+        // That window as a frame draws it: kept out of the band and to
+        // what is under its edge where it was, and to the rest after the
+        // snow.
+        let ([outside, below], within) = drawn_over(None, Some(1569.6), band, 1600.0).unwrap();
+        let kept = |rows: (f32, f32)| TileParams {
+            clip: Some(rows),
+            ..window
+        };
+        let frame = [
+            (7, kept(outside)),
+            (7, kept(below)),
+            (3, window),
+            (7, kept(within)),
+        ];
+        assert!(drawn_once(&frame, 1600));
+        // Not so if the two share a row: there its shadow would be laid
+        // on twice.
+        let frame = [(7, kept(outside)), (7, kept((1527.0, 1600.0)))];
+        assert!(!drawn_once(&frame, 1600));
+        assert!(!drawn_once(&[(7, window), (7, kept(within))], 1600));
+        // Nor if the second looks any other than the first: a tile's look
+        // is written once, and both would be drawn as the second.
+        for other in [
+            TileParams {
+                dim: 0.2,
+                ..kept(within)
+            },
+            TileParams {
+                opacity: 0.5,
+                ..kept(within)
+            },
+            TileParams {
+                fill: [1.0, 1.0, 1.0, 0.14],
+                ..kept(within)
+            },
+            TileParams {
+                center: Vec3::new(601.0, 1400.0, -80.0),
+                ..kept(within)
+            },
+        ] {
+            assert!(!drawn_once(&[(7, kept(outside)), (7, other)], 1600));
+        }
+        // One taken out of where it was (kept to no rows there) and drawn
+        // once elsewhere may look as it likes: a title brought forward
+        // and darkened is such.
+        let moved = TileParams { dim: 0.2, ..window };
+        assert!(drawn_once(&[(7, kept((0.0, 0.0))), (7, moved)], 1600));
+        // And two different tiles are nothing to each other.
+        assert!(drawn_once(&[(7, window), (8, window)], 1600));
+
+        // What a frame is told to keep its tiles to: each of them, by
+        // where it is among them, and the rest as they were.
+        let mut cuts = Cuts::default();
+        cuts.keep(1, [outside, below]);
+        cuts.keep(2, [(0.0, 0.0); 2]);
+        assert!(cuts.has(1) && cuts.has(2) && !cuts.has(0));
+        let tiles = cuts.of(vec![(0, window), (1, window), (2, window)]);
+        let clips: Vec<(i32, Option<(f32, f32)>)> =
+            tiles.iter().map(|(which, p)| (*which, p.clip)).collect();
+        // The second is there twice, where it was, once for each run of
+        // rows; the third once, kept to no rows, which is not drawn.
+        assert_eq!(
+            clips,
+            [
+                (0, None),
+                (1, Some((0.0, 1528.0))),
+                (1, Some((1570.0, 1600.0))),
+                (2, Some((0.0, 0.0))),
+            ]
+        );
+        // And with what comes after the snow, that is a frame in which
+        // nothing is drawn twice.
+        let mut frame: Vec<(usize, TileParams)> = tiles
+            .iter()
+            .map(|(which, p)| (*which as usize, *p))
+            .collect();
+        frame.push((1, kept(within)));
+        frame.push((2, moved));
+        assert!(drawn_once(&frame, 1600));
+        // A tile is told once what it is kept to.
+        cuts.keep(1, [(0.0, 0.0); 2]);
+        assert_eq!(
+            cuts.of(vec![(0, window), (1, window)])[1].1.clip,
+            Some((0.0, 1528.0))
+        );
+        assert_eq!(Cuts::default().of(vec![(0, window)])[0].1.clip, None);
+    }
+
+    #[test]
+    fn behind_the_button_under_the_stack_there_is_a_plate_the_colour_of_the_bare_window() {
+        // The button under the stack as it is laid out, at rest and with
+        // the pointer on it.
+        let button = |pointed: bool| TileParams {
+            radius: 16.0,
+            border_color: [1.0, 1.0, 1.0, if pointed { 0.34 } else { 0.16 }],
+            border_width: 2.0,
+            icon: Icon::Plus,
+            fill: [1.0, 1.0, 1.0, if pointed { 0.14 } else { 0.05 }],
+            ..TileParams::plain(Vec3::new(344.0, 1518.0, 0.0), Vec2::new(552.0, 68.0))
+        };
+        let band = (1528.0, 1600.0);
+        for pointed in [false, true] {
+            let was = button(pointed);
+            // (As it is, nearly all of what is behind it shows.)
+            assert!(was.fill[3] < 0.2);
+            let plate = plate_behind(&was, band);
+            // Nothing shows through the plate, it has no sign and no edge
+            // of its own, and it is the colour of the window with nothing
+            // in it: the button drawn over it is the button on the bare
+            // window, whether it is pointed at or not.
+            assert_eq!(plate.fill[3], 1.0);
+            assert_eq!(plate.icon, Icon::Blank);
+            assert_eq!(
+                (plate.border_width, plate.shadow, plate.dim),
+                (0.0, 0.0, 0.0)
+            );
+            for (part, under) in plate.fill[..3].iter().zip(BACKGROUND) {
+                assert!((part - f32::from(under) / 255.0).abs() < 1e-6);
+            }
+            // It is where the button is, a pixel larger all round and as
+            // much rounder, and only in the rows the bank can be in.
+            assert_eq!(plate.center, was.center);
+            assert_eq!(plate.size, Vec2::new(554.0, 70.0));
+            assert_eq!((plate.radius, plate.clip), (17.0, Some(band)));
+            assert_eq!(plate.opacity, was.opacity);
+        }
+        // A button that is fading is on a plate as faint.
+        let faint = TileParams {
+            opacity: 0.3,
+            ..button(false)
+        };
+        assert_eq!(plate_behind(&faint, band).opacity, 0.3);
+    }
+
+    #[test]
+    fn a_plate_comes_under_the_words_of_a_title_as_the_snow_comes_up_behind_them() {
+        // A title's words, by the cells of its line: a name, a dot and a
+        // title with a cell between each, and far to the right what the
+        // session says of itself.
+        let cells = |text: &str| -> Vec<(usize, usize)> {
+            text.chars()
+                .enumerate()
+                .filter(|(_, c)| *c != ' ')
+                .map(|(at, _)| (at, 1))
+                .collect()
+        };
+        let line = "storefront · Fix the total     RC · Fable 5.2 · high · 37%·500k";
+        assert_eq!(runs(cells(line).into_iter()), [(0, 26), (31, 63)]);
+        // One cell between words keeps them in one run; two part them.
+        assert_eq!(runs(cells("a b  c").into_iter()), [(0, 3), (5, 6)]);
+        // A wide letter is two cells, in whatever order the cells come.
+        assert_eq!(runs([(4, 1), (0, 2), (2, 1)].into_iter()), [(0, 5)]);
+        assert_eq!(runs(std::iter::empty()), []);
+
+        // The line the words are in begins ten pixels over the window's
+        // edge and is twenty-nine high: its plate is all there once the
+        // snow is a fifth of that into it.
+        let span = PLATED * 29.0;
+        // An ordinary fall, two of the snow's pixels at the most, eight
+        // of the screen's: no plate at all.
+        for risen in [0.0, 4.0, 8.0, 9.9, 10.0] {
+            assert_eq!(plated(risen, 10.0, span), 0.0, "{risen}");
+        }
+        // As a storm's snow comes up, more of it with every bit, and never
+        // much more at once: a twentieth of a pixel, as the snow gains in
+        // a step of a storm, is less than a hundredth of the plate.
+        let mut was = 0.0;
+        for step in 0..400 {
+            let risen = 9.0 + step as f32 * 0.05;
+            let now = plated(risen, 10.0, span);
+            assert!(now >= was && now - was < 0.01, "{risen}: {was} {now}");
+            was = now;
+        }
+        assert_eq!(was, 1.0);
+        assert_eq!(plated(10.0 + span, 10.0, span), 1.0);
+        assert!((plated(10.0 + span / 2.0, 10.0, span) - 0.5).abs() < 1e-6);
+        // Words that are not over the edge at all (a title still on its
+        // way up with its window) have none, whatever the snow.
+        assert_eq!(plated(28.0, -40.0, span), 0.0);
+
+        // The plate is the colour the bare window has under the shadow
+        // of the session's window, with a tag's round corners, where it
+        // is asked for; and as much of it as is asked for.
+        let shade = shadowed(24.5, 60.0);
+        let plate = plate_under((404.0, 77.0), (828.0, 106.0), 2.0, shade, 0.4);
+        assert_eq!(plate.icon, Icon::Blank);
+        assert_eq!((plate.radius, plate.fill[3]), (8.0, 0.4));
+        assert_eq!(plate.center, Vec3::new(616.0, 91.5, 0.0));
+        assert_eq!(plate.size, Vec2::new(424.0, 29.0));
+        for (part, bare) in plate.fill[..3].iter().zip(BACKGROUND) {
+            let bare = f32::from(bare) / 255.0;
+            assert!(*part < bare && *part > bare * 0.8, "{part} {bare}");
+        }
+        // The shadow is what the window's own is there: over a third of
+        // what is under it at the window's edge, a tenth where the words
+        // are, next to nothing at the top of the row.
+        assert!((shadowed(0.0, 60.0) - 0.55 * (-10.8f32 / 21.0).exp()).abs() < 1e-6);
+        assert!((0.30..0.36).contains(&shadowed(0.0, 60.0)));
+        assert!((0.08..0.12).contains(&shade), "{shade}");
+        assert!(shadowed(49.0, 60.0) < 0.04);
+        // (At one pixel to a point it is the same shadow, half the size.)
+        assert!((shadowed(12.25, 30.0) - shade).abs() < 1e-6);
+    }
+
+    #[test]
+    fn what_sits_on_a_windows_edge_sits_on_the_snow_there() {
+        // On the edge: up by all that the snow is high.
+        assert_eq!(lifted(0.0, 28.0), 28.0);
+        // With no snow, or below the edge (not on this window): where it
+        // is.
+        assert_eq!(lifted(0.0, 0.0), 0.0);
+        assert_eq!(lifted(-30.0, 28.0), 0.0);
+        // Well over it, where it is; and coming down it is never moved
+        // up as it goes: its foot comes down onto the snow evenly.
+        assert_eq!(lifted(84.0, 28.0), 0.0);
+        assert_eq!(lifted(200.0, 28.0), 0.0);
+        let mut was = f32::MAX;
+        for above in (0..=120).rev() {
+            let above = above as f32;
+            let foot = above + lifted(above, 28.0);
+            assert!(foot < was && foot >= 28.0, "{above}: {foot}");
+            was = foot;
+        }
+        assert_eq!(was, 28.0);
+        // One who looks over the edge from behind it looks over the snow
+        // as far as he would over the bare edge, once he is out by half
+        // the snow's height.
+        assert_eq!(peeking(14.0, 28.0), 28.0);
+        assert_eq!(peeking(40.0, 28.0), 28.0);
+        // Behind the edge, or with no snow, he is where he is; and coming
+        // up he goes up all the way, without a jump.
+        assert_eq!(peeking(0.0, 28.0), 0.0);
+        assert_eq!(peeking(-12.0, 28.0), 0.0);
+        assert_eq!(peeking(20.0, 0.0), 0.0);
+        let mut was = 0.0;
+        for over in 0..=40 {
+            let top = over as f32 + peeking(over as f32, 28.0);
+            assert!(top >= was && top - was <= 3.0, "{over}: {top}");
+            was = top;
+        }
     }
 
     #[test]

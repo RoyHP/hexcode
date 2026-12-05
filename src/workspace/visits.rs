@@ -278,11 +278,13 @@ impl Workspace {
         let bird = bird
             .as_ref()
             .zip(perches.bird.as_ref())
-            .and_then(|(look, (_, pictures))| tile(look, pictures, true));
+            .and_then(|(look, (_, pictures))| tile(look, pictures, true))
+            .map(|bird| self.tile_on_the_drift(bird));
         let elf = elf
             .as_ref()
             .zip(perches.elf.as_ref())
-            .and_then(|(look, (_, pictures))| tile(look, pictures, false));
+            .and_then(|(look, (_, pictures))| tile(look, pictures, false))
+            .map(|elf| self.tile_behind_the_drift(elf));
         (bird, elf)
     }
 

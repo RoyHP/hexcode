@@ -7530,6 +7530,9 @@ impl Workspace {
         if let Some(params) = bar.and_then(|strength| self.scroll_bar_params(strength)) {
             tiles.push((&self.scroll.bar, params));
         }
+        // (Where the dragged entry begins among the tiles: the settled
+        // snow goes by it.)
+        let held_from = tiles.len();
         if let Some(slot) = held.and_then(|id| self.slot(id))
             && slot.surface.has_content()
         {
@@ -7661,6 +7664,7 @@ impl Workspace {
         // where the tiles leave it room; one in the air or opening is
         // over an open panel too, just under the sleigh.
         let (ground, present) = self.present_seen(now, &tiles);
+        let present = self.present_on_the_drift(present);
         let (resting, over) = present_layers(self.present_tile(present));
         // The elf peeks out from behind the windows, with the snow; a bird
         // sits in front of them, with what has settled.
@@ -7669,14 +7673,14 @@ impl Workspace {
         // The snow is behind everything, and the sleigh flies over
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
-        let settled = self.settled_over(&tiles);
+        let (settled, cuts) = self.settled_over(&tiles, held_from);
         let settled = [settled, self.runner_tiles(now)].concat();
         let tiles = frame_layers(
             elf.into_iter()
                 .chain(self.snow_behind(&tiles))
                 .chain(self.strung_lights(now, &tiles, &mut sooner))
                 .collect(),
-            tiles,
+            cuts.of(tiles),
             settled.into_iter().chain(bird).collect(),
             resting,
             self.launcher_tiles()
