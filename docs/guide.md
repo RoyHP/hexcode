@@ -33,7 +33,7 @@ A session's own turn can end while subagents it started are still running
 in the background. While a session has subagents running, its preview
 carries a small orange marker in its bottom-left corner with their number
 (`2 agents`; on a shrunken preview the number alone, then a dot), and the number is said
-after the title in its labels where there is room. If the session is
+after the title above a full-size window where there is room. If the session is
 awaiting input meanwhile, its green aura is dimmer and steady and the
 preview's edge is orange: you can type to it, but it will carry on by
 itself when the subagents report, and Cmd+J goes to it only when no other
@@ -52,8 +52,18 @@ subagents start and stop: its number is known only from the end of each
 turn, until the session is restarted.
 
 Clicking a preview shows that session at full size, in place of the focused
-window; nothing in the stack moves. Hovering a preview (or the top-right corner of a
-full-size window) shows a close button. A session that ends cleanly closes
+window; nothing in the stack moves. Hovering a preview shows two buttons in its top right corner: a close button
+and, under it (beside it on a low preview), one that takes the session out
+into a window of its own (see [A session in a window of its
+own](#a-session-in-a-window-of-its-own)). The close button takes two
+presses: the first turns it red and puts "close?" beside it, and a second,
+at least half a second later and within three seconds, ends the session. A
+flurry of clicks counts as one, and a key, a click elsewhere or moving off
+the preview puts the button back. (Cmd+W closes the focused session with
+one press, as before.) Both buttons act when the press is let go on them; a
+press that moves is a drag of the preview. On a small preview they are
+smaller, and on the very smallest only the close button is there. A
+full-size window has no buttons of its own. A session that ends cleanly closes
 its tile; one that fails stays on screen with its last output until you
 press a key.
 
@@ -147,7 +157,11 @@ too. In the stack the folder is said once, in the project's heading, and
 each preview has its title under it (after the worktree's name, or `shell`,
 where that applies). Claude sessions also show a status line: how full the context window
 is (amber from 70%, red from 90%) and, above a full-size window, the model
-and effort. The percentage is of the session's auto-compact window, the
+and effort. In the stack that is said on the preview itself, in a small
+badge in its bottom right corner, with "RC" before it while remote control
+is on, so that the line under the preview is the title's alone; a preview
+too small for a badge that would say all of it keeps them at the end of
+its line, as before. The percentage is of the session's auto-compact window, the
 point at which Claude Code compacts the conversation by itself, and where
 that window is known it is said too: "37%·500k". It is known at once
 wherever a number is set for it, read from where Claude Code itself takes
@@ -346,9 +360,9 @@ size again.
 
 A session can be taken out of the app's window into a small window of its
 own on the desktop: to put on another display, say, a narrow upright one
-beside a laptop. Point at the top right corner of a full-size session:
-under its close button is a button that pops the session out (or press
-Cmd+Shift+O for the focused one). The new window opens beside the app's, on
+beside a laptop. Point at the session's preview in the stack: under its
+close button is a button that pops the session out (or press Cmd+Shift+O
+for the focused one). The new window opens beside the app's, on
 the same display. Drag it where you want it; double-click its top to make
 it fill the screen, or use the green button for full screen.
 
@@ -358,12 +372,18 @@ waits for you, drawing back as the prompt cache runs out. Under the bar are
 the session's title and its label, as in the app's window, and how many
 other sessions are waiting. At the bottom is "prompts ⌘P", which works
 there and lays itself out to the window however narrow it is. Typing,
-pasting, selecting, links and dropped files all go to that session. There
-is no snow there, and no pet.
+pasting, selecting, links and dropped files all go to that session, and
+search (Cmd+F, Cmd+G, Cmd+E) and the session's options (Cmd+I, or the
+"options ⌘I" tag beside the prompts) work there as in the app's window,
+each window with a find bar of its own. There is no snow there, and no
+pet.
 
 While a session is out it keeps its place in the stack, greyed, with its
 label and glow still live. Click it there, or press its Cmd+number, to go
-to its window. Its close button in the stack ends the session, as always.
+to its window; the button under its close button brings it back. (Coming
+from its window, the first click on that preview only brings the app's
+window forward, so that the buttons can show.) Its close button in the
+stack ends the session, with two presses as always.
 Cmd+J passes it by while its window can be seen, and Cmd+O goes round the
 full-size sessions and then the windows of their own. If every session is
 out, the app's window says so.
@@ -373,8 +393,7 @@ button, Cmd+W, or Cmd+Shift+O again. None of them ends the session, and
 Cmd+W there never does, even pressed twice. Other keys pressed in such a
 window act in the app's window, which comes forward: Cmd+N, Cmd+M, Cmd+R,
 Cmd+, Cmd+D, Cmd+J and Cmd+1 … 9; Cmd+T and Cmd+Shift+N start the new
-session in that session's folder. Search (Cmd+F) and the session's options
-(Cmd+I) are in the app's window only, for now.
+session in that session's folder.
 
 Several sessions can be out at once. Which were out, and where their
 windows stood, is not remembered when the app quits: they come back in the
@@ -1006,12 +1025,13 @@ another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
 file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
-heavier for others, and now and then a storm blows up for a few minutes: several times as many flakes, falling
-faster and leaning with the wind. They never cover text, and they stop while the window is covered or minimized (a
-storm that was on then is still on when the window is seen again). Some of it settles: a thin line along the tops
-of the full-size windows, and a bank along the bottom of the app's window, under the sessions, that is low after an
-ordinary fall, deeper after a storm, and melts over some minutes. It lies around the "prompts" tag there and never
-over it, nor over anything else that is read or clicked. After a storm a small plow drives along the bottom, once,
+heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
+faster and leaning with the wind (the first comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
+storm that was on then is still on when the window is seen again). Some of it settles: a thin layer, a pixel or two deep, along the tops
+of the full-size windows and along the bottom of the app's window, under the sessions. After a storm it is deep: along the bottom a bank
+that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
+that piles up behind its title row, where each piece of text gets a dark plate under it for as long as snow is behind it. It melts over some minutes. It is never
+over a terminal, nor over anything that is read or clicked. After a storm a small plow drives along the bottom, once,
 and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in

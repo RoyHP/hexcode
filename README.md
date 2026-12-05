@@ -77,7 +77,8 @@ that.
 - **Labels that say something.** Each session shows its title, how full its
   context is and of how large a window ("37%·500k", read from where
   Claude Code takes it), its model and effort, and its cost when it is not
-  covered by your plan.
+  covered by your plan. In the stack the figures sit in a corner of the
+  preview, so the line under it is all title.
 - **Says when a session is not on your plan.** A session that is not on
   your Claude plan says so where it cannot be missed, on its preview and
   above its terminal: one billed per token (an API key is in use, or the
@@ -100,7 +101,8 @@ that.
   turn it off.
 - **A little winter.** From November to January a few pixel flakes fall
   behind your sessions, now lighter and now heavier, with a snowstorm
-  once in a while, and some of it settles until a small plow comes by;
+  every half hour or so, and some of it settles, deep after a storm, until
+  a small plow comes by;
   a string of lights hangs along the top if you switch it on; the pet wears a red hat, as
   does the app's icon in the Dock; once or twice an hour something flies
   across the window, and may leave something behind to click; and now and
@@ -142,10 +144,11 @@ longest; answer it and it goes back to work.
 
 ![Two sessions side by side](docs/demo-split.gif)
 
-**A session in a window of its own.** Cmd+Shift+O pops a session out into
-a small window to put on another display, with one bar across the top
-that shows whether it is working or waiting. Close it and the session is
-back in the stack.
+**A session in a window of its own.** Cmd+Shift+O, or the button under a
+preview's close button, pops a session out into a small window to put on
+another display, with one bar across the top that shows whether it is
+working or waiting, and search and its options as in the app's window.
+Close it and the session is back in the stack.
 
 **Start a session anywhere.** Cmd+N, type a path (Tab completes it) or pick
 a recent project.
