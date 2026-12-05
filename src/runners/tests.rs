@@ -278,7 +278,7 @@ fn a_moment_that_was_missed_is_not_made_up_and_the_next_is_not_missed_for_it() {
     );
     // No room for them at their moment: missed too.
     let mut runners = Runners::new(SEED, true);
-    let low = Band { room: 20.0, ..BAND };
+    let low = Band { room: 0.0, ..BAND };
     runners.tend(now, wall(hour, at), None, &stage(Some(low), true));
     assert!(!runners.busy());
     // A little late (the app was busy), it still sets out.
@@ -356,7 +356,7 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
         runners.start(now, Kind::Chase, 1, &BAND, None);
         let (next, cues) = runners.tend(now, wall(HOUR, 10.0), Some(grounded), &stage(None, true));
         assert_eq!(next, Next::Nothing);
-        assert_eq!(cues, [Cue::Back]);
+        assert_eq!(cues, [Cue::Home]);
         assert!(!runners.busy() && runners.look(now).is_none() && !runners.dog_out());
         assert_eq!(
             runners.describe(now, wall(HOUR, 10.0), Some(grounded), 2.0, None, &sleigh),
@@ -762,6 +762,27 @@ fn the_penguins_never_overlap_and_are_gone_in_a_few_seconds_and_one_may_stand_up
     assert_eq!(counts[0] + counts[1], 0);
     assert!(counts[2] > 100 && counts[3] > 100, "{counts:?}");
     assert!((140..=220).contains(&stood), "{stood}");
+    // The snow a penguin throws up stays until it has itself gone out of
+    // sight, after the penguins.
+    for seed in 0..40 {
+        let plan = Plan::new(Kind::Penguins, seed, &BAND).unwrap();
+        let last = crossing(&plan)
+            .map(|(_, figures)| figures)
+            .filter(|figures| !figures.is_empty())
+            .last()
+            .unwrap();
+        assert!(last.iter().all(|f| f.shape == Shape::Spray), "{seed}");
+        let p = plan.pixel as f32;
+        for (since, figures) in crossing(&plan) {
+            for figure in figures.iter().filter(|f| f.shape == Shape::Spray) {
+                let wide = art::SPRAY.width as f32 * p;
+                assert!(
+                    figure.x + wide >= 0.0 && figure.x <= 2600.0,
+                    "{seed} {since}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -873,7 +894,7 @@ fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
         assert!(runners.wanted(None, &sleigh));
         // Then he is back, once.
         let (next, cues) = runners.tend(back, None, None, &stage(Some(BAND), true));
-        assert_eq!(cues, [Cue::Back], "{cut}");
+        assert_eq!(cues, [Cue::Home], "{cut}");
         assert_eq!(next, Next::Nothing);
         assert!(!runners.dog_out());
         let (_, cues) = runners.tend(back + secs(1.0), None, None, &stage(Some(BAND), true));
@@ -881,39 +902,81 @@ fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
     }
 }
 
+/// Common windows, at one and two pixels to a point, and how high the
+/// strip under the sessions' windows is in each, in points (as the app
+/// lays them out: the `runner:` line of a dump says).
+const WINDOWS: [((u32, u32), f32, f32); 12] = [
+    ((1300, 800), 1.0, 37.0),
+    ((1440, 900), 1.0, 34.0),
+    ((1600, 1000), 1.0, 32.0),
+    ((1920, 1080), 1.0, 34.0),
+    ((2560, 1440), 1.0, 34.0),
+    ((800, 500), 1.0, 37.0),
+    ((1300, 800), 2.0, 36.5),
+    ((1440, 900), 2.0, 34.0),
+    ((1600, 1000), 2.0, 31.5),
+    ((1920, 1080), 2.0, 34.0),
+    ((2560, 1440), 2.0, 34.0),
+    ((800, 500), 2.0, 36.5),
+];
+
 #[test]
-fn they_are_as_large_as_the_pet_and_do_not_come_where_there_is_no_room_for_that() {
-    // At two pixels to a point, their pixels are four across, as the
-    // pet's: the tallest of them, seventeen of its own high, needs
-    // sixty-eight of the band. In less, none comes; there is no smaller
-    // size.
-    for (room, pixel) in [
-        (72.0, Some(4)),
-        (68.0, Some(4)),
-        (67.9, None),
-        (35.0, None),
-        (0.0, None),
-    ] {
-        let band = Band { room, ..BAND };
-        assert_eq!(band.pixel(Kind::Reindeer), pixel, "{room}");
+fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
+    for ((width, height), scale, strip) in WINDOWS {
+        let band = Band {
+            viewport: (
+                (width as f32 * scale) as u32,
+                (height as f32 * scale) as u32,
+            ),
+            room: strip * scale,
+            scale,
+            tag: Some((0.25 * width as f32 * scale, 0.32 * width as f32 * scale)),
+        };
+        // Two points to each of their pixels, as the pet's, and never
+        // anything smaller.
+        let pixel = (2.0 * scale) as u32;
+        assert_eq!(band.pixel(), Some(pixel));
+        for kind in Kind::ALL {
+            for seed in 0..10 {
+                let plan = Plan::new(kind, seed, &band).unwrap();
+                assert_eq!(plan.pixel, pixel, "{width}x{height}@{scale} {kind:?}");
+            }
+            // Standing on the bottom edge, it reaches up over the windows
+            // by so much: two and a half points at the most, in these.
+            let high = kind.tallest();
+            let over = (high as f32 * pixel as f32 - band.room).max(0.0) / scale;
+            assert!(over <= 2.5, "{width}x{height}@{scale} {kind:?}: {over}");
+            // On snow of any depth: on it, but over the windows by no more
+            // than a third of its height, or what it reaches on the edge.
+            let most = highest(band.room, high, pixel);
+            for bank in 0..40 {
+                let lift = Glide::new(bank as f32, most, 0.0).lift;
+                assert!(lift <= bank as f32);
+                let reach = (lift + high as f32) * pixel as f32 - band.room;
+                let allowed = (REACH * high as f32 * pixel as f32).max(over * scale);
+                assert!(reach <= allowed + 0.01, "{width}x{height}@{scale} {bank}");
+                if bank <= 3 {
+                    assert_eq!(lift, bank as f32, "{width}x{height}@{scale} {kind:?}");
+                }
+            }
+        }
     }
-    assert_eq!(BAND.needs(Kind::Reindeer), 68.0);
-    // Penguins are lower: they come in a lower band.
-    let low = Band { room: 54.0, ..BAND };
-    assert_eq!(low.pixel(Kind::Penguins), Some(4));
-    assert_eq!(low.pixel(Kind::Chase), None);
-    // At one pixel to a point, two.
-    let one = Band {
-        viewport: (1300, 800),
-        room: 36.0,
-        scale: 1.0,
-        tag: None,
-    };
-    assert_eq!(one.pixel(Kind::Reindeer), Some(2));
-    // As high as a figure may stand: its head still in the band.
-    assert_eq!(highest(72.0, 17, 4), 1.0);
-    assert_eq!(highest(100.0, 17, 4), 8.0);
+    // Only where there is no strip at all, or no window, none comes.
+    assert_eq!(Band { room: 0.0, ..BAND }.pixel(), None);
+    assert_eq!(
+        Band {
+            viewport: (0, 0),
+            ..BAND
+        }
+        .pixel(),
+        None
+    );
+    assert_eq!(Band { room: 1.0, ..BAND }.pixel(), Some(4));
+    // As high as a figure may stand: a third of it over the band, in its
+    // pixels.
+    assert_eq!(highest(72.0, 17, 4), 6.0);
     assert_eq!(highest(10.0, 17, 4), 0.0);
+    assert_eq!(highest(63.0, 17, 4), 4.0);
 }
 
 #[test]
@@ -937,7 +1000,7 @@ fn a_figure_follows_the_snow_a_pixel_at_a_time_and_not_on_every_lump() {
         let mut since = 0.0;
         for step in 0..=6500 {
             let x = step as f32 / 10.0;
-            glide = glide.on(snow(x), most, x);
+            glide = glide.on(snow(x), most, x, Shape::Reindeer);
             assert!(glide.lift >= 0.0 && glide.lift <= most);
             assert_eq!(glide.lift.fract(), 0.0);
             if glide.lift != last {
@@ -965,9 +1028,34 @@ fn a_figure_follows_the_snow_a_pixel_at_a_time_and_not_on_every_lump() {
             assert!(changes >= 8, "{most}: {changes}");
         }
     }
-    // Where the band is lower than it stands, it goes down at once.
-    let glide = Glide::new(5.0, 10.0, 0.0).on(5.0, 2.0, 0.5);
-    assert_eq!(glide.lift, 2.0);
+    // A penguin on a lumpy bank after a storm (about five high, a pixel
+    // or two up or down from column to column, averaged under it) keeps
+    // its height all the way across, or nearly.
+    let bank = |x: f32| {
+        let from = x.floor() as i64;
+        let column = |x: i64| (5.0 + 3.0 * chance(5, x, 0) - 1.5).round();
+        (from..from + 17).map(column).sum::<f64>() as f32 / 17.0
+    };
+    for seed in 0..20 {
+        let shift = seed as f32 * 97.0;
+        let mut glide = Glide::new(bank(shift), 100.0, 0.0);
+        let mut changes = 0;
+        for step in 0..=9000 {
+            let x = step as f32 / 10.0;
+            let next = glide.on(bank(x + shift), 100.0, x, Shape::Penguin);
+            changes += usize::from(next.lift != glide.lift);
+            glide = next;
+        }
+        assert!(changes <= 3, "{seed}: {changes}");
+    }
+    // Where the strip grows lower than it stands (the windows were laid
+    // out again), it goes down a pixel at a time, as it is placed.
+    let glide = Glide::new(5.0, 10.0, 0.0).on(5.0, 2.0, 0.5, Shape::Reindeer);
+    assert_eq!(glide.lift, 4.0);
+    let glide = glide.on(5.0, 2.0, 0.5, Shape::Reindeer);
+    assert_eq!(glide.lift, 3.0);
+    let glide = glide.on(5.0, 2.0, 0.5, Shape::Reindeer);
+    assert_eq!(glide.on(5.0, 2.0, 0.5, Shape::Reindeer).lift, 2.0);
 }
 
 #[test]
@@ -1080,6 +1168,36 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
         .max()
         .unwrap();
     assert!(red.iter().any(|(x, _)| *x + 2 >= tip), "{red:?}");
+}
+
+#[test]
+fn a_visit_asked_for_so_many_seconds_from_now_is_the_next_and_comes_then() {
+    let now = Instant::now();
+    for hour in [HOUR, HOUR + 7 * 3600, HOUR + 30 * 3600] {
+        for secs in [0.0, 1.0, 30.0, 200.0, 600.0] {
+            let mut runners = Runners::new(SEED, false);
+            let wall = Wall { hour, into: 1234.5 };
+            runners.due_in(wall, secs, &sleigh);
+            let (wait, kind) = runners.next(Some(wall), &sleigh).unwrap();
+            assert!((wait - secs).abs() < 1e-6, "{hour} {secs}: {wait}");
+            // Nothing comes before it.
+            let mut runners2 = Runners::new(SEED, false);
+            runners2.due_in(wall, secs, &sleigh);
+            let at = |into: f64| {
+                let into = wall.into + into;
+                Some(Wall {
+                    hour: wall.hour + (into / 3600.0).floor() as i64 * 3600,
+                    into: into.rem_euclid(3600.0),
+                })
+            };
+            for tenth in 0..(secs * 10.0) as i64 {
+                runners2.tend(now, at(tenth as f64 / 10.0), None, &stage(Some(BAND), true));
+                assert!(!runners2.busy(), "{hour} {secs} {tenth}");
+            }
+            runners2.tend(now, at(secs), None, &stage(Some(BAND), true));
+            assert_eq!(runners2.look(now).map(|look| look.kind), Some(kind));
+        }
+    }
 }
 
 #[test]

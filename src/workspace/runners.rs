@@ -3,9 +3,11 @@
 //! each frame of each figure in it, made once for the visit the first
 //! time it is shown and kept until the visit is over. The figures stand on
 //! the bank along the bottom as the last frame drew it (following it up
-//! and down smoothly, see `runners::Glide`), in front of it and of the tag
-//! under the window, and are drawn with the settled snow: over the
-//! windows' shadows and under a panel that is open.
+//! and down smoothly, see `runners::Glide`), in front of it, and are drawn
+//! with the settled snow: over the windows' shadows, over the bottom of a
+//! window, the tag or a present that one taller than the strip under the
+//! windows reaches up to, and under a panel that is open. Nothing here is
+//! in any hit test: a click goes to whatever a figure is over.
 //!
 //! Nothing here asks for a frame but a visit under way, and that only
 //! while something in it moves; between visits, one wake-up at the moment
@@ -38,8 +40,12 @@ fn order(command: &str) -> Result<Order> {
         "off" => Order::Off,
         "due" => {
             let secs: Option<f64> = parts.next().map(str::parse).transpose()?;
-            if secs.is_some_and(|secs| !(secs.is_finite() && secs >= 0.0)) {
-                anyhow::bail!("runner:{command}: SECONDS is how long until the next comes, from 0");
+            // (Visits come minutes apart: further off than ten minutes,
+            // and the one asked for would not be the next.)
+            if secs.is_some_and(|secs| !(0.0..=600.0).contains(&secs)) {
+                anyhow::bail!(
+                    "runner:{command}: SECONDS is how long until the next comes, from 0 to 600"
+                );
             }
             Order::Due(secs)
         }
@@ -112,17 +118,6 @@ impl Visitors {
             .find(|(at, _)| *at == of)
             .map(|(_, glide)| *glide)
     }
-}
-
-/// Whether a figure where it is would be drawn over any of what stands in
-/// the window.
-fn in_the_way(left: f32, top: f32, size: Vec2, there: &[snow::Patch]) -> bool {
-    there.iter().any(|patch| {
-        patch.from.0 < left + size.x
-            && patch.to.0 > left
-            && patch.from.1 < top + size.y
-            && patch.to.1 > top
-    })
 }
 
 impl Workspace {
@@ -233,7 +228,7 @@ impl Workspace {
                 let most = runners::highest(room, height, look.pixel);
                 let x = figure.x / p;
                 let glide = match self.runners.glide(figure) {
-                    Some(glide) => glide.on(snow, most, x),
+                    Some(glide) => glide.on(snow, most, x, figure.shape),
                     None => Glide::new(snow, most, x),
                 };
                 glides.push(((figure.shape, figure.id), glide));
@@ -268,12 +263,13 @@ impl Workspace {
         for figure in look.figures {
             let (wide, high) = figure.shape.size();
             let size = Vec2::new(wide as f32, high as f32) * pixel;
-            // The snow a penguin throws up is only where there is snow.
-            if figure.shape == Shape::Spray && self.bank_under(figure.x, figure.x + size.x) < pixel
-            {
+            let lift = self.runners.glide(&figure).map_or(0.0, |glide| glide.lift);
+            // The snow a penguin throws up is only where it slides on snow.
+            // (By where it stands, which changes seldom, and not by the
+            // snow under the spray: on patchy snow that came and went.)
+            if figure.shape == Shape::Spray && lift < 1.0 {
                 continue;
             }
-            let lift = self.runners.glide(&figure).map_or(0.0, |glide| glide.lift);
             let top = self.viewport.1 as f32 - lift * pixel - size.y;
             places.push((figure, Vec2::new(figure.x, top), size));
         }
@@ -281,27 +277,15 @@ impl Workspace {
     }
 
     /// The figures of the visit under way, to draw with the settled snow,
-    /// in front of it. Each is left out of a frame in which something in
-    /// the window is where it would be, but for the tag under the window,
-    /// which it passes in front of.
-    pub(super) fn runner_tiles<'a>(
-        &'a self,
-        now: Instant,
-        tiles: &[(&'a TileGpu, TileParams)],
-    ) -> Vec<(&'a TileGpu, TileParams)> {
+    /// in front of it and of whatever they reach up over: the bottom of a
+    /// window, the tag under it, a present. (A panel that is open is drawn
+    /// over them.) They are there only for a few seconds.
+    pub(super) fn runner_tiles(&self, now: Instant) -> Vec<(&TileGpu, TileParams)> {
         if !self.runners.busy() {
             return Vec::new();
         }
-        let tag = self.tags[PROMPTS_TAG].as_ref().map(|tag| &tag.tile);
-        let passed = |tile: &TileGpu| tag.is_some_and(|tag| std::ptr::eq(tile, tag));
-        let fixed: Vec<snow::Patch> = tiles
-            .iter()
-            .filter(|(tile, _)| !passed(tile))
-            .filter_map(|(_, p)| drift::stands(self.viewport, p))
-            .collect();
         self.runner_places(now)
             .into_iter()
-            .filter(|(_, at, size)| !in_the_way(at.x, at.y, *size, &fixed))
             .filter_map(|(figure, at, size)| {
                 let picture = self.runners.picture(&figure)?;
                 let center = at + size / 2.0;
@@ -364,12 +348,7 @@ impl Workspace {
         }
         let band = self.runner_band();
         if !self.runners.runners.start(now, kind, seed, &band, None) {
-            anyhow::bail!(
-                "runner:{command}: the {} cannot come: the band under the windows is {:.1} points high and it needs {:.1}",
-                kind.name(),
-                band.room / band.scale,
-                band.needs(kind) / band.scale,
-            );
+            anyhow::bail!("runner:{command}: there is no room at all under the windows");
         }
         Ok(None)
     }
@@ -395,6 +374,14 @@ impl Workspace {
         );
         if self.pet_out() {
             line.push_str("; the pet's place is empty");
+        }
+        let band = self.runner_band();
+        line.push_str(&format!(
+            "; the strip under the windows is {:.1} points high",
+            band.room / band.scale
+        ));
+        if band.pixel().is_none() {
+            line.push_str(", so none can come");
         }
         line
     }
@@ -423,23 +410,12 @@ mod tests {
             "at:NaN",
             "off:1",
             "due:-1",
+            "due:1e300",
+            "due:601",
             "due:x",
             "due:1:2",
         ] {
             assert!(order(wrong).is_err(), "{wrong}");
         }
-    }
-
-    #[test]
-    fn a_figure_is_in_the_way_only_of_what_it_overlaps() {
-        let patch = snow::Patch {
-            from: (100.0, 100.0),
-            to: (200.0, 150.0),
-        };
-        let size = Vec2::new(40.0, 20.0);
-        assert!(in_the_way(150.0, 140.0, size, &[patch]));
-        assert!(!in_the_way(200.0, 140.0, size, &[patch]));
-        assert!(!in_the_way(150.0, 150.0, size, &[patch]));
-        assert!(!in_the_way(150.0, 140.0, size, &[]));
     }
 }

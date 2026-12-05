@@ -280,7 +280,7 @@ fn plow_stopped(season: bool, snow: bool, seen: bool) -> Option<&'static str> {
 /// what the settled snow keeps out of the way of. None if nothing of it
 /// is drawn. (Of a window on its way in or out, set back from the
 /// screen, it is all that the window covers.)
-pub(super) fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
+fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
     if p.opacity <= 0.0 {
         return None;
     }

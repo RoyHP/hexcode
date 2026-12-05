@@ -9,12 +9,15 @@
 //! be done to them, and a click where one is goes to whatever is under
 //! it.
 //!
-//! They are always as large as the pet: two points to each of their
-//! pixels. Where the snow along the bottom leaves too little room for one
-//! to stand on it, it stands lower, in the snow, and is drawn in front of
-//! it; a window whose bottom has no room for one at all has none of that
-//! kind. A figure follows the snow up and down smoothly, a pixel at a time
-//! and not on every lump, so that it glides rather than trembles.
+//! They are always as large as the pet, two points to each of their
+//! pixels, and every kind comes to a window of any size. One taller than
+//! the strip under the sessions' windows simply reaches up over what is
+//! there: the bottom of a window, the tag, a present. It stands on the
+//! snow, but reaches up over the windows by no more than `REACH` of its
+//! height: in a deeper bank it stands lower, in the snow, drawn in front
+//! of it, so that it never covers more than the edge of a window. A
+//! figure follows the snow up and down smoothly, a pixel at a time and
+//! not on every lump, so that it glides rather than trembles.
 //!
 //! When each comes is worked out from a seed, the hour and the sleigh's
 //! flights, as the birds' visits are: every hour has a reindeer and
@@ -81,6 +84,11 @@ const STALL: f64 = 1.0;
 /// often; and while it moves, no sooner than a frame after the last look.
 const STILL: f32 = 0.5;
 const FRAME: f32 = 0.016;
+/// How much of its height a figure may reach up over the sessions'
+/// windows (and whatever else is above the strip under them) when it
+/// stands on the snow. Over a window that is its bottom edge and the
+/// space under its last row; any more and it covers text.
+const REACH: f32 = 1.0 / 3.0;
 /// How far a figure stops clear of the tag under the window, in its own
 /// pixels.
 const CLEAR: f32 = 2.0;
@@ -90,8 +98,12 @@ const RETURN: f32 = 0.6;
 /// How a figure follows the snow: it moves up or down a pixel of its own
 /// once the snow under it is this many of them higher or lower than it
 /// stands, and then at most once in so many of its pixels of the way.
+/// The small ones, a penguin and the gingerbread man, are calmer still:
+/// narrow, they feel every lump, and following them they bobbed.
 const SETTLES: f32 = 1.0;
 const GLIDES: f32 = 12.0;
+const SMALL_SETTLES: f32 = 2.0;
+const SMALL_GLIDES: f32 = 60.0;
 
 /// How fast the reindeer trots, in points a second where the window is
 /// not wide, and how long each frame of its trot is then shown, in
@@ -195,8 +207,8 @@ impl Kind {
         Kind::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
-    /// How many of its pixels high the tallest of its figures is: what
-    /// the band has to have room for.
+    /// How many of its pixels high the tallest of its figures is.
+    #[cfg(test)]
     fn tallest(self) -> usize {
         match self {
             Kind::Reindeer => art::REINDEER.height,
@@ -403,35 +415,22 @@ pub struct Band {
 
 impl Band {
     /// How large each pixel of the figures is, in physical pixels: two
-    /// points, as the pet's. None if the band has no room for the tallest
-    /// of a kind at that size: that kind does not come to this window.
-    pub fn pixel(&self, kind: Kind) -> Option<u32> {
+    /// points, as the pet's, whatever the kind. None only if there is no
+    /// window, or no strip under the sessions' windows at all.
+    pub fn pixel(&self) -> Option<u32> {
         let pixel = (2.0 * self.scale).round().max(1.0) as u32;
-        (self.viewport.0 > 0 && self.viewport.1 > 0 && self.fits(kind, pixel)).then_some(pixel)
-    }
-
-    /// Whether a kind's figures fit the band at a size of pixel.
-    fn fits(&self, kind: Kind, pixel: u32) -> bool {
-        (kind.tallest() as u32 * pixel) as f32 <= self.room
-    }
-
-    /// How high the band has to be for a visit of a kind to come, in
-    /// physical pixels.
-    pub fn needs(&self, kind: Kind) -> f32 {
-        let pixel = (2.0 * self.scale).round().max(1.0);
-        kind.tallest() as f32 * pixel
+        (self.viewport.0 > 0 && self.viewport.1 > 0 && self.room > 0.0).then_some(pixel)
     }
 }
 
 /// How high above the bottom edge of the window a figure `high` of its
-/// pixels high may stand in a band `room` high, in its pixels: so high
-/// that its head is still in the band. (Its head may touch the top of
-/// the band, as the antlers of a reindeer in a window with no room to
-/// spare do: a band a pixel lower than the tallest of them would keep
-/// them out of many windows.)
+/// pixels high may stand in a band `room` high (in physical pixels), in
+/// its pixels: so high that it reaches up over the band by no more than
+/// `REACH` of its height, or by what it does standing on the bottom
+/// edge, if that is more.
 pub fn highest(room: f32, high: usize, pixel: u32) -> f32 {
-    let pixel = pixel as f32;
-    ((room - high as f32 * pixel) / pixel).floor().max(0.0)
+    let (pixel, high) = (pixel as f32, high as f32);
+    (room / pixel + REACH * high - high).floor().max(0.0)
 }
 
 /// How high a figure stands above the bottom edge of the window, in its
@@ -458,16 +457,25 @@ impl Glide {
     /// Where it stands once it has gone on to `x`, with so much snow under
     /// it: a pixel up or down, if the snow is that much higher or lower
     /// than it stands and it has not gone up or down in the last
-    /// `GLIDES` of its pixels; otherwise where it was. (Never above
-    /// `most`.)
-    pub fn on(self, snow: f32, most: f32, x: f32) -> Glide {
+    /// `GLIDES` of its pixels; otherwise where it was (for the small ones,
+    /// `SMALL_SETTLES` and `SMALL_GLIDES`). Never above `most`: if that
+    /// comes down under it (the strip under the windows grew lower), it
+    /// goes down a pixel each time it is placed until it is not.
+    pub fn on(self, snow: f32, most: f32, x: f32, shape: Shape) -> Glide {
         let most = most.max(0.0);
         let wanted = snow.clamp(0.0, most);
         if self.lift > most {
-            return Glide { lift: most, at: x };
+            return Glide {
+                lift: (self.lift - 1.0).max(most),
+                at: x,
+            };
         }
+        let (settles, glides) = match shape {
+            Shape::Penguin | Shape::Gingerbread => (SMALL_SETTLES, SMALL_GLIDES),
+            _ => (SETTLES, GLIDES),
+        };
         let off = wanted - self.lift;
-        if off.abs() < SETTLES || (x - self.at).abs() < GLIDES {
+        if off.abs() < settles || (x - self.at).abs() < glides {
             return self;
         }
         Glide {
@@ -511,9 +519,11 @@ pub enum Cue {
     Off,
     /// The two are half-way across.
     Chase,
-    /// They have run out of sight (or the chase was cut short), and the
-    /// dog is back where he was.
+    /// They have run out of sight, and the dog is back where he was.
     Back,
+    /// The chase was cut short, and the dog is back where he was, with
+    /// nothing to say about it.
+    Home,
 }
 
 /// One penguin's way across.
@@ -560,7 +570,7 @@ impl Plan {
     /// A visit of a kind in a band, from a seed; none if the band has no
     /// room for it.
     pub fn new(kind: Kind, seed: u64, band: &Band) -> Option<Plan> {
-        let pixel = band.pixel(kind)?;
+        let pixel = band.pixel()?;
         let roll = |salt: u64| chance(seed, 0, salt) as f32;
         let mut plan = Plan {
             kind,
@@ -610,7 +620,7 @@ impl Plan {
                     }
                 }
                 // In a wide window all go faster, by as much as it takes.
-                let way = plan.way(Shape::Penguin);
+                let way = plan.slide();
                 let faster = plan
                     .sliders
                     .iter()
@@ -719,6 +729,14 @@ impl Plan {
         stops_for(slider.delay + stands / slider.speed, UP_FOR, self.cut)
     }
 
+    /// How far a penguin goes until both it and the snow it throws up are
+    /// wholly out of sight.
+    fn slide(&self) -> f32 {
+        let behind = (art::PENGUIN.width - SPRAY_UNDER) as f32 * self.p();
+        self.way(Shape::Penguin)
+            .max(behind + self.way(Shape::Spray))
+    }
+
     /// How long the visit lasts, in seconds: from when it sets out, with
     /// nothing yet in sight, until all of it has gone (and the dog, after
     /// a chase, is back in his place).
@@ -728,9 +746,7 @@ impl Plan {
             Kind::Penguins => self
                 .sliders
                 .iter()
-                .map(|slider| {
-                    slider.delay + self.way(Shape::Penguin) / slider.speed + self.up_for(slider)
-                })
+                .map(|slider| slider.delay + self.slide() / slider.speed + self.up_for(slider))
                 .fold(0.0, f32::max),
             Kind::Chase => self.run_out() + BACK,
         }
@@ -850,7 +866,7 @@ impl Plan {
                     standing = UP.iter().rev().find(|(from, ..)| up >= *from);
                 }
             }
-            if along >= self.way(penguin) {
+            if along >= self.slide() {
                 continue;
             }
             let x = self.place(along, penguin);
@@ -866,26 +882,31 @@ impl Plan {
                 });
                 continue;
             }
-            // The snow it throws up, under its tail.
+            // The snow it throws up, under its tail, until it has gone out
+            // of sight itself.
             let behind = (art::PENGUIN.width - SPRAY_UNDER) as f32 * p;
-            figures.push(Figure {
-                id: index,
-                shape: spray,
-                frame: (since * 1000.0 / SPRAY_MS) as usize % 2,
-                x: self.place((along - behind).max(0.0), spray),
-                mirrored: !self.rightward,
-                pose: "spray",
-                moving: true,
-            });
-            figures.push(Figure {
-                id: index,
-                shape: penguin,
-                frame: ((since + slider.delay) * 1000.0 / WOBBLE_MS) as usize % 2,
-                x,
-                mirrored: !self.rightward,
-                pose: "sliding",
-                moving: true,
-            });
+            if along - behind < self.way(spray) {
+                figures.push(Figure {
+                    id: index,
+                    shape: spray,
+                    frame: (since * 1000.0 / SPRAY_MS) as usize % 2,
+                    x: self.place((along - behind).max(0.0), spray),
+                    mirrored: !self.rightward,
+                    pose: "spray",
+                    moving: true,
+                });
+            }
+            if along < self.way(penguin) {
+                figures.push(Figure {
+                    id: index,
+                    shape: penguin,
+                    frame: ((since + slider.delay) * 1000.0 / WOBBLE_MS) as usize % 2,
+                    x,
+                    mirrored: !self.rightward,
+                    pose: "sliding",
+                    moving: true,
+                });
+            }
         }
         figures
     }
@@ -1186,12 +1207,12 @@ impl Runners {
         let mut cues = Vec::new();
         if self.returning.is_some_and(|at| now >= at) {
             self.returning = None;
-            cues.push(Cue::Back);
+            cues.push(Cue::Home);
         }
         let secs = wall.map(|wall| wall.hour as f64 + wall.into);
         if let Some(visit) = &mut self.visit {
             let fits = stage.band.is_some_and(|band| {
-                band.viewport == visit.plan.viewport && band.fits(visit.plan.kind, visit.plan.pixel)
+                band.viewport == visit.plan.viewport && band.pixel() == Some(visit.plan.pixel)
             });
             if grounded.is_none() && fits && visit.kept_up(now, secs) {
                 visit.move_off(now, stage.band.and_then(|band| band.tag));
@@ -1230,7 +1251,7 @@ impl Runners {
         }
         // (Out of sight, the dog is back at once: nothing is drawn now.)
         if grounded.is_some() && self.returning.take().is_some() {
-            cues.push(Cue::Back);
+            cues.push(Cue::Home);
         }
         let Some(wall) = wall.filter(|_| self.hourly && grounded.is_none()) else {
             return (self.or_back(Next::Nothing), cues);
@@ -1315,15 +1336,30 @@ impl Runners {
     }
 
     /// For tests: come by the clock from now on, the next visit due so
-    /// many seconds from now.
+    /// many seconds from now: the first visit to come with none in the
+    /// `secs` before it, so that it is the next. (Nothing, if none comes
+    /// for `AHEAD` hours.)
     pub fn due_in(&mut self, wall: Wall, secs: f64, flights: &dyn Fn(i64) -> Vec<f64>) {
         self.hourly = true;
         self.done = None;
-        let wait = match self.due(wall, flights) {
-            Due::Now { .. } | Due::Never => 0.0,
-            Due::In(wait, _) => wait,
-        };
-        self.ahead += wait - secs;
+        let shifted = self.shifted(wall);
+        let all: Vec<f64> = (-1..=AHEAD)
+            .flat_map(|hours| {
+                let start = hours as f64 * 3600.0;
+                self.hour(shifted.hour + hours * 3600, flights)
+                    .into_iter()
+                    .map(move |(at, _)| start + at)
+            })
+            .collect();
+        let first = all.iter().enumerate().find(|(index, at)| {
+            let alone = index
+                .checked_sub(1)
+                .is_none_or(|last| all[last] < *at - secs - LATE);
+            **at > shifted.into && alone
+        });
+        if let Some((_, at)) = first {
+            self.ahead += at - secs - shifted.into;
+        }
     }
 
     /// When the next visit is due by the clock, and what it is: so many

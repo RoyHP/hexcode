@@ -7654,7 +7654,7 @@ impl Workspace {
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
         let settled = self.settled_over(&tiles);
-        let settled = [settled, self.runner_tiles(now, &tiles)].concat();
+        let settled = [settled, self.runner_tiles(now)].concat();
         let tiles = frame_layers(
             elf.into_iter()
                 .chain(self.snow_behind(&tiles))
