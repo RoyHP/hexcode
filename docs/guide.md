@@ -118,7 +118,7 @@ that are working. If nobody touches the app for a few minutes (sooner late
 at night), it naps. It wakes when you come back or click it. Click it and it
 does something: it is pleased, hops, waves or dances; click it many times
 quickly and it gets dizzy. In the months it snows (November to January) it
-wears a red hat.
+wears a red hat, unless the winter theme is off in the settings.
 
 Now and then (every one to ten minutes) it says a short line in a
 small bubble above it, in the title bar, where it covers nothing. It walks a few steps now and then. A line stays up for thirty seconds; a click on the
@@ -149,13 +149,26 @@ where that applies). Claude sessions also show a status line: how full the conte
 is (amber from 70%, red from 90%) and, above a full-size window, the model
 and effort. The percentage is of the session's auto-compact window, the
 point at which Claude Code compacts the conversation by itself, and where
-that window is known it is said too: "37% of 500k". It is known at once for
-a session started with a number for "Auto-compact" (see
-[Session options](#session-options)). For any other it is worked out from
-what Claude Code reports as the conversation grows, and said only once that
-pins it down: exactly when it is the model's whole window ("of 1M"), and
-otherwise as an estimate with a mark ("of ~960k"), which is within two
-percent. Until then the percentage stands alone. Where a label is short of
+that window is known it is said too: "37% of 500k". It is known at once
+wherever a number is set for it, read from where Claude Code itself takes
+it, on the Mac where the session runs: the `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+variable, a number for "Auto-compact" when the session was started (see
+[Session options](#session-options)), or Claude Code's settings files (the
+managed one, the project's, then yours, where `/autocompact` saves the
+window for a model; a model's own entry counts before a file's general
+one). A change there, `/autocompact` in the session included, shows within
+a few seconds. With auto-compact turned off the percentage is of the
+model's whole window, and that is said. Where nothing is set, Claude Code
+uses a window of its own choosing for the model, which is written nowhere:
+that one is worked out from what Claude Code reports as the conversation
+grows, and said once that pins it down, as an estimate with a mark
+("of ~400k") that is within two percent. Until then the percentage stands
+alone. What is read is checked against the same reports: a number that is
+set but that the session plainly does not go by (a setting Claude Code
+resolves in a way the app cannot see, such as a model's short name in a
+settings file) is not said, the worked-out one takes its place, and the log
+notes it once. A session that is doing nothing is not checked until it
+next reports. Where a label is short of
 room the effort goes first, then the model, then the window; under a
 preview the window is said only where the title keeps room. Two marks appear only when they apply:
 
@@ -894,6 +907,8 @@ the installed app has open; its window is titled "HexCode (dev)".
   "notify": true,
   "remote_clipboard": true,
   "snow": true,
+  "lights": true,
+  "dock_hat": true,
   "pet": true,
   "shepherd": false,
   "font": "MesloLGS NF",
@@ -947,7 +962,8 @@ into a session billed per token (`billing_guard` in the file; see
 for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Remote clipboard" turns on and off whether what a session on
 another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
-file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Snow" turns on and off the few pixel flakes that fall behind the
+file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
+it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and now and then a storm blows up for a few minutes: several times as many flakes, falling
 faster and leaning with the wind. They never cover text, and they stop while the window is covered or minimized (a
@@ -959,7 +975,19 @@ and clears the bank as it goes (one whose way is cut short, by the window being 
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 three it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
-may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. "Pet" turns the small pixel creature above the stack on and off, and
+may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. In the same
+months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
+window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
+few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. None of
+them takes a click (a click goes to what is under it), they keep out of one another's way, and one that falls due
+while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
+over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
+to say in those months, about a line in five, and what it says of the weather it says in that weather. On 24
+December what flies across comes every five minutes. While the app runs in those months with the winter theme on, its icon
+in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
+two switches put one thing away while the rest stays: "Lights" (`lights` in the file) the strand along the top, and
+"Dock hat" (`dock_hat`) the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you

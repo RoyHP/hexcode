@@ -75,8 +75,9 @@ that.
   conversation may get before it is compacted), remembered for next time.
   Click the star by a project to make it a favorite.
 - **Labels that say something.** Each session shows its title, how full its
-  context is and of how large a window ("37% of 500k"), its model and
-  effort, and its cost when it is not covered by your plan.
+  context is and of how large a window ("37% of 500k", read from where
+  Claude Code takes it), its model and effort, and its cost when it is not
+  covered by your plan.
 - **Says when a session is not on your plan.** A session that is not on
   your Claude plan says so where it cannot be missed, on its preview and
   above its terminal: one billed per token (an API key is in use, or the
@@ -100,10 +101,12 @@ that.
 - **A little winter.** From November to January a few pixel flakes fall
   behind your sessions, now lighter and now heavier, with a snowstorm
   once in a while, and some of it settles until a small plow comes by;
-  the pet wears a red hat; and once or twice an hour something flies
-  across the window, and may leave something behind to click. None of it
-  ever covers what you are reading for long, and "Snow" in the settings
-  turns it off.
+  a string of lights hangs along the top; the pet wears a red hat, as
+  does the app's icon in the Dock; once or twice an hour something flies
+  across the window, and may leave something behind to click; and now and
+  then something small comes by. None of it ever covers what you are
+  reading for long; "Winter theme" in the settings turns it all off, and
+  the lights and the icon's hat each have a switch of their own.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session. Eight come with the app to start from (interview me first,
   find the root cause, step back, show the evidence it works, have a
