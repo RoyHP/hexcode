@@ -289,6 +289,10 @@ pub enum Change {
     },
     /// Whether it snows.
     Snow(bool),
+    /// Whether the lights hang along the top while it snows.
+    Lights(bool),
+    /// Whether the Dock icon wears its hat while it snows.
+    DockHat(bool),
     /// Whether the pet lives above the stack.
     Pet(bool),
     /// Whether the pet is a small German Shepherd.
@@ -360,9 +364,12 @@ pub struct Config {
     pub favorites: Vec<Favorite>,
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
-    /// Whether the Dock icon wears a hat while it snows. Only the file
-    /// says (`"dock_hat": false` takes it off): there is no row for it in
-    /// the settings.
+    /// Whether the string of lights hangs along the top of the window
+    /// while it snows (`"lights": false` takes it down and leaves the rest
+    /// of the winter as it is).
+    pub lights: bool,
+    /// Whether the Dock icon wears a hat while it snows (`"dock_hat":
+    /// false` takes it off).
     pub dock_hat: bool,
     /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
@@ -467,6 +474,7 @@ impl Default for Config {
             prompts: Vec::new(),
             favorites: Vec::new(),
             snow: true,
+            lights: true,
             dock_hat: true,
             pet: true,
             shepherd: false,
@@ -534,6 +542,10 @@ impl Config {
                 .get("snow")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.snow),
+            lights: value
+                .get("lights")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.lights),
             dock_hat: value
                 .get("dock_hat")
                 .and_then(Value::as_bool)
@@ -695,6 +707,8 @@ impl Config {
                 |old, now| *old = now,
             ),
             Change::Snow(on) => self.snow = *on,
+            Change::Lights(on) => self.lights = *on,
+            Change::DockHat(on) => self.dock_hat = *on,
             Change::Pet(on) => self.pet = *on,
             Change::Shepherd(on) => self.shepherd = *on,
             Change::Notify(on) => self.notify = *on,
@@ -793,6 +807,14 @@ impl Config {
             }),
             Change::Snow(on) => edit_document(path, |document, _| {
                 document["snow"] = json!(on);
+                Ok(())
+            }),
+            Change::Lights(on) => edit_document(path, |document, _| {
+                document["lights"] = json!(on);
+                Ok(())
+            }),
+            Change::DockHat(on) => edit_document(path, |document, _| {
+                document["dock_hat"] = json!(on);
                 Ok(())
             }),
             Change::Pet(on) => edit_document(path, |document, _| {
@@ -1456,6 +1478,8 @@ mod tests {
             },
             Change::Snow(true),
             Change::Snow(false),
+            Change::Lights(false),
+            Change::DockHat(false),
             Change::Pet(false),
             Change::Plan {
                 machine: "den".into(),

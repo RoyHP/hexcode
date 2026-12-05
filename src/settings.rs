@@ -140,8 +140,13 @@ enum Item {
     /// Whether what a session on another Mac copies is copied here: on
     /// or off.
     RemoteClipboard,
-    /// Whether it snows: on or off.
+    /// Whether there is any winter in the window at all (the snow and
+    /// what comes with it): on or off.
     Snow,
+    /// Whether the lights hang along the top in winter: on or off.
+    Lights,
+    /// Whether the Dock icon wears its hat in winter: on or off.
+    DockHat,
     /// Whether the pet lives above the stack: on or off.
     Pet,
     /// One of the pet's looks, to choose it.
@@ -402,6 +407,8 @@ impl Settings {
             | Change::Notify(_)
             | Change::RemoteClipboard(_)
             | Change::Snow(_)
+            | Change::Lights(_)
+            | Change::DockHat(_)
             | Change::Pet(_)
             | Change::Shepherd(_)
             | Change::Plan { .. } => {
@@ -717,6 +724,14 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Snow(!self.config.snow))
             }
+            Item::Lights => {
+                self.focus = item;
+                Action::Change(Change::Lights(!self.config.lights))
+            }
+            Item::DockHat => {
+                self.focus = item;
+                Action::Change(Change::DockHat(!self.config.dock_hat))
+            }
             Item::Pet => {
                 self.focus = item;
                 Action::Change(Change::Pet(!self.config.pet))
@@ -771,10 +786,10 @@ impl Settings {
             Item::BillingGuard,
             Item::Notify,
             Item::RemoteClipboard,
-            Item::Snow,
             Item::Pet,
         ]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
+        order.extend([Item::Snow, Item::Lights, Item::DockHat]);
         order.push(Item::EditFile);
         order
     }
@@ -1322,12 +1337,6 @@ impl Settings {
                 self.config.remote_clipboard,
             ),
             (
-                Item::Snow,
-                "Snow",
-                "a few pixel flakes, November to January",
-                self.config.snow,
-            ),
-            (
                 Item::Pet,
                 "Pet",
                 "a small pixel creature above the stack",
@@ -1338,24 +1347,45 @@ impl Settings {
             if index > 0 {
                 c.row();
             }
-            let (state, color) = if on { ("on", ACCENT) } else { ("off", DIM) };
-            c.put(4, name, if open { FG } else { DIM }, cell_flags::BOLD);
-            c.put(30, about, DIM, 0);
-            c.put(
-                right - 1 - state.len() as u16,
-                state,
-                color,
-                cell_flags::BOLD,
-            );
-            if open {
-                if let Some(bg) = self.face(item) {
-                    c.band(2, right, bg);
-                }
-                c.hit(2..right, item);
-            }
+            self.switch(&mut c, right, item, name, about, on, true);
         }
         c.row();
         self.looks(&mut c, open);
+
+        // The winter has a part of its own: all of it on or off, and the
+        // two things in it that can be put away while the rest stays.
+        c.row();
+        c.row();
+        let end = c.put(3, "Winter", DIM, 0);
+        c.put(end + 2, "from November to January", DIM, cell_flags::ITALIC);
+        let winter = self.config.snow;
+        let switches = [
+            (
+                Item::Snow,
+                "Winter theme",
+                "snow, the pet's hat, what comes by, and the two below",
+                winter,
+                true,
+            ),
+            (
+                Item::Lights,
+                "Lights",
+                "a string of lights along the top of the window",
+                self.config.lights,
+                winter,
+            ),
+            (
+                Item::DockHat,
+                "Dock hat",
+                "a red hat on the app's icon in the Dock",
+                self.config.dock_hat,
+                winter,
+            ),
+        ];
+        for (item, name, about, on, counts) in switches {
+            c.row();
+            self.switch(&mut c, right, item, name, about, on, counts);
+        }
 
         c.row();
         c.row();
@@ -1382,6 +1412,45 @@ impl Settings {
         c.put(3, keys, DIM, 0);
         c.row();
         (c, cursor)
+    }
+}
+
+impl Settings {
+    /// A switch on the row the canvas is at: its name, what it is, and
+    /// whether it is on. One that does not count for now (what it
+    /// switches is off as a whole) is shown dim, and can still be set.
+    #[allow(clippy::too_many_arguments)]
+    fn switch(
+        &self,
+        c: &mut Canvas,
+        right: u16,
+        item: Item,
+        name: &str,
+        about: &str,
+        on: bool,
+        counts: bool,
+    ) {
+        let open = self.form.is_none();
+        let (state, color) = match on {
+            true if counts => ("on", ACCENT),
+            true => ("on", DIM),
+            false => ("off", DIM),
+        };
+        let name_color = if open && counts { FG } else { DIM };
+        c.put(4, name, name_color, cell_flags::BOLD);
+        c.put(30, about, DIM, 0);
+        c.put(
+            right - 1 - state.len() as u16,
+            state,
+            color,
+            cell_flags::BOLD,
+        );
+        if open {
+            if let Some(bg) = self.face(item) {
+                c.band(2, right, bg);
+            }
+            c.hit(2..right, item);
+        }
     }
 }
 
@@ -1706,6 +1775,62 @@ mod tests {
     }
 
     #[test]
+    fn the_winter_has_a_part_of_its_own_with_the_lights_and_the_hat_under_it() {
+        let mut s = settings();
+        assert!(s.config.snow && s.config.lights && s.config.dock_hat);
+        let text = text_of(&s.frame());
+        let lines: Vec<&str> = text.lines().collect();
+        let at = |what: &str| {
+            (lines.iter().position(|l| l.trim_start().starts_with(what)))
+                .unwrap_or_else(|| panic!("no {what} in:\n{text}"))
+        };
+        // Its heading, then all of it, then the two that can be put away
+        // while the rest stays; under the pet's looks and above the file.
+        let head = at("Winter  ");
+        assert!(lines[head].contains("November to January"));
+        assert_eq!(
+            [at("Winter theme"), at("Lights"), at("Dock hat")],
+            [head + 1, head + 2, head + 3]
+        );
+        assert!(at("Pet") < head && head < at("edit the file itself"));
+        for row in [head + 1, head + 2, head + 3] {
+            assert!(lines[row].trim_end().ends_with("on"), "{}", lines[row]);
+        }
+        // Each is its own switch, by key and by mouse, and switches
+        // nothing else.
+        for (item, change) in [
+            (Item::Lights, Change::Lights(false)),
+            (Item::DockHat, Change::DockHat(false)),
+        ] {
+            let (col, row) = where_is(&mut s, item);
+            let clicked = s.click(col, row);
+            assert_eq!(made(&mut s, clicked), Action::Change(change));
+            assert_eq!(s.focus, item);
+        }
+        assert!(s.config.snow && !s.config.lights && !s.config.dock_hat);
+        s.focus = Item::Lights;
+        assert_eq!(enter(&mut s), Action::Change(Change::Lights(true)));
+        assert!(s.config.lights && !s.config.dock_hat && s.config.pet);
+        // With the keys: all of it, the lights, the hat, then the file.
+        s.focus = Item::Snow;
+        for next in [Item::Lights, Item::DockHat, Item::EditFile] {
+            s.key(&press(Key::ArrowDown));
+            assert_eq!(s.focus, next);
+        }
+        // With all of it off the two can still be set, for when it is
+        // back on.
+        s.focus = Item::Snow;
+        assert_eq!(enter(&mut s), Action::Change(Change::Snow(false)));
+        s.focus = Item::DockHat;
+        assert_eq!(enter(&mut s), Action::Change(Change::DockHat(true)));
+        assert!(!s.config.snow && s.config.dock_hat);
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        assert_eq!(s.activate(Item::Lights), Action::None);
+        assert_eq!(s.activate(Item::DockHat), Action::None);
+    }
+
+    #[test]
     fn notifications_are_switched_off_and_on_above_the_remote_clipboard() {
         let mut s = settings();
         assert!(s.config.notify);
@@ -1740,7 +1865,7 @@ mod tests {
     }
 
     #[test]
-    fn the_remote_clipboard_is_switched_off_and_on_above_the_snow() {
+    fn the_remote_clipboard_is_switched_off_and_on_above_the_pet() {
         let mut s = settings();
         assert!(s.config.remote_clipboard);
         let text = text_of(&s.frame());
@@ -1757,12 +1882,12 @@ mod tests {
             assert_eq!(s.config.remote_clipboard, on);
             assert_eq!(s.focus, Item::RemoteClipboard);
         }
-        // Its own row, right above the snow's; down from it is the snow.
-        let snow = where_is(&mut s, Item::Snow);
+        // Its own row, right above the pet's; down from it is the pet.
+        let pet = where_is(&mut s, Item::Pet);
         let (col, row) = where_is(&mut s, Item::RemoteClipboard);
-        assert_eq!(row + 1, snow.1);
+        assert_eq!(row + 1, pet.1);
         s.key(&press(Key::ArrowDown));
-        assert_eq!(s.focus, Item::Snow);
+        assert_eq!(s.focus, Item::Pet);
         let clicked = s.click(col, row);
         assert_eq!(
             made(&mut s, clicked),
@@ -1820,7 +1945,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pet_is_switched_off_and_on_beside_the_snow() {
+    fn the_pet_is_switched_off_and_on_under_the_remote_clipboard() {
         let mut s = settings();
         for on in [false, true] {
             s.focus = Item::Pet;
@@ -1829,14 +1954,14 @@ mod tests {
             assert_eq!(s.focus, Item::Pet);
         }
         // Each row is its own switch.
-        let snow = where_is(&mut s, Item::Snow);
+        let above = where_is(&mut s, Item::RemoteClipboard);
         let (col, row) = where_is(&mut s, Item::Pet);
-        assert_eq!(row, snow.1 + 1);
+        assert_eq!(row, above.1 + 1);
         let clicked = s.click(col, row);
         assert_eq!(made(&mut s, clicked), Action::Change(Change::Pet(false)));
-        assert!(s.config.snow);
-        // Down from the snow is the pet.
-        s.focus = Item::Snow;
+        assert!(s.config.snow && s.config.remote_clipboard);
+        // Down from the remote clipboard is the pet.
+        s.focus = Item::RemoteClipboard;
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Pet);
         s.activate(Item::Add(Section::Prompts));
@@ -1943,7 +2068,7 @@ mod tests {
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Look(Skin::Pixel));
         s.key(&press(Key::ArrowDown));
-        assert_eq!(s.focus, Item::EditFile);
+        assert_eq!(s.focus, Item::Snow);
         s.key(&press(Key::ArrowUp));
         assert_eq!(s.focus, Item::Look(Skin::Pixel));
         // Sideways is the other, and no further; Enter chooses it.
@@ -1960,7 +2085,7 @@ mod tests {
         s.focus = Item::Pet;
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
-        s.focus = Item::EditFile;
+        s.focus = Item::Snow;
         s.key(&press(Key::ArrowUp));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
         // From the one not chosen, up and down still lead on.
@@ -1974,7 +2099,7 @@ mod tests {
         s.key(&press(Key::Tab));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
         s.key(&press(Key::Tab));
-        assert_eq!(s.focus, Item::EditFile);
+        assert_eq!(s.focus, Item::Snow);
     }
 
     /// The frame in which the pet is highest: the one, of those it is

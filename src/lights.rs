@@ -204,8 +204,9 @@ pub fn route(width: f32, scale: f32, bar: f32, taken: &[(Patch, f32)]) -> Route 
     route
 }
 
-/// Whether the strand is hung: in the season for snow, with the snow on;
-/// unless a test says otherwise.
+/// Whether the strand is hung: in the season for snow, with the snow on
+/// and the lights not put away in the settings (`snow` is both); unless a
+/// test says otherwise.
 pub fn hung(season: bool, snow: bool, told: Option<bool>) -> bool {
     told.unwrap_or(season && snow)
 }

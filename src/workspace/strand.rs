@@ -141,7 +141,7 @@ impl Workspace {
         let (season, snow) = (snow::in_season(), self.options.config.snow);
         let config = &self.options.config;
         self.strand.hat = dock::worn(season, snow, config.dock_hat);
-        if !lights::hung(season, snow, self.strand.told) {
+        if !lights::hung(season, snow && config.lights, self.strand.told) {
             self.strand.view = None;
             *self.strand.drawn.borrow_mut() = Drawn::default();
             return;
@@ -335,12 +335,14 @@ impl Workspace {
     /// The strand in a line, for diagnostics: as the last frame drew it,
     /// or why there is none.
     pub(super) fn lights_line(&self) -> String {
-        let (season, snow) = (snow::in_season(), self.options.config.snow);
-        if !lights::hung(season, snow, self.strand.told) {
+        let config = &self.options.config;
+        let (season, snow) = (snow::in_season(), config.snow);
+        if !lights::hung(season, snow && config.lights, self.strand.told) {
             let why = match self.strand.told {
                 Some(false) => "a test took them down",
                 _ if !season => "it is not the season",
-                _ => "Snow is off",
+                _ if !snow => "Snow is off",
+                _ => "the lights are off in the settings",
             };
             return format!("lights: none: {why}");
         }
