@@ -508,6 +508,72 @@ pub fn picture(heights: &[u8], deepest: usize, which: u64, columns: Range<usize>
     rgba
 }
 
+/// The snow in front of the feet of one who crosses a bank that is deeper
+/// than he may stand high (he may not cover the window over it): he is
+/// drawn in front of the bank, and would look to be floating there. So a
+/// little of the bank is drawn again in front of him, over his feet: he
+/// wades. `bank` is how high the bank's columns under him are, from his
+/// left to his right, `stands` how many pixels over the foot of the bank
+/// he stands, and `wades` how deep he wades at the most. For each column,
+/// how high the snow before his feet is: a pixel short of that where the
+/// bank is of middling height under him, all of it on a lump of the
+/// bank and a pixel less in a dip, so that it goes by the bank's own
+/// lumps; never over the bank's own top; and less toward his either
+/// side, so that it has no ends. Nothing at all where he stands on the
+/// snow, as in an ordinary fall, or within a pixel of that.
+pub fn lip(bank: &[u8], stands: usize, wades: usize) -> Vec<u8> {
+    let none = vec![0; bank.len()];
+    if bank.is_empty() || wades == 0 {
+        return none;
+    }
+    let mean = bank.iter().map(|high| f64::from(*high)).sum::<f64>() / bank.len() as f64;
+    if mean - (stands as f64) < 1.0 {
+        return none;
+    }
+    (bank.iter().enumerate())
+        .map(|(index, high)| {
+            let lump = (f64::from(*high) - mean).round().clamp(-1.0, 1.0) as i64;
+            let wade = (wades as i64 - 1 + lump).clamp(1, wades as i64) as usize;
+            let over = usize::from(*high).saturating_sub(stands);
+            let from_end = index.min(bank.len() - 1 - index);
+            wade.min(over).min(from_end + 1) as u8
+        })
+        .collect()
+}
+
+/// That snow as a picture, `rows` high and as wide as he is: a little of
+/// the bank's own picture, the pixels it has just over his feet, so that
+/// nothing is to be seen of it but that his feet are not. `bank` is the
+/// whole bank's columns and `which` its stretch; the snow begins at the
+/// column `first` of it (which may be left of the bank, for one on his
+/// way in) and he stands `stands` pixels over its foot.
+pub fn lip_picture(
+    bank: &[u8],
+    which: u64,
+    first: isize,
+    lip: &[u8],
+    stands: usize,
+    rows: usize,
+) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(lip.len() * rows * 4);
+    for row in 0..rows {
+        // How far over his feet this row is, the lowest being 1.
+        let over = rows - row;
+        for (index, high) in lip.iter().enumerate() {
+            let up = (stands + over).min(usize::from(u8::MAX)) as u8;
+            let shade = usize::try_from(first + index as isize)
+                .ok()
+                .filter(|column| *column < bank.len() && over <= usize::from(*high))
+                .and_then(|column| shade(bank, which, column, up));
+            rgba.extend(match shade {
+                Some([r, g, b]) => [r, g, b, 0xff],
+                None => [0; 4],
+            });
+        }
+    }
+    rgba
+}
+
 /// How much lies, an ordinary fall that has gone on for long leaving 1:
 /// on the windows; and along the bottom, behind the line the plow last
 /// cleared it up to and ahead of that line.
@@ -1655,6 +1721,57 @@ mod tests {
         assert!(!lie.reaches(&level, &patch((100.0, 1600.0), (200.0, 1650.0))));
         assert!(lie.reaches(&level, &patch((-300.0, 1540.0), (2.0, 1590.0))));
         assert!(lie.reaches(&level, &patch((2598.0, 1540.0), (2900.0, 1590.0))));
+    }
+
+    #[test]
+    fn one_who_may_not_stand_as_high_as_the_bank_is_deep_wades_in_it() {
+        // In an ordinary fall he stands on the snow: nothing is drawn
+        // before his feet, nor where he is within a pixel of on top.
+        assert_eq!(lip(&[1, 2, 1, 1, 2, 2, 1, 1], 1, 4), [0; 8]);
+        assert_eq!(lip(&[2; 8], 2, 4), [0; 8]);
+        assert_eq!(lip(&[4, 4, 5, 4, 4, 4], 4, 4), [0; 6]);
+        // In a level bank far deeper than he stands: a pixel short of as
+        // deep as he may wade, and less toward his either side.
+        assert_eq!(lip(&[18; 8], 3, 4), [1, 2, 3, 3, 3, 3, 2, 1]);
+        // It goes by the bank's own lumps: all of it on a lump, a pixel
+        // less in a dip.
+        let bank = [16, 16, 17, 19, 20, 19, 17, 16, 15, 15];
+        assert_eq!(lip(&bank, 3, 4), [1, 2, 3, 4, 4, 4, 3, 2, 2, 1]);
+        // And never over the bank's own top, where that is not far over
+        // his feet.
+        assert_eq!(lip(&[5, 5, 4, 6, 5, 5], 3, 4), [1, 2, 1, 3, 2, 1]);
+        // A small one wades a pixel deep; one who does not wade, not at
+        // all.
+        assert_eq!(lip(&[18; 5], 0, 1), [1; 5]);
+        assert_eq!(lip(&[18; 5], 0, 0), [0; 5]);
+        assert_eq!(lip(&[], 0, 4), [0u8; 0]);
+
+        // Its picture is the bank's own, the pixels just over his feet:
+        // drawn over him, nothing of it is to be seen but that his feet
+        // are not.
+        let bank: Vec<u8> = (0..40).map(|at| 14 + (at % 5) as u8).collect();
+        let (first, stands, rows) = (10, 3, 4);
+        let before = lip(&bank[10..18], stands, 4);
+        let rgba = lip_picture(&bank, 7, first, &before, stands, rows);
+        let whole = picture(&bank, 18, 7, 10..18);
+        assert_eq!(rgba.len(), 8 * rows * 4);
+        for (index, high) in before.iter().enumerate() {
+            for over in 1..=rows {
+                let mine = &rgba[((rows - over) * 8 + index) * 4..][..4];
+                let its = &whole[((18 - stands - over) * 8 + index) * 4..][..4];
+                if over <= usize::from(*high) {
+                    assert_eq!((mine, mine[3]), (its, 0xff), "{index} {over}");
+                } else {
+                    assert_eq!(mine, [0; 4], "{index} {over}");
+                }
+            }
+        }
+        // One on his way in, half left of the bank: there is none there.
+        let rgba = lip_picture(&bank, 7, -3, &[2; 8], stands, rows);
+        for row in 0..rows {
+            assert_eq!(&rgba[row * 8 * 4..][..3 * 4], [0; 12]);
+        }
+        assert_eq!(rgba[(3 * 8 + 3) * 4 + 3], 0xff);
     }
 
     #[test]

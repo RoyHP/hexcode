@@ -7414,6 +7414,7 @@ impl Workspace {
         }
         self.count_edge_marks(now);
         self.draw_labels(&mut encoder);
+        self.tend_plates();
         self.draw_find(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
@@ -7673,7 +7674,7 @@ impl Workspace {
         // The snow is behind everything, and the sleigh flies over
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
-        let (settled, cuts) = self.settled_over(&tiles, held_from);
+        let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
         let settled = [settled, self.runner_tiles(now)].concat();
         let tiles = frame_layers(
             elf.into_iter()

@@ -13,7 +13,10 @@
 //! of its own; the button, which is nearly all see-through, has a plate
 //! put behind it of the colour of the bare window; and so has each run
 //! of words in a title, as much of one as the snow has come up behind
-//! the words. And what is on its way across the window goes by in front
+//! the words, and all of that in the frame the words are drawn in: words
+//! are never on bare snow. Only a plate whose words have gone goes over
+//! a few frames, the snow coming up from under it.
+//! And what is on its way across the window goes by in front
 //! of the bank, which lies as if it were not there: snow does not move
 //! because a window flies past. How the frame's tiles are put in order
 //! for all that is said at `settled_over`. None of it is anything but
@@ -21,7 +24,8 @@
 //! the snow is in no one's way.
 //!
 //! Nothing here asks for a frame but a crossing plow, and that only when
-//! it has moved. The drift changes slowly: it is looked at on the frames
+//! it has moved, and a plate while it is going, which is over in an
+//! eighth of a second. The drift changes slowly: it is looked at on the frames
 //! the falling snow has drawn, and of its pictures only the columns that
 //! have changed are made again.
 
@@ -256,10 +260,13 @@ pub(super) struct Settling {
     /// come up behind it; and those under the words over a window that
     /// the snow has come up behind.
     plate: Option<TileGpu>,
+    /// (As many tiles as there have been plates at one time: there is no
+    /// most that there can be.)
     plates: Vec<TileGpu>,
-    /// The plates the title in each place had when it was last at rest
-    /// there: they stay while the next window is on its way to the place.
-    titled: RefCell<[Vec<TileParams>; 2]>,
+    /// The plates under the words over the window in each place; and
+    /// when they were last put.
+    titled: RefCell<[Plates; 2]>,
+    eased: Cell<Option<Instant>>,
     written: Cell<Written>,
 }
 
@@ -272,7 +279,8 @@ impl Settling {
         self.plow_look = None;
         self.plate = None;
         self.plates.clear();
-        self.titled.borrow_mut().iter_mut().for_each(Vec::clear);
+        *self.titled.get_mut() = Default::default();
+        self.eased.set(None);
         self.shown.set([false; 2]);
     }
 
@@ -365,8 +373,20 @@ type Rows = (f32, f32);
 /// How far up the row over a window, in which its title is, a storm's
 /// snow may come: two thirds of it.
 const RISES: f32 = 2.0 / 3.0;
-/// How many runs of words over the windows can have a plate at one time.
-const PLATES: usize = 8;
+/// How many cells with nothing in them there may be between words that
+/// are on one plate: the two a title's line leaves round a mark in it, so
+/// that no mound of snow stands in a gap a letter or two wide. More than
+/// that parts them, and the snow shows between.
+const APART: usize = 2;
+/// How long the snow takes to come up where a plate's words have gone, in
+/// milliseconds: a few frames, so that it is not there all at once. (A
+/// plate with words on it never waits: see `laid`.)
+const PLATE_GOES: f32 = 120.0;
+/// The most of that time one frame counts for: a frame that comes after
+/// a long wait is no reason for the snow to be there all at once.
+const PLATE_STEP: f32 = 34.0;
+/// How soon the next frame is asked for while a plate is going.
+const PLATE_FRAME: Duration = Duration::from_millis(16);
 /// A plate under a run of words is all there once the snow has come this
 /// far up behind the words, measured in the height of their line: before
 /// it is behind any letter but a tail.
@@ -506,17 +526,18 @@ fn drawn_once(frame: &[(usize, TileParams)], height: u32) -> bool {
 }
 
 /// The runs of words in a line of a label: for each, the cell it begins
-/// in and the one after its last. Words a cell apart are one run (so is
-/// what has a dot between); two cells with nothing in them part two runs.
-/// `cells` are the cells there is something in, and how many wide each
-/// is, in any order.
+/// in and the one after its last. Words a cell or two apart are one run
+/// (so is what has a dot between, or a mark with a cell of its own colour
+/// either side); more cells than `APART` with nothing in them part two
+/// runs. `cells` are the cells there is something in, and how many wide
+/// each is, in any order.
 fn runs(cells: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
     let mut cells: Vec<(usize, usize)> = cells.map(|(at, wide)| (at, at + wide.max(1))).collect();
     cells.sort_unstable();
     let mut runs: Vec<(usize, usize)> = Vec::new();
     for (from, to) in cells {
         match runs.last_mut() {
-            Some(run) if from <= run.1 + 1 => run.1 = run.1.max(to),
+            Some(run) if from <= run.1 + APART => run.1 = run.1.max(to),
             _ => runs.push((from, to)),
         }
     }
@@ -527,14 +548,210 @@ fn runs(cells: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
 /// snow behind them, `risen` pixels high at its highest, is below the
 /// line they are in, which begins `clear` pixels up; all of it once the
 /// snow is `span` pixels into the line; and in between as much as the
-/// snow has come. It follows the snow, which rises and sinks slowly: a
-/// plate is never there in one frame that was not in the last.
+/// snow has come. That is how much of it there is in the frame, at once:
+/// words are never drawn with snow behind them and less of a plate than
+/// this (see `laid`).
 fn plated(risen: f32, clear: f32, span: f32) -> f32 {
     if clear < 0.0 {
         // (Words that are not over the snow at all: a title on its way.)
         return 0.0;
     }
     ((risen - clear) / span.max(1.0)).clamp(0.0, 1.0)
+}
+
+/// How much of the snow behind its words is not yet under the plate of
+/// a title that is itself only so much there, being on its way up with
+/// its window: as much as is wanting of the title. Plate and words come
+/// together, the snow going down behind the words as they come, and all
+/// of it is under the plate when they are all there. (The plate itself
+/// is never faint for the words' sake: over snow that would be a grey
+/// slab with nothing on it.)
+fn short_of_its_words(opacity: f32) -> f32 {
+    1.0 - opacity.clamp(0.0, 1.0)
+}
+
+/// A plate under a run of words: the part of the window it covers, how
+/// dark it is (see `shadowed`), how much of it there is, from none to
+/// all, as the snow asks, and how far up from its foot the snow behind
+/// it comes, in pixels. `gone` is how much of that snow is not under it,
+/// from none to all of it: none under words that are all there; less
+/// with every frame under words that are coming up with their window;
+/// and more with every frame once its words have gone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Plate {
+    from: (f32, f32),
+    to: (f32, f32),
+    shade: f32,
+    strength: f32,
+    deep: f32,
+    gone: f32,
+}
+
+impl Plate {
+    /// Whether two plates are one: in the same part of the window, to
+    /// the pixel. (Asked only of plates of one layout: see `Ground`.)
+    fn is(&self, other: &Plate) -> bool {
+        let near =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.5 && (a.1 - b.1).abs() < 0.5;
+        near(self.from, other.from) && near(self.to, other.to)
+    }
+
+    /// Whether nothing of another would show beside this one: it is in
+    /// the same line, reaches as far either way, there is as much of it,
+    /// and as much of the snow is under it.
+    fn covers(&self, other: &Plate) -> bool {
+        (self.from.1 - other.from.1).abs() < 0.5
+            && (self.to.1 - other.to.1).abs() < 0.5
+            && self.from.0 < other.from.0 + 0.5
+            && self.to.0 > other.to.0 - 0.5
+            && self.strength > other.strength - 0.01
+            && self.gone < other.gone + 0.01
+    }
+}
+
+/// How a place is laid out, as far as the plates over its window go: the
+/// size of the app's window and its scale, how many places there are, and
+/// where the drift on this one's window lies, which is where the window
+/// is. Plates are remembered only for the layout they were put in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ground {
+    viewport: (u32, u32),
+    scale: f32,
+    places: usize,
+    lie: drift::Lie,
+}
+
+/// What is other than it was when a place's plates were last put: nothing
+/// that matters to them, the words they are under, or the layout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Since {
+    Same,
+    Words,
+    Ground,
+}
+
+/// What is other than it was: the place was laid out as `was` when its
+/// plates were last put, if any were, and is laid out as `is` now; and
+/// whether the title there is `said` by the same session in the same
+/// words. A layout that is other in any way counts for more than words.
+fn since(was: Option<Ground>, is: Ground, said: bool) -> Since {
+    if was != Some(is) {
+        Since::Ground
+    } else if said {
+        Since::Same
+    } else {
+        Since::Words
+    }
+}
+
+/// The plates of a place: the layout they were put in, whose words they
+/// were put under and which words, those that have words on them, and
+/// those whose words have gone and that are on their way out. And how
+/// many runs of words the title there has, as last counted, with what
+/// was counted.
+#[derive(Default)]
+struct Plates {
+    ground: Option<Ground>,
+    words: Option<(SessionId, LabelKey)>,
+    under: Vec<Plate>,
+    going: Vec<Plate>,
+    counted: Option<(SessionId, LabelKey, usize, usize)>,
+}
+
+impl Plates {
+    /// Have none, and remember nothing.
+    fn forget(&mut self) {
+        self.ground = None;
+        self.words = None;
+        self.under.clear();
+        self.going.clear();
+    }
+}
+
+/// Put the plates of a place as they are `wanted` in this frame, `passed`
+/// milliseconds after the last. Readable comes first: every plate that is
+/// wanted has words on it, and is there in this same frame with all of it
+/// that is wanted, whatever was there before and whatever has changed.
+/// Nothing with words on it ever comes little by little.
+///
+/// What is left over is a plate whose words have gone, or are shorter
+/// than they were, in a layout that is as it was: where no wanted plate
+/// covers it, the snow it hid would be there all at once. So it goes
+/// over a few frames (`PLATE_GOES`), and as it goes it does not fade,
+/// which would show as a grey slab with nothing on it: it is drawn less
+/// far down with each frame, and the snow comes up from under it (see
+/// `plate_under`). When the layout is other than it was, nothing that was
+/// there is kept at all: the snow itself is drawn anew then.
+///
+/// Returns whether any plate is still going: only then is there anything
+/// to draw another frame for.
+fn laid(
+    under: &mut Vec<Plate>,
+    going: &mut Vec<Plate>,
+    wanted: Vec<Plate>,
+    since: Since,
+    passed: f32,
+) -> bool {
+    if since == Since::Ground {
+        under.clear();
+        going.clear();
+    }
+    let step = passed.clamp(0.0, PLATE_STEP) / PLATE_GOES;
+    for plate in going.iter_mut() {
+        plate.gone += step;
+    }
+    going.retain(|plate| plate.gone < 1.0);
+    for old in under.drain(..) {
+        // (Under the same words a plate is the one it was, with as much
+        // of it as the snow asks for now. Under other words it is left
+        // over, unless one of theirs hides all of it.)
+        let stays = wanted
+            .iter()
+            .any(|plate| plate.covers(&old) || (since == Since::Same && plate.is(&old)));
+        if !stays && old.strength > 0.0 && old.deep > 0.0 && old.gone < 1.0 {
+            going.push(old);
+        }
+    }
+    under.extend(wanted.into_iter().filter(|plate| plate.strength > 0.0));
+    !going.is_empty()
+}
+
+/// Whether a title is drawn after the drift on its window, and so over
+/// it: wherever the snow has `reached` it, whether or not it has any
+/// plate, and wherever there is a plate in its place, which is drawn
+/// after all that is not brought forward and would be over the words.
+fn comes_forward(reached: bool, plates: usize) -> bool {
+    reached || plates > 0
+}
+
+/// The plates of the two places, each with its place, in the order they
+/// are given tiles to be drawn with: turn and turn about between the
+/// places. (There is a tile for every one: see `tend_plates`. Were there
+/// ever not, neither place would go without for the other's sake; and
+/// those with words on them are given theirs before any that has none.)
+fn in_turn(first: &[Plate], second: &[Plate]) -> Vec<(usize, Plate)> {
+    let mut first = first.iter().map(|plate| (0, *plate));
+    let mut second = second.iter().map(|plate| (1, *plate));
+    let mut all = Vec::new();
+    loop {
+        let (a, b) = (first.next(), second.next());
+        if a.is_none() && b.is_none() {
+            return all;
+        }
+        all.extend(a.into_iter().chain(b));
+    }
+}
+
+/// The runs of words in a session's title, by the cells of its line (see
+/// `runs`); none in any other label.
+fn title_runs(label: &Label) -> Vec<(usize, usize)> {
+    let LabelKey::Session(text) = &label.text else {
+        return Vec::new();
+    };
+    let cols = usize::from(label.surface.grid().cols).max(1);
+    let row = label_rows(text, cols, false).swap_remove(0);
+    let wide = |flags: u8| 1 + usize::from(flags & cell_flags::WIDE != 0);
+    runs(row.iter().map(|at| (usize::from(at.x), wide(at.flags))))
 }
 
 /// How dark a window's shadow is so far above its top edge, the window's
@@ -593,21 +810,21 @@ fn plate_behind(button: &TileParams, rows: (f32, f32)) -> TileParams {
 
 /// The plate under a run of words that the snow has come up behind: the
 /// colour the window has there under the shadow of the session's window,
-/// `shade` dark, with corners as round as a tag's; `strength` is how much
-/// of it there is.
-fn plate_under(
-    from: (f32, f32),
-    to: (f32, f32),
-    scale: f32,
-    shade: f32,
-    strength: f32,
-) -> TileParams {
-    let [r, g, b] = BACKGROUND.map(|part| f32::from(part) / 255.0 * (1.0 - shade));
-    let (from, to) = (Vec2::from(from), Vec2::from(to));
+/// as dark as the plate says, with corners as round as a tag's, and as
+/// much of it as there is. One that not all the snow is under (its
+/// words have gone, or are still coming) is drawn down to where the snow
+/// shows from under it and no further: what there is of it above the
+/// snow is over nothing but the bare window, of which it is the colour,
+/// and nothing of it is seen but that the snow is not as high there.
+fn plate_under(plate: &Plate, scale: f32) -> TileParams {
+    let [r, g, b] = BACKGROUND.map(|part| f32::from(part) / 255.0 * (1.0 - plate.shade));
+    let (from, to) = (Vec2::from(plate.from), Vec2::from(plate.to));
+    let foot = to.y - plate.gone.clamp(0.0, 1.0) * plate.deep;
     TileParams {
         radius: 4.0 * scale,
         icon: Icon::Blank,
-        fill: [r, g, b, strength.clamp(0.0, 1.0)],
+        fill: [r, g, b, plate.strength.clamp(0.0, 1.0)],
+        clip: (plate.gone > 0.0).then_some((from.y - 1.0, foot)),
         ..TileParams::plain(((from + to) / 2.0).extend(0.0), to - from)
     }
 }
@@ -685,6 +902,18 @@ impl Cuts {
         }
         kept
     }
+}
+
+/// The snow in front of the feet of one who wades in the bank along the
+/// bottom: the column of the bank it begins at, how high each of its
+/// columns is, how high he stands, and how high the bank is under him
+/// (and a column either side): all that its picture is made from.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Lip {
+    pub(super) first: isize,
+    heights: Vec<u8>,
+    stands: usize,
+    bank: Vec<u8>,
 }
 
 /// What a `plow:` step of a test asks for.
@@ -775,6 +1004,67 @@ impl Workspace {
         drift::Lie::on_a_window((left, top), left + l.tile.0, radius, room, s, place as u64)
     }
 
+    /// Where the title of a window at rest in a place is, being so large:
+    /// its plates are there while it is still on its way. (As
+    /// `pane_label_params` puts it, over a window that is in its place.)
+    fn title_rests(&self, place: usize, size: Vec2) -> snow::Patch {
+        let (l, s) = (&self.layout, self.scale);
+        let (x, y) = l.centers[place.min(1)];
+        let center = Vec2::new(
+            x - l.tile.0 / 2.0 + size.x / 2.0 + 6.0 * s,
+            y - l.tile.1 / 2.0 - l.label_gap - size.y / 2.0,
+        )
+        .round();
+        snow::Patch {
+            from: (center - size / 2.0).into(),
+            to: (center + size / 2.0).into(),
+        }
+    }
+
+    /// Have a tile for every plate this frame can come to draw under the
+    /// words over the windows: one for each run of words in the title
+    /// that is up in each place, as the titles are now (this is done when
+    /// they have been made for the frame, and before its tiles are), and
+    /// one for each plate that is remembered, which may be on its way
+    /// out. So a plate is drawn in the very frame it is first wanted in,
+    /// however many there come to be: there is no most. The runs are
+    /// counted again only when a title says something else, and nothing
+    /// is done at all while it does not snow.
+    pub(super) fn tend_plates(&mut self) {
+        if !self.settling.falling {
+            return;
+        }
+        let mut kept = self.settling.titled.borrow_mut();
+        let mut plates = 0;
+        for place in 0..self.places().min(kept.len()) {
+            let up =
+                (self.slots.iter()).find(|slot| self.column_of(slot.session.id) == Some(place));
+            let Some((id, label)) =
+                up.and_then(|slot| Some((slot.session.id, slot.pane_label.as_ref()?)))
+            else {
+                continue;
+            };
+            let cols = usize::from(label.surface.grid().cols);
+            let counted = &mut kept[place].counted;
+            let said = (counted.as_ref()).is_some_and(|(whose, said, in_cols, _)| {
+                *whose == id && *said == label.text && *in_cols == cols
+            });
+            if !said {
+                *counted = Some((id, label.text.clone(), cols, title_runs(label).len()));
+            }
+            plates += counted.as_ref().map_or(0, |counted| counted.3);
+        }
+        plates += kept
+            .iter()
+            .map(|kept| kept.under.len() + kept.going.len())
+            .sum::<usize>();
+        drop(kept);
+        while self.settling.plates.len() < plates {
+            let plate = self.scene.create_button(&self.gpu);
+            self.settling.plates.push(plate);
+        }
+    }
+
     /// Whether a tile is a session's window at rest in a place: there,
     /// whole and full size, whichever session's it is (the one that is up
     /// there, or the one before it, which holds the place until the next
@@ -854,15 +1144,11 @@ impl Workspace {
         }
 
         // A picture for the bottom, and for each place a window can be up
-        // in, of the size it needs now; and the plates: the one behind
-        // the button under the stack, and those under the words over a
-        // window that the snow has come up behind.
+        // in, of the size it needs now; and the plate behind the button
+        // under the stack. (Those under the words over a window are
+        // seen to when the words are: see `tend_plates`.)
         if self.settling.plate.is_none() {
             self.settling.plate = Some(self.scene.create_button(&self.gpu));
-        }
-        while self.settling.plates.len() < PLATES {
-            let plate = self.scene.create_button(&self.gpu);
-            self.settling.plates.push(plate);
         }
         let bottom = self.bottom_lie();
         let fit = (self.settling.bottom.as_ref().zip(bottom.as_ref()))
@@ -927,18 +1213,24 @@ impl Workspace {
     ///
     /// On a window a storm's drift comes up behind the window's title and
     /// the tags beside it. A tag has a face; the title has none, and gets
-    /// a plate under each run of its words that the snow is behind, which
-    /// comes and goes with the snow. Whichever of them the snow has
-    /// reached is taken out of where it was and drawn after the drift and
-    /// the plates, once.
+    /// a plate under each run of its words that the snow is behind, as
+    /// much of one as the snow asks for, in the frame the words are drawn
+    /// in; a plate left over from words that have gone goes over a few
+    /// frames (`sooner` is told when the next of those is due, and of
+    /// nothing once no plate is going).
+    /// Whichever of them the snow has reached is taken out of where it
+    /// was and drawn after the drift and the plates, once: a title always,
+    /// whatever plates there are.
     ///
     /// These are only pictures. Nothing that finds what is under the
     /// pointer knows of them, and they are no part of what the flakes
     /// keep clear of or are hidden by.
     pub(super) fn settled_over<'a>(
         &'a self,
+        now: Instant,
         tiles: &[Tile<'a>],
         held: usize,
+        sooner: &mut impl FnMut(Instant),
     ) -> (Vec<Tile<'a>>, Cuts) {
         let settling = &self.settling;
         let mut cuts = Cuts::default();
@@ -946,6 +1238,10 @@ impl Workspace {
             settling.shown.set([false; 2]);
             return (Vec::new(), cuts);
         }
+        // (How long since the plates were last put: a frame.)
+        let passed = (settling.eased.replace(Some(now))).map_or(PLATE_STEP, |last| {
+            now.saturating_duration_since(last).as_secs_f32() * 1000.0
+        });
         let (viewport, s) = (self.viewport, self.scale);
         let height = viewport.1 as f32;
         let stood: Vec<Option<snow::Patch>> =
@@ -1086,7 +1382,6 @@ impl Workspace {
 
         // The drift on each window at rest.
         let mut shown = [false; 2];
-        let mut plates = settling.plates.iter();
         let lies = (0..self.places()).filter_map(|place| Some((place, self.place_lie(place)?)));
         let mut drifts = Vec::new();
         for ((place, lie), stretch) in lies.zip(&settling.windows) {
@@ -1130,70 +1425,115 @@ impl Workspace {
         }
         settling.shown.set(shown);
         // What the snow has come up behind there. First the titles: each
-        // run of a title's words gets a plate, as much of one as the snow
-        // has come up behind it. While a window is on its way to a place
-        // (its title comes with it, and the one before has gone), the
-        // plates the place had stay as they were: the snow behind a title
-        // is not laid bare for the blink of a change of windows.
+        // run of the words of the title that is up in a place has a
+        // plate where the title rests, as much of one as the snow has
+        // come up behind it, all of that in this frame; there already,
+        // as much as the title is, while that is on its way up with its
+        // window. What plates are left over from other words go over a
+        // few frames, and none is kept from another layout (see `laid`).
         let mut forward: Vec<Tile<'a>> = Vec::new();
         let mut kept = settling.titled.borrow_mut();
         for place in 0..kept.len() {
+            // (Where no drift is drawn there is nothing to cover.)
             if !shown[place] {
-                kept[place].clear();
+                kept[place].forget();
             }
         }
+        let mut going = false;
         for (place, lie, stretch) in &drifts {
             let up =
                 (self.slots.iter()).find(|slot| self.column_of(slot.session.id) == Some(*place));
             let title = up
                 .and_then(|slot| slot.pane_label.as_ref())
-                .and_then(|label| {
-                    let index = which(&label.tile)?;
-                    Some((index, label, stood[index]?))
-                });
-            if let Some((index, label, patch)) = title
-                && !moving[index]
-                && let LabelKey::Session(text) = &label.text
+                .and_then(|label| Some((which(&label.tile)?, label)));
+            let drawn = stretch.drawn.borrow();
+            let mut wanted = Vec::new();
+            if let Some((index, label)) = title
+                && matches!(label.text, LabelKey::Session(_))
             {
                 let p = &tiles[index].1;
-                let drawn = stretch.drawn.borrow();
-                let clear = lie.foot - patch.to.1;
-                let span = PLATED * (patch.to.1 - patch.from.1);
+                let rest = self.title_rests(*place, p.size);
+                debug_assert!(
+                    moving[index]
+                        || stood[index].is_none_or(|patch| {
+                            (patch.from.0 - rest.from.0).abs() < 1.5
+                                && (patch.to.1 - rest.to.1).abs() < 1.5
+                        }),
+                    "a title at rest is not where its plates are put"
+                );
+                let clear = lie.foot - rest.to.1;
+                let line = rest.to.1 - rest.from.1;
+                let span = PLATED * line;
                 let risen = |from: f32, to: f32| plated(drawn.risen(lie, from, to), clear, span);
-                kept[*place].clear();
                 // (Only where the snow is as high as the line the words
                 // are in is any of this worked out.)
-                if risen(patch.from.0, patch.to.0) > 0.0 {
+                if risen(rest.from.0, rest.to.0) > 0.0 {
                     let cols = usize::from(label.surface.grid().cols).max(1);
-                    let row = label_rows(text, cols, false).swap_remove(0);
-                    let wide = |flags: u8| 1 + usize::from(flags & cell_flags::WIDE != 0);
                     let across = p.size.x / cols as f32;
-                    let left = p.center.x - p.size.x / 2.0;
                     let shade = shadowed(self.layout.label_gap + p.size.y / 2.0, 30.0 * s);
-                    let cells = row.iter().map(|at| (usize::from(at.x), wide(at.flags)));
-                    for (from, to) in runs(cells) {
-                        let from = (left + from as f32 * across - across / 2.0).round();
-                        let to = (left + to as f32 * across + across / 2.0).round();
-                        let strength = risen(from, to) * p.opacity;
-                        if strength > 0.0 {
-                            let (top, bottom) = (patch.from.1, patch.to.1);
-                            let plate = plate_under((from, top), (to, bottom), s, shade, strength);
-                            kept[*place].push(plate);
-                        }
+                    // (As much as the snow asks for, over as much of
+                    // the snow as goes with a title that is faint while
+                    // it is on its way up with its window: plate and
+                    // words come together, and no plate stands waiting
+                    // for words.)
+                    let short = short_of_its_words(p.opacity);
+                    for (from, to) in title_runs(label) {
+                        let from = (rest.from.0 + from as f32 * across - across / 2.0).round();
+                        let to = (rest.from.0 + to as f32 * across + across / 2.0).round();
+                        wanted.push(Plate {
+                            from: (from, rest.from.1),
+                            to: (to, rest.to.1),
+                            shade,
+                            strength: risen(from, to),
+                            deep: (drawn.high(lie, from, to) - clear).clamp(0.0, line),
+                            gone: short,
+                        });
                     }
                 }
             }
-            let mut any = false;
-            for (under, plate) in kept[*place].iter().zip(plates.by_ref()) {
-                over.push((plate, *under));
-                any = true;
+            // What they were put for the last time, and what is other
+            // now: the layout, or whose words they are and which.
+            let here = &mut kept[*place];
+            let ground = Ground {
+                viewport,
+                scale: s,
+                places: self.places(),
+                lie: *lie,
+            };
+            let words = title
+                .zip(up)
+                .map(|((_, label), slot)| (slot.session.id, &label.text));
+            let said = match (&here.words, words) {
+                (Some((whose, said)), Some((id, text))) => *whose == id && said == text,
+                (None, None) => true,
+                _ => false,
+            };
+            let since = since(here.ground, ground, said);
+            if since != Since::Same {
+                here.ground = Some(ground);
+                here.words = words.map(|(id, text)| (id, text.clone()));
             }
-            // The title itself comes after its plates: taken out of where
-            // it was, under its window's shadow, and as dark as that
-            // shadow made it.
-            if let Some((index, _, _)) = title
-                && any
+            laid(&mut here.under, &mut here.going, wanted, since, passed);
+            // (What comes up from under a plate that is going is the
+            // snow as it lies now, which is higher than it lay behind
+            // the words: a drift keeps low behind a title. Where none
+            // lies, there is nothing for the plate to go slowly for.)
+            for plate in &mut here.going {
+                let hid = drawn.high(lie, plate.from.0, plate.to.0) - (lie.foot - plate.to.1);
+                plate.deep = hid.clamp(0.0, plate.to.1 - plate.from.1);
+            }
+            here.going.retain(|plate| plate.deep > 0.0);
+            going |= !here.going.is_empty();
+            // The title itself comes after the drift and the plates,
+            // wherever there is snow behind it or a plate in its place,
+            // and whatever there is in the other place: taken out of
+            // where it was, under its window's shadow, and as dark as
+            // that shadow made it.
+            let plates = here.under.len() + here.going.len();
+            if let Some((index, _)) = title
+                && let Some(patch) = stood[index]
                 && !cuts.has(index)
+                && comes_forward(lie.reaches(&drawn.heights, &patch), plates)
             {
                 let (tile, p) = tiles[index];
                 let shade = shadowed(self.layout.label_gap + p.size.y / 2.0, 30.0 * s);
@@ -1202,7 +1542,22 @@ impl Workspace {
                 forward.push((tile, TileParams { dim, ..p }));
             }
         }
+        // (Those with words on them are given their tiles first.)
+        let mut put = in_turn(&kept[0].under, &kept[1].under);
+        put.append(&mut in_turn(&kept[0].going, &kept[1].going));
         drop(kept);
+        debug_assert!(
+            put.len() <= settling.plates.len(),
+            "a plate has no tile to be drawn with"
+        );
+        for ((_, plate), tile) in put.iter().zip(&settling.plates) {
+            over.push((tile, plate_under(plate, s)));
+        }
+        // (A frame soon while any plate is going, and none for the
+        // plates once every one is as it should be.)
+        if going {
+            sooner(now + PLATE_FRAME);
+        }
         // Then the tags the snow has reached.
         for (index, (tile, p)) in tiles.iter().enumerate() {
             let Some(patch) = stood[index] else {
@@ -1362,6 +1717,56 @@ impl Workspace {
         };
         let sum: u32 = columns.iter().map(|high| u32::from(*high)).sum();
         sum as f32 / columns.len() as f32 * lie.pixel as f32
+    }
+
+    /// The snow in front of the feet of one who crosses the bottom in a
+    /// bank deeper than he may stand high (see `drift::lip`): he is `wide`
+    /// of the snow's pixels wide with his left edge at `x`, stands
+    /// `stands` of them over the bottom edge and wades `wades` deep at the
+    /// most. By the bank as the last frame drew it. None where he stands
+    /// on the snow, or there is none.
+    pub(super) fn bank_lip(&self, x: f32, wide: usize, stands: usize, wades: usize) -> Option<Lip> {
+        let settling = &self.settling;
+        let (lie, stretch) = self.bottom_lie().zip(settling.bottom.as_ref())?;
+        if !settling.falling || !stretch.fits(&lie) {
+            return None;
+        }
+        let drawn = stretch.drawn.borrow();
+        let first = ((x - lie.left) / lie.pixel as f32).round() as isize;
+        // (Past either end of the bank there is none.)
+        let high = |index: isize| {
+            let column = usize::try_from(first + index).ok()?;
+            drawn.heights.get(column).copied()
+        };
+        let bank: Vec<u8> = (0..wide as isize)
+            .map(|index| high(index).unwrap_or(0))
+            .collect();
+        let heights = drift::lip(&bank, stands, wades);
+        heights.iter().any(|high| *high > 0).then(|| Lip {
+            first,
+            heights,
+            stands,
+            // (And the column either side: a pixel's colour goes by its
+            // neighbours.)
+            bank: (-1..=wide as isize)
+                .map(|index| high(index).unwrap_or(0))
+                .collect(),
+        })
+    }
+
+    /// That snow as a picture `rows` high (see `drift::lip_picture`).
+    pub(super) fn lip_picture(&self, lip: &Lip, rows: usize) -> Option<Vec<u8>> {
+        let (lie, stretch) = self.bottom_lie().zip(self.settling.bottom.as_ref())?;
+        let drawn = stretch.drawn.borrow();
+        let (bank, which) = (&drawn.heights, lie.which);
+        Some(drift::lip_picture(
+            bank,
+            which,
+            lip.first,
+            &lip.heights,
+            lip.stands,
+            rows,
+        ))
     }
 
     /// For tests: `after:SECONDS` puts the snow where the next storm
@@ -2314,8 +2719,17 @@ mod tests {
         };
         let line = "storefront · Fix the total     RC · Fable 5.2 · high · 37%·500k";
         assert_eq!(runs(cells(line).into_iter()), [(0, 26), (31, 63)]);
-        // One cell between words keeps them in one run; two part them.
-        assert_eq!(runs(cells("a b  c").into_iter()), [(0, 3), (5, 6)]);
+        // One cell between words keeps them in one run, and so do two:
+        // no mound of snow stands in so small a gap. Three part them.
+        assert_eq!(runs(cells("a b  c").into_iter()), [(0, 6)]);
+        assert_eq!(runs(cells("a b   c").into_iter()), [(0, 3), (6, 7)]);
+        // So what a session says of itself is on one plate, the mark of
+        // what it costs and all, which keeps a cell clear either side.
+        let said = "RC ·  credits $0.41  · Fable 5.2 · high · 37%·500k";
+        assert_eq!(runs(cells(said).into_iter()), [(0, 50)]);
+        // And a title of single letters two cells apart, however many.
+        let letters = "a  b  c  d  e  f  g  h  i  j  k  l  m";
+        assert_eq!(runs(cells(letters).into_iter()), [(0, 37)]);
         // A wide letter is two cells, in whatever order the cells come.
         assert_eq!(runs([(4, 1), (0, 2), (2, 1)].into_iter()), [(0, 5)]);
         assert_eq!(runs(std::iter::empty()), []);
@@ -2350,8 +2764,16 @@ mod tests {
         // of the session's window, with a tag's round corners, where it
         // is asked for; and as much of it as is asked for.
         let shade = shadowed(24.5, 60.0);
-        let plate = plate_under((404.0, 77.0), (828.0, 106.0), 2.0, shade, 0.4);
-        assert_eq!(plate.icon, Icon::Blank);
+        let under = Plate {
+            from: (404.0, 77.0),
+            to: (828.0, 106.0),
+            shade,
+            strength: 0.4,
+            deep: 12.0,
+            gone: 0.0,
+        };
+        let plate = plate_under(&under, 2.0);
+        assert_eq!((plate.icon, plate.clip), (Icon::Blank, None));
         assert_eq!((plate.radius, plate.fill[3]), (8.0, 0.4));
         assert_eq!(plate.center, Vec3::new(616.0, 91.5, 0.0));
         assert_eq!(plate.size, Vec2::new(424.0, 29.0));
@@ -2368,6 +2790,332 @@ mod tests {
         assert!(shadowed(49.0, 60.0) < 0.04);
         // (At one pixel to a point it is the same shadow, half the size.)
         assert!((shadowed(12.25, 30.0) - shade).abs() < 1e-6);
+    }
+
+    /// A plate wanted in full under the words from one place across the
+    /// window to another, in the line a title is in, with snow twelve
+    /// pixels up behind it.
+    fn plate(from: f32, to: f32) -> Plate {
+        Plate {
+            from: (from, 77.0),
+            to: (to, 106.0),
+            shade: 0.1,
+            strength: 1.0,
+            deep: 12.0,
+            gone: 0.0,
+        }
+    }
+
+    /// The plates of a place after a frame that wants `wanted` there:
+    /// those with words on them, those going, and whether another frame
+    /// is asked for.
+    fn after(
+        (mut under, mut going): (Vec<Plate>, Vec<Plate>),
+        wanted: &[Plate],
+        since: Since,
+        passed: f32,
+    ) -> (Vec<Plate>, Vec<Plate>, bool) {
+        let more = laid(&mut under, &mut going, wanted.to_vec(), since, passed);
+        (under, going, more)
+    }
+
+    #[test]
+    fn words_with_snow_behind_them_have_all_of_their_plate_in_the_same_frame() {
+        let none = || (Vec::new(), Vec::new());
+        let wanted = [plate(400.0, 800.0), plate(900.0, 1000.0)];
+        // Where there was none, whatever the frame is the first after:
+        // every plate, all of it, and nothing more to draw for it.
+        for since in [Since::Ground, Since::Words, Since::Same] {
+            let (under, going, more) = after(none(), &wanted, since, 12.0);
+            assert_eq!(
+                (under.as_slice(), going.len(), more),
+                (&wanted[..], 0, false)
+            );
+        }
+        // The title says other words in other places: theirs are there in
+        // that frame, in full, whatever there was.
+        let other = [plate(400.0, 520.0), plate(1100.0, 1300.0)];
+        let (under, _, _) = after((wanted.to_vec(), Vec::new()), &other, Since::Words, 12.0);
+        assert_eq!(under, other);
+        // Other words in the place the old ones were, or over more than
+        // that (a count in the title has gone up): the new plate hides
+        // all of the old, which is simply no more. No frame is asked for.
+        let longer = [plate(400.0, 830.0), plate(900.0, 1000.0)];
+        let (under, going, more) =
+            after((wanted.to_vec(), Vec::new()), &longer, Since::Words, 12.0);
+        assert_eq!(
+            (under.as_slice(), going.len(), more),
+            (&longer[..], 0, false)
+        );
+        // The window is resized, the scale changes, a second window
+        // comes up beside the first or goes: the new plates in full at
+        // once, and nothing kept of the old ones, going or not, wherever
+        // they were.
+        let moved = [plate(340.0, 740.0)];
+        let old = (wanted.to_vec(), vec![plate(100.0, 300.0)]);
+        let (under, going, more) = after(old, &moved, Since::Ground, 12.0);
+        assert_eq!(
+            (under.as_slice(), going.len(), more),
+            (&moved[..], 0, false)
+        );
+        // The first of a storm's snow to come up behind the words, and
+        // all it does after: as much plate as the snow asks for, at
+        // once, more or less than before.
+        let faint = [Plate {
+            strength: 0.04,
+            deep: 1.0,
+            ..wanted[0]
+        }];
+        let (under, _, more) = after(none(), &faint, Since::Same, 16.0);
+        assert_eq!((under.as_slice(), more), (&faint[..], false));
+        for strength in [0.5, 0.52, 1.0, 0.33] {
+            let now = [Plate {
+                strength,
+                ..wanted[0]
+            }];
+            let (under, going, more) = after((under.clone(), Vec::new()), &now, Since::Same, 16.0);
+            assert_eq!((under.as_slice(), going.len(), more), (&now[..], 0, false));
+        }
+        // (A plate there is nothing of is not kept.)
+        let nothing = [Plate {
+            strength: 0.0,
+            ..wanted[0]
+        }];
+        assert!(after(none(), &nothing, Since::Same, 16.0).0.is_empty());
+
+        // A title on its way up with its window is faint, and not all
+        // of the snow behind it is under its plate yet: as much as there
+        // is of the words. They come together, and it is all there when
+        // they are. The plate itself is not faint.
+        assert_eq!(
+            [0.0, 0.25, 0.75, 1.0, -1.0, 3.0].map(short_of_its_words),
+            [1.0, 0.75, 0.25, 0.0, 1.0, 0.0]
+        );
+        let coming = Plate {
+            gone: short_of_its_words(0.75),
+            ..wanted[0]
+        };
+        let drawn = plate_under(&coming, 2.0);
+        assert_eq!((drawn.fill[3], drawn.clip), (1.0, Some((76.0, 103.0))));
+        let (under, going, more) = after(none(), &[coming], Since::Words, 16.0);
+        assert_eq!(
+            (under.as_slice(), going.len(), more),
+            (&[coming][..], 0, false)
+        );
+        // (And it hides none of what the words before it had, which
+        // goes its own way: see below.)
+        assert!(!coming.covers(&wanted[0]) && wanted[0].covers(&coming));
+    }
+
+    #[test]
+    fn only_a_plate_whose_words_have_gone_goes_little_by_little() {
+        // The words become shorter: their plate is there in full, and
+        // the longer one they had is left over where the layout is as it
+        // was. In that frame it is all there still: no snow in one frame
+        // where there was none in the last.
+        let longer = plate(400.0, 800.0);
+        let shorter = [plate(400.0, 640.0)];
+        let (mut under, mut going, more) =
+            after((vec![longer], Vec::new()), &shorter, Since::Words, 12.0);
+        assert_eq!(
+            (under.as_slice(), going.as_slice(), more),
+            (&shorter[..], &[longer][..], true)
+        );
+        assert_eq!(plate_under(&going[0], 2.0).clip, None);
+        // Then the snow comes up from under it, an eighth of what it hid
+        // with every frame fifteen thousandths of a second after the
+        // last. It does not fade: there is as much of it as there was,
+        // drawn less far down.
+        let mut frames = 0;
+        let mut foot = 106.0;
+        while laid(&mut under, &mut going, shorter.to_vec(), Since::Same, 15.0) {
+            frames += 1;
+            assert_eq!(under, shorter);
+            let (strength, gone) = (going[0].strength, going[0].gone);
+            assert_eq!((strength, gone), (1.0, frames as f32 * 15.0 / PLATE_GOES));
+            let drawn = plate_under(&going[0], 2.0);
+            let (top, now) = drawn.clip.unwrap();
+            assert!(top <= 77.0 && foot - now == 1.5, "{foot} {now}");
+            assert_eq!((drawn.fill[3], drawn.size), (1.0, Vec2::new(400.0, 29.0)));
+            foot = now;
+        }
+        // After a hundred and twenty it is forgotten, with all the snow
+        // it hid to be seen (twelve pixels up from its foot), and no
+        // frame is asked for any more.
+        assert_eq!((frames, going.len(), foot), (7, 0, 95.5));
+        assert!(!laid(
+            &mut under,
+            &mut going,
+            shorter.to_vec(),
+            Since::Same,
+            12.0
+        ));
+        assert!(!laid(
+            &mut under,
+            &mut going,
+            shorter.to_vec(),
+            Since::Same,
+            5000.0
+        ));
+
+        // A frame after a long wait counts for a short one: the snow is
+        // not there all at once because nothing was drawn for a while.
+        let (_, going, more) = after((vec![longer], Vec::new()), &[], Since::Words, 5000.0);
+        assert_eq!((going[0].gone, more), (0.0, true));
+        let (_, going, more) = after((Vec::new(), going), &[], Since::Same, 5000.0);
+        assert!((going[0].gone - PLATE_STEP / PLATE_GOES).abs() < 1e-6 && more);
+
+        // The title is gone and no other has come (its window is on its
+        // way into the stack): all its plates go so.
+        let both = vec![plate(400.0, 800.0), plate(900.0, 1000.0)];
+        let (under, going, more) = after((both.clone(), Vec::new()), &[], Since::Words, 12.0);
+        assert_eq!((under.len(), going, more), (0, both.clone(), true));
+        // And should a plate of the same words be wanted no more.
+        let one = [both[0]];
+        let (under, going, _) = after((both.clone(), Vec::new()), &one, Since::Same, 12.0);
+        assert_eq!((under.as_slice(), going.as_slice()), (&one[..], &both[1..]));
+        // A plate that hid no snow, or of which there was nothing, is
+        // not kept to go: there is nothing to come up from under it.
+        let bare = Plate {
+            deep: 0.0,
+            ..both[0]
+        };
+        let unseen = Plate {
+            strength: 0.0,
+            ..both[1]
+        };
+        let (_, going, more) = after((vec![bare, unseen], Vec::new()), &[], Since::Words, 12.0);
+        assert_eq!((going.len(), more), (0, false));
+        // One that is going is not brought back by words that come where
+        // it was: they have their own, and it goes on going under it.
+        let half = Plate {
+            gone: 0.5,
+            ..longer
+        };
+        let (under, going, more) = after((Vec::new(), vec![half]), &[longer], Since::Words, 12.0);
+        assert_eq!(
+            (under.as_slice(), going.len(), more),
+            (&[longer][..], 1, true)
+        );
+        assert!((going[0].gone - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn no_plate_is_kept_from_one_layout_to_another() {
+        // A window's drift, by the window's top edge: the place it is in.
+        let lie = |left: f32, top: f32, right: f32, scale: f32| {
+            drift::Lie::on_a_window((left, top), right, 20.0, 42.0, scale, 0).unwrap()
+        };
+        let ground = Ground {
+            viewport: (2600, 1600),
+            scale: 2.0,
+            places: 1,
+            lie: lie(424.0, 112.0, 2560.0, 2.0),
+        };
+        // As it was, with the title saying what it said: nothing is
+        // other. Saying something else, or another session's: the words.
+        assert_eq!(since(Some(ground), ground, true), Since::Same);
+        assert_eq!(since(Some(ground), ground, false), Since::Words);
+        // Where no plates were put before, and after every change there
+        // can be to where things are (the app's window another size, the
+        // scale, a second window beside the first, the window in the
+        // place moved or made narrower): the layout, whatever the words.
+        assert_eq!(since(None, ground, true), Since::Ground);
+        for other in [
+            Ground {
+                viewport: (2200, 1400),
+                ..ground
+            },
+            Ground {
+                viewport: (2600, 1588),
+                ..ground
+            },
+            Ground {
+                scale: 1.0,
+                ..ground
+            },
+            Ground {
+                places: 2,
+                ..ground
+            },
+            Ground {
+                lie: lie(424.0, 112.0, 1480.0, 2.0),
+                ..ground
+            },
+            Ground {
+                lie: lie(404.0, 112.0, 2540.0, 2.0),
+                ..ground
+            },
+            Ground {
+                lie: lie(424.0, 100.0, 2560.0, 2.0),
+                ..ground
+            },
+            Ground {
+                lie: lie(424.0, 112.0, 2560.0, 1.0),
+                ..ground
+            },
+        ] {
+            for said in [true, false] {
+                assert_eq!(since(Some(ground), other, said), Since::Ground, "{other:?}");
+            }
+        }
+        // And then nothing that was there is there: not the plates the
+        // words had where they were, not one that was going.
+        let (mut under, mut going) = (vec![plate(400.0, 800.0)], vec![plate(900.0, 1000.0)]);
+        let wanted = vec![plate(340.0, 700.0)];
+        assert!(!laid(
+            &mut under,
+            &mut going,
+            wanted.clone(),
+            Since::Ground,
+            12.0
+        ));
+        assert_eq!((under, going), (wanted, Vec::new()));
+    }
+
+    #[test]
+    fn a_title_with_snow_behind_it_is_always_drawn_over_the_drift() {
+        // Wherever the snow has reached it, with plates or with none
+        // (none of which there is anything yet, none there is a tile
+        // for): the words are never under the snow.
+        assert!(comes_forward(true, 0));
+        assert!(comes_forward(true, 5));
+        // And wherever a plate is drawn in its place, its own or one
+        // left over from longer words, which would be over the title.
+        assert!(comes_forward(false, 1));
+        // With neither it is left where it was, under its window's
+        // shadow.
+        assert!(!comes_forward(false, 0));
+    }
+
+    #[test]
+    fn every_run_of_words_has_a_plate_however_many_there_are_and_neither_place_goes_without() {
+        // Thirteen runs over one window and five over the other, all with
+        // snow behind them: every one is there in the frame that first
+        // wants it, in both places.
+        let many: Vec<Plate> = (0..13)
+            .map(|at| plate(100.0 + at as f32 * 60.0, 140.0 + at as f32 * 60.0))
+            .collect();
+        let few: Vec<Plate> = (0..5)
+            .map(|at| plate(1300.0 + at as f32 * 60.0, 1340.0 + at as f32 * 60.0))
+            .collect();
+        let (first, _, _) = after((Vec::new(), Vec::new()), &many, Since::Ground, 16.0);
+        let (second, _, _) = after((Vec::new(), Vec::new()), &few, Since::Ground, 16.0);
+        let put = in_turn(&first, &second);
+        assert_eq!(put.len(), 18);
+        assert_eq!(put.iter().filter(|(place, _)| *place == 1).count(), 5);
+        assert!(put.iter().all(|(_, plate)| plate.strength == 1.0));
+        // They are given their tiles turn and turn about: were there
+        // ever fewer tiles than plates, the second place would have its
+        // share of them and not what the first left.
+        let places: Vec<usize> = put.iter().take(8).map(|(place, _)| *place).collect();
+        assert_eq!(places, [0, 1, 0, 1, 0, 1, 0, 1]);
+        assert_eq!(put[9], (1, few[4]));
+        assert_eq!(put[17], (0, many[12]));
+        // With many in one place only, all the same.
+        assert_eq!(in_turn(&many, &[]).len(), 13);
+        assert_eq!(in_turn(&[], &many).len(), 13);
+        assert_eq!(in_turn(&[], &[]), []);
     }
 
     #[test]

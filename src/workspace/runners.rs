@@ -6,7 +6,10 @@
 //! and down smoothly, see `runners::Glide`), in front of it, and are drawn
 //! with the settled snow: over the windows' shadows, over the bottom of a
 //! window, the tag or a present that one taller than the strip under the
-//! windows reaches up to, and under a panel that is open. Nothing here is
+//! windows reaches up to, and under a panel that is open. Where the bank
+//! is deeper than a figure may stand high, a little of its snow is drawn
+//! again over the figure's feet, so that it wades in the bank and does
+//! not float in front of it (see `snow::drift::lip`). Nothing here is
 //! in any hit test: a click goes to whatever a figure is over.
 //!
 //! Nothing here asks for a frame but a visit under way, and that only
@@ -72,12 +75,33 @@ struct Picture {
     _pixels: wgpu::Texture,
 }
 
-/// The visits, the pictures of the one under way, and how high each of
-/// its figures stands (by its shape and which of the visit's it is).
+/// How deep a figure wades at the most where the bank is deeper than it
+/// may stand high, in its pixels: a fifth of its height, which is to the
+/// knee of the tall ones.
+const WADES: usize = 4;
+
+fn wades(high: usize) -> usize {
+    (high / 5).clamp(1, WADES)
+}
+
+/// The snow in front of a wading figure's feet: a picture as wide as the
+/// figure, what is in it now, and where it is drawn this frame, if it is.
+struct Wade {
+    of: (Shape, usize),
+    sprite: TileGpu,
+    pixels: wgpu::Texture,
+    drawn: Option<drift::Lip>,
+    place: Option<(Vec2, Vec2)>,
+}
+
+/// The visits, the pictures of the one under way, how high each of its
+/// figures stands (by its shape and which of the visit's it is), and the
+/// snow in front of the feet of those that wade.
 pub(super) struct Visitors {
     runners: runners::Runners,
     pictures: Vec<Picture>,
     glides: Vec<((Shape, usize), Glide)>,
+    wades: Vec<Wade>,
 }
 
 impl Visitors {
@@ -86,6 +110,7 @@ impl Visitors {
             runners: runners::Runners::new(runners::SEED, hourly),
             pictures: Vec::new(),
             glides: Vec::new(),
+            wades: Vec::new(),
         }
     }
 
@@ -216,10 +241,14 @@ impl Workspace {
         let (Some(look), Some(room)) = (self.runners.runners.look(now), room) else {
             self.runners.pictures.clear();
             self.runners.glides.clear();
+            self.runners.wades.clear();
             return next;
         };
         let p = look.pixel as f32;
         let mut glides = Vec::new();
+        for wade in &mut self.runners.wades {
+            wade.place = None;
+        }
         for figure in &look.figures {
             let (width, height) = figure.shape.size();
             if figure.shape != Shape::Spray {
@@ -232,6 +261,43 @@ impl Workspace {
                     None => Glide::new(snow, most, x),
                 };
                 glides.push(((figure.shape, figure.id), glide));
+                // Where it stands lower than the snow is deep, the snow
+                // before its feet: a picture of its own, made again when
+                // the figure has gone on a pixel.
+                let stands = glide.lift.max(0.0) as usize;
+                if let Some(lip) = self.bank_lip(figure.x, width, stands, wades(height)) {
+                    let of = (figure.shape, figure.id);
+                    let at = match self.runners.wades.iter().position(|wade| wade.of == of) {
+                        Some(at) => at,
+                        None => {
+                            let (sprite, pixels) =
+                                self.scene
+                                    .create_pixels(&self.gpu, width as u32, WADES as u32);
+                            self.runners.wades.push(Wade {
+                                of,
+                                sprite,
+                                pixels,
+                                drawn: None,
+                                place: None,
+                            });
+                            self.runners.wades.len() - 1
+                        }
+                    };
+                    let wade = &mut self.runners.wades[at];
+                    let size = Vec2::new(width as f32, WADES as f32) * p;
+                    // (On the bank's own rows: counted from the whole
+                    // pixel the snow in it was taken from, not from
+                    // where the figure is between two as it glides.)
+                    let foot = self.viewport.1 as f32 - stands as f32 * p;
+                    wade.place = Some((Vec2::new(lip.first as f32 * p, foot - size.y), size));
+                    if wade.drawn.as_ref() != Some(&lip)
+                        && let Some(rgba) = self.lip_picture(&lip, WADES)
+                    {
+                        let wade = &mut self.runners.wades[at];
+                        Scene::write_pixels(&self.gpu, &wade.pixels, &rgba);
+                        wade.drawn = Some(lip);
+                    }
+                }
             }
             if self.runners.picture(figure).is_some() {
                 continue;
@@ -279,18 +345,25 @@ impl Workspace {
     /// The figures of the visit under way, to draw with the settled snow,
     /// in front of it and of whatever they reach up over: the bottom of a
     /// window, the tag under it, a present. (A panel that is open is drawn
-    /// over them.) They are there only for a few seconds.
+    /// over them.) They are there only for a few seconds. After each that
+    /// wades comes the snow before its feet, a tile of its own: nothing
+    /// is in the frame twice for it.
     pub(super) fn runner_tiles(&self, now: Instant) -> Vec<(&TileGpu, TileParams)> {
         if !self.runners.busy() {
             return Vec::new();
         }
+        let plain = |at: Vec2, size: Vec2| TileParams::plain((at + size / 2.0).extend(0.0), size);
         self.runner_places(now)
             .into_iter()
             .filter_map(|(figure, at, size)| {
                 let picture = self.runners.picture(&figure)?;
-                let center = at + size / 2.0;
-                Some((&picture.sprite, TileParams::plain(center.extend(0.0), size)))
+                let wade = (self.runners.wades.iter())
+                    .find(|wade| wade.of == (figure.shape, figure.id))
+                    .and_then(|wade| Some((&wade.sprite, wade.place?)))
+                    .map(|(sprite, (at, size))| (sprite, plain(at, size)));
+                Some(std::iter::once((&picture.sprite, plain(at, size))).chain(wade))
             })
+            .flatten()
             .collect()
     }
 
@@ -417,5 +490,15 @@ mod tests {
         ] {
             assert!(order(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_tall_one_wades_to_the_knee_and_a_small_one_a_pixel_deep() {
+        // A fifth of its height, no deeper than the picture of the snow
+        // before its feet is high, and a pixel at the least: a figure in
+        // a deep bank is never wholly in front of it.
+        assert_eq!([20, 16, 12, 10].map(wades), [4, 3, 2, 2]);
+        assert_eq!([9, 5, 4, 1].map(wades), [1; 4]);
+        assert_eq!([21, 40, 200].map(wades), [WADES; 3]);
     }
 }
