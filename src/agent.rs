@@ -761,6 +761,13 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
                 return fail("the session is no longer running on this machine", 3);
             };
             sweep_dead_sessions(&state);
+            // One that was started from this machine, by a command here,
+            // is still that when the app starts it again: or is not
+            // started, if it was ended here or there is no room for it.
+            let (spec, _turn) = match lateral::again(&state, id, &spec) {
+                Ok(found) => found,
+                Err(why) => return fail(&format!("{}{why}", protocol::REFUSED), 6),
+            };
             if let Err(e) = start_daemon(id, &state, &spec) {
                 return fail(&format!("could not start the session: {e}"), 4);
             }

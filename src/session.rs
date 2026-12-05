@@ -759,6 +759,15 @@ impl Session {
         }
     }
 
+    /// Whether there has been a session to show: always, but for one on
+    /// another machine that has never yet been reached.
+    pub fn ever_connected(&self) -> bool {
+        match &self.backend {
+            Backend::Local(_) => true,
+            Backend::Remote(link) => link.welcomed(),
+        }
+    }
+
     pub fn link(&self) -> Option<(LinkState, Option<String>)> {
         match &self.backend {
             Backend::Remote(link) => Some((link.state(), link.problem())),

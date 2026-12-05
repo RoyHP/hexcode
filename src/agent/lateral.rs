@@ -996,11 +996,29 @@ fn start(flags: &Flags) -> Said {
         shell: false,
         size: SIZE,
     };
+    if let Some(over) = socket_too_long(&state) {
+        return Err(Refusal::new(
+            4,
+            format!(
+                "the folder the agent keeps sessions in has too long a path for a session's \
+                 socket, by {over}: {}",
+                state.display()
+            ),
+        ));
+    }
     super::sweep_dead_sessions(&state);
+    sweep_records(&state, SystemTime::now());
+    let described = plan.asked.described(&spec);
+    // Kept beside the session, and after it: what the session is, for
+    // when the app starts it again (see [`again`]).
+    let trail = serde_json::from_str::<Value>(&described)
+        .ok()
+        .and_then(|v| v.get("asked").cloned());
+    keep_record(&state, &id, |record| *record = json!({ "asked": trail }));
     super::start_daemon_in(
         &id,
         &state,
-        plan.asked.described(&spec).as_bytes(),
+        described.as_bytes(),
         Some(environment(std::env::vars_os(), &state)),
     )
     .map_err(|e| Refusal::new(4, format!("could not start the session: {e}")))?;
@@ -1337,6 +1355,18 @@ fn end(flags: &Flags) -> Said {
             "that session was not started this way: it is ended from HexCode",
         ));
     }
+    // Said before it is done, so that there is no moment at which the
+    // session is gone and nothing says it was meant to be: the app would
+    // start it again (see [`again`]).
+    let trail = serde_json::from_slice::<Value>(&described)
+        .ok()
+        .and_then(|v| v.get("asked").cloned());
+    keep_record(&state, id, |record| {
+        if record.get("asked").is_none() {
+            record["asked"] = trail.unwrap_or(Value::Null);
+        }
+        record["ended"] = Value::Bool(true);
+    });
     let socket = state.join(format!("{id}.sock"));
     if !end_at(&socket) {
         return Err(gone());
@@ -1369,7 +1399,15 @@ fn claim(state: &Path, id: &str, by: &str) -> bool {
     let mine = state.join(format!(".owner.{id}.{}", fresh_id()));
     let taken = fs::write(&mine, by).is_ok() && fs::hard_link(&mine, &owner).is_ok();
     let _ = fs::remove_file(&mine);
-    taken || fs::read_to_string(&owner).is_ok_and(|held| held == by)
+    let theirs = taken || fs::read_to_string(&owner).is_ok_and(|held| held == by);
+    // Whose it is outlasts the session's own files, for when that copy
+    // of the app starts it again.
+    if theirs && fs::metadata(record_path(state, id)).is_ok() {
+        keep_record(state, id, |record| {
+            record["by"] = Value::String(by.to_owned())
+        });
+    }
+    theirs
 }
 
 /// Clear away what a claim that was cut short left behind: the file it
@@ -1397,6 +1435,143 @@ fn sweep_claims(state: &Path, now: SystemTime) {
     }
 }
 
+/// Where what is kept of a session started this way is kept: beside the
+/// session's own files, and not one of them. Those go when the session
+/// does, whatever ended it; this stays, so that a session of this kind is
+/// known for one when the app starts it again under the same name (after
+/// the machine restarted, say), and so that one ended here on purpose is
+/// known for that. It holds how the session came to be started
+/// (`"asked"`, as its description does), which copy of the app took it
+/// (`"by"`), and whether it was ended with `end` (`"ended"`).
+fn record_path(state: &Path, id: &str) -> PathBuf {
+    state.join(format!("{id}.asked"))
+}
+
+/// Change what is kept of a session, or begin keeping it. Put in place
+/// whole.
+fn keep_record(state: &Path, id: &str, change: impl FnOnce(&mut Value)) {
+    let path = record_path(state, id);
+    let mut record = fs::read(&path)
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    change(&mut record);
+    let partial = state.join(format!(".asked.{id}.{}", fresh_id()));
+    if fs::write(&partial, record.to_string())
+        .and_then(|()| fs::rename(&partial, &path))
+        .is_err()
+    {
+        let _ = fs::remove_file(&partial);
+    }
+}
+
+/// How long what is kept of a session is kept after the session was last
+/// started or changed, where no session of that name is running.
+const RECORD_KEPT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+
+/// Clear away what is kept of sessions long gone.
+fn sweep_records(state: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(state) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".asked")) else {
+            continue;
+        };
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > RECORD_KEPT));
+        if old && !state.join(format!("{id}.sock")).exists() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// What the app's asking for a session to be started is answered with,
+/// given what is kept of a session of that name (`record`), the
+/// description the app sent (`spec`), and how many sessions started from
+/// this machine are running: the description to start it with, or why it
+/// is not started.
+///
+/// A name nothing is kept of is the app's own session, started as ever.
+/// One started from this machine is that still: its description is given
+/// back how it came to be started, so that its daemon holds it to what
+/// such a session may have, it is counted and listed with the others, and
+/// `end` ends it. It is not started if it was ended here on purpose, or
+/// if as many as may run here are running.
+fn started_again(record: Option<&Value>, spec: &[u8], running: usize) -> Result<Vec<u8>, String> {
+    let Some(asked) = record
+        .and_then(|record| record.get("asked"))
+        .filter(|asked| asked.is_object())
+    else {
+        return Ok(spec.to_vec());
+    };
+    if record.and_then(|record| record.get("ended")) == Some(&Value::Bool(true)) {
+        return Err(
+            "this session was ended on its machine (with `hexcode-agent end`), and is not \
+             started again. Close it here"
+                .to_owned(),
+        );
+    }
+    if running >= MOST {
+        return Err(format!(
+            "{running} sessions started from this machine are running on it already, which is \
+             the most there may be. Close one of them and start HexCode again"
+        ));
+    }
+    let mut described: Value =
+        serde_json::from_slice(spec).map_err(|_| "its description cannot be read".to_owned())?;
+    if !described.is_object() {
+        return Err("its description cannot be read".to_owned());
+    }
+    described["asked"] = asked.clone();
+    Ok(described.to_string().into_bytes())
+}
+
+/// The same for the session `id` here (see [`started_again`]), with the
+/// turn to start one, held until the session answers: the count is of
+/// what is running when it is taken.
+pub(super) fn again(
+    state: &Path,
+    id: &str,
+    spec: &[u8],
+) -> Result<(Vec<u8>, Option<fs::File>), String> {
+    let record = fs::read(record_path(state, id))
+        .ok()
+        .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
+    let Some(record) = record else {
+        return Ok((spec.to_vec(), None));
+    };
+    let held = turn(state);
+    let running = live(state).iter().filter(|live| live.counts()).count();
+    let spec = started_again(Some(&record), spec, running)?;
+    // It is the copy's that had it, and no other's.
+    if let Some(by) = record.get("by").and_then(Value::as_str) {
+        let owner = state.join(format!("{id}.owner"));
+        if fs::metadata(&owner).is_err() {
+            let _ = fs::write(owner, by);
+        }
+    }
+    // Kept from now, not from when it was first started.
+    keep_record(state, id, |_| {});
+    Ok((spec, held))
+}
+
+/// By how many bytes a session's socket in `state` would be too long to
+/// be made, if it would: a socket's whole path has to fit in a little
+/// over a hundred.
+fn socket_too_long(state: &Path) -> Option<usize> {
+    // The longest of a session's: sixteen characters of name and
+    // `.hook.sock`, after the folder and a slash; one less than the room
+    // there is, for what ends it.
+    const MOST: usize = if cfg!(target_os = "macos") { 103 } else { 107 };
+    let needs = state.as_os_str().len() + 1 + 16 + ".hook.sock".len();
+    needs.checked_sub(MOST).filter(|over| *over > 0)
+}
+
 /// The sessions started here that are this copy of the app's to show:
 /// those nobody has taken, which it is given, and those it took before.
 fn adopt(flags: &Flags) -> Said {
@@ -1407,6 +1582,7 @@ fn adopt(flags: &Flags) -> Said {
         return Ok((json!({ "sessions": [] }), String::new()));
     };
     sweep_claims(&state, SystemTime::now());
+    sweep_records(&state, SystemTime::now());
     let mut lives = live(&state);
     tidy(&state, &mut lives);
     let list: Vec<Value> = lives

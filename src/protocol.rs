@@ -82,6 +82,13 @@ pub const MODEL_ID: &str = "model_id";
 /// travels (see [`added_event`]).
 pub const ADDED_EVENT: &str = "SessionAdded";
 
+/// How the agent begins what it says when it will not start a session it
+/// was asked to start, and asking again would change nothing: one that
+/// was ended on its machine on purpose, or one more than the machine may
+/// run of its kind (see `lateral` in the agent). The app does not try
+/// again.
+pub const REFUSED: &str = "not started: ";
+
 /// The most text a session may put on this Mac's clipboard at once, in
 /// bytes. More than this is not copied at all: part of what was asked for
 /// would be worse than none of it.

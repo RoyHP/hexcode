@@ -839,6 +839,13 @@ Until it is in an app, and whenever no app is connected, a session
 started this way is kept for a week from when it was last attended to,
 where a turn in it, from Claude Remote say, counts as attending.
 
+If such a session's Mac restarts, HexCode starts the session again when it
+next starts, as it does its other sessions there, on the same conversation;
+it is still a session of this kind (remote control on, permission prompts
+skipped, counted among the twelve). One that was ended on its Mac with
+`end` is not started again: HexCode shows it as over, with a line that
+says it was ended there, until you close it.
+
 Setting it up, once on each Mac that is to be asked: paste the prompt in
 [`skills/setup-prompt.md`](../skills/setup-prompt.md) into a Claude Code
 session there. It installs a skill, `hexcode-session`, which is what
@@ -866,7 +873,7 @@ The commands, for looking yourself (on the Mac in question, as
 | `conversations --dir FOLDER` | Lists the folder's past conversations, newest first, fifty unless `--limit` says more (300 at the most), with which are open in a session now. Only the four short lines said above are ever printed of a conversation. |
 | `whoami` | Run by a session, says that session's model and effort. |
 | `started` | Lists the sessions started this way that are running. |
-| `end --id ID` | Ends one of them. |
+| `end --id ID` | Ends one of them, for good: HexCode does not start it again. |
 | `skill` | Prints the skill. |
 
 No more than twelve sessions started this way run on one machine at a

@@ -98,6 +98,8 @@ struct Shared {
     detached: AtomicBool,
     /// The first connection found the program newly started by it.
     fresh: AtomicBool,
+    /// The session's daemon has answered at some time.
+    welcomed: AtomicBool,
     /// The session was heard to be over from an agent that had seen its
     /// program out (see `Frame::Exit`). Not so of one whose agent said
     /// only that it is over, or could not see the program go, or had
@@ -1297,6 +1299,7 @@ impl RemoteLink {
             detached: AtomicBool::new(keep),
             noted: Mutex::new(Vec::new()),
             fresh: AtomicBool::new(false),
+            welcomed: AtomicBool::new(false),
             sees_out: AtomicBool::new(false),
             stop: Mutex::new(Ask::No),
             ending: Mutex::new((false, false)),
@@ -1430,6 +1433,12 @@ impl RemoteLink {
     /// joined a session that was already running.
     pub fn spawned(&self) -> bool {
         self.shared.fresh.load(Ordering::SeqCst)
+    }
+
+    /// Whether the session's daemon has ever answered this link: whether
+    /// there was, at any time, a session there to be shown.
+    pub fn welcomed(&self) -> bool {
+        self.shared.welcomed.load(Ordering::SeqCst)
     }
 
     pub fn try_read(&self) -> Option<Chunk> {
@@ -1948,6 +1957,7 @@ impl Worker {
                         self.offset = welcome.offset;
                         self.live_from = welcome.live_from;
                         self.started = true;
+                        self.shared.welcomed.store(true, Ordering::SeqCst);
                         self.joined.get_or_insert_with(Instant::now);
                         welcomed = true;
                         self.set_problem(None);
@@ -1997,9 +2007,16 @@ impl Worker {
                         break;
                     }
                     Frame::Error(reason) => {
+                        // Told that the session will not be started, the
+                        // app does not try again, and does not say that
+                        // it does.
+                        let refused = reason.starts_with(protocol::REFUSED);
+                        if refused && let Ok(mut noted) = self.shared.noted.lock() {
+                            noted.push(reason.clone());
+                        }
                         self.set_problem(Some(reason.clone()));
                         agent_said = true;
-                        if self.started || !self.spawn {
+                        if self.started || !self.spawn || refused {
                             // The session itself is gone (the machine
                             // restarted, say); retrying cannot bring it
                             // back. Nothing is said of one that was asked

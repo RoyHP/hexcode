@@ -72,6 +72,9 @@ pub(super) struct Adopting {
     waiting: Vec<Machine>,
     /// Those of them the app has arranged to be woken for.
     woken: Vec<String>,
+    /// The sessions taken in during this run that have been seen to be
+    /// there: their daemon answered.
+    seen: Vec<SessionId>,
 }
 
 impl Default for Adopting {
@@ -89,6 +92,7 @@ impl Default for Adopting {
             looked: Vec::new(),
             waiting: Vec::new(),
             woken: Vec::new(),
+            seen: Vec::new(),
         }
     }
 }
@@ -128,6 +132,39 @@ fn wait_for(last: Option<Instant>, now: Instant) -> Duration {
 /// the most there may be (see [`Adopted::MOST`]) less those it holds now
 /// that it took in (`kept`, of the sessions `held`, each by its machine's
 /// address and its name there).
+/// What is to be done with a session taken in during this run, given
+/// whether its daemon has ever answered and whether it is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Not known yet: it is being connected to.
+    Waiting,
+    /// It was there: it is shown from now on whatever becomes of it, as
+    /// any session is.
+    There,
+    /// The machine said there was such a session and there never was
+    /// one: it is not shown, and not remembered.
+    Never,
+}
+
+fn found(ever_connected: bool, over: bool) -> Found {
+    match (ever_connected, over) {
+        (true, _) => Found::There,
+        (false, true) => Found::Never,
+        (false, false) => Found::Waiting,
+    }
+}
+
+/// The note of which sessions were taken in, less those no longer held:
+/// `None` if there is nothing to take out of it.
+fn pruned(kept: &[(String, String)], held: &[(String, String)]) -> Option<Vec<(String, String)>> {
+    kept.iter().any(|session| !held.contains(session)).then(|| {
+        kept.iter()
+            .filter(|session| held.contains(session))
+            .cloned()
+            .collect()
+    })
+}
+
 fn room(host: &str, held: &[(String, String)], kept: &[(String, String)]) -> usize {
     let has = held
         .iter()
@@ -215,6 +252,17 @@ impl Workspace {
                 self.adopting.here.push(id);
             }
         }
+        let mut changed = self.settle_adopted();
+        // A session closed is no longer one of those taken in.
+        if self.sessions_file().is_some() {
+            let held = self.held_remotely();
+            if let Some(kept) = pruned(self.kept(), &held) {
+                *self.kept() = kept.clone();
+                if let Some(dir) = &self.options.state_dir {
+                    remote::keep_taken_in(dir, &kept);
+                }
+            }
+        }
         for (machine, id) in std::mem::take(&mut self.adopting.noted) {
             let named = (machine.host.clone(), id);
             // Once for each session: the word is passed on by every
@@ -262,7 +310,6 @@ impl Workspace {
                 self.adopting.waiting.push(machine);
             }
         }
-        let mut changed = false;
         while let Ok((machine, found)) = self.adopting.replies.1.try_recv() {
             self.adopting.asking.retain(|m| m.host != machine.host);
             match found {
@@ -290,6 +337,40 @@ impl Workspace {
             }
         }
         changed
+    }
+
+    /// Look at the sessions taken in during this run that have not been
+    /// seen to be there yet. One whose machine turns out to have no such
+    /// session (the join was answered with "not running", and nothing
+    /// was ever shown of it) is taken out of the stack and of what is
+    /// remembered: a machine that names sessions it does not have leaves
+    /// nothing behind. It is not taken again in this run (it has been
+    /// here). Returns whether anything was taken out.
+    fn settle_adopted(&mut self) -> bool {
+        let mut never = Vec::new();
+        for (_, _, id) in &self.adopting.adopted {
+            if self.adopting.seen.contains(id) {
+                continue;
+            }
+            // Closed by hand meanwhile: nothing more to find out.
+            let what = self.slot(*id).map_or(Found::There, |slot| {
+                found(slot.session.ever_connected(), slot.session.exit().is_some())
+            });
+            match what {
+                Found::There => self.adopting.seen.push(*id),
+                Found::Never => never.push(*id),
+                Found::Waiting => {}
+            }
+        }
+        for id in &never {
+            self.adopting.adopted.retain(|(_, _, held)| held != id);
+            self.remove(*id);
+        }
+        if !never.is_empty() {
+            self.state_dirty = true;
+            self.save_state(true);
+        }
+        !never.is_empty()
     }
 
     /// Whether a machine is one the app has to do with: in the settings,
@@ -423,6 +504,35 @@ mod tests {
         assert!(!wanted(id, &[], &ending));
         // Another session is another session.
         assert!(wanted("00ab12", &[id.to_owned()], &ending));
+    }
+
+    #[test]
+    fn a_session_that_was_never_on_its_machine_is_not_shown_and_one_that_was_is() {
+        // Still being connected to: nothing is known.
+        assert_eq!(found(false, false), Found::Waiting);
+        // Over without its daemon ever having answered: there was none.
+        assert_eq!(found(false, true), Found::Never);
+        // It answered: it is a session, also once its program has gone.
+        assert_eq!(found(true, false), Found::There);
+        assert_eq!(found(true, true), Found::There);
+    }
+
+    #[test]
+    fn a_session_closed_is_taken_out_of_the_note_of_those_taken_in() {
+        let on = |ids: &[&str]| -> Vec<(String, String)> {
+            ids.iter()
+                .map(|id| ("mini".to_owned(), (*id).to_owned()))
+                .collect()
+        };
+        // All held: nothing to write.
+        assert_eq!(pruned(&on(&["a1", "a2"]), &on(&["a1", "a2", "own"])), None);
+        assert_eq!(pruned(&[], &on(&["own"])), None);
+        // One closed: it goes, and the rest stay as they were.
+        assert_eq!(pruned(&on(&["a1", "a2"]), &on(&["a2"])), Some(on(&["a2"])));
+        assert_eq!(pruned(&on(&["a1", "a2"]), &[]), Some(Vec::new()));
+        // The same name at another address is another session.
+        let studio = vec![("studio".to_owned(), "a1".to_owned())];
+        assert_eq!(pruned(&on(&["a1"]), &studio), Some(Vec::new()));
     }
 
     #[test]

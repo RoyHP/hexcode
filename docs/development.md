@@ -272,6 +272,28 @@ offscreen scenes need. The daemons on a machine are asked what their
 sessions are side by side and given two and a half seconds between them,
 so that ones that take a connection and say nothing cost that once.
 
+A session's own files go when the session does, whatever ended it, and
+the app starts a remembered session whose daemon is gone again under the
+same id (`attach --id … --spawn`), with a description that says nothing
+of how the session first came about. So `start` also keeps a small file
+that outlasts the session, `<id>.asked`: how it came to be started, which
+copy of the app took it, and whether it was ended with `end` (noted
+before the session is told to end). When the app asks for an id that has
+one, the agent gives the description that trail back, so the daemon holds
+the session to what such a session may have and it is listed, counted
+and ended like the others; the app's copy is its owner again. If the file
+says the session was ended, or as many as may run are running, the
+session is not started, and the agent's answer begins with
+`protocol::REFUSED`, on which the app does not try again: the session is
+shown as over with that line. The file is cleared away ninety days after
+it was last written, where no session of that id runs.
+
+In the app, a session it takes in whose machine then says no such session
+is running, before anything of it was ever shown, is taken out of the
+stack and of what is remembered (a machine that names sessions it does
+not have leaves nothing behind); one that connected and exited later is
+shown as any other. `adopted.json` loses a session when it is closed.
+
 The commands exit with 0, or: 2 for a command that was not understood
 (an unknown flag, a value that is refused), 3 for something that is not
 there (the folder, the conversation, the session), 4 where the session

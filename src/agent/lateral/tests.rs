@@ -1701,3 +1701,151 @@ fn only_a_session_the_app_can_take_is_offered_to_it_and_so_claimed() {
     assert!(!folder_ok(""));
     assert!(!folder_ok(&"x".repeat(5000)));
 }
+
+#[test]
+fn a_session_ended_on_its_machine_is_not_started_again_by_the_app() {
+    let scratch = Scratch::new("ended");
+    let state = scratch.0.clone();
+    let id = "00000000000000dd";
+    let spec = RemoteSpec {
+        dir: "~/work/storefront".into(),
+        args: given(&["--remote-control", "--dangerously-skip-permissions"]),
+        shell: false,
+        size: SIZE,
+    };
+    // As the app sends it when it starts a session it remembers: with
+    // nothing in it of how the session came about.
+    let sent = spec.to_json();
+    // Started here: what is kept of it says so.
+    keep_record(&state, id, |record| {
+        *record =
+            json!({ "asked": { "at": 1, "from": null, "name": "storefront", "session": null } });
+    });
+    assert!(again(&state, id, sent.as_bytes()).is_ok());
+    // Ended here, as `end` notes before it ends anything: and from then
+    // on it is not started, however often it is asked for, also after
+    // the session's own files are all gone.
+    keep_record(&state, id, |record| record["ended"] = Value::Bool(true));
+    for _ in 0..3 {
+        let refused = again(&state, id, sent.as_bytes()).unwrap_err();
+        assert!(refused.contains("was ended on its machine"), "{refused}");
+    }
+    assert!(!state.join(format!("{id}.spec")).exists());
+    // The app is told so in words it does not try again after.
+    assert!(format!("{}{}", protocol::REFUSED, "x").starts_with("not started: "));
+    // A session nothing is kept of is the app's own, started as ever.
+    let own = again(&state, "00000000000000ee", sent.as_bytes()).unwrap();
+    assert_eq!(own.0, sent.as_bytes());
+    assert!(own.1.is_none());
+    // What is kept goes when it is long out of use and nothing of that
+    // name runs, and not before.
+    let record = record_path(&state, id);
+    sweep_records(
+        &state,
+        SystemTime::now() + Duration::from_secs(60 * 24 * 60 * 60),
+    );
+    assert!(record.exists());
+    sweep_records(
+        &state,
+        SystemTime::now() + RECORD_KEPT + Duration::from_secs(60),
+    );
+    assert!(!record.exists());
+}
+
+#[test]
+fn a_session_started_here_is_one_of_these_still_when_the_app_starts_it_again() {
+    let asked =
+        json!({ "at": 7, "from": "aaaa-0001", "name": "storefront", "session": "bbbb-0002" });
+    let record = json!({ "asked": asked, "by": "18ee7ec85cce0690" });
+    // What the app remembers of it and sends, with a word added by hand
+    // somewhere on the way and the two flags taken out.
+    let spec = RemoteSpec {
+        dir: "~/work/storefront".into(),
+        args: given(&[
+            "--model",
+            "opus",
+            "--resume",
+            "bbbb-0002",
+            "do something else",
+        ]),
+        shell: false,
+        size: SIZE,
+    };
+    let sent = spec.to_json();
+    let described = started_again(Some(&record), sent.as_bytes(), 3).unwrap();
+    // How it came about is in its description again: so it is listed,
+    // counted and ended as one started here.
+    let trail = Asked::of(&described).unwrap();
+    assert_eq!((trail.at, trail.name.as_deref()), (7, Some("storefront")));
+    // And its daemon holds it to what such a session may have.
+    let (run, again_asked) = as_run(&described).unwrap();
+    assert!(again_asked.is_some());
+    assert_eq!(
+        run.args,
+        given(&[
+            "--remote-control",
+            "--dangerously-skip-permissions",
+            "--model",
+            "opus",
+            "--resume",
+            "bbbb-0002"
+        ])
+    );
+    assert_eq!(run.dir, "~/work/storefront");
+    // With as many running as may, the machine's limit goes before the
+    // app's asking, and says why.
+    let refused = started_again(Some(&record), sent.as_bytes(), MOST).unwrap_err();
+    assert!(refused.contains("the most there may be"), "{refused}");
+    assert!(started_again(Some(&record), sent.as_bytes(), MOST - 1).is_ok());
+    // The app's own sessions are none of this: started as sent, however
+    // many of the others run.
+    for record in [None, Some(&json!({})), Some(&json!({ "by": "x" }))] {
+        assert_eq!(
+            started_again(record, sent.as_bytes(), MOST + 5).unwrap(),
+            sent.as_bytes()
+        );
+    }
+    // Something that is no description is not started under that name.
+    assert!(started_again(Some(&record), b"not json", 0).is_err());
+}
+
+#[test]
+fn whose_a_session_is_outlasts_the_sessions_own_files() {
+    let scratch = Scratch::new("whose");
+    let state = scratch.0.clone();
+    let id = "00000000000000dd";
+    keep_record(&state, id, |record| {
+        *record = json!({ "asked": { "at": 1 } })
+    });
+    assert!(claim(&state, id, "18ee7ec85cce0690"));
+    // The session's files go with it (the machine restarted, say).
+    crate::agent::remove_session_files(id, &state);
+    assert!(!state.join(format!("{id}.owner")).exists());
+    // Started again by the app, it is that copy's as before, and
+    // another copy asking is not given it.
+    let spec = RemoteSpec {
+        dir: "~".into(),
+        args: Vec::new(),
+        shell: false,
+        size: SIZE,
+    };
+    again(&state, id, spec.to_json().as_bytes()).unwrap();
+    assert!(claim(&state, id, "18ee7ec85cce0690"));
+    assert!(!claim(&state, id, "00aa11bb22cc33dd"));
+}
+
+#[test]
+fn a_state_folder_whose_path_is_too_long_for_a_socket_is_said_to_be() {
+    assert_eq!(
+        socket_too_long(Path::new("/Users/user/.local/state/hexcode")),
+        None
+    );
+    let long = format!("/tmp/{}", "x".repeat(100));
+    assert!(socket_too_long(Path::new(&long)).is_some_and(|over| over > 0));
+    // To the byte: the longest of a session's sockets just fits, or
+    // does not by one.
+    let most = if cfg!(target_os = "macos") { 103 } else { 107 };
+    let fits = "x".repeat(most - 1 - 16 - ".hook.sock".len());
+    assert_eq!(socket_too_long(Path::new(&fits)), None);
+    assert_eq!(socket_too_long(Path::new(&format!("{fits}x"))), Some(1));
+}
