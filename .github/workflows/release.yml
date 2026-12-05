@@ -76,6 +76,9 @@ jobs:
             --team-id "$NOTARY_TEAM_ID" --keychain "$RUNNER_TEMP/signing.keychain-db"
 
       - name: Build, sign, notarize
+        # (A submission to the notary service has hung on connecting, for
+        # as long as it was left: ended here, the run can be started again.)
+        timeout-minutes: 30
         env:
           SIGN_IDENTITY: Developer ID Application
           NOTARY_PROFILE: release
