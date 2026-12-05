@@ -35,7 +35,10 @@
 //! brings that near. And while the pointer is over a preview, buttons
 //! appear in its top-right corner: where one of them would reach the
 //! badge, the badge is not drawn until the pointer has gone (see
-//! `Room::makes_way`).
+//! `Room::makes_way`). The marker at an edge of a scrolled stack that says
+//! what is out of sight is another matter: it stays, so a preview it lies
+//! over has no badge, as if there were no room for one, and its line says
+//! all of it.
 
 use super::*;
 
@@ -299,6 +302,10 @@ pub(super) struct Room {
     /// How far down from the top of the preview the band across it
     /// reaches, that says how its session is billed: nothing, with none.
     pub band: f32,
+    /// The part of the preview that a marker at an edge of a scrolled
+    /// stack lies over (see `Workspace::hint_over`): nothing, where none
+    /// does.
+    pub hint: Option<Rect>,
 }
 
 impl Room {
@@ -421,6 +428,14 @@ impl Room {
             .iter()
             .any(|button| button.grown(self.pad()).meets(badge))
     }
+
+    /// Whether a marker at an edge of the stack lies over a badge of
+    /// `cols` cells, or nearer to it than the badge lets anything. Unlike
+    /// a button, that marker is there for as long as the preview is under
+    /// it, so the badge has to give way to it as to a lack of room.
+    fn hinted(&self, cols: usize) -> bool {
+        self.hint.is_some_and(|hint| self.makes_way(cols, &[hint]))
+    }
 }
 
 /// What is along a preview's bottom edge: the marker of running subagents
@@ -469,7 +484,7 @@ impl Row {
                 meter: meter.clone(),
                 cap: cap.clone().filter(|_| whole),
             };
-            if badge.is_empty() || !room.holds(badge.cols()) {
+            if badge.is_empty() || !room.holds(badge.cols()) || room.hinted(badge.cols()) {
                 continue;
             }
             let agents = room.beside(text.agents, badge.cols(), (*most).min(was));
@@ -659,7 +674,60 @@ impl Workspace {
             scale: self.scale,
             middle: popped.max(unlinked),
             band,
+            hint: self.hint_over(slot, preview),
         }
+    }
+
+    /// The part of a preview of `preview` pixels that the markers at the
+    /// edges of a scrolled stack lie over, on the preview's own terms.
+    ///
+    /// Each marker is taken to go on past its edge, over all that is out
+    /// of sight there: a preview that comes into view under it gets its
+    /// badge once it is clear, and not on its way in as well. And it is
+    /// where the preview is now and where it is going, together: a preview
+    /// that slides out from under a marker is not given its badge until it
+    /// is out, and one that slides under it gives the badge up at once.
+    /// So while the stack scrolls one way, a preview's badge comes or goes
+    /// once at most. (What lies over the whole preview is the same from
+    /// one frame to the next, and its edge is worked out again only for
+    /// the few that a marker's edge crosses.)
+    fn hint_over(&self, slot: &Slot, preview: Vec2) -> Option<Rect> {
+        let l = &self.layout;
+        let poses = [slot.motion.pose(), slot.motion.target()];
+        let mut over: Option<Rect> = None;
+        for edge in 0..self.scroll.marks.len() {
+            let Some((_, params)) = self.edge_mark_params(edge) else {
+                continue;
+            };
+            let half = params.size / 2.0;
+            let (mut min, mut max) = (
+                params.center.truncate() - half,
+                params.center.truncate() + half,
+            );
+            if edge == 0 {
+                min.y = f32::NEG_INFINITY;
+            } else {
+                max.y = f32::INFINITY;
+            }
+            for pose in poses {
+                // From the window's terms to the preview's, at the size the
+                // stack's previews are.
+                let by = l.stack_scale / pose.scale.max(0.001);
+                let middle = Vec2::new(pose.x, pose.y);
+                let at = |point: Vec2| {
+                    ((point - middle) * by + preview / 2.0).clamp(Vec2::ZERO, preview)
+                };
+                let (lo, hi) = (at(min), at(max));
+                if lo.x >= hi.x || lo.y >= hi.y {
+                    continue;
+                }
+                over = Some(over.map_or(Rect { min: lo, max: hi }, |was| Rect {
+                    min: was.min.min(lo),
+                    max: was.max.max(hi),
+                }));
+            }
+        }
+        over
     }
 
     /// The buttons that appear on a preview of `preview` pixels while the
@@ -812,6 +880,7 @@ mod tests {
             scale,
             middle: 0.0,
             band: 0.0,
+            hint: None,
         }
     }
 
@@ -2013,6 +2082,82 @@ mod tests {
         };
         assert_eq!(room(least).badge_rect(3).min.x, 44.8);
         assert!(!room(least).makes_way(3, &[far]));
+    }
+
+    #[test]
+    fn a_badge_under_the_marker_at_the_edge_of_the_stack_is_said_under_the_preview_instead() {
+        let large = Vec2::new(312.0, 208.0);
+        let text = label(true, Some(52), Some(Cap::Exact(500_000)), 0);
+        let open = room(large);
+        let alone = Row::fitting(&text, 19, &open);
+        assert_eq!(alone.badge.said(), "RC 52%·500k");
+        // The marker at the bottom of the stack, as wide as " ↓ 2 waiting
+        // · 1 working " and taken on past the edge, over the middle of the
+        // preview's bottom third: it reaches the badge, so there is none,
+        // and the line says it all, as where there is no room for one.
+        let bottom = |top: f32, left: f32, right: f32| Room {
+            hint: Some(Rect {
+                min: Vec2::new(left, top),
+                max: Vec2::new(right, large.y),
+            }),
+            ..open
+        };
+        let covered = Row::fitting(&text, 19, &bottom(150.0, 60.0, 252.0));
+        assert!(covered.badge.is_empty() && covered.line.is_none());
+        assert_eq!(
+            covered,
+            Row::fitting(&text, 19, &room(Vec2::new(40.0, 40.0)))
+        );
+        // A marker that ends four pixels short of the badge, to one side
+        // or above, leaves it where it is.
+        let badge = open.badge_rect(alone.badge.cols());
+        let beside = bottom(150.0, 0.0, badge.min.x - 4.0);
+        assert_eq!(Row::fitting(&text, 19, &beside), alone);
+        let below = bottom(badge.max.y + 4.0, 60.0, 252.0);
+        assert_eq!(Row::fitting(&text, 19, &below), alone);
+        // One pixel nearer, and it gives way: to a narrower badge that
+        // is clear of it, where one loses nothing, as for a lack of room.
+        let near = bottom(150.0, 0.0, badge.min.x - 3.0);
+        let narrower = Row::fitting(&text, 19, &near);
+        assert_eq!(narrower.badge.said(), "RC 52%");
+        assert!(!near.hinted(narrower.badge.cols()));
+        assert!(near.hinted(alone.badge.cols()));
+        // The marker at the top reaches no lower than a third of the way
+        // down: the badge, at the bottom, is clear of it.
+        let top = Room {
+            hint: Some(Rect {
+                min: Vec2::new(60.0, 0.0),
+                max: Vec2::new(252.0, 70.0),
+            }),
+            ..open
+        };
+        assert_eq!(Row::fitting(&text, 19, &top), alone);
+        // One of two in a row, wholly beyond the bottom edge, is as one
+        // with no room for a badge too.
+        let pair = Vec2::new(142.0, 95.0);
+        let small = room(pair);
+        let had = Row::fitting(&text, 8, &small);
+        assert!(!had.badge.is_empty());
+        let cut = Room {
+            hint: Some(Rect {
+                min: Vec2::new(0.0, 0.0),
+                max: Vec2::new(pair.x, pair.y),
+            }),
+            ..small
+        };
+        assert_eq!(
+            Row::fitting(&text, 8, &cut),
+            Row::fitting(&text, 8, &room(Vec2::new(40.0, 40.0)))
+        );
+        // And the edge is worked out again when the marker comes or goes.
+        let mut kept = Kept::default();
+        assert!(kept.settle(&text, open, 19));
+        assert!(!kept.settle(&text, open, 19));
+        assert!(kept.settle(&text, bottom(150.0, 60.0, 252.0), 19));
+        assert!(kept.row().badge.is_empty());
+        assert!(!kept.settle(&text, bottom(150.0, 60.0, 252.0), 19));
+        assert!(kept.settle(&text, open, 19));
+        assert_eq!(kept.row().badge.said(), "RC 52%·500k");
     }
 
     #[test]

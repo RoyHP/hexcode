@@ -5925,6 +5925,50 @@ impl Workspace {
         let beside_cols = columns(tile_w - margin);
         let preview = Vec2::new(tile_w, self.layout.tile.1) * self.layout.stack_scale;
         let mark_cell = Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE;
+
+        // The markers at the edges of a scrolled stack. (Before the
+        // previews: a badge keeps out from under them, and where they are
+        // is worked out from their pictures.)
+        let most = usize::from(columns(self.layout.preview_w));
+        for (edge, mark) in self.scroll.marks.iter_mut().enumerate() {
+            if mark.waiting + mark.working == 0 {
+                mark.label = None;
+                continue;
+            }
+            let cells = edge_mark_cells(edge == 0, mark.waiting, mark.working, most);
+            let text = format!("{edge}:{}:{}", mark.waiting, mark.working);
+            let mark_grid = Grid {
+                cols: cells.len() as u16,
+                rows: 1,
+                cell_w: cell.width,
+                cell_h: cell.height,
+                pad: 0,
+                top: 0,
+            };
+            if mark
+                .label
+                .as_ref()
+                .is_some_and(|l| l.text == text && l.surface.grid() == mark_grid)
+            {
+                continue;
+            }
+            let mut surface = self.term.create_surface(&self.gpu, mark_grid, true);
+            let frame = Frame {
+                rows: 1,
+                full: true,
+                changed: vec![(0, cells)],
+                bg: BACKGROUND,
+                cursor: None,
+            };
+            self.term.draw(&self.gpu, encoder, &mut surface, frame);
+            let tile = self.scene.create_tile(&self.gpu, &surface.view);
+            mark.label = Some(Label {
+                text: LabelKey::Tag(text),
+                surface,
+                tile,
+            });
+        }
+
         let rooms: Vec<badge::Room> = self
             .slots
             .iter()
@@ -6196,43 +6240,6 @@ impl Workspace {
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
             heading.label = Some(Label {
                 text: LabelKey::Heading(heading.text.clone()),
-                surface,
-                tile,
-            });
-        }
-
-        // The markers at the edges of a scrolled stack.
-        let most = usize::from(columns(self.layout.preview_w));
-        for (edge, mark) in self.scroll.marks.iter_mut().enumerate() {
-            if mark.waiting + mark.working == 0 {
-                mark.label = None;
-                continue;
-            }
-            let cells = edge_mark_cells(edge == 0, mark.waiting, mark.working, most);
-            let text = format!("{edge}:{}:{}", mark.waiting, mark.working);
-            let mark_grid = Grid {
-                cols: cells.len() as u16,
-                ..grid
-            };
-            if mark
-                .label
-                .as_ref()
-                .is_some_and(|l| l.text == text && l.surface.grid() == mark_grid)
-            {
-                continue;
-            }
-            let mut surface = self.term.create_surface(&self.gpu, mark_grid, true);
-            let frame = Frame {
-                rows: 1,
-                full: true,
-                changed: vec![(0, cells)],
-                bg: BACKGROUND,
-                cursor: None,
-            };
-            self.term.draw(&self.gpu, encoder, &mut surface, frame);
-            let tile = self.scene.create_tile(&self.gpu, &surface.view);
-            mark.label = Some(Label {
-                text: LabelKey::Tag(text),
                 surface,
                 tile,
             });
