@@ -778,6 +778,102 @@ agent matches this build of the app, with a button to install or update it.
 Starting a session installs the agent when needed anyway; the view is for
 checking on machines and updating them ahead of time.
 
+### Sessions started from another session
+
+Away from the Mac that runs HexCode, what you have of your machines is
+Claude Remote: the sessions that have remote control on. There is no app
+there to start another session with. So a session on one of the Macs
+HexCode reaches as another machine can be asked to start one, on the Mac
+it runs on or on another of those:
+
+> start a session in ~/work/storefront on mini
+>
+> open last week's conversation about gift cards in billing-api, in a
+> session of its own, on opus
+
+The session that is asked runs a command of HexCode's agent on that Mac
+(`hexcode-agent start`), which starts one more Claude Code session there,
+kept running by the agent as every session HexCode starts on another
+machine is. It then tells you the new session's name, machine, folder,
+model and effort. The name is what to look for in Claude Remote.
+
+What a session started this way is like:
+
+- **Remote control is on, and permission prompts are skipped.** Always:
+  nobody sits at its terminal, so without the first nobody could reach it,
+  and the first permission prompt would hold it for ever. Nothing given to
+  the command turns either off. Think of it as a session you started with
+  `--dangerously-skip-permissions` yourself, and ask for one only where
+  you would do that.
+- **Its model and effort are those of the session you asked**, unless you
+  name others. Where the asking session's cannot be found out and you
+  named none, it is left to Claude Code's own choice, and you are told
+  so.
+- **It compacts as late as its model allows** (`--autocompact 1M`, which
+  Claude Code holds to the model's own window), unless you name a
+  smaller window.
+- **It is a new conversation**, unless you ask for an earlier one. The
+  asking session then looks through that folder's past conversations
+  (what each is called, its summary, the first and the last thing said in
+  it, and when), and asks you when none fits what you said or several
+  do. A conversation that one of HexCode's sessions on that Mac has open
+  is not opened a second time. One that belongs to another worktree of
+  the same project is opened in that worktree.
+- **It is called after its folder** (`storefront`, then `storefront 2`),
+  or what you ask it to be called, in Claude Remote and in HexCode alike.
+
+In HexCode such a session turns up in the stack by itself: when the app
+starts (it asks each saved machine once, in the background; a machine
+that does not answer is given eight seconds and not asked again until
+there is a reason to), when the machines view (Cmd+M) checks a machine,
+and at once when the app has a session open on that machine already. It
+goes to the end of the stack and takes nothing from the session you are
+typing in. From then on it is a session like the others there: closing it
+ends it, quitting the app does not. If two Macs run HexCode, the first to
+look at the machine has the session and the other is not shown it.
+
+This is for the other machines only. The Mac HexCode itself runs on has
+no agent: sessions there are started in the app.
+
+Until it is in an app, and whenever no app is connected, a session
+started this way is kept for a week from when it was last attended to,
+where a turn in it, from Claude Remote say, counts as attending.
+
+Setting it up, once on each Mac that is to be asked: paste the prompt in
+[`skills/setup-prompt.md`](../skills/setup-prompt.md) into a Claude Code
+session there. It installs a skill, `hexcode-session`, which is what
+tells a session how to do all this (the agent prints it:
+`hexcode-agent skill`), and writes down your other machines beside it.
+The Mac needs HexCode's agent from 0.9.1 or later, which it has once this
+version of the app has started a session there or updated it from the
+machines view. A machine a session is started on from another needs key
+login from that other Mac, as in the steps above.
+
+Start Claude Code once at each Mac's own desk, in bypass mode
+(`claude --dangerously-skip-permissions`), before asking for sessions
+there: the first time, Claude Code asks whether you accept that mode, and
+in a folder it has not been in, whether you trust the folder. A session
+started this way that is waiting at such a question cannot be answered
+from Claude Remote. The start says when Claude Code has not answered, and
+the session can then be opened in HexCode and answered there.
+
+The commands, for looking yourself (on the Mac in question, as
+`~/.local/share/hexcode/hexcode-agent`):
+
+| Command | What it does |
+| --- | --- |
+| `start --dir FOLDER` | Starts a session there. Also takes `--name`, `--model`, `--effort`, `--autocompact`, `--resume ID` (a past conversation of that folder's), `--wait SECONDS` and `--json`, and nothing else. |
+| `conversations --dir FOLDER` | Lists the folder's past conversations, newest first, fifty unless `--limit` says more (300 at the most), with which are open in a session now. Only the four short lines said above are ever printed of a conversation. |
+| `whoami` | Run by a session, says that session's model and effort. |
+| `started` | Lists the sessions started this way that are running. |
+| `end --id ID` | Ends one of them. |
+| `skill` | Prints the skill. |
+
+No more than twelve sessions started this way run on one machine at a
+time: a thirteenth is refused, with how to see and end the others. That
+is a guard against a session that starts sessions that start sessions,
+and nothing else.
+
 ### Copying from a session on another Mac
 
 Ask Claude Code on another Mac to copy something and it runs `pbcopy`

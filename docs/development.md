@@ -185,6 +185,101 @@ replayed. A copy that is made is said on the session's label for a few
 seconds (`copied_note`), and `dump` has it as `note=` on the session's
 line.
 
+## How a session started on the machine reaches the app
+
+`hexcode-agent start` (`src/agent/lateral.rs`) is run on a machine by a
+session there, or over ssh by a session elsewhere. There is no agent for
+the whole machine: `start` does what the app's first `attach --spawn`
+does, writing a session's description (`<id>.spec` in the agent's state
+folder) and starting that session's daemon, and then waits for Claude
+Code to report. What it writes carries one thing more than the app's
+does, `"asked"`: when the session was asked for, by which conversation
+(where a session asked and could tell), what it was called, and which
+conversation it was started on (`protocol::Asked`). A daemon
+whose description has that does not pass the description's arguments on
+as they stand. It reads them for the few options such a session may have
+(`protocol::AskedArgs`: the name remote control goes by, `--model`,
+`--effort`, `--autocompact`, `--name`, and `--resume` or `--session-id`,
+each with a value that passes for it) and writes them out again with
+remote control on and permission prompts skipped. Any other option, and
+every word that stands by itself, which Claude Code would take for
+something to do, is not passed on, whatever has been written into the
+file since. Such a daemon also never replaces the session with a fresh
+one for a client that says it is new, and counts a turn as attendance
+for the week it keeps an unattended session.
+
+Two frames were added to the wire format for it, both sent as a
+connection's first and only frame. `Q` asks a daemon about its session
+without joining it; `A` answers with what the daemon knows
+(`protocol::About`: the conversation, its name, model, effort, whether
+remote control is on, whether Claude Code has reported or exited, the
+last lines of the terminal as plain text, whether an app is connected).
+A daemon from before hangs up on `Q`, which is read as "cannot say". The
+session that asks is known by `CLAUDE_CODE_SESSION_ID`, which Claude Code
+sets for the commands it runs: `start` and `whoami` ask each daemon and
+take the model and effort of the one that has that conversation. The
+status line's `model.id` is passed on for this as `model_id`.
+
+No app started such a session, so the app asks for them
+(`remote::adoptable`, `src/workspace/adopt.rs`): `hexcode-agent adopt --by
+<app>`, where `<app>` is a name the app makes once and keeps beside its
+sessions (`app-id` in its state folder). The agent answers with the
+running sessions that have `"asked"` and no owner, or that owner, and
+writes the owner down for each (`<id>.owner`, made whole and put in place
+with a hard link, so of two apps asking at once exactly one has it). The
+app takes each in as it would a session of its own found running: joined
+by its id, never started, saved at once. Everything in the answer is text
+from another machine, and at most 64 KB of it is read. A session is taken
+only if all of it is what `start` would have made: an id of letters and
+figures, a folder with nothing in it that cannot be shown, and arguments
+that read as exactly such a session's by the same `AskedArgs` the daemon
+goes by, with both flags there. One that says anything else is left out
+whole, so that nothing a machine made up is ever kept to be given to
+Claude Code at a later start. The `--session-id` a new conversation was
+started with is kept as the session's conversation and not as an
+argument. The agent, for its part, offers (and so marks as taken) only
+sessions whose folder can be shown, and says their arguments as the
+daemon passes them on: nothing the app would have to leave is ever marked
+as the app's. The app holds no more than twelve of one machine's
+sessions taken in this way at a time (it keeps note of which those are
+in `adopted.json` beside its sessions); one more is left on the machine,
+still this copy's, until there is room.
+
+The app asks when it starts, when the machines view checks a machine, and
+when it hears of a session: `start` hands every other daemon on the
+machine a hook event, `SessionAdded` with the new session's id
+(`protocol::added_event`), which a daemon passes on as it does any hook
+event. An app from before makes nothing of that event; a daemon from
+before passes it on all the same. Word of sessions makes the app look at
+a machine at most once in five seconds, however much of it comes: what
+comes sooner waits, and is seen to with one look. Asking is one `ssh` in batch mode with
+the usual eight seconds to connect and twenty in all, sends nothing to the
+machine, and uses this build's agent if it is there or else the copy
+sessions run under; an agent that does not know the question exits with
+2, which is read as no sessions.
+
+Whatever runs `start` may carry things in its environment that are for
+itself (Claude Code's own variables, keys, a session's helper folder in
+`PATH`). Where the daemon is started directly, it is given only what a
+login would have (`lateral::KEPT`); where launchd starts it, launchd's
+environment is what it has, as for the app's sessions. The state folder
+must be the user's alone (mode 700, not a link) or every one of these
+commands refuses. In the app as it is released they also refuse a state
+folder named by `HEXCODE_AGENT_STATE` that is not the usual one, so that
+sessions cannot be kept where neither the count of them nor the app
+looks; a development build goes by the variable, as the tests and the
+offscreen scenes need. The daemons on a machine are asked what their
+sessions are side by side and given two and a half seconds between them,
+so that ones that take a connection and say nothing cost that once.
+
+The commands exit with 0, or: 2 for a command that was not understood
+(an unknown flag, a value that is refused), 3 for something that is not
+there (the folder, the conversation, the session), 4 where the session
+could not be started or the state folder is refused, 5 where Claude Code
+ended at once (with what it said), 6 where the answer is no (the most
+there may be are running; the conversation is open in a session). With
+`--json` the same is said as one line on standard output.
+
 ## Layout of the code
 
 | Path | Role |
@@ -205,6 +300,9 @@ line.
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
 | `src/remote.rs`, `src/protocol.rs` | The reconnecting link to other machines and its wire format |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
+| `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
+| `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
+| `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
 | `src/workspace.rs` | Sessions, input routing, per-frame rendering |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/headless.rs` | Offscreen mode for tests |
@@ -243,6 +341,16 @@ through a stand-in for `ssh` runs on this Mac all the same, and its
 no clipboard is touched at either end. Only a development build heeds
 that variable; the app as it is released runs `/usr/bin/pbcopy` whatever
 the environment says.
+
+A session the app took in from another machine, started there by a
+command and not by the app (see above), has an `adopted:` line in `dump`
+with its name on that machine, the machine, and which session it is here
+(or `closed since`). With the same stand-in for `ssh`, `sh:` can run the
+agent's `start` on the stand-in machine while the app runs. Give that
+stand-in's environment `HEXCODE_AGENT_NO_LAUNCHD=1` and a state folder of
+its own (`HEXCODE_AGENT_STATE`), so that the session is started under the
+stand-in's home and not by launchd under yours, and end each session so
+started by its id (`hexcode-agent end --id`).
 
 Two steps are for what goes on around the app. `sh:COMMAND` runs a command
 between steps: with a stand-in for `ssh` like the one in

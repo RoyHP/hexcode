@@ -50,6 +50,11 @@ that.
   or the app is shut, and picks up exactly where it was when you come back.
   If the connection drops, the session says so until it is back.
   [Setting one up](#sessions-on-remote-macs) takes a few minutes.
+- **A session can start another.** Away from your Mac, ask a session you
+  reach through Claude Remote to start one more, in any folder on any of
+  your Macs, new or on a past conversation; it is in HexCode's stack when
+  you are back
+  ([how](docs/guide.md#sessions-started-from-another-session)).
 - **Shows who needs you.** A preview glows orange while Claude is working
   and green when it is waiting for you, and says how many subagents the
   session still has running. Cmd+J jumps to the session that has waited
