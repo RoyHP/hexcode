@@ -13,6 +13,10 @@ use anyhow::Result;
 use glam::{Vec2, Vec3};
 
 mod drift;
+mod eve;
+mod runners;
+mod strand;
+mod visits;
 
 use crate::{
     billing::{self, Billed, Guard, Leave, Ledger, Sent},
@@ -466,9 +470,10 @@ struct Slot {
     regroup: bool,
     /// A status-line update has come from it since it was opened here.
     reported: bool,
-    /// What its reports have said of how large its auto-compact window
-    /// is: the cap said beside the context meter.
-    gauge: cap::Gauge,
+    /// What is known of how large its auto-compact window is, from what
+    /// it is set to and from what its reports have said: the cap said
+    /// beside the context meter.
+    meter: cap::Meter,
     /// It is being started again with other options: its program has been
     /// asked to stop, and the session that takes its place waits for that.
     restart: Option<Restart>,
@@ -573,7 +578,7 @@ impl Slot {
         if !self.is_claude() {
             return None;
         }
-        self.gauge.cap(cap::asked_in(self.args()))
+        self.meter.cap(cap::asked_in(self.args()))
     }
 
     /// What the session is in the middle of, that starting it again
@@ -747,7 +752,20 @@ impl Slot {
             changed = true;
         }
         changed |= status.name != self.status.name || status.dir != self.status.dir;
-        self.gauge.take(status.share, status.tokens, status.window);
+        let asked = cap::asked_in(self.args());
+        let doubt = self.meter.take(
+            at,
+            status.share,
+            status.tokens,
+            status.window,
+            status.told,
+            asked,
+        );
+        if let Some(doubt) = doubt {
+            // Said once, when it is found: the label goes by the reports
+            // from here on, and this is why.
+            log::warn!("session {}: {}", self.session.id, doubt.words());
+        }
         self.status = status.clone();
         self.reported = true;
         // Leave to type into it stands only while it stays billed as it
@@ -2084,8 +2102,19 @@ pub struct Workspace {
     /// The present the sleigh has let go, if there is one, and what it is
     /// drawn with.
     gift: PresentView,
+    /// What day it is (on Christmas Eve the sleigh comes every five
+    /// minutes and its first reindeer's nose glows).
+    eve: eve::Eve,
     /// The snow that has settled, and the plow that clears it.
     settling: drift::Settling,
+    /// The string lights along the top, and whether the Dock icon wears
+    /// its hat.
+    strand: strand::Strand,
+    /// The bird that comes to sit on a window's edge and the elf that
+    /// peeks from behind one, and their pictures.
+    perches: visits::Perches,
+    /// What crosses the bottom of the window now and then.
+    runners: runners::Visitors,
     /// The small pixel creature above the stack, while it is turned on.
     pet: Option<PetView>,
     /// What the pointer is over, for showing and clicking buttons.
@@ -3268,6 +3297,8 @@ impl Workspace {
         // which fix the pet's seed, the same every time.
         let weather = options.pet_seed.unwrap_or_else(snow::seed);
         let santa = options.sleigh();
+        let eve = eve::Eve::new(options.sleigh_by_clock);
+        let runners = runners::Visitors::new(options.sleigh_by_clock);
         Ok(Self {
             gpu,
             term,
@@ -3310,7 +3341,11 @@ impl Workspace {
             santa,
             santa_view: None,
             gift: PresentView::default(),
+            eve,
             settling: Default::default(),
+            strand: Default::default(),
+            perches: Default::default(),
+            runners,
             pet: None,
             hover: Hover::None,
             mouse_inside: false,
@@ -3409,7 +3444,7 @@ impl Workspace {
                 env: Vec::new(),
             },
             Launch::Claude { cwd, args } => {
-                let settings = self.hooks.settings_file(id)?;
+                let settings = self.hooks.settings_file(id, args)?;
                 let settings = settings.to_string_lossy().into_owned();
                 let claude = self
                     .options
@@ -3657,7 +3692,7 @@ impl Workspace {
             project,
             regroup: false,
             reported: false,
-            gauge: cap::Gauge::default(),
+            meter: cap::Meter::default(),
             restart: None,
             restarted: None,
             unrestarted: None,
@@ -6560,13 +6595,25 @@ impl Workspace {
         )
     }
 
+    /// Whether a winter visitor may set out now: the sleigh is not in the
+    /// air, the plow is not driving, and no other visitor is busy. (A bird
+    /// sitting on a window's edge is not busy; see `perch::Perching`.)
+    fn winter_stage_clear(&self) -> bool {
+        let now = Instant::now();
+        self.santa.look(now, self.viewport, self.scale).is_none()
+            && !self.settling.plowing()
+            && !self.perches.busy(now)
+            && !self.runners.busy()
+    }
+
     /// Let the sleigh's time pass, and have its picture ready while it is
     /// in the air; returns what it needs next: a frame at once while it
     /// flies, otherwise one at the moment it may next set out, and nothing
     /// at all while the window cannot be seen or it does not snow.
     fn tend_santa(&mut self, now: Instant) -> santa::Next {
         let grounded = self.santa_grounded();
-        let wall = grounded.is_none().then(santa::Wall::now).flatten();
+        // (The clock as this frame read it: see `tend_eve`.)
+        let wall = self.eve.wall().filter(|_| grounded.is_none());
         let next = self.santa.tend(now, wall, grounded);
         let Some(look) = self.santa.look(now, self.viewport, self.scale) else {
             // Between flights there is nothing of it.
@@ -6650,6 +6697,13 @@ impl Workspace {
     /// what it is: a session's title, the tag under the focused window,
     /// or anything else.
     fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
+        self.gift.surveys.set(self.gift.surveys.get() + 1);
+        self.window_ground(tiles)
+    }
+
+    /// The window as `present_survey` finds it, for whatever else needs to
+    /// know (see `visits`).
+    fn window_ground(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
         let title = |tile: &TileGpu| {
             let mut titles = self
                 .slots
@@ -6684,7 +6738,6 @@ impl Workspace {
             })
             .collect();
         let sessions = self.slots.iter().map(|slot| slot.session.id).collect();
-        self.gift.surveys.set(self.gift.surveys.get() + 1);
         present_ground(
             self.viewport,
             self.scale,
@@ -7141,11 +7194,18 @@ impl Workspace {
         if let Some(at) = self.tend_pet(now) {
             sooner(at);
         }
+        // (The day first: it tells the sleigh how often it comes.)
+        if let Some(at) = self.tend_eve(now) {
+            sooner(at);
+        }
         heed_sleigh(self.tend_santa(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_present(now), &mut animating, &mut sooner);
         if let Some(at) = self.tend_drift(now) {
             sooner(at);
         }
+        self.tend_lights();
+        heed_sleigh(self.tend_perch(now), &mut animating, &mut sooner);
+        heed_sleigh(self.tend_runners(now), &mut animating, &mut sooner);
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -7584,16 +7644,28 @@ impl Workspace {
         // over an open panel too, just under the sleigh.
         let (ground, present) = self.present_seen(now, &tiles);
         let (resting, over) = present_layers(self.present_tile(present));
+        // The elf peeks out from behind the windows, with the snow; a bird
+        // sits in front of them, with what has settled.
+        let perched = self.perch_seen(now, &tiles, present);
+        let (bird, elf) = self.perch_tiles(&perched);
         // The snow is behind everything, and the sleigh flies over
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
         let settled = self.settled_over(&tiles);
+        let settled = [settled, self.runner_tiles(now, &tiles)].concat();
         let tiles = frame_layers(
-            self.snow_behind(&tiles),
+            elf.into_iter()
+                .chain(self.snow_behind(&tiles))
+                .chain(self.strung_lights(now, &tiles, &mut sooner))
+                .collect(),
             tiles,
-            settled,
+            settled.into_iter().chain(bird).collect(),
             resting,
-            self.launcher_tiles().into_iter().flatten().chain(over),
+            self.launcher_tiles()
+                .into_iter()
+                .flatten()
+                .chain(over)
+                .chain(self.nose_glow(now)),
             self.santa_tile(now),
         );
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
@@ -7609,6 +7681,7 @@ impl Workspace {
         self.gpu.queue.submit([encoder.finish()]);
         (self.gift.ground, self.gift.look) = (ground, present);
         self.gift.survey = false;
+        self.perch_saw(perched);
 
         if pulsing && !animating {
             sooner(
@@ -7750,7 +7823,7 @@ impl Workspace {
         let look = view.life.look();
         // Its time stands still while the window cannot be seen or a panel
         // is open: nothing it said then is left lying over the window.
-        if !self.window_visible || self.panel_open() {
+        if !self.window_visible || self.panel_open() || self.pet_out() {
             return None;
         }
         let (text, shown) = look.bubble?;
@@ -7770,7 +7843,7 @@ impl Workspace {
     /// space around it) or its bubble.
     fn pet_at(&self, point: Vec2) -> Option<Hover> {
         let view = self.pet.as_ref()?;
-        let place = self.pet_place()?;
+        let place = self.pet_place().filter(|_| !self.pet_out())?;
         if let Some((_, at, size, shown)) = self.pet_bubble()
             && shown > 0.2
             && point.cmpge(at).all()
@@ -7920,9 +7993,11 @@ impl Workspace {
             .filter(|_| self.window_visible && !self.panel_open())
             .map(|place| self.pet_room(&place));
         let skin = self.pet_skin();
+        let snow = self.pet_snow();
         let view = self.pet.as_mut()?;
         view.life.set_skin(skin);
         view.life.observe(world, calendar);
+        view.life.weather(snow);
         view.life.tick(now, room)
     }
 
@@ -8021,6 +8096,9 @@ impl Workspace {
         let (Some(view), Some(place)) = (&self.pet, self.pet_place()) else {
             return;
         };
+        if self.pet_out() {
+            return;
+        }
         let look = view.life.look();
         let size = Vec2::splat(place.size);
         let corner = Vec2::new(place.left + look.x as f32 * place.pixel, place.top);
@@ -8078,12 +8156,22 @@ impl Workspace {
     }
 
     /// For tests: `CLIP` plays one of the pet's clips now, `say:TEXT` has
-    /// it say something, and `click` clicks it where it is drawn.
+    /// it say something, `winter[:N|:KIND|:longest]` has it say one of its
+    /// winter lines, and `click` clicks it where it is drawn.
     pub fn pet_command(&mut self, command: &str) -> Result<()> {
         let place = self.pet_place();
         let Some(view) = &mut self.pet else {
             anyhow::bail!("the pet is turned off");
         };
+        if let Some(which) = (command == "winter")
+            .then_some("")
+            .or_else(|| command.strip_prefix("winter:"))
+        {
+            view.life
+                .say_winter(which)
+                .map_err(|why| anyhow::anyhow!("pet:{command}: {why}"))?;
+            return Ok(());
+        }
         if let Some(text) = command.strip_prefix("say:") {
             view.life.show(text);
             return Ok(());
@@ -8125,6 +8213,10 @@ impl Workspace {
     /// The window has come into sight, or gone out of it.
     pub fn set_window_visible(&mut self, visible: bool) {
         self.window_visible = visible;
+        if !visible {
+            // Unseen, no frame comes to send them off: they go now.
+            self.perch_unseen();
+        }
     }
 
     pub fn set_window_focused(&mut self, focused: bool) {
@@ -9504,6 +9596,8 @@ impl Workspace {
         self.mouse_inside = true;
         // Someone is about: a pet that was asleep wakes, to be drawn so.
         let woke = self.pet_input();
+        // (A bird sitting near is startled, and flies: a frame for that.)
+        let woke = woke | self.perch_noticed();
         if self.panel_open() {
             let cell = self.launcher_cell(self.mouse);
             let changed = self.panel_hover(cell);
@@ -11458,6 +11552,11 @@ impl Workspace {
                 }
                 line
             }))
+            // What the pet says of the winter, while it snows.
+            .chain(
+                (self.pet.as_ref().filter(|_| self.snowing()))
+                    .map(|view| view.life.describe_winter()),
+            )
             // The snow, while it snows: the weather, and how many flakes.
             .chain(
                 self.snowing()
@@ -11467,11 +11566,13 @@ impl Workspace {
             // not fly.
             .chain(std::iter::once(self.santa.describe(
                 Instant::now(),
-                santa::Wall::now(),
+                self.sleigh_wall(),
                 self.santa_grounded(),
                 self.viewport,
                 self.scale,
             )))
+            // What day it is, and what follows from it.
+            .chain(std::iter::once(self.describe_day()))
             // The present: whether there is one, where, and what it is
             // doing; and how many frames so far have looked the window
             // over for it, which none does that has no present to place.
@@ -11489,6 +11590,12 @@ impl Workspace {
             )))
             // What has settled, and the plow.
             .chain(self.describe_drift())
+            // The string lights: where they hang and how each bulb looks.
+            .chain(std::iter::once(self.lights_line()))
+            // The bird and the elf: where they are, or when one is due.
+            .chain(std::iter::once(self.describe_perch()))
+            // What crosses the bottom now and then.
+            .chain(std::iter::once(self.describe_runners()))
             .chain(self.describe_usage())
             .chain(self.pointer_link().map(|link| {
                 let cells: Vec<String> = link
@@ -12070,9 +12177,10 @@ impl Workspace {
     }
 
     /// For tests: of each Claude session, the cap said beside its context
-    /// meter and what that was worked out from, the conversation it would
-    /// come back to, and whether it is being started again; then the
-    /// session-options panel, if it is open. (What each session was
+    /// meter, what that rests on (where the window is set, or that it is
+    /// worked out) and what its reports have said, the conversation it
+    /// would come back to, and whether it is being started again; then
+    /// the session-options panel, if it is open. (What each session was
     /// started with is on its own line, as `launch`.)
     fn describe_session_options(&self) -> Vec<String> {
         let mut lines: Vec<String> = self
@@ -12081,13 +12189,14 @@ impl Workspace {
             .filter(|slot| slot.is_claude())
             .map(|slot| {
                 format!(
-                    "session {}: context={} cap={} ({}) conversation={}{}{}{}",
+                    "session {}: context={} cap={} ({}) reports={} conversation={}{}{}{}",
                     slot.session.id,
                     slot.status
                         .context
                         .map_or("none".to_owned(), |used| format!("{used}%")),
                     slot.cap().map_or("unknown".to_owned(), cap::Cap::words),
-                    slot.gauge.describe(),
+                    slot.meter.grounds(cap::asked_in(slot.args())),
+                    slot.meter.describe(),
                     slot.claude_session.as_deref().unwrap_or("none"),
                     if slot.resumable {
                         ""

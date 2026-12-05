@@ -1,0 +1,404 @@
+//! What crosses the bottom of the window now and then (see `runners`), as
+//! the window keeps and draws it: the visit under way, and a picture for
+//! each frame of each figure in it, made once for the visit the first
+//! time it is shown and kept until the visit is over. The figures stand on
+//! the bank along the bottom as the last frame drew it, in front of it and
+//! of the tag under the window, and are drawn with the settled snow: over
+//! the windows' shadows and under a panel that is open.
+//!
+//! Nothing here asks for a frame but a visit under way, and that only
+//! while something in it moves; between visits, one wake-up at the moment
+//! the next is due.
+
+use super::*;
+use crate::runners::{self, Cue, Figure, Kind, Shape};
+
+/// What a `runner:` step of a test asks for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Order {
+    /// Set one out now, by a seed.
+    Go(Kind, u64),
+    /// Keep the one under way so far through, for a picture.
+    At(f32),
+    Off,
+    /// Say when the next is due, or have it due so many seconds from now.
+    Due(Option<f64>),
+}
+
+/// Read a `runner:` step. Anything after what it takes is a mistake, and
+/// said to be.
+fn order(command: &str) -> Result<Order> {
+    let usage =
+        || anyhow::anyhow!("runner:reindeer|penguins|chase[:SEED]|at:FRACTION|off|due[:SECONDS]");
+    let mut parts = command.split(':');
+    let first = parts.next().unwrap_or_default();
+    let order = match first {
+        "at" => Order::At(drift::held_at(parts.next().ok_or_else(usage)?)?),
+        "off" => Order::Off,
+        "due" => {
+            let secs: Option<f64> = parts.next().map(str::parse).transpose()?;
+            if secs.is_some_and(|secs| !(secs.is_finite() && secs >= 0.0)) {
+                anyhow::bail!("runner:{command}: SECONDS is how long until the next comes, from 0");
+            }
+            Order::Due(secs)
+        }
+        name => {
+            let kind = Kind::named(name).ok_or_else(usage)?;
+            let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
+            Order::Go(kind, seed)
+        }
+    };
+    match parts.next() {
+        Some(_) => Err(usage()),
+        None => Ok(order),
+    }
+}
+
+/// One frame of one figure, as a picture: which, and its tile.
+struct Picture {
+    of: (Shape, usize, bool),
+    sprite: TileGpu,
+    /// (Kept for as long as the tile draws from it.)
+    _pixels: wgpu::Texture,
+}
+
+/// The visits, and the pictures of the one under way.
+pub(super) struct Visitors {
+    runners: runners::Runners,
+    pictures: Vec<Picture>,
+}
+
+impl Visitors {
+    pub(super) fn new(hourly: bool) -> Self {
+        Self {
+            runners: runners::Runners::new(runners::SEED, hourly),
+            pictures: Vec::new(),
+        }
+    }
+
+    /// Whether a visit is under way.
+    pub(super) fn busy(&self) -> bool {
+        self.runners.busy()
+    }
+
+    fn picture(&self, figure: &Figure) -> Option<&Picture> {
+        let of = (figure.shape, figure.frame, figure.mirrored);
+        self.pictures.iter().find(|picture| picture.of == of)
+    }
+}
+
+/// Whether a figure where it is would be drawn over any of what stands in
+/// the window.
+fn in_the_way(left: f32, top: f32, size: Vec2, there: &[snow::Patch]) -> bool {
+    there.iter().any(|patch| {
+        patch.from.0 < left + size.x
+            && patch.to.0 > left
+            && patch.from.1 < top + size.y
+            && patch.to.1 > top
+    })
+}
+
+/// The part of the window a tile is drawn in (as the settled snow has it):
+/// none if nothing of it is drawn.
+fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
+    if p.opacity <= 0.0 {
+        return None;
+    }
+    let (from, to) = if p.center.z == 0.0 {
+        let (center, half) = (Vec2::new(p.center.x, p.center.y), p.size / 2.0);
+        (center - half, center + half)
+    } else {
+        let corners = Scene::corners(viewport, p);
+        let first = (corners[0], corners[0]);
+        (corners.iter()).fold(first, |(from, to), at| (from.min(*at), to.max(*at)))
+    };
+    let (top, bottom) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+    let (top, bottom) = (from.y.max(top), to.y.min(bottom));
+    (to.x > from.x && bottom > top).then_some(snow::Patch {
+        from: (from.x, top),
+        to: (to.x, bottom),
+    })
+}
+
+impl Workspace {
+    /// Why nothing may cross the bottom now, if nothing may: as for the
+    /// sleigh, but a window too small for them is a matter for each visit.
+    fn runners_grounded(&self) -> Option<santa::Grounded> {
+        sleigh_grounded(
+            snow::in_season(),
+            self.options.config.snow,
+            true,
+            self.window_visible,
+        )
+    }
+
+    /// The bottom of the window as a visit has it: the band under the
+    /// sessions' windows (and under the button below the stack, where that
+    /// is lower), the tag under the focused window, and how high the bank
+    /// along the bottom is on the whole.
+    fn runner_band(&self) -> runners::Band {
+        let l = &self.layout;
+        let button = self.new_button_params();
+        let button = button.center.y + button.size.y / 2.0;
+        let windows = l.centers.map(|(_, y)| y + l.tile.1 / 2.0);
+        let lowest = windows.into_iter().fold(button, f32::max);
+        let tag = self.tag_params(PROMPTS_TAG).map(|(_, p)| {
+            let half = p.size.x / 2.0;
+            (p.center.x - half, p.center.x + half)
+        });
+        runners::Band {
+            viewport: self.viewport,
+            room: self.viewport.1 as f32 - lowest,
+            scale: self.scale,
+            tag,
+            bank: self.bank_under(0.0, self.viewport.0 as f32),
+        }
+    }
+
+    /// Whether the pet is the dog and is out after the gingerbread man:
+    /// then his place is empty.
+    pub(super) fn pet_out(&self) -> bool {
+        self.pet_skin() == pet::Skin::Shepherd && self.runners.runners.dog_out()
+    }
+
+    /// Let the visits' time pass: one may set out, or one under way go on
+    /// or be over; have the pet do what a visit asks of it; and have a
+    /// picture ready of every frame shown now. Returns what the window is
+    /// to do for them next: a frame at once while something moves,
+    /// otherwise one at the moment something will, or the next is due.
+    pub(super) fn tend_runners(&mut self, now: Instant) -> santa::Next {
+        let grounded = self.runners_grounded();
+        let wall = grounded.is_none().then(santa::Wall::now).flatten();
+        // The plow drives through whatever is on its way: a visit it meets
+        // is over.
+        if self.plow_driving() {
+            self.runners.runners.off();
+        }
+        // (The window is only looked over for a visit when there is one
+        // under way or due: the snow draws many frames between visits.)
+        let wanted = grounded.is_none() && self.runners.runners.wanted(wall);
+        let band = wanted.then(|| self.runner_band());
+        let clear = self.winter_stage_clear();
+        let (next, cues) = self.runners.runners.tend(now, wall, grounded, band, clear);
+        let skin = self.pet_skin();
+        if let Some(view) = &mut self.pet {
+            for cue in cues {
+                match (cue, skin) {
+                    (Cue::Reindeer, _) => {
+                        view.life.remark(pet::When::Reindeer, "look");
+                    }
+                    (Cue::Chase, pet::Skin::Pixel) => {
+                        view.life.remark(pet::When::Chase, "look");
+                    }
+                    // He is off: what he was saying goes with him.
+                    (Cue::Off, pet::Skin::Shepherd) => view.life.dismiss(),
+                    (Cue::Back, pet::Skin::Shepherd) => {
+                        view.life.remark(pet::When::Chase, "hop");
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let Some(look) = self.runners.runners.look(now) else {
+            self.runners.pictures.clear();
+            return next;
+        };
+        for figure in &look.figures {
+            if self.runners.picture(figure).is_some() {
+                continue;
+            }
+            let (width, height) = figure.shape.size();
+            let (sprite, pixels) = self
+                .scene
+                .create_pixels(&self.gpu, width as u32, height as u32);
+            let rgba = runners::picture(figure.shape, figure.frame, figure.mirrored);
+            Scene::write_pixels(&self.gpu, &pixels, &rgba);
+            self.runners.pictures.push(Picture {
+                of: (figure.shape, figure.frame, figure.mirrored),
+                sprite,
+                _pixels: pixels,
+            });
+        }
+        next
+    }
+
+    /// Where each figure of the visit under way stands: its top-left
+    /// corner and size, in physical pixels; on the bank as the last frame
+    /// drew it, under the figure's middle.
+    fn runner_places(&self, now: Instant) -> Vec<(Figure, Vec2, Vec2)> {
+        let Some(look) = self.runners.runners.look(now) else {
+            return Vec::new();
+        };
+        let room = self.runner_band().room;
+        let pixel = look.pixel as f32;
+        let mut places = Vec::new();
+        for figure in look.figures {
+            let (wide, high) = figure.shape.size();
+            let size = Vec2::new(wide as f32, high as f32) * pixel;
+            let bank = self.bank_under(figure.x + size.x * 0.2, figure.x + size.x * 0.8);
+            // The snow a penguin throws up is only where there is snow.
+            if figure.shape == Shape::Spray && bank < pixel {
+                continue;
+            }
+            let lift = runners::lift(bank, room, high, look.pixel);
+            let top = self.viewport.1 as f32 - lift - size.y;
+            places.push((figure, Vec2::new(figure.x, top), size));
+        }
+        places
+    }
+
+    /// The figures of the visit under way, to draw with the settled snow,
+    /// in front of it. Each is left out of a frame in which something in
+    /// the window is where it would be, but for the tag under the window,
+    /// which it passes in front of.
+    pub(super) fn runner_tiles<'a>(
+        &'a self,
+        now: Instant,
+        tiles: &[(&'a TileGpu, TileParams)],
+    ) -> Vec<(&'a TileGpu, TileParams)> {
+        if !self.runners.busy() {
+            return Vec::new();
+        }
+        let tag = self.tags[PROMPTS_TAG].as_ref().map(|tag| &tag.tile);
+        let passed = |tile: &TileGpu| tag.is_some_and(|tag| std::ptr::eq(tile, tag));
+        let fixed: Vec<snow::Patch> = tiles
+            .iter()
+            .filter(|(tile, _)| !passed(tile))
+            .filter_map(|(_, p)| stands(self.viewport, p))
+            .collect();
+        self.runner_places(now)
+            .into_iter()
+            .filter(|(_, at, size)| !in_the_way(at.x, at.y, *size, &fixed))
+            .filter_map(|(figure, at, size)| {
+                let picture = self.runners.picture(&figure)?;
+                let center = at + size / 2.0;
+                Some((&picture.sprite, TileParams::plain(center.extend(0.0), size)))
+            })
+            .collect()
+    }
+
+    /// For tests: `reindeer`, `penguins` or `chase` sets one out now
+    /// (`:SEED` after it gives which way it goes and the rest of what a
+    /// seed gives), `at:FRACTION` keeps the one under way that far through
+    /// for a picture (0 is when it sets out, 1 when it is over), and `off`
+    /// puts it away. `due` says when the next is due by the clock, and
+    /// `due:SECONDS` has them come by the clock from now on, as in the
+    /// app, the next that many seconds from now. Where nothing can come
+    /// (it is not the season, the snow is off, the window cannot be seen,
+    /// there is no room under the windows) a visit asked for says so.
+    /// Returns what there is to say.
+    pub fn runner_command(&mut self, command: &str) -> Result<Option<String>> {
+        let now = Instant::now();
+        let held = match order(command)? {
+            Order::Off => {
+                self.runners.runners.off();
+                return Ok(None);
+            }
+            Order::At(along) => {
+                if !self.runners.runners.hold(along) {
+                    anyhow::bail!("runner:{command}: nothing is crossing to be kept");
+                }
+                return Ok(None);
+            }
+            Order::Due(secs) => {
+                let wall = santa::Wall::now()
+                    .ok_or_else(|| anyhow::anyhow!("this Mac's clock cannot be read"))?;
+                if let Some(secs) = secs {
+                    self.runners.runners.due_in(wall, secs);
+                }
+                let line = match self.runners.runners.next(Some(wall)) {
+                    Some((wait, kind)) => {
+                        format!("runner: next is the {} in {wait:.0}s", kind.name())
+                    }
+                    None => "runner: none come by the clock (runner:due:SECONDS has them come)"
+                        .to_owned(),
+                };
+                return Ok(Some(line));
+            }
+            Order::Go(kind, seed) => (kind, seed),
+        };
+        let (kind, seed) = held;
+        if let Some(grounded) = self.runners_grounded() {
+            anyhow::bail!(
+                "runner:{command}: nothing can cross: {} (they come in November, December and January, HEXCODE_MONTH in a development build, with Snow on, in a window that can be seen)",
+                grounded.why()
+            );
+        }
+        let band = self.runner_band();
+        if !self.runners.runners.start(now, kind, seed, &band, None) {
+            anyhow::bail!(
+                "runner:{command}: the {} cannot come: the band under the windows is {:.1} points high and it needs {:.1}",
+                kind.name(),
+                band.room / band.scale,
+                band.needs(kind) / band.scale,
+            );
+        }
+        Ok(None)
+    }
+
+    /// What is crossing the bottom of the window and where, when the next
+    /// is due, or why none comes, in a line, for diagnostics.
+    pub(super) fn describe_runners(&self) -> String {
+        let now = Instant::now();
+        let lift = self
+            .runner_places(now)
+            .into_iter()
+            .find(|(figure, ..)| figure.shape != Shape::Spray)
+            .map(|(_, at, size)| self.viewport.1 as f32 - at.y - size.y);
+        let mut line = self.runners.runners.describe(
+            now,
+            santa::Wall::now(),
+            self.runners_grounded(),
+            self.scale,
+            lift,
+        );
+        if self.pet_out() {
+            line.push_str("; the pet's place is empty");
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_runner_step_is_read_whole_or_not_at_all() {
+        assert_eq!(order("reindeer").unwrap(), Order::Go(Kind::Reindeer, 1));
+        assert_eq!(order("penguins:7").unwrap(), Order::Go(Kind::Penguins, 7));
+        assert_eq!(order("chase:3").unwrap(), Order::Go(Kind::Chase, 3));
+        assert_eq!(order("at:0.4").unwrap(), Order::At(0.4));
+        assert_eq!(order("off").unwrap(), Order::Off);
+        assert_eq!(order("due").unwrap(), Order::Due(None));
+        assert_eq!(order("due:5").unwrap(), Order::Due(Some(5.0)));
+        for wrong in [
+            "",
+            "sleigh",
+            "reindeer:x",
+            "reindeer:1:2",
+            "at",
+            "at:inf",
+            "at:NaN",
+            "off:1",
+            "due:-1",
+            "due:x",
+            "due:1:2",
+        ] {
+            assert!(order(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_figure_is_in_the_way_only_of_what_it_overlaps() {
+        let patch = snow::Patch {
+            from: (100.0, 100.0),
+            to: (200.0, 150.0),
+        };
+        let size = Vec2::new(40.0, 20.0);
+        assert!(in_the_way(150.0, 140.0, size, &[patch]));
+        assert!(!in_the_way(200.0, 140.0, size, &[patch]));
+        assert!(!in_the_way(150.0, 150.0, size, &[patch]));
+        assert!(!in_the_way(150.0, 140.0, size, &[]));
+    }
+}

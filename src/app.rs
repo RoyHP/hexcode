@@ -593,6 +593,8 @@ impl State {
         let view = frame.texture.create_view(&Default::default());
         let info = self.workspace.render(&view)?;
         self.workspace.gpu().queue.present(frame);
+        // The Dock icon wears a hat while it snows, as the frame found.
+        crate::dock::wear(self.workspace.dock_hat());
         self.deadline = info.deadline;
         if info.animating {
             self.window.request_redraw();

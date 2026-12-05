@@ -14,7 +14,7 @@
 //! here. So there is no second file to build or lose, and the agent a
 //! session starts under is the build of the app that started it.
 
-use crate::{dirs, history, protocol};
+use crate::{dirs, history, protocol, window};
 
 use std::{
     collections::VecDeque,
@@ -182,7 +182,10 @@ pub fn main() {
         }
         Some("statusline") => {
             let socket = args.get(1).cloned().unwrap_or_default();
-            protocol::run_status_line(|slim| send_to_daemon(&socket, slim));
+            // And after it, what the session's arguments have to say of
+            // its auto-compact window, where they say anything.
+            let passed = window::passed_from(args.get(2).map(String::as_str));
+            protocol::run_status_line(&passed, |slim| send_to_daemon(&socket, slim));
             0
         }
         // Asked by a session's `pbcopy` before it hands this build what is
@@ -1023,7 +1026,10 @@ fn build_command(id: &str, state: &Path, spec: &RemoteSpec) -> io::Result<Comman
         };
         fs::write(
             &settings,
-            protocol::hook_settings(&helper("hook"), &helper("statusline")),
+            protocol::hook_settings(
+                &helper("hook"),
+                &protocol::status_command(helper("statusline"), &spec.args),
+            ),
         )?;
         // An interactive login shell finds claude however it is installed:
         // on the PATH, as an alias, or wrapped in a shell function.

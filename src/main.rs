@@ -6,7 +6,9 @@ mod billing;
 mod browser;
 mod cap;
 mod config;
+mod days;
 mod dirs;
+mod dock;
 mod font;
 mod gpu;
 mod headless;
@@ -14,14 +16,17 @@ mod history;
 mod hooks;
 mod keymap;
 mod launcher;
+mod lights;
 mod links;
 mod machines;
 mod notify;
+mod perch;
 mod pet;
 mod picker;
 mod protocol;
 mod pty;
 mod remote;
+mod runners;
 mod santa;
 mod search;
 mod session;
@@ -33,6 +38,7 @@ mod stage;
 mod state;
 mod update;
 mod usage;
+mod window;
 mod workspace;
 
 use std::path::{Path, PathBuf};
@@ -114,22 +120,42 @@ Testing (no window):
                        scroll:X,Y,POINTS | wheel:X,Y,NOTCHES |
                        activate:ID | hook:ID:EVENT[:DETAIL] | age:ID:SECS |
                        limits:ID:WINDOW=PERCENT[@SECS_TO_RESET],...[:SECS_AGO] |
-                       status:ID:FIELD=VALUE,... |
+                       status:ID:FIELD=VALUE,... (a field may be
+                       autocompact=exact:TOKENS:PLACE[:model] | off:PLACE |
+                       tuned | unknown:PLACE, what the window is found
+                       set to and where: env, flag, managed, local,
+                       project, user or global) |
                        options:open[:ID] | options:set:NAME=VALUE,... |
                        options:go |
                        shot:FILE | texture:FILE | record:FILE:MS | dump |
                        pet:CLIP | pet:say:TEXT | pet:click | sh:COMMAND |
+                       pet:winter[:N|:longest|:KIND] (KIND: any, starting,
+                       light, heavy, storm, easing, deep, evening, dark,
+                       november, december, january) |
                        snow:seed:N | snow:at:SECS |
                        snow:light|usual|heavy|building|storm|easing |
                        santa:fly[:SEED] | santa:at:FRACTION[:SEED] | santa:off |
                        santa:clock:SEED (one flight in three lets a
                        present go, as in the app) |
+                       day:eve | day:ordinary | day:clock:MM-DD:HH:MM:SS
+                       (on the Eve, in season, the sleigh comes every five
+                       minutes and its first reindeer's nose glows;
+                       HEXCODE_DAY=12-24 in a development build) |
                        present:fly[:SEED[:DESIGN[:ALONG]]] |
                        present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
                        present:rest[:ID|bottom|at:X,Y[:DESIGN]] |
                        present:open[:MS] | present:age:SECS | present:off |
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
+                       lights:on|off|auto | lights:at:SECS | lights:flicker[:N] |
+                       dock:icon:PATH (the Dock icon with its hat, as PNG) |
+                       perch:bird[:SEED] | perch:robin[:SEED] |
+                       perch:cardinal[:SEED] |
+                       perch:elf[:SEED[:left|right|top]] | perch:at:FRACTION |
+                       perch:off | perch:due[:SECS] (move:X,Y near a sitting
+                       bird sends it off) |
+                       runner:reindeer|penguins|chase[:SEED] |
+                       runner:at:FRACTION | runner:off | runner:due[:SECS] |
                        frames:MS | window:unfocused|focused|hidden|shown |
                        drop:X,Y:PATH[|PATH...]
 ";
@@ -158,7 +184,8 @@ fn main() -> Result<()> {
             if mode == "hook" {
                 hooks::run_helper(Path::new(socket), session);
             } else {
-                hooks::run_status_helper(Path::new(socket), session);
+                let passed = args.get(3).map(String::as_str);
+                hooks::run_status_helper(Path::new(socket), session, passed);
             }
         }
         return Ok(());

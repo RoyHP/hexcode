@@ -8,14 +8,17 @@
 //! not there for has no flight: none is made up later, and one cut short
 //! (the window covered, the Mac put to sleep) is over.
 //!
-//! On some flights it lets a present go on its way: see `present`.
+//! On some flights it lets a present go on its way: see `present`. On
+//! Christmas Eve it comes every five minutes: see `eve`.
 
 mod art;
+mod eve;
 pub mod present;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use art::{HEIGHT, WIDTH};
+pub use eve::{Span, halo};
 
 /// How long it takes from wholly out of sight on the left to wholly out of
 /// sight on the right.
@@ -325,6 +328,8 @@ struct Flight {
     held: Option<f32>,
     /// The present it has still to let go, if it has one.
     drop: Option<present::Drop>,
+    /// Whether it set out on Christmas Eve: then its nose glows.
+    eve: bool,
 }
 
 impl Flight {
@@ -398,6 +403,9 @@ pub struct Santa {
     /// The moment of the last flight by the clock, in seconds since 1970:
     /// a moment has one flight, and an earlier one none after it.
     flown: Option<f64>,
+    /// Which hours of the clock are Christmas Eve's, when it comes every
+    /// five minutes: none on any other day (see `eve`).
+    eve: Option<eve::Span>,
 }
 
 impl Santa {
@@ -407,6 +415,7 @@ impl Santa {
             hourly,
             flight: None,
             flown: None,
+            eve: None,
         }
     }
 
@@ -414,14 +423,20 @@ impl Santa {
     /// the last second or two and has not had its flight; otherwise how
     /// long until the next, in this hour or at the first of the one after.
     fn due(&self, wall: Wall) -> Due {
-        let moments = Moments::of(self.seed, wall.hour);
         let unflown = |at: f64| self.flown.is_none_or(|flown| wall.hour as f64 + at > flown);
         let now = |(_, at): &(usize, f64)| (0.0..LATE).contains(&(wall.into - at)) && unflown(*at);
-        if let Some((which, at)) = moments.each().find(now) {
+        if let Some((which, at)) = self.flights(wall.hour).find(now) {
             return Due::Now { which, at };
         }
-        let after = Moments::of(self.seed, wall.hour + 3600).first + 3600.0;
-        let next = moments.each().map(|(_, at)| at).find(|at| *at > wall.into);
+        let after = self
+            .flights(wall.hour + 3600)
+            .next()
+            .map_or(3600.0, |(_, at)| at)
+            + 3600.0;
+        let next = self
+            .flights(wall.hour)
+            .map(|(_, at)| at)
+            .find(|at| *at > wall.into);
         Due::In(next.unwrap_or(after) - wall.into)
     }
 
@@ -451,12 +466,14 @@ impl Santa {
         match self.due(wall) {
             Due::Now { which, at } => {
                 self.flown = Some(wall.hour as f64 + at);
+                let (hour, way) = self.flight_of(wall.hour, which);
                 self.flight = Some(Flight {
-                    way: Way::of(self.seed, wall.hour, which),
+                    way: Way::of(self.seed, hour, way),
                     began: now,
                     looked: (now, Some(wall.secs())),
                     held: None,
-                    drop: present::Drop::of(self.seed, wall.hour, which),
+                    drop: self.drop_of(wall.hour, which),
+                    eve: self.eve.is_some_and(|eve| eve.holds(wall.hour)),
                 });
                 Next::Flying
             }
@@ -477,6 +494,7 @@ impl Santa {
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
+            eve: self.eve.is_some(),
         });
     }
 

@@ -334,6 +334,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                         "context" | "context_size" | "context_tokens" => {
                             report[name] = json!(value.parse::<f64>()?);
                         }
+                        // And what the helper read the window to be set
+                        // to, where the session runs (see
+                        // `window::Word::from_step`).
+                        protocol::WINDOW_SET => {
+                            let word = crate::window::Word::from_step(value)
+                                .ok_or_else(|| anyhow!("status: '{value}' says no window"))?;
+                            report[name] = word.to_json();
+                        }
                         window => {
                             limits.push(json!({ "name": window, "used": value.parse::<f64>()? }));
                         }
@@ -372,7 +380,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 _ => bail!("window:unfocused|focused|hidden|shown"),
             },
             // pet:CLIP plays one of the pet's clips, pet:say:TEXT has it
-            // say something, and pet:click clicks it.
+            // say something, pet:winter has it say a winter line as it
+            // would now (pet:winter:N its Nth, pet:winter:KIND one of that
+            // kind, such as storm, deep or dark, whatever the weather), and
+            // pet:click clicks it.
             "pet" => workspace.pet_command(arg)?,
             // snow:seed:N has the weather of a seed, snow:at:SECONDS puts
             // it where it has snowed that far, and snow:light, usual,
@@ -399,6 +410,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // that seed gives: and as in the app, about one of those
             // flights in three lets a present go.
             "santa" => workspace.santa_command(arg)?,
+            // day:eve has it be Christmas Eve from then on, whatever the
+            // clock says (in season, with Snow on, the sleigh then comes
+            // every five minutes by the clock, santa:clock, and its first
+            // reindeer's nose glows), and day:ordinary an ordinary day.
+            // day:clock:MM-DD:HH:MM:SS has it go by a clock that says that
+            // now and goes on from there, as the app goes by its own (the
+            // sleigh too, with santa:clock).
+            "day" => workspace.day_command(arg)?,
             // present:fly sets the sleigh out with a present to let go on
             // its way, and present:fall:FRACTION keeps one that much of
             // the way through its fall for a picture (`:SEED` after either
@@ -434,6 +453,42 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // the storm now on or just over, if its plow is still to come,
             // and otherwise after the next one.
             "plow" => workspace.plow_command(arg)?,
+            // lights:on hangs the string lights whatever the season and
+            // the snow switch (in a development build), lights:off takes
+            // them down and lights:auto leaves them to those again;
+            // lights:at:SECONDS puts their clock at that moment, and
+            // lights:flicker[:N] has a bulb of the last frame's strand
+            // flicker now (the Nth from the left, from 0; the middle one).
+            "lights" => workspace.lights_command(arg)?,
+            // dock:icon:PATH writes the picture the app gives the Dock
+            // while its icon wears its hat, as a PNG.
+            "dock" => println!("{}", crate::dock::command(arg)?),
+            // perch:bird[:SEED] sends a bird to sit on a window's edge now
+            // (a robin or a cardinal, as the seed has it; perch:robin and
+            // perch:cardinal that one), and perch:elf[:SEED[:left|right|top]]
+            // has the elf peek from behind a window. perch:at:FRACTION keeps
+            // the one sent last at that point of its visit for a picture,
+            // perch:off sends them away, and perch:due[:SECONDS] has them
+            // come by the clock, the next that many seconds from now. They
+            // come to the window as a frame finds it, so one is drawn first.
+            "perch" => {
+                workspace.survey_for_perch();
+                run_for(&mut workspace, Duration::ZERO)?;
+                workspace.perch_command(arg)?;
+            }
+            // runner:reindeer, runner:penguins and runner:chase set one of
+            // the visitors out along the bottom now (`:SEED` after it is
+            // which way it goes, and the rest a seed gives), runner:at:
+            // FRACTION keeps the one under way that far through it for a
+            // picture, and runner:off puts it away. runner:due says when
+            // the next is due by the clock; runner:due:SECONDS has them
+            // come by the clock, as in the app, the next that many seconds
+            // from now. Where none can come the first three are errors.
+            "runner" => {
+                if let Some(line) = workspace.runner_command(arg)? {
+                    println!("{line}");
+                }
+            }
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
                 workspace.mouse_move(x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);

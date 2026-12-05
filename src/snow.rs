@@ -40,7 +40,7 @@ pub const TICK: Duration = Duration::from_millis(100);
 const FAST_TICK: Duration = Duration::from_millis(50);
 /// How fast flakes fall, in points for each second of an ordinary fall:
 /// the slowest and the fastest.
-const SPEED: (f64, f64) = (9.0, 20.0);
+pub(crate) const SPEED: (f64, f64) = (9.0, 20.0);
 /// One flake for this much of the window, in square points: with nothing
 /// in front of it, and in the strip beside a session. That is an ordinary
 /// fall. A very wide window, or strip, has no more of them than so many

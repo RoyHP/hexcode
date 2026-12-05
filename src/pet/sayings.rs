@@ -38,6 +38,16 @@ pub enum When {
     Friday,
     /// A present the sleigh let go has just been opened.
     Present,
+    /// The sleigh is going over on Christmas Eve, when it comes every
+    /// five minutes: said now and then, not every time. True at any hour
+    /// of the day, and of the first flight seen.
+    Eve,
+    /// A reindeer crossing the bottom of the window has stopped to look up
+    /// at it.
+    Reindeer,
+    /// The gingerbread man has run by with the dog after him: Pixel saw
+    /// it, or the dog is back from it.
+    Chase,
 }
 
 /// The pet's name.
@@ -359,6 +369,25 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Present, "*shakes it gently* …pixels, I think."),
     (When::Present, "Somebody up there has good aim."),
     (When::Present, "A present. I didn’t get you anything."),
+    // Eve: the sleigh goes over on Christmas Eve, now and then.
+    (When::Eve, "Christmas Eve! There goes the sleigh."),
+    (When::Eve, "Busy day for the sleigh, this."),
+    (When::Eve, "Look at that nose glow."),
+    (When::Eve, "He comes by every five minutes today."),
+    // Reindeer: one has stopped at the bottom of the window to look up.
+    (When::Reindeer, "A reindeer! Hello, reindeer."),
+    (When::Reindeer, "That nose is very red."),
+    (When::Reindeer, "It looked at me. I looked back."),
+    (When::Reindeer, "Lost? The sleigh went that way."),
+    (When::Reindeer, "Hooves in the snow. Lovely."),
+    (When::Reindeer, "*waves at the reindeer*"),
+    // Chase: the gingerbread man ran by with the dog after him.
+    (When::Chase, "Run, little biscuit, run!"),
+    (When::Chase, "Was that a dog after a cookie?"),
+    (When::Chase, "Nobody catches him. That’s the rule."),
+    (When::Chase, "Crumbs everywhere."),
+    (When::Chase, "I’m not getting involved."),
+    (When::Chase, "*cheers for the gingerbread man*"),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -679,4 +708,23 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Present, "I heard it land. Ears never miss."),
     (When::Present, "Awoo! Presents!"),
     (When::Present, "Fetched from the sky. Good sleigh."),
+    // Eve: the sleigh goes over on Christmas Eve, now and then.
+    (When::Eve, "Sleigh! *ears up* Woof."),
+    (When::Eve, "That red nose. I’d follow it anywhere."),
+    (When::Eve, "Christmas Eve. I’m on sleigh watch."),
+    (When::Eve, "*tail wags at the sky* There he goes."),
+    // Reindeer: one has stopped at the bottom of the window to look up.
+    (When::Reindeer, "Woof! A big dog with branches!"),
+    (When::Reindeer, "*play bow* Wanna play? Wanna play?"),
+    (When::Reindeer, "Red nose. I’d like to sniff that."),
+    (When::Reindeer, "Arf! It looked at me! Friend!"),
+    (When::Reindeer, "I could herd that. Just saying."),
+    (When::Reindeer, "*tail wags at the reindeer*"),
+    // Chase: back from chasing the gingerbread man.
+    (When::Chase, "*pant* He’s fast, for a cookie."),
+    (When::Chase, "Nearly had him. Next time."),
+    (When::Chase, "He went that way. I let him go."),
+    (When::Chase, "*pant pant* Best. Chase. Ever."),
+    (When::Chase, "Smelled like cinnamon. Worth it."),
+    (When::Chase, "I wasn’t going to eat him. Much."),
 ];

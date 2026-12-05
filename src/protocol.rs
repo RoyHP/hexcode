@@ -13,6 +13,8 @@ use std::{
 
 use serde_json::{Value, json};
 
+use crate::window::{Files, Word};
+
 /// Largest payload either side accepts.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 
@@ -65,6 +67,11 @@ const TASKS_READ_MAX: usize = 1024;
 
 /// The name under which a status-line update travels with the hook events.
 pub const STATUS_EVENT: &str = "StatusLine";
+
+/// The field of a status-line update that says what the session's
+/// auto-compact window is set to (see `window`). A helper from before it
+/// was read sends none, and an app from before then reads none.
+pub const WINDOW_SET: &str = "autocompact";
 
 /// The most text a session may put on this Mac's clipboard at once, in
 /// bytes. More than this is not copied at all: part of what was asked for
@@ -339,15 +346,24 @@ pub const HOOK_EVENTS: &[&str] = &[
 ///
 /// `ask` asks Claude Code how it is signed in (see [`signed_in`]), and is
 /// called only when the answer kept from an earlier run has grown old.
-pub fn slim_status(payload: &[u8], ask: impl FnOnce() -> Option<&'static str>) -> Option<String> {
+/// `files` is Claude Code's settings as they bear on the session, and
+/// `told` reads what the session's auto-compact window is set to (see
+/// `window`), given the report as Claude Code made it.
+pub fn slim_status(
+    payload: &[u8],
+    files: &Files,
+    ask: impl FnOnce() -> Option<&'static str>,
+    told: impl FnOnce(&Value) -> Option<Word>,
+) -> Option<String> {
     let full = serde_json::from_slice::<Value>(payload).ok()?;
     let transcript = full.get("transcript_path").and_then(Value::as_str);
     let plan_seen = transcript.map(|t| notes_file("plan", t));
     let known = Known {
         rc: transcript.and_then(|t| remote_control(Path::new(t), &rc_notes(t))),
-        ttl_pinned: ttl_pinned(&full),
+        ttl_pinned: ttl_pinned(files),
         subscribed: plan_seen.as_ref().is_some_and(|seen| seen.exists()),
         auth: transcript.and_then(|t| signed_in(&notes_file("auth", t), epoch_now(), ask)),
+        told: told(&full),
     };
     // Remember a subscription once seen: the usage windows that give it
     // away are not in every report (not after they reset, until the next
@@ -374,6 +390,9 @@ struct Known {
     /// How Claude Code says it is signed in, if it has been asked and has
     /// said.
     auth: Option<SignIn>,
+    /// What the session's auto-compact window is set to, if that could
+    /// be read.
+    told: Option<Word>,
 }
 
 /// Usage windows are reported only to someone signed in with a
@@ -388,7 +407,7 @@ fn has_usage_windows(full: &Value) -> bool {
 
 /// Whether the user has fixed how long the prompt cache lasts (in the
 /// environment or in settings), instead of leaving it to follow the billing.
-fn ttl_pinned(full: &Value) -> bool {
+fn ttl_pinned(files: &Files) -> bool {
     [
         "FORCE_PROMPT_CACHING_5M",
         "CLAUDE_CODE_PROMPT_CACHE_TTL",
@@ -396,8 +415,8 @@ fn ttl_pinned(full: &Value) -> bool {
     ]
     .iter()
     .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
-        || user_settings(full)
-            .iter()
+        || files
+            .own()
             .any(|settings| settings.get("promptCacheTtl").is_some_and(|v| !v.is_null()))
 }
 
@@ -1123,6 +1142,13 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
             slim.insert(name.into(), json!(tokens as u64));
         }
     }
+    // And what that window is set to, where it is set somewhere that
+    // could be read: then it need not be worked out. Only what it comes
+    // to and where it was found; an app from before this was said has no
+    // use for the word and passes over it.
+    if let Some(told) = known.told {
+        slim.insert(WINDOW_SET.into(), told.to_json());
+    }
     // The project the session belongs to: where it was started, or for a
     // session in a worktree, the directory the worktree was made in. As a
     // person would write it, so that it reads the same from any machine.
@@ -1199,9 +1225,14 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
 /// The status-line command the user has set up for themselves, if any: ours
 /// takes its place in the session, so ours runs theirs and shows its output.
 /// Looked up on every run, so a change takes effect at once.
-fn user_status_command(payload: &[u8]) -> Option<String> {
-    let full: Value = serde_json::from_slice(payload).ok()?;
-    user_settings(&full).iter().find_map(|settings| {
+///
+/// `files` is the settings that apply to the session, which are read once
+/// for each report and for everything that goes by them (see
+/// `window::Files`): only plain files of a settings file's size, so that
+/// something else in a settings file's place cannot keep a status line
+/// waiting.
+fn user_status_command(files: &Files) -> Option<String> {
+    files.own().find_map(|settings| {
         let line = settings.get("statusLine")?;
         (line.get("type").and_then(Value::as_str) == Some("command"))
             .then(|| {
@@ -1214,40 +1245,12 @@ fn user_status_command(payload: &[u8]) -> Option<String> {
     })
 }
 
-/// The user's own Claude Code settings that apply to the session a report
-/// came from, most specific first.
-fn user_settings(full: &Value) -> Vec<Value> {
-    let project = full
-        .get("workspace")
-        .and_then(|w| w.get("project_dir"))
-        .and_then(Value::as_str)
-        .map(std::path::PathBuf::from);
-    // The user's own settings: where Claude Code itself looks for them.
-    let home = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".claude"))
-        });
-    // Most specific first, as Claude Code itself resolves settings.
-    let files = [
-        project
-            .as_ref()
-            .map(|p| p.join(".claude/settings.local.json")),
-        project.as_ref().map(|p| p.join(".claude/settings.json")),
-        home.as_ref().map(|h| h.join("settings.json")),
-    ];
-    files
-        .into_iter()
-        .flatten()
-        .filter_map(|file| serde_json::from_slice(&std::fs::read(file).ok()?).ok())
-        .collect()
-}
-
 /// The body of the status-line command installed in each session: pass what
 /// Claude Code reports on to the app with `send`, then print whatever the
-/// user's own status line prints, so theirs still shows.
-pub fn run_status_line(send: impl FnOnce(&str)) {
+/// user's own status line prints, so theirs still shows. `args` is what
+/// the command was told of the session's arguments (see
+/// `window::passed_on`).
+pub fn run_status_line(args: &[String], send: impl FnOnce(&str)) {
     use std::{
         io::{Read, Seek, Write},
         os::unix::{fs::OpenOptionsExt, process::CommandExt},
@@ -1265,10 +1268,15 @@ pub fn run_status_line(send: impl FnOnce(&str)) {
     {
         return;
     }
-    if let Some(slim) = slim_status(&payload, ask_claude) {
+    // Claude Code's settings for this session, read the once.
+    let files = serde_json::from_slice::<Value>(&payload)
+        .map(|full| Files::of(&full))
+        .unwrap_or_default();
+    let told = |full: &Value| crate::window::read(full, &files, args);
+    if let Some(slim) = slim_status(&payload, &files, ask_claude, told) {
         send(&slim);
     }
-    let Some(command) = user_status_command(&payload) else {
+    let Some(command) = user_status_command(&files) else {
         return;
     };
     // Become the user's command rather than run it as a child: Claude Code
@@ -1317,6 +1325,17 @@ pub fn hook_settings(command: &str, status_command: &str) -> String {
         },
     }))
     .unwrap_or_default()
+}
+
+/// A session's status-line command: `command`, and after it what the
+/// command is told of the session's arguments, where any of them bear on
+/// its auto-compact window (see `window::passed_on`). For a session none
+/// of whose do, the command is as it was before anything was told.
+pub fn status_command(command: String, args: &[String]) -> String {
+    match crate::window::passed_on(args) {
+        Some(passed) => format!("{command} {passed}"),
+        None => command,
+    }
 }
 
 /// Quote a string for a POSIX shell.
@@ -1894,6 +1913,12 @@ mod status_tests {
         None
     }
 
+    /// Nor is anything read of how a session's window is set: no test
+    /// may depend on the settings of whoever runs it.
+    fn unread(_: &Value) -> Option<Word> {
+        None
+    }
+
     #[test]
     fn a_status_update_is_reduced_to_what_is_shown() {
         let full = br#"{"session_id":"abc","session_name":"Fix it","transcript_path":"/x",
@@ -1922,8 +1947,10 @@ mod status_tests {
         // Usage windows and an hour's cache: the plan is paying.
         let billed = |extra: &str| -> Value {
             let payload = format!(r#"{{"session_id":"abc"{extra}}}"#);
-            let slim: Value =
-                serde_json::from_str(&slim_status(payload.as_bytes(), unasked).unwrap()).unwrap();
+            let slim: Value = serde_json::from_str(
+                &slim_status(payload.as_bytes(), &Files::default(), unasked, unread).unwrap(),
+            )
+            .unwrap();
             slim["billing"].clone()
         };
         let windows = r#""rate_limits":{"seven_day":{"used_percentage":52}}"#;
@@ -1963,23 +1990,29 @@ mod status_tests {
         // A worktree session is where its worktree is.
         let tree =
             br#"{"workspace":{"project_dir":"/w"},"worktree":{"path":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value = serde_json::from_str(&slim_status(tree, unasked).unwrap()).unwrap();
+        let slim: Value =
+            serde_json::from_str(&slim_status(tree, &Files::default(), unasked, unread).unwrap())
+                .unwrap();
         assert_eq!(slim["dir"], "/w/.claude/worktrees/x");
         assert_eq!(slim["project"], "/w");
         // Started again inside the worktree, it still belongs to the
         // project the worktree was made in.
         let inside = br#"{"workspace":{"project_dir":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value = serde_json::from_str(&slim_status(inside, unasked).unwrap()).unwrap();
+        let slim: Value =
+            serde_json::from_str(&slim_status(inside, &Files::default(), unasked, unread).unwrap())
+                .unwrap();
         assert_eq!(slim["project"], "/w");
         // Early in a session most of it is missing or null.
         let early = br#"{"session_id":"abc","model":{"display_name":"Fable 5.2"},
             "context_window":{"used_percentage":null},"prompt_cache":null}"#;
-        let slim: Value = serde_json::from_str(&slim_status(early, unasked).unwrap()).unwrap();
+        let slim: Value =
+            serde_json::from_str(&slim_status(early, &Files::default(), unasked, unread).unwrap())
+                .unwrap();
         assert_eq!(
             slim,
             json!({ "hook_event_name": "StatusLine", "session_id": "abc", "model": "Fable 5.2" })
         );
-        assert!(slim_status(b"not json", unasked).is_none());
+        assert!(slim_status(b"not json", &Files::default(), unasked, unread).is_none());
     }
 
     #[test]
@@ -2022,6 +2055,89 @@ mod status_tests {
                 "{odd}: {slim}"
             );
         }
+    }
+
+    #[test]
+    fn a_status_update_says_what_the_window_is_set_to_where_that_was_read() {
+        use crate::window::{By, Origin, Place, Told};
+        let report =
+            br#"{"session_id":"abc","model":{"id":"claude-opus-5-5","display_name":"Opus 5.5"},
+            "context_window":{"used_percentage":37,"context_window_size":1000000,
+                "total_input_tokens":185000}}"#;
+        let slim = |told: Option<Word>| -> Value {
+            let known = Known {
+                told,
+                ..Known::default()
+            };
+            serde_json::from_str(&slim_status_at(report, 0, known).unwrap()).unwrap()
+        };
+        // Nothing read (the model is not yet known, say): the update is
+        // as it always was, to the letter.
+        let plain = json!({
+            "hook_event_name": "StatusLine", "session_id": "abc", "model": "Opus 5.5",
+            "context": 37, "context_size": 1_000_000, "context_tokens": 185_000,
+        });
+        assert_eq!(slim(None), plain);
+        // What was read is one more field, and nothing else changes.
+        let origin = Origin {
+            place: Place::Project,
+            by: By::Itself,
+        };
+        for told in [
+            Word::from(Told::Window(500_000, origin)),
+            Told::Off(origin).into(),
+            Told::Tuned(None).into(),
+            Told::Unknown(origin).into(),
+            // For a session started with the flag, what the files hold
+            // without it goes along.
+            Word {
+                told: Told::Window(400_000, Origin::FLAG),
+                unflagged: Some(Told::Window(500_000, origin)),
+            },
+        ] {
+            let mut with = plain.clone();
+            with[WINDOW_SET] = told.to_json();
+            assert_eq!(slim(Some(told)), with);
+            // And the app reads back what the helper read.
+            let event = crate::hooks::HookEvent::from_payload(1, with.to_string().as_bytes());
+            assert_eq!(event.unwrap().status.unwrap().told, Some(told));
+        }
+        // Only what it comes to and where it was found is passed on:
+        // the model's own name, which it was read by, is not.
+        let said = slim(Some(Told::Window(500_000, origin).into())).to_string();
+        assert!(!said.contains("claude-opus-5-5"), "{said}");
+        // The reading is handed the report as Claude Code made it.
+        let handed = std::cell::Cell::new(false);
+        let told = |full: &Value| {
+            handed.set(full["model"]["id"] == "claude-opus-5-5");
+            Some(Told::Tuned(None).into())
+        };
+        let read = slim_status(report, &Files::default(), unasked, told).unwrap();
+        let slim: Value = serde_json::from_str(&read).unwrap();
+        assert!(handed.get());
+        assert_eq!(slim[WINDOW_SET], json!({ "is": "tuned" }));
+    }
+
+    #[test]
+    fn a_status_line_is_told_of_its_sessions_arguments_only_where_they_bear_on_the_window() {
+        let command = || "'/app/hexcode' statusline '/tmp/hooks.sock' 3".to_owned();
+        let args = |list: &[&str]| -> Vec<String> { list.iter().map(|a| (*a).into()).collect() };
+        // As it always was, for a session with nothing of the kind.
+        assert_eq!(status_command(command(), &[]), command());
+        assert_eq!(
+            status_command(command(), &args(&["--model", "opus", "it's"])),
+            command()
+        );
+        // One more word, plain enough for any shell, that reads back as
+        // what was asked.
+        let asked = args(&["--model", "opus", "--autocompact", "400k"]);
+        let told = status_command(command(), &asked);
+        let passed = told.strip_prefix(&format!("{} ", command())).unwrap();
+        assert!(passed.bytes().all(|b| b.is_ascii_hexdigit()), "{told}");
+        assert_eq!(
+            crate::window::passed_from(Some(passed)),
+            args(&["--autocompact", "400k"])
+        );
     }
 
     #[test]

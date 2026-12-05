@@ -27,6 +27,7 @@ use crate::{
     protocol,
     pty::Waker,
     session::SessionId,
+    window::{self, Word},
 };
 
 /// Largest hook payload the helper will read from Claude.
@@ -74,6 +75,11 @@ pub struct StatusInfo {
     pub share: Option<Share>,
     pub window: Option<u64>,
     pub tokens: Option<u64>,
+    /// What the auto-compact window is set to on the session's machine,
+    /// where the helper could read that (see `window`): then it need not
+    /// be worked out. A helper from before it was read says nothing of
+    /// it.
+    pub told: Option<Word>,
     /// Estimated cost so far, in cents.
     pub cost_cents: Option<u64>,
     /// The conversation's name: generated, or set with /rename.
@@ -179,6 +185,7 @@ impl StatusInfo {
             // machine: a figure out of bounds is no figure.
             window: tokens("context_size"),
             tokens: tokens("context_tokens"),
+            told: payload.get(protocol::WINDOW_SET).and_then(Word::from_json),
             cost_cents: number("cost").map(|v| (v.max(0.0) * 100.0).round() as u64),
             name: text("session_name").filter(|n| !n.trim().is_empty()),
             cache_left: number("cache_left")
@@ -313,8 +320,10 @@ impl HookServer {
     }
 
     /// Write the settings file that makes a Claude session report to us,
-    /// and return its path for `claude --settings`.
-    pub fn settings_file(&self, session: SessionId) -> Result<PathBuf> {
+    /// and return its path for `claude --settings`. `args` is what the
+    /// session is started with: its status line is told what of that
+    /// bears on its auto-compact window (see `window::passed_on`).
+    pub fn settings_file(&self, session: SessionId, args: &[String]) -> Result<PathBuf> {
         let exe = std::env::current_exe().context("locate own executable")?;
         let command = |mode: &str| {
             format!(
@@ -326,7 +335,10 @@ impl HookServer {
         let path = self.dir.join(format!("session-{session}.json"));
         fs::write(
             &path,
-            protocol::hook_settings(&command("hook"), &command("statusline")),
+            protocol::hook_settings(
+                &command("hook"),
+                &protocol::status_command(command("statusline"), args),
+            ),
         )
         .context("write hook settings")?;
         Ok(path)
@@ -363,10 +375,11 @@ pub fn run_helper(socket: &Path, session: &str) {
     let _ = stream.write_all(body.as_bytes());
 }
 
-/// Entry point for `hexcode statusline <socket> <session>`: the status-line
-/// command of a local session.
-pub fn run_status_helper(socket: &Path, session: &str) {
-    protocol::run_status_line(|slim| {
+/// Entry point for `hexcode statusline <socket> <session> [<passed>]`:
+/// the status-line command of a local session. `passed` is what it was
+/// told of the session's arguments (see [`protocol::status_command`]).
+pub fn run_status_helper(socket: &Path, session: &str, passed: Option<&str>) {
+    protocol::run_status_line(&window::passed_from(passed), |slim| {
         let Ok(mut stream) = UnixStream::connect(socket) else {
             return;
         };
@@ -518,6 +531,7 @@ mod tests {
                 share: Share::read(5.4),
                 window: None,
                 tokens: None,
+                told: None,
                 cost_cents: Some(41),
                 name: Some("Fix it".into()),
                 cache_left: Some(3000),
@@ -577,6 +591,51 @@ mod tests {
         // not, as it always was, and nothing is worked out from it.
         let over = status(r#","context":140"#);
         assert_eq!((over.context, over.share), (Some(100), None));
+    }
+
+    #[test]
+    fn what_a_sessions_window_is_set_to_is_read_where_it_is_told_and_changes_nothing_else() {
+        use crate::window::{By, Origin, Place, Told};
+        let status = |fields: &str| -> StatusInfo {
+            let msg = format!(r#"{{"hook_event_name":"StatusLine"{fields}}}"#);
+            HookEvent::from_payload(1, msg.as_bytes())
+                .unwrap()
+                .status
+                .unwrap()
+        };
+        let figures =
+            r#","context":37,"context_size":1000000,"context_tokens":185000,"model":"Opus 5.5""#;
+        let told = status(&format!(
+            r#"{figures},"autocompact":{{"is":"exact","tokens":500000,"from":"user","by":"model"}}"#
+        ));
+        let origin = Origin {
+            place: Place::User,
+            by: By::Model,
+        };
+        assert_eq!(told.told, Some(Told::Window(500_000, origin).into()));
+        // A helper from before the telling says nothing of it, and the
+        // session is then as it always was. Everything else in a report
+        // is read the same with the word as without: it is a field of
+        // its own, which an app from before it never looks for.
+        let old = status(figures);
+        assert_eq!(old.told, None);
+        assert_eq!(StatusInfo { told: None, ..told }, old);
+        // A word that is not one (from a newer helper, or from nowhere)
+        // is no word, and costs the report nothing else.
+        for odd in [
+            "500000",
+            r#""500k""#,
+            "null",
+            "[]",
+            "{}",
+            r#"{"is":"exact","tokens":500000}"#,
+            r#"{"is":"exact","tokens":1e300,"from":"user"}"#,
+            r#"{"is":"exact","tokens":500000,"from":"the moon"}"#,
+            r#"{"is":"measured","tokens":500000,"from":"user"}"#,
+        ] {
+            let read = status(&format!(r#"{figures},"autocompact":{odd}"#));
+            assert_eq!(read, old, "{odd}");
+        }
     }
 
     #[test]

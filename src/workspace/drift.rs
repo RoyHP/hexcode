@@ -246,6 +246,11 @@ impl Settling {
         next
     }
 
+    /// Whether the plow is driving across now, as of the last frame.
+    pub(super) fn plowing(&self) -> bool {
+        self.plow_look.is_some()
+    }
+
     /// How far across the window the plow has cleared the bottom, of a
     /// window so many pixels wide.
     fn reach(&self, width: u32) -> f32 {
@@ -573,6 +578,32 @@ impl Workspace {
         over
     }
 
+    /// How high the bank along the bottom stands between two places across
+    /// the window, on average, in physical pixels, as the last frame drew
+    /// it: what crosses the bottom walks on it.
+    pub(super) fn bank_under(&self, from: f32, to: f32) -> f32 {
+        let settling = &self.settling;
+        let (Some(lie), Some(stretch)) = (self.bottom_lie(), settling.bottom.as_ref()) else {
+            return 0.0;
+        };
+        if !settling.falling || !stretch.fits(&lie) {
+            return 0.0;
+        }
+        let drawn = stretch.drawn.borrow();
+        let first = lie.behind(from).min(drawn.heights.len());
+        let last = lie.behind(to).max(first + 1).min(drawn.heights.len());
+        let Some(columns) = drawn.heights.get(first..last).filter(|c| !c.is_empty()) else {
+            return 0.0;
+        };
+        let sum: u32 = columns.iter().map(|high| u32::from(*high)).sum();
+        sum as f32 / columns.len() as f32 * lie.pixel as f32
+    }
+
+    /// Whether the plow is crossing the bottom now.
+    pub(super) fn plow_driving(&self) -> bool {
+        self.settling.plow_look.is_some()
+    }
+
     /// For tests: `after:SECONDS` puts the snow where the next storm
     /// ended that long ago (in seconds of fall): at `after:0` its wind has
     /// just dropped, the drift is what the storm left and the plow is
@@ -680,6 +711,36 @@ impl Workspace {
             written.bytes,
         );
         [drift, plow]
+    }
+
+    /// What the snow is doing, for the pet's winter lines: none while it
+    /// does not snow or the window cannot be seen. How much lies is as the
+    /// last frame worked it out, and the bank along the bottom as high as
+    /// it was drawn then: where the plow has cleared part of it, the lower
+    /// part.
+    pub(super) fn pet_snow(&self) -> Option<pet::Snow> {
+        if !self.snowing() || !self.window_visible {
+            return None;
+        }
+        let settling = &self.settling;
+        let lies = settling.lies;
+        let bottom = self.bottom_lie().filter(|_| settling.bottom.is_some());
+        let (bank, room) = bottom.map_or((0.0, 0), |lie| {
+            let lying = match lie.behind(settling.reach(self.viewport.0)) {
+                0 => lies.ahead,
+                all if all == lie.columns => lies.behind,
+                _ => lies.behind.min(lies.ahead),
+            };
+            (drift::bank(lying, lie.deepest), lie.deepest)
+        });
+        let height = self.viewport.1 as f32 / self.scale;
+        Some(pet::Snow::of(
+            self.snow.clock(),
+            height,
+            lies.all,
+            bank,
+            room,
+        ))
     }
 }
 

@@ -360,6 +360,10 @@ pub struct Config {
     pub favorites: Vec<Favorite>,
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
+    /// Whether the Dock icon wears a hat while it snows. Only the file
+    /// says (`"dock_hat": false` takes it off): there is no row for it in
+    /// the settings.
+    pub dock_hat: bool,
     /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
     /// Whether it is a small German Shepherd rather than itself.
@@ -463,6 +467,7 @@ impl Default for Config {
             prompts: Vec::new(),
             favorites: Vec::new(),
             snow: true,
+            dock_hat: true,
             pet: true,
             shepherd: false,
             notify: true,
@@ -529,6 +534,10 @@ impl Config {
                 .get("snow")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.snow),
+            dock_hat: value
+                .get("dock_hat")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.dock_hat),
             pet: value
                 .get("pet")
                 .and_then(Value::as_bool)

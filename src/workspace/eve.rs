@@ -1,0 +1,349 @@
+//! Christmas Eve, as the window keeps it: the clock read once a frame,
+//! which the sleigh goes by; what day that makes it, and so which hours
+//! are the Eve's, which the sleigh is told; the glow about the first
+//! reindeer's nose while it flies on the Eve; and now and then a word from
+//! the pet as it sets out.
+//!
+//! While it does not snow (it is not the season, or Snow is off), or the
+//! window cannot be seen, none of it happens: the clock is not read (the
+//! sleigh does not fly then, and needs no reading either). On a day other
+//! than the Eve or the one before it, a frame costs the one reading the
+//! sleigh would have taken anyway and a few comparisons, and nothing asks
+//! for a frame. The glow's picture (a small soft halo) is there all through
+//! the Eve while the window is seen, so that it is ready from the very
+//! frame a flight sets out, and on no other day.
+
+use super::*;
+use crate::days::{Calendar, Day, Reading};
+
+/// How long the pet keeps quiet about the sleigh on the Eve after it last
+/// said something about it, and the chance it says something when the
+/// sleigh sets out after that: with a flight every five minutes, a line
+/// twice an hour at the most, not twelve times.
+const EVE_QUIET: Duration = Duration::from_secs(30 * 60);
+const EVE_CHANCE: f64 = 0.5;
+
+/// What the window keeps of the Eve.
+pub(super) struct Eve {
+    calendar: Calendar,
+    /// The clock as this frame read it, while it snows and the window is
+    /// seen.
+    reading: Option<Reading>,
+    /// Whether the sleigh was in the air on the Eve at the last frame,
+    /// and when the pet last said something about it.
+    flying: bool,
+    said: Option<Instant>,
+    /// The glow's picture, while it is the Eve and the window is seen.
+    glow: Option<TileGpu>,
+}
+
+impl Eve {
+    pub(super) fn new(by_clock: bool) -> Self {
+        Self {
+            calendar: Calendar::new(by_clock),
+            reading: None,
+            flying: false,
+            said: None,
+            glow: None,
+        }
+    }
+
+    /// Let time pass. `grounded` is why the sleigh cannot fly, if it
+    /// cannot; `flying` whether a flight of the Eve is in the air now (as
+    /// the last frame left it); `read` reads the clock the calendar goes
+    /// by; and `speak` has the pet say something about the sleigh, and
+    /// says whether it did. Returns when the window is to be drawn for the
+    /// day to turn, which is only into the Eve and out of it.
+    fn tend(
+        &mut self,
+        now: Instant,
+        grounded: Option<santa::Grounded>,
+        flying: bool,
+        read: impl FnOnce(&Calendar) -> Option<Reading>,
+        speak: impl FnOnce() -> bool,
+    ) -> Option<Instant> {
+        // (Whether it snows and can be seen comes first: otherwise
+        // nothing at all, the clock not read.)
+        self.reading = grounded.is_none().then(|| read(&self.calendar)).flatten();
+        let Some(reading) = self.reading else {
+            self.flying = false;
+            return None;
+        };
+        self.calendar.today(reading);
+        if flying && !self.flying && eve_line_due(self.said, now) && speak() {
+            self.said = Some(now);
+        }
+        self.flying = flying;
+        let turns = self.calendar.turns()?;
+        Some(now + Duration::from_secs_f64((turns - reading.since).max(0.0)))
+    }
+
+    /// The Eve's hours, while it is the Eve and the clock is read.
+    fn span(&self) -> Option<santa::Span> {
+        self.reading.and(self.calendar.eve())
+    }
+
+    /// The clock as this frame read it, as the sleigh goes by it.
+    pub(super) fn wall(&self) -> Option<santa::Wall> {
+        self.reading.map(|reading| reading.wall())
+    }
+}
+
+/// Whether the pet may say something about the sleigh setting out now, on
+/// the Eve, when it last did at `said`.
+fn eve_line_due(said: Option<Instant>, now: Instant) -> bool {
+    said.is_none_or(|said| now.saturating_duration_since(said) >= EVE_QUIET)
+}
+
+impl Workspace {
+    /// Read the clock (once a frame, while it snows and the window is
+    /// seen), tell the sleigh which hours are the Eve's, have the glow's
+    /// picture ready through the Eve, and now and then let the pet say a
+    /// word as a flight of the Eve sets out. Returns when the window is to
+    /// be drawn for the day to turn into the Eve or out of it; on any
+    /// other day, never. Tended before the sleigh, which goes by it.
+    pub(super) fn tend_eve(&mut self, now: Instant) -> Option<Instant> {
+        let grounded = self.santa_grounded();
+        let flying = self.santa.glowing();
+        let pet = &mut self.pet;
+        let speak = || {
+            pet.as_mut()
+                .is_some_and(|view| view.life.sleigh_on_the_eve(EVE_CHANCE))
+        };
+        let wake = self.eve.tend(now, grounded, flying, Calendar::read, speak);
+        let span = self.eve.span();
+        self.santa.set_eve(span);
+        if span.is_none() {
+            self.eve.glow = None;
+        } else if self.eve.glow.is_none() {
+            let (size, rgba) = santa::halo();
+            self.eve.glow = Some(self.scene.create_picture(&self.gpu, size, &rgba));
+        }
+        wake
+    }
+
+    /// The glow about the first reindeer's nose, where the sleigh is now,
+    /// while a flight of the Eve is in the air and its nose is in the
+    /// window or near it: drawn just behind the sleigh.
+    pub(super) fn nose_glow(&self, now: Instant) -> Option<(&TileGpu, TileParams)> {
+        let tile = self.eve.glow.as_ref()?;
+        let glow = self
+            .santa
+            .glow(now, self.viewport, self.scale)
+            .filter(|glow| glow.opacity > 0.0)?;
+        let params = TileParams {
+            opacity: glow.opacity,
+            ..TileParams::plain(
+                Vec2::new(glow.x, glow.y).extend(0.0),
+                Vec2::splat(2.0 * glow.reach),
+            )
+        };
+        Some((tile, params))
+    }
+
+    /// For tests: `eve` has it be Christmas Eve from now on, whatever the
+    /// clock says, and `ordinary` an ordinary day; `clock:MM-DD:HH:MM:SS`
+    /// has it go by a clock that says that now, and goes on from there, as
+    /// the app goes by its own: the sleigh too.
+    pub fn day_command(&mut self, command: &str) -> Result<()> {
+        let usage = || anyhow::anyhow!("day:eve|ordinary|clock:MM-DD:HH:MM:SS");
+        match command.split_once(':') {
+            None if command == "eve" => self.eve.calendar.tell(Day::ChristmasEve),
+            None if command == "ordinary" => self.eve.calendar.tell(Day::Ordinary),
+            Some(("clock", when)) => {
+                let (date, time) = when.split_once(':').ok_or_else(usage)?;
+                let parts: Vec<f64> = time
+                    .split(':')
+                    .map(str::parse)
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| usage())?;
+                let [hours, minutes, seconds] = parts[..] else {
+                    return Err(usage());
+                };
+                let secs = hours * 3600.0 + minutes * 60.0 + seconds;
+                if !self.eve.calendar.pretend(date, secs) {
+                    anyhow::bail!("day:{command}: there is no such day, or time of day");
+                }
+            }
+            _ => return Err(usage()),
+        }
+        Ok(())
+    }
+
+    /// The sleigh's clock now, for diagnostics: this Mac's, or the one a
+    /// step pretends.
+    pub(super) fn sleigh_wall(&self) -> Option<santa::Wall> {
+        if self.eve.calendar.pretended() {
+            self.eve.calendar.read().map(|reading| reading.wall())
+        } else {
+            santa::Wall::now()
+        }
+    }
+
+    /// What day it is, and what follows from it, in a line, for
+    /// diagnostics.
+    pub(super) fn describe_day(&self) -> String {
+        if let Some(why) = self.santa_grounded() {
+            return format!("day: not looked at: {}", why.why());
+        }
+        let reading = self.eve.calendar.read();
+        let mut line = format!("day: {}", self.eve.calendar.describe(reading));
+        if self.eve.span().is_some() {
+            line.push_str(
+                ": the sleigh comes every five minutes, and the first reindeer's nose glows",
+            );
+            if self.santa.glowing() {
+                line.push_str(" (glowing now)");
+            }
+        }
+        line
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    /// A clock that reads `since` seconds since 1970 at Greenwich, one
+    /// that may not be read at all, and one that counts its readings.
+    fn clock(since: f64) -> impl FnOnce(&Calendar) -> Option<Reading> {
+        move |_| Some(Reading { since, ahead: 0 })
+    }
+
+    fn unread(_: &Calendar) -> Option<Reading> {
+        panic!("the clock was read")
+    }
+
+    /// Christmas Eve 2027 at Greenwich, from midnight, so far into it.
+    fn on_the_eve(secs: f64) -> f64 {
+        1_798_761_600.0 + 357.0 * 86_400.0 + secs
+    }
+
+    #[test]
+    fn the_pet_speaks_of_the_sleigh_on_the_eve_at_most_twice_an_hour() {
+        let start = Instant::now();
+        assert!(eve_line_due(None, start));
+        let later = |minutes: u64| start + Duration::from_secs(minutes * 60);
+        // Every five minutes a flight; of a long evening's, the pet may
+        // speak at no more than one in six.
+        let mut said = None;
+        let mut spoke = 0;
+        for flight in 0..120 {
+            let now = later(5 * flight);
+            if eve_line_due(said, now) {
+                said = Some(now);
+                spoke += 1;
+            }
+        }
+        assert_eq!(spoke, 20);
+        assert!(!eve_line_due(Some(start), later(29)));
+        assert!(eve_line_due(Some(start), later(30)));
+    }
+
+    #[test]
+    fn it_asks_the_pet_as_a_flight_sets_out_and_counts_only_what_it_said() {
+        let start = Instant::now();
+        let mut eve = Eve::new(true);
+        let asked = Cell::new(0);
+        let tend = |eve: &mut Eve, secs: u64, flying: bool, says: bool| {
+            let now = start + Duration::from_secs(secs);
+            let speak = || {
+                asked.set(asked.get() + 1);
+                says
+            };
+            eve.tend(now, None, flying, clock(eve_at(secs)), speak);
+        };
+        fn eve_at(secs: u64) -> f64 {
+            on_the_eve(36_000.0 + secs as f64)
+        }
+        // Not while nothing flies, and only on the frame after one set
+        // out, not on every frame it is in the air.
+        tend(&mut eve, 0, false, true);
+        assert_eq!(asked.get(), 0);
+        tend(&mut eve, 1, true, false);
+        tend(&mut eve, 2, true, false);
+        assert_eq!(asked.get(), 1);
+        // It said nothing (asleep, no room, chance): the next flight asks
+        // again.
+        assert_eq!(eve.said, None);
+        tend(&mut eve, 9, false, true);
+        tend(&mut eve, 300, true, true);
+        assert_eq!(asked.get(), 2);
+        assert_eq!(eve.said, Some(start + Duration::from_secs(300)));
+        // It did: the flights of the next half hour do not ask at all.
+        for minutes in 1..6 {
+            tend(&mut eve, 300 + minutes * 300 - 10, false, true);
+            tend(&mut eve, 300 + minutes * 300, true, true);
+        }
+        assert_eq!(asked.get(), 2);
+        tend(&mut eve, 2100, false, true);
+        tend(&mut eve, 2110, true, true);
+        assert_eq!(asked.get(), 3);
+        // Not seen, nothing: the clock is not read, nor the pet asked, and
+        // a flight seen again is a new one.
+        assert_eq!(
+            eve.tend(start, Some(santa::Grounded::Unseen), true, unread, || {
+                panic!("asked")
+            }),
+            None
+        );
+        assert!(!eve.flying);
+    }
+
+    #[test]
+    fn it_reads_the_clock_only_while_it_snows_in_sight_and_wakes_only_for_the_eves_midnights() {
+        let now = Instant::now();
+        let never = || -> bool { panic!("the pet was asked") };
+        // Out of season, with Snow off, too small or not seen: no reading,
+        // no Eve for the sleigh, no glow, no wake-up.
+        for grounded in [
+            santa::Grounded::Season,
+            santa::Grounded::Off,
+            santa::Grounded::Small,
+            santa::Grounded::Unseen,
+        ] {
+            let mut eve = Eve::new(true);
+            assert_eq!(eve.tend(now, Some(grounded), false, unread, never), None);
+            assert_eq!((eve.wall(), eve.span()), (None, None));
+        }
+        // On the Eve: its hours for the sleigh, and a wake-up at its end.
+        let mut eve = Eve::new(true);
+        let wake = eve.tend(now, None, false, clock(on_the_eve(86_000.0)), never);
+        assert_eq!(wake, Some(now + Duration::from_secs(400)));
+        let span = eve.span().unwrap();
+        assert_eq!(span.from as f64, eve_midnight());
+        assert!(eve.wall().is_some_and(|wall| span.holds(wall.hour)));
+        // The day before: no Eve yet, and a wake-up at midnight.
+        let mut before = Eve::new(true);
+        let wake = before.tend(now, None, false, clock(on_the_eve(-50.0)), never);
+        assert_eq!(wake, Some(now + Duration::from_secs(50)));
+        assert_eq!(before.span(), None);
+        // Christmas Day, and any other: none.
+        for secs in [86_400.0, 2.0 * 86_400.0, -10.0 * 86_400.0, 100.0 * 86_400.0] {
+            let mut other = Eve::new(true);
+            assert_eq!(
+                other.tend(now, None, false, clock(on_the_eve(secs)), never),
+                None
+            );
+            assert_eq!(other.span(), None);
+            assert!(other.wall().is_some());
+        }
+        // Offscreen: the clock is read for the sleigh, but it is an
+        // ordinary day; told the Eve, the Eve, and no turn to wake for.
+        let mut offscreen = Eve::new(false);
+        assert_eq!(
+            offscreen.tend(now, None, false, clock(on_the_eve(10.0)), never),
+            None
+        );
+        assert_eq!(offscreen.span(), None);
+        offscreen.calendar.tell(Day::ChristmasEve);
+        let wake = offscreen.tend(now, None, false, clock(on_the_eve(86_390.0)), never);
+        assert_eq!(wake, None);
+        assert!(offscreen.span().is_some());
+        fn eve_midnight() -> f64 {
+            on_the_eve(0.0)
+        }
+    }
+}
