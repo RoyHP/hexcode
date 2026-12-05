@@ -47,7 +47,7 @@ impl Perches {
 /// When the sleigh sets out in an hour (`hour` in seconds since 1970), in
 /// seconds from the hour's start: the visitors keep clear of its flights.
 /// The one place the visitors ask the sleigh.
-fn sleigh_flights(sleigh: &santa::Santa, hour: i64) -> Vec<f64> {
+pub(super) fn sleigh_flights(sleigh: &santa::Santa, hour: i64) -> Vec<f64> {
     sleigh.flights(hour).map(|(_, at)| at).collect()
 }
 

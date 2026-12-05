@@ -280,7 +280,7 @@ fn plow_stopped(season: bool, snow: bool, seen: bool) -> Option<&'static str> {
 /// what the settled snow keeps out of the way of. None if nothing of it
 /// is drawn. (Of a window on its way in or out, set back from the
 /// screen, it is all that the window covers.)
-fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
+pub(super) fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
     if p.opacity <= 0.0 {
         return None;
     }
@@ -590,18 +590,14 @@ impl Workspace {
             return 0.0;
         }
         let drawn = stretch.drawn.borrow();
-        let first = lie.behind(from).min(drawn.heights.len());
+        // (Past either end of the bank, what lies at that end.)
+        let first = lie.behind(from).min(drawn.heights.len().saturating_sub(1));
         let last = lie.behind(to).max(first + 1).min(drawn.heights.len());
         let Some(columns) = drawn.heights.get(first..last).filter(|c| !c.is_empty()) else {
             return 0.0;
         };
         let sum: u32 = columns.iter().map(|high| u32::from(*high)).sum();
         sum as f32 / columns.len() as f32 * lie.pixel as f32
-    }
-
-    /// Whether the plow is crossing the bottom now.
-    pub(super) fn plow_driving(&self) -> bool {
-        self.settling.plow_look.is_some()
     }
 
     /// For tests: `after:SECONDS` puts the snow where the next storm

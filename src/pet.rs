@@ -1027,7 +1027,7 @@ impl Pet {
     }
 
     /// Whether it is asleep or dropping off.
-    fn sleeping(&self) -> bool {
+    pub fn sleeping(&self) -> bool {
         matches!(
             self.doing,
             Doing::Asleep | Doing::Once { then: Then::Sleep }

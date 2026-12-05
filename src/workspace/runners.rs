@@ -2,16 +2,17 @@
 //! the window keeps and draws it: the visit under way, and a picture for
 //! each frame of each figure in it, made once for the visit the first
 //! time it is shown and kept until the visit is over. The figures stand on
-//! the bank along the bottom as the last frame drew it, in front of it and
-//! of the tag under the window, and are drawn with the settled snow: over
-//! the windows' shadows and under a panel that is open.
+//! the bank along the bottom as the last frame drew it (following it up
+//! and down smoothly, see `runners::Glide`), in front of it and of the tag
+//! under the window, and are drawn with the settled snow: over the
+//! windows' shadows and under a panel that is open.
 //!
 //! Nothing here asks for a frame but a visit under way, and that only
 //! while something in it moves; between visits, one wake-up at the moment
 //! the next is due.
 
 use super::*;
-use crate::runners::{self, Cue, Figure, Kind, Shape};
+use crate::runners::{self, Cue, Figure, Glide, Kind, Shape};
 
 /// What a `runner:` step of a test asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,10 +63,12 @@ struct Picture {
     _pixels: wgpu::Texture,
 }
 
-/// The visits, and the pictures of the one under way.
+/// The visits, the pictures of the one under way, and how high each of
+/// its figures stands (by its shape and which of the visit's it is).
 pub(super) struct Visitors {
     runners: runners::Runners,
     pictures: Vec<Picture>,
+    glides: Vec<((Shape, usize), Glide)>,
 }
 
 impl Visitors {
@@ -73,6 +76,7 @@ impl Visitors {
         Self {
             runners: runners::Runners::new(runners::SEED, hourly),
             pictures: Vec::new(),
+            glides: Vec::new(),
         }
     }
 
@@ -85,6 +89,20 @@ impl Visitors {
         let of = (figure.shape, figure.frame, figure.mirrored);
         self.pictures.iter().find(|picture| picture.of == of)
     }
+
+    /// How high a figure stands, if it has been placed yet. The snow a
+    /// penguin throws up is as high as its penguin.
+    fn glide(&self, figure: &Figure) -> Option<Glide> {
+        let shape = match figure.shape {
+            Shape::Spray => Shape::Penguin,
+            shape => shape,
+        };
+        let of = (shape, figure.id);
+        self.glides
+            .iter()
+            .find(|(at, _)| *at == of)
+            .map(|(_, glide)| *glide)
+    }
 }
 
 /// Whether a figure where it is would be drawn over any of what stands in
@@ -95,28 +113,6 @@ fn in_the_way(left: f32, top: f32, size: Vec2, there: &[snow::Patch]) -> bool {
             && patch.to.0 > left
             && patch.from.1 < top + size.y
             && patch.to.1 > top
-    })
-}
-
-/// The part of the window a tile is drawn in (as the settled snow has it):
-/// none if nothing of it is drawn.
-fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
-    if p.opacity <= 0.0 {
-        return None;
-    }
-    let (from, to) = if p.center.z == 0.0 {
-        let (center, half) = (Vec2::new(p.center.x, p.center.y), p.size / 2.0);
-        (center - half, center + half)
-    } else {
-        let corners = Scene::corners(viewport, p);
-        let first = (corners[0], corners[0]);
-        (corners.iter()).fold(first, |(from, to), at| (from.min(*at), to.max(*at)))
-    };
-    let (top, bottom) = p.clip.unwrap_or((f32::MIN, f32::MAX));
-    let (top, bottom) = (from.y.max(top), to.y.min(bottom));
-    (to.x > from.x && bottom > top).then_some(snow::Patch {
-        from: (from.x, top),
-        to: (to.x, bottom),
     })
 }
 
@@ -134,8 +130,7 @@ impl Workspace {
 
     /// The bottom of the window as a visit has it: the band under the
     /// sessions' windows (and under the button below the stack, where that
-    /// is lower), the tag under the focused window, and how high the bank
-    /// along the bottom is on the whole.
+    /// is lower), and the tag under the focused window.
     fn runner_band(&self) -> runners::Band {
         let l = &self.layout;
         let button = self.new_button_params();
@@ -151,7 +146,6 @@ impl Workspace {
             room: self.viewport.1 as f32 - lowest,
             scale: self.scale,
             tag,
-            bank: self.bank_under(0.0, self.viewport.0 as f32),
         }
     }
 
@@ -161,25 +155,41 @@ impl Workspace {
         self.pet_skin() == pet::Skin::Shepherd && self.runners.runners.dog_out()
     }
 
+    /// Whether the dog may go out after the gingerbread man: he is not the
+    /// pet, or he is and is awake. (A chase due while he sleeps is missed.)
+    fn dog_free(&self) -> bool {
+        self.pet_skin() != pet::Skin::Shepherd
+            || !self.options.config.pet
+            || self.pet.as_ref().is_none_or(|view| !view.life.sleeping())
+    }
+
     /// Let the visits' time pass: one may set out, or one under way go on
     /// or be over; have the pet do what a visit asks of it; and have a
-    /// picture ready of every frame shown now. Returns what the window is
-    /// to do for them next: a frame at once while something moves,
-    /// otherwise one at the moment something will, or the next is due.
+    /// picture ready of every frame shown now, and each figure standing on
+    /// the snow. Returns what the window is to do for them next: a frame
+    /// when something moves, otherwise one at the moment something will,
+    /// or the next is due.
     pub(super) fn tend_runners(&mut self, now: Instant) -> santa::Next {
         let grounded = self.runners_grounded();
         let wall = grounded.is_none().then(santa::Wall::now).flatten();
+        let sleigh = &self.santa;
+        let flights = |hour| visits::sleigh_flights(sleigh, hour);
         // The plow drives through whatever is on its way: a visit it meets
         // is over.
-        if self.plow_driving() {
-            self.runners.runners.off();
+        if self.settling.plowing() {
+            self.runners.runners.off(now);
         }
         // (The window is only looked over for a visit when there is one
         // under way or due: the snow draws many frames between visits.)
-        let wanted = grounded.is_none() && self.runners.runners.wanted(wall);
-        let band = wanted.then(|| self.runner_band());
-        let clear = self.winter_stage_clear();
-        let (next, cues) = self.runners.runners.tend(now, wall, grounded, band, clear);
+        let wanted = grounded.is_none() && self.runners.runners.wanted(wall, &flights);
+        let stage = runners::Stage {
+            band: wanted.then(|| self.runner_band()),
+            clear: self.winter_stage_clear(),
+            dog_free: self.dog_free(),
+            flights: &flights,
+        };
+        let (next, cues) = self.runners.runners.tend(now, wall, grounded, &stage);
+        let room = stage.band.map(|band| band.room);
         let skin = self.pet_skin();
         if let Some(view) = &mut self.pet {
             for cue in cues {
@@ -199,15 +209,29 @@ impl Workspace {
                 }
             }
         }
-        let Some(look) = self.runners.runners.look(now) else {
+        let (Some(look), Some(room)) = (self.runners.runners.look(now), room) else {
             self.runners.pictures.clear();
+            self.runners.glides.clear();
             return next;
         };
+        let p = look.pixel as f32;
+        let mut glides = Vec::new();
         for figure in &look.figures {
+            let (width, height) = figure.shape.size();
+            if figure.shape != Shape::Spray {
+                let wide = width as f32 * p;
+                let snow = self.bank_under(figure.x, figure.x + wide) / p;
+                let most = runners::highest(room, height, look.pixel);
+                let x = figure.x / p;
+                let glide = match self.runners.glide(figure) {
+                    Some(glide) => glide.on(snow, most, x),
+                    None => Glide::new(snow, most, x),
+                };
+                glides.push(((figure.shape, figure.id), glide));
+            }
             if self.runners.picture(figure).is_some() {
                 continue;
             }
-            let (width, height) = figure.shape.size();
             let (sprite, pixels) = self
                 .scene
                 .create_pixels(&self.gpu, width as u32, height as u32);
@@ -219,29 +243,29 @@ impl Workspace {
                 _pixels: pixels,
             });
         }
+        self.runners.glides = glides;
         next
     }
 
     /// Where each figure of the visit under way stands: its top-left
-    /// corner and size, in physical pixels; on the bank as the last frame
-    /// drew it, under the figure's middle.
+    /// corner and size, in physical pixels, as `tend_runners` last placed
+    /// it on the snow.
     fn runner_places(&self, now: Instant) -> Vec<(Figure, Vec2, Vec2)> {
         let Some(look) = self.runners.runners.look(now) else {
             return Vec::new();
         };
-        let room = self.runner_band().room;
         let pixel = look.pixel as f32;
         let mut places = Vec::new();
         for figure in look.figures {
             let (wide, high) = figure.shape.size();
             let size = Vec2::new(wide as f32, high as f32) * pixel;
-            let bank = self.bank_under(figure.x + size.x * 0.2, figure.x + size.x * 0.8);
             // The snow a penguin throws up is only where there is snow.
-            if figure.shape == Shape::Spray && bank < pixel {
+            if figure.shape == Shape::Spray && self.bank_under(figure.x, figure.x + size.x) < pixel
+            {
                 continue;
             }
-            let lift = runners::lift(bank, room, high, look.pixel);
-            let top = self.viewport.1 as f32 - lift - size.y;
+            let lift = self.runners.glide(&figure).map_or(0.0, |glide| glide.lift);
+            let top = self.viewport.1 as f32 - lift * pixel - size.y;
             places.push((figure, Vec2::new(figure.x, top), size));
         }
         places
@@ -264,7 +288,7 @@ impl Workspace {
         let fixed: Vec<snow::Patch> = tiles
             .iter()
             .filter(|(tile, _)| !passed(tile))
-            .filter_map(|(_, p)| stands(self.viewport, p))
+            .filter_map(|(_, p)| drift::stands(self.viewport, p))
             .collect();
         self.runner_places(now)
             .into_iter()
@@ -291,7 +315,7 @@ impl Workspace {
         let now = Instant::now();
         let held = match order(command)? {
             Order::Off => {
-                self.runners.runners.off();
+                self.runners.runners.off(now);
                 return Ok(None);
             }
             Order::At(along) => {
@@ -303,10 +327,12 @@ impl Workspace {
             Order::Due(secs) => {
                 let wall = santa::Wall::now()
                     .ok_or_else(|| anyhow::anyhow!("this Mac's clock cannot be read"))?;
+                let sleigh = &self.santa;
+                let flights = |hour| visits::sleigh_flights(sleigh, hour);
                 if let Some(secs) = secs {
-                    self.runners.runners.due_in(wall, secs);
+                    self.runners.runners.due_in(wall, secs, &flights);
                 }
-                let line = match self.runners.runners.next(Some(wall)) {
+                let line = match self.runners.runners.next(Some(wall), &flights) {
                     Some((wait, kind)) => {
                         format!("runner: next is the {} in {wait:.0}s", kind.name())
                     }
@@ -323,6 +349,9 @@ impl Workspace {
                 "runner:{command}: nothing can cross: {} (they come in November, December and January, HEXCODE_MONTH in a development build, with Snow on, in a window that can be seen)",
                 grounded.why()
             );
+        }
+        if kind == Kind::Chase && !self.dog_free() {
+            anyhow::bail!("runner:{command}: the dog is asleep in his place, and stays there");
         }
         let band = self.runner_band();
         if !self.runners.runners.start(now, kind, seed, &band, None) {
@@ -345,12 +374,15 @@ impl Workspace {
             .into_iter()
             .find(|(figure, ..)| figure.shape != Shape::Spray)
             .map(|(_, at, size)| self.viewport.1 as f32 - at.y - size.y);
+        let sleigh = &self.santa;
+        let flights = |hour| visits::sleigh_flights(sleigh, hour);
         let mut line = self.runners.runners.describe(
             now,
             santa::Wall::now(),
             self.runners_grounded(),
             self.scale,
             lift,
+            &flights,
         );
         if self.pet_out() {
             line.push_str("; the pet's place is empty");

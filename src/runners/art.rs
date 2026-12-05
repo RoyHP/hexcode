@@ -44,7 +44,7 @@ pub const REINDEER: Sprite = Sprite {
     width: 25,
     height: 17,
     frames: &[
-        // 0 trot: near legs reaching out
+        // 0 trot: near hind leg back, near fore leg lifted
         &[
             "........k.k.k..k.k.k.....",
             ".......klklklkklklklk....",
@@ -59,12 +59,12 @@ pub const REINDEER: Sprite = Sprite {
             ".kooooooooooooook........",
             ".kootttttttttoook........",
             "..kollllllllllok.........",
-            "..kokdkkkkkkdkok.........",
-            ".kokkdk....kdkkok........",
-            "kgk.kgk....kgk.kgk.......",
-            ".k...k......k...k........",
+            "...kokdkkkkkokdk.........",
+            "..kok.kdk...kgdk.........",
+            ".kgk...kgk...kgk.........",
+            "..k.....k.....k..........",
         ],
-        // 1 trot: near legs gathering, far legs lifted
+        // 1 trot: near hind leg lifted, near fore leg forward
         &[
             "........k.k.k..k.k.k.....",
             ".......klklklkklklklk....",
@@ -79,12 +79,12 @@ pub const REINDEER: Sprite = Sprite {
             ".kooooooooooooook........",
             ".kootttttttttoook........",
             "..kollllllllllok.........",
-            "..kodkkkkkkkodk..........",
-            "...kokdk..kokkdk.........",
-            "...kgkkgk.kgk.kgk........",
-            "....k..k...k...k.........",
+            "...kokdkkkkkokdk.........",
+            "....kgdk....kok..........",
+            ".....kgk...kgkgk.........",
+            "......k.....k.k..........",
         ],
-        // 2 trot: far legs reaching out
+        // 2 trot: near hind leg forward, near fore leg upright
         &[
             "........k.k.k..k.k.k.....",
             ".......klklklkklklklk....",
@@ -99,12 +99,12 @@ pub const REINDEER: Sprite = Sprite {
             ".kooooooooooooook........",
             ".kootttttttttoook........",
             "..kollllllllllok.........",
-            "..kdkokkkkkkokdk.........",
-            ".kdkkok....kokkdk........",
-            "kgk.kgk....kgk.kgk.......",
-            ".k...k......k...k........",
+            "...kokdkkkkkokdk.........",
+            "....kok....kokkgk........",
+            "...kgkgk...kgk.k.........",
+            "....k.k.....k............",
         ],
-        // 3 trot: far legs gathering, near legs lifted
+        // 3 trot: near hind leg upright, near fore leg back
         &[
             "........k.k.k..k.k.k.....",
             ".......klklklkklklklk....",
@@ -119,10 +119,10 @@ pub const REINDEER: Sprite = Sprite {
             ".kooooooooooooook........",
             ".kootttttttttoook........",
             "..kollllllllllok.........",
-            "..kdokkkkkkkdok..........",
-            "...kdkok..kdkkok.........",
-            "...kgkkgk.kgk.kgk........",
-            "....k..k...k...k.........",
+            "...kokdkkkkkokdk.........",
+            "...kokkgk.kok.kdk........",
+            "...kgk.k.kgk...kgk.......",
+            "....k.....k.....k........",
         ],
         // 4 stand
         &[

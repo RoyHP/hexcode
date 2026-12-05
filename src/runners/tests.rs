@@ -8,7 +8,6 @@ const BAND: Band = Band {
     room: 72.0,
     scale: 2.0,
     tag: Some((434.0, 616.0)),
-    bank: 0.0,
 };
 /// An hour of the clock, some time in 2027.
 const HOUR: i64 = 1_800_000_000;
@@ -21,16 +20,55 @@ fn secs(secs: f32) -> Duration {
     Duration::from_secs_f32(secs)
 }
 
+/// When the sleigh sets out in an hour, as it does but on Christmas Eve.
+fn sleigh(hour: i64) -> Vec<f64> {
+    let moments = santa::Moments::of(santa::SEED, hour);
+    [Some(moments.first), moments.second]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// When it sets out on Christmas Eve: once in every five minutes, so far
+/// into them and up to a minute later, as chance has it.
+fn eve(phase: f64) -> impl Fn(i64) -> Vec<f64> {
+    move |hour| {
+        (0..12)
+            .map(|n| phase + n as f64 * 300.0 + 60.0 * chance(7, hour, n))
+            .collect()
+    }
+}
+
+/// The window as a test has it: a band (or none), whether the stage is
+/// clear, and the dog awake.
+fn stage(band: Option<Band>, clear: bool) -> Stage<'static> {
+    Stage {
+        band,
+        clear,
+        dog_free: true,
+        flights: &sleigh,
+    }
+}
+
+fn visits(hour: i64, flights: &dyn Fn(i64) -> Vec<f64>) -> Vec<(f64, Kind)> {
+    moments(SEED, hour, &perch::flights_near(hour, flights))
+}
+
 /// The first hour from `HOUR` on with a visit of a kind, and its moment.
 fn an_hour_with(kind: Kind) -> (i64, f64) {
     (0..)
         .map(|hours| HOUR + hours * 3600)
         .find_map(|hour| {
-            let moments = moments(SEED, santa::SEED, hour);
+            let moments = visits(hour, &sleigh);
             let found = moments.iter().find(|(_, which)| *which == kind);
             found.map(|(at, _)| (hour, *at))
         })
         .unwrap()
+}
+
+/// Whether the window is asked for a frame about now: something moves.
+fn moving(next: Next, now: Instant) -> bool {
+    matches!(next, Next::At(at) if at <= now + secs(0.05))
 }
 
 /// Every figure of a plan, every hundredth of a second from when it sets
@@ -43,79 +81,129 @@ fn crossing(plan: &Plan) -> impl Iterator<Item = (f32, Vec<Figure>)> + '_ {
     })
 }
 
-#[test]
-fn every_hour_has_a_reindeer_and_penguins_and_one_in_three_a_chase_never_near_another_or_the_sleigh()
- {
-    // Ten years of hours.
-    let hours = 87_600;
+/// How many hours of so many have each kind, how many visits in all, and
+/// checks on the way that every visit keeps its distance: from each flight
+/// of the sleigh by its margin (and never less than `LEAST`), from the
+/// visit before by `OWN_LEAST` (and `APART` where the hour had room).
+fn rates(flights: &dyn Fn(i64) -> Vec<f64>, hours: i64) -> [f64; 3] {
     let mut counts = [0usize; 3];
     let mut last = f64::MIN;
     for count in 0..hours {
         let hour = HOUR + count * 3600;
-        let these = moments(SEED, santa::SEED, hour);
+        let these = visits(hour, flights);
         // The same whenever it is asked for.
-        assert_eq!(these, moments(SEED, santa::SEED, hour));
+        assert_eq!(these, visits(hour, flights));
         assert!(these.windows(2).all(|pair| pair[0].0 <= pair[1].0));
-        let flights = santa::Moments::of(santa::SEED, hour);
-        let flights = [Some(flights.first), flights.second];
+        let near = perch::flights_near(hour, flights);
         for (at, kind) in &these {
             counts[Kind::ALL.iter().position(|k| k == kind).unwrap()] += 1;
-            // In the middle fifty minutes of the hour, five minutes or
-            // more from each flight of the sleigh.
-            assert!((APART..=3600.0 - APART).contains(at), "{at}");
-            for flight in flights.iter().flatten() {
-                assert!((at - flight).abs() >= APART - 1e-6, "{at} {flight}");
+            assert!((EDGE..=3600.0 - EDGE).contains(at), "{at}");
+            for (index, flight) in near.iter().enumerate() {
+                let gap = if at < flight {
+                    index
+                        .checked_sub(1)
+                        .map_or(f64::INFINITY, |i| flight - near[i])
+                } else {
+                    near.get(index + 1)
+                        .map_or(f64::INFINITY, |next| next - flight)
+                };
+                let keep = margin(gap);
+                assert!(keep >= LEAST);
+                assert!((at - flight).abs() >= keep - 1e-6, "{at} {flight} {keep}");
             }
-            // And from the visit before, in this hour or the last.
             let at = (count * 3600) as f64 + at;
-            assert!(at - last >= APART - 1e-6, "{last} {at}");
+            assert!(at - last >= OWN_LEAST - 1e-6, "{last} {at}");
             last = at;
         }
-        // One reindeer and one lot of penguins, every hour.
         let of = |kind: Kind| these.iter().filter(|(_, k)| *k == kind).count();
-        assert_eq!((of(Kind::Reindeer), of(Kind::Penguins)), (1, 1));
-        assert!(of(Kind::Chase) <= 1);
+        assert!(Kind::ALL.into_iter().all(|kind| of(kind) <= 1));
     }
-    assert_eq!(counts[0], hours as usize);
-    assert_eq!(counts[1], hours as usize);
-    let chases = counts[2] as f64 / hours as f64;
-    assert!((0.32..=0.35).contains(&chases), "{chases}");
-    // An hour's are not the next one's, and another seed has others.
-    assert_ne!(
-        moments(SEED, santa::SEED, HOUR),
-        moments(SEED, santa::SEED, HOUR + 3600)
-    );
-    assert_ne!(
-        moments(SEED, santa::SEED, HOUR),
-        moments(SEED + 1, santa::SEED, HOUR)
-    );
-    // Every minute of their fifty is used.
-    let mut minutes = [0usize; 60];
-    for count in 0..20_000 {
-        for (at, _) in moments(SEED, santa::SEED, HOUR + count * 3600) {
-            minutes[(at / 60.0) as usize] += 1;
-        }
-    }
-    assert!(minutes[..5].iter().chain(&minutes[55..]).all(|n| *n == 0));
-    assert!(minutes[5..55].iter().all(|n| *n > 300), "{minutes:?}");
+    counts.map(|count| count as f64 / hours as f64)
 }
 
 #[test]
-fn somewhere_clear_of_what_is_taken_is_found_by_how_far_through_the_time_left() {
-    assert_eq!(clear_of(0.0, &[]), Some(300.0));
-    assert_eq!(clear_of(0.5, &[]), Some(1800.0));
-    assert_eq!(clear_of(1.0, &[]), Some(3300.0));
-    // Ten minutes around 1800 are gone: halfway through what is left is
-    // just past them.
-    assert_eq!(clear_of(0.5, &[1800.0]), Some(2100.0));
-    for chance in 0..=100 {
-        let taken = [100.0, 900.0, 1500.0, 2900.0, 3500.0];
-        let at = clear_of(f64::from(chance) / 100.0, &taken).unwrap();
-        assert!(taken.iter().all(|t| (at - t).abs() >= APART), "{at}");
+fn every_hour_has_a_reindeer_and_penguins_and_one_in_three_a_chase_never_near_another_or_the_sleigh()
+ {
+    // Ten years of hours.
+    let [reindeer, penguins, chases] = rates(&sleigh, 87_600);
+    assert_eq!((reindeer, penguins), (1.0, 1.0));
+    assert!((0.32..=0.35).contains(&chases), "{chases}");
+    // An ordinary hour has room for five minutes between them all.
+    for count in 0..20_000 {
+        let hour = HOUR + count * 3600;
+        let these = visits(hour, &sleigh);
+        for pair in these.windows(2) {
+            assert!(pair[1].0 - pair[0].0 >= APART - 1e-6);
+        }
+        for (at, _) in these {
+            for flight in sleigh(hour) {
+                assert!((at - flight).abs() >= APART - 1e-6, "{at} {flight}");
+            }
+        }
     }
-    // Nothing left, nothing found.
-    let all: Vec<f64> = (0..=6).map(|n| 300.0 + 500.0 * f64::from(n)).collect();
-    assert_eq!(clear_of(0.5, &all), None);
+    // An hour's are not the next one's, and another seed has others.
+    assert_ne!(visits(HOUR, &sleigh), visits(HOUR + 3600, &sleigh));
+    assert_ne!(
+        visits(HOUR, &sleigh),
+        moments(SEED + 1, HOUR, &perch::flights_near(HOUR, &sleigh))
+    );
+    // Every minute but the first two and a half and the last is used.
+    let mut minutes = [0usize; 60];
+    for count in 0..20_000 {
+        for (at, _) in visits(HOUR + count * 3600, &sleigh) {
+            minutes[(at / 60.0) as usize] += 1;
+        }
+    }
+    assert!(minutes[..2].iter().chain(&minutes[58..]).all(|n| *n == 0));
+    assert!(minutes[3..57].iter().all(|n| *n > 300), "{minutes:?}");
+}
+
+#[test]
+fn on_christmas_eve_with_the_sleigh_out_every_five_minutes_they_come_as_often() {
+    for phase in [0.0, 30.0, 41.0, 150.0, 222.5, 240.0] {
+        let [reindeer, penguins, chases] = rates(&eve(phase), 4000);
+        assert!(reindeer >= 0.98, "{phase}: {reindeer}");
+        assert!(penguins >= 0.98, "{phase}: {penguins}");
+        assert!((0.3..=0.36).contains(&chases), "{phase}: {chases}");
+    }
+}
+
+#[test]
+fn where_the_sleigh_leaves_no_room_none_comes_and_it_says_so() {
+    let busy = |_: i64| (0..180).map(|n| n as f64 * 20.0).collect::<Vec<f64>>();
+    assert!(visits(HOUR, &busy).is_empty());
+    let runners = Runners::new(SEED, true);
+    let line = runners.describe(Instant::now(), wall(HOUR, 10.0), None, 2.0, None, &busy);
+    assert_eq!(
+        line,
+        "runner: none, none due for two days (none this hour: no room between the sleigh's flights)"
+    );
+    assert_eq!(runners.next(wall(HOUR, 10.0), &busy), None);
+    // And nothing at all to go by: nothing breaks.
+    let none = |_: i64| Vec::new();
+    assert!(!visits(HOUR, &none).is_empty());
+}
+
+#[test]
+fn a_visit_keeps_further_from_the_sleigh_the_more_room_there_is() {
+    assert_eq!(margin(f64::INFINITY), APART);
+    assert_eq!(margin(2.0 * APART + ROOM), APART);
+    assert_eq!(margin(300.0), 120.0);
+    assert_eq!(margin(60.0), LEAST);
+    assert_eq!(margin(0.0), LEAST);
+    // The least is room for the sleigh to cross, the longest visit and
+    // a few seconds more.
+    assert!(LEAST >= santa::CROSSING.as_secs_f64() + LONGEST + 2.0);
+    // Somewhere in what is open, by how far through it.
+    let open = [(100.0, 200.0), (300.0, 400.0)];
+    assert_eq!(somewhere(&open, 0.0), Some(100.0));
+    assert_eq!(somewhere(&open, 0.75), Some(350.0));
+    assert_eq!(somewhere(&open, 1.0), Some(400.0));
+    assert_eq!(somewhere(&[], 0.5), None);
+    assert_eq!(
+        left_open(0.0, 100.0, vec![(10.0, 20.0), (15.0, 30.0), (90.0, 120.0)]),
+        vec![(0.0, 10.0), (30.0, 90.0)]
+    );
 }
 
 #[test]
@@ -124,49 +212,54 @@ fn a_visit_sets_out_at_its_moment_once_and_only_on_a_clear_stage() {
     let (hour, at) = an_hour_with(Kind::Reindeer);
     let mut runners = Runners::new(SEED, true);
     // Before it, a wake-up at its moment and nothing else.
-    let (next, cues) = runners.tend(start, wall(hour, at - 100.0), None, Some(BAND), true);
+    let (next, cues) = runners.tend(
+        start,
+        wall(hour, at - 100.0),
+        None,
+        &stage(Some(BAND), true),
+    );
     assert_eq!(next, Next::At(start + Duration::from_secs(100)));
     assert!(cues.is_empty() && !runners.busy());
-    // At it, the reindeer sets out, and is drawn frame by frame.
+    // At it, the reindeer sets out, and is drawn as it moves.
     let began = start + Duration::from_secs(100);
-    let (next, _) = runners.tend(began, wall(hour, at), None, Some(BAND), true);
-    assert_eq!(next, Next::Flying);
+    let (next, _) = runners.tend(began, wall(hour, at), None, &stage(Some(BAND), true));
+    assert!(moving(next, began), "{next:?}");
     let look = runners.look(began).unwrap();
     assert_eq!(look.kind, Kind::Reindeer);
     assert!(runners.busy());
     // Put back to its moment after, it does not come again.
-    runners.off();
-    let (next, _) = runners.tend(began, wall(hour, at + 0.5), None, Some(BAND), true);
+    runners.off(began);
+    let (next, _) = runners.tend(began, wall(hour, at + 0.5), None, &stage(Some(BAND), true));
     assert!(matches!(next, Next::At(_)), "{next:?}");
     assert!(!runners.busy());
     // Something else crossing at its moment: it does not set out then, but
     // it may still in the second or two it has once the stage is clear.
     let mut runners = Runners::new(SEED, true);
-    let (next, _) = runners.tend(began, wall(hour, at), None, Some(BAND), false);
+    let (next, _) = runners.tend(began, wall(hour, at), None, &stage(Some(BAND), false));
     assert_eq!(next, Next::At(began + Duration::from_millis(250)));
     assert!(!runners.busy());
-    let (next, _) = runners.tend(began, wall(hour, at + 1.0), None, Some(BAND), true);
-    assert_eq!(next, Next::Flying);
+    let (next, _) = runners.tend(began, wall(hour, at + 1.0), None, &stage(Some(BAND), true));
+    assert!(moving(next, began), "{next:?}");
 }
 
 #[test]
 fn a_moment_that_was_missed_is_not_made_up_and_the_next_is_not_missed_for_it() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Penguins);
-    let after = moments(SEED, santa::SEED, hour)
+    let after = visits(hour, &sleigh)
         .into_iter()
         .map(|(at, _)| at)
         .find(|moment| *moment > at)
-        .unwrap_or_else(|| moments(SEED, santa::SEED, hour + 3600)[0].0 + 3600.0);
+        .unwrap_or_else(|| visits(hour + 3600, &sleigh)[0].0 + 3600.0);
     // The stage is never clear while it may set out: it is missed, and
     // the next is waited for.
     let mut runners = Runners::new(SEED, true);
     for tenth in 0..20 {
         let into = at + f64::from(tenth) / 10.0;
-        runners.tend(now, wall(hour, into), None, Some(BAND), false);
+        runners.tend(now, wall(hour, into), None, &stage(Some(BAND), false));
         assert!(!runners.busy());
     }
-    let (next, _) = runners.tend(now, wall(hour, at + 2.0), None, Some(BAND), true);
+    let (next, _) = runners.tend(now, wall(hour, at + 2.0), None, &stage(Some(BAND), true));
     assert_eq!(
         next,
         Next::At(now + Duration::from_secs_f64(after - at - 2.0))
@@ -176,9 +269,9 @@ fn a_moment_that_was_missed_is_not_made_up_and_the_next_is_not_missed_for_it() {
     // seen again later, the next.
     let mut runners = Runners::new(SEED, true);
     let unseen = Some(Grounded::Unseen);
-    let (next, _) = runners.tend(now, wall(hour, at), unseen, None, true);
+    let (next, _) = runners.tend(now, wall(hour, at), unseen, &stage(None, true));
     assert_eq!(next, Next::Nothing);
-    let (next, _) = runners.tend(now, wall(hour, at + 5.0), None, Some(BAND), true);
+    let (next, _) = runners.tend(now, wall(hour, at + 5.0), None, &stage(Some(BAND), true));
     assert_eq!(
         next,
         Next::At(now + Duration::from_secs_f64(after - at - 5.0))
@@ -186,18 +279,42 @@ fn a_moment_that_was_missed_is_not_made_up_and_the_next_is_not_missed_for_it() {
     // No room for them at their moment: missed too.
     let mut runners = Runners::new(SEED, true);
     let low = Band { room: 20.0, ..BAND };
-    runners.tend(now, wall(hour, at), None, Some(low), true);
+    runners.tend(now, wall(hour, at), None, &stage(Some(low), true));
     assert!(!runners.busy());
     // A little late (the app was busy), it still sets out.
     let mut runners = Runners::new(SEED, true);
-    let (next, _) = runners.tend(now, wall(hour, at + 1.5), None, Some(BAND), true);
-    assert_eq!(next, Next::Flying);
+    let (next, _) = runners.tend(now, wall(hour, at + 1.5), None, &stage(Some(BAND), true));
+    assert!(moving(next, now), "{next:?}");
+}
+
+#[test]
+fn a_chase_due_while_the_dog_sleeps_is_missed_and_not_made_up() {
+    let now = Instant::now();
+    let (hour, at) = an_hour_with(Kind::Chase);
+    let mut runners = Runners::new(SEED, true);
+    let asleep = Stage {
+        dog_free: false,
+        ..stage(Some(BAND), true)
+    };
+    for tenth in 0..20 {
+        let into = at + f64::from(tenth) / 10.0;
+        let (_, cues) = runners.tend(now, wall(hour, into), None, &asleep);
+        assert!(cues.is_empty() && !runners.busy() && !runners.dog_out());
+    }
+    // Awake a moment later: too late.
+    runners.tend(now, wall(hour, at + 2.5), None, &stage(Some(BAND), true));
+    assert!(!runners.busy() && !runners.dog_out());
+    // The others come whether he sleeps or not.
+    let (hour, at) = an_hour_with(Kind::Reindeer);
+    let mut runners = Runners::new(SEED, true);
+    runners.tend(now, wall(hour, at), None, &asleep);
+    assert!(runners.busy());
 }
 
 #[test]
 fn a_long_stretch_of_the_clock_has_about_one_of_each_an_hour_and_a_chase_every_three() {
-    // A day of the clock, looked at every half second as a window does
-    // that is drawn now and then; each visit gone through to its end.
+    // Three days of the clock, looked at every half second as a window
+    // does that is drawn now and then; each visit gone through to its end.
     let start = Instant::now();
     let mut runners = Runners::new(SEED, true);
     let mut seen = [0usize; 3];
@@ -208,7 +325,7 @@ fn a_long_stretch_of_the_clock_has_about_one_of_each_an_hour_and_a_chase_every_t
         let (hour, into) = (HOUR + (tick / 3600.0).floor() as i64 * 3600, tick % 3600.0);
         let now = start + Duration::from_secs_f64(tick);
         let was = runners.busy();
-        runners.tend(now, wall(hour, into), None, Some(BAND), true);
+        runners.tend(now, wall(hour, into), None, &stage(Some(BAND), true));
         if runners.busy() && !was {
             let kind = runners.look(now).unwrap().kind;
             seen[Kind::ALL.iter().position(|k| *k == kind).unwrap()] += 1;
@@ -231,17 +348,18 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
         let mut runners = Runners::new(SEED, true);
         for sec in 0..24 * 3600 {
             let wall = wall(HOUR + sec / 3600 * 3600, (sec % 3600) as f64);
-            let (next, cues) = runners.tend(now, wall, Some(grounded), None, true);
+            let (next, cues) = runners.tend(now, wall, Some(grounded), &stage(None, true));
             assert_eq!(next, Next::Nothing);
             assert!(cues.is_empty() && !runners.busy());
         }
-        // One under way is over at once.
+        // One under way is over at once (and the dog back at once too).
         runners.start(now, Kind::Chase, 1, &BAND, None);
-        let (next, _) = runners.tend(now, wall(HOUR, 10.0), Some(grounded), None, true);
+        let (next, cues) = runners.tend(now, wall(HOUR, 10.0), Some(grounded), &stage(None, true));
         assert_eq!(next, Next::Nothing);
-        assert!(!runners.busy() && runners.look(now).is_none());
+        assert_eq!(cues, [Cue::Back]);
+        assert!(!runners.busy() && runners.look(now).is_none() && !runners.dog_out());
         assert_eq!(
-            runners.describe(now, wall(HOUR, 10.0), Some(grounded), 2.0, None),
+            runners.describe(now, wall(HOUR, 10.0), Some(grounded), 2.0, None, &sleigh),
             format!("runner: none: {}", grounded.why())
         );
     }
@@ -249,8 +367,8 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
     let mut runners = Runners::new(SEED, false);
     for hours in 0..48 {
         let hour = HOUR + hours * 3600;
-        for (at, _) in moments(SEED, santa::SEED, hour) {
-            let (next, _) = runners.tend(now, wall(hour, at), None, Some(BAND), true);
+        for (at, _) in visits(hour, &sleigh) {
+            let (next, _) = runners.tend(now, wall(hour, at), None, &stage(Some(BAND), true));
             assert_eq!(next, Next::Nothing);
             assert!(!runners.busy());
         }
@@ -261,49 +379,33 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
 fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_way() {
     let start = Instant::now();
     let (hour, at) = an_hour_with(Kind::Reindeer);
+    let band = stage(Some(BAND), true);
     let going = |runners: &mut Runners| {
-        let (next, _) = runners.tend(start, wall(hour, at), None, Some(BAND), true);
-        assert_eq!(next, Next::Flying);
+        let (next, _) = runners.tend(start, wall(hour, at), None, &band);
+        assert!(moving(next, start));
         let half = start + secs(0.5);
-        let (next, _) = runners.tend(half, wall(hour, at + 0.5), None, Some(BAND), true);
-        assert_eq!(next, Next::Flying);
+        let (next, _) = runners.tend(half, wall(hour, at + 0.5), None, &band);
+        assert!(moving(next, half));
     };
     // Covered a second in: over, and not there when it is uncovered.
     let mut runners = Runners::new(SEED, true);
     going(&mut runners);
     let then = start + secs(1.0);
-    runners.tend(
-        then,
-        wall(hour, at + 1.0),
-        Some(Grounded::Unseen),
-        None,
-        true,
-    );
+    let unseen = Some(Grounded::Unseen);
+    runners.tend(then, wall(hour, at + 1.0), unseen, &stage(None, true));
     assert!(!runners.busy());
-    runners.tend(then, wall(hour, at + 1.2), None, Some(BAND), true);
+    runners.tend(then, wall(hour, at + 1.2), None, &band);
     assert!(!runners.busy());
     // The Mac sleeps in the middle of it: three hours later, gone.
     let mut runners = Runners::new(SEED, true);
     going(&mut runners);
     let woken = start + secs(0.6);
-    runners.tend(
-        woken,
-        wall(hour + 3 * 3600, at + 0.6),
-        None,
-        Some(BAND),
-        true,
-    );
+    runners.tend(woken, wall(hour + 3 * 3600, at + 0.6), None, &band);
     assert!(!runners.busy());
     // The app stands still for more than a second: over as well.
     let mut runners = Runners::new(SEED, true);
     going(&mut runners);
-    runners.tend(
-        start + secs(2.0),
-        wall(hour, at + 2.0),
-        None,
-        Some(BAND),
-        true,
-    );
+    runners.tend(start + secs(2.0), wall(hour, at + 2.0), None, &band);
     assert!(!runners.busy());
     // The window is made another size: over.
     let mut runners = Runners::new(SEED, true);
@@ -312,59 +414,94 @@ fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_wa
         viewport: (2000, 1600),
         ..BAND
     };
-    runners.tend(
-        start + secs(0.9),
-        wall(hour, at + 0.9),
-        None,
-        Some(other),
-        true,
-    );
+    let other = stage(Some(other), true);
+    runners.tend(start + secs(0.9), wall(hour, at + 0.9), None, &other);
     assert!(!runners.busy());
+    // The sleigh sets out while it is under way (the stage is not clear):
+    // it carries on.
+    let mut runners = Runners::new(SEED, true);
+    going(&mut runners);
+    let taken = stage(Some(BAND), false);
+    runners.tend(start + secs(0.9), wall(hour, at + 0.9), None, &taken);
+    assert!(runners.busy());
     // One kept for a picture stays, but not in a window that cannot show
     // it.
     let mut runners = Runners::new(SEED, false);
     assert!(runners.start(start, Kind::Penguins, 4, &BAND, Some(0.4)));
-    let (next, _) = runners.tend(start + secs(60.0), None, None, Some(BAND), true);
+    let (next, _) = runners.tend(start + secs(60.0), None, None, &band);
     assert_eq!(next, Next::Nothing);
     assert!(runners.look(start + secs(60.0)).is_some());
-    runners.tend(start + secs(61.0), None, Some(Grounded::Unseen), None, true);
+    runners.tend(start + secs(61.0), None, unseen, &stage(None, true));
     assert!(runners.look(start + secs(61.0)).is_none());
 }
 
 #[test]
-fn a_visit_asks_for_frames_only_while_something_in_it_moves() {
-    let start = Instant::now();
-    let mut runners = Runners::new(SEED, false);
-    assert!(runners.start(start, Kind::Reindeer, 1, &BAND, None));
-    let lasts = runners.visit.as_ref().unwrap().plan.lasts();
-    let mut now = start;
-    let (mut frames, mut waits) = (0, 0);
-    loop {
-        let (next, _) = runners.tend(now, None, None, Some(BAND), true);
-        match next {
-            Next::Flying => {
-                frames += 1;
-                now += Duration::from_micros(16_667);
+fn a_standing_figure_is_not_thought_to_have_stalled_when_its_wake_up_comes_late() {
+    // Woken up to half a second later than it asked (the app was busy)
+    // all through, every visit is seen through to its end.
+    for kind in Kind::ALL {
+        for late in [0.0, 0.3, 0.6, 0.9] {
+            let start = Instant::now();
+            let mut runners = Runners::new(SEED, false);
+            assert!(runners.start(start, kind, 1, &BAND, None));
+            let lasts = runners.visit.as_ref().unwrap().plan.lasts();
+            let mut now = start;
+            while runners.busy() {
+                let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+                let Next::At(at) = next else {
+                    break;
+                };
+                now = at + secs(late);
             }
-            Next::At(at) => {
-                // While it stands still: a wake-up when it next looks
-                // different, and it looks the same until then.
-                assert!(at > now && at <= now + secs(STILL + 0.02), "{now:?} {at:?}");
-                let before = at - Duration::from_millis(5);
-                assert_eq!(runners.look(before), runners.look(now));
-                waits += 1;
-                now = at;
-            }
-            Next::Nothing => break,
+            let since = (now - start).as_secs_f32();
+            assert!(
+                since >= lasts,
+                "{kind:?} {late}: over at {since} of {lasts}"
+            );
         }
     }
-    assert!(waits >= 6, "{waits}");
-    assert!((now - start).as_secs_f32() >= lasts);
-    // (It stood still for three seconds of its visit.)
-    assert!(frames as f32 <= (lasts - 3.0) * 61.0, "{frames} {lasts}");
+    // Later than that, it is over.
+    let start = Instant::now();
+    let mut runners = Runners::new(SEED, false);
+    runners.start(start, Kind::Reindeer, 1, &BAND, None);
+    let (Next::At(at), _) = runners.tend(start, None, None, &stage(Some(BAND), true)) else {
+        panic!()
+    };
+    runners.tend(at + secs(1.1), None, None, &stage(Some(BAND), true));
     assert!(!runners.busy());
-    let (next, _) = runners.tend(now, None, None, Some(BAND), true);
-    assert_eq!(next, Next::Nothing);
+}
+
+#[test]
+fn a_visit_asks_for_a_frame_only_when_something_in_it_looks_different() {
+    for kind in Kind::ALL {
+        let start = Instant::now();
+        let mut runners = Runners::new(SEED, false);
+        assert!(runners.start(start, kind, 1, &BAND, None));
+        let lasts = runners.visit.as_ref().unwrap().plan.lasts();
+        let mut now = start;
+        let mut frames = 0;
+        loop {
+            let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+            let Next::At(at) = next else {
+                break;
+            };
+            assert!(at > now && at <= now + secs(STILL + 0.01), "{now:?} {at:?}");
+            // Nothing changes before it.
+            let before = at - Duration::from_millis(1);
+            if before > now + secs(FRAME) && runners.look(before).is_some() {
+                assert_eq!(runners.look(before), runners.look(now));
+            }
+            frames += 1;
+            now = at;
+        }
+        assert!((now - start).as_secs_f32() >= lasts);
+        // Never more than sixty frames a second, and fewer while it stands.
+        let rate = frames as f32 / lasts;
+        assert!(rate <= 61.0, "{kind:?}: {rate}");
+        assert!(!runners.busy());
+        let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+        assert_eq!(next, Next::Nothing);
+    }
 }
 
 #[test]
@@ -376,14 +513,12 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             room: 36.0,
             scale: 1.0,
             tag: Some((217.0, 308.0)),
-            bank: 0.0,
         },
         Band {
             viewport: (1600, 1000),
-            room: 50.0,
+            room: 80.0,
             scale: 2.0,
             tag: None,
-            bank: 6.0,
         },
     ] {
         for kind in Kind::ALL {
@@ -432,6 +567,45 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
 }
 
 #[test]
+fn however_wide_the_window_no_visit_is_longer_than_its_kind_allows() {
+    for points in (200..=3000).step_by(50) {
+        for scale in [1.0, 2.0] {
+            let band = Band {
+                viewport: ((points as f32 * scale) as u32, (600.0 * scale) as u32),
+                room: 40.0 * scale,
+                scale,
+                tag: Some((0.3 * points as f32 * scale, 0.45 * points as f32 * scale)),
+            };
+            for seed in 0..30 {
+                for (kind, most) in [
+                    (Kind::Reindeer, REINDEER_FOR),
+                    (Kind::Penguins, PENGUINS_FOR),
+                    (Kind::Chase, CHASE_FOR),
+                ] {
+                    let lasts = Plan::new(kind, seed, &band).unwrap().lasts();
+                    assert!(lasts <= most + 0.001, "{kind:?} {points} {lasts}");
+                    assert!(f64::from(lasts) <= LONGEST);
+                }
+            }
+        }
+    }
+    // In an ordinary window they go no faster than they ever did.
+    let plan = Plan::new(Kind::Reindeer, 1, &BAND).unwrap();
+    assert_eq!(plan.speed, TROT * 2.0);
+    let wide = Band {
+        viewport: (6000, 1600),
+        ..BAND
+    };
+    let plan = Plan::new(Kind::Reindeer, 1, &wide).unwrap();
+    assert!(plan.speed > TROT * 2.0);
+    assert!(
+        (plan.lasts() - REINDEER_FOR).abs() < 0.01,
+        "{}",
+        plan.lasts()
+    );
+}
+
+#[test]
 fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet() {
     for seed in 0..300 {
         let plan = Plan::new(Kind::Reindeer, seed, &BAND).unwrap();
@@ -440,11 +614,13 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         let (from, to) = BAND.tag.unwrap();
         let mut still = Vec::new();
         let mut looked = false;
+        let mut trot = [false; 4];
         for (_, figures) in crossing(&plan) {
             let Some(figure) = figures.first() else {
                 continue;
             };
             if figure.moving {
+                trot[figure.frame] = true;
                 continue;
             }
             still.push(figure.x);
@@ -469,6 +645,8 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
             }
         }
         assert!(looked, "{seed}");
+        // Its trot goes through all four of its frames.
+        assert_eq!(trot, [true; 4], "{seed}");
         // It stands in one place all the while it is stopped: about three
         // seconds.
         assert!(still.windows(2).all(|pair| pair[0] == pair[1]));
@@ -485,11 +663,63 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         room: 72.0,
         scale: 2.0,
         tag: Some((40.0, 260.0)),
-        bank: 0.0,
     };
     let plan = Plan::new(Kind::Reindeer, 1, &narrow).unwrap();
     assert!(crossing(&plan).all(|(_, figures)| figures.iter().all(|f| f.moving)));
     assert!(plan.cues().is_empty());
+}
+
+#[test]
+fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
+    let start = Instant::now();
+    for kind in [Kind::Reindeer, Kind::Penguins] {
+        // A seed with a stop.
+        let (seed, plan) = (0..)
+            .map(|seed| (seed, Plan::new(kind, seed, &BAND).unwrap()))
+            .find(|(_, plan)| {
+                crossing(plan).any(|(_, figures)| figures.iter().any(Figure::stopped))
+            })
+            .unwrap();
+        let (since, stopped) = crossing(&plan)
+            .find_map(|(since, figures)| Some((since, *figures.iter().find(|f| f.stopped())?)))
+            .unwrap();
+        let mut runners = Runners::new(SEED, false);
+        runners.start(start, kind, seed, &BAND, None);
+        let mut now = start;
+        while now < start + secs(since + 0.2) {
+            let (Next::At(at), _) = runners.tend(now, None, None, &stage(Some(BAND), true)) else {
+                panic!()
+            };
+            now = at;
+        }
+        assert!(
+            runners
+                .look(now)
+                .unwrap()
+                .figures
+                .iter()
+                .any(Figure::stopped)
+        );
+        // The tag is now where it stands.
+        let p = plan.pixel as f32;
+        let moved = Band {
+            tag: Some((stopped.x + 2.0 * p, stopped.x + 20.0 * p)),
+            ..BAND
+        };
+        let (next, _) = runners.tend(now, None, None, &stage(Some(moved), true));
+        assert!(moving(next, now), "{kind:?} {next:?}");
+        let later = now + secs(0.3);
+        let look = runners.look(later).unwrap();
+        assert!(look.figures.iter().all(|f| !f.stopped()), "{kind:?}");
+        // It is over sooner than it would have been, and never stops again.
+        let plan = &runners.visit.as_ref().unwrap().plan;
+        assert!(plan.lasts() < Plan::new(kind, seed, &BAND).unwrap().lasts());
+        let gone = (now - start).as_secs_f32();
+        assert!(
+            crossing(plan)
+                .all(|(at, figures)| at <= gone + 0.01 || figures.iter().all(|f| !f.stopped()))
+        );
+    }
 }
 
 #[test]
@@ -567,14 +797,14 @@ fn the_dog_never_catches_the_gingerbread_man_and_is_out_until_both_are_gone() {
     let mut runners = Runners::new(SEED, false);
     runners.start(start, Kind::Chase, 3, &BAND, None);
     let lasts = runners.visit.as_ref().unwrap().plan.lasts();
-    let (_, cues) = runners.tend(start, None, None, Some(BAND), true);
+    let (_, cues) = runners.tend(start, None, None, &stage(Some(BAND), true));
     assert_eq!(cues, [Cue::Off]);
     assert!(runners.dog_out());
     let mut now = start;
     let mut all = Vec::new();
     while runners.busy() {
         now += Duration::from_millis(16);
-        let (_, cues) = runners.tend(now, None, None, Some(BAND), true);
+        let (_, cues) = runners.tend(now, None, None, &stage(Some(BAND), true));
         all.extend(cues);
     }
     assert_eq!(all, [Cue::Chase, Cue::Back]);
@@ -583,63 +813,133 @@ fn the_dog_never_catches_the_gingerbread_man_and_is_out_until_both_are_gone() {
 }
 
 #[test]
-fn they_fit_the_band_they_walk_in_or_do_not_come() {
-    // At two pixels to a point, the snow's pixels are four across: the
-    // tallest of them, seventeen of its own high and half of one free,
-    // needs seventy of the band, less at a smaller size; under
-    // thirty-five, none comes.
+fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
+    for cut in ["off", "resize", "stall"] {
+        let start = Instant::now();
+        let mut runners = Runners::new(SEED, false);
+        runners.start(start, Kind::Chase, 3, &BAND, None);
+        runners.tend(start, None, None, &stage(Some(BAND), true));
+        let now = start + secs(2.0);
+        runners.tend(start + secs(1.5), None, None, &stage(Some(BAND), true));
+        let (next, cues) = match cut {
+            "off" => {
+                runners.off(now);
+                runners.tend(now, None, None, &stage(Some(BAND), true))
+            }
+            "resize" => {
+                let other = Band {
+                    viewport: (2000, 1600),
+                    ..BAND
+                };
+                runners.tend(now, None, None, &stage(Some(other), true))
+            }
+            _ => runners.tend(now + secs(3.0), None, None, &stage(Some(BAND), true)),
+        };
+        let now = if cut == "stall" { now + secs(3.0) } else { now };
+        // Nothing crosses any more, but his place is still empty.
+        assert!(!runners.busy() && runners.look(now).is_none(), "{cut}");
+        assert!(runners.dog_out(), "{cut}");
+        assert!(cues.is_empty(), "{cut}: {cues:?}");
+        let back = now + secs(RETURN);
+        assert_eq!(next, Next::At(back), "{cut}");
+        assert!(runners.wanted(None, &sleigh));
+        // Then he is back, once.
+        let (next, cues) = runners.tend(back, None, None, &stage(Some(BAND), true));
+        assert_eq!(cues, [Cue::Back], "{cut}");
+        assert_eq!(next, Next::Nothing);
+        assert!(!runners.dog_out());
+        let (_, cues) = runners.tend(back + secs(1.0), None, None, &stage(Some(BAND), true));
+        assert!(cues.is_empty());
+    }
+}
+
+#[test]
+fn they_are_as_large_as_the_pet_and_do_not_come_where_there_is_no_room_for_that() {
+    // At two pixels to a point, their pixels are four across, as the
+    // pet's: the tallest of them, seventeen of its own high, needs
+    // sixty-eight of the band. In less, none comes; there is no smaller
+    // size.
     for (room, pixel) in [
         (72.0, Some(4)),
-        (70.0, Some(4)),
-        (69.9, Some(3)),
-        (52.5, Some(3)),
-        (52.4, Some(2)),
-        (35.0, Some(2)),
-        (34.9, None),
+        (68.0, Some(4)),
+        (67.9, None),
+        (35.0, None),
         (0.0, None),
     ] {
         let band = Band { room, ..BAND };
         assert_eq!(band.pixel(Kind::Reindeer), pixel, "{room}");
     }
-    assert_eq!(BAND.needs(Kind::Reindeer), 35.0);
-    // On snow they are smaller, so as to stand on it, down to half size;
-    // on snow deeper than that, as large as the band has room for, in
-    // front of it.
-    for (bank, pixel) in [
-        (2.0, Some(4)),
-        (2.5, Some(3)),
-        (19.0, Some(3)),
-        (20.0, Some(2)),
-        (37.0, Some(2)),
-        (38.0, Some(4)),
-    ] {
-        let band = Band { bank, ..BAND };
-        assert_eq!(band.pixel(Kind::Reindeer), pixel, "{bank}");
-    }
+    assert_eq!(BAND.needs(Kind::Reindeer), 68.0);
     // Penguins are lower: they come in a lower band.
-    let low = Band { room: 30.0, ..BAND };
-    assert_eq!(low.pixel(Kind::Penguins), Some(2));
+    let low = Band { room: 54.0, ..BAND };
+    assert_eq!(low.pixel(Kind::Penguins), Some(4));
     assert_eq!(low.pixel(Kind::Chase), None);
-    // However deep the snow and whatever the band, a figure stands on a
-    // whole pixel, no lower than the bottom edge and with its head in the
-    // band; on the snow where that leaves it room.
-    for pixel in 1..=4 {
-        for high in [3, 13, 16, 17] {
-            for room in (0..120).map(|room| room as f32) {
-                for bank in (0..100).map(|bank| bank as f32 * 0.7) {
-                    let lift = lift(bank, room, high, pixel);
-                    assert!(lift >= 0.0 && lift.rem_euclid(pixel as f32) == 0.0);
-                    let top = lift + (high as f32 + AIR) * pixel as f32;
-                    if lift > 0.0 {
-                        assert!(top <= room, "{bank} {room} {high} {pixel}");
-                    }
-                    if top + pixel as f32 <= room {
-                        assert!((lift - bank).abs() <= pixel as f32 / 2.0);
-                    }
-                }
+    // At one pixel to a point, two.
+    let one = Band {
+        viewport: (1300, 800),
+        room: 36.0,
+        scale: 1.0,
+        tag: None,
+    };
+    assert_eq!(one.pixel(Kind::Reindeer), Some(2));
+    // As high as a figure may stand: its head still in the band.
+    assert_eq!(highest(72.0, 17, 4), 1.0);
+    assert_eq!(highest(100.0, 17, 4), 8.0);
+    assert_eq!(highest(10.0, 17, 4), 0.0);
+}
+
+#[test]
+fn a_figure_follows_the_snow_a_pixel_at_a_time_and_not_on_every_lump() {
+    // Snow lying in lumps: each column up to two higher or lower than the
+    // next, and the whole up and down by four every 250 columns or
+    // so; averaged under a figure twenty-five columns wide, as the window
+    // has it.
+    let column = |x: i64| {
+        let wave = 2.0 * (x as f64 / 40.0).sin();
+        (3.0 + wave + 4.0 * chance(3, x, 0) - 2.0).round().max(0.0)
+    };
+    let snow = |x: f32| {
+        let from = x.floor() as i64;
+        (from..from + 25).map(column).sum::<f64>() as f32 / 25.0
+    };
+    for most in [2.0, 7.0, 100.0] {
+        let mut glide = Glide::new(snow(0.0), most, 0.0);
+        let mut changes = 0;
+        let mut last = glide.lift;
+        let mut since = 0.0;
+        for step in 0..=6500 {
+            let x = step as f32 / 10.0;
+            glide = glide.on(snow(x), most, x);
+            assert!(glide.lift >= 0.0 && glide.lift <= most);
+            assert_eq!(glide.lift.fract(), 0.0);
+            if glide.lift != last {
+                // A pixel at a time, and not again for a while.
+                assert_eq!((glide.lift - last).abs(), 1.0, "{x}");
+                assert!(x - since >= GLIDES, "{x} {since}");
+                changes += 1;
+                since = x;
+                last = glide.lift;
+            }
+            // Never far from the snow under it (where it may stand on it).
+            if snow(x) <= most {
+                assert!(
+                    (glide.lift - snow(x)).abs() <= 1.5,
+                    "{x}: {} {}",
+                    glide.lift,
+                    snow(x)
+                );
             }
         }
+        // Across 650 of its pixels with the snow up and down by four
+        // about two and a half times, a few dozen at the most.
+        assert!(changes <= 40, "{most}: {changes}");
+        if most >= 7.0 {
+            assert!(changes >= 8, "{most}: {changes}");
+        }
     }
+    // Where the band is lower than it stands, it goes down at once.
+    let glide = Glide::new(5.0, 10.0, 0.0).on(5.0, 2.0, 0.5);
+    assert_eq!(glide.lift, 2.0);
 }
 
 #[test]
@@ -759,8 +1059,9 @@ fn it_says_what_is_crossing_or_when_the_next_is_due() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Reindeer);
     let mut runners = Runners::new(SEED, true);
-    let says =
-        |runners: &Runners, into: f64| runners.describe(now, wall(hour, into), None, 2.0, None);
+    let says = |runners: &Runners, into: f64| {
+        runners.describe(now, wall(hour, into), None, 2.0, None, &sleigh)
+    };
     assert_eq!(
         says(&runners, at - 90.0),
         "runner: none, next reindeer in 90s"
@@ -778,11 +1079,11 @@ fn it_says_what_is_crossing_or_when_the_next_is_due() {
     assert_eq!(says(&offscreen, at), "runner: none, none by the clock");
     // Due so many seconds from now, it is.
     let mut runners = Runners::new(SEED, false);
-    runners.due_in(Wall { hour, into: 100.0 }, 30.0);
-    let (wait, _) = runners.next(wall(hour, 100.0)).unwrap();
+    runners.due_in(Wall { hour, into: 100.0 }, 30.0, &sleigh);
+    let (wait, _) = runners.next(wall(hour, 100.0), &sleigh).unwrap();
     assert!((wait - 30.0).abs() < 1e-6, "{wait}");
-    let (next, _) = runners.tend(now, wall(hour, 130.0), None, Some(BAND), true);
-    assert_eq!(next, Next::Flying);
+    let (next, _) = runners.tend(now, wall(hour, 130.0), None, &stage(Some(BAND), true));
+    assert!(moving(next, now), "{next:?}");
 }
 
 #[test]
@@ -790,16 +1091,16 @@ fn the_window_is_looked_over_for_them_only_while_one_is_under_way_or_due() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Chase);
     let mut runners = Runners::new(SEED, true);
-    assert!(!runners.wanted(wall(hour, at - 10.0)));
-    assert!(runners.wanted(wall(hour, at)));
-    assert!(runners.wanted(wall(hour, at + 1.9)));
-    assert!(!runners.wanted(wall(hour, at + 2.0)));
-    assert!(!runners.wanted(None));
+    assert!(!runners.wanted(wall(hour, at - 10.0), &sleigh));
+    assert!(runners.wanted(wall(hour, at), &sleigh));
+    assert!(runners.wanted(wall(hour, at + 1.9), &sleigh));
+    assert!(!runners.wanted(wall(hour, at + 2.0), &sleigh));
+    assert!(!runners.wanted(None, &sleigh));
     // Offscreen, none by the clock: only one under way.
     let mut offscreen = Runners::new(SEED, false);
-    assert!(!offscreen.wanted(wall(hour, at)));
+    assert!(!offscreen.wanted(wall(hour, at), &sleigh));
     offscreen.start(now, Kind::Penguins, 1, &BAND, None);
-    assert!(offscreen.wanted(None));
-    runners.tend(now, wall(hour, at), None, Some(BAND), true);
-    assert!(runners.wanted(None) && runners.dog_out());
+    assert!(offscreen.wanted(None, &sleigh));
+    runners.tend(now, wall(hour, at), None, &stage(Some(BAND), true));
+    assert!(runners.wanted(None, &sleigh) && runners.dog_out());
 }

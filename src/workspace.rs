@@ -7990,9 +7990,11 @@ impl Workspace {
         }
         let world = self.pet_world(now);
         let calendar = self.pet_calendar();
+        // (Nor while the dog is out after the gingerbread man: he says
+        // nothing from a place he is not in.)
         let room = self
             .pet_place()
-            .filter(|_| self.window_visible && !self.panel_open())
+            .filter(|_| self.window_visible && !self.panel_open() && !self.pet_out())
             .map(|place| self.pet_room(&place));
         let skin = self.pet_skin();
         let snow = self.pet_snow();
