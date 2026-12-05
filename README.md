@@ -142,6 +142,11 @@ longest; answer it and it goes back to work.
 
 ![Two sessions side by side](docs/demo-split.gif)
 
+**A session in a window of its own.** Cmd+Shift+O pops a session out into
+a small window to put on another display, with one bar across the top
+that shows whether it is working or waiting. Close it and the session is
+back in the stack.
+
 **Start a session anywhere.** Cmd+N, type a path (Tab completes it) or pick
 a recent project.
 
@@ -249,6 +254,7 @@ it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)
 | Cmd+J | Jump to the session that has waited longest |
 | Cmd+1 … Cmd+9 | Show that session at full size |
 | Cmd+D | One window, or two side by side |
+| Cmd+Shift+O | Pop the session out into a window of its own, or back |
 | Cmd+F | Find in the terminal and its scrollback |
 | Cmd+R | Past conversations |
 | Cmd+I | The session's options, to restart it with others |

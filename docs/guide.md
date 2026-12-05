@@ -342,6 +342,45 @@ as the ordinary window it was before. Its place is kept in
 `~/.config/hexcode/window.json`; remove that file to start from the first
 size again.
 
+## A session in a window of its own
+
+A session can be taken out of the app's window into a small window of its
+own on the desktop: to put on another display, say, a narrow upright one
+beside a laptop. Point at the top right corner of a full-size session:
+under its close button is a button that pops the session out (or press
+Cmd+Shift+O for the focused one). The new window opens beside the app's, on
+the same display. Drag it where you want it; double-click its top to make
+it fill the screen, or use the green button for full screen.
+
+That window shows just the one session. Along its top is one bar in the
+colour its preview glows in, orange while Claude works and green while it
+waits for you, drawing back as the prompt cache runs out. Under the bar are
+the session's title and its label, as in the app's window, and how many
+other sessions are waiting. At the bottom is "prompts ⌘P", which works
+there and lays itself out to the window however narrow it is. Typing,
+pasting, selecting, links and dropped files all go to that session. There
+is no snow there, and no pet.
+
+While a session is out it keeps its place in the stack, greyed, with its
+label and glow still live. Click it there, or press its Cmd+number, to go
+to its window. Its close button in the stack ends the session, as always.
+Cmd+J passes it by while its window can be seen, and Cmd+O goes round the
+full-size sessions and then the windows of their own. If every session is
+out, the app's window says so.
+
+Closing the window brings the session back into the app's window: the red
+button, Cmd+W, or Cmd+Shift+O again. None of them ends the session, and
+Cmd+W there never does, even pressed twice. Other keys pressed in such a
+window act in the app's window, which comes forward: Cmd+N, Cmd+M, Cmd+R,
+Cmd+, Cmd+D, Cmd+J and Cmd+1 … 9; Cmd+T and Cmd+Shift+N start the new
+session in that session's folder. Search (Cmd+F) and the session's options
+(Cmd+I) are in the app's window only, for now.
+
+Several sessions can be out at once. Which were out, and where their
+windows stood, is not remembered when the app quits: they come back in the
+app's window. So that this does not happen under you, an update does not
+restart the app by itself while a session is out (see [Updates](#updates)).
+
 ## Starting sessions
 
 The **+** button under the stack (or Cmd+N) opens the new-session panel:
@@ -830,11 +869,12 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+N | Open the new-session panel |
 | Cmd+Shift+N | New Claude session in the active session's directory (on its machine), with the remembered options |
 | Cmd+T | New shell session |
-| Cmd+W | Close the active session |
+| Cmd+W | Close the active session; in a session's own window, bring it back instead |
 | Cmd+J | Jump to the session that has waited longest (one with a question open first) |
 | Cmd+1 … Cmd+9 | Show that stack entry (counted from the top) at full size |
 | Cmd+D | Switch between one full-size window and two side by side |
-| Cmd+O | With two windows, move focus to the other |
+| Cmd+O | With two windows, move focus to the other; and on round any sessions in windows of their own |
+| Cmd+Shift+O | Take the focused session out into a window of its own (see [A session in a window of its own](#a-session-in-a-window-of-its-own)); in that window, bring it back |
 | Cmd+P | Canned prompts |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+R | Past conversations by project, to resume one |
@@ -856,7 +896,8 @@ of the title bar; when a newer one is out, a green **update to …** tag
 appears with the tags above the window. Click it and the update is downloaded and checked, and the app
 restarts into it as soon as nothing on your Mac would be cut short: no
 Claude session in the middle of working, no command running in a shell, and
-nothing typed in the last half minute (click again to restart at once). Sessions come back as after any
+nothing typed in the last half minute (click again to restart at once). While a session is out in a window of
+its own, and for half a minute after the last such window is closed, it waits for that click. Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 
 The new copy is checked once more where it lies beside the app, and then
