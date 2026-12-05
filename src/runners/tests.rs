@@ -765,6 +765,34 @@ fn the_penguins_never_overlap_and_are_gone_in_a_few_seconds_and_one_may_stand_up
 }
 
 #[test]
+fn no_two_figures_of_a_frame_are_told_apart_by_less_than_their_number() {
+    // A picture's tile is drawn in one place a frame, and the window keeps
+    // one for each shape, number, pose and facing: two figures alike in
+    // all four would be one picture, and only one of them seen (two
+    // penguins in the same pose were, when the number was left out).
+    let mut alike = 0;
+    for kind in [Kind::Reindeer, Kind::Penguins, Kind::Chase] {
+        for seed in 0..100 {
+            let plan = Plan::new(kind, seed, &BAND).unwrap();
+            for (since, figures) in crossing(&plan) {
+                for (index, a) in figures.iter().enumerate() {
+                    for b in &figures[index + 1..] {
+                        let pose = |f: &Figure| (f.shape, f.frame, f.mirrored);
+                        assert!(
+                            (pose(a), a.id) != (pose(b), b.id),
+                            "{kind:?} {seed} at {since}: {a:?} {b:?}"
+                        );
+                        alike += usize::from(pose(a) == pose(b));
+                    }
+                }
+            }
+        }
+    }
+    // (And it does happen that two are in the same pose.)
+    assert!(alike > 1000, "{alike}");
+}
+
+#[test]
 fn the_dog_never_catches_the_gingerbread_man_and_is_out_until_both_are_gone() {
     for seed in 0..100 {
         let plan = Plan::new(Kind::Chase, seed, &BAND).unwrap();

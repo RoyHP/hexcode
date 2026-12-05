@@ -55,9 +55,12 @@ fn order(command: &str) -> Result<Order> {
     }
 }
 
-/// One frame of one figure, as a picture: which, and its tile.
+/// One frame of one figure, as a picture: which, and its tile. Each
+/// figure has pictures of its own, though two penguins in the same pose
+/// look alike: a tile is drawn in one place a frame, so one shared between
+/// two of them would show only one.
 struct Picture {
-    of: (Shape, usize, bool),
+    of: (Shape, usize, usize, bool),
     sprite: TileGpu,
     /// (Kept for as long as the tile draws from it.)
     _pixels: wgpu::Texture,
@@ -85,8 +88,14 @@ impl Visitors {
         self.runners.busy()
     }
 
+    /// What tells a figure's picture from every other drawn in the same
+    /// frame: its shape, which of the visit's it is, and its pose.
+    fn pictured(figure: &Figure) -> (Shape, usize, usize, bool) {
+        (figure.shape, figure.id, figure.frame, figure.mirrored)
+    }
+
     fn picture(&self, figure: &Figure) -> Option<&Picture> {
-        let of = (figure.shape, figure.frame, figure.mirrored);
+        let of = Self::pictured(figure);
         self.pictures.iter().find(|picture| picture.of == of)
     }
 
@@ -238,7 +247,7 @@ impl Workspace {
             let rgba = runners::picture(figure.shape, figure.frame, figure.mirrored);
             Scene::write_pixels(&self.gpu, &pixels, &rgba);
             self.runners.pictures.push(Picture {
-                of: (figure.shape, figure.frame, figure.mirrored),
+                of: Visitors::pictured(figure),
                 sprite,
                 _pixels: pixels,
             });
