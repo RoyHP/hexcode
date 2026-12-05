@@ -365,8 +365,9 @@ pub struct Config {
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
     /// Whether the string of lights hangs along the top of the window
-    /// while it snows (`"lights": false` takes it down and leaves the rest
-    /// of the winter as it is).
+    /// while it snows. Not unless asked for (`"lights": true`, or the
+    /// switch in the settings): the rest of the winter does not wait on
+    /// it.
     pub lights: bool,
     /// Whether the Dock icon wears a hat while it snows (`"dock_hat":
     /// false` takes it off).
@@ -474,7 +475,7 @@ impl Default for Config {
             prompts: Vec::new(),
             favorites: Vec::new(),
             snow: true,
-            lights: true,
+            lights: false,
             dock_hat: true,
             pet: true,
             shepherd: false,
@@ -1540,6 +1541,9 @@ mod tests {
         );
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
         assert!(!config.snow && Config::from_json(&json!({})).snow);
+        // The lights are the one part of the winter that waits to be asked.
+        assert!(!Config::from_json(&json!({})).lights);
+        assert!(Config::from_json(&json!({ "lights": true })).lights);
         assert!(!config.pet && Config::from_json(&json!({})).pet);
         // The pet is itself unless asked otherwise.
         assert!(config.shepherd && !Config::from_json(&json!({})).shepherd);

@@ -101,7 +101,7 @@ that.
 - **A little winter.** From November to January a few pixel flakes fall
   behind your sessions, now lighter and now heavier, with a snowstorm
   once in a while, and some of it settles until a small plow comes by;
-  a string of lights hangs along the top; the pet wears a red hat, as
+  a string of lights hangs along the top if you switch it on; the pet wears a red hat, as
   does the app's icon in the Dock; once or twice an hour something flies
   across the window, and may leave something behind to click; and now and
   then something small comes by. None of it ever covers what you are

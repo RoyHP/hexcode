@@ -907,7 +907,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "notify": true,
   "remote_clipboard": true,
   "snow": true,
-  "lights": true,
+  "lights": false,
   "dock_hat": true,
   "pet": true,
   "shepherd": false,
@@ -976,7 +976,7 @@ the snow is on, something flies across the window, over everything, and is gone 
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 three it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
 may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. In the same
-months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+months, with the winter theme on and "Lights" switched on in the settings (they are off until you ask for them), a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. None of
@@ -986,8 +986,8 @@ over the "prompts" tag for the few seconds it is there. What lands on a window's
 to say in those months, about a line in five, and what it says of the weather it says in that weather. On 24
 December what flies across comes every five minutes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
-two switches put one thing away while the rest stays: "Lights" (`lights` in the file) the strand along the top, and
-"Dock hat" (`dock_hat`) the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
+two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, off to begin with) hangs the
+strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you

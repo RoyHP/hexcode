@@ -1776,8 +1776,16 @@ mod tests {
 
     #[test]
     fn the_winter_has_a_part_of_its_own_with_the_lights_and_the_hat_under_it() {
+        // (The lights are off until they are asked for.)
         let mut s = settings();
-        assert!(s.config.snow && s.config.lights && s.config.dock_hat);
+        assert!(s.config.snow && !s.config.lights && s.config.dock_hat);
+        let text = text_of(&s.frame());
+        let lights = text.lines().find(|l| l.trim_start().starts_with("Lights"));
+        assert!(
+            lights.is_some_and(|l| l.trim_end().ends_with("off")),
+            "{text}"
+        );
+        s.config.lights = true;
         let text = text_of(&s.frame());
         let lines: Vec<&str> = text.lines().collect();
         let at = |what: &str| {
