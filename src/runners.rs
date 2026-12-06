@@ -5,10 +5,11 @@
 //! by on their bellies, or, more rarely, a gingerbread man running for his
 //! life with Cosmo, the shepherd dog, after him, or three carol singers
 //! with a lantern, who walk in, stop about the middle to sing a few bars
-//! (their notes float up) and walk on, or an arctic fox that stops to
-//! listen to the snow and dives into it nose first after what it hears,
-//! or, where snow lies, a snowball that rolls along it, growing as it
-//! goes, and leaves a bare track behind it. They stand on the snow that lies
+//! (their notes float up) and walk on, or, in a storm's deep bank, an
+//! arctic fox that stops to listen to the snow and dives into it nose
+//! first after what it hears, or, in a storm's bank too, a snowball that
+//! rolls along it, growing as it goes, and leaves a bare track behind
+//! it. They stand on the snow that lies
 //! there, and pass in front of the tag under the window for a moment
 //! without ever stopping on it. They are only pictures: nothing can be
 //! done to them, and a click where one is goes to whatever is under it.
@@ -31,12 +32,13 @@
 //! When each falls due is worked out from a seed and the clock, and
 //! nothing else. The reindeer every 30 to 50 minutes, a chance time each
 //! time, so about every forty; the penguins every 45 to 60, so about
-//! every fifty-two and a half; the carol singers, the fox and the snowball
-//! every 30 to 90, so about once an hour (a snowball that falls due where
-//! too little snow lies for a track to show does not come); each kind by
-//! a chain of its own, at no fixed minute of
-//! the hour, and never in step with another for long. One hour in two has
-//! a chase, anywhere in it. None of them knows of the
+//! every fifty-two and a half; the carol singers every 30 to 90, so
+//! about once an hour; each kind by a chain of its own, at no fixed
+//! minute of the hour, and never in step with another for long. One hour
+//! in two has a chase, anywhere in it. The fox and the snowball go by the
+//! weather instead, as the plow does: three storms in four have a fox and
+//! one in two a snowball, each at a chance moment while the storm's bank
+//! is deep, the fox first (see `deep`). None of them knows of the
 //! others, or of the sleigh: what falls due sets out when it is its turn
 //! (see `turns`), at once if nothing else is on, and otherwise half a
 //! minute to a minute after what was on has ended. So the time from one
@@ -55,6 +57,7 @@
 //! fills again as the plow's stretch does, with what falls after.
 
 mod art;
+pub mod deep;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -340,11 +343,11 @@ enum Hunt {
     Shake,
 }
 
-/// What it does where there is snow to dive into, from when (in seconds
-/// after it stopped): it stands a moment, listens with its head cocked
-/// one way, the other and the first again, crouches, leaps, is in the
-/// snow, comes out shaking it off, and stands a moment before it trots
-/// on. Six seconds in all.
+/// What it does where it stops, from when (in seconds after it stopped):
+/// it stands a moment, listens with its head cocked one way, the other
+/// and the first again, crouches, leaps, is in the snow, comes out
+/// shaking it off, and stands a moment before it trots on. Six seconds in
+/// all.
 const HUNT: [(f32, Hunt); 9] = [
     (0.0, Hunt::Stand),
     (0.3, Hunt::Listen(false)),
@@ -357,15 +360,54 @@ const HUNT: [(f32, Hunt); 9] = [
     (5.7, Hunt::Stand),
 ];
 const HUNT_FOR: f32 = 6.0;
-/// Where none lies, it listens all the same, and goes on.
-const HARK: [(f32, Hunt); 5] = [
-    (0.0, Hunt::Stand),
-    (0.3, Hunt::Listen(false)),
-    (1.1, Hunt::Listen(true)),
-    (1.9, Hunt::Listen(false)),
-    (2.5, Hunt::Stand),
-];
-const HARK_FOR: f32 = 2.8;
+/// How many of its rows go into the bank when it dives, from its nose:
+/// all of it but its hind legs and tail, which kick out of the snow. (See
+/// `dive`.)
+pub const SINKS: usize = 7;
+/// The snow it throws up where it went in (`PLUNGE`'s pictures), from the
+/// least to the most: how many of its rows over the bank each covers, and
+/// which picture it is. Where the bank is as deep as it goes in, a rim of
+/// snow about the hole; where it is shallower, a heap over the rest of
+/// it, the more the shallower.
+const HEAPS: [(usize, usize); 3] = [(0, 1), (2, 2), (SINKS, 0)];
+
+/// How the fox is in the bank while it dives: how many of its rows are
+/// in the bank itself, from its nose up (drawn behind the bank's own
+/// snow); how high over the bottom edge of the window it is, in its
+/// pixels; and which picture of the snow it threw up is drawn on the
+/// bank over where it went in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dive {
+    pub into: usize,
+    pub lift: usize,
+    pub heap: usize,
+}
+
+/// How it dives into a bank so deep where it lands (in its pixels, on the
+/// whole, under it): as far as `SINKS` into the bank itself, standing on
+/// the bottom edge if the bank is not that deep, and as much heap over it
+/// as there is left to cover. It is never made smaller to fit: in a deep
+/// bank it is higher, and its tail and legs reach up over the strip under
+/// the windows for the second or two it is in the snow.
+pub fn dive(depth: f32) -> Dive {
+    let depth = if depth.is_finite() {
+        depth.round()
+    } else {
+        0.0
+    };
+    let depth = depth.clamp(0.0, crate::snow::drift::BANK as f32) as usize;
+    let into = depth.min(SINKS);
+    let short = SINKS - into;
+    let (_, heap) = HEAPS
+        .into_iter()
+        .find(|(covers, _)| short <= *covers)
+        .unwrap_or(HEAPS[HEAPS.len() - 1]);
+    Dive {
+        into,
+        lift: depth - into,
+        heap,
+    }
+}
 /// How long each frame of its kicking in the snow and of its shaking is
 /// shown, how long the flakes it shakes off take to change, and for how
 /// long after it has dived snow is in the air about it.
@@ -381,6 +423,18 @@ const FOX_LEAP: usize = 8;
 const FOX_POUNCE: usize = 9;
 const FOX_DIVE: usize = 10;
 const FOX_SHAKE: usize = 12;
+
+/// How much snow lies along the bottom, on the whole, in the snow's
+/// pixels, for a snowball to come: a proper layer for it to pick up,
+/// three pixels deep on the whole (lumps of four, and no column under
+/// two), and not a line. An ordinary fall that has gone on for long lies
+/// a pixel deep with lumps of two, 1.4 on the whole at the most however
+/// heavy it is, and never reaches this; a storm's snow does a minute or
+/// so in, and what is left of its bank does until the plow has been. (It
+/// was 0.8 once, which a thin line was enough for.) The snowball falls due
+/// only while a storm's bank is deep (see `deep`), which is twice this and
+/// more: this is what it needs still when it is let go.
+pub const LAYER: f32 = 3.0;
 
 /// How fast the snowball rolls, in points a second where the window is not
 /// wide; in a wide window faster, so that it is across in no more than
@@ -642,15 +696,16 @@ struct Chain {
     wander: f64,
 }
 
-/// The three chains, the reindeer's first: runs of twenty visits 30 to 50
+/// The chains, the reindeer's first: runs of twenty visits 30 to 50
 /// minutes apart (spread 346 seconds each, so 1549 a run, so 1095 a
 /// wandering), and of seventeen 45 to 60 minutes apart (spread 260
 /// each). The penguins' 712 is what fifteen of those come to, as the
 /// reindeer's chain had once: near enough, and kept so that their chain
 /// is as it was. The carol singers' is runs of twelve visits 30 to 90
 /// minutes apart (spread 1039 seconds each, so 3600 a run, so 2545 a
-/// wandering), and the fox's and the snowball's are as the singers'.
-const CHAINS: [Chain; 5] = [
+/// wandering). (The fox and the snowball had one too, as the singers';
+/// they go by the storms now, see `deep`.)
+const CHAINS: [Chain; 3] = [
     Chain {
         kind: Kind::Reindeer,
         count: 20,
@@ -669,20 +724,6 @@ const CHAINS: [Chain; 5] = [
         kind: Kind::Carols,
         count: 12,
         salt: 60,
-        every: (1800.0, 5400.0),
-        wander: 2545.0,
-    },
-    Chain {
-        kind: Kind::Fox,
-        count: 12,
-        salt: 90,
-        every: (1800.0, 5400.0),
-        wander: 2545.0,
-    },
-    Chain {
-        kind: Kind::Snowball,
-        count: 12,
-        salt: 100,
         every: (1800.0, 5400.0),
         wander: 2545.0,
     },
@@ -868,18 +909,18 @@ pub struct Band {
 
 /// The snow along the bottom, as a visit has it: which weather it is,
 /// how far it has snowed (in seconds of an ordinary fall), and whether
-/// enough lies along the bottom for a snowball to leave a track that
-/// shows, and for the fox to dive into.
+/// a proper layer lies all along the bottom, for a snowball to pick up
+/// and to leave a track in that shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Snowfall {
     pub seed: u64,
     pub fallen: f64,
     pub lies: bool,
-    /// Where along the bottom too little lies for the fox to dive into,
-    /// from where to where across the window in physical pixels: a
-    /// stretch the plow or a snowball has just cleared, or all of it where
-    /// little lies anywhere. (As many as `BARE`; any more are a part of
-    /// the last.)
+    /// Where along the bottom the bank is not deep enough for the fox to
+    /// dive into (`deep::DEEP`), from where to where across the window in
+    /// physical pixels: a stretch the plow or a snowball has cleared, or
+    /// all of it where no storm's bank lies. (As many as `BARE`; any more
+    /// are a part of the last.)
     pub bare: [Option<(f32, f32)>; BARE],
 }
 
@@ -911,6 +952,13 @@ impl Snowfall {
         track.seed == self.seed
             && track.moment <= self.fallen
             && self.fallen - track.moment <= TRACK_KEPT
+    }
+
+    /// Whether the bank is deep enough for the fox anywhere along the
+    /// bottom of a window so wide: it is not all of it too shallow.
+    pub fn deep(&self, width: f32) -> bool {
+        let mut shallow = self.bare.iter().flatten();
+        !shallow.any(|(from, to)| *from <= 0.0 && *to >= width)
     }
 }
 
@@ -1031,6 +1079,16 @@ impl Figure {
         !self.moving
     }
 
+    /// Whether it is the fox down in the snow, or the snow it threw up
+    /// there: those go by how deep the bank is (see `dive`).
+    pub fn in_the_snow(&self) -> bool {
+        match self.shape {
+            Shape::Fox => (FOX_DIVE..FOX_DIVE + 2).contains(&self.frame),
+            Shape::Plunge => true,
+            _ => false,
+        }
+    }
+
     /// Whose place on the snow it goes by, as a shape and which of the
     /// visit's it is: its own, if it stands; its penguin's, for the snow
     /// one throws up; its singer's, for a note; and for the lantern's
@@ -1109,8 +1167,6 @@ pub struct Plan {
     stop: Option<f32>,
     speed: f32,
     sliders: Vec<Slider>,
-    /// The fox: whether there is snow where it stops for it to dive into.
-    dives: bool,
     /// When (so long after it set out) whatever was stopped went on
     /// before its time, if it did.
     cut: Option<f32>,
@@ -1130,7 +1186,6 @@ impl Plan {
             stop: None,
             speed: 0.0,
             sliders: Vec::new(),
-            dives: false,
             cut: None,
         };
         // (A point is half of one of their pixels.)
@@ -1208,30 +1263,21 @@ impl Plan {
                 // (It stops where it and its leap are clear of all that is
                 // to be kept clear of, and leaps from the back of that
                 // into the front of it.)
-                // (While it snows, it would rather stop where enough lies
-                // under it and its leap, wherever that is along the bottom,
-                // and dives there: where nowhere does, it only listens.)
+                // (Only where the bank is deep under it and its leap,
+                // wherever that is along the bottom: where it is nowhere,
+                // it does not come. It is the bank's visitor.)
                 let wanted = between(FOX_STOPS, 2);
-                let snow = band.snow;
                 let mut keep = band.keep();
-                keep.extend(snow.into_iter().flat_map(|snow| snow.bare).flatten());
+                keep.extend(band.snow?.bare.into_iter().flatten());
                 let wide = art::FOX.width + LEAP_BY;
-                let into = snow.and_then(|_| plan.spot(wanted, wide, &keep));
-                plan.dives = into.is_some();
-                plan.stop = match into {
-                    Some(along) => Some(along - (LEAP_BY as u32 * pixel) as f32),
-                    None => plan.spot(wanted, art::FOX.width, &band.keep()),
-                };
-                let (stops, leaps) = match plan.stop {
-                    Some(_) => (plan.hunt_for(), plan.leap()),
-                    None => (0.0, 0.0),
-                };
-                let way = plan.way(Shape::Fox) - leaps;
-                plan.speed = (FOX_TROT * point).max(way / (FOX_FOR - stops));
+                let into = plan.spot(wanted, wide, &keep)?;
+                plan.stop = Some(into - (LEAP_BY as u32 * pixel) as f32);
+                let way = plan.way(Shape::Fox) - plan.leap();
+                plan.speed = (FOX_TROT * point).max(way / (FOX_FOR - HUNT_FOR));
             }
             Kind::Snowball => {
-                // (Only where snow lies: there is nothing for it to roll up
-                // otherwise, nor any track to leave.)
+                // (Only where a proper layer lies: there is nothing for it
+                // to roll up otherwise, nor any track to leave.)
                 if !band.snow.is_some_and(|snow| snow.lies) {
                     return None;
                 }
@@ -1242,37 +1288,22 @@ impl Plan {
         Some(plan)
     }
 
-    /// How long the fox stops for, all told: to hunt where there is snow,
-    /// and only to listen where there is none.
-    fn hunt_for(&self) -> f32 {
-        if self.dives { HUNT_FOR } else { HARK_FOR }
-    }
-
-    /// What it does where it stops.
-    fn hunt(&self) -> &'static [(f32, Hunt)] {
-        if self.dives { &HUNT } else { &HARK }
-    }
-
-    /// When, after it has stopped, it leaps (if it does), and when it is
-    /// down in the snow.
+    /// When, after it has stopped, the fox leaps, and when it is down in
+    /// the snow.
     fn leaps_at(&self) -> Option<(f32, f32)> {
         let at = |does: Hunt| {
             HUNT.iter()
                 .find(|(_, what)| *what == does)
                 .map(|(at, _)| *at)
         };
-        self.dives
+        (self.kind == Kind::Fox)
             .then(|| (at(Hunt::Leap), at(Hunt::Dive)))
             .and_then(|(a, b)| a.zip(b))
     }
 
-    /// How far forward the fox leaps, in physical pixels, if it does.
+    /// How far forward the fox leaps, in physical pixels.
     fn leap(&self) -> f32 {
-        if self.dives {
-            (LEAP_BY as u32 * self.pixel) as f32
-        } else {
-            0.0
-        }
+        (LEAP_BY as u32 * self.pixel) as f32
     }
 
     /// How far forward it got by leaping before it went on: all of its
@@ -1382,7 +1413,7 @@ impl Plan {
         };
         let full = match self.kind {
             Kind::Carols => 2.0 * TURN + SONG,
-            Kind::Fox => self.hunt_for(),
+            Kind::Fox => HUNT_FOR,
             _ => 2.0 * HALT + GAZE,
         };
         stops_for(stop / self.speed, full, self.cut)
@@ -1457,8 +1488,7 @@ impl Plan {
                 let half = (self.width() + art::GINGERBREAD.width as f32 * self.p()) / 2.0;
                 vec![(0.0, Cue::Off), (AWAY + half / self.speed, Cue::Chase)]
             }
-            // (When it is in the snow. Not if it went on before then, nor
-            // where it only listens.)
+            // (When it is in the snow. Not if it went on before then.)
             Kind::Fox => {
                 let dives = self.leaps_at().map(|(_, dives)| dives);
                 self.stop
@@ -1488,10 +1518,12 @@ impl Plan {
         }
     }
 
-    /// The fox: it trots in, stops, listens, and where there is snow
-    /// leaps into it nose first, kicks there a moment, comes out shaking
-    /// it off (with what it dived into in front of it while it is in it,
-    /// and flakes in the air about it), and trots on from where it landed.
+    /// The fox: it trots in, stops, listens, leaps into the bank nose
+    /// first, kicks there a moment, comes out shaking the snow off (with
+    /// what it threw up in front of it while it is in it, and flakes in the
+    /// air about it), and trots on from where it landed. How far into the
+    /// bank it goes, and how much it throws up, is the window's to say,
+    /// which knows the bank (see `dive`).
     fn fox(&self, since: f32) -> Vec<Figure> {
         let shape = Shape::Fox;
         let (p, speed) = (self.p(), self.speed);
@@ -1526,13 +1558,13 @@ impl Plan {
         if into >= stopped {
             return trotting(stop + self.leapt() + speed * (into - stopped));
         }
-        let hunt = self.hunt();
+        let hunt = &HUNT;
         let now = hunt
             .iter()
             .rposition(|(from, _)| into >= *from)
             .unwrap_or(0);
         let (from, does) = hunt[now];
-        let till = hunt.get(now + 1).map_or(self.hunt_for(), |(at, _)| *at);
+        let till = hunt.get(now + 1).map_or(HUNT_FOR, |(at, _)| *at);
         let done = into - from;
         // (Before its leap it is where it stopped, and after it where it
         // landed.)
@@ -2111,14 +2143,16 @@ pub struct Stage {
 impl Stage {
     /// Whether one of a kind may come now, as far as anything but the
     /// room for it goes: a chase only while the dog is awake, a snowball
-    /// only where snow lies along the bottom.
+    /// only where a proper layer lies along the bottom, the fox only where
+    /// a storm's bank does.
     pub fn free_for(&self, kind: Kind) -> bool {
+        let snow = self
+            .band
+            .and_then(|band| Some((band.snow?, band.viewport.0)));
         match kind {
             Kind::Chase => self.dog_free,
-            Kind::Snowball => self
-                .band
-                .and_then(|band| band.snow)
-                .is_some_and(|snow| snow.lies),
+            Kind::Snowball => snow.is_some_and(|(snow, _)| snow.lies),
+            Kind::Fox => snow.is_some_and(|(snow, width)| snow.deep(width as f32)),
             _ => true,
         }
     }
@@ -2157,6 +2191,16 @@ pub struct Runners {
     /// Where snowballs have rolled lately: the bank is bare there, and
     /// fills again. A track stays when its visit is over, or cut short.
     tracks: Vec<Track>,
+    /// The storm as the fox and the snowball have it, as it was last
+    /// worked out: which weather's, how far it had snowed when it was
+    /// asked for, and the storm (the next with its plow still to come).
+    /// The window asks every frame while it snows, and it holds until the
+    /// plow's moment.
+    storm: RefCell<Option<(u64, f64, Option<deep::Storm>)>>,
+    /// The moment of the last fox or snowball by the weather, and which
+    /// weather's: a moment has one visit. (Their moments are further
+    /// apart than `deep::LATE`, so the last is all there is to know.)
+    snow_done: Option<(u64, f64)>,
 }
 
 /// An hour's visits as they were worked out: the hour, and its visits.
@@ -2184,7 +2228,35 @@ impl Runners {
             returning: None,
             known: RefCell::default(),
             tracks: Vec::new(),
+            storm: RefCell::default(),
+            snow_done: None,
         }
+    }
+
+    /// The storm the fox and the snowball go by, while it snows so far in
+    /// a weather: the next with its plow still to come, worked out once
+    /// for each.
+    pub fn storm_now(&self, (seed, fallen): (u64, f64)) -> Option<deep::Storm> {
+        let mut known = self.storm.borrow_mut();
+        // (None to come is kept too, for as long as it snows so.)
+        if let Some((of, from, storm)) = *known
+            && of == seed
+            && (from..storm.map_or(f64::INFINITY, |storm| storm.plow)).contains(&fallen)
+        {
+            return storm;
+        }
+        let storm = deep::next(self.seed, seed, fallen);
+        *known = Some((seed, fallen, storm));
+        storm
+    }
+
+    /// The fox's moment or the snowball's, if it has come in the last
+    /// `deep::LATE` seconds of fall and has not had its visit, and whose.
+    fn snow_due(&self, snow: (u64, f64)) -> Option<(f64, Kind)> {
+        let undone = |at: f64| self.snow_done != Some((snow.0, at));
+        let now = |at: f64| (0.0..deep::LATE).contains(&(snow.1 - at));
+        let storm = self.storm_now(snow)?;
+        storm.moments().find(|(at, _)| now(*at) && undone(*at))
     }
 
     /// The snowballs' tracks that may still show, the oldest first.
@@ -2293,14 +2365,20 @@ impl Runners {
     }
 
     /// Whether there is anything for them to look at the window for now:
-    /// a visit is under way, one waits for its turn or falls due by the
-    /// clock, or the dog is on his way back.
-    pub fn wanted(&self, wall: Option<Wall>) -> bool {
+    /// a visit is under way, one waits for its turn, falls due by the
+    /// clock or (the fox, the snowball) by the snow, or the dog is on his
+    /// way back.
+    /// `snow` is which weather it is and how far it has snowed, while it
+    /// snows.
+    pub fn wanted(&self, wall: Option<Wall>, snow: Option<(u64, f64)>) -> bool {
         let due = |wall: Wall| matches!(self.due(wall), Due::Now { .. });
         self.busy()
             || self.returning.is_some()
             || !self.booked.is_empty()
             || wall.filter(|_| self.hourly).is_some_and(due)
+            || snow
+                .filter(|_| self.hourly)
+                .is_some_and(|snow| self.snow_due(snow).is_some())
     }
 
     /// The visit under way is over before its time: if it was a chase, the
@@ -2461,9 +2539,31 @@ impl Runners {
                 }
             };
         }
-        // (With no room for it, the dog asleep by now or the snow gone
-        // from under a snowball, it does not come: the queue sees that it
-        // never set out.)
+        // The fox's moment or the snowball's, by the snow: it falls due as
+        // the others do, if the bank is deep somewhere along the bottom
+        // (for the snowball, a layer lies). (It needs no wake-up of its
+        // own: while it snows the flakes have frames.)
+        let snow = stage.band.and_then(|band| band.snow);
+        if let Some(snow) = snow.filter(|_| self.hourly)
+            && let Some((at, kind)) = self.snow_due((snow.seed, snow.fallen))
+        {
+            self.snow_done = Some((snow.seed, at));
+            let waits = self.booked.iter().any(|booked| booked.kind == kind);
+            if !waits && stage.free_for(kind) {
+                let booked = Booked {
+                    kind,
+                    seed: deep::plan_seed(self.seed, snow.seed, at),
+                };
+                match turns.due(Act::of(kind), now) {
+                    Word::Go => go = Some(booked),
+                    _ => self.booked.push(booked),
+                }
+            }
+        }
+        // (With no room for it, the dog asleep by now, the snow gone from
+        // under a snowball or the bank from under the fox, it does not
+        // come: the queue sees that it never set out, and no pause
+        // follows.)
         if let Some(booked) = go {
             let plan = stage
                 .band
@@ -2526,9 +2626,9 @@ impl Runners {
 
     /// For tests: a visit of a kind falls due now, by a seed, and sets out
     /// when it is its turn. False if it was let go at once and the band
-    /// has no room for it, or it is a snowball and too little snow lies
-    /// (then it is not queued at all). (Nothing, if one of its kind waits
-    /// already.)
+    /// has no room for it, or it is a snowball where too little snow lies
+    /// or the fox where no deep bank does (then it is not queued at all).
+    /// (Nothing, if one of its kind waits already.)
     pub fn book(
         &mut self,
         now: Instant,
@@ -2537,7 +2637,11 @@ impl Runners {
         band: &Band,
         turns: &mut Turns,
     ) -> bool {
-        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
+        let stage = Stage {
+            band: Some(*band),
+            dog_free: true,
+        };
+        if matches!(kind, Kind::Snowball | Kind::Fox) && !stage.free_for(kind) {
             return false;
         }
         if self.booked.iter().any(|booked| booked.kind == kind) {
@@ -2591,6 +2695,72 @@ impl Runners {
         if let Some((_, at)) = first {
             self.ahead += at - secs - shifted.into;
         }
+    }
+
+    /// For tests: come by the clock and the snow from now on, the next
+    /// fox or snowball (as `kind` is) due so many seconds of fall from
+    /// when it is: how far it is to have snowed for that, in a weather that
+    /// has snowed so far. (None, if no storm has one for a long while.)
+    pub fn snow_due_in(
+        &mut self,
+        kind: Kind,
+        (seed, fallen): (u64, f64),
+        secs: f64,
+    ) -> Option<f64> {
+        self.hourly = true;
+        self.snow_done = None;
+        let mut from = fallen + secs;
+        for _ in 0..64 {
+            let storm = deep::next(self.seed, seed, from)?;
+            match storm.of(kind) {
+                Some(at) if at >= from => return Some(at - secs),
+                _ => from = storm.plow + 1.0,
+            }
+        }
+        None
+    }
+
+    /// How long until the next fox or snowball falls due by the snow, in
+    /// seconds of fall, and which: none if they do not come by the clock
+    /// and the snow, or the storm to come has none still to fall due.
+    pub fn snow_in(&self, snow: (u64, f64)) -> Option<(f64, Kind)> {
+        let storm = self.storm_now(snow).filter(|_| self.hourly)?;
+        let undone = |at: f64| {
+            self.snow_done
+                .is_none_or(|(of, done)| of != snow.0 || at > done)
+        };
+        let mut moments = storm.moments();
+        let (at, kind) = moments.find(|(at, _)| *at >= snow.1 && undone(*at))?;
+        Some((at - snow.1, kind))
+    }
+
+    /// What the storm says of the fox and the snowball, in a few words,
+    /// for diagnostics: when each is next due by the snow, or that none
+    /// comes in the storm to come, or that this storm's has come.
+    pub fn describe_storm(&self, snow: Option<(u64, f64)>) -> String {
+        let Some(snow) = snow.filter(|_| self.hourly) else {
+            return "fox, snowball: not by the weather here (runner:due:fox or \
+                    runner:due:snowball has one come)"
+                .to_owned();
+        };
+        let Some(storm) = self.storm_now(snow) else {
+            return "fox, snowball: no storm to come".to_owned();
+        };
+        let done = |at: f64| {
+            self.snow_done
+                .is_some_and(|(of, done)| of == snow.0 && done >= at)
+        };
+        let one = |kind: Kind| match storm.of(kind) {
+            None => format!("{}: none in the storm now on or to come", kind.name()),
+            Some(at) if done(at) => format!("{}: fell due at {at:.0}s of fall", kind.name()),
+            Some(at) if at < snow.1 => format!("{}: missed at {at:.0}s of fall", kind.name()),
+            Some(at) => format!("{}: next in {:.0}s of fall", kind.name(), at - snow.1),
+        };
+        let deep = match storm.deep {
+            Some((from, to)) => format!(" (its bank deep from {from:.0} to {to:.0})"),
+            None => String::new(),
+        };
+        format!("{}; {}{deep}", one(Kind::Fox), one(Kind::Snowball))
     }
 
     /// When the next visit is due by the clock, and what it is: so many

@@ -1403,31 +1403,74 @@ pub const FOX: Sprite = Sprite {
     ],
 };
 
-/// The snow the fox has dived into, drawn in front of it while it is in
-/// it: a heap where it went in, as wide as its front half and up to its
-/// middle, and a few flakes thrown up. As large as the fox, and placed as
-/// it is. Snow, not a figure, so it has no outline.
+/// The snow the fox throws up where it dives, drawn on the bank in front
+/// of it while it is in it, as wide as its front half; as large as the
+/// fox and placed as it is, its foot on the bank's top. Snow, not a
+/// figure, so it has no outline. In a bank as deep as it goes in (see
+/// `runners::dive`) only a rim about the hole and a flake or two; in a
+/// shallower one a heap over the rest of it, low or up to its middle.
 pub const PLUNGE: Sprite = Sprite {
     width: 28,
     height: 16,
-    frames: &[&[
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        "............................",
-        ".........c.......w..........",
-        "............w.......c.......",
-        "..........wwwwwwww..........",
-        ".........wwwwwwwwwwww.......",
-        "........wwwwwwwwwwwwww......",
-        ".......cwwwwwwwwwwwwwwc.....",
-        "......ccwwwwwwwwwwwwwwcc....",
-        ".....ccccccwwwwwwwwwcccccc..",
-    ]],
+    frames: &[
+        // 0 a heap up to its middle, where little of it is in the bank
+        &[
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            ".........c.......w..........",
+            "............w.......c.......",
+            "..........wwwwwwww..........",
+            ".........wwwwwwwwwwww.......",
+            "........wwwwwwwwwwwwww......",
+            ".......cwwwwwwwwwwwwwwc.....",
+            "......ccwwwwwwwwwwwwwwcc....",
+            ".....ccccccwwwwwwwwwcccccc..",
+        ],
+        // 1 a rim about the hole, where all of it is in the bank
+        &[
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "........w.........c.........",
+            "...........c....w...........",
+            "..........wwwwwwwww.........",
+            "........cwwwwwwwwwwwc.......",
+        ],
+        // 2 a low heap, where a row or two of it is not
+        &[
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            ".........c.......w..........",
+            "...........wwwwwww..........",
+            ".........wwwwwwwwwwww.......",
+            "........cwwwwwwwwwwwwc......",
+            "......ccwwwwwwwwwwwwwwcc....",
+        ],
+    ],
 };
 
 /// The snow the fox throws up as it dives and shakes off when it is out:

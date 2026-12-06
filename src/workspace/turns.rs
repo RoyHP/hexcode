@@ -196,6 +196,9 @@ impl Workspace {
             .iter()
             .map(|(wait, what)| format!("{what} in {wait:.0}s"))
             .collect();
+        if let Some((wait, what)) = self.runners.snow_in(self.runner_snow()) {
+            next.push(format!("{what} in {wait:.0}s of fall"));
+        }
         if let Some(wait) = crate::snow::plow::due(self.snow.clock()) {
             next.push(format!("plow in {wait:.0}s of fall"));
         }

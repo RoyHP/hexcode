@@ -430,10 +430,12 @@ have a timetable of their own, a function of a seed and the clock that
 knows nothing of the others. Which of them is on is decided in one place,
 `src/turns.rs`: what falls due sets out at once if nothing is on, and
 otherwise waits; only one is on at a time, and a pause of 30 to 60 seconds
-follows each before the next is let go (the sleigh first, then the plow,
-then the rest in the order they fell due). What has waited ten minutes is
-dropped, and nothing is queued while the window cannot be seen. The steps
-that set one out at once (`santa:fly`, `plow:go`, `perch:bird`,
+follows each before the next is let go (the sleigh first, then the fox,
+then the snowball, then the plow, then the rest in the order they fell
+due: the fox and the snowball come while a storm's bank lies, and go
+before the plow that would clear it).
+What has waited ten minutes is dropped, and nothing is queued while the
+window cannot be seen. The steps that set one out at once (`santa:fly`, `plow:go`, `perch:bird`,
 `perch:elf`, `runner:reindeer` and the like) still do, whatever is on, and
 what they set out is on for the queue. `turn:due:KIND[:SEED]` has one fall
 due now, as its timetable would (`sleigh`, `plow`, `bird`, `elf`, `owl`,
@@ -477,23 +479,46 @@ window's last row of text and fades out over that row; it goes no higher.
 them where they are for a picture, and `dump` has them in its `runner:`
 line, with how many notes are in the air.
 
-The arctic fox and the snowball come by chains of their own too, 30 to 90
-minutes apart each. Both are told how much snow lies along the bottom
-(`runners::Snowfall`, from the bank as the last frame drew it, or as it
-will be drawn where none has been at this size yet: most of a pixel on the
-whole, `SNOW_LIES` in `src/workspace/runners.rs`: that is for the
-snowball, which rolls all the way along), and where along it too little
-lies (`bare`: behind the plow, in a snowball's track, or all of it). The fox
-stops where it and its leap are clear of what is to be kept clear of and,
-if it can be, of what is bare (`spot`), listens with its head cocked one
-way and the other, and where it stopped clear of what is bare (so where
-snow lies under it, however little lies elsewhere) crouches, leaps (rising no higher than it may stand), is in the
-snow with its hind legs and tail up (the snow it dived into is a figure of
-its own, `Plunge`, drawn in front of it), comes out shaking it off
-(`Puff`) and trots on: `HUNT` in `src/runners.rs`, six seconds; on bare
-ground only the listening, `HARK`, and the pet says nothing of it. A leap
-cut short goes on from as far as it got (`leapt`). A snowball that falls due where too
-little snow lies does not come and is not queued (`Stage::free_for`). It
+The arctic fox and the snowball go by the storms instead, as the plow
+does (`src/runners/deep.rs`): each storm of the weather has a deep spell,
+from when as much snow lies as `DEEPLY` (2.8, an ordinary fall that has
+gone on for long leaving 1: a bank of 9.6 to 11.3 of the snow's pixels on
+a lump in every window) until the plow falls due or less lies again; three
+storms in four (`COMES`) have a fox and one in two (`ROLLS`) a snowball,
+each by a chance of its own and due at a chance moment of the spell short
+of its last eighty seconds of fall (`CLEAR`), so a fox about once an hour
+and a snowball about once in an hour and a half. In a storm with both the
+fox comes first, and the snowball at least the fox's visit and the
+longest pause after it (`APART`), since its track leaves bare ground
+where the fox would find nothing to dive into; in a spell too short for
+that, only the fox comes. Neither needs a wake-up of its own (the flakes
+have frames while it snows), and they come only where they come by the
+clock (`hourly`). Both are told how much snow lies
+along the bottom (`runners::Snowfall`, from the bank as the last frame drew
+it, or as it will be drawn where none has been at this size yet): whether a
+proper layer lies all along (`runners::LAYER`, three of the snow's pixels
+on the whole: no ordinary fall leaves that, a storm's snow does a minute
+or so in), which is for the snowball, and where along it the bank is not
+deep enough for the fox (`bare`, by `deep::DEEP`, eight pixels on a lump:
+behind the plow, in a snowball's track, or all of it). A fox or a snowball
+that falls due without its snow does not come and is not queued
+(`Stage::free_for`), and one that waited and has lost it when it is let go
+does not set out, which the queue sees (no pause follows). The fox
+stops where it and its leap are clear of what is to be kept clear of and
+of what is bare (`spot`; nowhere, and it does not come), listens with its
+head cocked one way and the other, crouches, leaps (rising no higher than
+it may stand), is in the bank with its hind legs and tail up, comes out
+shaking the snow off (`Puff`) and trots on: `HUNT` in `src/runners.rs`, six
+seconds. How deep it goes in is the window's to say, by the bank where it
+lands (`runners::dive`, kept from when it goes in until it comes out):
+`SINKS` (7) of its rows go into the bank itself, drawn behind the bank's
+own snow (the lip of `src/workspace/runners.rs`, as deep as that), and it
+stands as high as the rest of the bank is, its tail reaching up over the
+strip under the windows for that second or two; where the bank is
+shallower than that it stands on the bottom edge and what it threw up
+(`Plunge`, three pictures: a rim, a low heap, a heap up to its middle) is
+heaped on the bank over the rest. A leap cut short goes on from as far as
+it got (`leapt`). The snowball
 rolls on the bottom edge itself, through the bank, growing through nine
 sizes and turning an eighth at a frame (its frames are worked out in the
 palette's letters, `art::SNOWBALL`), and leaves a `runners::Track`: how
@@ -503,11 +528,15 @@ the `tracks` of `Asked` in `src/workspace/drift.rs`): in the track lies
 what has fallen since, so it is bare and fills again as the plow's stretch
 does. A track stays when its snowball is cut short, and is forgotten once
 it has filled as full as the rest. `runner:fox[:SEED]` and
-`runner:snowball[:SEED]` set them out at once (the second is an error
-where too little snow lies; `snow:at:2000 frames:100` has some), `turn:due:fox` and
-`turn:due:snowball` have them fall due, and `dump` has them in its
-`runner:` line, with the snowball's size and each track that may still
-show.
+`runner:snowball[:SEED]` set them out at once (an error where no storm's
+bank, or too little snow, lies; `snow:at:3836 frames:100` has a deep bank
+and `snow:at:3340 frames:100` a layer), `turn:due:fox` and
+`turn:due:snowball` have them fall due, `runner:due:fox[:SECONDS]` (or
+`runner:due:snowball`) puts the snow that many seconds of fall (2 if not
+said) short of the next fox's moment (or snowball's) and has them come by
+the clock and the snow, and `dump` has them in its `runner:` line, with
+the snowball's size, each track that may still show and when the next fox
+and snowball are due (`turns:` has the next of them too).
 
 The snowman in the bottom right corner (`src/snow/snowman.rs`, its pictures
 in `src/snow/snowman/art.rs`, the window's side of it in

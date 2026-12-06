@@ -814,15 +814,18 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.perch_command(arg)?;
             }
             // runner:reindeer, runner:penguins, runner:chase,
-            // runner:carols, runner:fox and runner:snowball (only where
-            // snow lies) set one of the visitors out along the bottom
+            // runner:carols, runner:fox (only in a storm's deep bank) and
+            // runner:snowball (only where a layer of snow lies) set one of
+            // the visitors out along the bottom
             // now (`:SEED` after it is which way it goes, and the rest a
             // seed gives), runner:at:FRACTION keeps the one under way that
             // far through it for a picture, and runner:off puts it away.
             // runner:due says when
             // the next is due by the clock; runner:due:SECONDS has them
             // come by the clock, as in the app, the next that many seconds
-            // from now. Where none can come the first six are errors.
+            // from now; runner:due:fox[:SECONDS] (or due:snowball) puts the
+            // snow that many seconds of fall before the next fox (or
+            // snowball). Where none can come the first six are errors.
             "runner" => {
                 if let Some(line) = workspace.runner_command(arg)? {
                     println!("{line}");

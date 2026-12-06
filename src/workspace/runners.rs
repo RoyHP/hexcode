@@ -38,6 +38,9 @@ enum Order {
     Off,
     /// Say when the next is due, or have it due so many seconds from now.
     Due(Option<f64>),
+    /// Have the fox or the snowball come by the snow, the next due so many
+    /// seconds of fall from now.
+    SnowDue(Kind, f64),
 }
 
 /// Read a `runner:` step. Anything after what it takes is a mistake, and
@@ -45,7 +48,7 @@ enum Order {
 fn order(command: &str) -> Result<Order> {
     let usage = || {
         anyhow::anyhow!(
-            "runner:reindeer|penguins|chase|carols|fox|snowball[:SEED]|at:FRACTION|off|due[:SECONDS]"
+            "runner:reindeer|penguins|chase|carols|fox|snowball[:SEED]|at:FRACTION|off|due[:SECONDS]|due:fox|snowball[:SECONDS]"
         )
     };
     let mut parts = command.split(':');
@@ -53,6 +56,16 @@ fn order(command: &str) -> Result<Order> {
     let order = match first {
         "at" => Order::At(drift::held_at(parts.next().ok_or_else(usage)?)?),
         "off" => Order::Off,
+        "due" if matches!(command.split(':').nth(1), Some("fox" | "snowball")) => {
+            let kind = Kind::named(parts.next().unwrap_or_default()).ok_or_else(usage)?;
+            let secs: f64 = parts.next().map(str::parse).transpose()?.unwrap_or(2.0);
+            if !(0.0..=600.0).contains(&secs) {
+                anyhow::bail!(
+                    "runner:{command}: SECONDS is how long until it comes, in seconds of fall, from 0 to 600"
+                );
+            }
+            Order::SnowDue(kind, secs)
+        }
         "due" => {
             let secs: Option<f64> = parts.next().map(str::parse).transpose()?;
             // (Visits come minutes apart: further off than ten minutes,
@@ -96,20 +109,44 @@ fn wades(high: usize) -> usize {
     (high / 5).clamp(1, WADES)
 }
 
-/// How much snow lies along the bottom, on the whole, in its pixels, for a
-/// snowball to come and the fox to dive: most of a pixel, as an ordinary
-/// fall leaves once it has lain a little while.
-const SNOW_LIES: f32 = 0.8;
-/// What a snowball asked for where too little snow lies is told. (The
-/// bank is as the last frame drew it: after a step that moves the weather,
-/// a frame or two to draw it.)
+/// How many of its rows the picture of the snow before a figure is: as
+/// deep as it wades, and for the fox as deep as it dives (see
+/// `runners::dive`), a row more for the bank's lumps.
+fn lip_rows(shape: Shape) -> usize {
+    match shape {
+        Shape::Fox => WADES.max(runners::SINKS + 1),
+        _ => WADES,
+    }
+}
+
+/// What a snowball asked for where too little snow lies is told, and the
+/// fox where no storm's bank does. (The bank is as the last frame drew it:
+/// after a step that moves the weather, a frame or two to draw it.)
 const NO_SNOW: &str = "too little snow lies along the bottom for a snowball \
-     (snow:at:2000 frames:100 has some)";
+     (snow:at:3340 frames:100 has a layer)";
+const NO_BANK: &str = "no storm's bank lies along the bottom for the fox \
+     (snow:at:3836 frames:100 has one)";
+
+/// Why one of a kind cannot come for want of snow, if it cannot: a
+/// snowball where less than a proper layer lies, the fox where no storm's
+/// bank does.
+fn too_little(kind: Kind, band: &runners::Band) -> Option<&'static str> {
+    let stage = runners::Stage {
+        band: Some(*band),
+        dog_free: true,
+    };
+    match kind {
+        Kind::Snowball if !stage.free_for(kind) => Some(NO_SNOW),
+        Kind::Fox if !stage.free_for(kind) => Some(NO_BANK),
+        _ => None,
+    }
+}
 
 /// The snow in front of a wading figure's feet: a picture as wide as the
 /// figure, what is in it now, and where it is drawn this frame, if it is.
 struct Wade {
     of: (Shape, usize),
+    rows: usize,
     sprite: TileGpu,
     pixels: wgpu::Texture,
     drawn: Option<drift::Lip>,
@@ -123,8 +160,10 @@ type TrackLies = ((u64, i64, u64), f64);
 /// The visits, the pictures of the one under way, how high each of its
 /// figures stands (by its shape and which of the visit's it is), the snow
 /// in front of the feet of those that wade, how high the strip under the
-/// windows was when they were last placed, and how much snow lies in each
-/// snowball's track.
+/// windows was when they were last placed, how much snow lies in each
+/// snowball's track, and how the fox is in the bank while it dives (as it
+/// was when it went in, by where it went in: it stays so until it comes
+/// out).
 pub(super) struct Visitors {
     runners: runners::Runners,
     pictures: Vec<Picture>,
@@ -132,6 +171,7 @@ pub(super) struct Visitors {
     wades: Vec<Wade>,
     room: f32,
     track_lies: RefCell<Vec<TrackLies>>,
+    dive: Option<(f32, runners::Dive)>,
 }
 
 impl Visitors {
@@ -143,6 +183,7 @@ impl Visitors {
             wades: Vec::new(),
             room: 0.0,
             track_lies: RefCell::default(),
+            dive: None,
         }
     }
 
@@ -154,6 +195,14 @@ impl Visitors {
     /// Which kind is under way, if one is: it is on, for the queue.
     pub(super) fn under_way(&self) -> Option<Kind> {
         self.runners.under_way()
+    }
+
+    /// When the next fox or snowball falls due by the snow, in seconds of
+    /// fall from now, and which, while it snows and they come by the clock
+    /// and the snow.
+    pub(super) fn snow_in(&self, snow: Option<(u64, f64)>) -> Option<(f64, &'static str)> {
+        let (wait, kind) = self.runners.snow_in(snow?)?;
+        Some((wait, kind.name()))
     }
 
     /// When the next falls due by the clock, in seconds from now, and
@@ -183,6 +232,25 @@ impl Visitors {
             .iter()
             .find(|(at, _)| *at == of)
             .map(|(_, glide)| *glide)
+    }
+
+    /// How a figure is in the bank, if it is the fox diving, or goes with
+    /// it (the snow it threw up, the flakes in the air): while the fox is
+    /// in the snow, all of it goes by how deep it went in.
+    fn diving(&self, figure: &Figure, look: &runners::Look) -> Option<runners::Dive> {
+        let fox = figure.stands_with().0 == Shape::Fox;
+        let down = look.figures.iter().any(Figure::in_the_snow);
+        self.dive.filter(|_| fox && down).map(|(_, dive)| dive)
+    }
+
+    /// A figure as it is drawn: the snow the fox threw up is the picture
+    /// of it for how deep the bank is where it went in.
+    fn dressed(&self, figure: &Figure) -> Figure {
+        let mut dressed = *figure;
+        if let (Shape::Plunge, Some((_, dive))) = (figure.shape, self.dive) {
+            dressed.frame = dive.heap;
+        }
+        dressed
     }
 }
 
@@ -230,22 +298,30 @@ impl Workspace {
     }
 
     /// The snow along the bottom as a visit has it, while it snows: enough
-    /// lies for a snowball's track to show, and for the fox to dive into,
-    /// where on the whole a pixel of it or nearly lies all the way along
-    /// (an ordinary fall that has lain a while, or a bank; not a bottom
-    /// the plow has just cleared). By the bank as the last frame drew it, or
-    /// as it will be drawn where none has been drawn at this size yet.
+    /// lies for a snowball to pick up and for its track to show where on
+    /// the whole a proper layer lies all the way along (`runners::LAYER`: a
+    /// storm's snow, not an ordinary fall's line, and not a bottom the
+    /// plow has just cleared); and the fox may dive where a storm's bank
+    /// is deep (`deep::DEEP`). By the bank as the last frame drew it, or as
+    /// it will be drawn where none has been drawn at this size yet.
     fn snowfall(&self) -> Option<runners::Snowfall> {
         let clock = self.snow.clock();
         fallen::falling(clock).then(|| {
-            let lies = self.bank_depth() >= SNOW_LIES;
+            let lies = self.bank_depth() >= runners::LAYER;
             runners::Snowfall {
                 seed: clock.seed(),
                 fallen: clock.fallen(),
                 lies,
-                bare: self.bank_bare(SNOW_LIES),
+                bare: self.bank_bare(runners::deep::DEEP),
             }
         })
+    }
+
+    /// Which weather it is and how far it has snowed, while it snows: what
+    /// the fox's moment goes by.
+    pub(super) fn runner_snow(&self) -> Option<(u64, f64)> {
+        let clock = self.snow.clock();
+        fallen::falling(clock).then(|| (clock.seed(), clock.fallen()))
     }
 
     /// Where the snowballs' tracks are, from where to where across the
@@ -320,7 +396,8 @@ impl Workspace {
         // (The window is only looked over for a visit when there is one
         // under way, waiting or due: the snow draws many frames between
         // visits.)
-        let wanted = grounded.is_none() && self.runners.runners.wanted(wall);
+        let snow = self.runner_snow();
+        let wanted = grounded.is_none() && self.runners.runners.wanted(wall, snow);
         let stage = runners::Stage {
             band: wanted.then(|| self.runner_band()),
             dog_free: self.dog_free(),
@@ -367,6 +444,7 @@ impl Workspace {
             self.runners.pictures.clear();
             self.runners.glides.clear();
             self.runners.wades.clear();
+            self.runners.dive = None;
             return next;
         };
         let p = look.pixel as f32;
@@ -374,7 +452,19 @@ impl Workspace {
         for wade in &mut self.runners.wades {
             wade.place = None;
         }
+        // The fox goes into the bank as deep as it is where it lands, as
+        // it is when it goes in: how deep is kept until it comes out, or
+        // another fox goes in somewhere else.
+        let landed = look
+            .figures
+            .iter()
+            .find(|figure| figure.shape == Shape::Plunge)
+            .map(|figure| figure.x);
+        if self.runners.dive.is_some_and(|(at, _)| Some(at) != landed) {
+            self.runners.dive = None;
+        }
         for figure in &look.figures {
+            let figure = &self.runners.dressed(figure);
             let (width, height) = figure.shape.size();
             if figure.shape.afoot() {
                 let wide = width as f32 * p;
@@ -394,21 +484,34 @@ impl Workspace {
                 glides.push(((figure.shape, figure.id), glide));
                 // Where it stands lower than the snow is deep, the snow
                 // before its feet: a picture of its own, made again when
-                // the figure has gone on a pixel.
-                let stands = glide.lift.max(0.0) as usize;
+                // the figure has gone on a pixel. (The fox in the snow is
+                // in the bank up to its hind legs: the bank's snow is
+                // before all of it that went in.)
+                let mut stands = glide.lift.max(0.0) as usize;
+                let mut deep = wades(height);
+                if figure.in_the_snow() {
+                    let dive = match self.runners.dive {
+                        Some((_, dive)) => dive,
+                        None => runners::dive(snow),
+                    };
+                    self.runners.dive = landed.map(|at| (at, dive));
+                    (stands, deep) = (dive.lift, dive.into + 1);
+                }
                 let lip = (!figure.shape.rolls())
-                    .then(|| self.bank_lip(figure.x, width, stands, wades(height)))
+                    .then(|| self.bank_lip(figure.x, width, stands, deep))
                     .flatten();
                 if let Some(lip) = lip {
                     let of = (figure.shape, figure.id);
+                    let rows = lip_rows(figure.shape);
                     let at = match self.runners.wades.iter().position(|wade| wade.of == of) {
                         Some(at) => at,
                         None => {
                             let (sprite, pixels) =
                                 self.scene
-                                    .create_pixels(&self.gpu, width as u32, WADES as u32);
+                                    .create_pixels(&self.gpu, width as u32, rows as u32);
                             self.runners.wades.push(Wade {
                                 of,
+                                rows,
                                 sprite,
                                 pixels,
                                 drawn: None,
@@ -418,14 +521,15 @@ impl Workspace {
                         }
                     };
                     let wade = &mut self.runners.wades[at];
-                    let size = Vec2::new(width as f32, WADES as f32) * p;
+                    let size = Vec2::new(width as f32, wade.rows as f32) * p;
                     // (On the bank's own rows: counted from the whole
                     // pixel the snow in it was taken from, not from
                     // where the figure is between two as it glides.)
                     let foot = self.viewport.1 as f32 - stands as f32 * p;
                     wade.place = Some((Vec2::new(lip.first as f32 * p, foot - size.y), size));
+                    let rows = wade.rows;
                     if wade.drawn.as_ref() != Some(&lip)
-                        && let Some(rgba) = self.lip_picture(&lip, WADES)
+                        && let Some(rgba) = self.lip_picture(&lip, rows)
                     {
                         let wade = &mut self.runners.wades[at];
                         Scene::write_pixels(&self.gpu, &wade.pixels, &rgba);
@@ -470,10 +574,25 @@ impl Workspace {
         };
         let pixel = look.pixel as f32;
         let mut places = Vec::new();
-        for figure in look.figures {
+        for figure in &look.figures {
+            let figure = self.runners.dressed(figure);
             let (wide, high) = figure.shape.size();
             let size = Vec2::new(wide as f32, high as f32) * pixel;
             let lift = self.runners.glide(&figure).map_or(0.0, |glide| glide.lift);
+            // The fox in the snow is as deep in the bank as it went in,
+            // and what it threw up lies on the bank over it. (Its tail and
+            // hind legs may reach up over the strip under the windows for
+            // that second or two: it is never made smaller to fit.)
+            if let Some(dive) = self.runners.diving(&figure, &look) {
+                let rise = if figure.shape == Shape::Plunge {
+                    dive.into
+                } else {
+                    0
+                };
+                let top = self.viewport.1 as f32 - (dive.lift + rise) as f32 * pixel - size.y;
+                places.push((figure, Vec2::new(figure.x, top), size));
+                continue;
+            }
             // One that leaps rises no higher than it may stand: it is not
             // to cover what is over the strip under the windows.
             let rise = if figure.shape.afoot() {
@@ -531,10 +650,14 @@ impl Workspace {
     /// for a picture (0 is when it sets out, 1 when it is over), and `off`
     /// puts it away. `due` says when the next is due by the clock, and
     /// `due:SECONDS` has them come by the clock from now on, as in the
-    /// app, the next that many seconds from now. Where nothing can come
-    /// (it is not the season, the snow is off, the window cannot be seen,
-    /// there is no room under the windows, a snowball where too little snow
-    /// lies) a visit asked for says so. Returns what there is to say.
+    /// app, the next that many seconds from now; `due:fox[:SECONDS]` (or
+    /// `due:snowball`) has them come by the clock and the snow, and puts
+    /// the snow that many seconds of fall (2 if not said) short of the next
+    /// fox's moment (or snowball's).
+    /// Where nothing can come (it is not the season, the snow is off, the
+    /// window cannot be seen, there is no room under the windows, a
+    /// snowball where too little snow lies, the fox where no storm's bank
+    /// does) a visit asked for says so. Returns what there is to say.
     pub fn runner_command(&mut self, command: &str) -> Result<Option<String>> {
         let now = Instant::now();
         let held = match order(command)? {
@@ -563,6 +686,26 @@ impl Workspace {
                 };
                 return Ok(Some(line));
             }
+            Order::SnowDue(kind, secs) => {
+                // (After a step that put the snow elsewhere, no frame has
+                // let it fall yet: the weather is the clock's all the same.)
+                if let Some(grounded) = self.runners_grounded() {
+                    anyhow::bail!(
+                        "runner:{command}: it does not snow here: {}",
+                        grounded.why()
+                    );
+                }
+                let clock = self.snow.clock();
+                let weather = (clock.seed(), clock.fallen());
+                let at = self
+                    .runners
+                    .runners
+                    .snow_due_in(kind, weather, secs)
+                    .ok_or_else(|| anyhow::anyhow!("runner:{command}: no storm to come has one"))?;
+                self.snow.put(snow::Clock::at(weather.0, at));
+                let line = self.runners.runners.describe_storm(Some((weather.0, at)));
+                return Ok(Some(line));
+            }
             Order::Go(kind, seed) => (kind, seed),
         };
         let (kind, seed) = held;
@@ -576,8 +719,8 @@ impl Workspace {
             anyhow::bail!("runner:{command}: the dog is asleep in his place, and stays there");
         }
         let band = self.runner_band();
-        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
-            anyhow::bail!("runner:{command}: {NO_SNOW}");
+        if let Some(why) = too_little(kind, &band) {
+            anyhow::bail!("runner:{command}: {why}");
         }
         if !self.runners.runners.start(now, kind, seed, &band, None) {
             anyhow::bail!("runner:{command}: there is no room at all under the windows");
@@ -597,8 +740,8 @@ impl Workspace {
             return Err("the dog is asleep in his place, and stays there".to_owned());
         }
         let band = self.runner_band();
-        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
-            return Err(NO_SNOW.to_owned());
+        if let Some(why) = too_little(kind, &band) {
+            return Err(why.to_owned());
         }
         let turns = &mut self.turns.turns;
         if !self.runners.runners.book(now, kind, seed, &band, turns) {
@@ -626,6 +769,8 @@ impl Workspace {
         if self.pet_out() {
             line.push_str("; the pet's place is empty");
         }
+        line.push_str("; ");
+        line.push_str(&self.runners.runners.describe_storm(self.runner_snow()));
         let width = self.viewport.0 as f32;
         for (from, to, lies) in self.runner_tracks() {
             line.push_str(&format!(
@@ -662,6 +807,13 @@ mod tests {
         assert_eq!(order("off").unwrap(), Order::Off);
         assert_eq!(order("due").unwrap(), Order::Due(None));
         assert_eq!(order("due:5").unwrap(), Order::Due(Some(5.0)));
+        assert_eq!(order("due:fox").unwrap(), Order::SnowDue(Kind::Fox, 2.0));
+        assert_eq!(
+            order("due:fox:30").unwrap(),
+            Order::SnowDue(Kind::Fox, 30.0)
+        );
+        let ball = Order::SnowDue(Kind::Snowball, 9.0);
+        assert_eq!(order("due:snowball:9").unwrap(), ball);
         for wrong in [
             "",
             "sleigh",
@@ -676,6 +828,14 @@ mod tests {
             "due:601",
             "due:x",
             "due:1:2",
+            "due:foxy",
+            "due:fox:x",
+            "due:fox:-1",
+            "due:fox:601",
+            "due:fox:1:2",
+            "due:snowball:x",
+            "due:snowball:601",
+            "due:reindeer",
         ] {
             assert!(order(wrong).is_err(), "{wrong}");
         }

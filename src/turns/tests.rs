@@ -8,8 +8,9 @@ pub(super) struct World {
     start: Instant,
     /// Those that are on: from when, and until when each says it is.
     on: Vec<(Act, f64, f64)>,
-    /// Those told to wait: when each fell due, and how long it lasts.
-    booked: Vec<(Act, f64, f64)>,
+    /// Those told to wait: when each fell due, how long it lasts, and
+    /// until when it can set out at all (the fox, while its bank lies).
+    booked: Vec<(Act, f64, f64, f64)>,
     /// What became of each that fell due, in the order it was settled.
     pub log: Vec<Fate>,
     /// When the last that was on ended.
@@ -23,13 +24,15 @@ pub(super) struct World {
 }
 
 /// What became of one that fell due at `due`: it set out, or it was
-/// dropped (it waited too long, or one of its kind waited already).
+/// dropped (it waited too long, or one of its kind waited already), or it
+/// was let go too late to set out at all (`bare`: the fox, its bank gone).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Fate {
     pub act: Act,
     pub due: f64,
     pub began: Option<f64>,
     pub twin: bool,
+    pub bare: bool,
 }
 
 impl World {
@@ -93,6 +96,7 @@ impl World {
             due,
             began: Some(secs),
             twin: false,
+            bare: false,
         });
     }
 
@@ -100,6 +104,16 @@ impl World {
     /// of `due` fall due (each with how long it lasts), and the queue is
     /// looked at again.
     pub fn frame(&mut self, secs: f64, due: &[(Act, f64)]) {
+        let due: Vec<(Act, f64, f64)> = (due.iter())
+            .map(|(act, lasts)| (*act, *lasts, f64::INFINITY))
+            .collect();
+        self.frame_until(secs, &due);
+    }
+
+    /// A frame, those of `due` each with how long it lasts and until when
+    /// it can set out at all: one let go later does not, and the queue
+    /// sees that it never did.
+    pub fn frame_until(&mut self, secs: f64, due: &[(Act, f64, f64)]) {
         self.frames += 1;
         // (A frame the queue asked for is at the moment it asked for.)
         let near = |woke: &Instant| {
@@ -120,19 +134,27 @@ impl World {
         }
         self.on.retain(|(.., until)| *until > secs);
         self.turns.tend(now, &self.facts(secs));
-        for (act, fell, lasts) in std::mem::take(&mut self.booked) {
+        for (act, fell, lasts, until) in std::mem::take(&mut self.booked) {
             match self.turns.word(act) {
+                Word::Go if secs > until => self.log.push(Fate {
+                    act,
+                    due: fell,
+                    began: None,
+                    twin: false,
+                    bare: true,
+                }),
                 Word::Go => self.set_out(act, fell, secs, lasts),
-                Word::Wait => self.booked.push((act, fell, lasts)),
+                Word::Wait => self.booked.push((act, fell, lasts, until)),
                 Word::Gone => self.log.push(Fate {
                     act,
                     due: fell,
                     began: None,
                     twin: false,
+                    bare: false,
                 }),
             }
         }
-        for (act, lasts) in due {
+        for (act, lasts, until) in due {
             // (Whoever keeps a timetable drops one that falls due while
             // one of its kind waits.)
             if self.booked.iter().any(|(waits, ..)| waits == act) {
@@ -141,12 +163,13 @@ impl World {
                     due: secs,
                     began: None,
                     twin: true,
+                    bare: false,
                 });
                 continue;
             }
             match self.turns.due(*act, now) {
                 Word::Go => self.set_out(*act, secs, secs, *lasts),
-                _ => self.booked.push((*act, secs, *lasts)),
+                _ => self.booked.push((*act, secs, *lasts, *until)),
             }
         }
         let next = self.turns.settle(now, &self.facts(secs));
@@ -417,6 +440,65 @@ fn a_flight_goes_first_then_the_plow_then_the_rest_in_the_order_they_fell_due() 
         order,
         [Act::Reindeer, Act::Sleigh, Act::Plow, Act::Bird, Act::Elf]
     );
+}
+
+#[test]
+fn the_fox_and_the_snowball_go_before_the_plow_that_would_clear_their_bank_and_only_a_flight_before_them()
+ {
+    // While a reindeer crosses: the plow, then the snowball and the fox
+    // of the same storm, then a flight of the sleigh. The flight goes
+    // first, then the fox, then the snowball, then the plow, then the
+    // rest.
+    let mut world = World::new(3);
+    world.frame(0.0, &[(Act::Reindeer, 15.0)]);
+    world.frame(1.0, &[(Act::Elf, 5.0)]);
+    world.frame(2.0, &[(Act::Plow, 18.0)]);
+    world.frame(2.5, &[(Act::Snowball, 12.0)]);
+    world.frame(3.0, &[(Act::Fox, 16.0)]);
+    world.frame(4.0, &[(Act::Sleigh, 8.0)]);
+    let line = world.turns.describe(world.at(4.0));
+    assert!(line.contains("next=sleigh"), "{line}");
+    world.run(4.0, 900.0);
+    let order: Vec<Act> = world.log.iter().map(|fate| fate.act).collect();
+    assert_eq!(
+        order,
+        [
+            Act::Reindeer,
+            Act::Sleigh,
+            Act::Fox,
+            Act::Snowball,
+            Act::Plow,
+            Act::Elf
+        ]
+    );
+    // The plow waits for one fox and one snowball at the most (there is
+    // one of each a storm), and no longer than they may be on: what was
+    // on, a flight, the fox, the snowball and the pause after each.
+    let plow = world.began(Act::Plow, 2.0).unwrap();
+    assert!(plow - 2.0 <= 4.0 * (LONGEST + PAUSE.1), "{plow}");
+    let fox = world.began(Act::Fox, 3.0).unwrap();
+    assert!(plow >= fox + 16.0 + PAUSE.0 - 1e-6);
+    // One that falls due on its own goes at once, and the plow after it
+    // waits only for it and its pause.
+    let mut world = World::new(5);
+    world.frame(0.0, &[(Act::Fox, 16.0)]);
+    world.frame(1.0, &[(Act::Plow, 18.0)]);
+    world.run(1.0, 300.0);
+    let (fox, plow) = (world.began(Act::Fox, 0.0), world.began(Act::Plow, 1.0));
+    assert_eq!(fox, Some(0.0));
+    assert!(plow.unwrap() <= 16.0 + PAUSE.1 + 1e-6, "{plow:?}");
+    // A fox let go when its bank has gone does not set out: the plow
+    // waits for nothing, not even a pause.
+    let mut world = World::new(5);
+    world.frame(0.0, &[(Act::Reindeer, 15.0)]);
+    world.frame_until(1.0, &[(Act::Fox, 16.0, 20.0)]);
+    world.frame(2.0, &[(Act::Plow, 18.0)]);
+    world.run(2.0, 300.0);
+    let fox = world.log.iter().find(|fate| fate.act == Act::Fox).unwrap();
+    assert!(fox.began.is_none() && fox.bare, "{fox:?}");
+    let plow = world.began(Act::Plow, 2.0).unwrap();
+    let reindeer_over = 15.0;
+    assert!(plow <= reindeer_over + PAUSE.1 + 1e-6, "{plow}");
 }
 
 #[test]

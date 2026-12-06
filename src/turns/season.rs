@@ -1,23 +1,30 @@
 //! A whole winter through the queue: every timetable as the app has it
 //! (the sleigh's, Christmas Eve among its days; the bird's and the elf's,
 //! and the owl's after dark, the clock taken to be Greenwich's;
-//! the reindeer's, the penguins', the chase's, the carol singers', the
-//! fox's and the snowball's; the plow after every storm of a weather), each
-//! visitor on for as long as
-//! its kind is, and the queue itself deciding who goes when. It says how
-//! often each kind falls due and sets out, how long those that waited
-//! did, and how far apart the reindeer, the penguins and the carol
-//! singers come now that they wait their turn.
+//! the reindeer's, the penguins', the chase's and the carol singers'; the
+//! plow after every storm of a weather, and the fox in three storms in
+//! four and the snowball in one in two, while the storm's bank is deep),
+//! each visitor on for as long as its kind is, and the queue itself
+//! deciding who goes when. It says how often each kind falls due and sets
+//! out, how long those that waited did, and how far apart the reindeer,
+//! the penguins and the carol singers come now that they wait their turn.
+//!
+//! The fox is let go only while its bank is still deep in the window the
+//! visitors cross, and the snowball while a layer still lies there (the
+//! plow, which goes after them, has not cleared it, and it has not melted
+//! below that): one let go later does not set out, and is counted so ("no
+//! bank").
 //!
 //! What it leaves out: a window that cannot be seen, a dog asleep, a band
-//! with no room, a snowball that does not come for want of snow (every
-//! one comes here, which is the most crowded the stage can be); and the
-//! seconds of fall the plow goes by are taken for seconds of the clock.
+//! with no room; and the seconds of fall the plow, the fox and the
+//! snowball go by are taken for seconds of the clock (in a storm the
+//! snow's clock runs two and a half times as fast as the wall's: what that
+//! comes to is said apart).
 
 use super::tests::World;
 use super::*;
-use crate::runners::{Band, Plan};
-use crate::snow::Clock;
+use crate::runners::{Band, Kind, Plan, deep};
+use crate::snow::{Clock, drift};
 
 /// An hour of the clock, some time in 2027.
 const HOUR: i64 = 1_800_000_000;
@@ -44,8 +51,9 @@ const BAND: Band = Band {
 };
 
 /// One that falls due: when, in seconds from `HOUR`; how long it is on;
-/// and for a bird or the owl, how long it stays after and how long its
-/// flight off is.
+/// for a bird or the owl, how long it stays after and how long its flight
+/// off is; until when it can set out at all; and for the fox and the
+/// snowball, when the plow after their storm falls due.
 #[derive(Clone, Copy, Debug)]
 struct Due {
     at: f64,
@@ -53,6 +61,71 @@ struct Due {
     lasts: f64,
     stays: f64,
     off: f64,
+    until: f64,
+    plow: Option<f64>,
+}
+
+/// How many of the snow's pixels the bank along the bottom of `BAND` may
+/// be high.
+fn deepest() -> usize {
+    drift::Lie::along_the_bottom(BAND.viewport, BAND.room, BAND.scale)
+        .unwrap()
+        .deepest
+}
+
+/// How deep the bank along the bottom of `BAND` is on the whole, in the
+/// snow's pixels, when so much lies, as it is drawn.
+fn layer(lying: f64) -> f32 {
+    let lie = drift::Lie::along_the_bottom(BAND.viewport, BAND.room, BAND.scale).unwrap();
+    let heights = (0..lie.columns).map(|index| drift::height(lie.stands(index, lying, &[])));
+    heights.map(f32::from).sum::<f32>() / lie.columns as f32
+}
+
+/// Whether one of a kind finds what it needs in `BAND` when so much lies:
+/// the fox a bank deep enough to dive into, the snowball a layer.
+fn enough(kind: Kind, lying: f64) -> bool {
+    match kind {
+        Kind::Fox => drift::bank(lying, deepest()) as f32 >= deep::DEEP,
+        _ => lying >= layer_lies(),
+    }
+}
+
+/// How much is to lie for a layer along the bottom of `BAND`: the least
+/// that is drawn so deep on the whole, to a hair. (Worked out once: the
+/// layer is the same for the same amount, and deeper for more.)
+fn layer_lies() -> f64 {
+    static LIES: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *LIES.get_or_init(|| {
+        let (mut low, mut high) = (0.0, deep::DEEPLY);
+        assert!(layer(high) >= runners::LAYER && layer(low) < runners::LAYER);
+        while high - low > 1e-4 {
+            let middle = (low + high) / 2.0;
+            if layer(middle) >= runners::LAYER {
+                high = middle;
+            } else {
+                low = middle;
+            }
+        }
+        high
+    })
+}
+
+/// Until when a fox or a snowball that fell due at `at` finds what it
+/// needs in `BAND`, the plow not having been: as the bank melts after the
+/// storm. (How much lies is worked out step by step from the moment, as
+/// `deep::deep` does.)
+fn bank_lasts(kind: Kind, at: f64) -> f64 {
+    let step = drift::STEP;
+    let mut when = (at / step).floor() * step;
+    let mut lies = drift::lying(&Clock::at(1, when), 0.0);
+    assert!(enough(kind, lies), "{at}");
+    let kept = (-step / drift::MELT).exp();
+    while enough(kind, lies) && when < at + WAITS {
+        let fell = crate::snow::weather(1, when + step / 2.0).amount;
+        lies = lies * kept + fell * (1.0 - kept);
+        when += step;
+    }
+    when
 }
 
 /// All that falls due in so many hours from `HOUR`, the earliest first.
@@ -66,6 +139,8 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
         lasts,
         stays: 0.0,
         off: 0.0,
+        until: f64::INFINITY,
+        plow: None,
     };
     for count in 0..hours {
         let hour = HOUR + count * 3600;
@@ -85,11 +160,10 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
                 // It flies in for a second or three, sits for half a
                 // minute or so, and flies off.
                 perch::Who::Bird => Due {
-                    at: start + moment.at,
-                    act: Act::Bird,
                     lasts: 1.24 + 1.6 * roll(1),
                     stays: 20.0 + 20.0 * roll(2),
                     off: 0.84 + 1.6 * roll(3),
+                    ..plain(start + moment.at, Act::Bird, 0.0)
                 },
                 // He slides out, looks one way and the other, holds
                 // still, waves one time in two, and ducks.
@@ -108,11 +182,10 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
             // It glides in for three to five seconds, sits for half a
             // minute to a minute, and glides off.
             all.push(Due {
-                at: start + moment.at,
-                act: Act::Owl,
                 lasts: 3.6 + 2.4 * roll(1),
                 stays: 30.0 + 30.0 * roll(2),
                 off: 2.6 + 1.9 * roll(3),
+                ..plain(start + moment.at, Act::Owl, 0.0)
             });
         }
         for (at, kind) in runners::moments(runners::SEED, hour) {
@@ -121,15 +194,36 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
             all.push(plain(start + at, Act::of(kind), f64::from(plan.lasts())));
         }
     }
+    // The plow after each storm, and the fox and the snowball in those
+    // that have them.
+    for (ends, moment) in storms(hours) {
+        all.push(plain(moment, Act::Plow, plow::CROSSING.as_secs_f64()));
+        for (at, kind) in deep::storm(runners::SEED, 1, ends, moment).moments() {
+            let seed = deep::plan_seed(runners::SEED, 1, at);
+            let plan = Plan::new(kind, seed, &BAND).unwrap();
+            all.push(Due {
+                until: bank_lasts(kind, at),
+                plow: Some(moment),
+                ..plain(at, Act::of(kind), f64::from(plan.lasts()))
+            });
+        }
+    }
+    all.sort_by(|a, b| a.at.total_cmp(&b.at));
+    all
+}
+
+/// The storms of weather 1 whose plow falls due in so many hours: when
+/// each ends and when its plow falls due, in seconds of fall.
+fn storms(hours: i64) -> Vec<(f64, f64)> {
+    let mut all = Vec::new();
     let mut fallen = 0.0;
-    while let Some((_, moment)) = plow::next(&Clock::at(1, fallen)) {
+    while let Some((ends, moment)) = plow::next(&Clock::at(1, fallen)) {
         if moment >= (hours * 3600) as f64 {
             break;
         }
-        all.push(plain(moment, Act::Plow, plow::CROSSING.as_secs_f64()));
+        all.push((ends, moment));
         fallen = moment + 1.0;
     }
-    all.sort_by(|a, b| a.at.total_cmp(&b.at));
     all
 }
 
@@ -146,6 +240,9 @@ struct Tally {
     /// Not queued: one of its kind waited already, or (a bird, the owl)
     /// one was still here, or (the owl) a bird was.
     lost: usize,
+    /// Let go too late to set out: the fox or the snowball, its bank
+    /// gone.
+    bare: usize,
     /// When each set out.
     starts: Vec<f64>,
 }
@@ -209,6 +306,7 @@ fn run(events: &[Due], counted: Option<(f64, f64)>) -> [Tally; ACTS] {
                     tally.starts.push(began);
                 }
                 None if fate.twin => tally.lost += 1,
+                None if fate.bare => tally.bare += 1,
                 None => tally.expired += 1,
             }
         }
@@ -232,17 +330,43 @@ fn run(events: &[Due], counted: Option<(f64, f64)>) -> [Tally; ACTS] {
                 due: due.at,
                 began: None,
                 twin: true,
+                bare: false,
             });
             continue;
         }
         if let Some(index) = sitter(due.act) {
             sitters[index].0 = Some(*due);
         }
-        world.frame(secs, &[(due.act, due.lasts)]);
+        world.frame_until(secs, &[(due.act, due.lasts, due.until)]);
         settle(&mut world, &mut sitters);
     }
     world.run(secs, secs + 1200.0);
     settle(&mut world, &mut sitters);
+    // A fox or a snowball that came had its bank: it set out before it
+    // was gone, and before the plow after its storm set out to clear it.
+    // In a storm with both, the fox set out first.
+    for due in events.iter().filter(|due| due.plow.is_some()) {
+        let Some(began) = world.began(due.act, due.at) else {
+            continue;
+        };
+        assert!(began <= due.until, "{due:?}");
+        let plow = due.plow.and_then(|plow| world.began(Act::Plow, plow));
+        assert!(plow.is_none_or(|plow| plow > began), "{due:?}: {plow:?}");
+        if due.act == Act::Snowball {
+            let fox = events
+                .iter()
+                .find(|fox| fox.act == Act::Fox && fox.plow == due.plow)
+                .and_then(|fox| world.began(Act::Fox, fox.at));
+            assert!(fox.is_none_or(|fox| fox < began), "{due:?}");
+        }
+        // And the plow that waited for it still had its bank: more lies
+        // than an ordinary fall ever leaves (1.7), or in the app it would
+        // have given up.
+        if let Some(plow) = plow {
+            let lying = drift::lying(&Clock::at(1, plow), 0.0);
+            assert!(lying > 1.7, "{due:?}: {plow} {lying}");
+        }
+    }
     tallies
 }
 
@@ -267,26 +391,33 @@ fn gaps(tally: &Tally, every: (f64, f64)) -> (f64, f64, f64, f64) {
     (least, most, within(1e-6), within(300.0))
 }
 
-const EVERY: [(Act, (f64, f64)); 5] = [
+const EVERY: [(Act, (f64, f64)); 3] = [
     (Act::Reindeer, (1800.0, 3000.0)),
     (Act::Penguins, (2700.0, 3600.0)),
     (Act::Carols, (1800.0, 5400.0)),
-    (Act::Fox, (1800.0, 5400.0)),
-    (Act::Snowball, (1800.0, 5400.0)),
 ];
 
 fn table(title: &str, tallies: &[Tally; ACTS], hours: f64) {
     println!("{title}");
     println!(
-        "  {:<9} {:>6} {:>9} {:>8} {:>10} {:>8} {:>8} {:>8} {:>8}",
-        "kind", "due/h", "started/h", "at once", "delay mean", "p95", "max", "expired", "lost"
+        "  {:<9} {:>6} {:>9} {:>8} {:>10} {:>8} {:>8} {:>8} {:>8} {:>8}",
+        "kind",
+        "due/h",
+        "started/h",
+        "at once",
+        "delay mean",
+        "p95",
+        "max",
+        "expired",
+        "lost",
+        "no bank"
     );
     for (act, tally) in Act::ALL.iter().zip(tallies) {
         let delays = tally.sorted();
         let mean = delays.iter().sum::<f64>() / delays.len().max(1) as f64;
         let share = |n: usize| 100.0 * n as f64 / tally.due.max(1) as f64;
         println!(
-            "  {:<9} {:>6.3} {:>9.3} {:>7.1}% {:>9.1}s {:>7.1}s {:>7.1}s {:>7.2}% {:>7.2}%",
+            "  {:<9} {:>6.3} {:>9.3} {:>7.1}% {:>9.1}s {:>7.1}s {:>7.1}s {:>7.2}% {:>7.2}% {:>7.2}%",
             act.name(),
             tally.due as f64 / hours,
             tally.started as f64 / hours,
@@ -296,6 +427,7 @@ fn table(title: &str, tallies: &[Tally; ACTS], hours: f64) {
             tally.greatest(),
             share(tally.expired),
             share(tally.lost),
+            share(tally.bare),
         );
     }
     for (act, every) in EVERY {
@@ -327,8 +459,9 @@ fn check(tallies: &[Tally; ACTS], eve: bool) {
         (sleigh.due, 0, 0)
     );
     assert!(sleigh.greatest() <= SLEIGH_WAITS, "{}", sleigh.greatest());
-    // The plow always comes, behind a flight at the worst and whatever
-    // was on.
+    // The plow always comes, behind a flight, or the fox or the snowball
+    // of its storm, at the worst (they fall due eighty seconds of fall
+    // before it at the latest, so seldom both) and whatever was on.
     let plow = &tallies[Act::Plow.index()];
     assert_eq!((plow.started, plow.lost), (plow.due, 0));
     let most = 2.0 * (LONGEST + PAUSE.1);
@@ -353,6 +486,36 @@ fn check(tallies: &[Tally; ACTS], eve: bool) {
         };
         assert!(lost <= most, "{act:?}: {lost}");
     }
+    // Next to no fox or snowball is let go too late for its bank (each
+    // falls due well before the end of its deep spell, and goes ahead of
+    // all but a flight and the fox).
+    for act in [Act::Fox, Act::Snowball] {
+        let tally = &tallies[act.index()];
+        assert!(tally.bare * 100 <= tally.due, "{act:?}: {}", tally.bare);
+    }
+}
+
+/// What became of the fox and the snowball, in a line each: how many
+/// storms had one, and how often they came, by the snow's clock (as the
+/// table) and by the wall's. (Storms come every 30 to 55 minutes by the
+/// wall's clock, whatever the snow's says.)
+fn winter_lines(tallies: &[Tally; ACTS], hours: i64) {
+    let storms = storms(hours).len();
+    let per_wall = 3600.0 / ((1800.0 + 3300.0) / 2.0);
+    for act in [Act::Fox, Act::Snowball] {
+        let tally = &tallies[act.index()];
+        let share = tally.due as f64 / storms.max(1) as f64;
+        println!(
+            "  {}: {} storms, one due in {} ({:.1}%), {} came: {:.3} an hour by the snow's clock, about {:.2} by the wall's",
+            act.name(),
+            storms,
+            tally.due,
+            100.0 * share,
+            tally.started,
+            tally.started as f64 / hours as f64,
+            share * per_wall,
+        );
+    }
 }
 
 #[test]
@@ -365,6 +528,7 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
         SEASON as f64,
     );
     check(&season, true);
+    winter_lines(&season, SEASON);
     let (from, to) = ((EVE.from - HOUR) as f64, (EVE.to - HOUR) as f64);
     let eve = run(&events, Some((from, to)));
     table("now: Christmas Eve alone", &eve, 24.0);
@@ -389,9 +553,9 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
     for (act, tally) in Act::ALL.iter().zip(&season) {
         assert!(tally.at_once * 4 >= tally.started * 3, "{act:?}");
     }
-    // The reindeer, the penguins, the carol singers, the fox and the
-    // snowball come as far apart as their kind does, give or take the
-    // minute or two one may wait.
+    // The reindeer, the penguins, the carol singers and the snowball come
+    // as far apart as their kind does, give or take the minute or two one
+    // may wait. (The fox goes by the storms, one in each at the most.)
     for (act, every) in EVERY {
         let (least, most, _, wider) = gaps(&season[act.index()], every);
         assert!(least >= every.0 - 300.0, "{act:?}: {least}");
@@ -407,6 +571,7 @@ fn two_ordinary_years_through_the_queue() {
     let years = run(&events, None);
     table("now: two ordinary years", &years, hours as f64);
     check(&years, false);
+    winter_lines(&years, hours);
     for (act, tally) in Act::ALL.iter().zip(&years) {
         assert!(tally.at_once * 4 >= tally.started * 3, "{act:?}");
     }

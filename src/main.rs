@@ -177,8 +177,11 @@ Testing (no window):
                        perch:off | perch:due[:SECS] (move:X,Y near a sitting
                        bird or owl sends it off) |
                        runner:reindeer|penguins|chase|carols|fox|
-                       snowball[:SEED] (a snowball only where snow lies) |
+                       snowball[:SEED] (a snowball only where a layer of
+                       snow lies, the fox only in a storm's deep bank) |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
+                       runner:due:fox|snowball[:SECS] (the snow put that many
+                       seconds of fall before the next fox or snowball) |
                        snowman:mound|ball|two |
                        snowman:head|coal|carrot|arms|scarf[:hat] |
                        snowman:finished | snowman:slumped|tilted|heap[:hat] |

@@ -1517,6 +1517,51 @@ mod tests {
     }
 
     #[test]
+    fn a_fox_that_waits_for_the_bank_goes_first_and_the_plow_drives_after_it() {
+        let start = Instant::now();
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        let clock = |since: f64| after(moment() + since);
+        // A reindeer is crossing; the fox of this storm falls due, and then
+        // the plow's moment comes: both wait.
+        turns.tend(start, &on(Act::Reindeer));
+        assert_eq!(turns.due(Act::Fox, start), Word::Wait);
+        plow.tend_in_turn(start, None, &clock(0.0), Some(BAND), &mut turns);
+        assert!(turns.waits(Act::Plow) && turns.waits(Act::Fox));
+        // The reindeer has gone: after the pause the fox is let go, and
+        // the plow waits on, its bank lying.
+        let wake = match turns.settle(start + secs(10.0), &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        let late = wake.duration_since(start).as_secs_f64();
+        turns.tend(wake, &Facts::default());
+        plow.tend_in_turn(wake, None, &clock(late), Some(BAND), &mut turns);
+        assert_eq!(turns.word(Act::Fox), Word::Go);
+        assert!(!plow.driving() && turns.waits(Act::Plow));
+        assert_eq!(plow.cleared(&clock(late)), all(0.0, 0.0));
+        // The fox dives, and is gone for as long as it may be at the most;
+        // then the pause, and the plow drives, the bank still there for it.
+        let gone = wake + secs(Act::Fox.longest());
+        for since in [1.0, 10.0, Act::Fox.longest() - 0.1] {
+            let now = wake + secs(since);
+            turns.tend(now, &on(Act::Fox));
+            plow.tend_in_turn(now, None, &clock(late + since), Some(BAND), &mut turns);
+            assert!(!plow.driving() && turns.waits(Act::Plow), "{since}");
+        }
+        let wake = match turns.settle(gone, &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        let late = wake.duration_since(start).as_secs_f64();
+        assert!(late < 10.0 + 2.0 * turns::PAUSE.1 + Act::Fox.longest() + 1.0);
+        assert!(drift::lying(&clock(late), 0.0) > HEAVY);
+        turns.tend(wake, &Facts::default());
+        let next = plow.tend_in_turn(wake, None, &clock(late), Some(BAND), &mut turns);
+        assert!(next.is_some() && plow.driving() && !turns.waits(Act::Plow));
+    }
+
+    #[test]
     fn one_that_waits_until_its_bank_has_melted_does_not_come_and_one_unseen_asks_again() {
         let start = Instant::now();
         let clock = |since: f64| after(moment() + since);

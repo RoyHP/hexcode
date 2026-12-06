@@ -11,7 +11,11 @@
 //! been; otherwise it waits. Only one is ever on, and when it has ended
 //! half a minute to a minute passes (a chance length, from a seed) before
 //! the next that waits is let go. Of those waiting, a flight of the sleigh
-//! goes first, then the plow, then the rest in the order they fell due.
+//! goes first, then the fox, then the snowball, then the plow, then the
+//! rest in the order they fell due. (The fox and the snowball come while
+//! a storm's bank lies, the fox first, and go before the plow that would
+//! clear it; each is one a storm at the most, and on for no longer than
+//! its longest, so the plow waits for them once.)
 //! So nothing is lost to something else being on, as it was when each kept
 //! clear of the others by its timetable and what came at a taken moment
 //! was simply missed.
@@ -298,14 +302,16 @@ impl Turns {
         self.on.is_none() && self.rests.is_none_or(|rests| now >= rests)
     }
 
-    /// Who is let go next: a flight of the sleigh, then the plow, then
-    /// whoever fell due first, and of two that fell due together the
-    /// first in the order of `Act::ALL`.
+    /// Who is let go next: a flight of the sleigh, then the fox, then the
+    /// snowball, then the plow, then whoever fell due first, and of two
+    /// that fell due together the first in the order of `Act::ALL`.
     fn first(&self) -> Option<Act> {
         let rank = |waiting: &Waiting| match waiting.act {
             Act::Sleigh => 0,
-            Act::Plow => 1,
-            _ => 2,
+            Act::Fox => 1,
+            Act::Snowball => 2,
+            Act::Plow => 3,
+            _ => 4,
         };
         self.waiting
             .iter()
