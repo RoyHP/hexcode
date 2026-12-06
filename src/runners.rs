@@ -3,11 +3,12 @@
 //! windows, and goes out at the other side: a red-nosed reindeer that
 //! stops on its way to look up at the pet, two or three penguins sliding
 //! by on their bellies, or, more rarely, a gingerbread man running for his
-//! life with Cosmo, the shepherd dog, after him. They stand on the snow
-//! that lies there, and pass in front of the tag under the window for a
-//! moment without ever stopping on it. They are only pictures: nothing can
-//! be done to them, and a click where one is goes to whatever is under
-//! it.
+//! life with Cosmo, the shepherd dog, after him, or three carol singers
+//! with a lantern, who walk in, stop about the middle to sing a few bars
+//! (their notes float up) and walk on. They stand on the snow that lies
+//! there, and pass in front of the tag under the window for a moment
+//! without ever stopping on it. They are only pictures: nothing can be
+//! done to them, and a click where one is goes to whatever is under it.
 //!
 //! They are always as large as the pet, two points to each of their
 //! pixels, and every kind comes to a window of any size. One taller than
@@ -17,17 +18,20 @@
 //! height, and the tall reindeer by no more than the dog: in a deeper
 //! bank it stands lower, in the snow, drawn in front of it, so that it
 //! covers no more than the edge of a window and the space under its last
-//! row, unless its height alone takes it further. None is ever made
-//! smaller to fit. A figure follows the snow up and down smoothly, a
+//! row, unless its height alone takes it further. (The carol singers
+//! stand as the one with the lantern does, who is as tall as the
+//! reindeer: all three on the same ground.) None is ever made smaller to
+//! fit. A figure follows the snow up and down smoothly, a
 //! pixel at a time and not on every lump, so that it glides rather than
 //! trembles.
 //!
 //! When each falls due is worked out from a seed and the clock, and
 //! nothing else. The reindeer every 30 to 50 minutes, a chance time each
 //! time, so about every forty; the penguins every 45 to 60, so about
-//! every fifty-two and a half; each kind by a chain of its own, at no
-//! fixed minute of the hour, and never in step with the other for long.
-//! One hour in two has a chase, anywhere in it. None of them knows of the
+//! every fifty-two and a half; the carol singers every 30 to 90, so about
+//! once an hour; each kind by a chain of its own, at no fixed minute of
+//! the hour, and never in step with another for long. One hour in two has
+//! a chase, anywhere in it. None of them knows of the
 //! others, or of the sleigh: what falls due sets out when it is its turn
 //! (see `turns`), at once if nothing else is on, and otherwise half a
 //! minute to a minute after what was on has ended. So the time from one
@@ -183,22 +187,136 @@ const BACK: f32 = 1.2;
 const GAP: (f32, f32) = (9.0, 3.0);
 const LUNGE: f32 = 1.6;
 
+/// How fast the carol singers walk, in points a second where the window
+/// is not wide, and how long each frame of their walk is then shown, in
+/// milliseconds: slower than the reindeer trots, for they are in no hurry.
+/// In a wide window they step out, so that their visit is no longer than
+/// `CAROLS_FOR` seconds.
+const WALK: f32 = 115.0;
+const WALK_MS: f32 = 150.0;
+const CAROLS_FOR: f32 = 20.0;
+/// Where they stop, as a share of the way across the window from the side
+/// they came in at: about the middle.
+const SINGS_AT: (f32, f32) = (0.42, 0.58);
+/// How long they stand, turned to whoever is watching, before they sing
+/// and after, and how long they sing.
+const TURN: f32 = 0.3;
+const SONG: f32 = 4.4;
+/// How long a singer's head is upright, to one side, upright and to the
+/// other, each: it sways as it sings.
+const SWAY: f32 = 0.45;
+/// How much of each of a singer's beats its mouth is open for.
+const OPEN: f32 = 0.6;
+/// The notes that rise from them: how long it is from one of a singer's
+/// to its next, how long one is in the air, how high the top of it is
+/// when it has risen all its way (in their pixels, above where its singer
+/// stands), how far it drifts to either side (in their pixels) and how
+/// long there and back takes, and how much of it shows from what age on:
+/// it fades as it goes.
+///
+/// The singers stand under a session's window, and over their heads is
+/// the room under its last row of text (eight points) and then that row.
+/// A note rises through the one and fades out over the other, and goes no
+/// higher: whatever the window, its top is within twenty-five points of
+/// the window's bottom edge, which at the usual size of letters is short
+/// of the row above. So each begins at the top of its singer's hat, a
+/// little in front of it, and the taller the singer, the less far it has
+/// to go.
+const NOTE_EVERY: f32 = 1.3;
+const NOTE_FOR: f32 = 1.5;
+const NOTE_TOP: usize = 28;
+const NOTE_DRIFTS: (f32, f32) = (1.5, 1.3);
+const NOTE_FADES: [(f32, f32); 3] = [(0.9, 0.75), (1.1, 0.5), (1.3, 0.25)];
+/// No note sets out so near the end of the song.
+const NOTE_LAST: f32 = 0.3;
+/// What they do where they stand goes by a clock of its own, of so many
+/// seconds to a tick: their mouths, their heads, their notes and the
+/// lantern's light all change on a tick of it and never between two. So
+/// while they sing the window is drawn twelve times a second for them and
+/// no more, however many notes are in the air.
+const TICK: f32 = 1.0 / 12.0;
+/// How often the lantern's light may flicker, in ticks, and how likely
+/// it is to each time: then it is lower for that long.
+const FLICKER: (f32, f64) = (2.0, 0.3);
+/// How many of their pixels there are between one singer and the next.
+const APART: usize = 2;
+
+/// One of the singers: which picture it is, how far behind the front of
+/// the first its own front is (in their pixels), how many of its rows
+/// above the ground the foot of a note of its begins (about the top of its
+/// hat), the column such a note begins at, how long each of its beats is
+/// (its mouth open and shut once), and how long after the song begins its
+/// first note rises and its head first sways. No two keep the same time,
+/// so their mouths are out of step.
+struct Voice {
+    shape: Shape,
+    behind: usize,
+    hat: usize,
+    note: usize,
+    beat: f32,
+    late: f32,
+}
+
+/// The three, the first of them in front: the one with the lantern, the
+/// one in the red hat, and the small one.
+const CHOIR: [Voice; 3] = [
+    Voice {
+        shape: Shape::Bearer,
+        behind: 0,
+        hat: art::BEARER.height - 5,
+        note: 2,
+        beat: 0.62,
+        late: 0.55,
+    },
+    Voice {
+        shape: Shape::Singer,
+        behind: art::BEARER.width + APART,
+        hat: art::SINGER.height - 1,
+        note: 2,
+        beat: 0.5,
+        late: 0.1,
+    },
+    Voice {
+        shape: Shape::Child,
+        behind: art::BEARER.width + art::SINGER.width + 2 * APART,
+        hat: art::CHILD.height,
+        note: 1,
+        beat: 0.4,
+        late: 0.95,
+    },
+];
+/// How many of their pixels wide the three are together.
+const CHOIR_WIDE: usize = art::BEARER.width + art::SINGER.width + art::CHILD.width + 2 * APART;
+/// How many of their pixels the lantern's light reaches before the one
+/// who carries it.
+const LIT: usize = art::LANTERN.0 + art::GLOW.width / 2 + 1 - art::BEARER.width;
+/// A singer's frames: the two of its walk, and the first of those it
+/// stands in (then its mouth open, then both with its head to the left,
+/// and both with it to the right).
+const STEPS: usize = 2;
+const SINGS: usize = 2;
+/// How many of a singer's notes are told apart: more than are ever in the
+/// air at once.
+const NOTES: usize = 3;
+
 /// What comes by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Reindeer,
     Penguins,
     Chase,
+    Carols,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 3] = [Kind::Reindeer, Kind::Penguins, Kind::Chase];
+    pub const ALL: [Kind; 4] = [Kind::Reindeer, Kind::Penguins, Kind::Chase, Kind::Carols];
 
     pub fn name(self) -> &'static str {
         match self {
             Kind::Reindeer => "reindeer",
             Kind::Penguins => "penguins",
             Kind::Chase => "chase",
+            Kind::Carols => "carols",
         }
     }
 
@@ -213,6 +331,7 @@ impl Kind {
             Kind::Reindeer => REINDEER_FOR,
             Kind::Penguins => PENGUINS_FOR,
             Kind::Chase => CHASE_FOR,
+            Kind::Carols => CAROLS_FOR,
         })
     }
 
@@ -223,6 +342,7 @@ impl Kind {
             Kind::Reindeer => art::REINDEER.height,
             Kind::Penguins => art::PENGUIN.height,
             Kind::Chase => art::GINGERBREAD.height.max(art::DOG.height),
+            Kind::Carols => art::BEARER.height,
         }
     }
 }
@@ -235,16 +355,29 @@ pub enum Shape {
     Spray,
     Gingerbread,
     Dog,
+    /// The carol singer who carries the lantern, the one in the red hat,
+    /// and the small one.
+    Bearer,
+    Singer,
+    Child,
+    /// A note that rises from a singer, and the light of the lantern.
+    Note,
+    Glow,
 }
 
 impl Shape {
     #[cfg(test)]
-    pub const ALL: [Shape; 5] = [
+    pub const ALL: [Shape; 10] = [
         Shape::Reindeer,
         Shape::Penguin,
         Shape::Spray,
         Shape::Gingerbread,
         Shape::Dog,
+        Shape::Bearer,
+        Shape::Singer,
+        Shape::Child,
+        Shape::Note,
+        Shape::Glow,
     ];
 
     fn art(self) -> &'static Sprite {
@@ -254,7 +387,31 @@ impl Shape {
             Shape::Spray => &art::SPRAY,
             Shape::Gingerbread => &art::GINGERBREAD,
             Shape::Dog => &art::DOG,
+            Shape::Bearer => &art::BEARER,
+            Shape::Singer => &art::SINGER,
+            Shape::Child => &art::CHILD,
+            Shape::Note => &art::NOTE,
+            Shape::Glow => &art::GLOW,
         }
+    }
+
+    /// How many of its pixels high it is taken to be where how high it may
+    /// stand is worked out (`highest`): as high as it is, but each of the
+    /// carol singers as high as the tallest of them, lantern and all, so
+    /// that the three stand on the same ground and not the small one on
+    /// top of a bank the tall one wades in.
+    pub fn stands_as(self) -> usize {
+        match self {
+            Shape::Bearer | Shape::Singer | Shape::Child => art::BEARER.height,
+            shape => shape.size().1,
+        }
+    }
+
+    /// Whether it is a figure that stands on the snow, and not something
+    /// that goes with one: the snow a penguin throws up, a note, the
+    /// lantern's light.
+    pub fn afoot(self) -> bool {
+        !matches!(self, Shape::Spray | Shape::Note | Shape::Glow)
     }
 
     /// How many of its own pixels wide and high every frame of it is.
@@ -264,7 +421,10 @@ impl Shape {
 }
 
 /// A frame as a picture, as wide and high as its shape says, RGBA,
-/// see-through around it; mirrored, it faces left.
+/// see-through around it; mirrored, it faces left. (The lantern's light
+/// is light: it adds to what is behind it more than it covers it, so each
+/// of its pixels has its colour by how much of it there is, and covers
+/// half as much.)
 pub fn picture(shape: Shape, frame: usize, mirrored: bool) -> Vec<u8> {
     let art = shape.art();
     let rows = art.frames[frame % art.frames.len()];
@@ -276,9 +436,14 @@ pub fn picture(shape: Shape, frame: usize, mirrored: bool) -> Vec<u8> {
         }
         for c in line {
             let colour = art::PALETTE.iter().find(|(key, _)| *key == c);
-            rgba.extend(match colour {
-                Some((_, [r, g, b])) => [*r, *g, *b, 0xff],
-                None => [0; 4],
+            let light = art::LIGHT.iter().find(|(key, _)| *key == c);
+            rgba.extend(match (colour, light) {
+                (Some((_, [r, g, b])), _) => [*r, *g, *b, 0xff],
+                (None, Some((_, [r, g, b, much]))) => {
+                    let lit = |part: &u8| (u16::from(*part) * u16::from(*much) / 255) as u8;
+                    [lit(r), lit(g), lit(b), much / 2]
+                }
+                (None, None) => [0; 4],
             });
         }
     }
@@ -300,14 +465,15 @@ fn chance(seed: u64, hour: i64, salt: u64) -> f64 {
 
 // ---- when they come ---------------------------------------------------
 
-// The reindeer and the penguins each come by a chain of their own: from
-// one visit of the kind to the next is a chance time between the two of
-// the chain's `every`, any as likely as another (30 to 50 minutes for the
-// reindeer, so about every forty; 45 to 60 for the penguins, so about
-// every fifty-two and a half), and so they drift round the clock and
+// The reindeer, the penguins and the carol singers each come by a chain
+// of their own: from one visit of the kind to the next is a chance time
+// between the two of the chain's `every`, any as likely as another (30 to
+// 50 minutes for the reindeer, so about every forty; 45 to 60 for the
+// penguins, so about every fifty-two and a half; 30 to 90 for the
+// singers, so about every sixty), and so they drift round the clock and
 // against each other. Walking a chain from 1970 to now to find its visits
-// would take long, so it is worked out a run at a time (twenty or
-// seventeen visits, see `CHAINS`), each run on its own: the visits about
+// would take long, so it is worked out a run at a time (twenty, seventeen
+// or twelve visits, see `CHAINS`), each run on its own: the visits about
 // any moment are found at once, and are the same whenever, and in
 // whatever order, they are asked for.
 //
@@ -346,13 +512,15 @@ struct Chain {
     wander: f64,
 }
 
-/// The two chains, the reindeer's first: runs of twenty visits 30 to 50
+/// The three chains, the reindeer's first: runs of twenty visits 30 to 50
 /// minutes apart (spread 346 seconds each, so 1549 a run, so 1095 a
 /// wandering), and of seventeen 45 to 60 minutes apart (spread 260
 /// each). The penguins' 712 is what fifteen of those come to, as the
 /// reindeer's chain had once: near enough, and kept so that their chain
-/// is as it was.
-const CHAINS: [Chain; 2] = [
+/// is as it was. The carol singers' is runs of twelve visits 30 to 90
+/// minutes apart (spread 1039 seconds each, so 3600 a run, so 2545 a
+/// wandering).
+const CHAINS: [Chain; 3] = [
     Chain {
         kind: Kind::Reindeer,
         count: 20,
@@ -367,12 +535,21 @@ const CHAINS: [Chain; 2] = [
         every: (2700.0, 3600.0),
         wander: 712.0,
     },
+    Chain {
+        kind: Kind::Carols,
+        count: 12,
+        salt: 60,
+        every: (1800.0, 5400.0),
+        wander: 2545.0,
+    },
 ];
 /// How a chain wanders from where the runs' lengths alone would put it:
 /// a run begins as far from there as the wanderings of the `WANDERS` runs
 /// before it come to, each a chance amount on a bell curve of the chain's
-/// `wander` either side. (So a chain is never further from where it was
-/// in a day than the clock goes round an hour.)
+/// `wander` either side. (So the reindeer's chain and the penguins' are
+/// never further from where they were in a day than the clock goes round
+/// an hour; the carol singers', whose times are spread three times as
+/// wide, wanders further.)
 const WANDERS: i64 = 16;
 /// How many times a run's times are drawn at the most before they are
 /// made to fit (never, in a lifetime of runs).
@@ -493,10 +670,10 @@ fn chain_moments(seed: u64, chain: Chain, from: f64, to: f64) -> Vec<f64> {
 
 /// The visits of an hour (`hour`, when it began, in seconds since 1970):
 /// when each falls due, in seconds from the hour's start, earliest first,
-/// and what it is. A reindeer or penguins where their chain has them (see
-/// `CHAINS`); and one hour in two has a chase, anywhere in the hour within
-/// its `EDGE`s. The same whenever it is asked for, and cheap to ask: a run
-/// or two of each chain.
+/// and what it is. A reindeer, penguins or the carol singers where their
+/// chain has them (see `CHAINS`); and one hour in two has a chase, anywhere
+/// in the hour within its `EDGE`s. The same whenever it is asked for, and
+/// cheap to ask: a run or two of each chain.
 pub fn moments(seed: u64, hour: i64) -> Vec<(f64, Kind)> {
     let start = hour as f64;
     let mut moments: Vec<(f64, Kind)> = CHAINS
@@ -597,7 +774,9 @@ impl Glide {
             };
         }
         let (settles, glides) = match shape {
-            Shape::Penguin | Shape::Gingerbread => (SMALL_SETTLES, SMALL_GLIDES),
+            Shape::Penguin | Shape::Gingerbread | Shape::Bearer | Shape::Singer | Shape::Child => {
+                (SMALL_SETTLES, SMALL_GLIDES)
+            }
             _ => (SETTLES, GLIDES),
         };
         let off = wanted - self.lift;
@@ -623,15 +802,37 @@ pub struct Figure {
     pub x: f32,
     pub mirrored: bool,
     pub pose: &'static str,
+    /// How far above where it would stand it is, in its own pixels (whole
+    /// ones): a note in the air, the light about the lantern. None of
+    /// those that stand.
+    pub rise: f32,
+    /// How much of it shows, from 0 to 1: a note fades as it goes.
+    pub shows: f32,
     /// Whether it is on its way: if none of a visit's are, nothing about
     /// it changes until the next thing it does.
     moving: bool,
 }
 
 impl Figure {
-    /// Whether it has stopped on its way (to look about).
+    /// Whether it has stopped on its way (to look about, or to sing).
     pub fn stopped(&self) -> bool {
         !self.moving
+    }
+
+    /// Whose place on the snow it goes by, as a shape and which of the
+    /// visit's it is: its own, if it stands; its penguin's, for the snow
+    /// one throws up; its singer's, for a note; and for the lantern's
+    /// light, the one who carries the lantern.
+    pub fn stands_with(&self) -> (Shape, usize) {
+        match self.shape {
+            Shape::Spray => (Shape::Penguin, self.id),
+            Shape::Note => {
+                let voice = self.id % CHOIR.len();
+                (CHOIR[voice].shape, voice)
+            }
+            Shape::Glow => (CHOIR[0].shape, 0),
+            shape => (shape, self.id),
+        }
     }
 }
 
@@ -645,6 +846,8 @@ pub enum Cue {
     Off,
     /// The two are half-way across.
     Chase,
+    /// The carol singers have stopped, and begin to sing.
+    Carols,
     /// They have run out of sight, and the dog is back where he was.
     Back,
     /// The chase was cut short, and the dog is back where he was, with
@@ -681,9 +884,10 @@ pub struct Plan {
     pub rightward: bool,
     pub viewport: (u32, u32),
     pub pixel: u32,
-    /// The reindeer: how far along its way it stops, if it can stop
-    /// somewhere clear of the tag, and how fast it trots, in physical
-    /// pixels a second.
+    /// The reindeer, and the carol singers: how far along its way it
+    /// stops (the first of them does), if it can stop somewhere clear of
+    /// the tag, and how fast it trots (they walk), in physical pixels a
+    /// second.
     stop: Option<f32>,
     speed: f32,
     sliders: Vec<Slider>,
@@ -764,6 +968,21 @@ impl Plan {
                 plan.speed =
                     (RUN * point).max((plan.way(Shape::Dog) + behind) / (CHASE_FOR - AWAY - BACK));
             }
+            Kind::Carols => {
+                // (All three stop together, as one figure as wide as the
+                // three and the light before them: none of them on the
+                // tag, nor the light, nor a part of them out of the
+                // window.)
+                let wide = CHOIR_WIDE + LIT;
+                let lit = plan.spot(between(SINGS_AT, 2), wide, band.tag);
+                plan.stop = lit.map(|along| along - (LIT as u32 * pixel) as f32);
+                let stops = if plan.stop.is_some() {
+                    2.0 * TURN + SONG
+                } else {
+                    0.0
+                };
+                plan.speed = (WALK * point).max(plan.walk() / (CAROLS_FOR - stops));
+            }
         }
         Some(plan)
     }
@@ -781,6 +1000,13 @@ impl Plan {
     /// pixels.
     fn way(&self, shape: Shape) -> f32 {
         self.width() + (shape.size().0 as u32 * self.pixel) as f32
+    }
+
+    /// How far the first of the carol singers goes from when all three are
+    /// out of sight on the side they come in at until the last of them is
+    /// out of sight on the other, in physical pixels.
+    fn walk(&self) -> f32 {
+        self.width() + (CHOIR_WIDE as u32 * self.pixel) as f32
     }
 
     /// How far the dog's nose is behind the gingerbread man's front, as
@@ -839,12 +1065,23 @@ impl Plan {
         tries.into_iter().map(along).find(|at| fine(left(*at)))
     }
 
-    /// How long the reindeer stops for, once it has stopped.
+    /// How long the reindeer stops for, once it has stopped (or the carol
+    /// singers do).
     fn stopped_for(&self) -> f32 {
         let Some(stop) = self.stop else {
             return 0.0;
         };
-        stops_for(stop / self.speed, 2.0 * HALT + GAZE, self.cut)
+        let full = match self.kind {
+            Kind::Carols => 2.0 * TURN + SONG,
+            _ => 2.0 * HALT + GAZE,
+        };
+        stops_for(stop / self.speed, full, self.cut)
+    }
+
+    /// How long the carol singers sing for, once they have begun: all of
+    /// their song, or as much as there was time for before they went on.
+    fn sung_for(&self) -> f32 {
+        (self.stopped_for() - TURN).clamp(0.0, SONG)
     }
 
     /// How long a penguin stands up for, if it does.
@@ -875,6 +1112,7 @@ impl Plan {
                 .map(|slider| slider.delay + self.slide() / slider.speed + self.up_for(slider))
                 .fold(0.0, f32::max),
             Kind::Chase => self.run_out() + BACK,
+            Kind::Carols => self.walk() / self.speed + self.stopped_for(),
         }
     }
 
@@ -896,6 +1134,13 @@ impl Plan {
                 .into_iter()
                 .collect(),
             Kind::Penguins => Vec::new(),
+            // (Not if they went on before they sang.)
+            Kind::Carols => self
+                .stop
+                .map(|stop| (stop / self.speed + TURN, Cue::Carols))
+                .filter(|(at, _)| self.cut.is_none_or(|cut| cut > *at))
+                .into_iter()
+                .collect(),
             Kind::Chase => {
                 let half = (self.width() + art::GINGERBREAD.width as f32 * self.p()) / 2.0;
                 vec![(0.0, Cue::Off), (AWAY + half / self.speed, Cue::Chase)]
@@ -910,6 +1155,7 @@ impl Plan {
             Kind::Reindeer => self.reindeer(since).into_iter().collect(),
             Kind::Penguins => self.penguins(since),
             Kind::Chase => self.chase(since),
+            Kind::Carols => self.carols(since),
         }
     }
 
@@ -925,6 +1171,8 @@ impl Plan {
             x: self.place(along, shape),
             mirrored: !self.rightward,
             pose: "trotting",
+            rise: 0.0,
+            shows: 1.0,
             moving: true,
         };
         let shown = |along: f32| (along < self.way(shape)).then_some(along);
@@ -939,6 +1187,8 @@ impl Plan {
             x: self.place(stop, shape),
             mirrored,
             pose,
+            rise: 0.0,
+            shows: 1.0,
             moving: false,
         };
         let into = since - stops;
@@ -1004,6 +1254,8 @@ impl Plan {
                     x,
                     mirrored: self.rightward == *back,
                     pose,
+                    rise: 0.0,
+                    shows: 1.0,
                     moving: false,
                 });
                 continue;
@@ -1019,6 +1271,8 @@ impl Plan {
                     x: self.place((along - behind).max(0.0), spray),
                     mirrored: !self.rightward,
                     pose: "spray",
+                    rise: 0.0,
+                    shows: 1.0,
                     moving: true,
                 });
             }
@@ -1030,6 +1284,8 @@ impl Plan {
                     x,
                     mirrored: !self.rightward,
                     pose: "sliding",
+                    rise: 0.0,
+                    shows: 1.0,
                     moving: true,
                 });
             }
@@ -1056,6 +1312,8 @@ impl Plan {
                 x: self.place(along, shape),
                 mirrored: !self.rightward,
                 pose,
+                rise: 0.0,
+                shows: 1.0,
                 moving: true,
             })
         };
@@ -1066,6 +1324,157 @@ impl Plan {
         .into_iter()
         .flatten()
         .collect()
+    }
+
+    /// The carol singers, the light of their lantern behind them and
+    /// their notes before: they walk in step, the one with the lantern in
+    /// front, stop together, turn to whoever is watching, sing, and walk
+    /// on. While they sing each opens and shuts its mouth in its own time
+    /// and sways its head, and a note rises from each in turn.
+    fn carols(&self, since: f32) -> Vec<Figure> {
+        // (When the last of them has gone, so has the last note.)
+        if since >= self.lasts() {
+            return Vec::new();
+        }
+        let p = self.p();
+        let speed = self.speed;
+        // How far the first has gone, and how long they have stood, if
+        // they stand now.
+        let stops = self.stop.map(|stop| (stop, since - stop / speed));
+        let stopped = self.stopped_for();
+        let (along, stood) = match stops {
+            Some((stop, into)) if into >= stopped => (stop + speed * (into - stopped), None),
+            Some((stop, into)) if into >= 0.0 => (stop, Some(into)),
+            _ => (speed * since, None),
+        };
+        // How long ago they began to sing, if they have, whether they
+        // still do or have gone on; and for how long they sang, or will.
+        // What their song looks like goes by the last tick of their clock:
+        // how long before that it began.
+        let ticks = (since / TICK).floor();
+        let began = stops
+            .map(|(stop, _)| stop / speed + TURN)
+            .filter(|began| since >= *began);
+        let sung = self.sung_for();
+        let song = began.map(|began| (ticks * TICK - began).max(0.0));
+        let still = began.is_some_and(|began| stood.is_some() && since - began < sung);
+        let singing = song.filter(|_| still);
+        // (Their legs keep time with how fast they go.)
+        let walk_ms = WALK_MS * WALK * p / 2.0 / speed;
+        let step = (since * 1000.0 / walk_ms) as usize % STEPS;
+        let mut figures = Vec::new();
+        for (id, voice) in CHOIR.iter().enumerate() {
+            let shape = voice.shape;
+            let along = along - voice.behind as f32 * p;
+            if !(0.0..self.way(shape)).contains(&along) {
+                continue;
+            }
+            let x = self.place(along, shape);
+            let (frame, pose) = match (stood, singing) {
+                (None, _) => (step, "walking"),
+                (Some(_), None) => (SINGS, "standing"),
+                (Some(_), Some(song)) => {
+                    let open = (song / voice.beat).fract() < OPEN;
+                    // Upright, to the left, upright, to the right.
+                    let sway = match ((song + voice.late) / SWAY) as usize % 4 {
+                        1 => 1,
+                        3 => 2,
+                        _ => 0,
+                    };
+                    (SINGS + usize::from(open) + 2 * sway, "singing")
+                }
+            };
+            if id == 0 {
+                // The light is about the lantern, wherever he is.
+                let lantern = if self.rightward {
+                    art::LANTERN.0
+                } else {
+                    shape.size().0 - 1 - art::LANTERN.0
+                };
+                let (wide, high) = Shape::Glow.size();
+                let tick = (ticks / FLICKER.0) as i64;
+                let light = Figure {
+                    id,
+                    shape: Shape::Glow,
+                    frame: usize::from(chance(SEED, tick, 70) < FLICKER.1),
+                    x: x + (lantern as f32 - (wide / 2) as f32) * p,
+                    mirrored: false,
+                    pose: "light",
+                    rise: (shape.size().1 - 1 - art::LANTERN.1) as f32 - (high / 2) as f32,
+                    shows: 1.0,
+                    // (It stands while he does: the tag is not to come
+                    // under it either.)
+                    moving: stood.is_none(),
+                };
+                // (Only while some of it is in the window.)
+                if light.x + wide as f32 * p >= 0.0 && light.x <= self.width() {
+                    figures.push(light);
+                }
+            }
+            figures.push(Figure {
+                id,
+                shape,
+                frame,
+                x,
+                mirrored: !self.rightward,
+                pose,
+                rise: 0.0,
+                shows: 1.0,
+                moving: stood.is_none(),
+            });
+        }
+        // The notes: each rises from where its singer stood, drifts to one
+        // side and the other, and fades; those in the air when they walk
+        // on stay where they were, and go on up.
+        let (Some((stop, _)), Some(song)) = (stops, song) else {
+            return figures;
+        };
+        for (id, voice) in CHOIR.iter().enumerate() {
+            let singer = self.place(stop - voice.behind as f32 * p, voice.shape);
+            let (wide, _) = voice.shape.size();
+            let (note, high) = Shape::Note.size();
+            // (How far it rises in all: from its singer's hat until its
+            // top is as high as a note goes.)
+            let rises = (NOTE_TOP - high - voice.hat) as f32;
+            let column = if self.rightward {
+                voice.note
+            } else {
+                wide - note - voice.note
+            };
+            let mut count = 0;
+            loop {
+                // (None so near the end of the song, and none after they
+                // stopped singing, if they went on before its end: but
+                // one that was in the air then is not taken away.)
+                let born = voice.late + count as f32 * NOTE_EVERY;
+                if born >= (SONG - NOTE_LAST).min(sung) || born > song {
+                    break;
+                }
+                let age = song - born;
+                if age < NOTE_FOR {
+                    let turn = age * std::f32::consts::TAU / NOTE_DRIFTS.1 + id as f32;
+                    let drift = (NOTE_DRIFTS.0 * turn.sin()).round();
+                    let shows = NOTE_FADES
+                        .iter()
+                        .rev()
+                        .find(|(from, _)| age >= *from)
+                        .map_or(1.0, |(_, shows)| *shows);
+                    figures.push(Figure {
+                        id: CHOIR.len() * (1 + count % NOTES) + id,
+                        shape: Shape::Note,
+                        frame: (id + count) % art::NOTE.frames.len(),
+                        x: singer + (column as f32 + drift) * p,
+                        mirrored: false,
+                        pose: "note",
+                        rise: voice.hat as f32 + (rises * age / NOTE_FOR).round(),
+                        shows,
+                        moving: true,
+                    });
+                }
+                count += 1;
+            }
+        }
+        figures
     }
 
     /// When anything about it next looks other than it does now, so long
@@ -1681,8 +2090,18 @@ impl Runners {
         let shown: Vec<&Figure> = look
             .figures
             .iter()
-            .filter(|figure| figure.shape != Shape::Spray)
+            .filter(|figure| figure.shape.afoot())
             .collect();
+        let notes = look
+            .figures
+            .iter()
+            .filter(|figure| figure.shape == Shape::Note)
+            .count();
+        let notes = match notes {
+            0 => String::new(),
+            1 => " (a note in the air)".to_owned(),
+            notes => format!(" ({notes} notes in the air)"),
+        };
         let along = visit.since(now).unwrap_or(0.0) / visit.plan.lasts();
         let held = if visit.held.is_some() { " (held)" } else { "" };
         let place = match shown.first() {
@@ -1711,7 +2130,7 @@ impl Runners {
             })
             .collect();
         format!(
-            "runner: {} along={along:.2}{held}{place} going {} lasts={:.1}s figures=[{}]{}, {next}",
+            "runner: {} along={along:.2}{held}{place} going {} lasts={:.1}s figures=[{}]{notes}{}, {next}",
             look.kind.name(),
             if visit.plan.rightward {
                 "right"
@@ -1736,6 +2155,11 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::Spray => "spray",
         Shape::Gingerbread => "gingerbread man",
         Shape::Dog => "dog",
+        Shape::Bearer => "lantern bearer",
+        Shape::Singer => "singer",
+        Shape::Child => "child",
+        Shape::Note => "note",
+        Shape::Glow => "light",
     }
 }
 

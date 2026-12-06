@@ -1,10 +1,10 @@
 //! One visitor at a time. In the months it snows several things come to
 //! the window, do something and are gone: the sleigh flies across, a bird
-//! lands on a window, the elf peeks out, a reindeer, the penguins or a
-//! chase cross the bottom, the plow drives along it. Each has a timetable
-//! of its own, which says when it falls due and knows nothing of the
-//! others. This is the one place that says which of them is on: they take
-//! turns.
+//! lands on a window, the elf peeks out, a reindeer, the penguins, a
+//! chase or the carol singers cross the bottom, the plow drives along it.
+//! Each has a timetable of its own, which says when it falls due and knows
+//! nothing of the others. This is the one place that says which of them
+//! is on: they take turns.
 //!
 //! What falls due sets out at once if nothing is on and nothing has just
 //! been; otherwise it waits. Only one is ever on, and when it has ended
@@ -71,10 +71,11 @@ pub enum Act {
     Reindeer,
     Penguins,
     Chase,
+    Carols,
 }
 
 /// How many acts there are.
-pub const ACTS: usize = 7;
+pub const ACTS: usize = 8;
 
 /// The longest any act may be on, in seconds: none is on for longer,
 /// whatever it says and however long its kind says it can last.
@@ -95,6 +96,7 @@ impl Act {
         Act::Reindeer,
         Act::Penguins,
         Act::Chase,
+        Act::Carols,
     ];
 
     pub fn name(self) -> &'static str {
@@ -106,6 +108,7 @@ impl Act {
             Act::Reindeer => "reindeer",
             Act::Penguins => "penguins",
             Act::Chase => "chase",
+            Act::Carols => "carols",
         }
     }
 
@@ -119,6 +122,7 @@ impl Act {
             runners::Kind::Reindeer => Act::Reindeer,
             runners::Kind::Penguins => Act::Penguins,
             runners::Kind::Chase => Act::Chase,
+            runners::Kind::Carols => Act::Carols,
         }
     }
 
@@ -148,6 +152,7 @@ impl Act {
             Act::Reindeer => runners::Kind::Reindeer.longest(),
             Act::Penguins => runners::Kind::Penguins.longest(),
             Act::Chase => runners::Kind::Chase.longest(),
+            Act::Carols => runners::Kind::Carols.longest(),
         };
         (lasts + SLACK).min(LONGEST)
     }

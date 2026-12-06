@@ -1154,7 +1154,8 @@ is a clear stretch for it (it keeps out of the way of the title, the tags, the p
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
-half), each at a chance time, and one hour in two a gingerbread man chased by the dog. None of
+half), each at a chance time, and one hour in two a gingerbread man chased by the dog. Every 30 to 90 minutes
+three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. None of
 them takes a click (a click goes to what is under it). All of these take turns, with one another, with what flies
 across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
 the next. One that falls due meanwhile is not lost: it waits for its turn (what flies across goes first, then the plow,

@@ -1,10 +1,11 @@
 //! A whole winter through the queue: every timetable as the app has it
 //! (the sleigh's, Christmas Eve among its days; the bird's and the elf's;
-//! the reindeer's, the penguins' and the chase's; the plow after every
-//! storm of a weather), each visitor on for as long as its kind is, and
-//! the queue itself deciding who goes when. It says how often each kind
-//! falls due and sets out, how long those that waited did, and how far
-//! apart the reindeer and the penguins come now that they wait their turn.
+//! the reindeer's, the penguins', the chase's and the carol singers'; the
+//! plow after every storm of a weather), each visitor on for as long as
+//! its kind is, and the queue itself deciding who goes when. It says how
+//! often each kind falls due and sets out, how long those that waited
+//! did, and how far apart the reindeer, the penguins and the carol
+//! singers come now that they wait their turn.
 //!
 //! What it leaves out: a window that cannot be seen, a dog asleep, a band
 //! with no room; and the seconds of fall the plow goes by are taken for
@@ -220,9 +221,10 @@ fn gaps(tally: &Tally, every: (f64, f64)) -> (f64, f64, f64, f64) {
     (least, most, within(1e-6), within(300.0))
 }
 
-const EVERY: [(Act, (f64, f64)); 2] = [
+const EVERY: [(Act, (f64, f64)); 3] = [
     (Act::Reindeer, (1800.0, 3000.0)),
     (Act::Penguins, (2700.0, 3600.0)),
+    (Act::Carols, (1800.0, 5400.0)),
 ];
 
 fn table(title: &str, tallies: &[Tally; ACTS], hours: f64) {
@@ -316,7 +318,13 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
     check(&eve, true);
     // All 288 flights of the Eve, and the others still come that day.
     assert_eq!(eve[Act::Sleigh.index()].started, 24 * 12);
-    for act in [Act::Bird, Act::Elf, Act::Reindeer, Act::Penguins] {
+    for act in [
+        Act::Bird,
+        Act::Elf,
+        Act::Reindeer,
+        Act::Penguins,
+        Act::Carols,
+    ] {
         let tally = &eve[act.index()];
         assert!(tally.started * 10 >= tally.due * 9, "{act:?}");
     }
@@ -324,8 +332,8 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
     for (act, tally) in Act::ALL.iter().zip(&season) {
         assert!(tally.at_once * 10 >= tally.started * 8, "{act:?}");
     }
-    // The reindeer and the penguins come as far apart as their kind
-    // does, give or take the minute or two one may wait.
+    // The reindeer, the penguins and the carol singers come as far apart
+    // as their kind does, give or take the minute or two one may wait.
     for (act, every) in EVERY {
         let (least, most, _, wider) = gaps(&season[act.index()], every);
         assert!(least >= every.0 - 300.0, "{act:?}: {least}");

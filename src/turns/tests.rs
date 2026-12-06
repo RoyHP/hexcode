@@ -226,6 +226,7 @@ fn every_act_has_a_name_and_a_longest_time_and_none_is_on_for_longer_than_the_lo
             ("reindeer", 22.0),
             ("penguins", 15.3),
             ("chase", 16.0),
+            ("carols", 22.0),
         ]
     );
     for act in Act::ALL {

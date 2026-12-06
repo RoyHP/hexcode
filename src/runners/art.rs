@@ -2,7 +2,9 @@
 //! each, drawn as rows of characters. Each faces right; going the other
 //! way it is drawn mirrored. Each stands on its last row, which is the
 //! outline under its feet, and every frame of one is the same size, so
-//! that it does not jump about from one to the next.
+//! that it does not jump about from one to the next. (What goes with a
+//! figure and is none itself has no outline: the snow a penguin throws up,
+//! the carol singers' notes, the light of their lantern.)
 
 /// One figure's frames, and how large every one of them is.
 pub struct Sprite {
@@ -36,7 +38,23 @@ pub const PALETTE: &[(char, [u8; 3])] = &[
     ('r', [0xee, 0x6f, 0x8c]), // the dog's tongue
     ('p', [0xe5, 0x9a, 0xb4]), // its blush
     ('a', [0x9e, 0x24, 0x33]), // its hat (the pet's, in the months it snows), in shade
+    ('n', [0x3f, 0xa0, 0x66]), // a singer's green coat, a green hat
+    ('m', [0x2b, 0x74, 0x4c]), // green, in shade
+    ('v', [0x9b, 0x6b, 0xc4]), // a singer's plum coat
+    ('u', [0x6e, 0x47, 0x96]), // plum, in shade
 ];
+
+/// What each character in the lantern's light means: a warm colour, and
+/// how much of it there is, out of 255. What is behind it shows through.
+pub const LIGHT: &[(char, [u8; 4])] = &[
+    ('1', [0xff, 0xb4, 0x4a, 26]),
+    ('2', [0xff, 0xb4, 0x4a, 54]),
+    ('3', [0xff, 0xc8, 0x6a, 88]),
+];
+
+/// Where the middle of the lantern's glass is in every frame of the one
+/// who carries it: the column and the row.
+pub const LANTERN: (usize, usize) = (12, 3);
 
 /// The reindeer: four frames of a trot, standing, and looking up with its
 /// head raised, once with an ear flicked and its tail up. It stands on long
@@ -499,6 +517,597 @@ pub const DOG: Sprite = Sprite {
             "..ktlk.......kkltk......",
             ".kokk..........kok......",
             "..k.............k.......",
+        ],
+    ],
+};
+
+/// The carol singers, three of them. Each has two frames of a walk, seen
+/// from the side (a stride, and its feet together), and six of standing
+/// to sing, turned to whoever is watching: its mouth shut and open, with
+/// its head upright, to the left and to the right, so that it sways as it
+/// sings.
+///
+/// The first carries the lantern on a staff, in a top hat and a green
+/// coat. In a stride he and the one behind him are a pixel lower, so that
+/// they bob as they walk, but the lantern and the staff are in the same
+/// place in every frame (`LANTERN` is the middle of its glass), so that
+/// its light does not jump, and his head sways beside it.
+pub const BEARER: Sprite = Sprite {
+    width: 15,
+    height: 22,
+    frames: &[
+        // 0 walk: a stride
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "..........kywyk",
+            "..kkkkkk..kyyyk",
+            "..kbbbsk..kYYYk",
+            "..khhhhk...kkk.",
+            ".kkbbbbkk..kdk.",
+            ".kbbbbbbk..kdk.",
+            ".kllllelk..kdk.",
+            ".klllllpk..kdk.",
+            "..kllllk...kdk.",
+            ".kkhhhhk...kdk.",
+            "khhnnnnnkkkkdk.",
+            ".knnnnnnnnnllk.",
+            ".knnnnnnkkkkdk.",
+            ".knnnnnnk..kdk.",
+            ".knnnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "kbbbkkbbbk.kdk.",
+            "kBBk..kBBk.kdk.",
+            ".kk....kk...k..",
+        ],
+        // 1 walk: feet together
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "..kkkkkk..kywyk",
+            "..kbbbsk..kyyyk",
+            "..khhhhk..kYYYk",
+            ".kkbbbbkk..kkk.",
+            ".kbbbbbbk..kdk.",
+            ".kllllelk..kdk.",
+            ".klllllpk..kdk.",
+            "..kllllk...kdk.",
+            ".kkhhhhk...kdk.",
+            "khhnnnnnkkkkdk.",
+            ".knnnnnnnnnllk.",
+            ".knnnnnnkkkkdk.",
+            ".knnnnnnk..kdk.",
+            ".knnnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kkbbkk...kdk.",
+            "...kbbk....kdk.",
+            "...kBBBk...kdk.",
+            "....kkk.....k..",
+        ],
+        // 2 mouth shut
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "..kkkkkk..kywyk",
+            "..kbbbsk..kyyyk",
+            "..khhhhk..kYYYk",
+            ".kkbbbbkk..kkk.",
+            ".kbbbbbbk..kdk.",
+            ".klellelk..kdk.",
+            ".kpllllpk..kdk.",
+            "..kllllk...kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+        // 3 mouth open
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "..kkkkkk..kywyk",
+            "..kbbbsk..kyyyk",
+            "..khhhhk..kYYYk",
+            ".kkbbbbkk..kkk.",
+            ".kbbbbbbk..kdk.",
+            ".klellelk..kdk.",
+            ".kpleelpk..kdk.",
+            "..klaalk...kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+        // 4 shut, head to the left
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            ".kkkkkk...kywyk",
+            ".kbbbsk...kyyyk",
+            ".khhhhk...kYYYk",
+            "kkbbbbkk...kkk.",
+            "kbbbbbbk...kdk.",
+            "klellelk...kdk.",
+            "kpllllpk...kdk.",
+            ".kllllk....kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+        // 5 open, head to the left
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            ".kkkkkk...kywyk",
+            ".kbbbsk...kyyyk",
+            ".khhhhk...kYYYk",
+            "kkbbbbkk...kkk.",
+            "kbbbbbbk...kdk.",
+            "klellelk...kdk.",
+            "kpleelpk...kdk.",
+            ".klaalk....kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+        // 6 shut, head to the right
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "...kkkkkk.kywyk",
+            "...kbbbsk.kyyyk",
+            "...khhhhk.kYYYk",
+            "..kkbbbbkk.kkk.",
+            "..kbbbbbbk.kdk.",
+            "..klellelk.kdk.",
+            "..kpllllpk.kdk.",
+            "...kllllk..kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+        // 7 open, head to the right
+        &[
+            "...........kkk.",
+            "..........kYYYk",
+            "..........kyyyk",
+            "...kkkkkk.kywyk",
+            "...kbbbsk.kyyyk",
+            "...khhhhk.kYYYk",
+            "..kkbbbbkk.kkk.",
+            "..kbbbbbbk.kdk.",
+            "..klellelk.kdk.",
+            "..kpleelpk.kdk.",
+            "...klaalk..kdk.",
+            "..khhhhk...kdk.",
+            ".knhhnnnkkkkdk.",
+            "knnnhnnnnnnllk.",
+            "knnnnnnnkkkkdk.",
+            "klnnnnnnk..kdk.",
+            ".kknnnnnk..kdk.",
+            ".kmnnnnmk..kdk.",
+            "..kbkkbk...kdk.",
+            "..kbkkbk...kdk.",
+            ".kBBkkBBk..kdk.",
+            "..kk..kk....k..",
+        ],
+    ],
+};
+
+/// The second, in a red hat and a plum coat, with the words on a sheet.
+pub const SINGER: Sprite = Sprite {
+    width: 10,
+    height: 17,
+    frames: &[
+        // 0 walk: a stride
+        &[
+            "..........",
+            "....kk....",
+            "..kkwwkk..",
+            ".khhhhhhk.",
+            ".kwwwwwwk.",
+            ".kllllelk.",
+            ".klllllpk.",
+            "..kllllk..",
+            ".kkyyyyk..",
+            "kyyvvvvvkk",
+            ".kvvvvlwwk",
+            ".kvvvvkwwk",
+            ".kvvvvvkk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "kBBkkkkBBk",
+            ".kk....kk.",
+        ],
+        // 1 walk: feet together
+        &[
+            "....kk....",
+            "..kkwwkk..",
+            ".khhhhhhk.",
+            ".kwwwwwwk.",
+            ".kllllelk.",
+            ".klllllpk.",
+            "..kllllk..",
+            ".kkyyyyk..",
+            "kyyvvvvvkk",
+            ".kvvvvlwwk",
+            ".kvvvvkwwk",
+            ".kvvvvvkk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kkBBkk..",
+            "...kBBBk..",
+            "....kkk...",
+        ],
+        // 2 mouth shut
+        &[
+            "....kk....",
+            "..kkwwkk..",
+            ".khhhhhhk.",
+            ".kwwwwwwk.",
+            ".klellelk.",
+            ".kpllllpk.",
+            "..kllllk..",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+        // 3 mouth open
+        &[
+            "....kk....",
+            "..kkwwkk..",
+            ".khhhhhhk.",
+            ".kwwwwwwk.",
+            ".klellelk.",
+            ".kpleelpk.",
+            "..klaalk..",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+        // 4 shut, head to the left
+        &[
+            "...kk.....",
+            ".kkwwkk...",
+            "khhhhhhk..",
+            "kwwwwwwk..",
+            "klellelk..",
+            "kpllllpk..",
+            ".kllllk...",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+        // 5 open, head to the left
+        &[
+            "...kk.....",
+            ".kkwwkk...",
+            "khhhhhhk..",
+            "kwwwwwwk..",
+            "klellelk..",
+            "kpleelpk..",
+            ".klaalk...",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+        // 6 shut, head to the right
+        &[
+            ".....kk...",
+            "...kkwwkk.",
+            "..khhhhhhk",
+            "..kwwwwwwk",
+            "..klellelk",
+            "..kpllllpk",
+            "...kllllk.",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+        // 7 open, head to the right
+        &[
+            ".....kk...",
+            "...kkwwkk.",
+            "..khhhhhhk",
+            "..kwwwwwwk",
+            "..klellelk",
+            "..kpleelpk",
+            "...klaalk.",
+            "..kyyyyk..",
+            ".kvyyvvvk.",
+            "kvvwwwwvvk",
+            "kvlwccwlvk",
+            ".kvwwwwvk.",
+            ".kvvvvvvk.",
+            ".kuvvvvuk.",
+            "..kBkkBk..",
+            ".kBBkkBBk.",
+            "..kk..kk..",
+        ],
+    ],
+};
+
+/// The third, the small one, in a green hat and a red coat, with a sheet
+/// of its own.
+pub const CHILD: Sprite = Sprite {
+    width: 9,
+    height: 14,
+    frames: &[
+        // 0 walk: a stride
+        &[
+            "....k....",
+            "..kkwkk..",
+            ".knnnnnk.",
+            ".kwwwwwk.",
+            ".klllelk.",
+            ".kllllpk.",
+            ".kyyyyyk.",
+            "kyyhhhhkk",
+            ".khhhlwwk",
+            ".khhhkwwk",
+            ".khhhhkk.",
+            ".kahhhak.",
+            ".kBkkkBk.",
+            "..k...k..",
+        ],
+        // 1 walk: feet together
+        &[
+            "....k....",
+            "..kkwkk..",
+            ".knnnnnk.",
+            ".kwwwwwk.",
+            ".klllelk.",
+            ".kllllpk.",
+            ".kyyyyyk.",
+            "kyyhhhhkk",
+            ".khhhlwwk",
+            ".khhhkwwk",
+            ".khhhhkk.",
+            ".kahhhak.",
+            "..kkBBk..",
+            "....kk...",
+        ],
+        // 2 mouth shut
+        &[
+            "....k....",
+            "..kkwkk..",
+            ".knnnnnk.",
+            ".kwwwwwk.",
+            ".klelelk.",
+            ".kplllpk.",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+        // 3 mouth open
+        &[
+            "....k....",
+            "..kkwkk..",
+            ".knnnnnk.",
+            ".kwwwwwk.",
+            ".klelelk.",
+            ".kplelpk.",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+        // 4 shut, head to the left
+        &[
+            "...k.....",
+            ".kkwkk...",
+            "knnnnnk..",
+            "kwwwwwk..",
+            "klelelk..",
+            "kplllpk..",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+        // 5 open, head to the left
+        &[
+            "...k.....",
+            ".kkwkk...",
+            "knnnnnk..",
+            "kwwwwwk..",
+            "klelelk..",
+            "kplelpk..",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+        // 6 shut, head to the right
+        &[
+            ".....k...",
+            "...kkwkk.",
+            "..knnnnnk",
+            "..kwwwwwk",
+            "..klelelk",
+            "..kplllpk",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+        // 7 open, head to the right
+        &[
+            ".....k...",
+            "...kkwkk.",
+            "..knnnnnk",
+            "..kwwwwwk",
+            "..klelelk",
+            "..kplelpk",
+            ".kyyyyyk.",
+            ".khhyyhk.",
+            "khhwwwhhk",
+            "khlwcwlhk",
+            ".khhhhhk.",
+            ".kahhhak.",
+            "..kBkBk..",
+            "...k.k...",
+        ],
+    ],
+};
+
+/// The notes that rise from the singers: a quaver and two joined, in gold
+/// and in white. They are not figures, and have no outline.
+pub const NOTE: Sprite = Sprite {
+    width: 6,
+    height: 6,
+    frames: &[
+        // 0 a quaver
+        &["...y..", "...yy.", "...y.y", "...y..", ".yyy..", ".yy..."],
+        // 1 two quavers
+        &[".yyyyy", ".y...y", ".y...y", ".y...y", "yy..yy", "yy..yy"],
+        // 2 a quaver, white
+        &["...w..", "...ww.", "...w.w", "...w..", ".www..", ".ww..."],
+        // 3 two quavers, white
+        &[".wwwww", ".w...w", ".w...w", ".w...w", "ww..ww", "ww..ww"],
+    ],
+};
+
+/// The light of the lantern, drawn behind the one who carries it, with
+/// the middle of the lantern's glass at its middle: the letters of
+/// `LIGHT`, brighter towards the middle. Twice: now and then it flickers,
+/// and is smaller for a moment.
+pub const GLOW: Sprite = Sprite {
+    width: 13,
+    height: 13,
+    frames: &[
+        // 0 the light
+        &[
+            "....11111....",
+            "..111111111..",
+            ".11122222111.",
+            ".11222222211.",
+            "1122233322211",
+            "1122333332211",
+            "1122333332211",
+            "1122333332211",
+            "1122233322211",
+            ".11222222211.",
+            ".11122222111.",
+            "..111111111..",
+            "....11111....",
+        ],
+        // 1 the light, lower
+        &[
+            ".............",
+            "....11111....",
+            "..111222111..",
+            ".11222222211.",
+            ".11223332211.",
+            ".12233333221.",
+            ".12233333221.",
+            ".12233333221.",
+            ".11223332211.",
+            ".11222222211.",
+            "..111222111..",
+            "....11111....",
+            ".............",
         ],
     ],
 };

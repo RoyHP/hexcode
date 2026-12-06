@@ -48,6 +48,9 @@ pub enum When {
     /// The gingerbread man has run by with the dog after him: Pixel saw
     /// it, or the dog is back from it.
     Chase,
+    /// Carol singers have stopped at the bottom of the window, and begin
+    /// to sing.
+    Carols,
 }
 
 /// The pet's name.
@@ -388,6 +391,13 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Chase, "Crumbs everywhere."),
     (When::Chase, "I’m not getting involved."),
     (When::Chase, "*cheers for the gingerbread man*"),
+    // Carols: singers have stopped at the bottom of the window to sing.
+    (When::Carols, "Carol singers! I know this one."),
+    (When::Carols, "*hums along, a little off*"),
+    (When::Carols, "Fa la la la la."),
+    (When::Carols, "They walked all this way to sing."),
+    (When::Carols, "The small one is the loudest."),
+    (When::Carols, "*sways to the carol*"),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -727,4 +737,11 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Chase, "*pant pant* Best. Chase. Ever."),
     (When::Chase, "Smelled like cinnamon. Worth it."),
     (When::Chase, "I wasn’t going to eat him. Much."),
+    // Carols: singers have stopped at the bottom of the window to sing.
+    (When::Carols, "Awoo! Awoooo! I’m helping!"),
+    (When::Carols, "*howls along, nearly in tune*"),
+    (When::Carols, "Singing people! With a light!"),
+    (When::Carols, "I know this one. Awoo-la-la."),
+    (When::Carols, "*tail keeps time*"),
+    (When::Carols, "Sing the one about the bone."),
 ];

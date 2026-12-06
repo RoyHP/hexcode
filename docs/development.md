@@ -436,7 +436,8 @@ that set one out at once (`santa:fly`, `plow:go`, `perch:bird`,
 `perch:elf`, `runner:reindeer` and the like) still do, whatever is on, and
 what they set out is on for the queue. `turn:due:KIND[:SEED]` has one fall
 due now, as its timetable would (`sleigh`, `plow`, `bird`, `elf`,
-`reindeer`, `penguins`, `chase`), so that it comes when it is its turn;
+`reindeer`, `penguins`, `chase`, `carols`), so that it comes when it is
+its turn;
 `turn:pause:SECONDS` has the pause that runs end that soon, so that a test
 need not sit through it, and `turn:off` empties the queue. `dump` has a
 `turns:` line: who is on, for how long and for how long at the most, who
@@ -444,6 +445,25 @@ waits and for how long, who is next, when the pause ends, and when each
 timetable next has something fall due. `cargo test turns::season --
 --nocapture` prints how a whole winter goes through the queue: how often
 each kind falls due and sets out, and how long those that waited did.
+
+What crosses the bottom is in `src/runners.rs` (the reindeer, the
+penguins, the gingerbread man and the dog, the carol singers), its
+pictures in `src/runners/art.rs`, and what the window keeps and draws of
+it in `src/workspace/runners.rs`. The reindeer, the penguins and the carol
+singers each come by a chain of their own (`CHAINS`: from one visit to the
+next a chance time in a range, 30 to 90 minutes for the singers), and a
+visit, once it has set out, is worked out from its seed and how long ago
+that was, and from nothing else. The carol singers are three figures and
+what goes with them: the light of the lantern, drawn behind the one who
+carries it, and the notes, each a figure with how far it has risen and how
+much of it still shows. They stop about the middle of the window, or as
+near it as is clear of the "prompts" tag (lantern light and all), sing for
+a little over four seconds, and are gone within twenty however wide the
+window. A note rises from its singer's hat through the room under the
+window's last row of text and fades out over that row; it goes no higher.
+`runner:carols[:SEED]` sets them out at once, `runner:at:FRACTION` keeps
+them where they are for a picture, and `dump` has them in its `runner:`
+line, with how many notes are in the air.
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
 into the find bar (`find:` alone closes the bar), and `key:` steps drive

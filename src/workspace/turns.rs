@@ -35,7 +35,7 @@ enum Order {
 fn order(command: &str) -> Result<Order> {
     let usage = || {
         anyhow::anyhow!(
-            "turn:due:sleigh|plow|bird|elf|reindeer|penguins|chase[:SEED]|pause:SECONDS|off"
+            "turn:due:sleigh|plow|bird|elf|reindeer|penguins|chase|carols[:SEED]|pause:SECONDS|off"
         )
     };
     let mut parts = command.split(':');
@@ -118,7 +118,7 @@ impl Workspace {
     /// timetable would have it, so that it sets out when it is its turn:
     /// at once if nothing is on and no pause runs, and otherwise when the
     /// queue lets it go (`sleigh`, `plow`, `bird`, `elf`, `reindeer`,
-    /// `penguins` or `chase`; the seed gives the rest, as for the step
+    /// `penguins`, `chase` or `carols`; the seed gives the rest, as for the step
     /// that sets one out at once, and the plow takes none). `pause:SECONDS`
     /// has the pause that runs end that many seconds from now, so that a
     /// test need not sit through all of it, and `off` empties the queue:
@@ -160,7 +160,7 @@ impl Workspace {
                 .map_err(|why| anyhow::anyhow!("turn:{command}: {why}"))?,
             Act::Bird => self.perches.book(now, perch::Who::Bird, seed, turns),
             Act::Elf => self.perches.book(now, perch::Who::Elf, seed, turns),
-            Act::Reindeer | Act::Penguins | Act::Chase => {
+            Act::Reindeer | Act::Penguins | Act::Chase | Act::Carols => {
                 let kind = visitors::Kind::ALL
                     .into_iter()
                     .find(|kind| Act::of(*kind) == act)
@@ -222,6 +222,7 @@ mod tests {
             Order::Due(Act::Penguins, 3)
         );
         assert_eq!(order("due:chase").unwrap(), Order::Due(Act::Chase, 1));
+        assert_eq!(order("due:carols:4").unwrap(), Order::Due(Act::Carols, 4));
         assert_eq!(order("pause:5").unwrap(), Order::Pause(5.0));
         assert_eq!(order("pause:0").unwrap(), Order::Pause(0.0));
         assert_eq!(order("off").unwrap(), Order::Off);

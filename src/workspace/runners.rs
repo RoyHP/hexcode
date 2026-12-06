@@ -34,8 +34,11 @@ enum Order {
 /// Read a `runner:` step. Anything after what it takes is a mistake, and
 /// said to be.
 fn order(command: &str) -> Result<Order> {
-    let usage =
-        || anyhow::anyhow!("runner:reindeer|penguins|chase[:SEED]|at:FRACTION|off|due[:SECONDS]");
+    let usage = || {
+        anyhow::anyhow!(
+            "runner:reindeer|penguins|chase|carols[:SEED]|at:FRACTION|off|due[:SECONDS]"
+        )
+    };
     let mut parts = command.split(':');
     let first = parts.next().unwrap_or_default();
     let order = match first {
@@ -143,13 +146,10 @@ impl Visitors {
     }
 
     /// How high a figure stands, if it has been placed yet. The snow a
-    /// penguin throws up is as high as its penguin.
+    /// penguin throws up is as high as its penguin, and a note or the
+    /// lantern's light goes by where its singer stands.
     fn glide(&self, figure: &Figure) -> Option<Glide> {
-        let shape = match figure.shape {
-            Shape::Spray => Shape::Penguin,
-            shape => shape,
-        };
-        let of = (shape, figure.id);
+        let of = figure.stands_with();
         self.glides
             .iter()
             .find(|(at, _)| *at == of)
@@ -240,6 +240,10 @@ impl Workspace {
                     (Cue::Reindeer, _) => {
                         view.life.remark(pet::When::Reindeer, "look");
                     }
+                    // It dances a little to the singing, and says so.
+                    (Cue::Carols, _) => {
+                        view.life.remark(pet::When::Carols, "dance");
+                    }
                     (Cue::Chase, pet::Skin::Pixel) => {
                         view.life.remark(pet::When::Chase, "look");
                     }
@@ -265,10 +269,10 @@ impl Workspace {
         }
         for figure in &look.figures {
             let (width, height) = figure.shape.size();
-            if figure.shape != Shape::Spray {
+            if figure.shape.afoot() {
                 let wide = width as f32 * p;
                 let snow = self.bank_under(figure.x, figure.x + wide) / p;
-                let most = runners::highest(room, height, look.pixel);
+                let most = runners::highest(room, figure.shape.stands_as(), look.pixel);
                 let x = figure.x / p;
                 let glide = match self.runners.glide(figure) {
                     Some(glide) => glide.on(snow, most, x, figure.shape),
@@ -327,6 +331,16 @@ impl Workspace {
                 _pixels: pixels,
             });
         }
+        // (A note still in the air when its singer has walked out of sight
+        // stays as high as he stood, and does not drop to the bottom.)
+        for figure in look.figures.iter().filter(|figure| !figure.shape.afoot()) {
+            let of = figure.stands_with();
+            if glides.iter().all(|(at, _)| *at != of)
+                && let Some(glide) = self.runners.glide(figure)
+            {
+                glides.push((of, glide));
+            }
+        }
         self.runners.glides = glides;
         next
     }
@@ -350,7 +364,7 @@ impl Workspace {
             if figure.shape == Shape::Spray && lift < 1.0 {
                 continue;
             }
-            let top = self.viewport.1 as f32 - lift * pixel - size.y;
+            let top = self.viewport.1 as f32 - (lift + figure.rise) * pixel - size.y;
             places.push((figure, Vec2::new(figure.x, top), size));
         }
         places
@@ -361,7 +375,7 @@ impl Workspace {
     /// window, the tag under it, a present. (A panel that is open is drawn
     /// over them.) They are there only for a few seconds. After each that
     /// wades comes the snow before its feet, a tile of its own: nothing
-    /// is in the frame twice for it.
+    /// is in the frame twice for it. (A note that fades shows less.)
     pub(super) fn runner_tiles(&self, now: Instant) -> Vec<(&TileGpu, TileParams)> {
         if !self.runners.busy() {
             return Vec::new();
@@ -371,17 +385,21 @@ impl Workspace {
             .into_iter()
             .filter_map(|(figure, at, size)| {
                 let picture = self.runners.picture(&figure)?;
+                let shown = TileParams {
+                    opacity: figure.shows,
+                    ..plain(at, size)
+                };
                 let wade = (self.runners.wades.iter())
                     .find(|wade| wade.of == (figure.shape, figure.id))
                     .and_then(|wade| Some((&wade.sprite, wade.place?)))
                     .map(|(sprite, (at, size))| (sprite, plain(at, size)));
-                Some(std::iter::once((&picture.sprite, plain(at, size))).chain(wade))
+                Some(std::iter::once((&picture.sprite, shown)).chain(wade))
             })
             .flatten()
             .collect()
     }
 
-    /// For tests: `reindeer`, `penguins` or `chase` sets one out now
+    /// For tests: `reindeer`, `penguins`, `chase` or `carols` sets one out now
     /// (`:SEED` after it gives which way it goes and the rest of what a
     /// seed gives), `at:FRACTION` keeps the one under way that far through
     /// for a picture (0 is when it sets out, 1 when it is over), and `off`
@@ -464,7 +482,7 @@ impl Workspace {
         let lift = self
             .runner_places(now)
             .into_iter()
-            .find(|(figure, ..)| figure.shape != Shape::Spray)
+            .find(|(figure, ..)| figure.shape.afoot())
             .map(|(_, at, size)| self.viewport.1 as f32 - at.y - size.y);
         let mut line = self.runners.runners.describe(
             now,
@@ -497,6 +515,7 @@ mod tests {
         assert_eq!(order("reindeer").unwrap(), Order::Go(Kind::Reindeer, 1));
         assert_eq!(order("penguins:7").unwrap(), Order::Go(Kind::Penguins, 7));
         assert_eq!(order("chase:3").unwrap(), Order::Go(Kind::Chase, 3));
+        assert_eq!(order("carols:5").unwrap(), Order::Go(Kind::Carols, 5));
         assert_eq!(order("at:0.4").unwrap(), Order::At(0.4));
         assert_eq!(order("off").unwrap(), Order::Off);
         assert_eq!(order("due").unwrap(), Order::Due(None));
