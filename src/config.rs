@@ -365,9 +365,10 @@ pub struct Config {
     /// Whether pixel snow falls behind the windows.
     pub snow: bool,
     /// Whether the string of lights hangs along the top of the window
-    /// while it snows. Not unless asked for (`"lights": true`, or the
-    /// switch in the settings): the rest of the winter does not wait on
-    /// it.
+    /// while it snows (`"lights": false`, or the switch in the settings,
+    /// takes it down and leaves the rest of the winter as it is). A file
+    /// that says nothing of it has it: only a change of the switch writes
+    /// it there, so what someone chose is kept.
     pub lights: bool,
     /// Whether the Dock icon wears a hat while it snows (`"dock_hat":
     /// false` takes it off).
@@ -475,7 +476,7 @@ impl Default for Config {
             prompts: Vec::new(),
             favorites: Vec::new(),
             snow: true,
-            lights: false,
+            lights: true,
             dock_hat: true,
             pet: true,
             shepherd: false,
@@ -1541,9 +1542,11 @@ mod tests {
         );
         assert_eq!(config.prompts, vec![prompt("A", "uno")]);
         assert!(!config.snow && Config::from_json(&json!({})).snow);
-        // The lights are the one part of the winter that waits to be asked.
-        assert!(!Config::from_json(&json!({})).lights);
+        // The lights hang unless they were put away, and a choice made
+        // either way is kept.
+        assert!(Config::from_json(&json!({})).lights);
         assert!(Config::from_json(&json!({ "lights": true })).lights);
+        assert!(!Config::from_json(&json!({ "lights": false })).lights);
         assert!(!config.pet && Config::from_json(&json!({})).pet);
         // The pet is itself unless asked otherwise.
         assert!(config.shepherd && !Config::from_json(&json!({})).shepherd);
@@ -1779,5 +1782,36 @@ mod tests {
             let problem = machine_problem(name, host, taken);
             assert_eq!(problem.map(|p| p.1), Some(about_name), "{name} {host}");
         }
+    }
+
+    #[test]
+    fn the_lights_are_written_only_when_their_switch_is_and_a_choice_is_kept() {
+        // A file the app has saved other settings to says nothing of the
+        // lights, so whoever never touched the switch has them, as the
+        // default is now.
+        let path = scratch("lights");
+        let _ = fs::remove_file(&path);
+        Config::ensure_exists(&path).unwrap();
+        for change in [
+            Change::Snow(false),
+            Change::Snow(true),
+            Change::DockHat(false),
+            Change::Pet(false),
+            Change::Notify(false),
+        ] {
+            Config::save(&path, &change).unwrap();
+        }
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(kept.get("lights").is_none(), "{kept}");
+        assert!(Config::load(&path).0.lights);
+        // Switched off, they stay off whatever else is saved after; and
+        // switched on, on.
+        for on in [false, true] {
+            Config::save(&path, &Change::Lights(on)).unwrap();
+            Config::save(&path, &Change::Pet(true)).unwrap();
+            Config::save(&path, &Change::Snow(false)).unwrap();
+            assert_eq!(Config::load(&path).0.lights, on);
+        }
+        fs::remove_file(&path).unwrap();
     }
 }
