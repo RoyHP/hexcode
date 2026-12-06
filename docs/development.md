@@ -325,6 +325,7 @@ there may be are running; the conversation is open in a session). With
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
+| `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
 | `src/workspace.rs` | Sessions, input routing, per-frame rendering |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/headless.rs` | Offscreen mode for tests |
@@ -422,6 +423,27 @@ far along it is, where and how large in points and which frame; or that
 there is none and why (`it is not the season`, `Snow is off`, `the window
 is too small`, `the window cannot be seen`); or that there is none and, if
 it flies by the clock, how long until the next may set out.
+
+The sleigh, the plow, the bird, the elf and what crosses the bottom each
+have a timetable of their own, a function of a seed and the clock that
+knows nothing of the others. Which of them is on is decided in one place,
+`src/turns.rs`: what falls due sets out at once if nothing is on, and
+otherwise waits; only one is on at a time, and a pause of 30 to 60 seconds
+follows each before the next is let go (the sleigh first, then the plow,
+then the rest in the order they fell due). What has waited ten minutes is
+dropped, and nothing is queued while the window cannot be seen. The steps
+that set one out at once (`santa:fly`, `plow:go`, `perch:bird`,
+`perch:elf`, `runner:reindeer` and the like) still do, whatever is on, and
+what they set out is on for the queue. `turn:due:KIND[:SEED]` has one fall
+due now, as its timetable would (`sleigh`, `plow`, `bird`, `elf`,
+`reindeer`, `penguins`, `chase`), so that it comes when it is its turn;
+`turn:pause:SECONDS` has the pause that runs end that soon, so that a test
+need not sit through it, and `turn:off` empties the queue. `dump` has a
+`turns:` line: who is on, for how long and for how long at the most, who
+waits and for how long, who is next, when the pause ends, and when each
+timetable next has something fall due. `cargo test turns::season --
+--nocapture` prints how a whole winter goes through the queue: how often
+each kind falls due and sets out, and how long those that waited did.
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
 into the find bar (`find:` alone closes the bar), and `key:` steps drive

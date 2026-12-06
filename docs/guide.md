@@ -1134,22 +1134,25 @@ storm that was on then is still on when the window is seen again). Some of it se
 of the full-size windows and along the bottom of the app's window, under the sessions. After a storm it is deep: along the bottom a bank
 that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
 that piles up behind its title row, where each piece of text gets a dark plate under it for as long as snow is behind it. It melts over some minutes. It is never
-over a terminal, nor over anything that is read or clicked. After a storm a small plow drives along the bottom, once,
+over a terminal, nor over anything that is read or clicked. After a storm a small plow drives slowly along the bottom, once,
 and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
 may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. Up to three can be
-there at once, each clear of the others. In the same
+there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
+way only when a fourth would come. In the same
 months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
 half), each at a chance time, and one hour in two a gingerbread man chased by the dog. None of
-them takes a click (a click goes to what is under it), they keep out of one another's way and the way of what flies
-across (one due too near is moved, a few minutes on the whole, so now and then the time from one to the next is
-outside those, rarely by as much as a quarter of an hour), and one that falls due
+them takes a click (a click goes to what is under it). All of these take turns, with one another, with what flies
+across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
+the next. One that falls due meanwhile is not lost: it waits for its turn (what flies across goes first, then the plow,
+then the rest in the order they fell due), so one may come a minute or so after its time, now and then as much as three minutes. A bird that has
+landed holds nothing up while it sits. One that falls due
 while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
 over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. On 24
