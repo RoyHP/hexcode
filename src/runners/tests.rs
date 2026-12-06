@@ -51,7 +51,7 @@ fn stage(band: Option<Band>, clear: bool) -> Stage<'static> {
 }
 
 fn visits(hour: i64, flights: &dyn Fn(i64) -> Vec<f64>) -> Vec<(f64, Kind)> {
-    moments(SEED, hour, &perch::flights_near(hour, flights))
+    moments(SEED, hour, flights)
 }
 
 /// The first hour from `HOUR` on with a visit of a kind, and its moment.
@@ -81,23 +81,23 @@ fn crossing(plan: &Plan) -> impl Iterator<Item = (f32, Vec<Figure>)> + '_ {
     })
 }
 
-/// How many hours of so many have each kind, how many visits in all, and
-/// checks on the way that every visit keeps its distance: from each flight
-/// of the sleigh by its margin (and never less than `LEAST`), from the
-/// visit before by `OWN_LEAST` (and `APART` where the hour had room).
-fn rates(flights: &dyn Fn(i64) -> Vec<f64>, hours: i64) -> [f64; 3] {
-    let mut counts = [0usize; 3];
-    let mut last = f64::MIN;
+/// Every visit over so many hours from `HOUR` on, in seconds since 1970,
+/// in order, each hour asked for once; and checks on the way that every
+/// visit keeps its distance: from each flight of the sleigh by its margin
+/// (and never less than `LEAST`), from the visit before by `OWN_LEAST`,
+/// and a chase within its hour's `EDGE`s.
+fn season(flights: &dyn Fn(i64) -> Vec<f64>, hours: i64) -> Vec<(f64, Kind)> {
+    let mut all: Vec<(f64, Kind)> = Vec::new();
     for count in 0..hours {
         let hour = HOUR + count * 3600;
         let these = visits(hour, flights);
-        // The same whenever it is asked for.
-        assert_eq!(these, visits(hour, flights));
         assert!(these.windows(2).all(|pair| pair[0].0 <= pair[1].0));
         let near = perch::flights_near(hour, flights);
         for (at, kind) in &these {
-            counts[Kind::ALL.iter().position(|k| k == kind).unwrap()] += 1;
-            assert!((EDGE..=3600.0 - EDGE).contains(at), "{at}");
+            assert!((0.0..3600.0).contains(at), "{at}");
+            if *kind == Kind::Chase {
+                assert!((EDGE..=3600.0 - EDGE).contains(at), "{at}");
+            }
             for (index, flight) in near.iter().enumerate() {
                 let gap = if at < flight {
                     index
@@ -111,60 +111,416 @@ fn rates(flights: &dyn Fn(i64) -> Vec<f64>, hours: i64) -> [f64; 3] {
                 assert!(keep >= LEAST);
                 assert!((at - flight).abs() >= keep - 1e-6, "{at} {flight} {keep}");
             }
-            let at = (count * 3600) as f64 + at;
-            assert!(at - last >= OWN_LEAST - 1e-6, "{last} {at}");
-            last = at;
+            let at = hour as f64 + at;
+            if let Some((last, _)) = all.last() {
+                assert!(at - last >= OWN_LEAST - 1e-6, "{last} {at}");
+            }
+            all.push((at, *kind));
         }
-        let of = |kind: Kind| these.iter().filter(|(_, k)| *k == kind).count();
-        assert!(Kind::ALL.into_iter().all(|kind| of(kind) <= 1));
     }
-    counts.map(|count| count as f64 / hours as f64)
+    all
+}
+
+/// How many of each kind come an hour, on the whole, of `all` over so
+/// many hours.
+fn rates(all: &[(f64, Kind)], hours: i64) -> [f64; 3] {
+    Kind::ALL.map(|kind| {
+        let count = all.iter().filter(|(_, k)| *k == kind).count();
+        count as f64 / hours as f64
+    })
+}
+
+/// The times between one visit of a kind and the next, in seconds.
+fn gaps(all: &[(f64, Kind)], kind: Kind) -> Vec<f64> {
+    let times: Vec<f64> = all
+        .iter()
+        .filter(|(_, k)| *k == kind)
+        .map(|(at, _)| *at)
+        .collect();
+    times.windows(2).map(|pair| pair[1] - pair[0]).collect()
+}
+
+/// The least, the most and the mean of some times, and how many of them
+/// are within a chain's `every`, as a share.
+fn spread(gaps: &[f64], every: (f64, f64)) -> (f64, f64, f64, f64) {
+    let least = gaps.iter().copied().fold(f64::MAX, f64::min);
+    let most = gaps.iter().copied().fold(f64::MIN, f64::max);
+    let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+    let inside = gaps
+        .iter()
+        .filter(|gap| (every.0 - 1e-6..=every.1 + 1e-6).contains(*gap))
+        .count();
+    (least, most, mean, inside as f64 / gaps.len() as f64)
+}
+
+/// The sleigh as it flies over a season of ninety days from `HOUR` on,
+/// Christmas Eve among them (the twenty-fourth day, as the window finds
+/// it): an hour's flights, in seconds from its start.
+fn whole_season() -> (santa::Span, impl Fn(i64) -> Vec<f64>) {
+    let eve = santa::Span {
+        from: HOUR + 23 * 24 * 3600,
+        to: HOUR + 24 * 24 * 3600,
+    };
+    let mut santa = santa::Santa::new(santa::SEED, true);
+    santa.set_eve(Some(eve));
+    let flights = move |hour: i64| santa.flights(hour).map(|(_, at)| at).collect::<Vec<f64>>();
+    (eve, flights)
+}
+
+const SEASON: i64 = 90 * 24;
+
+/// The times of the chain a kind comes by.
+fn every_of(kind: Kind) -> (f64, f64) {
+    let chain = CHAINS.into_iter().find(|chain| chain.kind == kind);
+    chain.map_or((0.0, 0.0), |chain| chain.every)
 }
 
 #[test]
-fn every_hour_has_a_reindeer_and_penguins_and_one_in_three_a_chase_never_near_another_or_the_sleigh()
- {
-    // Ten years of hours.
-    let [reindeer, penguins, chases] = rates(&sleigh, 87_600);
-    assert_eq!((reindeer, penguins), (1.0, 1.0));
-    assert!((0.32..=0.35).contains(&chases), "{chases}");
-    // An ordinary hour has room for five minutes between them all.
-    for count in 0..20_000 {
+fn a_chase_comes_one_hour_in_two_and_the_same_hours_whenever_asked() {
+    // Ten years of hours: the share is the seed's, whatever the sleigh.
+    let chases = (0..87_600)
+        .filter(|count| chance(SEED, HOUR + count * 3600, 1) < CHASES)
+        .count() as f64
+        / 87_600.0;
+    assert!((0.49..=0.51).contains(&chases), "{chases}");
+    // And as they come, over a few years with the sleigh as it flies: an
+    // hour with one has one, at a place clear of all else.
+    let all = season(&sleigh, 20_000);
+    let [_, _, chases] = rates(&all, 20_000);
+    assert!((0.47..=0.53).contains(&chases), "{chases}");
+    // The hours that had one in three before are among those that have
+    // one now (the chance is the hour's, as it was).
+    for count in 0..2000 {
         let hour = HOUR + count * 3600;
-        let these = visits(hour, &sleigh);
-        for pair in these.windows(2) {
-            assert!(pair[1].0 - pair[0].0 >= APART - 1e-6);
+        if chance(SEED, hour, 1) < 1.0 / 3.0 {
+            assert!(visits(hour, &sleigh).iter().any(|(_, k)| *k == Kind::Chase));
         }
-        for (at, _) in these {
-            for flight in sleigh(hour) {
-                assert!((at - flight).abs() >= APART - 1e-6, "{at} {flight}");
+    }
+}
+
+#[test]
+fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each_by_a_chain_of_their_own()
+ {
+    let [reindeer, penguins] = CHAINS;
+    assert_eq!(
+        (reindeer.kind, reindeer.every),
+        (Kind::Reindeer, (1800.0, 3000.0))
+    );
+    assert_eq!(
+        (penguins.kind, penguins.every),
+        (Kind::Penguins, (2700.0, 3600.0))
+    );
+    // As chance has them, before any is moved clear of anything: always
+    // within the chain's times, any time in them as likely as another, and
+    // their middle on the whole (forty minutes, fifty-two and a half), run
+    // after run and across the runs.
+    let span = (HOUR as f64, HOUR as f64 + 2000.0 * 24.0 * 3600.0);
+    for chain in CHAINS {
+        let moments = chain_moments(SEED, chain, span.0, span.1);
+        let gaps: Vec<f64> = moments.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let (least, most, mean, inside) = spread(&gaps, chain.every);
+        assert_eq!(inside, 1.0, "{least} {most}");
+        let middle = (chain.every.0 + chain.every.1) / 2.0;
+        assert!((mean - middle).abs() < 2.0, "{mean}");
+        let bins = ((chain.every.1 - chain.every.0) / 60.0) as usize;
+        let mut minutes = vec![0usize; bins];
+        for gap in &gaps {
+            minutes[(((gap - chain.every.0) / 60.0) as usize).min(bins - 1)] += 1;
+        }
+        let each = gaps.len() as f64 / bins as f64;
+        for count in &minutes {
+            assert!((*count as f64 / each - 1.0).abs() < 0.08, "{minutes:?}");
+        }
+    }
+    // As they come, over a season with the sleigh as it flies (Christmas
+    // Eve and all): moved now and then to keep clear of it and of each
+    // other, and as often as ever on the whole. A time from one to the next
+    // is then outside the chain's times only by as much as the two visits
+    // were moved, which is never more than `FURTHEST` each (and no visit
+    // is put where the worse of its two times is more outside than where
+    // it could be put nearer: see
+    // `a_visit_moved_spoils_neither_of_its_times_more_than_it_must`). Most
+    // are inside: the penguins, kept clear of the reindeer as well, a
+    // little fewer.
+    let (_, flights) = whole_season();
+    let all = season(&flights, SEASON);
+    let [reindeer, penguins, chases] = rates(&all, SEASON);
+    assert!((reindeer - 60.0 / 40.0).abs() < 0.015, "{reindeer}");
+    assert!((penguins - 60.0 / 52.5).abs() < 0.01, "{penguins}");
+    assert!((0.45..=0.55).contains(&chases), "{chases}");
+    for (chain, share) in CHAINS.into_iter().zip([0.97, 0.9]) {
+        let kind = chain.kind;
+        let (least, most, mean, inside) = spread(&gaps(&all, kind), chain.every);
+        assert!(inside >= share, "{kind:?}: {inside}");
+        for gap in [least, most] {
+            assert!(
+                outside(chain.every, gap) <= 2.0 * FURTHEST,
+                "{kind:?}: {gap}"
+            );
+        }
+        let middle = (chain.every.0 + chain.every.1) / 2.0;
+        assert!((mean - middle).abs() < 10.0, "{kind:?}: {mean}");
+    }
+    // Neither keeps to the clock: they come at every minute of the hour,
+    // and in each five minutes of it about as often as in another.
+    for kind in [Kind::Reindeer, Kind::Penguins] {
+        let (mut minutes, mut fives) = ([0usize; 60], [0usize; 12]);
+        for (at, _) in all.iter().filter(|(_, k)| *k == kind) {
+            let minute = (at.rem_euclid(3600.0) / 60.0) as usize;
+            minutes[minute] += 1;
+            fives[minute / 5] += 1;
+        }
+        assert!(
+            minutes.iter().all(|count| *count > 0),
+            "{kind:?} {minutes:?}"
+        );
+        let each = all.iter().filter(|(_, k)| *k == kind).count() as f64 / 12.0;
+        for count in fives {
+            assert!(
+                (count as f64 / each - 1.0).abs() < 0.25,
+                "{kind:?} {fives:?}"
+            );
+        }
+    }
+    // Nor to each other: how long after a reindeer the next penguins are
+    // due is anything from no time to the most, over a season and over a
+    // year of them, and no length of it stands out. (As they come, never
+    // less than five minutes: a penguin due nearer is moved, to five
+    // minutes after as often as not, and that length stands out.)
+    let after = |reindeer: &[f64], penguins: &[f64]| {
+        let mut after = [0usize; 60];
+        for at in reindeer {
+            let next = penguins
+                .iter()
+                .find(|then| *then > at)
+                .map(|then| then - at);
+            if let Some(next) = next {
+                after[((next / 60.0) as usize).min(59)] += 1;
             }
         }
+        after
+    };
+    let [reindeer, penguins] =
+        CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, (HOUR + SEASON * 3600) as f64));
+    let year = (HOUR + 365 * 24 * 3600) as f64;
+    let [all_reindeer, all_penguins] =
+        CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, year));
+    for after in [
+        after(&reindeer, &penguins),
+        after(&all_reindeer, &all_penguins),
+    ] {
+        let used = after.iter().filter(|count| **count > 0).count();
+        let most = *after.iter().max().unwrap() as f64 / after.iter().sum::<usize>() as f64;
+        assert!(used >= 55 && most < 0.04, "{after:?}");
     }
-    // An hour's are not the next one's, and another seed has others.
-    assert_ne!(visits(HOUR, &sleigh), visits(HOUR + 3600, &sleigh));
-    assert_ne!(
-        visits(HOUR, &sleigh),
-        moments(SEED + 1, HOUR, &perch::flights_near(HOUR, &sleigh))
-    );
-    // Every minute but the first two and a half and the last is used.
-    let mut minutes = [0usize; 60];
-    for count in 0..20_000 {
-        for (at, _) in visits(HOUR + count * 3600, &sleigh) {
-            minutes[(at / 60.0) as usize] += 1;
-        }
-    }
-    assert!(minutes[..2].iter().chain(&minutes[58..]).all(|n| *n == 0));
-    assert!(minutes[3..57].iter().all(|n| *n > 300), "{minutes:?}");
+    let of = |kind: Kind| -> Vec<f64> {
+        all.iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(at, _)| *at)
+            .collect()
+    };
+    let came = after(&of(Kind::Reindeer), &of(Kind::Penguins));
+    assert!(came[..5].iter().all(|count| *count == 0), "{came:?}");
+    assert!(came[5..].iter().all(|count| *count > 0), "{came:?}");
+    // Another seed has other chains.
+    assert_ne!(visits(HOUR, &sleigh), moments(SEED + 1, HOUR, &sleigh));
 }
 
 #[test]
-fn on_christmas_eve_with_the_sleigh_out_every_five_minutes_they_come_as_often() {
+fn the_visits_about_a_moment_are_the_same_whatever_was_asked_before() {
+    let (the_eve, flights) = whole_season();
+    // Asked hour by hour from the start, from the end, and in no order at
+    // all, by the same window and by new ones: the same.
+    let hours: Vec<i64> = (0..300)
+        .map(|count| the_eve.from - 100 * 3600 + count * 3600)
+        .collect();
+    let first: Vec<_> = hours.iter().map(|hour| visits(*hour, &flights)).collect();
+    let backwards: Vec<_> = hours
+        .iter()
+        .rev()
+        .map(|hour| visits(*hour, &flights))
+        .collect();
+    assert!(first.iter().eq(backwards.iter().rev()));
+    let runners = Runners::new(SEED, true);
+    for step in [7, 1, 13, 1] {
+        for index in (0..hours.len()).step_by(step) {
+            let index = (index * 37) % hours.len();
+            assert_eq!(&runners.hour(hours[index], &flights)[..], &first[index][..]);
+        }
+    }
+    // Across the start of a run of each chain, which is where the visits
+    // of one run end and those of the next begin.
+    for chain in CHAINS {
+        let kind = chain.kind;
+        for run in 0..40 {
+            let begins = run_begins(SEED, chain, run_of(SEED, chain, HOUR as f64) + run);
+            let hour = HOUR + ((begins - HOUR as f64) / 3600.0).floor() as i64 * 3600;
+            let around: Vec<f64> = [hour - 3600, hour, hour + 3600]
+                .iter()
+                .flat_map(|hour| {
+                    let these = visits(*hour, &flights);
+                    let start = *hour as f64;
+                    these
+                        .into_iter()
+                        .filter(|(_, k)| *k == kind)
+                        .map(move |(at, _)| start + at)
+                })
+                .collect();
+            // Its first visit is there (at its moment or moved as little
+            // as it takes), and none twice.
+            assert!(
+                around.iter().any(|at| (at - begins).abs() <= FURTHEST),
+                "{kind:?} {run}"
+            );
+            assert!(
+                around.windows(2).all(|pair| pair[1] - pair[0] > 1500.0),
+                "{around:?}"
+            );
+            let again: Vec<f64> = [hour + 3600, hour - 3600, hour]
+                .iter()
+                .flat_map(|hour| {
+                    let start = *hour as f64;
+                    visits(*hour, &flights)
+                        .into_iter()
+                        .filter(|(_, k)| *k == kind)
+                        .map(move |(at, _)| start + at)
+                })
+                .collect();
+            let (mut a, mut b) = (around.clone(), again);
+            a.sort_by(f64::total_cmp);
+            b.sort_by(f64::total_cmp);
+            assert_eq!(a, b);
+        }
+    }
+    // An hour's visits lean on nothing beyond its `Span`: worked out from
+    // more runs and more of the sleigh, they are the same.
+    for count in (0..SEASON).step_by(17) {
+        let hour = HOUR + count * 3600;
+        let span = Span::of(SEED, hour);
+        let wide = Span {
+            penguins: (span.penguins.0 - 1, span.penguins.1 + 1),
+            reindeer: (span.reindeer.0 - 2, span.reindeer.1 + 2),
+            flights: (
+                span.flights.0 - 40.0 * 3600.0,
+                span.flights.1 + 40.0 * 3600.0,
+            ),
+        };
+        assert_eq!(
+            visits_of(SEED, hour, span, &sky(hour, span.flights, &flights)),
+            visits_of(SEED, hour, wide, &sky(hour, wide.flights, &flights)),
+            "{count}"
+        );
+    }
+}
+
+#[test]
+fn an_ordinary_day_has_room_for_five_minutes_between_them_all() {
+    // Away from Christmas Eve every visit keeps five minutes from every
+    // flight and from every other visit: no flight of an ordinary hour is
+    // so near another that there is no room for that near it.
+    let all = season(&sleigh, 20_000);
+    for pair in all.windows(2) {
+        assert!(pair[1].0 - pair[0].0 >= APART - 1e-6, "{pair:?}");
+    }
+    for (at, _) in &all {
+        let hour = HOUR + ((at - HOUR as f64) / 3600.0).floor() as i64 * 3600;
+        for flight in perch::flights_near(hour, &sleigh) {
+            assert!(
+                (at - hour as f64 - flight).abs() >= APART - 1e-6,
+                "{at} {flight}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_visit_moved_spoils_neither_of_its_times_more_than_it_must() {
+    let minutes = |minutes: f64| minutes * 60.0;
+    // The sleigh at 238 minutes and a reindeer at 243 shut penguins out of
+    // 233 to 248.
+    let flights = [minutes(238.0)];
+    let (far, near) = (kept_from(&flights, false), kept_from(&flights, true));
+    let reindeer = [minutes(243.0)];
+    let shut = Shut {
+        far: &far,
+        near: &near,
+        others: &reindeer,
+    };
+    let every = (2700.0, 3600.0);
+    let place = |at: f64, last: f64, next: f64| {
+        placed(minutes(at), &shut, every, (minutes(last), minutes(next))).map(|at| at / 60.0)
+    };
+    // Free, and both times kept: at its moment.
+    assert_eq!(place(220.0, 170.0, 270.0), Some(220.0));
+    // Due at 238.1, between penguins at 189.5 and 284.4: at 233 the two
+    // times are 43.5 and 51.4 minutes, at 248 they would be 58.5 and 36.4.
+    // The first is spoilt the less, though the second keeps the time from
+    // the one before.
+    let at = place(238.1, 189.5, 284.4).unwrap();
+    assert!((at - 233.0).abs() < 1e-9, "{at}");
+    // Where one end keeps both times and the other does not, the end that
+    // does, though it is the further.
+    let at = place(240.0, 190.0, 300.0).unwrap();
+    assert!((at - 248.0).abs() < 1e-9, "{at}");
+    // Where neither can, as evenly as there is room for: between two
+    // visits too far apart for both times, halfway (here free).
+    let at = place(200.0, 120.0, 300.0).unwrap();
+    assert!((at - 210.0).abs() < 1e-9, "{at}");
+}
+
+#[test]
+fn on_christmas_eve_with_the_sleigh_out_every_five_minutes_they_all_still_come() {
+    // The real Eve, and Eves where the sleigh comes at other moments of
+    // its five minutes: every reindeer and penguins of the chains comes,
+    // between two flights, and as often a chase as on any day.
+    let (the_eve, flights) = whole_season();
+    let all = season(&flights, SEASON);
+    let on_eve: Vec<(f64, Kind)> = all
+        .iter()
+        .copied()
+        .filter(|(at, _)| (the_eve.from as f64..the_eve.to as f64).contains(at))
+        .collect();
+    // Every one its chain has on the Eve comes on the Eve (but perhaps one
+    // at either end, moved over the edge of it).
+    let (from, to) = (the_eve.from as f64, the_eve.to as f64);
+    for chain in CHAINS {
+        let kind = chain.kind;
+        let due = chain_moments(SEED, chain, from, to).len();
+        let came = on_eve.iter().filter(|(_, k)| *k == kind).count();
+        assert!(came.abs_diff(due) <= 2, "{kind:?}: {came} of {due}");
+    }
+    let [_, _, chases] = rates(&on_eve, 24);
+    assert!((0.25..=0.75).contains(&chases), "{chases}");
+    // Moved more than on other days, a time from one to the next is
+    // outside the chain's times by no more than the two were moved, which
+    // is `FURTHEST` each at the most; on the whole most are inside.
+    for kind in [Kind::Reindeer, Kind::Penguins] {
+        let every = every_of(kind);
+        let eve_gaps: Vec<f64> = gaps(&on_eve, kind);
+        let (least, most, _, inside) = spread(&eve_gaps, every);
+        assert!(inside >= 0.8, "{kind:?} {inside}");
+        for gap in [least, most] {
+            assert!(outside(every, gap) <= 2.0 * FURTHEST, "{kind:?} {gap}");
+        }
+    }
     for phase in [0.0, 30.0, 41.0, 150.0, 222.5, 240.0] {
-        let [reindeer, penguins, chases] = rates(&eve(phase), 4000);
-        assert!(reindeer >= 0.98, "{phase}: {reindeer}");
-        assert!(penguins >= 0.98, "{phase}: {penguins}");
-        assert!((0.3..=0.36).contains(&chases), "{phase}: {chases}");
+        let all = season(&eve(phase), 2000);
+        let [reindeer, penguins, chases] = rates(&all, 2000);
+        assert!((reindeer - 60.0 / 40.0).abs() < 0.02, "{phase}: {reindeer}");
+        assert!((penguins - 60.0 / 52.5).abs() < 0.02, "{phase}: {penguins}");
+        assert!((0.45..=0.55).contains(&chases), "{phase}: {chases}");
+        for kind in [Kind::Reindeer, Kind::Penguins] {
+            let every = every_of(kind);
+            let (least, most, mean, _) = spread(&gaps(&all, kind), every);
+            for gap in [least, most] {
+                assert!(
+                    outside(every, gap) <= 2.0 * FURTHEST,
+                    "{phase} {kind:?}: {gap}"
+                );
+            }
+            let middle = (every.0 + every.1) / 2.0;
+            assert!((mean - middle).abs() < 20.0, "{phase} {kind:?}: {mean}");
+        }
     }
 }
 
@@ -312,7 +668,7 @@ fn a_chase_due_while_the_dog_sleeps_is_missed_and_not_made_up() {
 }
 
 #[test]
-fn a_long_stretch_of_the_clock_has_about_one_of_each_an_hour_and_a_chase_every_three() {
+fn a_long_stretch_of_the_clock_has_every_visit_of_its_schedule_and_no_other() {
     // Three days of the clock, looked at every half second as a window
     // does that is drawn now and then; each visit gone through to its end.
     let start = Instant::now();
@@ -336,9 +692,17 @@ fn a_long_stretch_of_the_clock_has_about_one_of_each_an_hour_and_a_chase_every_t
         }
         tick += 0.5;
     }
-    assert_eq!(seen[0], hours as usize);
-    assert_eq!(seen[1], hours as usize);
-    assert!((15..=35).contains(&seen[2]), "{seen:?}");
+    // Every one the schedule has, and so about a reindeer every forty
+    // minutes (a hundred and eight in three days), penguins every
+    // fifty-two and a half (eighty-two), and a chase every other hour.
+    let scheduled = season(&sleigh, i64::from(hours));
+    let of = |kind: Kind| scheduled.iter().filter(|(_, k)| *k == kind).count();
+    assert_eq!(seen, Kind::ALL.map(of), "{seen:?}");
+    assert!(
+        (104..=112).contains(&seen[0]) && (80..=85).contains(&seen[1]),
+        "{seen:?}"
+    );
+    assert!((25..=47).contains(&seen[2]), "{seen:?}");
 }
 
 #[test]
