@@ -45,9 +45,13 @@
 //! While nothing moves nothing is asked for: a bird sitting still between
 //! one hop and the next asks for a frame when it next does something, and
 //! between visits there is only one wake-up, at the moment the next is due.
+//!
+//! After dark a third comes, a snowy owl, as a bird does: see `owl`.
 
 mod art;
+mod owl;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -59,6 +63,7 @@ use crate::santa::{
 use crate::turns::{Act as Turn, Facts, Turns, Word};
 
 pub use art::{BIRD_HEIGHT, BIRD_WIDTH, ELF_HEIGHT, ELF_WIDTH};
+pub use owl::{owl_moment, owl_picture};
 
 /// What the visits of the app are worked out from: the same every time it
 /// is opened, as the sleigh's flights are.
@@ -145,6 +150,7 @@ pub fn pixel(scale: f32) -> u32 {
 pub enum Who {
     Bird,
     Elf,
+    Owl,
 }
 
 /// Which bird: one or the other, an even chance.
@@ -212,14 +218,25 @@ pub fn frames(who: Who) -> usize {
     match who {
         Who::Bird => art::ROBIN.len(),
         Who::Elf => art::ELF.len(),
+        Who::Owl => owl::FRAMES,
     }
 }
 
-/// The size of a visitor's pictures, in art pixels.
+/// The size of a visitor's pictures, in art pixels. (The owl's are not
+/// all one size: this is its size sitting. See `frame_size`.)
 pub fn size(who: Who) -> (usize, usize) {
     match who {
         Who::Bird => (BIRD_WIDTH, BIRD_HEIGHT),
         Who::Elf => (ELF_WIDTH, ELF_HEIGHT),
+        Who::Owl => owl::frame_size(0),
+    }
+}
+
+/// The size of one of a visitor's pictures, in art pixels.
+pub fn frame_size(who: Who, frame: usize) -> (usize, usize) {
+    match who {
+        Who::Owl => owl::frame_size(frame),
+        _ => size(who),
     }
 }
 
@@ -300,6 +317,7 @@ pub fn longest(who: Who) -> f64 {
     LATE + f64::from(match who {
         Who::Bird => CRUISE.1 + DROPS + SETTLES,
         Who::Elf => SLIDES_OUT + 2.0 * LOOKS.1 + BLINKS + RESTS + WAVES + DUCKS,
+        Who::Owl => owl::LANDS,
     })
 }
 
@@ -402,8 +420,21 @@ impl Around {
     /// nearest it. None if there is no room on the edge at all.
     fn stretch(&self, ledge: &Ledge, pixel: u32, x: f32) -> Option<(f32, f32)> {
         let size = pixel as f32;
-        let wide = BIRD_WIDTH as f32 * size;
-        let top = ledge.y - (BIRD_HEIGHT as f32 + HOP_HIGH.ceil()) * size;
+        let high = BIRD_HEIGHT as f32 + HOP_HIGH.ceil();
+        self.stretch_for(ledge, pixel, (BIRD_WIDTH as f32 * size, high * size), x)
+    }
+
+    /// The same for anything that sits on an edge and is so wide and so
+    /// high, in physical pixels.
+    fn stretch_for(
+        &self,
+        ledge: &Ledge,
+        pixel: u32,
+        (wide, high): (f32, f32),
+        x: f32,
+    ) -> Option<(f32, f32)> {
+        let size = pixel as f32;
+        let top = ledge.y - high;
         let (least, most) = (ledge.from.ceil(), (ledge.to - wide).floor());
         if !(most >= least && top >= 0.0 && x.is_finite()) {
             return None;
@@ -1509,7 +1540,7 @@ pub struct Look {
 impl Look {
     /// The part of the window its picture covers.
     pub fn bounds(&self) -> Block {
-        let (wide, high) = size(self.who);
+        let (wide, high) = frame_size(self.who, self.frame);
         let size = self.pixel as f32;
         Block {
             from: (self.x, self.y),
@@ -1538,6 +1569,9 @@ struct Pending {
     due: f64,
 }
 
+/// What the bird, the elf and the owl look like now, those that are here.
+pub type Looks = (Option<Look>, Option<Look>, Option<Look>);
+
 /// How many hours on the next visit is looked for, before it is said that
 /// none is due.
 const LOOKS_AHEAD: i64 = 24;
@@ -1562,6 +1596,10 @@ pub struct Perching {
     fresh: bool,
     bird: Option<Bird>,
     elf: Option<Elf>,
+    owl: Option<owl::Owl>,
+    /// Which hour of the day it is taken to be, for the owl: by the clock,
+    /// or (for tests) always one hour.
+    night: Night,
     around: Around,
     /// Where the pointer was when last looked, if it was over the window:
     /// a bird does not land near it.
@@ -1581,6 +1619,14 @@ impl Default for Perching {
     }
 }
 
+/// Which hour of the day it is, as far as the owl goes: the clock's, or
+/// one a test has said it always is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Night {
+    Clock,
+    Told(u32),
+}
+
 /// Of two things asked of the next frame, the more pressing.
 fn sooner(a: Next, b: Next) -> Next {
     match (a, b) {
@@ -1588,6 +1634,20 @@ fn sooner(a: Next, b: Next) -> Next {
         (Next::At(a), Next::At(b)) => Next::At(a.min(b)),
         (Next::At(at), Next::Nothing) | (Next::Nothing, Next::At(at)) => Next::At(at),
         (Next::Nothing, Next::Nothing) => Next::Nothing,
+    }
+}
+
+/// The window as a bird finds it: with the room the owl takes, if it is
+/// here, among what is taken. A bird that comes while the owl sits lands
+/// clear of it, and hops no nearer.
+fn for_bird<'a>(owl: Option<&owl::Owl>, around: &'a Around, pixel: u32) -> Cow<'a, Around> {
+    match owl.and_then(|owl| owl.keeps(around, pixel)) {
+        Some(room) => {
+            let mut around = around.clone();
+            around.ground.taken.push(room);
+            Cow::Owned(around)
+        }
+        None => Cow::Borrowed(around),
     }
 }
 
@@ -1609,6 +1669,14 @@ impl Perching {
             fresh: false,
             bird: None,
             elf: None,
+            owl: None,
+            // (Tests must not depend on when they run: for them it is
+            // always noon, unless a test says otherwise.)
+            night: if cfg!(test) {
+                Night::Told(12)
+            } else {
+                Night::Clock
+            },
             around: Around::default(),
             pointer: None,
             asked: false,
@@ -1623,7 +1691,16 @@ impl Perching {
         if let Some((_, visits)) = known.iter().find(|(known, _)| *known == hour) {
             return visits.clone();
         }
-        let visits: Rc<[Moment]> = moments(self.seed, hour).into();
+        let mut visits = moments(self.seed, hour);
+        let hour_of_day = match self.night {
+            Night::Clock => owl::hour_of_day(hour),
+            Night::Told(told) => Some(told),
+        };
+        if let Some(owl) = hour_of_day.and_then(|of_day| owl_moment(self.seed, hour, of_day)) {
+            visits.push(owl);
+            visits.sort_by(|a, b| a.at.total_cmp(&b.at));
+        }
+        let visits: Rc<[Moment]> = visits.into();
         if known.len() >= LOOKS_AHEAD as usize + 2 {
             known.remove(0);
         }
@@ -1644,6 +1721,7 @@ impl Perching {
                 .as_ref()
                 .is_some_and(|bird| matches!(bird.stage(bird.kept.time(now)), Stage::In(_))),
             Who::Elf => self.elf.is_some(),
+            Who::Owl => self.owl.as_ref().is_some_and(|owl| owl.arriving(now)),
         };
         let_go || here
     }
@@ -1658,7 +1736,7 @@ impl Perching {
     /// Tell the queue which of them is on, and which was let go and is
     /// still finding its place (see `turns::Facts`).
     pub fn tell(&self, now: Instant, facts: &mut Facts) {
-        for who in [Who::Bird, Who::Elf] {
+        for who in [Who::Bird, Who::Elf, Who::Owl] {
             let index = Turn::of_visitor(who).index();
             facts.pending[index] = self.finding(who);
             facts.on[index] = self.on(now, who) && !self.finding(who);
@@ -1666,25 +1744,35 @@ impl Perching {
     }
 
     /// Whether one of a kind is here, or about to be: then another of it
-    /// does not come.
+    /// does not come. Nor does the owl while a bird is here.
     fn here(&self, who: Who) -> bool {
         let let_go = self.pending.is_some_and(|pending| pending.who == who);
         let_go
             || match who {
                 Who::Bird => self.bird.is_some(),
                 Who::Elf => self.elf.is_some(),
+                Who::Owl => self.owl.is_some() || self.bird.is_some(),
             }
     }
 
-    /// Where a bird sits now, if one does, on the window as the last frame
-    /// found it: its picture, and the room above it that it hops into.
-    /// Nothing else is to come there. None while it flies, or is about to
-    /// start up from where it was.
-    pub fn sits(&self, now: Instant, pixel: u32) -> Option<Block> {
+    /// Where a bird sits now, if one does, and the owl, on the window as
+    /// the last frame found it: a bird's picture and the room above it
+    /// that it hops into, the room the owl takes. Nothing else is to come
+    /// there. Not one that flies, or is about to start up from where it
+    /// was.
+    pub fn sits(&self, now: Instant, pixel: u32) -> Vec<Block> {
         self.sitting(now, &self.around, pixel)
     }
 
-    fn sitting(&self, now: Instant, around: &Around, pixel: u32) -> Option<Block> {
+    fn sitting(&self, now: Instant, around: &Around, pixel: u32) -> Vec<Block> {
+        let owl = self.owl.as_ref();
+        let bird = self.bird_sits(now, &for_bird(owl, around, pixel), pixel);
+        bird.into_iter()
+            .chain(owl.and_then(|owl| owl.sits(now, around, pixel)))
+            .collect()
+    }
+
+    fn bird_sits(&self, now: Instant, around: &Around, pixel: u32) -> Option<Block> {
         let bird = self.bird.as_ref()?;
         let Stage::Sitting(after) = bird.stage(bird.kept.time(now)) else {
             return None;
@@ -1707,7 +1795,11 @@ impl Perching {
     /// one is here or due, or a test has asked. On every other frame
     /// nothing of the kind is worked out.
     pub fn wants_survey(&self) -> bool {
-        self.bird.is_some() || self.elf.is_some() || self.pending.is_some() || self.asked
+        self.bird.is_some()
+            || self.elf.is_some()
+            || self.owl.is_some()
+            || self.pending.is_some()
+            || self.asked
     }
 
     /// For tests: have the next frame look the window over.
@@ -1720,10 +1812,16 @@ impl Perching {
     /// along; one whose edge was shaken keeps it as it was, to start up
     /// from there.
     pub fn saw(&mut self, around: Around, pixel: u32) {
-        if let Some(bird) = &mut self.bird
-            && let Footing::Firm(ledge) = bird.footing(&around, pixel)
-        {
-            bird.edge = Edge::of(ledge);
+        if self.bird.is_some() {
+            let seen = for_bird(self.owl.as_ref(), &around, pixel);
+            if let Some(bird) = &mut self.bird
+                && let Footing::Firm(ledge) = bird.footing(&seen, pixel)
+            {
+                bird.edge = Edge::of(ledge);
+            }
+        }
+        if let Some(owl) = &mut self.owl {
+            owl.saw(&around, pixel);
         }
         self.around = around;
         self.fresh = true;
@@ -1733,6 +1831,25 @@ impl Perching {
     /// Which bird is here, if one is.
     pub fn bird_kind(&self) -> Option<Kind> {
         self.bird.as_ref().map(|bird| bird.kind)
+    }
+
+    /// Whether the owl is here.
+    pub fn owl_here(&self) -> bool {
+        self.owl.is_some()
+    }
+
+    /// Whether the owl has just landed, the first time this is asked since
+    /// it did; and then whether the pet is to say something of it.
+    pub fn owl_landed(&mut self, now: Instant) -> Option<bool> {
+        self.owl.as_mut()?.landed(now)
+    }
+
+    /// For tests: take it always to be this hour of the day, as far as the
+    /// owl goes (or, with none, go by the clock).
+    #[cfg(test)]
+    pub fn tell_hour(&mut self, hour: Option<u32>) {
+        self.night = hour.map_or(Night::Clock, Night::Told);
+        self.known.borrow_mut().clear();
     }
 
     /// Whether the elf is here.
@@ -1751,7 +1868,8 @@ impl Perching {
     /// it off. (Only a sitting one: one in the air is going anyway.)
     pub fn shy_of(&self, now: Instant, pointer: (f32, f32), pixel: u32) -> bool {
         self.sits(now, pixel)
-            .is_some_and(|block| shy(&block, pointer, pixel))
+            .iter()
+            .any(|block| shy(block, pointer, pixel))
     }
 
     /// What the clock says is due: a moment that has come in the last
@@ -1801,6 +1919,7 @@ impl Perching {
         if grounded.is_some() {
             self.bird = None;
             self.elf = None;
+            self.owl = None;
             self.pending = None;
             self.forget(turns);
             return Next::Nothing;
@@ -1810,7 +1929,8 @@ impl Perching {
         let clock = secs.map(|wall| wall.hour as f64 + wall.into);
         let bird = self.tend_bird(now, clock, pointer, pixel);
         let elf = self.tend_elf(now, clock, pixel);
-        let mut next = sooner(bird, elf);
+        let owl = self.tend_owl(now, clock, pointer, pixel);
+        let mut next = sooner(sooner(bird, elf), owl);
         let Some(wall) = secs else {
             self.pending = None;
             self.forget(turns);
@@ -1906,7 +2026,10 @@ impl Perching {
         pointer: Option<(f32, f32)>,
         pixel: u32,
     ) -> Next {
-        let around = &self.around;
+        if self.bird.is_none() {
+            return Next::Nothing;
+        }
+        let around = &*for_bird(self.owl.as_ref(), &self.around, pixel);
         let Some(bird) = self.bird.as_mut() else {
             return Next::Nothing;
         };
@@ -2017,6 +2140,23 @@ impl Perching {
         next
     }
 
+    fn tend_owl(
+        &mut self,
+        now: Instant,
+        clock: Option<f64>,
+        pointer: Option<(f32, f32)>,
+        pixel: u32,
+    ) -> Next {
+        let Some(owl) = self.owl.as_mut() else {
+            return Next::Nothing;
+        };
+        let (next, over) = owl.tend(now, clock, &self.around, pointer, pixel);
+        if over {
+            self.owl = None;
+        }
+        next
+    }
+
     fn tend_elf(&mut self, now: Instant, clock: Option<f64>, pixel: u32) -> Next {
         let also: Vec<Block> = self.sits(now, pixel).into_iter().collect();
         let Some(elf) = &mut self.elf else {
@@ -2060,7 +2200,7 @@ impl Perching {
     ) -> Result<(), &'static str> {
         match who {
             Who::Bird => {
-                let around = &self.around;
+                let around = &*for_bird(self.owl.as_ref(), &self.around, pixel);
                 let ledges: Vec<&Ledge> = around
                     .ground
                     .ledges
@@ -2145,6 +2285,18 @@ impl Perching {
                     places[(draw(seed, 20) * places.len() as f32) as usize % places.len()];
                 self.elf = Some(Elf::new(seed, owner, side, share, now, wall));
             }
+            Who::Owl => {
+                // (Only a step sends it while a bird is here: then it keeps
+                // clear of the bird, as the bird would of it.)
+                let mut clear = Cow::Borrowed(&self.around);
+                let sits = self.bird_sits(now, &for_bird(None, &self.around, pixel), pixel);
+                if let Some(bird) = sits {
+                    clear.to_mut().ground.taken.push(bird);
+                }
+                let (ledge, place) = owl::spot(&clear, seed, pixel, self.pointer)?;
+                let around = &self.around;
+                self.owl = Some(owl::Owl::new(seed, &ledge, place, now, wall, around, pixel));
+            }
         }
         self.last = Some(who);
         Ok(())
@@ -2195,8 +2347,12 @@ impl Perching {
         } else {
             part.clamp(0.0, 1.0)
         };
-        let around = &self.around;
+        let around = &*for_bird(self.owl.as_ref(), &self.around, pixel);
         let kept = match self.last {
+            Some(Who::Owl) => self.owl.as_mut().map(|owl| {
+                let length = owl.length(&self.around, pixel);
+                (&mut owl.kept, length)
+            }),
             Some(Who::Bird) => self.bird.as_mut().map(|bird| {
                 let length = bird.length(around, pixel);
                 (&mut bird.kept, length)
@@ -2220,6 +2376,7 @@ impl Perching {
     pub fn clear(&mut self) {
         self.bird = None;
         self.elf = None;
+        self.owl = None;
         self.pending = None;
         self.booked.clear();
     }
@@ -2252,6 +2409,7 @@ impl Perching {
         for kept in [
             self.bird.as_mut().map(|bird| &mut bird.kept),
             self.elf.as_mut().map(|elf| &mut elf.kept),
+            self.owl.as_mut().map(|owl| &mut owl.kept),
         ]
         .into_iter()
         .flatten()
@@ -2273,20 +2431,24 @@ impl Perching {
         }
     }
 
-    /// What the bird and the elf look like now, if they are here, in the
-    /// window as `around` has it. The elf keeps clear of a sitting bird, as
-    /// he does when he is tended.
-    pub fn looks(&self, now: Instant, around: &Around, pixel: u32) -> (Option<Look>, Option<Look>) {
-        let bird = self
-            .bird
-            .as_ref()
-            .and_then(|bird| bird.look(now, around, pixel));
-        let also: Vec<Block> = self.sitting(now, around, pixel).into_iter().collect();
+    /// What the bird, the elf and the owl look like now, if they are here,
+    /// in the window as `around` has it. The elf keeps clear of a sitting
+    /// bird or owl, as he does when he is tended, and a bird of the owl.
+    pub fn looks(&self, now: Instant, around: &Around, pixel: u32) -> Looks {
+        let bird = self.bird.as_ref().and_then(|bird| {
+            let around = for_bird(self.owl.as_ref(), around, pixel);
+            bird.look(now, &around, pixel)
+        });
+        let also = self.sitting(now, around, pixel);
         let elf = self
             .elf
             .as_ref()
             .and_then(|elf| elf.look(now, around, pixel, &also));
-        (bird, elf)
+        let owl = self
+            .owl
+            .as_ref()
+            .and_then(|owl| owl.look(now, around, pixel));
+        (bird, elf, owl)
     }
 
     /// Where they are or when they next come, or why they do not, in a
@@ -2304,7 +2466,7 @@ impl Perching {
         if let Some(grounded) = grounded {
             return format!("perch: none: {}", grounded.why());
         }
-        let (bird, elf) = self.looks(now, &self.around, pixel);
+        let (bird, elf, owl) = self.looks(now, &self.around, pixel);
         let at = |look: &Look| {
             let Block { from, to } = look.bounds();
             format!(
@@ -2351,6 +2513,28 @@ impl Perching {
             (Some(_), None) => "out of sight".to_owned(),
             _ => "none".to_owned(),
         };
+        let owl = match (&self.owl, owl) {
+            (Some(state), Some(look)) => {
+                let on = state
+                    .on()
+                    .map_or("nothing".to_owned(), |session| format!("session {session}"));
+                let held = match state.kept.held {
+                    Some(secs) => format!(
+                        " (held {secs:.1}s into a visit of {:.1}s)",
+                        state.length(&self.around, pixel)
+                    ),
+                    None => String::new(),
+                };
+                format!(
+                    "on={on} {} pose={} facing={}{held}",
+                    at(&look),
+                    look.pose,
+                    if look.mirrored { "left" } else { "right" },
+                )
+            }
+            (Some(_), None) => "out of sight".to_owned(),
+            _ => "none".to_owned(),
+        };
         let due = wall
             .filter(|_| hourly || self.clocked)
             .map(|wall| self.due(shifted(wall, self.shift)));
@@ -2367,10 +2551,10 @@ impl Perching {
             .map(|booked| who_name(booked.who))
             .collect();
         if waiting.is_empty() {
-            format!("perch: bird={bird}; elf={elf}; {next}")
+            format!("perch: bird={bird}; elf={elf}; owl={owl}; {next}")
         } else {
             format!(
-                "perch: bird={bird}; elf={elf}; {next}; waiting for a turn: {}",
+                "perch: bird={bird}; elf={elf}; owl={owl}; {next}; waiting for a turn: {}",
                 waiting.join(", ")
             )
         }
@@ -2381,6 +2565,7 @@ fn who_name(who: Who) -> &'static str {
     match who {
         Who::Bird => "bird",
         Who::Elf => "elf",
+        Who::Owl => "owl",
     }
 }
 
@@ -2602,6 +2787,7 @@ mod tests {
                 match visit.who {
                     Who::Bird => birds += 1,
                     Who::Elf => elves += 1,
+                    Who::Owl => unreachable!("the owl is not among these"),
                 }
             }
         }
@@ -3255,7 +3441,7 @@ mod tests {
             Next::Flying
         );
         assert!(on_stage(&perching, began + secs(1.0)));
-        assert!(perching.sits(began + secs(1.0), PIXEL).is_none());
+        assert!(perching.sits(began + secs(1.0), PIXEL).is_empty());
         // Sitting: a wake-up when its picture next changes, no sooner, and
         // frames only while it is off its edge (a hop, the little hop of
         // turning about); not busy, so others may come; and where it sits
@@ -3272,7 +3458,7 @@ mod tests {
             }
             let sat = state.sat(after);
             let look = bird_at(&perching, &one_window(), PIXEL, at).unwrap();
-            let sits = perching.sits(now, PIXEL).unwrap();
+            let sits = perching.sits(now, PIXEL)[0];
             let bounds = look.bounds();
             assert!(
                 sits.from.0 <= bounds.from.0 && sits.to.0 >= bounds.to.0,
@@ -3421,7 +3607,7 @@ mod tests {
         let state = self::state(&perching);
         let sitting = state.kept.began + secs(state.flies_in + 1.0);
         tend(&mut perching, sitting, None, PIXEL);
-        let seat = perching.sits(sitting, PIXEL).unwrap();
+        let seat = perching.sits(sitting, PIXEL)[0];
         let pixel = crate::santa::pixel(around.viewport, 2.0).unwrap();
         let meets = |a: &Block, b: &Block| {
             a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
@@ -3717,11 +3903,14 @@ mod tests {
         );
         assert_eq!(
             says(&perching, None),
-            "perch: bird=none; elf=none; none by the clock"
+            "perch: bird=none; elf=none; owl=none; none by the clock"
         );
         let (hour, first) = an_hour_with(Who::Elf);
         let line = perching.describe(now, wall(hour, first.at - 90.0), None, true, PIXEL, 2.0);
-        assert_eq!(line, "perch: bird=none; elf=none; next elf in 90s");
+        assert_eq!(
+            line,
+            "perch: bird=none; elf=none; owl=none; next elf in 90s"
+        );
         let mut perching = bird(3, Some(Kind::Robin));
         perching.hold(0.5, PIXEL);
         let line = says(&perching, None);

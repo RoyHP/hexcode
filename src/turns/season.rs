@@ -1,5 +1,6 @@
 //! A whole winter through the queue: every timetable as the app has it
-//! (the sleigh's, Christmas Eve among its days; the bird's and the elf's;
+//! (the sleigh's, Christmas Eve among its days; the bird's and the elf's,
+//! and the owl's after dark, the clock taken to be Greenwich's;
 //! the reindeer's, the penguins', the chase's and the carol singers'; the
 //! plow after every storm of a weather), each visitor on for as long as
 //! its kind is, and the queue itself deciding who goes when. It says how
@@ -35,7 +36,8 @@ const BAND: Band = Band {
 };
 
 /// One that falls due: when, in seconds from `HOUR`; how long it is on;
-/// and for a bird, how long it stays after and how long its flight off is.
+/// and for a bird or the owl, how long it stays after and how long its
+/// flight off is.
 #[derive(Clone, Copy, Debug)]
 struct Due {
     at: f64,
@@ -89,6 +91,21 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
                     let lasts = 0.45 + looks + 0.15 + 1.0 + waves + 0.4;
                     plain(start + moment.at, Act::Elf, lasts)
                 }
+                perch::Who::Owl => unreachable!("the owl's are not among these"),
+            });
+        }
+        // (`HOUR` is eight in the morning at Greenwich.)
+        let hour_of_day = ((8 + count) % 24) as u32;
+        if let Some(moment) = perch::owl_moment(perch::SEED, hour, hour_of_day) {
+            let roll = |salt: u64| chance(77 ^ (hour as u64).rotate_left(17), salt + 120);
+            // It glides in for three to five seconds, sits for half a
+            // minute to a minute, and glides off.
+            all.push(Due {
+                at: start + moment.at,
+                act: Act::Owl,
+                lasts: 3.6 + 2.4 * roll(1),
+                stays: 30.0 + 30.0 * roll(2),
+                off: 2.6 + 1.9 * roll(3),
             });
         }
         for (at, kind) in runners::moments(runners::SEED, hour) {
@@ -119,8 +136,8 @@ struct Tally {
     delays: Vec<f64>,
     /// Dropped after waiting ten minutes.
     expired: usize,
-    /// Not queued: one of its kind waited already, or (a bird) one was
-    /// still here.
+    /// Not queued: one of its kind waited already, or (a bird, the owl)
+    /// one was still here, or (the owl) a bird was.
     lost: usize,
     /// When each set out.
     starts: Vec<f64>,
@@ -144,20 +161,33 @@ fn run(events: &[Due], counted: Option<(f64, f64)>) -> [Tally; ACTS] {
     let counted = |at: f64| counted.is_none_or(|(from, to)| (from..to).contains(&at));
     let mut tallies: [Tally; ACTS] = Default::default();
     let mut world = World::new(SEED);
-    // The bird that is here, if one is: until when, once it has set out.
-    let mut bird: Option<Due> = None;
-    let mut bird_here = f64::MIN;
+    // The bird and the owl that are here or wait, if they do: the one
+    // that waits, and until when the one here is, once it has set out.
+    let mut sitters: [(Option<Due>, f64); 2] = [(None, f64::MIN); 2];
+    let sitter = |act: Act| match act {
+        Act::Bird => Some(0),
+        Act::Owl => Some(1),
+        _ => None,
+    };
     let mut seen = 0;
     let mut secs = 0.0;
-    let mut settle = |world: &mut World, bird: &mut Option<Due>, bird_here: &mut f64| {
+    let mut settle = |world: &mut World, sitters: &mut [(Option<Due>, f64); 2]| {
         for fate in &world.log[seen..] {
-            // (The bird that waited has come, or was dropped for
-            // waiting.)
-            if fate.act == Act::Bird
+            let mut fate = *fate;
+            // (An owl that waited and is let go while a bird sits does not
+            // set out: it is dropped there and then, and the queue goes on
+            // at once, which is shorter than it is taken to be on here.)
+            if fate.act == Act::Owl && fate.began.is_some_and(|began| began < sitters[0].1) {
+                sitters[1].0 = None;
+                (fate.began, fate.twin) = (None, true);
+            }
+            // (The bird or the owl that waited has come, or was dropped
+            // for waiting.)
+            if let Some(index) = sitter(fate.act)
                 && !fate.twin
-                && let (Some(began), Some(due)) = (fate.began, bird.take())
+                && let (Some(began), Some(due)) = (fate.began, sitters[index].0.take())
             {
-                *bird_here = began + due.lasts + due.stays + due.off;
+                sitters[index].1 = began + due.lasts + due.stays + due.off;
             }
             if !counted(fate.due) {
                 continue;
@@ -179,26 +209,33 @@ fn run(events: &[Due], counted: Option<(f64, f64)>) -> [Tally; ACTS] {
     };
     for due in events {
         world.run(secs, due.at);
-        settle(&mut world, &mut bird, &mut bird_here);
+        settle(&mut world, &mut sitters);
         secs = due.at;
-        // (A bird does not come to one that is here, or that waits.)
-        if due.act == Act::Bird && (due.at < bird_here || bird.is_some()) {
+        // (A bird or the owl does not come to one of its kind that is
+        // here, or that waits; nor the owl while a bird is here.)
+        let here = |index: usize| due.at < sitters[index].1 || sitters[index].0.is_some();
+        let lost = match sitter(due.act) {
+            Some(0) => here(0),
+            Some(_) => here(1) || due.at < sitters[0].1,
+            None => false,
+        };
+        if lost {
             world.log.push(super::tests::Fate {
-                act: Act::Bird,
+                act: due.act,
                 due: due.at,
                 began: None,
                 twin: true,
             });
             continue;
         }
-        if due.act == Act::Bird {
-            bird = Some(*due);
+        if let Some(index) = sitter(due.act) {
+            sitters[index].0 = Some(*due);
         }
         world.frame(secs, &[(due.act, due.lasts)]);
-        settle(&mut world, &mut bird, &mut bird_here);
+        settle(&mut world, &mut sitters);
     }
     world.run(secs, secs + 1200.0);
-    settle(&mut world, &mut bird, &mut bird_here);
+    settle(&mut world, &mut sitters);
     tallies
 }
 
@@ -297,9 +334,14 @@ fn check(tallies: &[Tally; ACTS], eve: bool) {
             assert!(tally.greatest() < 300.0, "{act:?}: {}", tally.greatest());
         }
         // Next to none is lost to one of its kind waiting (and a bird
-        // to one that still sits here, as ever).
+        // to one that still sits here, as ever; the owl to that, or to a
+        // bird).
         let lost = tally.lost as f64 / tally.due.max(1) as f64;
-        let most = if *act == Act::Bird { 0.08 } else { 0.01 };
+        let most = if matches!(act, Act::Bird | Act::Owl) {
+            0.08
+        } else {
+            0.01
+        };
         assert!(lost <= most, "{act:?}: {lost}");
     }
 }
@@ -323,6 +365,7 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
     for act in [
         Act::Bird,
         Act::Elf,
+        Act::Owl,
         Act::Reindeer,
         Act::Penguins,
         Act::Carols,

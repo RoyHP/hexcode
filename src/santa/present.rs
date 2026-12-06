@@ -252,7 +252,7 @@ impl Ground {
     /// The same, with one thing more to keep clear of if there is one:
     /// where a bird sits, for a present that is about to come down. (Once
     /// it has landed it is the bird that keeps clear of the present.)
-    pub fn clear_of(&self, taken: Option<Block>) -> Ground {
+    pub fn clear_of(&self, taken: impl IntoIterator<Item = Block>) -> Ground {
         let mut ground = self.clone();
         ground.taken.extend(taken);
         ground

@@ -1,6 +1,7 @@
 //! The visitors (see `crate::perch`) as the window keeps and draws them:
-//! the bird with the snow that has settled, in front of everything in the
-//! window and under a panel that is open; the elf with the falling snow,
+//! the bird and the owl with the snow that has settled, in front of
+//! everything in the window and under a panel that is open; the elf with
+//! the falling snow,
 //! behind everything, so that the window he peeks from hides the rest of
 //! him.
 //!
@@ -12,8 +13,8 @@ use super::*;
 use crate::perch::{self, Around, Cover, Kind, Look, Owner, Who};
 use crate::santa::present::Block;
 
-/// Every frame of a visitor, as it faces: for a bird, which turns about,
-/// either way (frame `n` facing right at `2n`, turned over at `2n + 1`);
+/// Every frame of a visitor, as it faces: for a bird or the owl, which turn
+/// about, either way (frame `n` facing right at `2n`, turned over at `2n + 1`);
 /// for the elf, who faces one way all his peek, that way only (frame `n`
 /// at `n`).
 type Pictures = Vec<(TileGpu, wgpu::Texture)>;
@@ -24,6 +25,7 @@ pub(super) struct Perches {
     perching: perch::Perching,
     bird: Option<(Kind, Pictures)>,
     elf: Option<(bool, Pictures)>,
+    owl: Option<Pictures>,
 }
 
 impl Perches {
@@ -52,17 +54,18 @@ impl Perches {
         self.perching.next(santa::Wall::now(), hourly)
     }
 
-    /// Where a bird sits, if one does (see `Perching::sits`): in physical
-    /// pixels, its picture and the room above it it hops into. A present
-    /// comes down clear of it (see `Workspace::tend_present`).
-    pub(super) fn sits(&self, now: Instant, scale: f32) -> Option<Block> {
+    /// Where a bird sits, if one does, and the owl (see `Perching::sits`):
+    /// in physical pixels, a bird's picture and the room above it it hops
+    /// into, the room the owl takes. A present comes down clear of them
+    /// (see `Workspace::tend_present`).
+    pub(super) fn sits(&self, now: Instant, scale: f32) -> Vec<Block> {
         self.perching.sits(now, perch::pixel(scale))
     }
 }
 
 /// What a frame found for them: the window as they find it, and how each
 /// is to be drawn in it.
-pub(super) type Seen = Option<(Around, Option<Look>, Option<Look>)>;
+pub(super) type Seen = Option<(Around, perch::Looks)>;
 
 /// A tile as a frame draws it.
 type Tile<'a> = (&'a TileGpu, TileParams);
@@ -91,11 +94,11 @@ fn pictures(
     facing: Option<bool>,
     picture: impl Fn(usize, bool) -> Vec<u8>,
 ) -> Pictures {
-    let (wide, high) = perch::size(who);
     let ways: Vec<bool> = facing.map_or(vec![false, true], |turned| vec![turned]);
     (0..perch::frames(who))
         .flat_map(|frame| ways.iter().map(move |turned| (frame, *turned)))
         .map(|(frame, turned)| {
+            let (wide, high) = perch::frame_size(who, frame);
             let (sprite, pixels) = scene.create_pixels(gpu, wide as u32, high as u32);
             Scene::write_pixels(gpu, &pixels, &picture(frame, turned));
             (sprite, pixels)
@@ -161,6 +164,40 @@ impl Workspace {
                 perch::elf_picture,
             );
             perches.elf = Some((turned, made));
+        }
+        if !perches.perching.owl_here() {
+            perches.owl = None;
+        } else if perches.owl.is_none() {
+            let made = pictures(&self.scene, &self.gpu, Who::Owl, None, perch::owl_picture);
+            perches.owl = Some(made);
+        }
+        // The pet, awake, now and then says something of the owl that has
+        // just landed: not over it, though, for its word bubble would come
+        // to be on the owl's seat, and send it off again. Then it only
+        // looks.
+        let pixel = perch::pixel(self.scale);
+        if self.perches.perching.owl_landed(now) == Some(true)
+            && let Some(view) = &mut self.pet
+            && view.life.remark(pet::When::Owl, "look")
+            && let Some((_, at, size, _)) = self.pet_bubble()
+        {
+            // (With a little room for the bubble's tail, below it.)
+            let bubble = Block {
+                from: (at.x, at.y),
+                to: (at.x + size.x, at.y + size.y + 4.0 * self.scale),
+            };
+            let seat = self.perches.perching.sits(now, pixel);
+            let meets = |seat: &Block| {
+                seat.from.0 < bubble.to.0
+                    && bubble.from.0 < seat.to.0
+                    && seat.from.1 < bubble.to.1
+                    && bubble.from.1 < seat.to.1
+            };
+            if seat.iter().any(meets)
+                && let Some(view) = &mut self.pet
+            {
+                view.life.dismiss();
+            }
         }
         next
     }
@@ -266,26 +303,34 @@ impl Workspace {
             return None;
         }
         let around = self.perch_survey(tiles, present);
-        let (bird, elf) = self
+        let looks = self
             .perches
             .perching
             .looks(now, &around, perch::pixel(self.scale));
-        Some((around, bird, elf))
+        Some((around, looks))
     }
 
-    /// The bird's tile and the elf's, where they are drawn this frame.
-    /// They are only pictures: nothing that finds what is under the
-    /// pointer knows of them.
-    pub(super) fn perch_tiles(&self, seen: &Seen) -> (Option<Tile<'_>>, Option<Tile<'_>>) {
-        let Some((_, bird, elf)) = seen else {
-            return (None, None);
+    /// The tiles of the bird and the owl, and the elf's, where they are
+    /// drawn this frame. They are only pictures: nothing that finds what is
+    /// under the pointer knows of them.
+    pub(super) fn perch_tiles(&self, seen: &Seen) -> (Vec<Tile<'_>>, Option<Tile<'_>>) {
+        let Some((_, (bird, elf, owl))) = seen else {
+            return (Vec::new(), None);
         };
         let perches = &self.perches;
+        let owl = owl
+            .as_ref()
+            .zip(perches.owl.as_ref())
+            .and_then(|(look, pictures)| tile(look, pictures, true))
+            .map(|owl| self.tile_on_the_drift(owl));
         let bird = bird
             .as_ref()
             .zip(perches.bird.as_ref())
             .and_then(|(look, (_, pictures))| tile(look, pictures, true))
-            .map(|bird| self.tile_on_the_drift(bird));
+            .map(|bird| self.tile_on_the_drift(bird))
+            .into_iter()
+            .chain(owl)
+            .collect();
         let elf = elf
             .as_ref()
             .zip(perches.elf.as_ref())
@@ -308,6 +353,7 @@ impl Workspace {
         perches.perching.clear();
         perches.bird = None;
         perches.elf = None;
+        perches.owl = None;
     }
 
     /// Whether the pointer, where it is now, is near enough a sitting bird
@@ -328,9 +374,10 @@ impl Workspace {
     }
 
     /// For tests. `bird[:SEED]` sends a bird now, the one the seed gives
-    /// (`robin[:SEED]` and `cardinal[:SEED]` that one), and `elf[:SEED]`
-    /// the elf (`elf:SEED:left`, `right` or `top` from that side of a
-    /// window); the seed has the rest (seed 1 if none is given). They come
+    /// (`robin[:SEED]` and `cardinal[:SEED]` that one), `elf[:SEED]` the
+    /// elf (`elf:SEED:left`, `right` or `top` from that side of a window),
+    /// and `owl[:SEED]` the owl, whatever the hour; the seed has the rest
+    /// (seed 1 if none is given). They come
     /// to the window as the frame drawn just before found it. `at:FRACTION`
     /// keeps the one sent last at that point of its visit, for a picture (0
     /// it has just set out, 1 it is just gone). `off` sends them away.
@@ -341,7 +388,7 @@ impl Workspace {
     pub fn perch_command(&mut self, command: &str) -> Result<()> {
         let usage = || {
             anyhow::anyhow!(
-                "perch:bird[:SEED]|robin[:SEED]|cardinal[:SEED]|elf[:SEED[:left|right|top]]|at:FRACTION|off|due[:SECONDS]"
+                "perch:bird[:SEED]|robin[:SEED]|cardinal[:SEED]|elf[:SEED[:left|right|top]]|owl[:SEED]|at:FRACTION|off|due[:SECONDS]"
             )
         };
         let parts: Vec<&str> = command.split(':').collect();
@@ -380,6 +427,7 @@ impl Workspace {
             ["robin", ..] => (Who::Bird, Some(Kind::Robin)),
             ["cardinal", ..] => (Who::Bird, Some(Kind::Cardinal)),
             ["elf", ..] => (Who::Elf, None),
+            ["owl", ..] => (Who::Owl, None),
             _ => return Err(usage()),
         };
         let seed = match parts.get(1) {

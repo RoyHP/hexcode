@@ -1156,7 +1156,9 @@ does nothing; and a click anywhere else goes where it always would. In the same
 months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
-few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. Along the
+few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. After dark,
+from five in the evening until seven in the morning by the Mac's clock, about once an hour something larger and white
+glides in without a sound, sits on a session's window for half a minute to a minute and glides off again. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
 half), each at a chance time, and one hour in two a gingerbread man chased by the dog. Every 30 to 90 minutes
 three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. None of

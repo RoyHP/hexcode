@@ -51,6 +51,8 @@ pub enum When {
     /// Carol singers have stopped at the bottom of the window, and begin
     /// to sing.
     Carols,
+    /// A snowy owl has come after dark and landed on a window.
+    Owl,
 }
 
 /// The pet's name.
@@ -398,6 +400,13 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Carols, "They walked all this way to sing."),
     (When::Carols, "The small one is the loudest."),
     (When::Carols, "*sways to the carol*"),
+    // Owl: a snowy owl has landed on a window, after dark.
+    (When::Owl, "Hoo’s there?"),
+    (When::Owl, "An owl. Up late too?"),
+    (When::Owl, "*whispers* Don’t move. An owl."),
+    (When::Owl, "Owls see in the dark. Lucky."),
+    (When::Owl, "Big eyes. Bigger than mine."),
+    (When::Owl, "Didn’t hear it land at all."),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -744,4 +753,11 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Carols, "I know this one. Awoo-la-la."),
     (When::Carols, "*tail keeps time*"),
     (When::Carols, "Sing the one about the bone."),
+    // Owl: a snowy owl has landed on a window, after dark.
+    (When::Owl, "*ears up* Hoo goes there?"),
+    (When::Owl, "Big bird. Staring at me. Fine."),
+    (When::Owl, "*low woof* It’s an owl. I’m on it."),
+    (When::Owl, "An owl on the window. I’ll allow it."),
+    (When::Owl, "Night watch has a new member."),
+    (When::Owl, "No sound at all. Good hunter."),
 ];

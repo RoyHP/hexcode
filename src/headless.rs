@@ -794,8 +794,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "dock" => println!("{}", crate::dock::command(arg)?),
             // perch:bird[:SEED] sends a bird to sit on a window's edge now
             // (a robin or a cardinal, as the seed has it; perch:robin and
-            // perch:cardinal that one), and perch:elf[:SEED[:left|right|top]]
-            // has the elf peek from behind a window. perch:at:FRACTION keeps
+            // perch:cardinal that one), perch:elf[:SEED[:left|right|top]]
+            // has the elf peek from behind a window, and perch:owl[:SEED]
+            // sends the owl, whatever the hour. perch:at:FRACTION keeps
             // the one sent last at that point of its visit for a picture,
             // perch:off sends them away, and perch:due[:SECONDS] has them
             // come by the clock, the next that many seconds from now. They
@@ -830,7 +831,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
             // due now, as its timetable would have it: it sets out when
             // it is its turn, at once if nothing is on and no pause runs
-            // (sleigh, plow, bird, elf, reindeer, penguins, chase or
+            // (sleigh, plow, bird, elf, owl, reindeer, penguins, chase or
             // carols).
             // The steps that set one out at once (santa:fly, plow:go,
             // perch:bird, runner:reindeer and the like) do not wait for

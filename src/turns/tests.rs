@@ -223,6 +223,7 @@ fn every_act_has_a_name_and_a_longest_time_and_none_is_on_for_longer_than_the_lo
             ("plow", 20.0),
             ("bird", 6.84),
             ("elf", 10.6),
+            ("owl", 10.0),
             ("reindeer", 22.0),
             ("penguins", 15.3),
             ("chase", 16.0),

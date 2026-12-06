@@ -167,9 +167,12 @@ Testing (no window):
                        dock:icon:PATH (the Dock icon with its hat, as PNG) |
                        perch:bird[:SEED] | perch:robin[:SEED] |
                        perch:cardinal[:SEED] |
-                       perch:elf[:SEED[:left|right|top]] | perch:at:FRACTION |
+                       perch:elf[:SEED[:left|right|top]] | perch:owl[:SEED]
+                       (the owl, whatever the hour; by the clock it comes
+                       from 17:00 to 07:00, HEXCODE_HOUR=22 in a
+                       development build) | perch:at:FRACTION |
                        perch:off | perch:due[:SECS] (move:X,Y near a sitting
-                       bird sends it off) |
+                       bird or owl sends it off) |
                        runner:reindeer|penguins|chase|carols[:SEED] |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
                        snowman:mound|ball|two |
@@ -178,8 +181,8 @@ Testing (no window):
                        snowman:none | snowman:auto (the snowman in the
                        corner, built or melted that far whatever the
                        weather; auto leaves it to the weather again) |
-                       turn:due:sleigh|plow|bird|elf|reindeer|penguins|chase|
-                       carols[:SEED] (one falls due now and comes when it
+                       turn:due:sleigh|plow|bird|elf|owl|reindeer|penguins|
+                       chase|carols[:SEED] (one falls due now and comes when it
                        is its turn:
                        one at a time, half a minute to a minute apart;
                        the steps above set theirs out at once instead;

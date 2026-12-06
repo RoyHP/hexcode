@@ -424,7 +424,7 @@ there is none and why (`it is not the season`, `Snow is off`, `the window
 is too small`, `the window cannot be seen`); or that there is none and, if
 it flies by the clock, how long until the next may set out.
 
-The sleigh, the plow, the bird, the elf and what crosses the bottom each
+The sleigh, the plow, the bird, the elf, the owl and what crosses the bottom each
 have a timetable of their own, a function of a seed and the clock that
 knows nothing of the others. Which of them is on is decided in one place,
 `src/turns.rs`: what falls due sets out at once if nothing is on, and
@@ -435,7 +435,7 @@ dropped, and nothing is queued while the window cannot be seen. The steps
 that set one out at once (`santa:fly`, `plow:go`, `perch:bird`,
 `perch:elf`, `runner:reindeer` and the like) still do, whatever is on, and
 what they set out is on for the queue. `turn:due:KIND[:SEED]` has one fall
-due now, as its timetable would (`sleigh`, `plow`, `bird`, `elf`,
+due now, as its timetable would (`sleigh`, `plow`, `bird`, `elf`, `owl`,
 `reindeer`, `penguins`, `chase`, `carols`), so that it comes when it is
 its turn;
 `turn:pause:SECONDS` has the pause that runs end that soon, so that a test
@@ -445,6 +445,15 @@ waits and for how long, who is next, when the pause ends, and when each
 timetable next has something fall due. `cargo test turns::season --
 --nocapture` prints how a whole winter goes through the queue: how often
 each kind falls due and sets out, and how long those that waited did.
+
+The snowy owl (`src/perch/owl.rs`, its pictures in `src/perch/owl/art.rs`)
+is the bird's night counterpart: once in each hour from 17:00 to 07:00 by
+the Mac's clock (`HEXCODE_HOUR=22` tells a development build the hour), it
+glides in, lands on a window's top edge as the bird does, blinks, turns its
+head right round, and glides off after 30 to 60 seconds or when the pointer
+comes near; it does not come while a bird is here, and a bird that comes
+while it sits keeps clear of it. `perch:owl[:SEED]` sends it at once,
+whatever the hour, and `dump` has it in the `perch:` line.
 
 What crosses the bottom is in `src/runners.rs` (the reindeer, the
 penguins, the gingerbread man and the dog, the carol singers), its

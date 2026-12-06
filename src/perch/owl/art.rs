@@ -1,0 +1,272 @@
+//! The snowy owl's pictures, drawn as rows of characters in the manner of
+//! the robin's and the elf's: white, flecked with dark, with yellow eyes.
+//! Sitting, it faces out of the window at whoever is there; in the air it
+//! is seen from the side, facing right, its broad wings held out, its face
+//! turned to look. Facing the other way, each is its own picture turned
+//! over.
+//!
+//! The frames are not all one size: one in the air is long and low, one
+//! sitting tall and narrow. Each is placed by the middle of its bottom
+//! row, which is where its feet are, sitting, and under its body in the
+//! air.
+
+pub const OWL_PALETTE: &[(char, [u8; 3])] = &[
+    ('k', [0x3a, 0x2c, 0x3c]), // outline
+    ('w', [0xf6, 0xf6, 0xf2]), // white
+    ('c', [0xc6, 0xcb, 0xd8]), // white, shade
+    ('f', [0x4f, 0x48, 0x58]), // the dark flecks
+    ('y', [0xf4, 0xc2, 0x2a]), // eyes
+    ('e', [0x16, 0x12, 0x1c]), // the black of its eyes
+    ('g', [0x55, 0x4c, 0x55]), // beak
+];
+
+/// Which of its frames is which.
+pub const SIT: usize = 0;
+pub const HALF: usize = 1;
+pub const SHUT: usize = 2;
+pub const SIDE: usize = 3;
+pub const BACK: usize = 4;
+pub const RUFFLE: usize = 5;
+pub const SHAKE: usize = 6;
+pub const GLIDE: usize = 7;
+pub const BEAT: usize = 8;
+pub const FLARE: usize = 9;
+pub const LIFT: usize = 10;
+
+pub const OWL: [&[&str]; 11] = [
+    // Sitting, facing out.
+    &[
+        "....kkkkkkkk....",
+        "..kkwwwwwwwwkk..",
+        ".kwwwfwwwwfwwwk.",
+        ".kwwwwwwwwwwwwk.",
+        ".kwyyywwwwyyywk.",
+        ".kwyeywwwwyeywk.",
+        ".kwwwwwggwwwwwk.",
+        ".kcwwwwwwwwwwck.",
+        ".kccwwwwwwwwcck.",
+        "kcccwwwwwwwwccck",
+        "kcffwwwwwwwwffck",
+        "kccwwwwwwwwwwcck",
+        "kcffwwwwfwwwffck",
+        "kccwwwwwwwwwwcck",
+        ".kffwwwwwwwwffk.",
+        ".kccwwwwwwwwcck.",
+        "..kkccwwwwcckk..",
+        "....kkkkkkkk....",
+        "....kwk..kwk....",
+    ],
+    // Its eyes half shut,
+    &[
+        "....kkkkkkkk....",
+        "..kkwwwwwwwwkk..",
+        ".kwwwfwwwwfwwwk.",
+        ".kwwwwwwwwwwwwk.",
+        ".kwcccwwwwcccwk.",
+        ".kwyeywwwwyeywk.",
+        ".kwwwwwggwwwwwk.",
+        ".kcwwwwwwwwwwck.",
+        ".kccwwwwwwwwcck.",
+        "kcccwwwwwwwwccck",
+        "kcffwwwwwwwwffck",
+        "kccwwwwwwwwwwcck",
+        "kcffwwwwfwwwffck",
+        "kccwwwwwwwwwwcck",
+        ".kffwwwwwwwwffk.",
+        ".kccwwwwwwwwcck.",
+        "..kkccwwwwcckk..",
+        "....kkkkkkkk....",
+        "....kwk..kwk....",
+    ],
+    // and shut.
+    &[
+        "....kkkkkkkk....",
+        "..kkwwwwwwwwkk..",
+        ".kwwwfwwwwfwwwk.",
+        ".kwwwwwwwwwwwwk.",
+        ".kwwwwwwwwwwwwk.",
+        ".kwfffwwwwfffwk.",
+        ".kwwwwwggwwwwwk.",
+        ".kcwwwwwwwwwwck.",
+        ".kccwwwwwwwwcck.",
+        "kcccwwwwwwwwccck",
+        "kcffwwwwwwwwffck",
+        "kccwwwwwwwwwwcck",
+        "kcffwwwwfwwwffck",
+        "kccwwwwwwwwwwcck",
+        ".kffwwwwwwwwffk.",
+        ".kccwwwwwwwwcck.",
+        "..kkccwwwwcckk..",
+        "....kkkkkkkk....",
+        "....kwk..kwk....",
+    ],
+    // Its head turned to the side, over its shoulder,
+    &[
+        "....kkkkkkkk....",
+        "..kkwwwwwwwwkk..",
+        ".kwwfwwwfwwwwwk.",
+        ".kwwwwwwwwwwwwk.",
+        ".kwfwwwwwwyyywk.",
+        ".kwwwfwwwwyeywk.",
+        ".kwwwwwwwwwwggk.",
+        ".kcwwfwwwwwwwck.",
+        ".kccwwwwwwwwcck.",
+        "kcccwwwwwwwwccck",
+        "kcffwwwwwwwwffck",
+        "kccwwwwwwwwwwcck",
+        "kcffwwwwfwwwffck",
+        "kccwwwwwwwwwwcck",
+        ".kffwwwwwwwwffk.",
+        ".kccwwwwwwwwcck.",
+        "..kkccwwwwcckk..",
+        "....kkkkkkkk....",
+        "....kwk..kwk....",
+    ],
+    // and right round: the back of its head.
+    &[
+        "....kkkkkkkk....",
+        "..kkwwwwwwwwkk..",
+        ".kwwfwwwwfwwwwk.",
+        ".kwwwwwfwwwwfwk.",
+        ".kwfwwwwwwfwwwk.",
+        ".kwwwwfwwwwwwwk.",
+        ".kwwfwwwwfwwfwk.",
+        ".kcwwwwfwwwwwck.",
+        ".kccwwwwwwwwcck.",
+        "kcccwwwwwwwwccck",
+        "kcffwwwwwwwwffck",
+        "kccwwwwwwwwwwcck",
+        "kcffwwwwfwwwffck",
+        "kccwwwwwwwwwwcck",
+        ".kffwwwwwwwwffk.",
+        ".kccwwwwwwwwcck.",
+        "..kkccwwwwcckk..",
+        "....kkkkkkkk....",
+        "....kwk..kwk....",
+    ],
+    // Ruffling its feathers: puffed out one way,
+    &[
+        ".....kkkkkkkk.....",
+        "...kkwwwwwwwwkk...",
+        "..kwwwfwwwwfwwwk..",
+        "..kwwwwwwwwwwwwk..",
+        "..kwcccwwwwcccwk..",
+        "..kwyeywwwwyeywk..",
+        "..kwwwwwggwwwwwk..",
+        "..kcwwwwwwwwwwck..",
+        ".kcccwwwwwwwwccck.",
+        ".kcccwwwwwwwwccck.",
+        "kccffwwwwwwwwffcck",
+        ".kccwwwwwwwwwwcck.",
+        "kccffwwwwfwwwffcck",
+        ".kccwwwwwwwwwwcck.",
+        ".kcffwwwwwwwwffck.",
+        "..kccwwwwwwwwcck..",
+        "..kckccwwwwcckck..",
+        ".....kkkkkkkk.....",
+        ".....kwk..kwk.....",
+    ],
+    // and the other.
+    &[
+        ".....kkkkkkkk.....",
+        "...kkwwwwwwwwkk...",
+        "..kwwwfwwwwfwwwk..",
+        "..kwwwwwwwwwwwwk..",
+        "..kwcccwwwwcccwk..",
+        "..kwyeywwwwyeywk..",
+        "..kwwwwwggwwwwwk..",
+        ".kccwwwwwwwwwwcck.",
+        "..kccwwwwwwwwcck..",
+        "kccccwwwwwwwwcccck",
+        ".kcffwwwwwwwwffck.",
+        "kcccwwwwwwwwwwccck",
+        ".kcffwwwwfwwwffck.",
+        "kcccwwwwwwwwwwccck",
+        "..kffwwwwwwwwffk..",
+        ".kcccwwwwwwwwccck.",
+        "...kkccwwwwcckk...",
+        ".....kkkkkkkk.....",
+        ".....kwk..kwk.....",
+    ],
+    // Gliding: its wings held out and still, its face turned to look,
+    &[
+        "...kkkk.........................",
+        ".kkwwwwkkk......................",
+        "kwffwffwwwkkk............kkkkk..",
+        "kwwwwwwwwwwwwkkk.......kkwwwwwkk",
+        ".kffwffwwwwwwwwwkk....kwwwwwwwwk",
+        ".kkwwwwwwwwwwwwwwwkk.kwyyywyyywk",
+        "...kkwwwwwwwwwwwwwwwkkwyeywyeywk",
+        ".....kkcwwwwwwwwwwwwwkwwwwgwwwwk",
+        ".......kkcccwwwwwwwwwkwwwwwwwwk.",
+        ".....kkkkkkkkcccwwwwwwwwwwwwwk..",
+        "..kkkcwwwwwwwwwwwwwwwwwwwwwwk...",
+        ".kwwwfwwwwwwwwwwwwwwwwwwwwkk....",
+        "..kkcwwfwwwfwwwwfwwwwwwwkk......",
+        "....kkcccwwwwwwwwwwwwkkk........",
+        "......kkkkkkkkkkkkkkk...........",
+        "................................",
+    ],
+    // a slow beat of them, down,
+    &[
+        "................................",
+        "................................",
+        ".........................kkkkk..",
+        ".......................kkwwwwwkk",
+        "......................kwwwwwwwwk",
+        ".....................kwyyywyyywk",
+        ".....................kwyeywyeywk",
+        ".................kkkkkwwwwgwwwwk",
+        "............kkkkkwwwwwwwwwwwwwk.",
+        ".....kkkkkkkwwwwwwwwwwwwwwwwwk..",
+        "..kkkcwwwwwkcccwwwwwkwwwwwwwk...",
+        ".kwwwfwwwwkcwwwwwwwkwwwwwwkk....",
+        "..kkcwwfwkcwwwwwwwkwwwwwkk......",
+        "....kkcckffwwwwwkkwwwkkk........",
+        "......kkwwffkkkkkkkkk...........",
+        ".......kkkkkk...................",
+    ],
+    // coming down to land, its wings up behind it,
+    &[
+        "kk....................kk",
+        "kwkk................kkwk",
+        "kffwk...kkkkkkkk...kwffk",
+        "kwwwwkkkwwwwwwwwkkkwwwwk",
+        ".kffwkwwwfwwwwfwwwkwffk.",
+        ".kwwwkwwwwwwwwwwwwkwwwk.",
+        "..kffkwyyywwwwyyywkffk..",
+        "..kwwkwyeywwwwyeywkwwk..",
+        "..kcwkwwwwwggwwwwwkwck..",
+        "...kckcwwwwwwwwwwckck...",
+        "...kckccwwwwwwwwcckck...",
+        "....kcccwwwwwwwwccck....",
+        "....kcffwwwwwwwwffck....",
+        "....kccwwwwwwwwwwcck....",
+        "....kcffwwwwfwwwffck....",
+        "....kccwwwwwwwwwwcck....",
+        ".....kffwwwwwwwwffk.....",
+        ".....kccwwwwwwwwcck.....",
+        "......kkccwwwwcckk......",
+        "........kkkkkkkk........",
+        "........kwk..kwk........",
+    ],
+    // and springing off, its wings up high.
+    &[
+        ".....kk.........................",
+        ".....kwkk.......................",
+        "......kffk...............kkkkk..",
+        "......kwwwk............kkwwwwwkk",
+        ".......kffwkk.........kwwwwwwwwk",
+        ".......kwwwwwkk......kwyyywyyywk",
+        "........kwwwwwwkk....kwyeywyeywk",
+        "........kkcwwwwwwkkkkkwwwwgwwwwk",
+        "..........kkccwwwwwkwwwwwwwwwwk.",
+        ".....kkkkkkkkkccwwwwwwwwwwwwwk..",
+        "..kkkcwwwwwwwwwwwwwwwwwwwwwwk...",
+        ".kwwwfwwwwwwwwwwwwwwwwwwwwkk....",
+        "..kkcwwfwwwfwwwwfwwwwwwwkk......",
+        "....kkcccwwwwwwwwwwwwkkk........",
+        "......kkkkkkkkkkkkkkk...........",
+        "................................",
+    ],
+];

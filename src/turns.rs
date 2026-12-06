@@ -1,7 +1,8 @@
 //! One visitor at a time. In the months it snows several things come to
 //! the window, do something and are gone: the sleigh flies across, a bird
-//! lands on a window, the elf peeks out, a reindeer, the penguins, a
-//! chase or the carol singers cross the bottom, the plow drives along it.
+//! lands on a window (after dark, an owl), the elf peeks out, a reindeer,
+//! the penguins, a chase or the carol singers cross the bottom, the plow
+//! drives along it.
 //! Each has a timetable of its own, which says when it falls due and knows
 //! nothing of the others. This is the one place that says which of them
 //! is on: they take turns.
@@ -68,6 +69,7 @@ pub enum Act {
     Plow,
     Bird,
     Elf,
+    Owl,
     Reindeer,
     Penguins,
     Chase,
@@ -75,7 +77,7 @@ pub enum Act {
 }
 
 /// How many acts there are.
-pub const ACTS: usize = 8;
+pub const ACTS: usize = 9;
 
 /// The longest any act may be on, in seconds: none is on for longer,
 /// whatever it says and however long its kind says it can last.
@@ -93,6 +95,7 @@ impl Act {
         Act::Plow,
         Act::Bird,
         Act::Elf,
+        Act::Owl,
         Act::Reindeer,
         Act::Penguins,
         Act::Chase,
@@ -105,6 +108,7 @@ impl Act {
             Act::Plow => "plow",
             Act::Bird => "bird",
             Act::Elf => "elf",
+            Act::Owl => "owl",
             Act::Reindeer => "reindeer",
             Act::Penguins => "penguins",
             Act::Chase => "chase",
@@ -131,6 +135,7 @@ impl Act {
         match who {
             perch::Who::Bird => Act::Bird,
             perch::Who::Elf => Act::Elf,
+            perch::Who::Owl => Act::Owl,
         }
     }
 
@@ -140,8 +145,8 @@ impl Act {
 
     /// The longest it is on, in seconds: as long as it can last, and a
     /// moment more. After that it is over for the queue whatever it says.
-    /// The sleigh and the plow by how long they take to cross; a bird by
-    /// how long it takes to fly in and settle; the elf by his longest peek;
+    /// The sleigh and the plow by how long they take to cross; a bird (and
+    /// the owl) by how long it takes to fly in and settle; the elf by his longest peek;
     /// those along the bottom by the longest their kind is allowed.
     pub fn longest(self) -> f64 {
         let lasts = match self {
@@ -149,6 +154,7 @@ impl Act {
             Act::Plow => plow::CROSSING.as_secs_f64(),
             Act::Bird => perch::longest(perch::Who::Bird),
             Act::Elf => perch::longest(perch::Who::Elf),
+            Act::Owl => perch::longest(perch::Who::Owl),
             Act::Reindeer => runners::Kind::Reindeer.longest(),
             Act::Penguins => runners::Kind::Penguins.longest(),
             Act::Chase => runners::Kind::Chase.longest(),
