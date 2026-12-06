@@ -16,6 +16,7 @@
 
 mod art;
 mod eve;
+pub mod gift;
 pub mod present;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

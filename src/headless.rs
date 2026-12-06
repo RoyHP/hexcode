@@ -751,8 +751,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // place of any there are; present:add and the same after it
             // put one more beside those there are, clear of them (up to
             // three). present:open opens the first at rest as a click does
-            // (present:open:MS keeps its sparkle that far in),
-            // present:age:SECONDS has them lain there that much longer,
+            // (present:open:MS keeps its opening that far in),
+            // present:gift:GIFT[:BURST] has the next one opened hold that
+            // gift and open with that burst, present:send clicks away the
+            // gift that is out, present:age:SECONDS has them lain there
+            // that much longer,
             // and present:off takes them away.
             // No present ever comes in a test that did not ask for one,
             // or for the flights the clock gives (santa:clock). Where a
@@ -767,6 +770,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // that long ago: what the storm left lying, then (ten seconds
             // on) the plow, then the thaw.
             "drift" => workspace.drift_command(arg)?,
+            // settings:achievements opens the settings at the page of
+            // things had; settings:point:N points at its Nth place.
+            "settings" => workspace.settings_command(arg)?,
             // plow:go sends the plow across the bottom now, plow:at:FRACTION
             // keeps it that far along for a picture, and plow:off puts it
             // away. Where it cannot drive (not the season, Snow off, a

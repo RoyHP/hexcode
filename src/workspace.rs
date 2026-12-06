@@ -12,6 +12,7 @@ use std::{
 use anyhow::Result;
 use glam::{Vec2, Vec3};
 
+mod achievements;
 mod adopt;
 mod badge;
 mod drift;
@@ -20,6 +21,7 @@ mod popout;
 mod runners;
 mod strand;
 mod turns;
+mod unwrapping;
 mod visits;
 
 use crate::{
@@ -2143,6 +2145,8 @@ pub struct Workspace {
     prompts: Option<Picker>,
     /// The settings panel, when open.
     settings: Option<Settings>,
+    /// The pictures over its page of things had, while that is shown.
+    shelf: achievements::ShelfView,
     /// The session-options panel, when open.
     session_options: Option<SessionOptions>,
     /// The set of open sessions changed in a way worth saving.
@@ -2818,6 +2822,8 @@ struct PresentView {
     /// How many frames have looked the window over, for diagnostics: it
     /// is work that only frames with a present to place should do.
     surveys: std::cell::Cell<u64>,
+    /// The presents opened, and the gifts out of them.
+    unwrapping: unwrapping::Unwrapping,
 }
 
 /// Which present is in the texture, and what of it.
@@ -3382,6 +3388,7 @@ impl Workspace {
             launcher: None,
             prompts: None,
             settings: None,
+            shelf: Default::default(),
             session_options: None,
             state_dirty: false,
             state_saved: None,
@@ -6887,6 +6894,7 @@ impl Workspace {
     /// pointing hand: it can be clicked.
     pub fn over_present(&self) -> bool {
         self.mouse_inside && !self.panel_open() && self.present_under(self.mouse).is_some()
+            || self.over_gift()
     }
 
     /// Whose a press of a button is, where the pointer is now: the
@@ -6902,11 +6910,11 @@ impl Workspace {
         )
     }
 
-    /// A click where a present lies opens it: it goes in a sparkle, and
-    /// the pet, if there is one, says something about it. Returns false
-    /// if the pointer is not on a present, and the click is another's.
-    /// For tests, `wherever` opens it wherever the pointer is, and `held`
-    /// keeps the sparkle so far in, for a picture.
+    /// A click where a present lies opens it, and out comes what is in it
+    /// (see `unwrapping`). Returns false if the pointer is not on a
+    /// present, and the click is another's. For tests, `wherever` opens
+    /// it wherever the pointer is, and `held` keeps the opening so far
+    /// in, for a picture.
     fn open_present(&mut self, wherever: bool, held: Option<Duration>) -> bool {
         let now = Instant::now();
         let at_rest = |look: &&santa::present::Look| !look.over;
@@ -6926,9 +6934,7 @@ impl Workspace {
         if !wherever {
             self.gift.opened = Some((look.bounds(), now));
         }
-        if let Some(view) = &mut self.pet {
-            view.life.present(now);
-        }
+        self.unwrap_present(&look, held);
         true
     }
 
@@ -6957,14 +6963,16 @@ impl Workspace {
     /// `add` with the same after it puts one more at rest beside those
     /// there are, clear of them (up to `present::MOST`, the oldest giving
     /// way). `open` opens the first at rest as a click on it does, and
-    /// `open:MS` keeps its sparkle that far in; `age:SECONDS` has them
+    /// `open:MS` keeps its opening that far in; `gift:GIFT[:BURST]` has
+    /// the next one opened hold that gift, and `send` clicks away the
+    /// gift that is out (see `unwrapping_command`); `age:SECONDS` has them
     /// lain there that much longer; `off` takes them away. Whatever cannot be done says so: a test that asks for a
     /// present and gets none must not pass for it.
     pub fn present_command(&mut self, command: &str) -> Result<()> {
         use santa::present::{DESIGNS, Drop, Home, Leaving};
         let usage = || {
             anyhow::anyhow!(
-                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|age:SECONDS|off"
+                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|off"
             )
         };
         let design = |given: Option<&str>| -> Result<Option<usize>> {
@@ -6996,6 +7004,10 @@ impl Workspace {
                     anyhow::bail!("present:open: no present was at rest in the last frame");
                 }
                 return Ok(());
+            }
+            "gift" | "send" => {
+                let rest: Vec<&str> = parts.collect();
+                return self.unwrapping_command(verb, &rest);
             }
             "fly" | "fall" | "rest" | "add" => {}
             _ => return Err(usage()),
@@ -7271,6 +7283,7 @@ impl Workspace {
         self.tend_turns(now);
         heed_sleigh(self.tend_santa(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_present(now), &mut animating, &mut sooner);
+        heed_sleigh(self.tend_unwrapping(now), &mut animating, &mut sooner);
         if let Some(at) = self.tend_drift(now) {
             sooner(at);
         }
@@ -7482,6 +7495,7 @@ impl Workspace {
         self.draw_find(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
+        self.draw_shelf();
         self.draw_away(&mut encoder);
         // A close button pressed once waits for its second press only
         // while it is the one in this picture, where it was; and the
@@ -7759,8 +7773,12 @@ impl Workspace {
             cuts.of(tiles),
             settled.into_iter().chain(bird).collect(),
             first,
+            // (A present opened is under an open panel, as one at rest
+            // is: it carries on there, and goes at its time.)
             resting
+                .chain(self.unwrapping_tiles())
                 .chain(self.launcher_tiles().into_iter().flatten())
+                .chain(self.shelf_tiles())
                 .chain(over)
                 .chain(self.nose_glow(now)),
             self.santa_tile(now),
@@ -10265,6 +10283,10 @@ impl Workspace {
             }
             // A present takes a press on it, whichever button it is, and
             // nothing under it is pressed: no button, and no terminal.
+            // So does a gift out of one, which the left button sends away.
+            if self.press_on_gift(button) {
+                return;
+            }
             match self.press_on_present(button, Instant::now()) {
                 PresentPress::Opens => {
                     self.open_present(false, None);
@@ -11758,6 +11780,10 @@ impl Workspace {
                 ),
                 self.gift.surveys.get()
             )))
+            // The presents opened: what came out, and what it is doing.
+            .chain(std::iter::once(self.describe_unwrapping()))
+            // The gifts that have been had (see `settings::achievements`).
+            .chain(std::iter::once(self.describe_achievements()))
             // What has settled, and the plow.
             .chain(self.describe_drift())
             // The string lights: where they hang and how each bulb looks.
@@ -13824,19 +13850,19 @@ mod present_tests {
         // they to a terminal under it.
         assert_eq!(press(look, None, on_both, false, now), "the present");
         assert_eq!(press(look, None, on_the_tag, false, now), "the tag");
-        // The click opens it. While it sparkles it is not there to be
-        // clicked, but a press where it lay, so soon after, is the rest
-        // of a double click on it: that is kept from the tag too, with
-        // any button. Beside where it lay it is not.
+        // The click opens it. While it opens it is not there to be
+        // clicked (what opens it draws it), but a press where it lay, so
+        // soon after, is the rest of a double click on it: that is kept
+        // from the tag too, with any button. Beside where it lay it is not.
         let opened = Some((lies, now));
         assert!(present.open(now, &lying, None));
         let soon = now + Duration::from_millis(120);
         present.tend(soon, WALL + 5.1, None, &ground, Some(PIXEL), SCALE);
-        let sparkle = present.look(soon, WALL + 5.1, &ground, Some(PIXEL), SCALE);
-        assert!(sparkle.is_some_and(|look| look.over));
-        assert_eq!(press(sparkle, opened, on_both, true, soon), "the present");
-        assert_eq!(press(sparkle, opened, on_both, false, soon), "the present");
-        assert_eq!(press(sparkle, opened, on_the_tag, true, soon), "the tag");
+        let opening = present.look(soon, WALL + 5.1, &ground, Some(PIXEL), SCALE);
+        assert_eq!(opening, None);
+        assert_eq!(press(opening, opened, on_both, true, soon), "the present");
+        assert_eq!(press(opening, opened, on_both, false, soon), "the present");
+        assert_eq!(press(opening, opened, on_the_tag, true, soon), "the tag");
         let last = now + links::DOUBLE_CLICK - Duration::from_millis(1);
         assert_eq!(press(None, opened, on_both, true, last), "the present");
         // After that the same click is the tag's, and opens the prompts.

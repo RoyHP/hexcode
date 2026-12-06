@@ -523,6 +523,8 @@ pub struct Pet {
     /// off in the settings): then it goes bareheaded in the cold months
     /// too.
     bare: bool,
+    /// Whether something it is thrilled by is on show (see `thrilled`).
+    thrilled: bool,
 }
 
 impl Pet {
@@ -580,6 +582,7 @@ impl Pet {
             greeted: false,
             winter: winter::Winter::default(),
             bare: false,
+            thrilled: false,
         }
     }
 
@@ -783,6 +786,7 @@ impl Pet {
             self.step_at = end;
         } else if let Doing::Once { then } = self.doing {
             match then {
+                Then::Stand if self.thrilled => self.romp(),
                 Then::Stand => self.stand(),
                 Then::Sit => {
                     let how_long = if self.drowsy(now) { DOZE } else { SIT };
@@ -1106,6 +1110,49 @@ impl Pet {
         said
     }
 
+    /// What was in a present has come out of it: as for `present`, but
+    /// what it says is the first of `lines` (about what it is) that fits
+    /// its bubble and that it has not said lately; failing all of those,
+    /// one of its lines about presents. Returns whether it said anything.
+    pub fn unwrapped(&mut self, now: Instant, lines: &[String]) -> bool {
+        let fresh = |line: &&String| {
+            self.room.lines > 0
+                && self.room.fits(line)
+                && !self.recent.iter().any(|said| said == *line)
+        };
+        let Some(line) = lines.iter().find(fresh).cloned() else {
+            return self.present(now);
+        };
+        self.last_input = now;
+        self.moods.lift(0.08);
+        let clip = if self.sleeping() { "wake" } else { "cheer" };
+        self.once(clip, Then::Stand);
+        self.show(&line);
+        true
+    }
+
+    /// Something it is thrilled by is on show, or no longer (a toy for a
+    /// dog, to the shepherd). While it is, each thing it does once is
+    /// followed by another of the things it does when it is pleased, not
+    /// the same twice running, rather than by standing; when it no longer
+    /// is, it finishes what it is doing and stands. It is not woken for
+    /// it, nor told to start (what it is told of the gift starts it), so
+    /// a nap or a sit goes on as it was.
+    pub fn thrilled(&mut self, on: bool) {
+        self.thrilled = on;
+    }
+
+    /// One more of the things it does when it is pleased.
+    fn romp(&mut self) {
+        let playing = art::CLIPS.get(self.clip).map_or("", |clip| clip.name);
+        let choices: Vec<(&str, u32)> = [("cheer", 4), ("hop", 3), ("dance", 2), ("wave", 1)]
+            .into_iter()
+            .filter(|(name, _)| *name != playing)
+            .collect();
+        let name = self.rng.pick(&choices).unwrap_or("cheer");
+        self.once(name, Then::Stand);
+    }
+
     /// The sleigh has set out across the window on Christmas Eve: with
     /// this chance it says something about it, as it says anything
     /// unasked (awake, not just after it spoke, and with room for the
@@ -1219,6 +1266,11 @@ impl Pet {
             Doing::Sitting { .. } => "sitting",
             Doing::Asleep => "asleep",
             Doing::Once { .. } => "once",
+        };
+        let doing = if self.thrilled {
+            format!("{doing} thrilled")
+        } else {
+            doing.to_owned()
         };
         let look = self.look();
         format!(
@@ -1971,6 +2023,79 @@ mod tests {
         assert!(life.pet.say(When::Petted, 1.0));
         let line = life.pet.recent.back().cloned().unwrap();
         assert!(dogs.iter().any(|(_, said)| *said == line), "{line}");
+    }
+
+    #[test]
+    fn when_a_gift_comes_out_it_says_what_it_is_and_failing_that_a_line_about_presents() {
+        let mut life = Life::new(9);
+        life.pet.tick(life.now, Some(ROOM));
+        let lines = ["A bone! FOR ME?!".to_owned(), "A bone!".to_owned()];
+        assert!(life.pet.unwrapped(life.now, &lines));
+        assert_eq!(life.pet.look().bubble.unwrap().0, "A bone! FOR ME?!");
+        assert_eq!(life.clip(), "cheer");
+        // Said lately, the next that fits.
+        assert!(life.pet.unwrapped(life.now, &lines));
+        assert_eq!(life.pet.look().bubble.unwrap().0, "A bone!");
+        // Both said lately: one of its own about presents.
+        assert!(life.pet.unwrapped(life.now, &lines));
+        let said = life.pet.look().bubble.unwrap().0;
+        assert!(
+            Skin::Pixel.sayings().contains(&(When::Present, said)),
+            "{said}"
+        );
+        // Asleep, it wakes for it.
+        assert!(life.pet.play_now("sleep"));
+        assert!(life.pet.unwrapped(life.now, &["A kite!".to_owned()]));
+        assert_eq!(life.clip(), "wake");
+    }
+
+    #[test]
+    fn while_a_toy_for_it_is_on_show_it_keeps_on_being_pleased_and_then_settles() {
+        let mut life = Life::new(4);
+        life.pet.tick(life.now, Some(ROOM));
+        life.pet.set_skin(Skin::Shepherd);
+        assert!(
+            life.pet
+                .unwrapped(life.now, &["A bone! FOR ME?!".to_owned()])
+        );
+        life.pet.thrilled(true);
+        // Nine seconds of it: never standing, never the same twice
+        // running, and more than one thing.
+        let mut seen = Vec::new();
+        let mut at = Duration::ZERO;
+        while at < Duration::from_secs(9) {
+            at += Duration::from_millis(50);
+            life.pet.tick(life.now + at, Some(ROOM));
+            let clip = life.clip();
+            assert_eq!(life.pet.doing, Doing::Once { then: Then::Stand }, "{clip}");
+            if seen.last() != Some(&clip) {
+                seen.push(clip);
+            }
+        }
+        assert!(seen.len() >= 6, "{seen:?}");
+        let kinds: std::collections::HashSet<&str> = seen.iter().copied().collect();
+        assert!(kinds.len() >= 3, "{seen:?}");
+        assert!(life.pet.describe().contains("once thrilled"));
+        // Gone: it finishes what it was doing (none takes two seconds),
+        // and stands.
+        life.pet.thrilled(false);
+        let until = at + Duration::from_secs(2);
+        while at < until {
+            at += Duration::from_millis(50);
+            life.pet.tick(life.now + at, Some(ROOM));
+        }
+        assert!(
+            matches!(life.pet.doing, Doing::Standing { .. }),
+            "{}",
+            life.pet.describe()
+        );
+        assert!(!life.pet.describe().contains("thrilled"));
+        // Asleep, it is not woken by it alone.
+        assert!(life.pet.play_now("sleep"));
+        life.pet.thrilled(true);
+        life.pet
+            .tick(life.now + at + Duration::from_secs(5), Some(ROOM));
+        assert_eq!(life.pet.doing, Doing::Asleep);
     }
 
     #[test]

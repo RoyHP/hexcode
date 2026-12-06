@@ -154,6 +154,13 @@ Testing (no window):
                        present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
                        beside those there are, up to three) |
                        present:open[:MS] | present:age:SECS | present:off |
+                       present:gift:GIFT[:BURST] (what the next one opened
+                       holds: 1 to 43 or a name, teddy-bear; BURST
+                       confetti, sparkles, stars, ring, streamers, hearts
+                       or snow) | present:send (the gift out is clicked
+                       away) |
+                       settings:achievements (the settings, at the gifts
+                       had) | settings:point:N (at the Nth place there) |
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
                        lights:on|off|auto | lights:at:SECS | lights:flicker[:N] |

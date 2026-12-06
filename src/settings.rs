@@ -19,6 +19,13 @@ use crate::{
     },
 };
 
+mod achievements;
+
+use achievements::Page;
+pub use achievements::{
+    Picture, Shelf, Spot, describe as describe_gifts, grid_picture, large_picture,
+};
+
 pub const COLS: u16 = 96;
 /// Most entries of one kind in sight at once; the list moves with the
 /// focus to show the rest.
@@ -154,6 +161,10 @@ enum Item {
     /// Whether a machine is on this Mac's Claude plan: yes or no.
     Plan(usize),
     EditFile,
+    /// A tab at the top: the page it turns to.
+    Page(Page),
+    /// A gift's place on the page of things had.
+    Gift(usize),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +217,11 @@ pub struct Settings {
     /// shown of them now: which frame, and whether with the hat.
     shown: Option<Instant>,
     pose: (usize, bool),
+    /// Which page is shown: the settings, or what has been had.
+    page: Page,
+    /// Whether the keys moved the focus since the pointer last moved: then
+    /// what is shown larger is where the focus is, not the pointer.
+    keyed: bool,
 }
 
 /// Text on one line: a prompt may hold several.
@@ -366,6 +382,8 @@ impl Settings {
             pads: Vec::new(),
             shown: None,
             pose: (0, false),
+            page: Page::Settings,
+            keyed: false,
         }
     }
 
@@ -375,7 +393,8 @@ impl Settings {
     pub fn tick(&mut self, now: Instant, hat: bool) -> (bool, Instant) {
         let since = *self.shown.get_or_insert(now);
         let (frame, left) = pet::shown_off(now.saturating_duration_since(since));
-        let changed = self.pose != (frame, hat);
+        // (Not shown on the other page, they ask nothing of it.)
+        let changed = self.pose != (frame, hat) && self.page == Page::Settings;
         self.pose = (frame, hat);
         (changed, now + left)
     }
@@ -411,6 +430,7 @@ impl Settings {
             | Change::DockHat(_)
             | Change::Pet(_)
             | Change::Shepherd(_)
+            | Change::Opened { .. }
             | Change::Plan { .. } => {
                 self.settle();
                 return;
@@ -756,6 +776,14 @@ impl Settings {
                 }
             }
             Item::EditFile => Action::EditFile,
+            Item::Page(page) => {
+                self.turn_to(page);
+                Action::None
+            }
+            Item::Gift(_) => {
+                self.focus = item;
+                Action::None
+            }
         }
     }
 
@@ -771,7 +799,10 @@ impl Settings {
             order.extend([Item::Save, Item::Cancel]);
             return order;
         }
-        let mut order = Vec::new();
+        if self.page == Page::Achievements {
+            return self.gift_order();
+        }
+        let mut order = vec![Item::Page(Page::Achievements)];
         for section in SECTIONS {
             for index in 0..self.count(section) {
                 order.push(Item::Entry(section, index));
@@ -797,6 +828,10 @@ impl Settings {
     /// Move the focus down or up the panel. The removal beside an entry is
     /// reached sideways, or with Tab, which stops everywhere.
     fn step(&mut self, down: bool, everywhere: bool) {
+        if self.page == Page::Achievements && !everywhere {
+            self.step_gifts(down);
+            return;
+        }
         let mut order = self.order();
         let mut from = self.focus;
         if !everywhere {
@@ -836,6 +871,7 @@ impl Settings {
             (Item::Remove(Section::Machines, index), false) => Item::Plan(index),
             (Item::Entry(section, index), true) => Item::Remove(section, index),
             (Item::Remove(section, index), false) => Item::Entry(section, index),
+            (Item::Gift(index), right) => self.beside(index, right),
             (Item::Save, true) => Item::Cancel,
             (Item::Cancel, false) => Item::Save,
             (Item::Look(skin), right) => {
@@ -854,7 +890,9 @@ impl Settings {
         if input.action == KeyAction::Release {
             return Action::None;
         }
+        let was = self.focus;
         let action = self.pressed(input);
+        self.keyed |= self.focus != was;
         self.settle();
         action
     }
@@ -946,8 +984,9 @@ impl Settings {
 
     pub fn hover(&mut self, at: Option<(u16, u16)>) -> bool {
         let hover = at.and_then(|(col, row)| self.item_at(col, row));
-        let changed = hover != self.hover;
+        let changed = hover != self.hover || self.keyed;
         self.hover = hover;
+        self.keyed = false;
         changed
     }
 
@@ -1168,9 +1207,12 @@ impl Settings {
         let mut cursor = None;
         let right = COLS - 2;
 
+        if self.page == Page::Achievements {
+            return (self.achievements(), None);
+        }
         c.row();
         c.row();
-        let end = c.put(3, "Settings", FG, cell_flags::BOLD);
+        let end = self.tabs(&mut c);
         c.put(
             end + 2,
             &shorten(

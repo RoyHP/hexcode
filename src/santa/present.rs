@@ -7,8 +7,8 @@
 //! such room it is not tossed: it drops, to the bottom edge of the app's
 //! window. Either way it only goes on the way the sleigh is going, never
 //! back, so where it comes to rest follows from where the sleigh was.
-//! There it lies until it is clicked, when it opens with a sparkle, or
-//! until its time is up. Up to `MOST` may be in the window at once, each
+//! There it lies until it is clicked, when it opens and out comes what
+//! is in it (see `gift`), or until its time is up. Up to `MOST` may be in the window at once, each
 //! clear of the others; one let go while so many are there is not taken.
 //! One that lies on the window of a session that is not shown just now
 //! is kept, and is there again when its window is: it gives way to a new
@@ -270,8 +270,7 @@ impl Ground {
     /// Where on an edge a present's picture may stand: its left side, on
     /// a whole pixel, as near to `wanted` as there is room, and between
     /// the two places of `within`. All of the picture's width is kept
-    /// clear, so that the sparkle it opens with is clear too, and the
-    /// present's height above the edge.
+    /// clear, and the present's height above the edge.
     fn room(&self, ledge: &Ledge, pixel: u32, wanted: f32, within: (f32, f32)) -> Option<f32> {
         let pixel = pixel as f32;
         let wide = WIDTH as f32 * pixel;
@@ -437,28 +436,17 @@ impl Path {
     }
 }
 
-/// What of a present is shown: itself, the flash it opens with, or one of
-/// the frames of the sparkle after that.
+/// What of a present is shown: itself. (An opening one is drawn by what
+/// opens it: see `gift::opening`.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shown {
     Whole,
-    Flash,
-    Burst(usize),
 }
 
-/// How long opening takes, from the click to nothing.
+/// How long one is opening, from the click: so long it keeps its place,
+/// and draws nothing of its own.
 fn opens() -> Duration {
-    Duration::from_millis(art::FLASH_MS + art::BURST_MS * art::BURSTS.len() as u64)
-}
-
-/// What is shown so long after one was clicked; nothing once it is over.
-fn opening(after: Duration) -> Option<Shown> {
-    let ms = after.as_millis() as u64;
-    if ms < art::FLASH_MS {
-        return Some(Shown::Flash);
-    }
-    let frame = ((ms - art::FLASH_MS) / art::BURST_MS) as usize;
-    (frame < art::BURSTS.len()).then_some(Shown::Burst(frame))
+    super::gift::opening::OPENING
 }
 
 fn colour(key: char) -> Option<[u8; 3]> {
@@ -469,41 +457,26 @@ fn colour(key: char) -> Option<[u8; 3]> {
 }
 
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
-/// around it: whole, as a flash (all of it white), or as a frame of its
-/// sparkle, which is white and the colour of its ribbon.
-pub fn picture(design: usize, shown: Shown) -> Vec<u8> {
+/// around it.
+pub fn picture(design: usize, Shown::Whole: Shown) -> Vec<u8> {
     let design = design % DESIGNS;
     let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
     let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3]| {
         rgba[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[r, g, b, 0xff]);
     };
-    if let Shown::Burst(frame) = shown {
-        let tint = colour(art::RIBBONS[design]).unwrap_or([0xff; 3]);
-        let rows = art::BURSTS[frame % art::BURSTS.len()];
-        for (y, row) in rows.iter().enumerate() {
-            for (x, c) in row.chars().enumerate() {
-                match c {
-                    'w' => put(x, y, [0xff; 3]),
-                    't' => put(x, y, tint),
-                    _ => {}
-                }
-            }
-        }
-        return rgba;
-    }
     for (y, row) in art::PRESENTS[design].iter().enumerate() {
         for (x, c) in row.chars().enumerate() {
             if let Some(rgb) = colour(c) {
-                let rgb = if shown == Shown::Flash {
-                    [0xff; 3]
-                } else {
-                    rgb
-                };
                 put(x + art::INSET.0, y + art::INSET.1, rgb);
             }
         }
     }
     rgba
+}
+
+/// The colour of a present's ribbon, which the burst it opens with takes.
+pub fn ribbon(design: usize) -> [u8; 3] {
+    colour(art::RIBBONS[design % DESIGNS]).unwrap_or([0xff; 3])
 }
 
 /// The part of its picture a present is drawn in: the first column and
@@ -585,7 +558,7 @@ enum Stage {
     /// Lying there, since then by the app's time and by the clock.
     Resting { since: Instant, wall: f64 },
     /// Clicked: since when, and where its picture was. For a still, how
-    /// far into the sparkle it is kept.
+    /// far into its opening it is kept.
     Opening {
         since: Instant,
         at: (f32, f32),
@@ -927,7 +900,7 @@ impl Present {
     }
 
     /// The one drawn as `look` was clicked: it opens there. Only one at
-    /// rest does. `held` keeps it so far into its sparkle, for a picture.
+    /// rest does. `held` keeps it so far into its opening, for a picture.
     /// Returns whether it opened.
     pub fn open(&mut self, now: Instant, look: &Look, held: Option<Duration>) -> bool {
         let gift = self.gifts.iter_mut().find(|gift| gift.serial == look.of);
@@ -1108,10 +1081,8 @@ impl Gift {
                 let opacity = (left.as_secs_f32() / FADES.as_secs_f32()).clamp(0.0, 1.0);
                 Some(look(place?, Shown::Whole, opacity, false))
             }
-            Stage::Opening { since, at, held } => {
-                let after = held.unwrap_or_else(|| now.saturating_duration_since(since));
-                Some(look(at, opening(after)?, 1.0, true))
-            }
+            // (What opens it draws it.)
+            Stage::Opening { .. } => None,
         }
     }
 
@@ -1151,12 +1122,8 @@ impl Gift {
                     (from.0 + to.0) / 2.0 / scale,
                     (from.1 + to.1) / 2.0 / scale,
                 ));
-                if let Shown::Burst(frame) = look.shown {
-                    line.push_str(&format!(" sparkle={frame}"));
-                } else if look.shown == Shown::Flash {
-                    line.push_str(" flash");
-                }
             }
+            None if matches!(self.stage, Stage::Opening { .. }) => {}
             None if grounded.is_some() => {
                 let why = grounded.map_or("", Grounded::why);
                 line.push_str(&format!(" out of sight: {why}"));
@@ -1181,7 +1148,10 @@ impl Gift {
                 line.push_str(&format!(" goes in {:.0}s", left.as_secs_f32()));
             }
             Stage::Opening { held: Some(_), .. } => line.push_str(" (held)"),
-            Stage::Opening { .. } => {}
+            Stage::Opening { since, .. } => {
+                let after = now.saturating_duration_since(since).as_secs_f32();
+                line.push_str(&format!(" for {after:.1}s"));
+            }
         }
         line
     }
@@ -1894,7 +1864,7 @@ mod tests {
         // Nor while one of them is opening; once it is gone, the next is.
         assert!(present.open(later, &looks[1], None));
         assert!(!let_go(&mut present, &ground, 4, later));
-        let again = later + secs(1.0);
+        let again = later + secs(5.0);
         tended(&mut present, &ground, again);
         assert_eq!(present.each().count(), 2);
         // The third, pushed along by those before it, stays where it was.
@@ -2172,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_click_on_one_at_rest_opens_it_with_a_sparkle_and_one_in_the_air_takes_none() {
+    fn a_click_on_one_at_rest_opens_it_and_one_in_the_air_takes_none() {
         let now = Instant::now();
         let ground = one_window();
         let mut present = Present::default();
@@ -2209,28 +2179,17 @@ mod tests {
         ] {
             assert!(!look.holds(point), "{point:?}");
         }
-        // Clicked, it opens: a flash, then the sparkle frame by frame,
-        // drawn over everything where it lay, and gone in under half a
-        // second.
+        // Clicked, it opens. What opens it draws it (see `gift::opening`):
+        // it draws nothing of its own, and takes no click, but keeps its
+        // place where it lay for as long as the opening takes.
         assert!(present.open(landed, &look, None));
         let lay = (look.x, look.y);
-        let shown = |present: &Present, ms: u64| {
+        for ms in [0, 1000, 4499] {
             let at = landed + Duration::from_millis(ms);
-            present
-                .look(at, clock(at), &ground, Some(PIXEL), 2.0)
-                .map(|now| {
-                    assert!(now.over && !now.holds(middle));
-                    assert_eq!((now.x, now.y, now.design), (lay.0, lay.1, 4));
-                    now.shown
-                })
-        };
-        assert_eq!(shown(&present, 0), Some(Shown::Flash));
-        assert_eq!(shown(&present, 69), Some(Shown::Flash));
-        assert_eq!(shown(&present, 70), Some(Shown::Burst(0)));
-        assert_eq!(shown(&present, 160), Some(Shown::Burst(1)));
-        assert_eq!(shown(&present, 429), Some(Shown::Burst(3)));
-        assert_eq!(shown(&present, 430), None);
-        assert!(opens() < Duration::from_millis(500));
+            assert_eq!(present.look(at, clock(at), &ground, Some(PIXEL), 2.0), None);
+            assert_eq!(present.places(&ground, PIXEL), [Some(lay)]);
+        }
+        assert_eq!(opens(), Duration::from_millis(4500));
         // It asks for frames while it does, and then is gone; it is not
         // opened twice.
         assert!(!present.open(landed, &look, None));
@@ -2239,19 +2198,18 @@ mod tests {
             present.tend(now, clock(now), None, &ground, Some(PIXEL), 2.0)
         };
         assert_eq!(tend(&mut present, 16), Next::Flying);
-        assert_eq!(tend(&mut present, 400), Next::Flying);
-        assert_eq!(tend(&mut present, 430), Next::Nothing);
+        assert_eq!(tend(&mut present, 4400), Next::Flying);
+        assert_eq!(tend(&mut present, 4500), Next::Nothing);
         assert!(!present.lies());
-        // Kept part of the way through its sparkle for a picture.
+        // Kept part of the way through for a picture, it stays.
         present.rest(landed, clock(landed), 4, Home::Window(1), 0.5);
         let look = present
             .look(landed, clock(landed), &ground, Some(PIXEL), 2.0)
             .unwrap();
         assert!(present.open(landed, &look, Some(Duration::from_millis(200))));
-        assert_eq!(tend(&mut present, 5000), Next::Nothing);
-        let later = landed + secs(5.0);
-        let held = present.look(later, clock(later), &ground, Some(PIXEL), 2.0);
-        assert_eq!(held.map(|held| held.shown), Some(Shown::Burst(1)));
+        assert_eq!(tend(&mut present, 9000), Next::Nothing);
+        assert!(present.lies());
+        let _ = middle;
     }
 
     #[test]
@@ -2601,13 +2559,13 @@ mod tests {
                 let (x, y) = (at % wide, at / wide);
                 assert_eq!(*reached, solid(design, x, y), "{design}: {x},{y}");
             }
-            // It is tied with a ribbon of the colour its sparkle takes,
+            // It is tied with a ribbon of the colour its burst takes,
             // and has a good many pixels to it.
             let ribbon = art::RIBBONS[design];
             assert!(count(design, &|c| c == ribbon) >= 4, "present {design}");
             assert!(count(design, &|c| c != '.') >= 36, "present {design}");
-            // Its picture is the present in the middle of the sparkle's
-            // room, at the bottom, see-through around it.
+            // Its picture is the present in the middle of its room, at the
+            // bottom, see-through around it.
             let rgba = picture(design, Shown::Whole);
             assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
             for at in 0..WIDTH * HEIGHT {
@@ -2621,12 +2579,8 @@ mod tests {
                     assert_eq!(px[..3], colour(key).unwrap());
                 }
             }
-            // Its flash is the same shape, all white.
-            let flash = picture(design, Shown::Flash);
-            let (whole, flash) = (rgba.as_chunks::<4>().0, flash.as_chunks::<4>().0);
-            for (px, lit) in whole.iter().zip(flash) {
-                assert_eq!(*lit, if px[3] == 0 { [0; 4] } else { [0xff; 4] });
-            }
+            // Its ribbon's colour is told to what opens it.
+            assert_eq!(Some(super::ribbon(design)), colour(ribbon));
         }
         // No two are alike: not in what they are wrapped in (a good part
         // of the pixels of any two differ, and no two have both the same
@@ -2656,41 +2610,12 @@ mod tests {
             assert!(art::PALETTE[..index].iter().all(|(other, _)| other != key));
             assert!((0..DESIGNS).any(|design| count(design, &|c| c == *key) > 0));
         }
-        // The sparkle: frames of the right size, in white and the
-        // ribbon's colour, that spread, and never reach below the edge
-        // the present stood on (its picture ends there).
-        assert_eq!(art::BURSTS.len(), 4);
-        let mut widest = 0;
-        for (index, frame) in art::BURSTS.iter().enumerate() {
-            assert_eq!(frame.len(), HEIGHT);
-            for row in frame {
-                assert_eq!(row.len(), WIDTH, "sparkle {index}");
-                assert!(row.chars().all(|c| matches!(c, '.' | 'w' | 't')), "{row}");
-            }
-            let lit = |x: &usize| frame.iter().any(|row| row.as_bytes()[*x] != b'.');
-            let columns: Vec<usize> = (0..WIDTH).filter(lit).collect();
-            let wide = columns.last().unwrap() - columns[0];
-            assert!(wide >= widest, "sparkle {index}");
-            widest = wide;
-        }
-        for design in 0..DESIGNS {
-            let tint = colour(art::RIBBONS[design]).unwrap();
-            let rgba = picture(design, Shown::Burst(1));
-            let pixels = rgba.as_chunks::<4>().0;
-            let tinted = pixels.iter().filter(|px| px[..3] == tint && px[3] != 0);
-            assert_eq!(tinted.count(), 10, "present {design}");
-            let known = |px: &[u8; 4]| px[3] == 0 || px[..3] == tint || px[..3] == [0xff; 3];
-            assert!(pixels.iter().all(known));
-        }
-        // For looking at the art: every present whole, as a flash, and
-        // with each frame of its sparkle, as a picture (a PPM file) at
-        // the path given.
+        // For looking at the art: every present, as a picture (a PPM
+        // file) at the path given. (How they open is drawn by
+        // `gift::opening`, which has pictures of its own.)
         if let Some(path) = std::env::var_os("HEXCODE_PRESENT_SHEET") {
             const ZOOM: usize = 8;
-            let shown: Vec<Shown> = [Shown::Whole, Shown::Flash]
-                .into_iter()
-                .chain((0..art::BURSTS.len()).map(Shown::Burst))
-                .collect();
+            let shown = [Shown::Whole];
             let cell = ((WIDTH + 2) * ZOOM, (HEIGHT + 2) * ZOOM);
             let (wide, high) = (DESIGNS * cell.0, shown.len() * cell.1);
             let mut sheet = vec![[0x12u8, 0x14, 0x1a]; wide * high];
@@ -2779,10 +2704,8 @@ mod tests {
             .look(now, clock(now), &ground, Some(PIXEL), 2.0)
             .unwrap();
         assert!(present.open(now, &look, None));
-        let line = says(&present, 0.0, None);
-        let starts = line.starts_with("present: opening design=6 ");
-        assert!(starts && line.ends_with(" flash"), "{line}");
+        // (Where it is opening is told of by what opens it.)
         let line = says(&present, 0.2, None);
-        assert!(line.ends_with(" sparkle=1"), "{line}");
+        assert_eq!(line, "present: opening design=6 on=session 1 for 0.2s");
     }
 }

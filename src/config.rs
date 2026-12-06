@@ -12,6 +12,8 @@ use crate::{
     remote::Machine,
 };
 
+pub mod achievements;
+
 /// A piece of text that can be typed into any session on request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prompt {
@@ -308,6 +310,9 @@ pub enum Change {
     RemoteClipboard(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
+    /// Something has been had once more (a gift has come out of a
+    /// present), at a moment in seconds since 1970 (see `achievements`).
+    Opened { number: u64, at: u64 },
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -396,6 +401,9 @@ pub struct Config {
     /// What opens a file whose path is clicked in a terminal: an editor's
     /// name, or a command. Not given, it is the system's text editor.
     pub editor: Option<String>,
+    /// What has been had: for now, the gifts that have come out of
+    /// presents (see `achievements`).
+    pub achievements: achievements::Achievements,
 }
 
 /// The font sizes there is any sense in, in points. (The largest is far
@@ -487,6 +495,7 @@ impl Default for Config {
             font: None,
             font_size: None,
             editor: None,
+            achievements: achievements::Achievements::default(),
         }
     }
 }
@@ -587,6 +596,7 @@ impl Config {
             editor: text(value, "editor")
                 .map(|editor| editor.trim().to_owned())
                 .filter(|editor| !editor.is_empty()),
+            achievements: achievements::Achievements::from_json(value.get("achievements")),
         }
     }
 
@@ -722,6 +732,9 @@ impl Config {
                     self.same_plan.push(machine.clone());
                 }
             }
+            Change::Opened { number, at } => {
+                self.achievements.had(*number, *at);
+            }
         }
     }
 
@@ -854,6 +867,9 @@ impl Config {
                     }
                 }
             }),
+            Change::Opened { number, at } => edit_document(path, |document, _| {
+                achievements::write(document, *number, *at)
+            }),
         }
     }
 }
@@ -871,6 +887,9 @@ fn edit_document(path: &Path, change: impl FnOnce(&mut Value, &str) -> Result<()
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
+    // Another copy of the app open at once changes it before or after,
+    // not in between, so that neither loses what the other wrote.
+    let _turn = achievements::Lock::take(path);
     let mut document = match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
             Ok(value) if value.is_object() => value,

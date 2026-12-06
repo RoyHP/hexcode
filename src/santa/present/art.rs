@@ -1,7 +1,6 @@
 //! The presents' pictures, drawn as rows of characters in the manner of
 //! the sleigh's, and at its size: each is one that could have come off the
-//! pile behind the driver. There are six, no two wrapped alike, and the
-//! sparkle one opens with.
+//! pile behind the driver. There are six, no two wrapped alike.
 
 /// How many presents there are to tell apart.
 pub const DESIGNS: usize = 6;
@@ -9,16 +8,12 @@ pub const DESIGNS: usize = 6;
 /// stands on the bottom row of them.
 pub const BOX_WIDTH: usize = 12;
 pub const BOX_HEIGHT: usize = 8;
-/// The room its picture has, which is the sparkle's: the present's own
-/// stands in the middle of it, at the bottom.
+/// The room its picture has: the present's own stands in the middle of
+/// it, at the bottom.
 pub const WIDTH: usize = 20;
 pub const HEIGHT: usize = 10;
 /// Where a present's room starts in its picture.
 pub const INSET: (usize, usize) = ((WIDTH - BOX_WIDTH) / 2, HEIGHT - BOX_HEIGHT);
-/// How long the flash is shown that a present opens with, and each frame
-/// of the sparkle after it, in milliseconds.
-pub const FLASH_MS: u64 = 70;
-pub const BURST_MS: u64 = 90;
 
 /// What each character means. '.' is always see-through and is not
 /// listed. The colours are the sleigh's, with a shade for each wrapping
@@ -117,63 +112,6 @@ pub const PRESENTS: [Wrapped; DESIGNS] = [
     ],
 ];
 
-/// The colour of each one's ribbon, which its sparkle takes: no two the
-/// same.
+/// The colour of each one's ribbon, which the burst it opens with takes:
+/// no two the same.
 pub const RIBBONS: [char; DESIGNS] = ['y', 'r', 'h', 'q', 'B', 'G'];
-
-/// One frame of the sparkle: HEIGHT rows of exactly WIDTH characters. 'w'
-/// is white and 't' the colour of the ribbon of the present that opened.
-pub type Burst = [&'static str; HEIGHT];
-
-/// The sparkle: sparks that fly out from where the present stood, and
-/// thin. None of them goes below the edge it stood on.
-pub const BURSTS: &[Burst] = &[
-    [
-        "....................",
-        "....................",
-        "....................",
-        ".........ww.........",
-        "......t..ww..t......",
-        ".......wwwwww.......",
-        "......t..ww..t......",
-        ".........ww.........",
-        "....................",
-        "....................",
-    ],
-    [
-        "....................",
-        ".........tt.........",
-        ".....w........w.....",
-        "....................",
-        "...t....w..w....t...",
-        "..tt............tt..",
-        "...t....w..w....t...",
-        "....................",
-        ".....w........w.....",
-        "....................",
-    ],
-    [
-        ".........t..........",
-        "...w............w...",
-        "....................",
-        ".t................t.",
-        "....................",
-        "t.......t..t.......t",
-        "....................",
-        ".t................t.",
-        "...w............w...",
-        "....................",
-    ],
-    [
-        "....................",
-        ".w................w.",
-        "....................",
-        "....................",
-        "t..................t",
-        "....................",
-        "....................",
-        "....................",
-        "..t..............t..",
-        "....................",
-    ],
-];
