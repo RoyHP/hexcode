@@ -104,16 +104,6 @@ that.
   says a short line. In the settings you can pick its other look, a
   small German Shepherd called Cosmo with things of its own to say, or
   turn it off.
-- **A little winter.** From November to January a few pixel flakes fall
-  behind your sessions, now lighter and now heavier, with a snowstorm
-  every half hour or so, and some of it settles, deep after a storm, until
-  a small plow comes by;
-  a string of lights hangs along the top if you switch it on; the pet wears a red hat, as
-  does the app's icon in the Dock; once or twice an hour something flies
-  across the window, and may leave something behind to click; and now and
-  then something small comes by. None of it ever covers what you are
-  reading for long; "Winter theme" in the settings turns it all off, and
-  the lights and the icon's hat each have a switch of their own.
 - **Saved prompts.** Keep the prompts you type often and drop one into any
   session. Eight come with the app to start from (interview me first,
   find the root cause, step back, show the evidence it works, have a
