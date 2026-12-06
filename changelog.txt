@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.10.1 (2026-12-06)
+  - New: a past conversation can be resumed straight from the new-session panel. The Conversation row's third value is now "pick one" (it was "choose from list", which opened Claude Code's own list once the session had started; /resume inside a session is unchanged). It lists the chosen folder's past conversations under the row, on this Mac or another machine, the newest first, five at a time: each with its name, the worktree it ran in if any, "open" if a session has it open, and how long ago it was used. The newest one not open is marked for you; Space or a click marks another, the arrows and the mouse wheel move through the list, typing there narrows it down, and Tab leaves it. "Resume session" then resumes it with the options chosen in the panel (model, effort, auto-compact, permission mode, remote control, skipping permission prompts), where it ran; "Go to session" shows the session that already has it open. A new worktree is never made for a conversation resumed. Which conversation was picked is not remembered.
+  - Changed: "continue last" in the new-session panel goes to the session that already has the folder's most recent conversation open, on this Mac, instead of opening it a second time (unless a new worktree is asked for).
+
 0.9.6 (2026-12-06)
   - New: Settings… in the HexCode menu in the menu bar, under About HexCode, with ⌘, beside it. It brings the window forward with the settings open, also when the window is put away in the Dock. Cmd+, in the window does what it did before.
   - Changed, in the winter theme: the arctic fox and the snowball now come in snowstorms, while the storm's deep bank lies along the bottom and before the plow clears it. The fox comes in three storms in four (about once an hour) and dives into the bank itself up to its hind legs. The snowball comes in about half of them (about once in an hour and a half), always after the fox when a storm has both, and only where a proper layer of snow lies.
