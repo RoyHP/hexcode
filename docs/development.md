@@ -457,13 +457,30 @@ that was, and from nothing else. The carol singers are three figures and
 what goes with them: the light of the lantern, drawn behind the one who
 carries it, and the notes, each a figure with how far it has risen and how
 much of it still shows. They stop about the middle of the window, or as
-near it as is clear of the "prompts" tag (lantern light and all), sing for
-a little over four seconds, and are gone within twenty however wide the
-window. A note rises from its singer's hat through the room under the
+near it as is clear of the "prompts" tag, the snowman and (in a small
+window, where it comes down to the bottom) the button below the stack,
+lantern light and all; where nothing is clear, they walk on through. They
+sing for a little over four seconds, and are gone within twenty however
+wide the window. A note rises from its singer's hat through the room under the
 window's last row of text and fades out over that row; it goes no higher.
 `runner:carols[:SEED]` sets them out at once, `runner:at:FRACTION` keeps
 them where they are for a picture, and `dump` has them in its `runner:`
 line, with how many notes are in the air.
+
+The snowman in the bottom right corner (`src/snow/snowman.rs`, its pictures
+in `src/snow/snowman/art.rs`, the window's side of it in
+`src/workspace/snowman.rs`) takes no turn: it stands there, as the drift
+lies, and is worked out from the same seed and clock, so `snow:at:SECONDS`
+moves it too. `snowman:mound`, `ball`, `two`, `head`, `coal`, `carrot`,
+`arms` and `scarf` have it built that far whatever the weather (`:hat`
+after one with a head, with its hat; `snowman:finished` is all of it),
+`snowman:slumped`, `tilted` and `heap` have it melted that far,
+`snowman:none` has nothing of it and `snowman:auto` leaves it to the
+weather again; a look asked for where there can be none is an error.
+`dump` has a `snowman:` line: what it is, its place or why it has none (the
+strip under the windows is too low for it), how much snow is in it and how
+much lies, and what the last frame drew (none, where something of the
+window was in its place: such a frame is drawn without it).
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
 into the find bar (`find:` alone closes the bar), and `key:` steps drive

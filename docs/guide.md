@@ -1135,7 +1135,11 @@ of the full-size windows and along the bottom of the app's window, under the ses
 that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
 that piles up behind its title row, where each piece of text gets a dark plate under it for as long as snow is behind it. It melts over some minutes. It is never
 over a terminal, nor over anything that is read or clicked. After a storm a small plow drives slowly along the bottom, once,
-and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Once or twice an hour in those months, while
+and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). In the bottom
+right corner, under the windows, a small snowman builds itself as it snows, over the first hour and a half or so: a mound, a ball, a
+second on it, a head, then coal for eyes and buttons, a carrot, two sticks for arms and a scarf, and a hat from the first storm that
+finds it with a head. A storm's bank snows it in a little until the plow has been, and when the fall has been light for a while it
+melts away and begins again (where the strip under the windows is too low for it, there is none). Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
