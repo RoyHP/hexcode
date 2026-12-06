@@ -4,7 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
-0.9.3 (2026-12-06)
+0.9.3 (2026-12-05)
+  - New, in the winter theme: a present opened now opens properly. It shakes, its lid and bow fly off, something bursts out of it, and out comes a gift, one of forty-three (some of them for a dog, more often with Cosmo for a pet). Its name comes up under it and the pet says what it is. It stays for about seven seconds, over whatever is under it, and then goes; a click on it sends it away sooner.
+  - New, in the winter theme: Cosmo, given a toy for a dog, is beside himself with it for as long as it is there.
+  - New: the settings have a second page, Achievements: every Christmas gift opened, with the day it first came out and how many times, and a question mark for each still to come. The first time a gift comes out, its name says "NEW". What you have is kept in the settings file, under "achievements".
   - Changed, in the winter theme: the visitors take turns. Only one of them is in the window at a time (the sleigh, the plow, the bird flying in, the elf, the reindeer, the penguins, the gingerbread man and the dog), and after it has gone half a minute to a minute passes before the next. One whose time comes meanwhile is no longer lost or moved to another time: it waits, and comes when it is its turn, the sleigh first, then the plow, then the rest in the order their times came. So one may come a minute or so after its time, now and then as much as three minutes, and the reindeer and the penguins are 30 to 50 and 45 to 60 minutes apart to within a couple of minutes. A bird that has landed holds nothing up while it sits, and a present still lies its ten minutes. On Christmas Eve the sleigh still comes every five minutes, and the others between its flights.
   - Changed, in the winter theme: the plow drives at half the speed, and takes eighteen seconds to cross where it took nine.
   - Changed, in the winter theme: the elf stays a little longer: four to five seconds, or about six when he waves, where it was three to four and about five. He holds still for a second where it was half of one, and waves a little more slowly.
