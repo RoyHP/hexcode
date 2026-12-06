@@ -1161,7 +1161,7 @@ from five in the evening until seven in the morning by the Mac's clock, about on
 glides in without a sound, sits on a session's window for half a minute to a minute and glides off again. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
 half), each at a chance time, and one hour in two a gingerbread man chased by the dog. Every 30 to 90 minutes
-three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. None of
+three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. Every 30 to 90 minutes an arctic fox trots in, stops to listen to the snow with its head cocked, leaps and dives into it nose first, comes out shaking it off and trots on (where no snow lies it only listens). Every 30 to 90 minutes, when snow lies along the bottom, a small snowball rolls across, growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
 them takes a click (a click goes to what is under it). All of these take turns, with one another, with what flies
 across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
 the next. One that falls due meanwhile is not lost: it waits for its turn (what flies across goes first, then the plow,
