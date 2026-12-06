@@ -38,7 +38,7 @@ const LISTED: usize = 300;
 /// A title is one line of a list.
 const TITLE: usize = 160;
 /// Where Claude Code keeps the worktrees it makes, inside a project.
-const WORKTREES: &str = "/.claude/worktrees/";
+pub(crate) const WORKTREES: &str = "/.claude/worktrees/";
 
 /// A directory Claude Code has conversations for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -425,6 +425,23 @@ fn conversations_in(folders: &Path, project: &str) -> Vec<Conversation> {
         .collect()
 }
 
+/// The conversation last written to in exactly this directory (not in
+/// its worktrees): what `--continue` would take up there. Known from the
+/// files alone, so no transcript is opened.
+pub fn newest(dir: &str) -> Option<String> {
+    let (_, folders) = dirs::claude_paths()?;
+    newest_in(&folders, dir)
+}
+
+fn newest_in(folders: &Path, dir: &str) -> Option<String> {
+    let dir = expand_path(dir);
+    let folder = folders.join(folder_name(dir.to_str()?));
+    transcripts(&folder)
+        .into_iter()
+        .max_by(|a, b| a.2.cmp(&b.2).then_with(|| b.0.cmp(&a.0)))
+        .map(|(id, ..)| id)
+}
+
 /// A project's conversations, most recent first, with what is said of
 /// each (see [`Described`]).
 pub fn described(project: &str) -> Vec<Described> {
@@ -581,7 +598,9 @@ pub fn conversations_from_json(text: &[u8]) -> Option<Vec<Conversation>> {
                     title: one_line(text("title")?)?,
                     modified: c.get("modified")?.as_u64()?,
                     dir: text("dir")?.to_owned(),
-                    worktree: text("worktree").map(str::to_owned),
+                    // Shown beside the title, so made one plain line as
+                    // the title is (and none at all if nothing is left).
+                    worktree: text("worktree").and_then(one_line),
                 })
             })
             .collect(),
@@ -914,6 +933,19 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_named_by_another_machine_is_made_one_plain_line() {
+        let said = json!({ "conversations": [
+            { "id": "a", "title": "t", "modified": 1, "dir": "~", "worktree": "q\u{1b}[2J\nnew\tline" },
+            { "id": "b", "title": "t", "modified": 1, "dir": "~", "worktree": "\u{7}\n" },
+            { "id": "c", "title": "t", "modified": 1, "dir": "~", "worktree": "x".repeat(400) },
+        ]});
+        let list = conversations_from_json(said.to_string().as_bytes()).unwrap();
+        let trees: Vec<Option<&str>> = list.iter().map(|c| c.worktree.as_deref()).collect();
+        assert_eq!(trees[..2], [Some("q[2J new line"), None]);
+        assert_eq!(trees[2].map(|tree| tree.chars().count()), Some(TITLE));
+    }
+
+    #[test]
     fn projects_are_found_from_what_is_remembered_or_from_the_transcripts() {
         let scratch = Scratch::new("projects");
         let config = scratch.0.join("claude.json");
@@ -967,6 +999,25 @@ mod tests {
         assert_eq!(worktree_of("/w/app"), None);
         assert!(valid_id("0a1b-2c_3"));
         assert!(!valid_id("-r") && !valid_id("") && !valid_id("a b"));
+    }
+
+    #[test]
+    fn the_newest_conversation_of_a_folder_is_known_from_its_files_alone() {
+        let scratch = Scratch::new("newest");
+        let project = "/w/storefront";
+        let old = scratch.transcript(project, "older", &[user(project, "a")]);
+        let new = scratch.transcript(project, "newer", &["{not json".to_owned()]);
+        let tree = format!("{project}/.claude/worktrees/queue");
+        let newest_of_all = scratch.transcript(&tree, "in-tree", &[user(&tree, "b")]);
+        set_modified(&old, 100);
+        set_modified(&new, 200);
+        set_modified(&newest_of_all, 300);
+        // Not one in a worktree of it, and nothing opened to say so.
+        assert_eq!(
+            newest_in(&scratch.folders(), project).as_deref(),
+            Some("newer")
+        );
+        assert_eq!(newest_in(&scratch.folders(), "/w/other"), None);
     }
 
     #[test]

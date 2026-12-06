@@ -2221,6 +2221,9 @@ pub struct Workspace {
     backdrop: TileGpu,
     /// Directory listings arriving from other machines.
     listings: (mpsc::Sender<ListingReply>, mpsc::Receiver<ListingReply>),
+    /// Past conversations of a folder, as the new-session panel asked for
+    /// them: its own, apart from the browser's.
+    past: (mpsc::Sender<PastReply>, mpsc::Receiver<PastReply>),
     /// Files dropped on sessions on other machines, once they are there.
     drops: (mpsc::Sender<DropReply>, mpsc::Receiver<DropReply>),
     /// The thread that copies dropped files, once there has been one.
@@ -2256,6 +2259,20 @@ type HistoryReply = (browser::Query, Result<browser::Reply, String>);
 
 /// A machine's answer to being asked for its directories.
 type ListingReply = (Machine, Result<Listing, String>);
+
+/// The time now, in seconds since the epoch: what "how long ago" is
+/// said against.
+fn now_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// A folder's past conversations, read for the new-session panel.
+type PastReply = (
+    launcher::PastRequest,
+    Result<Vec<history::Conversation>, String>,
+);
 
 /// What a machine answered for the machines view.
 enum FleetReply {
@@ -3429,6 +3446,7 @@ impl Workspace {
             launcher_dirty: false,
             backdrop,
             listings: mpsc::channel(),
+            past: mpsc::channel(),
             drops: mpsc::channel(),
             uploads: None,
             file_pending: None,
@@ -4381,6 +4399,20 @@ impl Workspace {
                 panel.set_listing(&machine, result);
                 self.launcher_dirty = true;
                 changed = true;
+                self.ask_past();
+            }
+        }
+        while let Ok((request, found)) = self.past.1.try_recv() {
+            let open = self.open_conversations();
+            if let Some(panel) = &mut self.launcher
+                && panel.set_conversations(&request, found, open, now_seconds())
+            {
+                self.launcher_dirty = true;
+                changed = true;
+                // The panel has grown, or says something else, under the
+                // pointer.
+                let at = self.launcher_cell(self.mouse);
+                self.panel_hover(at);
             }
         }
         if let Some(updater) = &mut self.updater {
@@ -8486,15 +8518,8 @@ impl Workspace {
                 machines.push(machine.clone());
             }
         }
-        let open = self
-            .slots
-            .iter()
-            .filter(|slot| !slot.exited)
-            .filter_map(|slot| Some((slot.machine().cloned(), slot.claude_session.clone()?)))
-            .collect();
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let open = self.open_conversations();
+        let now = now_seconds();
         let query = match project {
             Some(project) => browser::Query {
                 machine: project.machine,
@@ -8842,6 +8867,7 @@ impl Workspace {
                 .map_or(launcher::Action::None, |l| l.key(input));
             self.launcher_dirty = true;
             self.apply_launcher(action);
+            self.ask_past();
         }
         KeyOutcome::Handled
     }
@@ -9053,6 +9079,7 @@ impl Workspace {
         if let Some(panel) = &mut self.launcher {
             panel.text(text);
             self.launcher_dirty = true;
+            self.ask_past();
             return;
         }
         if self.find_typed(text) {
@@ -9098,6 +9125,7 @@ impl Workspace {
             if let (Some(panel), Some(dir)) = (&mut self.launcher, dir) {
                 panel.dropped(&display_path(&dir));
                 self.launcher_dirty = true;
+                self.ask_past();
             }
             return;
         }
@@ -9264,8 +9292,9 @@ impl Workspace {
         }
         if let Some(panel) = &mut self.launcher {
             // Only a path makes sense here; take the first line.
-            panel.text(text.lines().next().unwrap_or(""));
+            panel.paste(text.lines().next().unwrap_or(""));
             self.launcher_dirty = true;
+            self.ask_past();
             return;
         }
         // Something to look for: the bar takes one line of it.
@@ -10280,6 +10309,7 @@ impl Workspace {
                 };
                 self.launcher_dirty = true;
                 self.apply_launcher(action);
+                self.ask_past();
             }
             return;
         }
@@ -11140,6 +11170,7 @@ impl Workspace {
                 .collect();
         }
         let choices = self.choices();
+        let open = self.open_conversations();
         self.prompts = None;
         self.settings = None;
         self.browser = None;
@@ -11151,7 +11182,8 @@ impl Workspace {
                 current.as_deref(),
                 choices,
             )
-            .with_favorites(self.options.config.favorites.clone()),
+            .with_favorites(self.options.config.favorites.clone())
+            .with_open(open, now_seconds()),
         );
         if let (Some(problem), Some(panel)) = (problem, &mut self.launcher) {
             panel.set_note(problem, true);
@@ -11188,6 +11220,61 @@ impl Workspace {
         });
     }
 
+    /// Conversations open in a live session now, by machine and id.
+    fn open_conversations(&self) -> Vec<(Option<Machine>, String)> {
+        self.slots
+            .iter()
+            .filter(|slot| !slot.exited)
+            .filter_map(|slot| Some((slot.machine().cloned(), slot.claude_session.clone()?)))
+            .collect()
+    }
+
+    /// Read the past conversations the new-session panel wants, if it
+    /// wants any, off to one side as the browser's are read: a transcript
+    /// folder can be large, and another machine slow to answer. The
+    /// answer comes back through `pump`.
+    fn ask_past(&mut self) {
+        // (A machine the panel went to without asking for its folders, as
+        // a start on a favorite there does when it keeps the panel open
+        // to pick a conversation: they are asked for now.)
+        if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
+            self.load_listing(machine);
+        }
+        let Some(request) = self
+            .launcher
+            .as_mut()
+            .and_then(Launcher::pending_conversations)
+        else {
+            return;
+        };
+        let ssh = self.options.ssh.clone();
+        let reply = self.past.0.clone();
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            let found = match &request.key.machine {
+                None => Ok(history::conversations(&request.key.dir)),
+                Some(machine) => remote::list_conversations(&ssh, &machine.host, &request.key.dir)
+                    .map_err(|e| format!("{e:#}")),
+            };
+            if reply.send((request, found)).is_ok() {
+                waker();
+            }
+        });
+    }
+
+    /// The session that has a conversation open now, if one has: a live
+    /// one, on the same machine.
+    fn having_open(&self, machine: Option<&Machine>, id: &str) -> Option<SessionId> {
+        self.slots
+            .iter()
+            .find(|slot| {
+                !slot.exited
+                    && slot.machine() == machine
+                    && slot.claude_session.as_deref() == Some(id)
+            })
+            .map(|slot| slot.session.id)
+    }
+
     fn apply_launcher(&mut self, action: launcher::Action) {
         match action {
             launcher::Action::None => {}
@@ -11214,11 +11301,41 @@ impl Workspace {
                 self.machine_saved(saved);
             }
             launcher::Action::Start(launch) => {
+                let continuing = self
+                    .launcher
+                    .as_ref()
+                    .is_some_and(|panel| panel.choices.joins_last());
                 if let (Some(file), Some(panel)) = (self.choices_file(), &self.launcher) {
                     panel.choices.save(&file);
                 }
                 self.launcher = None;
+                // The last conversation of a folder on this Mac is open in
+                // a session already: that session, not a second copy.
+                if continuing
+                    && let Launch::Claude { cwd: Some(cwd), .. } = &launch
+                    && let Some(id) = cwd.to_str().and_then(history::newest)
+                    && let Some(open) = self.having_open(None, &id)
+                {
+                    self.activate(open);
+                    return;
+                }
                 if let Err(e) = self.spawn(launch) {
+                    log::error!("could not start session: {e:#}");
+                }
+            }
+            // Whether the conversation is open is decided now, whatever
+            // the panel last heard: a session may have closed since, or
+            // opened it.
+            launcher::Action::Resume(past) | launcher::Action::Jump(past) => {
+                if let (Some(file), Some(panel)) = (self.choices_file(), &self.launcher) {
+                    panel.choices.save(&file);
+                }
+                self.launcher = None;
+                if let Some(open) = self.having_open(past.machine.as_ref(), &past.id) {
+                    self.activate(open);
+                } else if let Err(e) =
+                    self.resume_conversation(past.machine, past.dir, past.id, past.title, past.args)
+                {
                     log::error!("could not start session: {e:#}");
                 }
             }
@@ -11378,6 +11495,18 @@ impl Workspace {
             if rows != 0.0 && panel.scroll(rows as i32) {
                 self.launcher_dirty = true;
                 // Another row is under the pointer now.
+                let at = self.launcher_cell(self.mouse);
+                self.panel_hover(at);
+            }
+            return;
+        }
+        if let Some(panel) = &mut self.launcher {
+            // The past conversations listed in it scroll, a row at a time.
+            self.scroll_accum += pixels;
+            let rows = (self.scroll_accum / self.layout.grid.cell_h as f32).trunc();
+            self.scroll_accum -= rows * self.layout.grid.cell_h as f32;
+            if rows != 0.0 && panel.scroll(rows as i32) {
+                self.launcher_dirty = true;
                 let at = self.launcher_cell(self.mouse);
                 self.panel_hover(at);
             }
@@ -11840,7 +11969,9 @@ impl Workspace {
                 });
                 format!("frame: animating={} wake={wake}", info.animating)
             }))
-            .chain(self.launcher.is_some().then(|| "new-session panel: open".to_owned()))
+            .chain(self.launcher.iter().flat_map(|panel| {
+                std::iter::once("new-session panel: open".to_owned()).chain(panel.describe())
+            }))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
             .chain(self.settings.is_some().then(|| "settings: open".to_owned()))
             .chain(self.browser.iter().flat_map(|panel| {

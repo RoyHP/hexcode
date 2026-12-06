@@ -436,6 +436,27 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   begin with. Choices are remembered in
   `~/.config/hexcode/launcher.json`, and sessions opened without the panel
   (at launch, or with Cmd+Shift+N) use them too.
+- **Conversation** is one of those options and has three values. "new" is
+  a new conversation. "continue last" takes up the folder's most recent
+  one (on this Mac, if a session already has that one open, you are taken
+  to that session instead). "pick one" lists the folder's past
+  conversations under the row, the newest first, five at a time: each with
+  its name, the worktree it ran in if any, "open" if a session has it open
+  now, and how long ago it was last used. The list is read once the folder
+  is chosen (not while you are still typing it), and on another machine
+  that machine is asked for it. The newest one that is not open is marked
+  for you; Space or a click marks another, the arrows and the mouse wheel
+  move through the list, typing there narrows it down, and Tab leaves it.
+  The button then says "Resume session" and resumes the marked
+  conversation with the options chosen in the panel (a new worktree is not
+  among them: a conversation is resumed where it ran), or "Go to session"
+  if it is open already. Enter on a conversation resumes that one. While
+  the row says "pick one" nothing new is started by accident: Enter on
+  another folder shows that folder's conversations (the button then says
+  "Show conversations"). A folder with none starts a new conversation as
+  usual; on another machine, where a folder written another way may just
+  not be found, Enter asks once more first. Which conversation was picked is not
+  remembered: the panel opens on "new".
 
 Starting the app brings back the sessions of the last run. From a terminal,
 `hexcode [DIR]...` also opens one Claude Code session per directory given. With neither, no session is started unasked: the
