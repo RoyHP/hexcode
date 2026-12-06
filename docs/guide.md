@@ -1070,7 +1070,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "notify": true,
   "remote_clipboard": true,
   "snow": true,
-  "lights": false,
+  "lights": true,
   "dock_hat": true,
   "pet": true,
   "shepherd": false,
@@ -1138,19 +1138,24 @@ over a terminal, nor over anything that is read or clicked. After a storm a smal
 and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
-three it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
-may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. In the same
-months, with the winter theme on and "Lights" switched on in the settings (they are off until you ask for them), a strand of small coloured lights hangs along the very top of the window wherever there
+two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
+may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. Up to three can be
+there at once, each clear of the others. In the same
+months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
-few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. None of
-them takes a click (a click goes to what is under it), they keep out of one another's way, and one that falls due
+few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. Along the
+bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
+half), each at a chance time, and one hour in two a gingerbread man chased by the dog. None of
+them takes a click (a click goes to what is under it), they keep out of one another's way and the way of what flies
+across (one due too near is moved, a few minutes on the whole, so now and then the time from one to the next is
+outside those, rarely by as much as a quarter of an hour), and one that falls due
 while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
 over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. On 24
 December what flies across comes every five minutes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
-two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, off to begin with) hangs the
+two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
 strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
