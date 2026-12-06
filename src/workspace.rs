@@ -19,6 +19,7 @@ mod drift;
 mod eve;
 mod popout;
 mod runners;
+mod snowman;
 mod strand;
 mod turns;
 mod unwrapping;
@@ -2130,6 +2131,8 @@ pub struct Workspace {
     perches: visits::Perches,
     /// What crosses the bottom of the window now and then.
     runners: runners::Visitors,
+    /// The snowman that builds itself in the bottom right corner.
+    snowman: snowman::Standing,
     /// Whose turn it is among the winter's visitors: see `turns`.
     turns: turns::Queue,
     /// The small pixel creature above the stack, while it is turned on.
@@ -3380,6 +3383,7 @@ impl Workspace {
             strand: Default::default(),
             perches: Default::default(),
             runners,
+            snowman: Default::default(),
             turns: Default::default(),
             pet: None,
             hover: Hover::None,
@@ -6732,7 +6736,8 @@ impl Workspace {
     /// or anything else.
     fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
         self.gift.surveys.set(self.gift.surveys.get() + 1);
-        self.window_ground(tiles)
+        // (And clear of the snowman's corner.)
+        self.window_ground(tiles).clear_of(self.snowman_block())
     }
 
     /// The window as `present_survey` finds it, for whatever else needs to
@@ -7287,6 +7292,7 @@ impl Workspace {
         if let Some(at) = self.tend_drift(now) {
             sooner(at);
         }
+        self.tend_snowman();
         self.tend_lights();
         heed_sleigh(self.tend_perch(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_runners(now), &mut animating, &mut sooner);
@@ -7760,6 +7766,7 @@ impl Workspace {
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
         let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
+        let settled = self.snowman_among(settled, &tiles);
         let settled = [settled, self.runner_tiles(now)].concat();
         // (Presents at rest are in their own layer, over what has settled:
         // the first is that layer, and any more come straight after it.)
@@ -11793,6 +11800,8 @@ impl Workspace {
             .chain(std::iter::once(self.describe_perch()))
             // What crosses the bottom now and then.
             .chain(std::iter::once(self.describe_runners()))
+            // The snowman in the corner: what there is of it, and where.
+            .chain(std::iter::once(self.describe_snowman()))
             .chain(std::iter::once(self.describe_turns()))
             .chain(self.describe_usage())
             .chain(self.pointer_link().map(|link| {

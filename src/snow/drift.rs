@@ -42,7 +42,7 @@ use super::{Clock, HEAVY, Patch, chance, ease, pixel};
 pub const BANK: usize = 24;
 /// How long what has fallen takes to melt, in seconds of an ordinary fall:
 /// after this long, a little over a third of it is left.
-const MELT: f64 = 240.0;
+pub const MELT: f64 = 240.0;
 /// How far back what fell still counts: by then next to none of it is
 /// left. A drift cleared longer ago than this is as if it never had been.
 pub const BACK: f64 = 6.0 * MELT;

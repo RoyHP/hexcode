@@ -819,6 +819,14 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     println!("{line}");
                 }
             }
+            // snowman:mound|ball|two|head|coal|carrot|arms|scarf has the
+            // snowman in the corner built that far, whatever the weather
+            // (`:hat` after one with a head, with its hat; snowman:finished
+            // is the scarf and the hat); snowman:slumped|tilted|heap has it
+            // melted that far; snowman:none has nothing of it, and
+            // snowman:auto leaves it to the weather again. Where there can
+            // be none, a look asked for is an error.
+            "snowman" => workspace.snowman_command(arg)?,
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
             // due now, as its timetable would have it: it sets out when
             // it is its turn, at once if nothing is on and no pause runs

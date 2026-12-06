@@ -31,6 +31,7 @@
 
 pub mod drift;
 pub mod plow;
+pub mod snowman;
 
 use std::time::{Duration, Instant};
 

@@ -335,6 +335,17 @@ impl Settling {
         &self.plow
     }
 
+    /// Where among what `Workspace::settled_over` gave the bank along the
+    /// bottom ends: what stands on the bottom in front of the bank goes
+    /// there, under all that comes after it (what the bank passes behind,
+    /// the plow). At the start, where no bank is drawn.
+    pub(super) fn after_the_bank(&self, settled: &[(&TileGpu, TileParams)]) -> usize {
+        let bank = self.bottom.as_ref().and_then(|stretch| {
+            (settled.iter()).position(|(tile, _)| std::ptr::eq(*tile, &stretch.sprite))
+        });
+        bank.map_or(0, |at| at + 1)
+    }
+
     /// How far across the window the plow has cleared the bottom, of a
     /// window so many pixels wide.
     fn reach(&self, width: u32) -> f32 {
@@ -364,7 +375,7 @@ fn plow_stopped(season: bool, snow: bool, seen: bool) -> Option<&'static str> {
 /// what the settled snow keeps out of the way of. None if nothing of it
 /// is drawn. (Of a window on its way in or out, set back from the
 /// screen, it is all that the window covers.)
-fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
+pub(super) fn stands(viewport: (u32, u32), p: &TileParams) -> Option<snow::Patch> {
     if p.opacity <= 0.0 {
         return None;
     }

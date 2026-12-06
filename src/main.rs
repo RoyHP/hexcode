@@ -172,6 +172,12 @@ Testing (no window):
                        bird sends it off) |
                        runner:reindeer|penguins|chase|carols[:SEED] |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
+                       snowman:mound|ball|two |
+                       snowman:head|coal|carrot|arms|scarf[:hat] |
+                       snowman:finished | snowman:slumped|tilted|heap[:hat] |
+                       snowman:none | snowman:auto (the snowman in the
+                       corner, built or melted that far whatever the
+                       weather; auto leaves it to the weather again) |
                        turn:due:sleigh|plow|bird|elf|reindeer|penguins|chase|
                        carols[:SEED] (one falls due now and comes when it
                        is its turn:
