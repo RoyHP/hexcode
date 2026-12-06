@@ -6,6 +6,8 @@ refuses to release a version that has none.
 
 0.9.4 (2026-12-06)
   - New, in the winter theme: carol singers. Every 30 to 90 minutes, a chance time each time, three small figures in hats and scarves, the first with a lantern on a staff, walk in along the bottom of the window, stop about the middle, turn and sing for a few seconds (their notes float up and fade, and the pet, if it is awake, joins in), and walk on and out at the other side: about seventeen seconds in all in a window of ordinary width, less in a narrow one and never more than twenty. The notes rise over the bottom row of the session they stand under, for those few seconds, and no higher. They take turns with the other visitors, as those do with one another.
+  - New, in the winter theme: a small snowman builds itself in the bottom right corner as it snows: a mound, three balls, coal, a carrot, stick arms and a scarf over the first hour and a half or so, and a hat from the first storm. When the fall has been light for a while it melts away, and it begins again with the next snow.
+  - Changed, in the winter theme: the jigsaw puzzle that can come out of a present is drawn as a proper puzzle piece, with two round knobs and two round holes.
 
 0.9.3 (2026-12-05)
   - New, in the winter theme: a present opened now opens properly. It shakes, its lid and bow fly off, something bursts out of it, and out comes a gift, one of forty-three (some of them for a dog, more often with Cosmo for a pet). Its name comes up under it and the pet says what it is. It stays for about seven seconds, over whatever is under it, and then goes; a click on it sends it away sooner.
