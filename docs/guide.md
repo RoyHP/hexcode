@@ -1141,7 +1141,14 @@ can be seen just then and is large enough for it; a click where it is goes to wh
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
 may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. Up to three can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
-way only when a fourth would come. In the same
+way only when a fourth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
+(confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
+things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Its name comes
+up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
+a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after
+the opening, over whatever is under it (but under an open panel, such as the settings), and then goes, some twelve
+seconds after the click in all. A left click on the gift sends it away at once; a press of another button on it
+does nothing; and a click anywhere else goes where it always would. In the same
 months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
@@ -1165,6 +1172,16 @@ under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
 typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
+
+Beside "Settings" at the top of the panel is "Achievements", a page of its own (click it, or press Enter on it):
+for now, the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"). Each
+gift has a place there, in an order that never changes. One not opened yet is a question mark, which gives
+nothing away; one opened shows its picture. Point at one, or move to it with the arrow keys, to see it larger
+with its name, the day it first came out and how many times it has. The page is there all year, though presents
+only come in the snowy months. It is kept in the settings file as one string (`achievements`): the gifts opened,
+each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts as it
+comes out of its box, and is written there and then; two copies of the app open at once each add to what the
+other wrote.
 
 ## Not built yet
 
