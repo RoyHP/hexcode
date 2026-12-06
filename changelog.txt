@@ -7,6 +7,7 @@ refuses to release a version that has none.
 0.9.6 (2026-12-06)
   - New: Settings… in the HexCode menu in the menu bar, under About HexCode, with ⌘, beside it. It brings the window forward with the settings open, also when the window is put away in the Dock. Cmd+, in the window does what it did before.
   - Changed, in the winter theme: the arctic fox and the snowball now come in snowstorms, while the storm's deep bank lies along the bottom and before the plow clears it. The fox comes in three storms in four (about once an hour) and dives into the bank itself up to its hind legs. The snowball comes in about half of them (about once in an hour and a half), always after the fox when a storm has both, and only where a proper layer of snow lies.
+  - Changed, in the winter theme: from the side of a window the elf now leans out lying on his side, his body hidden behind the window and only his head, hat and waving hand out past its edge, instead of standing upright and cut off in mid-air. He needs a little more room for it, so he no longer squeezes into the narrow gaps beside the window.
 
 0.9.5 (2026-12-06)
   - New, in the winter theme: after dark a snowy owl now and then glides in without a sound, sits on a session's window, blinks, turns its head right round, and glides off again when you come near.

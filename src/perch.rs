@@ -14,7 +14,9 @@
 //! window: from
 //! behind its side, where there is empty space beside it, or up from behind
 //! its top edge. He leans out, looks one way and then the other, blinks,
-//! perhaps waves, and is gone again in a few seconds.
+//! perhaps waves, and is gone again in a few seconds. From the side he lies
+//! over, his body along behind the window and only his head out past its
+//! edge, as from the top only his head is out over it.
 //!
 //! Both are only pictures. Nothing can be done to them, and a click where
 //! they are goes to whatever is under them. The elf is drawn behind
@@ -112,15 +114,16 @@ const WAVES: f32 = 1.4;
 const WAGS: f32 = 0.175;
 const DUCKS: f32 = 0.4;
 /// How much of him there must be room to show, and how much of him shows
-/// at the most, in art pixels: from the side, enough for an ear and an eye
-/// at the least, and at the most all but his far ear (he leans out, and is
-/// never all the way out); from behind a top edge, his hat down to his eyes
-/// at the least, and to his chin at the most. Where there is a choice he
-/// peeks where there is room for a good deal of him (`AMPLE`): both eyes
-/// from the side, and from behind a top edge a little below them.
-const SIDE_LEAST: usize = 9;
-const SIDE_AMPLE: usize = 14;
-const SIDE_MOST: usize = 15;
+/// at the most, in art pixels: from behind a top edge, his hat down to his
+/// eyes at the least, and to his chin at the most; from the side, lying
+/// over, the same turned: his hat out to his eyes at the least (whichever
+/// way he looks), out to his chin at the most, never his collar. Where
+/// there is a choice he peeks where there is room for a good deal of him
+/// (`AMPLE`): from behind a top edge a little below his eyes, from the side
+/// a little past them.
+const SIDE_LEAST: usize = art::ELF_SIDEWAYS_WIDTH - art::ELF_SIDEWAYS_EYES;
+const SIDE_AMPLE: usize = 16;
+const SIDE_MOST: usize = 17;
 const TOP_LEAST: usize = art::ELF_EYES;
 const TOP_AMPLE: usize = art::ELF_EYES + 2;
 const TOP_MOST: usize = 17;
@@ -219,13 +222,14 @@ fn picture(rows: &[&str], palette: &[(char, [u8; 3])], mirrored: bool) -> Vec<u8
 pub fn frames(who: Who) -> usize {
     match who {
         Who::Bird => art::ROBIN.len(),
-        Who::Elf => art::ELF.len(),
+        Who::Elf => art::ELF.len() + art::ELF_SIDEWAYS.len(),
         Who::Owl => owl::FRAMES,
     }
 }
 
 /// The size of a visitor's pictures, in art pixels. (The owl's are not
-/// all one size: this is its size sitting. See `frame_size`.)
+/// all one size: this is its size sitting; nor the elf's: this is his size
+/// upright. See `frame_size`.)
 pub fn size(who: Who) -> (usize, usize) {
     match who {
         Who::Bird => (BIRD_WIDTH, BIRD_HEIGHT),
@@ -238,6 +242,9 @@ pub fn size(who: Who) -> (usize, usize) {
 pub fn frame_size(who: Who, frame: usize) -> (usize, usize) {
     match who {
         Who::Owl => owl::frame_size(frame),
+        Who::Elf if frame % frames(who) >= art::SIDEWAYS => {
+            (art::ELF_SIDEWAYS_WIDTH, art::ELF_SIDEWAYS_HEIGHT)
+        }
         _ => size(who),
     }
 }
@@ -248,13 +255,15 @@ pub fn bird_picture(kind: Kind, frame: usize, mirrored: bool) -> Vec<u8> {
     picture(&frames[frame % frames.len()], kind.palette(), mirrored)
 }
 
-/// One of the elf's frames as a picture, or turned over.
+/// One of the elf's frames as a picture, or turned over: upright, or from
+/// `art::SIDEWAYS` on, lying over on his side.
 pub fn elf_picture(frame: usize, mirrored: bool) -> Vec<u8> {
-    picture(
-        &art::ELF[frame % art::ELF.len()],
-        art::ELF_PALETTE,
-        mirrored,
-    )
+    let frame = frame % frames(Who::Elf);
+    let rows: &[&str] = match frame.checked_sub(art::SIDEWAYS) {
+        Some(sideways) => &art::ELF_SIDEWAYS[sideways],
+        None => &art::ELF[frame],
+    };
+    picture(rows, art::ELF_PALETTE, mirrored)
 }
 
 // ---- when they come ---------------------------------------------------
@@ -1400,6 +1409,11 @@ impl Elf {
             }
             Doing::Ducks => (art::FRONT, "ducking back"),
         };
+        // From the side he lies over: the same pose on his side.
+        let frame = match self.side {
+            Side::Left | Side::Right => art::SIDEWAYS + frame,
+            Side::Top => frame,
+        };
         Some(Look {
             who: Who::Elf,
             kind: None,
@@ -1423,6 +1437,16 @@ struct Peek {
     most: f32,
 }
 
+/// How large his picture is peeking from an edge, in physical pixels:
+/// upright from behind a top edge, lying over from behind a side.
+fn elf_size(side: Side, pixel: u32) -> (f32, f32) {
+    let (wide, high) = match side {
+        Side::Left | Side::Right => (art::ELF_SIDEWAYS_WIDTH, art::ELF_SIDEWAYS_HEIGHT),
+        Side::Top => (ELF_WIDTH, ELF_HEIGHT),
+    };
+    (wide as f32 * pixel as f32, high as f32 * pixel as f32)
+}
+
 /// The least and the most of him that may show from an edge, in physical
 /// pixels.
 fn reach(side: Side, pixel: u32) -> (f32, f32) {
@@ -1437,8 +1461,7 @@ fn reach(side: Side, pixel: u32) -> (f32, f32) {
 /// it (from, to), straight edge only, with his whole picture behind the
 /// window when hidden. None if the window is too small for him.
 fn along(cover: &Cover, side: Side, pixel: u32) -> Option<(f32, f32)> {
-    let size = pixel as f32;
-    let (wide, high) = (ELF_WIDTH as f32 * size, ELF_HEIGHT as f32 * size);
+    let (wide, high) = elf_size(side, pixel);
     let (span, across, start) = match side {
         Side::Left | Side::Right => (high, wide, (cover.from.1, cover.to.1)),
         Side::Top => (wide, high, (cover.from.0, cover.to.0)),
@@ -1480,7 +1503,7 @@ fn peek_at(
     also: &[Block],
 ) -> Option<Peek> {
     let size = pixel as f32;
-    let (wide, high) = (ELF_WIDTH as f32 * size, ELF_HEIGHT as f32 * size);
+    let (wide, high) = elf_size(side, pixel);
     let band = match side {
         Side::Left | Side::Right => high,
         Side::Top => wide,
@@ -3703,20 +3726,23 @@ mod tests {
 
     #[test]
     fn the_elf_shows_only_over_empty_stage_and_is_wholly_hidden_at_the_start_and_the_end() {
-        let around = one_window();
+        // With room for him at the window's right as well, lying over: the
+        // window narrower, its close button and its tags with it.
+        let mut around = one_window();
+        around.covers[0].to.0 = 2400.0;
+        around.ground.ledges[0].to = 2380.0;
+        around.ground.taken[3].to.0 = 2400.0;
+        around.ground.taken[5] = block((2378.0, 96.0), (2422.0, 140.0));
+        around.ground.taken[6] = block((1740.0, 74.0), (2350.0, 104.0));
         let mut sides = HashSet::new();
         for seed in 0..300 {
             for side in [None, Some(Side::Left), Some(Side::Right), Some(Side::Top)] {
                 let mut perching = perching(around.clone());
                 let now = Instant::now();
-                if perching
+                // (There is room from every side: from the window's right.)
+                perching
                     .send(now, Who::Elf, seed, PIXEL, (None, side))
-                    .is_err()
-                {
-                    // (From the right of the preview there is no room.)
-                    assert_eq!(side, Some(Side::Right), "{seed}");
-                    continue;
-                }
+                    .unwrap();
                 let elf = perching.elf.clone().unwrap();
                 sides.insert((elf.owner, elf.side));
                 let cover = *around.cover(elf.owner).unwrap();
@@ -3765,17 +3791,108 @@ mod tests {
             }
         }
         // From behind the window's top and either side (on its left, below
-        // the stack, where the column is empty) and the preview's left;
-        // not from the preview's right, where there is no room.
+        // the stack, where the column is empty); not from the preview's
+        // right, where there is no room, nor its left, where there is room
+        // for no more than the least of him lying over, while there is more
+        // elsewhere.
         for (owner, side) in [
             (Owner::Window(1), Side::Top),
             (Owner::Window(1), Side::Right),
             (Owner::Window(1), Side::Left),
-            (Owner::Preview(1), Side::Left),
         ] {
             assert!(sides.contains(&(owner, side)), "{owner:?} {side:?}");
         }
         assert!(!sides.contains(&(Owner::Preview(1), Side::Right)));
+        assert!(!sides.contains(&(Owner::Preview(1), Side::Left)));
+    }
+
+    #[test]
+    fn from_the_side_he_lies_over_and_only_his_head_comes_out_past_the_edge() {
+        // Room beside the window's top and sides is taken: only the
+        // preview's left is left, room there for little more than the least
+        // of him.
+        let mut around = one_window();
+        let taken = &mut around.ground.taken;
+        taken.push(block((0.0, 0.0), (2600.0, 116.0)));
+        taken.push(block((382.0, 116.0), (398.0, 1600.0)));
+        taken.push(block((2562.0, 116.0), (2600.0, 1600.0)));
+        for seed in 0..40 {
+            let mut perching = perching(around.clone());
+            perching
+                .send(Instant::now(), Who::Elf, seed, PIXEL, (None, None))
+                .unwrap();
+            let elf = perching.elf.clone().unwrap();
+            assert_eq!((elf.owner, elf.side), (Owner::Preview(1), Side::Left));
+            let cover = *around.cover(elf.owner).unwrap();
+            let mut after = 0.0;
+            let mut most: f32 = 0.0;
+            while after < elf.length() {
+                let look = perching
+                    .looks(elf.kept.began + secs(after), &around, PIXEL)
+                    .1
+                    .unwrap();
+                // On his side, the frames turned over so that his head is
+                // to the left, out of the window.
+                assert!(look.frame >= art::SIDEWAYS && look.mirrored, "{look:?}");
+                let b = look.bounds();
+                assert!(b.from.1 >= cover.from.1 && b.to.1 <= cover.to.1);
+                most = most.max(cover.from.0 - b.from.0);
+                after += 0.02;
+            }
+            let size = PIXEL as f32;
+            assert!(most >= SIDE_LEAST as f32 * size && most < SIDE_AMPLE as f32 * size);
+        }
+        // The gaps between the preview and the window, and right of the
+        // window, are too narrow for him lying over: from a right side
+        // there is nowhere.
+        assert!(
+            perching(one_window())
+                .send(
+                    Instant::now(),
+                    Who::Elf,
+                    1,
+                    PIXEL,
+                    (None, Some(Side::Right))
+                )
+                .is_err()
+        );
+        // From the right, the frames as drawn, and at the most all of his
+        // face out, never his collar; from the top, upright.
+        for (side, frames) in [
+            (Side::Right, art::SIDEWAYS..frames(Who::Elf)),
+            (Side::Top, 0..art::SIDEWAYS),
+        ] {
+            let mut around = one_window();
+            around.covers[0].to.0 = 2400.0;
+            around.ground.taken[3].to.0 = 2400.0;
+            around.ground.taken[5] = block((2378.0, 96.0), (2422.0, 140.0));
+            around.ground.taken[6] = block((1740.0, 74.0), (2350.0, 104.0));
+            let mut perching = perching(around.clone());
+            perching
+                .send(Instant::now(), Who::Elf, 2, PIXEL, (None, Some(side)))
+                .unwrap();
+            let elf = perching.elf.clone().unwrap();
+            let mut after = 0.0;
+            let mut most: f32 = 0.0;
+            while after < elf.length() {
+                let look = perching
+                    .looks(elf.kept.began + secs(after), &around, PIXEL)
+                    .1
+                    .unwrap();
+                assert!(frames.contains(&look.frame) && !look.mirrored, "{look:?}");
+                let b = look.bounds();
+                most = most.max(match side {
+                    Side::Right => b.to.0 - 2400.0,
+                    _ => WINDOW.from.1 - b.from.1,
+                });
+                after += 0.02;
+            }
+            let shows = match side {
+                Side::Top => TOP_MOST,
+                _ => SIDE_MOST,
+            };
+            assert_eq!(most, (shows as u32 * PIXEL) as f32, "{side:?}");
+        }
     }
 
     #[test]
@@ -4021,6 +4138,56 @@ mod tests {
             (BIRD_WIDTH, BIRD_HEIGHT),
         );
         check("elf", &elf, art::ELF_PALETTE, (ELF_WIDTH, ELF_HEIGHT));
+        // Lying over, he goes on behind his window to the left: turned a
+        // quarter so that that is below, his frames are checked the same.
+        let turned: Vec<Vec<String>> = art::ELF_SIDEWAYS
+            .iter()
+            .map(|frame| {
+                (0..art::ELF_SIDEWAYS_WIDTH)
+                    .map(|x| frame.iter().map(|row| row.as_bytes()[x] as char).collect())
+                    .rev()
+                    .collect()
+            })
+            .collect();
+        let turned: Vec<Vec<&str>> = turned
+            .iter()
+            .map(|frame| frame.iter().map(String::as_str).collect())
+            .collect();
+        let sideways: Vec<&[&str]> = turned.iter().map(|frame| &frame[..]).collect();
+        check(
+            "elf lying over",
+            &sideways,
+            art::ELF_PALETTE,
+            (art::ELF_SIDEWAYS_HEIGHT, art::ELF_SIDEWAYS_WIDTH),
+        );
+        assert_eq!(art::ELF_SIDEWAYS.len(), art::ELF.len());
+        assert_eq!(art::SIDEWAYS, art::ELF.len());
+        // Lying over, his coat and collar are all in the columns that never
+        // show (his sleeve, waving, goes no further than his hand).
+        let shows = art::ELF_SIDEWAYS_WIDTH - SIDE_MOST;
+        for (index, frame) in art::ELF_SIDEWAYS.iter().enumerate() {
+            let coat = |x: usize, y: usize| b"GghyY".contains(&frame[y].as_bytes()[x]);
+            let mut seen = HashSet::new();
+            let mut next: Vec<(usize, usize)> = (0..art::ELF_SIDEWAYS_HEIGHT)
+                .filter(|y| coat(0, *y))
+                .map(|y| (0, y))
+                .collect();
+            while let Some((x, y)) = next.pop() {
+                if !seen.insert((x, y)) {
+                    continue;
+                }
+                assert!(x < shows, "elf lying over {index}: his coat at {x},{y}");
+                let near = [
+                    (x + 1, y),
+                    (x.wrapping_sub(1), y),
+                    (x, y + 1),
+                    (x, y.wrapping_sub(1)),
+                ];
+                next.extend(near.into_iter().filter(|(x, y)| {
+                    *x < art::ELF_SIDEWAYS_WIDTH && *y < art::ELF_SIDEWAYS_HEIGHT && coat(*x, *y)
+                }));
+            }
+        }
         // The cardinal has a frame for each of the robin's, and stands on
         // its feet in the same ones.
         assert_eq!(art::ROBIN.len(), art::CARDINAL.len());
@@ -4046,8 +4213,9 @@ mod tests {
         }
         for frame in 0..frames(Who::Elf) {
             let (drawn, turned) = (elf_picture(frame, false), elf_picture(frame, true));
-            assert_eq!(drawn.len(), ELF_WIDTH * ELF_HEIGHT * 4);
-            assert_eq!(mirror(&drawn, ELF_WIDTH), turned);
+            let (wide, high) = frame_size(Who::Elf, frame);
+            assert_eq!(drawn.len(), wide * high * 4);
+            assert_eq!(mirror(&drawn, wide), turned);
         }
         // A corner is see-through; a robin's breast is red, a cardinal's
         // mask black.

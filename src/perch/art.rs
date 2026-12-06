@@ -541,3 +541,167 @@ pub const ELF: [Elf; 6] = [
         "...kGGGGGhyyhGGGGGkGk.",
     ],
 ];
+
+/// The elf lying over on his side, for peeking out past a window's side
+/// edge: the upright frames turned a quarter, so that the top of his head
+/// and his hat point out to the right, away from the window, his chin and
+/// his collar to the left, where the window hides them and the rest of him.
+/// His ears lie swept back along his hat, and his waving hand is above his
+/// head. Drawn for the right side of a window, and turned over for the
+/// left. Every frame is this many art pixels wide and high.
+pub const ELF_SIDEWAYS_WIDTH: usize = 20;
+pub const ELF_SIDEWAYS_HEIGHT: usize = 20;
+/// How many columns from his picture's left his eyes begin when he looks
+/// back towards the window, the furthest in they go: what must show of
+/// him, at the least, from the right of that, when he comes out from
+/// behind a window's side, so that his eyes are whole whichever way he looks.
+pub const ELF_SIDEWAYS_EYES: usize = 5;
+
+pub type ElfSideways = [&'static str; ELF_SIDEWAYS_HEIGHT];
+
+/// The sideways frames come after the upright ones, the same poses in the
+/// same order: `SIDEWAYS + FRONT` is him looking straight out on his side.
+/// Looking `LEFT` he looks back towards the window, and `RIGHT` out, away
+/// from it (turned over, the other way about, as the upright ones).
+pub const SIDEWAYS: usize = 6;
+
+pub const ELF_SIDEWAYS: [ElfSideways; 6] = [
+    // Looking straight out.
+    [
+        "....................",
+        "....................",
+        ".............kk.....",
+        "k....kkkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspssHHhgggkkkkyk",
+        "GhkssseesHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhkssseesHhGGk......",
+        "GhkkspssHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+    // Looking back, towards the window (towards his chin),
+    [
+        "....................",
+        "....................",
+        ".............kk.....",
+        "k....kkkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspssHHhgggkkkkyk",
+        "GhksseessHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhksseessHhGGk......",
+        "GhkkspssHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+    // and out, away from it (towards his hat).
+    [
+        "....................",
+        "....................",
+        ".............kk.....",
+        "k....kkkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspssHHhgggkkkkyk",
+        "GhksssseeHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhksssseeHhGGk......",
+        "GhkkspssHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+    // Blinking.
+    [
+        "....................",
+        "....................",
+        ".............kk.....",
+        "k....kkkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspksHHhgggkkkkyk",
+        "GhkssskssHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhkssskssHhGGk......",
+        "GhkkspksHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+    // Waving, his hand above his head,
+    [
+        "...kkkkk............",
+        "kkksssk.............",
+        "GGGssssk.....kk.....",
+        "kkkksskkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspssHHhgggkkkkyk",
+        "GhkssseesHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhkssseesHhGGk......",
+        "GhkkspssHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+    // and the hand tipped over, the other way of the wave.
+    [
+        "...kkkk.............",
+        "kkksssk.............",
+        "GGGssk.......kk.....",
+        "kkkkkkkkkkkkknk.....",
+        "Gk..knnnnnnnnk....k.",
+        "GGk.knnnnnkkk....kyk",
+        "GGk.kkkkkkhkkk..kYyk",
+        "GhkkspssHHhgggkkkkyk",
+        "GhkssseesHhGGGggGGk.",
+        "hhkssssssshGGGGGGk..",
+        "yhksmssssshGGGGGk...",
+        "yhksmssssshGGGGk....",
+        "hhkssssssshGGGk.....",
+        "GhkssseesHhGGk......",
+        "GhkkspssHHhGk.......",
+        "GGk.kkkkkkhk........",
+        "GGk.knnnnnkkk.......",
+        "Gk..knnnnnnnnk......",
+        "k....kkkkkkkknk.....",
+        ".............kk.....",
+    ],
+];
