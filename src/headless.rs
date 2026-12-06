@@ -773,6 +773,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // settings:achievements opens the settings at the page of
             // things had; settings:point:N points at its Nth place.
             "settings" => workspace.settings_command(arg)?,
+            // menu:settings is Settings… chosen from the app's menu, from
+            // where the app hears of it: the main window comes forward
+            // with the settings open (open already, they stay so).
+            "menu" => match arg {
+                "settings" => workspace.settings_from_menu(),
+                _ => bail!("menu:settings"),
+            },
             // plow:go sends the plow across the bottom now, plow:at:FRACTION
             // keeps it that far along for a picture, and plow:off puts it
             // away. Where it cannot drive (not the season, Snow off, a

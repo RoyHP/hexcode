@@ -10874,6 +10874,17 @@ impl Workspace {
         self.panel_opened();
     }
 
+    /// Settings… chosen from the app's menu: the main window comes
+    /// forward with the settings open in it. Already open, they stay as
+    /// they are: the menu only opens them, as it does in every app (it is
+    /// Cmd+, in the window that also closes them).
+    pub fn settings_from_menu(&mut self) {
+        self.pops.raise(crate::popout::Win::Main);
+        if self.settings.is_none() {
+            self.open_settings();
+        }
+    }
+
     fn apply_settings(&mut self, action: settings::Action) {
         match action {
             settings::Action::None => {}

@@ -328,6 +328,7 @@ there may be are running; the conversation is open in a session). With
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
 | `src/workspace.rs` | Sessions, input routing, per-frame rendering |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
+| `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key |
 | `src/headless.rs` | Offscreen mode for tests |
 
 ## Testing

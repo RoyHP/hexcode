@@ -19,6 +19,7 @@ mod launcher;
 mod lights;
 mod links;
 mod machines;
+mod menu;
 mod notify;
 mod perch;
 mod pet;
@@ -161,6 +162,8 @@ Testing (no window):
                        away) |
                        settings:achievements (the settings, at the gifts
                        had) | settings:point:N (at the Nth place there) |
+                       menu:settings (Settings… chosen from the app's
+                       menu: the main window forward, the settings open) |
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
                        lights:on|off|auto | lights:at:SECS | lights:flicker[:N] |

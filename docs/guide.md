@@ -1112,9 +1112,9 @@ offers, on whichever machine is selected. `favorites` are the folders
 offered first: a path for one on this Mac, or a machine's name and a path
 for one elsewhere.
 
-Cmd+, (or the "settings" tag) opens the same file as a panel: the
-machines, repository folders, favorites and prompts in it, each with its
-own list.
+Cmd+, (or the "settings" tag, or HexCode → Settings… in the menu bar)
+opens the same file as a panel: the machines, repository folders,
+favorites and prompts in it, each with its own list.
 Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as

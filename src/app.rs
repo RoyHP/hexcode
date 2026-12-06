@@ -21,12 +21,13 @@ use winit::{
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     platform::macos::{ActiveEventLoopExtMacOS, OptionAsAlt, WindowAttributesExtMacOS},
+    raw_window_handle::{HasWindowHandle, RawWindowHandle},
     window::{CursorIcon, Window, WindowId},
 };
 
 use crate::{
     gpu::{self, Gpu},
-    keymap, links, notify,
+    keymap, links, menu, notify,
     popout::{self, Closing, Order, Win},
     session::{Mods, MouseButton, SessionId},
     state::{Screen, WindowPlace},
@@ -46,6 +47,8 @@ const PLACE_SAVE_EVERY: Duration = Duration::from_secs(1);
 enum UserEvent {
     /// A background thread has output or a hook event for us.
     Wake,
+    /// Settings… was chosen from the app's menu (see `menu`).
+    Settings,
 }
 
 /// The window of a session that was popped out of the main one, and
@@ -1018,6 +1021,17 @@ impl ApplicationHandler<UserEvent> for App {
                 let all = state.workspace.remembers();
                 state.workspace.forget_notices(all);
                 state.tell();
+                // Settings… goes into the menu winit has made by now. Its
+                // key stays the windows' (see `menu`): their view is
+                // what a key pressed in one of them is known by.
+                let view = match state.window.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::AppKit(handle)) => Some(handle.ns_view),
+                    _ => None,
+                };
+                let proxy = self.proxy.clone();
+                menu::install(view, move || {
+                    let _ = proxy.send_event(UserEvent::Settings);
+                });
                 self.state = Some(state);
             }
             Err(e) => self.fail(event_loop, e),
@@ -1050,7 +1064,15 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
-        let UserEvent::Wake = event;
+        if let UserEvent::Settings = event {
+            // (The window comes forward with what the workspace asks of
+            // the windows, in `about_to_wait`.)
+            if let Some(state) = &mut self.state {
+                state.workspace.settings_from_menu();
+                state.window.request_redraw();
+            }
+            return;
+        }
         self.wake_pending.store(false, Ordering::SeqCst);
         let Some(state) = &mut self.state else { return };
         if state.workspace.pump() {
