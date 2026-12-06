@@ -34,13 +34,33 @@ if [ -n "${RELEASE_REPO:-}" ]; then
     : "${UPDATE_FEED:=https://github.com/$RELEASE_REPO/releases/latest/download/latest.json}"
     : "${DOWNLOAD_BASE:=https://github.com/$RELEASE_REPO/releases/download}"
 fi
-notary() {
+# One submission to the notary service, ended if it has not finished in
+# ten minutes: it takes one or two when it works, and has hung on
+# connecting, with nothing sent, for as long as it was left. (perl's alarm
+# outlasts the exec, and xcrun becomes the tool, so the signal reaches
+# notarytool itself.)
+notary_once() {
     if [ -n "${NOTARY_KEYCHAIN:-}" ]; then
-        xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" \
+        perl -e 'alarm shift; exec @ARGV or die "$!\n"' 600 \
+            xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" \
             --keychain "$NOTARY_KEYCHAIN" --wait
     else
-        xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait
+        perl -e 'alarm shift; exec @ARGV or die "$!\n"' 600 \
+            xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait
     fi
+}
+# Tried three times before giving up, since a submission that hangs or
+# fails once has gone through when sent again.
+notary() {
+    tries=1
+    until notary_once "$1"; do
+        if [ "$tries" -ge 3 ]; then
+            echo "notarizing $1 failed $tries times" >&2
+            return 1
+        fi
+        tries=$((tries + 1))
+        echo "== notarizing again (try $tries of 3)"
+    done
 }
 out=target/bundle
 app="$out/$APP_NAME.app"
