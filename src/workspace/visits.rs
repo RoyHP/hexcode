@@ -172,9 +172,8 @@ impl Workspace {
             perches.owl = Some(made);
         }
         // The pet, awake, now and then says something of the owl that has
-        // just landed: not over it, though, for its word bubble would come
-        // to be on the owl's seat, and send it off again. Then it only
-        // looks.
+        // just landed: not over it, though, for its word bubble would hide
+        // the owl it speaks of. Then it only looks.
         let pixel = perch::pixel(self.scale);
         if self.perches.perching.owl_landed(now) == Some(true)
             && let Some(view) = &mut self.pet
@@ -223,7 +222,25 @@ impl Workspace {
                 ..Around::default()
             };
         }
-        let mut ground = self.window_ground(tiles);
+        // The pet's word bubble, its tail and its words only pass over the
+        // window (see `Around::passing`).
+        let words = |tile: &TileGpu| {
+            self.pet.as_ref().is_some_and(|view| {
+                std::ptr::eq(tile, &view.bubble)
+                    || std::ptr::eq(tile, &view.tail)
+                    || view
+                        .words
+                        .as_ref()
+                        .is_some_and(|words| std::ptr::eq(tile, &words.tile))
+            })
+        };
+        let (passing, staying): (Vec<_>, Vec<_>) =
+            tiles.iter().copied().partition(|(tile, _)| words(tile));
+        let passing = passing
+            .iter()
+            .filter_map(|(_, p)| tile_block(self.viewport, p))
+            .collect();
+        let mut ground = self.window_ground(&staying);
         let at_rest = present.iter().filter(|look| !look.over);
         ground.taken.extend(at_rest.map(|look| look.bounds()));
         // The title bar is not taken as a whole, as it is for a present:
@@ -285,6 +302,7 @@ impl Workspace {
             .collect();
         Around {
             ground,
+            passing,
             covers,
             viewport: self.viewport,
         }

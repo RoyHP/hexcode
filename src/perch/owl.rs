@@ -51,33 +51,61 @@ pub fn dark(hour_of_day: u32) -> bool {
     !(DAWN..DUSK).contains(&hour_of_day)
 }
 
-/// The owl's visit in an hour of the clock, if that hour is after dark: one
-/// an hour, anywhere in it, as chance has it. `hour_of_day` is which hour
-/// of the day it is (0 to 23) on this Mac's clock.
-pub fn owl_moment(seed: u64, hour: i64, hour_of_day: u32) -> Option<Moment> {
-    dark(hour_of_day).then(|| Moment {
-        at: 3600.0 * chance(seed, hour, 40),
+/// What its moment is worked out from, besides the seed and the hour: a
+/// number no other timetable of the visitors draws for anything (see
+/// `moments` and `Moment::seed`), so that when it comes has nothing to
+/// do with when a bird or the elf does.
+pub(super) const SALT: u64 = 97;
+
+/// How far into an hour of the clock (seconds since 1970 when it began) its
+/// moment is, if that hour has one: anywhere in it, as chance has it.
+pub(super) fn owl_at(seed: u64, hour: i64) -> f64 {
+    3600.0 * chance(seed, hour, SALT)
+}
+
+/// The owl's visit in an hour of the clock, if its moment is after dark on
+/// a clock `ahead` seconds ahead of Greenwich then: from 17:00 until 07:00
+/// by that clock, to the second, wherever the hour of the clock begins. So
+/// about once an hour, in the hours of the night.
+pub fn owl_moment(seed: u64, hour: i64, ahead: i64) -> Option<Moment> {
+    let at = owl_at(seed, hour);
+    let local = (hour as f64 + at + ahead as f64).rem_euclid(86_400.0);
+    let dark = !(f64::from(DAWN) * 3600.0..f64::from(DUSK) * 3600.0).contains(&local);
+    dark.then(|| owl_moment_at(at))
+}
+
+/// Its visit so far into an hour.
+fn owl_moment_at(at: f64) -> Moment {
+    Moment {
+        at,
         who: Who::Owl,
         // (A stretch of the hour of its own, after the others': what the
         // rest of its visit is worked out from is its own.)
         slot: SLOTS,
-    })
+    }
 }
 
-/// Which hour of the day (0 to 23) an hour of the clock is, on this Mac's
-/// clock. A development build can be told the hour with `HEXCODE_HOUR`,
-/// as it can be told the month: then every hour is that one.
-pub fn hour_of_day(hour: i64) -> Option<u32> {
-    if cfg!(debug_assertions)
-        && let Some(told) = std::env::var("HEXCODE_HOUR")
-            .ok()
-            .and_then(|hour| hour.parse::<u32>().ok())
-            .filter(|hour| *hour < 24)
-    {
-        return Some(told);
-    }
-    let reading = crate::days::Reading::at(hour as f64 + 1800.0)?;
-    Some(reading.date().hour())
+/// The same when it is always one hour of the day (as a test, or
+/// `HEXCODE_HOUR`, says): every hour has one, or none has.
+pub(super) fn owl_moment_told(seed: u64, hour: i64, hour_of_day: u32) -> Option<Moment> {
+    dark(hour_of_day).then(|| owl_moment_at(owl_at(seed, hour)))
+}
+
+/// The hour of the day a development build is told it always is, with
+/// `HEXCODE_HOUR`, as it can be told the month.
+pub(super) fn told_hour() -> Option<u32> {
+    std::env::var("HEXCODE_HOUR")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|hour| hour.parse::<u32>().ok())
+        .filter(|hour| *hour < 24)
+}
+
+/// The owl's visit in an hour of the clock, by this Mac's own clock: how
+/// far ahead of Greenwich it is at the moment the visit would be.
+pub(super) fn owl_moment_here(seed: u64, hour: i64) -> Option<Moment> {
+    let reading = crate::days::Reading::at(hour as f64 + owl_at(seed, hour))?;
+    owl_moment(seed, hour, reading.ahead)
 }
 
 /// The size of one of its pictures, in art pixels.
@@ -524,8 +552,9 @@ impl Owl {
 
     /// The stretch of its edge its room may begin in, keeping clear of all
     /// that is taken; if where it sits is not clear, the stretch nearest.
+    /// (Sitting there: what passes over the window is nothing to it.)
     fn stretch(&self, around: &Around, ledge: &Ledge, pixel: u32) -> Option<(f32, f32)> {
-        stretch(around, ledge, pixel, self.left_at(pixel))
+        stretch(around, ledge, pixel, self.left_at(pixel), true)
     }
 
     /// Where on its edge the room it takes begins: its left side.
@@ -847,9 +876,15 @@ impl Owl {
 
 /// The stretch of an edge the owl's room may begin in, as `Around::stretch`
 /// has it for a bird.
-fn stretch(around: &Around, ledge: &Ledge, pixel: u32, left: f32) -> Option<(f32, f32)> {
+fn stretch(
+    around: &Around,
+    ledge: &Ledge,
+    pixel: u32,
+    left: f32,
+    sitting: bool,
+) -> Option<(f32, f32)> {
     let size = pixel as f32;
-    around.stretch_for(ledge, pixel, (SEAT.0 * size, SEAT.1 * size), left)
+    around.stretch_for(ledge, pixel, (SEAT.0 * size, SEAT.1 * size), left, sitting)
 }
 
 /// Where it is to land, in the window as `around` has it, as a seed has
@@ -885,7 +920,7 @@ pub(super) fn spot(
             (0..=places)
                 .filter_map(|index| {
                     let x = ledge.from + index as f32 * step;
-                    let (from, to) = stretch(around, ledge, pixel, x)?;
+                    let (from, to) = stretch(around, ledge, pixel, x, false)?;
                     Some(x.clamp(from, to))
                 })
                 .filter(|x| {

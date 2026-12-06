@@ -2917,19 +2917,7 @@ fn present_ground<'a>(
 ) -> santa::present::Ground {
     use santa::present::{Block, Ground, Home, Ledge};
     let (width, height) = (viewport.0 as f32, viewport.1 as f32);
-    // Of a tile cut off at the edge of a scrolled stack, the part that is
-    // drawn; of one that cannot be seen, nothing.
-    let bounds = |p: &TileParams| {
-        let corners = Scene::corners(viewport, p);
-        let from = corners.iter().fold(Vec2::MAX, |least, at| least.min(*at));
-        let to = corners.iter().fold(Vec2::MIN, |most, at| most.max(*at));
-        let (first, last) = p.clip.unwrap_or((f32::MIN, f32::MAX));
-        let (top, bottom) = (from.y.max(first), to.y.min(last));
-        (p.opacity > 0.01 && bottom > top && to.x > from.x).then_some(Block {
-            from: (from.x, top),
-            to: (to.x, bottom),
-        })
-    };
+    let bounds = |p: &TileParams| tile_block(viewport, p);
     let mut ground = Ground {
         sessions,
         ..Ground::default()
@@ -2978,6 +2966,21 @@ fn present_ground<'a>(
         to: width - corner,
     });
     ground
+}
+
+/// Where a tile is drawn in the window: of one cut off at the edge of a
+/// scrolled stack, the part that is drawn; of one that cannot be seen,
+/// nothing.
+fn tile_block(viewport: (u32, u32), p: &TileParams) -> Option<santa::present::Block> {
+    let corners = Scene::corners(viewport, p);
+    let from = corners.iter().fold(Vec2::MAX, |least, at| least.min(*at));
+    let to = corners.iter().fold(Vec2::MIN, |most, at| most.max(*at));
+    let (first, last) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+    let (top, bottom) = (from.y.max(first), to.y.min(last));
+    (p.opacity > 0.01 && bottom > top && to.x > from.x).then_some(santa::present::Block {
+        from: (from.x, top),
+        to: (to.x, bottom),
+    })
 }
 
 /// Whether a frame is to look the window over for where a present can be

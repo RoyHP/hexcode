@@ -56,6 +56,7 @@ fn one_window() -> Around {
             lain_on: vec![],
             sessions: vec![1],
         },
+        passing: vec![],
         covers: vec![],
         viewport: VIEW,
     }
@@ -89,29 +90,44 @@ fn at(owl: &Owl, around: &Around, time: f32) -> Option<Look> {
 
 // ---- when it comes ----
 
+/// How far into its day, by a clock `ahead` seconds ahead of Greenwich, a
+/// moment so far into an hour of the clock is, in seconds.
+fn local(hour: i64, at: f64, ahead: i64) -> f64 {
+    (hour as f64 + at + ahead as f64).rem_euclid(86_400.0)
+}
+
+/// Clocks a whole number of hours off Greenwich, and half an hour and
+/// three quarters off: India, Nepal, Newfoundland.
+const AHEAD: [i64; 6] = [0, 3600, -5 * 3600, 19_800, 20_700, -12_600];
+
 #[test]
 fn it_comes_only_after_dark_once_an_hour_and_always_at_the_same_moment() {
     for hour_of_day in 0..24 {
         let dark = !(DAWN..DUSK).contains(&hour_of_day);
         assert_eq!(super::dark(hour_of_day), dark, "{hour_of_day}");
+        for count in 0..50 {
+            let moment = owl_moment_told(SEED, HOUR + count * 3600, hour_of_day);
+            assert_eq!(moment.is_some(), dark);
+        }
+    }
+    for ahead in AHEAD {
         for count in 0..200 {
             let hour = HOUR + count * 3600;
-            let moment = owl_moment(SEED, hour, hour_of_day);
-            assert_eq!(moment, owl_moment(SEED, hour, hour_of_day));
-            assert_eq!(moment.is_some(), dark);
+            let moment = owl_moment(SEED, hour, ahead);
+            assert_eq!(moment, owl_moment(SEED, hour, ahead));
             if let Some(moment) = moment {
                 assert_eq!(moment.who, Who::Owl);
                 assert!((0.0..3600.0).contains(&moment.at), "{moment:?}");
             }
         }
     }
-    // Over many nights: once in every hour of the night, at any time of
-    // the hour, every quarter of it as likely as another; none by day.
+    // Over many nights: once in nearly every hour of the night, at any
+    // time of the hour, every quarter of it as likely as another; none by
+    // day.
     let mut quarters = [0usize; 4];
     let (mut nights, mut days) = (0, 0);
     for count in 0..24_000 {
-        let hour_of_day = (count % 24) as u32;
-        match owl_moment(SEED, HOUR + count * 3600, hour_of_day) {
+        match owl_moment(SEED, HOUR + count * 3600, 0) {
             Some(moment) => {
                 nights += 1;
                 quarters[(moment.at / 900.0) as usize] += 1;
@@ -123,7 +139,66 @@ fn it_comes_only_after_dark_once_an_hour_and_always_at_the_same_moment() {
     for count in quarters {
         assert!((3_300..=3_700).contains(&count), "{quarters:?}");
     }
-    assert_ne!(owl_moment(SEED, HOUR, 22), owl_moment(SEED + 1, HOUR, 22));
+    // (`HOUR` is eight in the morning at Greenwich: ten in the evening is
+    // fourteen hours on.)
+    let night = HOUR + 14 * 3600;
+    assert!(owl_moment(SEED, night, 0).is_some());
+    assert_ne!(owl_moment(SEED, night, 0), owl_moment(SEED + 1, night, 0));
+}
+
+#[test]
+fn after_dark_is_from_five_to_seven_by_the_clock_at_its_own_moment_in_any_time_zone() {
+    for ahead in AHEAD {
+        // Hours of the clock as Greenwich has them, and as the clock
+        // itself does (half past and a quarter to, in some places).
+        for aligned in [0, ahead.rem_euclid(3600)] {
+            let (mut evening, mut morning, mut night) = (0, 0, 0);
+            for count in 0..20_000 {
+                let hour = HOUR - HOUR.rem_euclid(3600) - aligned + count * 3600;
+                let Some(moment) = owl_moment(SEED, hour, ahead) else {
+                    // Not after dark: its moment, had it one, is by day.
+                    let at = local(hour, owl_at(SEED, hour), ahead);
+                    assert!((7.0 * 3600.0..17.0 * 3600.0).contains(&at), "{ahead}");
+                    continue;
+                };
+                let at = local(hour, moment.at, ahead);
+                // Never by day, to the second.
+                assert!(
+                    !(7.0 * 3600.0..17.0 * 3600.0).contains(&at),
+                    "{ahead} {aligned}: {at}"
+                );
+                night += 1;
+                // And right up to the edges: in the first half hour of the
+                // night, and in its last.
+                evening += usize::from((17.0 * 3600.0..17.5 * 3600.0).contains(&at));
+                morning += usize::from((6.5 * 3600.0..7.0 * 3600.0).contains(&at));
+            }
+            assert!(evening > 0 && morning > 0, "{ahead} {aligned}");
+            // About once an hour of the night: fourteen hours in the day.
+            let share = night as f64 / 20_000.0;
+            assert!((0.56..=0.61).contains(&share), "{ahead} {aligned}: {share}");
+        }
+    }
+}
+
+#[test]
+fn its_moment_is_drawn_from_a_number_no_other_visitor_draws_for() {
+    // What the bird's and the elf's moments are drawn from: how many come,
+    // which stretch of the hour each has, when in it, and the seed of each.
+    let mut taken: Vec<u64> = (1..=4).collect();
+    taken.extend((0..SLOTS as u64).map(|index| 10 + index));
+    taken.extend((0..SLOTS as u64).map(|slot| 30 + slot));
+    taken.extend((0..=SLOTS as u64).map(|slot| 200 + slot));
+    assert!(!taken.contains(&SALT), "{SALT}");
+    // So its moment is never one of theirs, in any hour.
+    for count in 0..5_000 {
+        let hour = HOUR + count * 3600;
+        let at = owl_at(SEED, hour);
+        for slot in 0..SLOTS as u64 {
+            let theirs = chance(SEED, hour, 30 + slot);
+            assert_ne!(at / 3600.0, theirs, "{count} {slot}");
+        }
+    }
 }
 
 #[test]
@@ -159,41 +234,6 @@ fn by_the_clock_it_is_among_the_visits_of_an_hour_of_the_night_and_never_of_the_
         .map(|moment| moment.seed(SEED, HOUR))
         .collect();
     assert!(!others.contains(&seed(&perching)));
-}
-
-#[test]
-fn the_hour_of_the_day_is_read_from_the_clock_it_is_on() {
-    // An hour after one o'clock at Greenwich, on a clock an hour ahead,
-    // is three; on one five hours behind, eight in the evening before.
-    let hour = 1_800_000_000 - 1_800_000_000 % 86_400 + 3600;
-    let three = crate::days::Date::at(hour as f64 + 1800.0, 3600);
-    assert_eq!(three.hour(), 2);
-    let evening = crate::days::Date::at(hour as f64 + 1800.0, -5 * 3600);
-    assert_eq!(evening.hour(), 20);
-    // And the Mac's own clock gives one.
-    assert!(hour_of_day(hour).is_some_and(|hour| hour < 24));
-    // The hours it is asked about are the clock's own, which begin on the
-    // hour of a clock half an hour or three quarters off Greenwich too: the
-    // middle of one is in the same hour of the day as all of it, so a
-    // visit anywhere in it is after dark if that is.
-    for ahead in [
-        3600,
-        5 * 3600 + 1800,
-        5 * 3600 + 2700,
-        -(3 * 3600 + 1800),
-        0,
-    ] {
-        for step in 0..2000 {
-            let since = 1_800_000_000.0 + step as f64 * 937.0;
-            let wall = crate::santa::Wall::at(Duration::from_secs_f64(since), ahead);
-            let middle = crate::days::Date::at(wall.hour as f64 + 1800.0, ahead).hour();
-            assert_eq!(
-                middle,
-                crate::days::Date::at(since, ahead).hour(),
-                "{ahead}"
-            );
-        }
-    }
 }
 
 // ---- the act ----
@@ -491,6 +531,74 @@ fn a_hand_resized_window_carries_it_along() {
     let look = owl_look(&perching, now, &resized);
     assert_eq!(look.pose, "sitting");
     assert_eq!(look.bounds().to.1, EDGE + 2.0);
+}
+
+#[test]
+fn the_pets_word_bubble_over_where_it_sits_does_not_send_it_off_nor_a_bird() {
+    // Whatever the pet says, its bubble may come to be over the owl's seat
+    // (or a bird's): it is words passing, not the window moving.
+    let sitting = |perching: &mut Perching, now: Instant| {
+        perching.tend(now, None, None, false, None, PIXEL, &mut Turns::default());
+        let room = perching.sits(now, PIXEL);
+        assert_eq!(room.len(), 1);
+        room[0]
+    };
+    let poses = |perching: &mut Perching, from: Instant, around: &Around| {
+        perching.saw(around.clone(), PIXEL);
+        (1..40)
+            .map(|step| {
+                let now = from + secs(step as f32 * 0.05);
+                perching.tend(now, None, None, false, None, PIXEL, &mut Turns::default());
+                let (bird, _, owl) = perching.looks(now, around, PIXEL);
+                bird.or(owl).map(|look| look.pose).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+    for who in [Who::Owl, Who::Bird] {
+        let make = |seed| match who {
+            Who::Bird => {
+                let mut perching = perching(22);
+                let kind = (Some(Kind::Robin), None);
+                perching
+                    .send(Instant::now(), who, seed, PIXEL, kind)
+                    .unwrap();
+                let bird = perching.bird.as_ref().unwrap();
+                let landed = bird.kept.began + secs(bird.flies_in + 1.0);
+                (perching, landed)
+            }
+            _ => {
+                let perching = sent(seed);
+                let landed = owl(&perching).kept.began + secs(owl(&perching).lands() + 1.0);
+                (perching, landed)
+            }
+        };
+        for seed in 0..12 {
+            // The bubble, its tail and its words over all of where it sits,
+            // and more: it stays.
+            let (mut perching, now) = make(seed);
+            let room = sitting(&mut perching, now);
+            let mut words = one_window();
+            let over = |grow: f32| Block {
+                from: (room.from.0 - grow, room.from.1 - grow),
+                to: (room.to.0 + grow, room.to.1 + grow),
+            };
+            words.passing = vec![over(40.0), over(0.0), over(-4.0)];
+            for pose in poses(&mut perching, now, &words) {
+                assert!(!pose.contains("off"), "{who:?} {seed}: {pose}");
+            }
+            assert_eq!(perching.sits(now + secs(2.0), PIXEL).len(), 1);
+            // Something that stays there sends it off, as ever.
+            let (mut perching, now) = make(seed);
+            let room = sitting(&mut perching, now);
+            let mut moved = one_window();
+            moved.ground.taken.push(room);
+            let off = poses(&mut perching, now, &moved);
+            assert!(
+                off.iter().any(|pose| pose.contains("startled")),
+                "{who:?} {seed}: {off:?}"
+            );
+        }
+    }
 }
 
 // ---- with the others ----

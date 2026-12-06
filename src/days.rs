@@ -87,11 +87,6 @@ impl Date {
         Day::of(self.month, self.day)
     }
 
-    /// Which hour of the day it is, from 0 to 23.
-    pub fn hour(&self) -> u32 {
-        ((DAY as f64 - self.left) / 3600.0).floor().clamp(0.0, 23.0) as u32
-    }
-
     /// What tomorrow is. (No day that is not ordinary is the first of a
     /// month, so the day after the last of one need not be worked out.)
     fn tomorrow(&self) -> Day {

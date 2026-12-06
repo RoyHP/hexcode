@@ -63,7 +63,9 @@ use crate::santa::{
 use crate::turns::{Act as Turn, Facts, Turns, Word};
 
 pub use art::{BIRD_HEIGHT, BIRD_WIDTH, ELF_HEIGHT, ELF_WIDTH};
-pub use owl::{owl_moment, owl_picture};
+#[cfg(test)]
+pub use owl::owl_moment;
+pub use owl::owl_picture;
 
 /// What the visits of the app are worked out from: the same every time it
 /// is opened, as the sleigh's flights are.
@@ -391,10 +393,15 @@ pub struct Cover {
 /// all it and the elf keep clear of (as a present finds them, with the
 /// present itself among what is taken), the windows the elf can hide
 /// behind, and how large the app's window is. Empty while a panel is open
-/// over the windows: then there is nowhere for either.
+/// over the windows: then there is nowhere for either. What only passes
+/// over the window, as the pet's word bubble does, is `passing`: a visitor
+/// keeps clear of it where it comes down, but one sitting minds it no more
+/// than the pointer's shadow. It is words, not a thing that moves the
+/// window.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Around {
     pub ground: Ground,
+    pub passing: Vec<Block>,
     pub covers: Vec<Cover>,
     pub viewport: (u32, u32),
 }
@@ -408,8 +415,15 @@ impl Around {
         self.covers.iter().find(|cover| cover.owner == owner)
     }
 
-    /// All that is taken: what the ground says, and what is lain on.
+    /// All that is taken: what the ground says, what is lain on, and what
+    /// passes over it.
     fn taken(&self) -> impl Iterator<Item = &Block> {
+        self.staying().chain(&self.passing)
+    }
+
+    /// What is taken and stays: all but what passes over the window. What
+    /// one already sitting on an edge keeps clear of.
+    fn staying(&self) -> impl Iterator<Item = &Block> {
         self.ground.taken.iter().chain(&self.ground.lain_on)
     }
 
@@ -418,10 +432,13 @@ impl Around {
     /// may go, keeping all of its picture clear of whatever is taken, at
     /// the top of a hop as well. If `x` itself is not clear, the stretch
     /// nearest it. None if there is no room on the edge at all.
-    fn stretch(&self, ledge: &Ledge, pixel: u32, x: f32) -> Option<(f32, f32)> {
+    /// `sitting`, it is one already on the edge: what passes over the
+    /// window is nothing to it.
+    fn stretch(&self, ledge: &Ledge, pixel: u32, x: f32, sitting: bool) -> Option<(f32, f32)> {
         let size = pixel as f32;
         let high = BIRD_HEIGHT as f32 + HOP_HIGH.ceil();
-        self.stretch_for(ledge, pixel, (BIRD_WIDTH as f32 * size, high * size), x)
+        let room = (BIRD_WIDTH as f32 * size, high * size);
+        self.stretch_for(ledge, pixel, room, x, sitting)
     }
 
     /// The same for anything that sits on an edge and is so wide and so
@@ -432,6 +449,7 @@ impl Around {
         pixel: u32,
         (wide, high): (f32, f32),
         x: f32,
+        sitting: bool,
     ) -> Option<(f32, f32)> {
         let size = pixel as f32;
         let top = ledge.y - high;
@@ -442,8 +460,8 @@ impl Around {
         // (An art pixel of slack: an edge is the top of a window that is
         // itself taken, and the two meet, or as good as: the edge is where
         // the window is headed, and it may be drawn a point or two from it.)
-        let mut shut: Vec<(f32, f32)> = self
-            .taken()
+        let passing = self.passing.iter().filter(|_| !sitting);
+        let mut shut: Vec<(f32, f32)> = (self.staying().chain(passing))
             .filter(|block| block.to.1 > top + 0.5 && block.from.1 < ledge.y - size)
             .map(|block| (block.from.0 - wide, block.to.0))
             .filter(|(from, to)| *to > least && *from < most)
@@ -955,7 +973,7 @@ impl Bird {
         .iter()
         .fold(0.0f32, |most, by| most.max(by.abs()));
         let clear = around
-            .stretch(ledge, pixel, self.place)
+            .stretch(ledge, pixel, self.place, true)
             .is_some_and(|(from, to)| self.place >= from - 1.0 && self.place <= to + 1.0);
         if moved > JOLT * pixel as f32 || !clear {
             Footing::Shaken
@@ -970,7 +988,7 @@ impl Bird {
     fn seat(&self, around: &Around, ledge: &Ledge, pixel: u32, after: f32) -> ((f32, f32), Sat) {
         let size = pixel as f32;
         let (from, to) = around
-            .stretch(ledge, pixel, self.place)
+            .stretch(ledge, pixel, self.place, true)
             .unwrap_or((self.place, self.place));
         let sat = self.sat(after.max(0.0));
         let x = (self.place.clamp(from, to) + sat.along * size).clamp(from, to);
@@ -1008,7 +1026,7 @@ impl Bird {
             to: self.edge.to,
         };
         let flare_x = around
-            .stretch(&ledge, pixel, self.place)
+            .stretch(&ledge, pixel, self.place, false)
             .map_or(seat.0, |(from, to)| {
                 (seat.0 - dir * 0.6 * wide).clamp(from.min(seat.0), to.max(seat.0))
             });
@@ -1692,11 +1710,13 @@ impl Perching {
             return visits.clone();
         }
         let mut visits = moments(self.seed, hour);
-        let hour_of_day = match self.night {
-            Night::Clock => owl::hour_of_day(hour),
-            Night::Told(told) => Some(told),
+        let owl = match (self.night, owl::told_hour()) {
+            (Night::Told(told), _) | (Night::Clock, Some(told)) => {
+                owl::owl_moment_told(self.seed, hour, told)
+            }
+            (Night::Clock, None) => owl::owl_moment_here(self.seed, hour),
         };
-        if let Some(owl) = hour_of_day.and_then(|of_day| owl_moment(self.seed, hour, of_day)) {
+        if let Some(owl) = owl {
             visits.push(owl);
             visits.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
@@ -2226,7 +2246,7 @@ impl Perching {
                         (0..=places)
                             .filter_map(|index| {
                                 let x = ledge.from + index as f32 * step;
-                                let (from, to) = around.stretch(ledge, pixel, x)?;
+                                let (from, to) = around.stretch(ledge, pixel, x, false)?;
                                 Some(x.clamp(from, to))
                             })
                             .filter(|x| {
@@ -2657,6 +2677,7 @@ mod tests {
                 lain_on: vec![],
                 sessions: vec![1],
             },
+            passing: vec![],
             covers: vec![WINDOW, PREVIEW],
             viewport: VIEW,
         }
@@ -2699,6 +2720,7 @@ mod tests {
                 lain_on: vec![],
                 sessions: vec![1],
             },
+            passing: vec![],
             covers: vec![Cover {
                 owner: Owner::Window(1),
                 from: (left, top),
