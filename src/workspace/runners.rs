@@ -12,12 +12,21 @@
 //! not float in front of it (see `snow::drift::lip`). Nothing here is
 //! in any hit test: a click goes to whatever a figure is over.
 //!
+//! The snowball rolls on the bottom edge itself, in front of the bank and
+//! through it, and the bank is bare behind it: its track (`runners::Track`)
+//! is told to the bank as the plow's clearing is (see `runner_tracks`), and
+//! stays, filling, when the snowball has gone.
+//!
 //! Nothing here asks for a frame but a visit under way, and that only
 //! while something in it moves; between visits, one wake-up at the moment
-//! the next is due.
+//! the next is due. A track asks for none: the bank is drawn again as the
+//! snow falls, and the track fills with it.
+
+use std::cell::RefCell;
 
 use super::*;
 use crate::runners::{self, Cue, Figure, Glide, Kind, Shape};
+use crate::snow::drift as fallen;
 
 /// What a `runner:` step of a test asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +45,7 @@ enum Order {
 fn order(command: &str) -> Result<Order> {
     let usage = || {
         anyhow::anyhow!(
-            "runner:reindeer|penguins|chase|carols[:SEED]|at:FRACTION|off|due[:SECONDS]"
+            "runner:reindeer|penguins|chase|carols|fox|snowball[:SEED]|at:FRACTION|off|due[:SECONDS]"
         )
     };
     let mut parts = command.split(':');
@@ -87,6 +96,16 @@ fn wades(high: usize) -> usize {
     (high / 5).clamp(1, WADES)
 }
 
+/// How much snow lies along the bottom, on the whole, in its pixels, for a
+/// snowball to come and the fox to dive: most of a pixel, as an ordinary
+/// fall leaves once it has lain a little while.
+const SNOW_LIES: f32 = 0.8;
+/// What a snowball asked for where too little snow lies is told. (The
+/// bank is as the last frame drew it: after a step that moves the weather,
+/// a frame or two to draw it.)
+const NO_SNOW: &str = "too little snow lies along the bottom for a snowball \
+     (snow:at:2000 frames:100 has some)";
+
 /// The snow in front of a wading figure's feet: a picture as wide as the
 /// figure, what is in it now, and where it is drawn this frame, if it is.
 struct Wade {
@@ -97,14 +116,22 @@ struct Wade {
     place: Option<(Vec2, Vec2)>,
 }
 
+/// How much snow lies in a snowball's track (see `drift::lying`), as last
+/// worked out: for which weather, step of the fall and track.
+type TrackLies = ((u64, i64, u64), f64);
+
 /// The visits, the pictures of the one under way, how high each of its
-/// figures stands (by its shape and which of the visit's it is), and the
-/// snow in front of the feet of those that wade.
+/// figures stands (by its shape and which of the visit's it is), the snow
+/// in front of the feet of those that wade, how high the strip under the
+/// windows was when they were last placed, and how much snow lies in each
+/// snowball's track.
 pub(super) struct Visitors {
     runners: runners::Runners,
     pictures: Vec<Picture>,
     glides: Vec<((Shape, usize), Glide)>,
     wades: Vec<Wade>,
+    room: f32,
+    track_lies: RefCell<Vec<TrackLies>>,
 }
 
 impl Visitors {
@@ -114,6 +141,8 @@ impl Visitors {
             pictures: Vec::new(),
             glides: Vec::new(),
             wades: Vec::new(),
+            room: 0.0,
+            track_lies: RefCell::default(),
         }
     }
 
@@ -196,7 +225,67 @@ impl Workspace {
             tag,
             snowman: self.snowman_block().map(|b| (b.from.0, b.to.0)),
             button,
+            snow: self.snowfall(),
         }
+    }
+
+    /// The snow along the bottom as a visit has it, while it snows: enough
+    /// lies for a snowball's track to show, and for the fox to dive into,
+    /// where on the whole a pixel of it or nearly lies all the way along
+    /// (an ordinary fall that has lain a while, or a bank; not a bottom
+    /// the plow has just cleared). By the bank as the last frame drew it, or
+    /// as it will be drawn where none has been drawn at this size yet.
+    fn snowfall(&self) -> Option<runners::Snowfall> {
+        let clock = self.snow.clock();
+        fallen::falling(clock).then(|| {
+            let lies = self.bank_depth() >= SNOW_LIES;
+            runners::Snowfall {
+                seed: clock.seed(),
+                fallen: clock.fallen(),
+                lies,
+                bare: self.bank_bare(SNOW_LIES),
+            }
+        })
+    }
+
+    /// Where the snowballs' tracks are, from where to where across the
+    /// window in physical pixels, and how much snow lies in each (as
+    /// `drift::lying` says): what the bank along the bottom has there, if
+    /// it is less than it would have. Nothing while it does not snow.
+    pub(super) fn runner_tracks(&self) -> Vec<(f32, f32, f64)> {
+        let clock = self.snow.clock();
+        let tracks = self.runners.runners.tracks();
+        if tracks.is_empty() || !fallen::falling(clock) {
+            return Vec::new();
+        }
+        let snow = runners::Snowfall {
+            seed: clock.seed(),
+            fallen: clock.fallen(),
+            lies: true,
+            bare: [None; runners::BARE],
+        };
+        let step = (clock.fallen() / fallen::STEP).floor() as i64;
+        let width = self.viewport.0 as f32;
+        let mut kept = self.runners.track_lies.borrow_mut();
+        let mut found = Vec::new();
+        for track in tracks
+            .iter()
+            .filter(|track| snow.shows(track) && track.to > track.from)
+        {
+            let of = (clock.seed(), step, track.moment.to_bits());
+            let lies = match kept.iter().find(|(at, _)| *at == of) {
+                Some((_, lies)) => *lies,
+                None => {
+                    let lies = fallen::lying(clock, track.moment);
+                    kept.push((of, lies));
+                    lies
+                }
+            };
+            found.push((track.from * width, track.to * width, lies));
+        }
+        // (Only what is asked for now is kept.)
+        kept.retain(|((seed, at, _), _)| *seed == clock.seed() && *at == step);
+        found
     }
 
     /// Whether the pet is the dog and is out after the gingerbread man:
@@ -242,6 +331,9 @@ impl Workspace {
             .runners
             .tend_in_turn(now, wall, grounded, &stage, turns);
         let room = stage.band.map(|band| band.room);
+        if let Some(room) = room {
+            self.runners.room = room;
+        }
         let skin = self.pet_skin();
         if let Some(view) = &mut self.pet {
             for cue in cues {
@@ -252,6 +344,12 @@ impl Workspace {
                     // It dances a little to the singing, and says so.
                     (Cue::Carols, _) => {
                         view.life.remark(pet::When::Carols, "dance");
+                    }
+                    (Cue::Fox, _) => {
+                        view.life.remark(pet::When::Fox, "look");
+                    }
+                    (Cue::Snowball, _) => {
+                        view.life.remark(pet::When::Snowball, "look");
                     }
                     (Cue::Chase, pet::Skin::Pixel) => {
                         view.life.remark(pet::When::Chase, "look");
@@ -280,7 +378,13 @@ impl Workspace {
             let (width, height) = figure.shape.size();
             if figure.shape.afoot() {
                 let wide = width as f32 * p;
-                let snow = self.bank_under(figure.x, figure.x + wide) / p;
+                // (The snowball rolls on the bottom edge, through the
+                // snow: it stands on none, and wades in none.)
+                let snow = if figure.shape.rolls() {
+                    0.0
+                } else {
+                    self.bank_under(figure.x, figure.x + wide) / p
+                };
                 let most = runners::highest(room, figure.shape.stands_as(), look.pixel);
                 let x = figure.x / p;
                 let glide = match self.runners.glide(figure) {
@@ -292,7 +396,10 @@ impl Workspace {
                 // before its feet: a picture of its own, made again when
                 // the figure has gone on a pixel.
                 let stands = glide.lift.max(0.0) as usize;
-                if let Some(lip) = self.bank_lip(figure.x, width, stands, wades(height)) {
+                let lip = (!figure.shape.rolls())
+                    .then(|| self.bank_lip(figure.x, width, stands, wades(height)))
+                    .flatten();
+                if let Some(lip) = lip {
                     let of = (figure.shape, figure.id);
                     let at = match self.runners.wades.iter().position(|wade| wade.of == of) {
                         Some(at) => at,
@@ -367,13 +474,22 @@ impl Workspace {
             let (wide, high) = figure.shape.size();
             let size = Vec2::new(wide as f32, high as f32) * pixel;
             let lift = self.runners.glide(&figure).map_or(0.0, |glide| glide.lift);
+            // One that leaps rises no higher than it may stand: it is not
+            // to cover what is over the strip under the windows.
+            let rise = if figure.shape.afoot() {
+                let high = figure.shape.stands_as();
+                let most = runners::highest(self.runners.room, high, look.pixel);
+                figure.rise.min((most - lift).max(0.0))
+            } else {
+                figure.rise
+            };
             // The snow a penguin throws up is only where it slides on snow.
             // (By where it stands, which changes seldom, and not by the
             // snow under the spray: on patchy snow that came and went.)
             if figure.shape == Shape::Spray && lift < 1.0 {
                 continue;
             }
-            let top = self.viewport.1 as f32 - (lift + figure.rise) * pixel - size.y;
+            let top = self.viewport.1 as f32 - (lift + rise) * pixel - size.y;
             places.push((figure, Vec2::new(figure.x, top), size));
         }
         places
@@ -408,7 +524,8 @@ impl Workspace {
             .collect()
     }
 
-    /// For tests: `reindeer`, `penguins`, `chase` or `carols` sets one out now
+    /// For tests: `reindeer`, `penguins`, `chase`, `carols`, `fox` or
+    /// `snowball` sets one out now
     /// (`:SEED` after it gives which way it goes and the rest of what a
     /// seed gives), `at:FRACTION` keeps the one under way that far through
     /// for a picture (0 is when it sets out, 1 when it is over), and `off`
@@ -416,8 +533,8 @@ impl Workspace {
     /// `due:SECONDS` has them come by the clock from now on, as in the
     /// app, the next that many seconds from now. Where nothing can come
     /// (it is not the season, the snow is off, the window cannot be seen,
-    /// there is no room under the windows) a visit asked for says so.
-    /// Returns what there is to say.
+    /// there is no room under the windows, a snowball where too little snow
+    /// lies) a visit asked for says so. Returns what there is to say.
     pub fn runner_command(&mut self, command: &str) -> Result<Option<String>> {
         let now = Instant::now();
         let held = match order(command)? {
@@ -459,6 +576,9 @@ impl Workspace {
             anyhow::bail!("runner:{command}: the dog is asleep in his place, and stays there");
         }
         let band = self.runner_band();
+        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
+            anyhow::bail!("runner:{command}: {NO_SNOW}");
+        }
         if !self.runners.runners.start(now, kind, seed, &band, None) {
             anyhow::bail!("runner:{command}: there is no room at all under the windows");
         }
@@ -477,6 +597,9 @@ impl Workspace {
             return Err("the dog is asleep in his place, and stays there".to_owned());
         }
         let band = self.runner_band();
+        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
+            return Err(NO_SNOW.to_owned());
+        }
         let turns = &mut self.turns.turns;
         if !self.runners.runners.book(now, kind, seed, &band, turns) {
             return Err("there is no room at all under the windows".to_owned());
@@ -503,6 +626,14 @@ impl Workspace {
         if self.pet_out() {
             line.push_str("; the pet's place is empty");
         }
+        let width = self.viewport.0 as f32;
+        for (from, to, lies) in self.runner_tracks() {
+            line.push_str(&format!(
+                "; a snowball's track from {:.0}% to {:.0}% of the way across, lying={lies:.2} in it",
+                100.0 * from / width,
+                100.0 * to / width,
+            ));
+        }
         let band = self.runner_band();
         line.push_str(&format!(
             "; the strip under the windows is {:.1} points high",
@@ -525,6 +656,8 @@ mod tests {
         assert_eq!(order("penguins:7").unwrap(), Order::Go(Kind::Penguins, 7));
         assert_eq!(order("chase:3").unwrap(), Order::Go(Kind::Chase, 3));
         assert_eq!(order("carols:5").unwrap(), Order::Go(Kind::Carols, 5));
+        assert_eq!(order("fox").unwrap(), Order::Go(Kind::Fox, 1));
+        assert_eq!(order("snowball:9").unwrap(), Order::Go(Kind::Snowball, 9));
         assert_eq!(order("at:0.4").unwrap(), Order::At(0.4));
         assert_eq!(order("off").unwrap(), Order::Off);
         assert_eq!(order("due").unwrap(), Order::Due(None));

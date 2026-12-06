@@ -1,16 +1,18 @@
 //! A whole winter through the queue: every timetable as the app has it
 //! (the sleigh's, Christmas Eve among its days; the bird's and the elf's,
 //! and the owl's after dark, the clock taken to be Greenwich's;
-//! the reindeer's, the penguins', the chase's and the carol singers'; the
-//! plow after every storm of a weather), each visitor on for as long as
+//! the reindeer's, the penguins', the chase's, the carol singers', the
+//! fox's and the snowball's; the plow after every storm of a weather), each
+//! visitor on for as long as
 //! its kind is, and the queue itself deciding who goes when. It says how
 //! often each kind falls due and sets out, how long those that waited
 //! did, and how far apart the reindeer, the penguins and the carol
 //! singers come now that they wait their turn.
 //!
 //! What it leaves out: a window that cannot be seen, a dog asleep, a band
-//! with no room; and the seconds of fall the plow goes by are taken for
-//! seconds of the clock.
+//! with no room, a snowball that does not come for want of snow (every
+//! one comes here, which is the most crowded the stage can be); and the
+//! seconds of fall the plow goes by are taken for seconds of the clock.
 
 use super::tests::World;
 use super::*;
@@ -33,6 +35,12 @@ const BAND: Band = Band {
     tag: Some((434.0, 616.0)),
     snowman: None,
     button: None,
+    snow: Some(runners::Snowfall {
+        seed: 1,
+        fallen: 2000.0,
+        lies: true,
+        bare: [None; runners::BARE],
+    }),
 };
 
 /// One that falls due: when, in seconds from `HOUR`; how long it is on;
@@ -94,9 +102,8 @@ fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
                 perch::Who::Owl => unreachable!("the owl's are not among these"),
             });
         }
-        // (`HOUR` is eight in the morning at Greenwich.)
-        let hour_of_day = ((8 + count) % 24) as u32;
-        if let Some(moment) = perch::owl_moment(perch::SEED, hour, hour_of_day) {
+        // (By a clock that is Greenwich's.)
+        if let Some(moment) = perch::owl_moment(perch::SEED, hour, 0) {
             let roll = |salt: u64| chance(77 ^ (hour as u64).rotate_left(17), salt + 120);
             // It glides in for three to five seconds, sits for half a
             // minute to a minute, and glides off.
@@ -260,10 +267,12 @@ fn gaps(tally: &Tally, every: (f64, f64)) -> (f64, f64, f64, f64) {
     (least, most, within(1e-6), within(300.0))
 }
 
-const EVERY: [(Act, (f64, f64)); 3] = [
+const EVERY: [(Act, (f64, f64)); 5] = [
     (Act::Reindeer, (1800.0, 3000.0)),
     (Act::Penguins, (2700.0, 3600.0)),
     (Act::Carols, (1800.0, 5400.0)),
+    (Act::Fox, (1800.0, 5400.0)),
+    (Act::Snowball, (1800.0, 5400.0)),
 ];
 
 fn table(title: &str, tallies: &[Tally; ACTS], hours: f64) {
@@ -369,16 +378,20 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
         Act::Reindeer,
         Act::Penguins,
         Act::Carols,
+        Act::Fox,
+        Act::Snowball,
     ] {
         let tally = &eve[act.index()];
         assert!(tally.started * 10 >= tally.due * 9, "{act:?}");
     }
-    // Most of what falls due sets out at once, all season.
+    // Most of what falls due sets out at once, all season: three in four
+    // at the least, with ten kinds taking turns.
     for (act, tally) in Act::ALL.iter().zip(&season) {
-        assert!(tally.at_once * 10 >= tally.started * 8, "{act:?}");
+        assert!(tally.at_once * 4 >= tally.started * 3, "{act:?}");
     }
-    // The reindeer, the penguins and the carol singers come as far apart
-    // as their kind does, give or take the minute or two one may wait.
+    // The reindeer, the penguins, the carol singers, the fox and the
+    // snowball come as far apart as their kind does, give or take the
+    // minute or two one may wait.
     for (act, every) in EVERY {
         let (least, most, _, wider) = gaps(&season[act.index()], every);
         assert!(least >= every.0 - 300.0, "{act:?}: {least}");
@@ -395,7 +408,7 @@ fn two_ordinary_years_through_the_queue() {
     table("now: two ordinary years", &years, hours as f64);
     check(&years, false);
     for (act, tally) in Act::ALL.iter().zip(&years) {
-        assert!(tally.at_once * 10 >= tally.started * 8, "{act:?}");
+        assert!(tally.at_once * 4 >= tally.started * 3, "{act:?}");
     }
     for (act, every) in EVERY {
         let (least, most, within, wider) = gaps(&years[act.index()], every);

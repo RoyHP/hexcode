@@ -1,8 +1,8 @@
 //! One visitor at a time. In the months it snows several things come to
 //! the window, do something and are gone: the sleigh flies across, a bird
 //! lands on a window (after dark, an owl), the elf peeks out, a reindeer,
-//! the penguins, a chase or the carol singers cross the bottom, the plow
-//! drives along it.
+//! the penguins, a chase, the carol singers, the fox or a snowball cross
+//! the bottom, the plow drives along it.
 //! Each has a timetable of its own, which says when it falls due and knows
 //! nothing of the others. This is the one place that says which of them
 //! is on: they take turns.
@@ -74,10 +74,12 @@ pub enum Act {
     Penguins,
     Chase,
     Carols,
+    Fox,
+    Snowball,
 }
 
 /// How many acts there are.
-pub const ACTS: usize = 9;
+pub const ACTS: usize = 11;
 
 /// The longest any act may be on, in seconds: none is on for longer,
 /// whatever it says and however long its kind says it can last.
@@ -100,6 +102,8 @@ impl Act {
         Act::Penguins,
         Act::Chase,
         Act::Carols,
+        Act::Fox,
+        Act::Snowball,
     ];
 
     pub fn name(self) -> &'static str {
@@ -113,6 +117,8 @@ impl Act {
             Act::Penguins => "penguins",
             Act::Chase => "chase",
             Act::Carols => "carols",
+            Act::Fox => "fox",
+            Act::Snowball => "snowball",
         }
     }
 
@@ -127,6 +133,8 @@ impl Act {
             runners::Kind::Penguins => Act::Penguins,
             runners::Kind::Chase => Act::Chase,
             runners::Kind::Carols => Act::Carols,
+            runners::Kind::Fox => Act::Fox,
+            runners::Kind::Snowball => Act::Snowball,
         }
     }
 
@@ -159,6 +167,8 @@ impl Act {
             Act::Penguins => runners::Kind::Penguins.longest(),
             Act::Chase => runners::Kind::Chase.longest(),
             Act::Carols => runners::Kind::Carols.longest(),
+            Act::Fox => runners::Kind::Fox.longest(),
+            Act::Snowball => runners::Kind::Snowball.longest(),
         };
         (lasts + SLACK).min(LONGEST)
     }

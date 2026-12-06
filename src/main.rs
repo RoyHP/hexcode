@@ -173,7 +173,8 @@ Testing (no window):
                        development build) | perch:at:FRACTION |
                        perch:off | perch:due[:SECS] (move:X,Y near a sitting
                        bird or owl sends it off) |
-                       runner:reindeer|penguins|chase|carols[:SEED] |
+                       runner:reindeer|penguins|chase|carols|fox|
+                       snowball[:SEED] (a snowball only where snow lies) |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
                        snowman:mound|ball|two |
                        snowman:head|coal|carrot|arms|scarf[:hat] |
@@ -182,7 +183,7 @@ Testing (no window):
                        corner, built or melted that far whatever the
                        weather; auto leaves it to the weather again) |
                        turn:due:sleigh|plow|bird|elf|owl|reindeer|penguins|
-                       chase|carols[:SEED] (one falls due now and comes when it
+                       chase|carols|fox|snowball[:SEED] (one falls due now and comes when it
                        is its turn:
                        one at a time, half a minute to a minute apart;
                        the steps above set theirs out at once instead;

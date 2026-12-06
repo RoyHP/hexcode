@@ -5,7 +5,10 @@
 //! by on their bellies, or, more rarely, a gingerbread man running for his
 //! life with Cosmo, the shepherd dog, after him, or three carol singers
 //! with a lantern, who walk in, stop about the middle to sing a few bars
-//! (their notes float up) and walk on. They stand on the snow that lies
+//! (their notes float up) and walk on, or an arctic fox that stops to
+//! listen to the snow and dives into it nose first after what it hears,
+//! or, where snow lies, a snowball that rolls along it, growing as it
+//! goes, and leaves a bare track behind it. They stand on the snow that lies
 //! there, and pass in front of the tag under the window for a moment
 //! without ever stopping on it. They are only pictures: nothing can be
 //! done to them, and a click where one is goes to whatever is under it.
@@ -28,8 +31,10 @@
 //! When each falls due is worked out from a seed and the clock, and
 //! nothing else. The reindeer every 30 to 50 minutes, a chance time each
 //! time, so about every forty; the penguins every 45 to 60, so about
-//! every fifty-two and a half; the carol singers every 30 to 90, so about
-//! once an hour; each kind by a chain of its own, at no fixed minute of
+//! every fifty-two and a half; the carol singers, the fox and the snowball
+//! every 30 to 90, so about once an hour (a snowball that falls due where
+//! too little snow lies for a track to show does not come); each kind by
+//! a chain of its own, at no fixed minute of
 //! the hour, and never in step with another for long. One hour in two has
 //! a chase, anywhere in it. None of them knows of the
 //! others, or of the sleigh: what falls due sets out when it is its turn
@@ -44,6 +49,10 @@
 //! seed and how long ago it set out: where each figure is, which frame it
 //! shows and what it is doing. So a visit is nothing more than a plan and
 //! a start (and, if what it stopped by moved under it, when it moved on).
+//! The one thing a visit leaves behind is the snowball's track (`Track`):
+//! how far across the bottom it rolled, and how far it had snowed when it
+//! set out. The bank is bare there from then on, as behind the plow, and
+//! fills again as the plow's stretch does, with what falls after.
 
 mod art;
 
@@ -303,6 +312,82 @@ const SINGS: usize = 2;
 /// air at once.
 const NOTES: usize = 3;
 
+/// How fast the fox trots, in points a second where the window is not
+/// wide, and how long each frame of its trot is then shown, in
+/// milliseconds. In a wide window it goes faster, so that its visit is no
+/// longer than `FOX_FOR` seconds: about as long as the reindeer's.
+const FOX_TROT: f32 = 120.0;
+const FOX_TROT_MS: f32 = 100.0;
+const FOX_FOR: f32 = 20.0;
+/// Where it stops, as a share of the way across the window from the side
+/// it came in at: anywhere but near the ends.
+const FOX_STOPS: (f32, f32) = (0.28, 0.68);
+/// How far forward it leaps, in its pixels, and how high it rises at the
+/// top of its leap (no higher than it may stand: see `Look`).
+const LEAP_BY: usize = 8;
+const LEAP_RISE: f32 = 4.0;
+
+/// What the fox does where it stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hunt {
+    Stand,
+    /// Its head down to the snow, cocked one way or (true) the other.
+    Listen(bool),
+    Crouch,
+    Leap,
+    /// Nose first in the snow, its hind legs kicking.
+    Dive,
+    Shake,
+}
+
+/// What it does where there is snow to dive into, from when (in seconds
+/// after it stopped): it stands a moment, listens with its head cocked
+/// one way, the other and the first again, crouches, leaps, is in the
+/// snow, comes out shaking it off, and stands a moment before it trots
+/// on. Six seconds in all.
+const HUNT: [(f32, Hunt); 9] = [
+    (0.0, Hunt::Stand),
+    (0.3, Hunt::Listen(false)),
+    (1.1, Hunt::Listen(true)),
+    (1.9, Hunt::Listen(false)),
+    (2.5, Hunt::Crouch),
+    (2.95, Hunt::Leap),
+    (3.5, Hunt::Dive),
+    (4.9, Hunt::Shake),
+    (5.7, Hunt::Stand),
+];
+const HUNT_FOR: f32 = 6.0;
+/// Where none lies, it listens all the same, and goes on.
+const HARK: [(f32, Hunt); 5] = [
+    (0.0, Hunt::Stand),
+    (0.3, Hunt::Listen(false)),
+    (1.1, Hunt::Listen(true)),
+    (1.9, Hunt::Listen(false)),
+    (2.5, Hunt::Stand),
+];
+const HARK_FOR: f32 = 2.8;
+/// How long each frame of its kicking in the snow and of its shaking is
+/// shown, how long the flakes it shakes off take to change, and for how
+/// long after it has dived snow is in the air about it.
+const KICK: f32 = 0.2;
+const SHIVER: f32 = 0.1;
+const FLURRY: f32 = 0.15;
+const THROWN: f32 = 0.3;
+/// The fox's frames.
+const FOX_STAND: usize = 4;
+const FOX_LISTEN: usize = 5;
+const FOX_CROUCH: usize = 7;
+const FOX_LEAP: usize = 8;
+const FOX_POUNCE: usize = 9;
+const FOX_DIVE: usize = 10;
+const FOX_SHAKE: usize = 12;
+
+/// How fast the snowball rolls, in points a second where the window is not
+/// wide; in a wide window faster, so that it is across in no more than
+/// `SNOWBALL_FOR` seconds.
+const ROLL: f32 = 90.0;
+const SNOWBALL_FOR: f32 = 16.0;
+
 /// What comes by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -310,10 +395,19 @@ pub enum Kind {
     Penguins,
     Chase,
     Carols,
+    Fox,
+    Snowball,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Reindeer, Kind::Penguins, Kind::Chase, Kind::Carols];
+    pub const ALL: [Kind; 6] = [
+        Kind::Reindeer,
+        Kind::Penguins,
+        Kind::Chase,
+        Kind::Carols,
+        Kind::Fox,
+        Kind::Snowball,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -321,6 +415,8 @@ impl Kind {
             Kind::Penguins => "penguins",
             Kind::Chase => "chase",
             Kind::Carols => "carols",
+            Kind::Fox => "fox",
+            Kind::Snowball => "snowball",
         }
     }
 
@@ -336,6 +432,8 @@ impl Kind {
             Kind::Penguins => PENGUINS_FOR,
             Kind::Chase => CHASE_FOR,
             Kind::Carols => CAROLS_FOR,
+            Kind::Fox => FOX_FOR,
+            Kind::Snowball => SNOWBALL_FOR,
         })
     }
 
@@ -347,6 +445,8 @@ impl Kind {
             Kind::Penguins => art::PENGUIN.height,
             Kind::Chase => art::GINGERBREAD.height.max(art::DOG.height),
             Kind::Carols => art::BEARER.height,
+            Kind::Fox => art::FOX.height,
+            Kind::Snowball => art::BALL_BOX,
         }
     }
 }
@@ -367,11 +467,18 @@ pub enum Shape {
     /// A note that rises from a singer, and the light of the lantern.
     Note,
     Glow,
+    /// The arctic fox, the snow it dives into, and the snow it throws up
+    /// and shakes off.
+    Fox,
+    Plunge,
+    Puff,
+    /// The snowball, at all its sizes.
+    Snowball,
 }
 
 impl Shape {
     #[cfg(test)]
-    pub const ALL: [Shape; 10] = [
+    pub const ALL: [Shape; 14] = [
         Shape::Reindeer,
         Shape::Penguin,
         Shape::Spray,
@@ -382,6 +489,10 @@ impl Shape {
         Shape::Child,
         Shape::Note,
         Shape::Glow,
+        Shape::Fox,
+        Shape::Plunge,
+        Shape::Puff,
+        Shape::Snowball,
     ];
 
     fn art(self) -> &'static Sprite {
@@ -396,7 +507,19 @@ impl Shape {
             Shape::Child => &art::CHILD,
             Shape::Note => &art::NOTE,
             Shape::Glow => &art::GLOW,
+            Shape::Fox => &art::FOX,
+            Shape::Plunge => &art::PLUNGE,
+            Shape::Puff => &art::PUFF,
+            Shape::Snowball => &art::SNOWBALL,
         }
+    }
+
+    /// Whether it rolls along the bottom edge itself, through whatever
+    /// snow is there and taking it up as it goes (the snowball): it does
+    /// not stand on the snow nor wade in it, and the bank is bare behind
+    /// it.
+    pub fn rolls(self) -> bool {
+        self == Shape::Snowball
     }
 
     /// How many of its pixels high it is taken to be where how high it may
@@ -415,7 +538,10 @@ impl Shape {
     /// that goes with one: the snow a penguin throws up, a note, the
     /// lantern's light.
     pub fn afoot(self) -> bool {
-        !matches!(self, Shape::Spray | Shape::Note | Shape::Glow)
+        !matches!(
+            self,
+            Shape::Spray | Shape::Note | Shape::Glow | Shape::Plunge | Shape::Puff
+        )
     }
 
     /// How many of its own pixels wide and high every frame of it is.
@@ -523,8 +649,8 @@ struct Chain {
 /// reindeer's chain had once: near enough, and kept so that their chain
 /// is as it was. The carol singers' is runs of twelve visits 30 to 90
 /// minutes apart (spread 1039 seconds each, so 3600 a run, so 2545 a
-/// wandering).
-const CHAINS: [Chain; 3] = [
+/// wandering), and the fox's and the snowball's are as the singers'.
+const CHAINS: [Chain; 5] = [
     Chain {
         kind: Kind::Reindeer,
         count: 20,
@@ -543,6 +669,20 @@ const CHAINS: [Chain; 3] = [
         kind: Kind::Carols,
         count: 12,
         salt: 60,
+        every: (1800.0, 5400.0),
+        wander: 2545.0,
+    },
+    Chain {
+        kind: Kind::Fox,
+        count: 12,
+        salt: 90,
+        every: (1800.0, 5400.0),
+        wander: 2545.0,
+    },
+    Chain {
+        kind: Kind::Snowball,
+        count: 12,
+        salt: 100,
         every: (1800.0, 5400.0),
         wander: 2545.0,
     },
@@ -722,6 +862,56 @@ pub struct Band {
     /// it comes down into the band (in a small window): one that stops
     /// keeps clear of it too.
     pub button: Option<(f32, f32)>,
+    /// The snow along the bottom, while it snows.
+    pub snow: Option<Snowfall>,
+}
+
+/// The snow along the bottom, as a visit has it: which weather it is,
+/// how far it has snowed (in seconds of an ordinary fall), and whether
+/// enough lies along the bottom for a snowball to leave a track that
+/// shows, and for the fox to dive into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snowfall {
+    pub seed: u64,
+    pub fallen: f64,
+    pub lies: bool,
+    /// Where along the bottom too little lies for the fox to dive into,
+    /// from where to where across the window in physical pixels: a
+    /// stretch the plow or a snowball has just cleared, or all of it where
+    /// little lies anywhere. (As many as `BARE`; any more are a part of
+    /// the last.)
+    pub bare: [Option<(f32, f32)>; BARE],
+}
+
+/// How many bare stretches along the bottom the fox is told of.
+pub const BARE: usize = 4;
+
+/// Where a snowball has rolled, which the bank along the bottom is bare
+/// behind as it is behind the plow: from where to where across the window
+/// (as shares of its width, so that it stays where it was however the
+/// window is made larger or smaller), and since when, in the weather it
+/// fell in. The snow there has lain since that moment, and no longer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Track {
+    pub seed: u64,
+    pub moment: f64,
+    pub from: f32,
+    pub to: f32,
+}
+
+/// How long a track is kept, in seconds of fall: by then what fell since
+/// it was made is as much as lies anywhere, and nothing tells it apart.
+const TRACK_KEPT: f64 = crate::snow::drift::BACK + crate::snow::drift::STEP;
+
+impl Snowfall {
+    /// Whether a track made in this weather is still to be seen: it was
+    /// made in it, not later than now, and not so long ago that the snow
+    /// has filled it as full as everywhere else.
+    pub fn shows(&self, track: &Track) -> bool {
+        track.seed == self.seed
+            && track.moment <= self.fallen
+            && self.fallen - track.moment <= TRACK_KEPT
+    }
 }
 
 impl Band {
@@ -853,6 +1043,7 @@ impl Figure {
                 (CHOIR[voice].shape, voice)
             }
             Shape::Glow => (CHOIR[0].shape, 0),
+            Shape::Plunge | Shape::Puff => (Shape::Fox, self.id),
             shape => (shape, self.id),
         }
     }
@@ -870,6 +1061,11 @@ pub enum Cue {
     Chase,
     /// The carol singers have stopped, and begin to sing.
     Carols,
+    /// The fox has dived into the snow (or, where none lies, has stopped
+    /// to listen to the ground).
+    Fox,
+    /// The snowball is half-way across.
+    Snowball,
     /// They have run out of sight, and the dog is back where he was.
     Back,
     /// The chase was cut short, and the dog is back where he was, with
@@ -913,6 +1109,8 @@ pub struct Plan {
     stop: Option<f32>,
     speed: f32,
     sliders: Vec<Slider>,
+    /// The fox: whether there is snow where it stops for it to dive into.
+    dives: bool,
     /// When (so long after it set out) whatever was stopped went on
     /// before its time, if it did.
     cut: Option<f32>,
@@ -932,6 +1130,7 @@ impl Plan {
             stop: None,
             speed: 0.0,
             sliders: Vec::new(),
+            dives: false,
             cut: None,
         };
         // (A point is half of one of their pixels.)
@@ -1005,8 +1204,89 @@ impl Plan {
                 };
                 plan.speed = (WALK * point).max(plan.walk() / (CAROLS_FOR - stops));
             }
+            Kind::Fox => {
+                // (It stops where it and its leap are clear of all that is
+                // to be kept clear of, and leaps from the back of that
+                // into the front of it.)
+                // (While it snows, it would rather stop where enough lies
+                // under it and its leap, wherever that is along the bottom,
+                // and dives there: where nowhere does, it only listens.)
+                let wanted = between(FOX_STOPS, 2);
+                let snow = band.snow;
+                let mut keep = band.keep();
+                keep.extend(snow.into_iter().flat_map(|snow| snow.bare).flatten());
+                let wide = art::FOX.width + LEAP_BY;
+                let into = snow.and_then(|_| plan.spot(wanted, wide, &keep));
+                plan.dives = into.is_some();
+                plan.stop = match into {
+                    Some(along) => Some(along - (LEAP_BY as u32 * pixel) as f32),
+                    None => plan.spot(wanted, art::FOX.width, &band.keep()),
+                };
+                let (stops, leaps) = match plan.stop {
+                    Some(_) => (plan.hunt_for(), plan.leap()),
+                    None => (0.0, 0.0),
+                };
+                let way = plan.way(Shape::Fox) - leaps;
+                plan.speed = (FOX_TROT * point).max(way / (FOX_FOR - stops));
+            }
+            Kind::Snowball => {
+                // (Only where snow lies: there is nothing for it to roll up
+                // otherwise, nor any track to leave.)
+                if !band.snow.is_some_and(|snow| snow.lies) {
+                    return None;
+                }
+                let way = plan.way(Shape::Snowball);
+                plan.speed = (ROLL * point).max(way / SNOWBALL_FOR);
+            }
         }
         Some(plan)
+    }
+
+    /// How long the fox stops for, all told: to hunt where there is snow,
+    /// and only to listen where there is none.
+    fn hunt_for(&self) -> f32 {
+        if self.dives { HUNT_FOR } else { HARK_FOR }
+    }
+
+    /// What it does where it stops.
+    fn hunt(&self) -> &'static [(f32, Hunt)] {
+        if self.dives { &HUNT } else { &HARK }
+    }
+
+    /// When, after it has stopped, it leaps (if it does), and when it is
+    /// down in the snow.
+    fn leaps_at(&self) -> Option<(f32, f32)> {
+        let at = |does: Hunt| {
+            HUNT.iter()
+                .find(|(_, what)| *what == does)
+                .map(|(at, _)| *at)
+        };
+        self.dives
+            .then(|| (at(Hunt::Leap), at(Hunt::Dive)))
+            .and_then(|(a, b)| a.zip(b))
+    }
+
+    /// How far forward the fox leaps, in physical pixels, if it does.
+    fn leap(&self) -> f32 {
+        if self.dives {
+            (LEAP_BY as u32 * self.pixel) as f32
+        } else {
+            0.0
+        }
+    }
+
+    /// How far forward it got by leaping before it went on: all of its
+    /// leap, unless it went on before it had landed (as far as it had got
+    /// then, and nothing if it had not yet leapt).
+    fn leapt(&self) -> f32 {
+        let (Some(stop), Some((leaps, dives))) = (self.stop, self.leaps_at()) else {
+            return 0.0;
+        };
+        let Some(cut) = self.cut else {
+            return self.leap();
+        };
+        let into = cut - stop / self.speed;
+        self.leap() * ((into - leaps) / (dives - leaps)).clamp(0.0, 1.0)
     }
 
     fn p(&self) -> f32 {
@@ -1102,6 +1382,7 @@ impl Plan {
         };
         let full = match self.kind {
             Kind::Carols => 2.0 * TURN + SONG,
+            Kind::Fox => self.hunt_for(),
             _ => 2.0 * HALT + GAZE,
         };
         stops_for(stop / self.speed, full, self.cut)
@@ -1142,6 +1423,8 @@ impl Plan {
                 .fold(0.0, f32::max),
             Kind::Chase => self.run_out() + BACK,
             Kind::Carols => self.walk() / self.speed + self.stopped_for(),
+            Kind::Fox => (self.way(Shape::Fox) - self.leapt()) / self.speed + self.stopped_for(),
+            Kind::Snowball => self.way(Shape::Snowball) / self.speed,
         }
     }
 
@@ -1174,6 +1457,21 @@ impl Plan {
                 let half = (self.width() + art::GINGERBREAD.width as f32 * self.p()) / 2.0;
                 vec![(0.0, Cue::Off), (AWAY + half / self.speed, Cue::Chase)]
             }
+            // (When it is in the snow. Not if it went on before then, nor
+            // where it only listens.)
+            Kind::Fox => {
+                let dives = self.leaps_at().map(|(_, dives)| dives);
+                self.stop
+                    .zip(dives)
+                    .map(|(stop, dives)| (stop / self.speed + dives, Cue::Fox))
+                    .filter(|(at, _)| self.cut.is_none_or(|cut| cut > *at))
+                    .into_iter()
+                    .collect()
+            }
+            Kind::Snowball => {
+                let half = self.way(Shape::Snowball) / 2.0;
+                vec![(half / self.speed, Cue::Snowball)]
+            }
         }
     }
 
@@ -1185,7 +1483,173 @@ impl Plan {
             Kind::Penguins => self.penguins(since),
             Kind::Chase => self.chase(since),
             Kind::Carols => self.carols(since),
+            Kind::Fox => self.fox(since),
+            Kind::Snowball => self.snowball(since),
         }
+    }
+
+    /// The fox: it trots in, stops, listens, and where there is snow
+    /// leaps into it nose first, kicks there a moment, comes out shaking
+    /// it off (with what it dived into in front of it while it is in it,
+    /// and flakes in the air about it), and trots on from where it landed.
+    fn fox(&self, since: f32) -> Vec<Figure> {
+        let shape = Shape::Fox;
+        let (p, speed) = (self.p(), self.speed);
+        let figure = |shape: Shape, frame: usize, along: f32, pose, rise: f32, moving| Figure {
+            id: 0,
+            shape,
+            frame,
+            x: self.place(along, Shape::Fox),
+            mirrored: !self.rightward,
+            pose,
+            rise,
+            shows: 1.0,
+            moving,
+        };
+        // (Its legs keep time with how fast it goes.)
+        let trot_ms = FOX_TROT_MS * FOX_TROT * p / 2.0 / speed;
+        let trotting = |along: f32| {
+            let frame = (since * 1000.0 / trot_ms) as usize % 4;
+            (along < self.way(shape))
+                .then(|| figure(shape, frame, along, "trotting", 0.0, true))
+                .into_iter()
+                .collect()
+        };
+        let Some(stop) = self.stop else {
+            return trotting(speed * since);
+        };
+        let into = since - stop / speed;
+        if into < 0.0 {
+            return trotting(speed * since);
+        }
+        let stopped = self.stopped_for();
+        if into >= stopped {
+            return trotting(stop + self.leapt() + speed * (into - stopped));
+        }
+        let hunt = self.hunt();
+        let now = hunt
+            .iter()
+            .rposition(|(from, _)| into >= *from)
+            .unwrap_or(0);
+        let (from, does) = hunt[now];
+        let till = hunt.get(now + 1).map_or(self.hunt_for(), |(at, _)| *at);
+        let done = into - from;
+        // (Before its leap it is where it stopped, and after it where it
+        // landed.)
+        let landed = if self.leaps_at().is_some_and(|(leaps, _)| into >= leaps) {
+            stop + self.leap()
+        } else {
+            stop
+        };
+        let still = |frame, pose| figure(shape, frame, landed, pose, 0.0, false);
+        match does {
+            Hunt::Stand => vec![still(FOX_STAND, "standing")],
+            Hunt::Listen(other) => vec![still(
+                FOX_LISTEN + usize::from(other),
+                if other {
+                    "listening, its head cocked the other way"
+                } else {
+                    "listening, its head cocked"
+                },
+            )],
+            Hunt::Crouch => vec![still(FOX_CROUCH, "crouching")],
+            Hunt::Leap => {
+                // Up and over in an arc, stretched out and then arched
+                // over nose down.
+                let t = (done / (till - from)).clamp(0.0, 1.0);
+                let rise = (LEAP_RISE * (t * std::f32::consts::PI).sin()).round();
+                let (frame, pose) = if t < 0.5 {
+                    (FOX_LEAP, "leaping")
+                } else {
+                    (FOX_POUNCE, "pouncing, nose down")
+                };
+                vec![figure(
+                    shape,
+                    frame,
+                    stop + self.leap() * t,
+                    pose,
+                    rise,
+                    false,
+                )]
+            }
+            Hunt::Dive => {
+                let kick = (done / KICK) as usize % 2;
+                let mut figures = vec![
+                    still(FOX_DIVE + kick, "in the snow, hind legs kicking"),
+                    figure(Shape::Plunge, 0, landed, "snow", 0.0, false),
+                ];
+                if done < THROWN {
+                    figures.push(figure(Shape::Puff, 0, landed, "flakes", 0.0, false));
+                }
+                figures
+            }
+            Hunt::Shake => {
+                let shake = (done / SHIVER) as usize % 2;
+                let flakes = (done / FLURRY) as usize % 2;
+                vec![
+                    still(FOX_SHAKE + shake, "shaking off the snow"),
+                    figure(Shape::Puff, flakes, landed, "flakes", 0.0, false),
+                ]
+            }
+        }
+    }
+
+    /// Which of the snowball's sizes it is at so far along its way, and
+    /// which frame: it grows by steps from the smallest to the largest as
+    /// it crosses, and turns as far as it has rolled, an eighth of a turn
+    /// a frame.
+    fn ball(&self, along: f32) -> (usize, usize) {
+        let sizes = art::BALL_SIZES.len();
+        let each = self.way(Shape::Snowball) / sizes as f32;
+        let size = ((along / each).max(0.0) as usize).min(sizes - 1);
+        // (How far round it has turned is how far it rolled at each size
+        // over how large it was then, so that it turns on smoothly as it
+        // grows. Its frames are lit from the upper left, so one going left
+        // is not their mirror: it turns the other way.)
+        let radius = |size: usize| art::BALL_SIZES[size] as f32 / 2.0;
+        let before: f32 = (0..size).map(|size| each / radius(size)).sum();
+        let rolled = before + (along - each * size as f32) / radius(size);
+        let turned = rolled / self.p() / std::f32::consts::TAU;
+        let turn = ((turned * art::BALL_TURNS as f32).max(0.0) as usize) % art::BALL_TURNS;
+        let turn = if self.rightward {
+            turn
+        } else {
+            (art::BALL_TURNS - turn) % art::BALL_TURNS
+        };
+        (size, size * art::BALL_TURNS + turn)
+    }
+
+    /// The snowball: it rolls across without stopping, turning, and
+    /// growing as it goes.
+    fn snowball(&self, since: f32) -> Vec<Figure> {
+        let shape = Shape::Snowball;
+        let along = self.speed * since;
+        if along >= self.way(shape) {
+            return Vec::new();
+        }
+        let (_, frame) = self.ball(along);
+        vec![Figure {
+            id: 0,
+            shape,
+            frame,
+            x: self.place(along, shape),
+            mirrored: false,
+            pose: "rolling",
+            rise: 0.0,
+            shows: 1.0,
+            moving: true,
+        }]
+    }
+
+    /// Where the snowball touches the bottom so long after it set out, in
+    /// physical pixels across the window: the middle of it. The bank is
+    /// bare behind that. None for any other visit.
+    pub fn contact(&self, since: f32) -> Option<f32> {
+        let shape = Shape::Snowball;
+        (self.kind == Kind::Snowball).then(|| {
+            let along = (self.speed * since).min(self.way(shape));
+            self.place(along, shape) + art::BALL_BOX as f32 * self.p() / 2.0
+        })
     }
 
     fn reindeer(&self, since: f32) -> Option<Figure> {
@@ -1557,6 +2021,8 @@ struct Visit {
     held: Option<f32>,
     /// How many of its cues have been given.
     cued: usize,
+    /// A snowball's: which track is its own (its weather and moment).
+    track: Option<(u64, f64)>,
 }
 
 impl Visit {
@@ -1568,6 +2034,7 @@ impl Visit {
             expects: now,
             held,
             cued: 0,
+            track: None,
         }
     }
 
@@ -1641,6 +2108,22 @@ pub struct Stage {
     pub dog_free: bool,
 }
 
+impl Stage {
+    /// Whether one of a kind may come now, as far as anything but the
+    /// room for it goes: a chase only while the dog is awake, a snowball
+    /// only where snow lies along the bottom.
+    pub fn free_for(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Chase => self.dog_free,
+            Kind::Snowball => self
+                .band
+                .and_then(|band| band.snow)
+                .is_some_and(|snow| snow.lies),
+            _ => true,
+        }
+    }
+}
+
 /// A visit that has fallen due and waits for its turn: what comes, and
 /// what it is worked out from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1671,6 +2154,9 @@ pub struct Runners {
     /// The visits of the last few hours asked about: the window asks
     /// every frame while one is due.
     known: RefCell<Vec<Known>>,
+    /// Where snowballs have rolled lately: the bank is bare there, and
+    /// fills again. A track stays when its visit is over, or cut short.
+    tracks: Vec<Track>,
 }
 
 /// An hour's visits as they were worked out: the hour, and its visits.
@@ -1697,7 +2183,40 @@ impl Runners {
             done: None,
             returning: None,
             known: RefCell::default(),
+            tracks: Vec::new(),
         }
+    }
+
+    /// The snowballs' tracks that may still show, the oldest first.
+    pub fn tracks(&self) -> &[Track] {
+        &self.tracks
+    }
+
+    /// A visit sets out now. A snowball begins a track of its own where
+    /// it comes in, as far as it has snowed now.
+    fn set_out(
+        &mut self,
+        plan: Plan,
+        now: Instant,
+        wall: Option<f64>,
+        held: Option<f32>,
+        snow: Option<Snowfall>,
+    ) {
+        let mut visit = Visit::new(plan, now, wall, held);
+        if visit.plan.kind == Kind::Snowball
+            && let Some(snow) = snow
+        {
+            let edge = if visit.plan.rightward { 0.0 } else { 1.0 };
+            self.tracks.retain(|track| snow.shows(track));
+            self.tracks.push(Track {
+                seed: snow.seed,
+                moment: snow.fallen,
+                from: edge,
+                to: edge,
+            });
+            visit.track = Some((snow.seed, snow.fallen));
+        }
+        self.visit = Some(visit);
     }
 
     /// Whether something of theirs is in sight, or about to be: a visit is
@@ -1818,6 +2337,18 @@ impl Runners {
         visit.move_off(now, stage.band.and_then(|band| band.tag));
         let given = visit.plan.cues();
         let since = visit.since(now);
+        // A snowball's track reaches as far as it has rolled.
+        if let (Some(key), Some(contact)) = (visit.track, visit.plan.contact(visit.at(now)))
+            && let Some(track) =
+                (self.tracks.iter_mut().rev()).find(|track| (track.seed, track.moment) == key)
+        {
+            let share = (contact / visit.plan.width()).clamp(0.0, 1.0);
+            if visit.plan.rightward {
+                track.to = track.to.max(share);
+            } else {
+                track.from = track.from.min(share);
+            }
+        }
         let upto = since.unwrap_or(f32::MAX);
         while let Some((at, cue)) = given.get(visit.cued).copied() {
             if at > upto {
@@ -1870,6 +2401,11 @@ impl Runners {
             cues.push(Cue::Home);
         }
         let secs = wall.map(|wall| wall.hour as f64 + wall.into);
+        // (A track filled as full as the rest, or of other weather, is
+        // forgotten.)
+        if let Some(snow) = stage.band.and_then(|band| band.snow) {
+            self.tracks.retain(|track| snow.shows(track));
+        }
         let mut next = self.tend_visit(now, secs, grounded, stage, &mut cues);
         if grounded.is_some() {
             // (Out of sight, the dog is back at once: nothing is drawn
@@ -1904,10 +2440,11 @@ impl Runners {
                     Due::Now { kind, at } => {
                         let shifted = self.shifted(wall);
                         self.done = Some(shifted.hour as f64 + at);
-                        // (Never two of a kind waiting; and a chase due
-                        // while the dog sleeps is missed.)
+                        // (Never two of a kind waiting; a chase due while
+                        // the dog sleeps is missed, and a snowball due
+                        // where too little snow lies for its track.)
                         let waits = self.booked.iter().any(|booked| booked.kind == kind);
-                        if waits || (kind == Kind::Chase && !stage.dog_free) {
+                        if waits || !stage.free_for(kind) {
                             continue;
                         }
                         let booked = Booked {
@@ -1924,19 +2461,20 @@ impl Runners {
                 }
             };
         }
-        // (With no room for it, or the dog asleep by now, it does not
-        // come: the queue sees that it never set out.)
+        // (With no room for it, the dog asleep by now or the snow gone
+        // from under a snowball, it does not come: the queue sees that it
+        // never set out.)
         if let Some(booked) = go {
-            let free = booked.kind != Kind::Chase || stage.dog_free;
             let plan = stage
                 .band
-                .filter(|_| free)
+                .filter(|_| stage.free_for(booked.kind))
                 .and_then(|band| Plan::new(booked.kind, booked.seed, &band));
             if let Some(plan) = plan {
                 if self.visit.is_some() {
                     self.cut_short(now);
                 }
-                self.visit = Some(Visit::new(plan, now, secs, None));
+                let snow = stage.band.and_then(|band| band.snow);
+                self.set_out(plan, now, secs, None, snow);
                 next = self.tend_visit(now, secs, grounded, stage, &mut cues);
             }
         }
@@ -1981,18 +2519,16 @@ impl Runners {
             return false;
         };
         let held = held.map(|along| if along.is_nan() { 0.0 } else { along });
-        self.visit = Some(Visit::new(
-            plan,
-            now,
-            None,
-            held.map(|along| along.clamp(0.0, 1.0)),
-        ));
+        let held = held.map(|along| along.clamp(0.0, 1.0));
+        self.set_out(plan, now, None, held, band.snow);
         true
     }
 
     /// For tests: a visit of a kind falls due now, by a seed, and sets out
     /// when it is its turn. False if it was let go at once and the band
-    /// has no room for it. (Nothing, if one of its kind waits already.)
+    /// has no room for it, or it is a snowball and too little snow lies
+    /// (then it is not queued at all). (Nothing, if one of its kind waits
+    /// already.)
     pub fn book(
         &mut self,
         now: Instant,
@@ -2001,6 +2537,9 @@ impl Runners {
         band: &Band,
         turns: &mut Turns,
     ) -> bool {
+        if kind == Kind::Snowball && !band.snow.is_some_and(|snow| snow.lies) {
+            return false;
+        }
         if self.booked.iter().any(|booked| booked.kind == kind) {
             return true;
         }
@@ -2150,8 +2689,15 @@ impl Runners {
         let poses: Vec<String> = shown
             .iter()
             .map(|figure| {
+                let across = match figure.shape {
+                    Shape::Snowball => {
+                        let size = figure.frame / art::BALL_TURNS;
+                        format!(", {} pixels across", art::BALL_SIZES[size])
+                    }
+                    _ => String::new(),
+                };
                 format!(
-                    "{} {} facing {}",
+                    "{} {}{across} facing {}",
                     shape_name(figure.shape),
                     figure.pose,
                     if figure.mirrored { "left" } else { "right" }
@@ -2189,6 +2735,10 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::Child => "child",
         Shape::Note => "note",
         Shape::Glow => "light",
+        Shape::Fox => "fox",
+        Shape::Plunge => "snow it dived into",
+        Shape::Puff => "flakes",
+        Shape::Snowball => "snowball",
     }
 }
 

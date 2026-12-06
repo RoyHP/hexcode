@@ -53,6 +53,11 @@ pub enum When {
     Carols,
     /// A snowy owl has come after dark and landed on a window.
     Owl,
+    /// An arctic fox at the bottom of the window has dived into the snow
+    /// nose first.
+    Fox,
+    /// A snowball is rolling along the bottom of the window, growing.
+    Snowball,
 }
 
 /// The pet's name.
@@ -407,6 +412,20 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Owl, "Owls see in the dark. Lucky."),
     (When::Owl, "Big eyes. Bigger than mine."),
     (When::Owl, "Didn’t hear it land at all."),
+    // Fox: an arctic fox at the bottom has dived into the snow nose first.
+    (When::Fox, "A fox! Listening for mice."),
+    (When::Fox, "Shh. It can hear something."),
+    (When::Fox, "White fox, white snow. Sneaky."),
+    (When::Fox, "Ears like that, you’d hear a lot."),
+    (When::Fox, "*tiptoes, so as not to scare it*"),
+    (When::Fox, "Nose first. Brave."),
+    // Snowball: one is rolling along the bottom, growing as it goes.
+    (When::Snowball, "A snowball, rolling all by itself!"),
+    (When::Snowball, "It’s getting bigger. And bigger."),
+    (When::Snowball, "Someone’s making a snowman."),
+    (When::Snowball, "Roll on, little snowball."),
+    (When::Snowball, "*watches it roll by*"),
+    (When::Snowball, "It took the snow with it."),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -760,4 +779,18 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Owl, "An owl on the window. I’ll allow it."),
     (When::Owl, "Night watch has a new member."),
     (When::Owl, "No sound at all. Good hunter."),
+    // Fox: an arctic fox at the bottom has dived into the snow nose first.
+    (When::Fox, "Woof! A white fox! Friend?"),
+    (When::Fox, "*ears up* What did it hear?"),
+    (When::Fox, "It digs with its nose. Respect."),
+    (When::Fox, "I’d have found the mouse first."),
+    (When::Fox, "*sniff sniff* Smells like snow."),
+    (When::Fox, "*quivers* Can I go say hi?"),
+    // Snowball: one is rolling along the bottom, growing as it goes.
+    (When::Snowball, "Ball! BALL! Can I chase it?"),
+    (When::Snowball, "*wants to chase the snowball*"),
+    (When::Snowball, "Woof! The ball is growing!"),
+    (When::Snowball, "Biggest ball I ever saw."),
+    (When::Snowball, "Not for fetching. Fine."),
+    (When::Snowball, "*tail wags at the rolling ball*"),
 ];

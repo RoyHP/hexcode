@@ -48,17 +48,51 @@ struct Asked {
     lying: (f64, f64),
     cleared: usize,
     near: Vec<snow::Patch>,
+    /// The columns snowballs have rolled over, and how much snow lies in
+    /// each of their tracks (see `runners::Track`): where less than the
+    /// rest has, that is what lies there.
+    tracks: Vec<(Range<usize>, f64)>,
 }
 
 impl Asked {
     /// How much snow lies at a column.
     fn lying(&self, index: usize) -> f64 {
-        if index < self.cleared {
+        let lying = if index < self.cleared {
             self.lying.0
         } else {
             self.lying.1
-        }
+        };
+        (self.tracks.iter())
+            .filter(|(columns, _)| columns.contains(&index))
+            .fold(lying, |lying, (_, track)| lying.min(*track))
     }
+}
+
+/// The columns where two askings' tracks differ, all within one range:
+/// where only the ends of the tracks have moved (a snowball rolls on),
+/// the columns between where each end was and is; otherwise all of the
+/// columns of every track in either. None where they are the same.
+fn tracks_moved(was: &[(Range<usize>, f64)], is: &[(Range<usize>, f64)]) -> Option<Range<usize>> {
+    let spans: Vec<Range<usize>> =
+        if was.len() == is.len() && was.iter().zip(is).all(|((_, a), (_, b))| a == b) {
+            (was.iter().zip(is))
+                .flat_map(|((a, _), (b, _))| {
+                    [
+                        a.start.min(b.start)..a.start.max(b.start),
+                        a.end.min(b.end)..a.end.max(b.end),
+                    ]
+                })
+                .collect()
+        } else {
+            was.iter()
+                .chain(is)
+                .map(|(columns, _)| columns.clone())
+                .collect()
+        };
+    spans
+        .into_iter()
+        .filter(|span| !span.is_empty())
+        .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
 }
 
 /// What is in a stretch's picture now: what it was last drawn from, and
@@ -88,7 +122,12 @@ impl Drawn {
             Some(was)
                 if (was.lie, was.lying) == (asked.lie, asked.lying) && was.near == asked.near =>
             {
-                was.cleared.min(asked.cleared)..was.cleared.max(asked.cleared)
+                let cleared = was.cleared.min(asked.cleared)..was.cleared.max(asked.cleared);
+                match tracks_moved(&was.tracks, &asked.tracks) {
+                    Some(moved) if cleared.is_empty() => moved,
+                    Some(moved) => cleared.start.min(moved.start)..cleared.end.max(moved.end),
+                    None => cleared,
+                }
             }
             _ => 0..columns,
         };
@@ -1349,6 +1388,11 @@ impl Workspace {
                 .collect();
             let cleared = lie.behind(settling.reach(viewport.0));
             let (behind, ahead) = (settling.lies.behind, settling.lies.ahead);
+            // (And where snowballs have rolled.)
+            let tracks = (self.runner_tracks().into_iter())
+                .map(|(from, to, lies)| (lie.behind(from)..lie.behind(to), lies))
+                .filter(|(columns, _)| !columns.is_empty())
+                .collect();
             let asked = Asked {
                 lie,
                 // (Where there is only the one part, it is all there is
@@ -1360,6 +1404,7 @@ impl Workspace {
                 },
                 cleared,
                 near: lie.near(&kept_clear(&stood, &roles)),
+                tracks,
             };
             if let Some(bank) = stretch.tile(&self.gpu, asked, &settling.written) {
                 over.push(bank);
@@ -1449,6 +1494,7 @@ impl Workspace {
                 lying: (lying, lying),
                 cleared: 0,
                 near: lie.near(&kept_clear(&stood, &roles)),
+                tracks: Vec::new(),
             };
             if let Some(drift) = stretch.tile(&self.gpu, asked, &settling.written) {
                 over.push(drift);
@@ -1752,6 +1798,91 @@ impl Workspace {
         sum as f32 / columns.len() as f32 * lie.pixel as f32
     }
 
+    /// How deep the bank along the bottom is on the whole, in the snow's
+    /// pixels: as the last frame drew it; or, where none has been drawn at
+    /// this size yet (the first frame, or the first after a resize), as
+    /// deep as it will be drawn, by how much lies on the side of the
+    /// plow's line where less does.
+    pub(super) fn bank_depth(&self) -> f32 {
+        let Some(lie) = self.bottom_lie() else {
+            return 0.0;
+        };
+        if self.bank_drawn(&lie) {
+            return self.bank_under(0.0, self.viewport.0 as f32) / lie.pixel as f32;
+        }
+        let lies = self.bottom_lies();
+        drift::bank(lies.behind.min(lies.ahead), lie.deepest) as f32
+    }
+
+    /// Whether the last frame drew the bank along the bottom as it is to
+    /// be drawn at this size, while it snows.
+    fn bank_drawn(&self, lie: &drift::Lie) -> bool {
+        let settling = &self.settling;
+        settling.falling
+            && settling
+                .bottom
+                .as_ref()
+                .is_some_and(|stretch| stretch.fits(lie) && stretch.drawn.borrow().asked.is_some())
+    }
+
+    /// How much lies along the bottom, behind the plow's line and ahead of
+    /// it: as the last frame worked it out, or (where it has not drawn the
+    /// bank at this size yet) as it is now.
+    fn bottom_lies(&self) -> drift::Lies {
+        let settling = &self.settling;
+        if self.bottom_lie().is_some_and(|lie| self.bank_drawn(&lie)) {
+            return settling.lies;
+        }
+        let clock = self.snow.clock();
+        let cleared = settling.plow.cleared(clock);
+        drift::Settled::default().lies(clock, cleared.since, cleared.before)
+    }
+
+    /// Where along the bottom the bank is drawn less deep than `enough`
+    /// of the snow's pixels: behind the plow, or ahead of it, and in
+    /// snowballs' tracks; from where to where across the window in
+    /// physical pixels, those that touch or overlap as one, the first
+    /// first (and any past the last place there is as part of the last).
+    /// All of it, where there is no bank at all.
+    pub(super) fn bank_bare(&self, enough: f32) -> [Option<(f32, f32)>; crate::runners::BARE] {
+        let width = self.viewport.0 as f32;
+        let mut bare = [None; crate::runners::BARE];
+        let Some(lie) = self.bottom_lie() else {
+            bare[0] = Some((0.0, width));
+            return bare;
+        };
+        let lies = self.bottom_lies();
+        let shallow = |lying: f64| (drift::bank(lying, lie.deepest) as f32) < enough;
+        let mut spans: Vec<(f32, f32)> = self
+            .runner_tracks()
+            .into_iter()
+            .filter(|(.., lying)| shallow(*lying))
+            .map(|(from, to, _)| (from, to))
+            .collect();
+        let reach = self.settling.reach(self.viewport.0).min(width);
+        if shallow(lies.behind) {
+            spans.push((0.0, reach));
+        }
+        if shallow(lies.ahead) && reach < width {
+            spans.push((reach, width));
+        }
+        spans.retain(|(from, to)| to > from);
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut count = 0;
+        for (from, to) in spans {
+            match bare[..count].last_mut() {
+                Some(Some(last)) if from <= last.1 || count == crate::runners::BARE => {
+                    last.1 = last.1.max(to);
+                }
+                _ => {
+                    bare[count] = Some((from, to));
+                    count += 1;
+                }
+            }
+        }
+        bare
+    }
+
     /// The snow in front of the feet of one who crosses the bottom in a
     /// bank deeper than he may stand high (see `drift::lip`): he is `wide`
     /// of the snow's pixels wide with his left edge at `x`, stands
@@ -2005,6 +2136,52 @@ mod tests {
     }
 
     #[test]
+    fn a_snowballs_track_is_bare_where_it_rolled_and_only_its_moving_end_is_made_again() {
+        let lie = drift::Lie::along_the_bottom((2600, 1600), 62.0, 2.0).unwrap();
+        let asked = |tracks: Vec<(Range<usize>, f64)>| Asked {
+            lie,
+            lying: (2.8, 2.8),
+            cleared: 650,
+            near: Vec::new(),
+            tracks,
+        };
+        let mut drawn = Drawn::default();
+        assert_eq!(drawn.ask(asked(Vec::new())), Some(0..650));
+        // In its track, what has fallen since it rolled there: nothing at
+        // first, and the rest of the bank as it was.
+        let rolling = asked(vec![(0..100, 0.0)]);
+        assert_eq!(rolling.lying(99), 0.0);
+        assert_eq!(rolling.lying(100), 2.8);
+        assert_eq!(drawn.ask(rolling), Some(0..101));
+        assert!(drawn.heights[..100].iter().all(|high| *high == 0));
+        assert!(drawn.heights[100..].iter().any(|high| *high > 0));
+        // As it rolls on, only the columns it has passed since, and the
+        // one either side.
+        assert_eq!(drawn.ask(asked(vec![(0..103, 0.0)])), Some(99..104));
+        assert_eq!(drawn.ask(asked(vec![(0..103, 0.0)])), None);
+        // Going the other way, the same at its other end.
+        assert_eq!(
+            tracks_moved(&[(500..650, 0.0)], &[(497..650, 0.0)]),
+            Some(497..500)
+        );
+        // As snow falls in it, all of it is worked out again (and where
+        // less lies than in it, what lies there is the less).
+        let filling = asked(vec![(0..103, 0.4)]);
+        assert_eq!(filling.lying(50), 0.4);
+        assert_eq!(
+            tracks_moved(&[(0..103, 0.0)], &[(0..103, 0.4)]),
+            Some(0..103)
+        );
+        assert!(drawn.ask(filling).is_some());
+        assert!(drawn.heights[..103].iter().any(|high| *high > 0));
+        // Forgotten, the bank is whole again there.
+        assert!(drawn.ask(asked(Vec::new())).is_some());
+        let mut whole = Drawn::default();
+        whole.ask(asked(Vec::new()));
+        assert_eq!(drawn.heights, whole.heights);
+    }
+
+    #[test]
     fn of_a_picture_only_the_columns_that_change_are_made_again() {
         let lie = drift::Lie::along_the_bottom((2600, 1600), 62.0, 2.0).unwrap();
         let asked = |lying: (f64, f64), cleared: usize, near: &[snow::Patch]| Asked {
@@ -2012,6 +2189,7 @@ mod tests {
             lying,
             cleared,
             near: near.to_vec(),
+            tracks: Vec::new(),
         };
         // What is in the picture is always what was last asked for: each
         // column as high as it stands when so much lies, in whole pixels.
@@ -2075,6 +2253,7 @@ mod tests {
             lying: (0.0, 2.95),
             cleared: 198,
             near: Vec::new(),
+            tracks: Vec::new(),
         };
         let was = drawn.ask(asked((0.0, 2.95), 198, &[]));
         assert_eq!(was, Some(249..301));
@@ -2445,6 +2624,7 @@ mod tests {
                 lying: (3.8, 3.8),
                 cleared: 0,
                 near: lie.near(&kept_clear(stood, roles)),
+                tracks: Vec::new(),
             });
             drawn.heights
         };

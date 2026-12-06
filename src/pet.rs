@@ -1531,13 +1531,15 @@ mod tests {
             Chase,
             Carols,
             Owl,
+            Fox,
+            Snowball,
         ];
         for when in &all {
             match when {
                 Hello | Idle | Morning | Afternoon | Evening | LateNight | Working | Finished
                 | Waiting | ManySessions | NoSessions | Petted | Dizzy | Sleepy | Waking
                 | WelcomeBack | Winter | Friday | Present | Eve | Reindeer | Chase | Carols
-                | Owl => {}
+                | Owl | Fox | Snowball => {}
             }
         }
         all

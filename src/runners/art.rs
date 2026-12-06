@@ -4,7 +4,12 @@
 //! outline under its feet, and every frame of one is the same size, so
 //! that it does not jump about from one to the next. (What goes with a
 //! figure and is none itself has no outline: the snow a penguin throws up,
-//! the carol singers' notes, the light of their lantern.)
+//! the carol singers' notes, the light of their lantern, the snow the fox
+//! dives into and shakes off.) The snowball alone is not drawn letter by
+//! letter here but worked out, size by size and turn by turn, in the same
+//! letters (see `SNOWBALL`): it has more frames than are worth drawing.
+
+use std::sync::LazyLock;
 
 /// One figure's frames, and how large every one of them is.
 pub struct Sprite {
@@ -42,6 +47,7 @@ pub const PALETTE: &[(char, [u8; 3])] = &[
     ('m', [0x2b, 0x74, 0x4c]), // green, in shade
     ('v', [0x9b, 0x6b, 0xc4]), // a singer's plum coat
     ('u', [0x6e, 0x47, 0x96]), // plum, in shade
+    ('q', [0x9f, 0xae, 0xd2]), // snow in deep shade: the snowball's
 ];
 
 /// What each character in the lantern's light means: a warm colour, and
@@ -1111,3 +1117,473 @@ pub const GLOW: Sprite = Sprite {
         ],
     ],
 };
+
+/// The arctic fox: low and round on short legs, white, with pointed
+/// dark-tipped ears, a snout that narrows to a black nose, one dark eye,
+/// and a bushy tail as long as its body, held low behind it and curling up
+/// at the tip; blue-grey underneath, on its far legs and under its tail,
+/// so that it does not vanish against the snow. Four frames of a trot
+/// (its legs in diagonal pairs, its body a pixel lower while they reach
+/// out, as the reindeer's), standing, listening to the snow with its head
+/// down and cocked one way and the other, crouching to spring, stretched
+/// out in its leap, and the pounce: arched high, forelegs tucked, nose
+/// straight down. Then in the snow, only its hind legs and tail out of it,
+/// kicking (twice), and shaking the snow off with its fur on end (twice).
+/// What it dived into is drawn over where it went in (`PLUNGE`).
+pub const FOX: Sprite = Sprite {
+    width: 28,
+    height: 16,
+    frames: &[
+        // 0 trot: the near legs reaching back, the far ones forward, a pixel lower
+        &[
+            "............................",
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            "..................kwwwkwwwk.",
+            ".kk..............kwwwwwwwk..",
+            "kwwk.............kwwwwewwwk.",
+            "kwwwk......kkkkkkwwwwwwwwwek",
+            "kwwwwkkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwckk....",
+            ".....kkkkkwkkck....kwkkck...",
+            ".........kk..kk....kk..kk...",
+        ],
+        // 1 trot: legs under it, a far one lifted
+        &[
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            "..................kwwwkwwwk.",
+            ".kk..............kwwwwwwwk..",
+            "kwwk.............kwwwwewwwk.",
+            "kwwwk......kkkkkkwwwwwwwwwek",
+            "kwwwwkkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwkk......kkck....",
+            "..........kkk........kkk....",
+        ],
+        // 2 trot: the far legs reaching back, the near ones forward, a pixel lower
+        &[
+            "............................",
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            "..................kwwwkwwwk.",
+            ".kk..............kwwwwwwwk..",
+            "kwwk.............kwwwwewwwk.",
+            "kwwwk......kkkkkkwwwwwwwwwek",
+            "kwwwwkkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwckk....",
+            ".....kkkkkckkwk....kckkwk...",
+            ".........kk..kk....kk..kk...",
+        ],
+        // 3 trot: legs under it, a near one lifted
+        &[
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            "..................kwwwkwwwk.",
+            ".kk..............kwwwwwwwk..",
+            "kwwk.............kwwwwewwwk.",
+            "kwwwk......kkkkkkwwwwwwwwwek",
+            "kwwwwkkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kkck......kwkk....",
+            "...........kkk......kkk.....",
+        ],
+        // 4 stand
+        &[
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            "..................kwwwkwwwk.",
+            ".kk..............kwwwwwwwk..",
+            "kwwk.............kwwwwewwwk.",
+            "kwwwk......kkkkkkwwwwwwwwwek",
+            "kwwwwkkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwck......kwck....",
+            "..........kkkk......kkkk....",
+        ],
+        // 5 listen: head down to the snow ahead, cocked one way (the near ear up)
+        &[
+            "............................",
+            "............................",
+            "............................",
+            ".........................k..",
+            ".kk..................k..kek.",
+            "kwwk................kek.kwwk",
+            "kwwwk......kkkkkkkkkwwwkwwwk",
+            "kwwwwkkk..kwwwwwwwwwwwwwwwwk",
+            "kwwwwwwwkkkwwwwwwwwwwwwewwwk",
+            "kcwwwwwwwwwkwwwwwwwwwwwwwwek",
+            ".kcwwwwwwwwkwwwwwwwwwwkkkkk.",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwck......kwck....",
+            "..........kkkk......kkkk....",
+        ],
+        // 6 listen: cocked the other way (the far ear up)
+        &[
+            "............................",
+            "............................",
+            "............................",
+            ".....................k......",
+            ".kk.................kek.....",
+            "kwwk................kwwk.kk.",
+            "kwwwk......kkkkkkkkkwwwkkwwk",
+            "kwwwwkkk..kwwwwwwwwwwwwwwwwk",
+            "kwwwwwwwkkkwwwwwwwwwwwwewwwk",
+            "kcwwwwwwwwwkwwwwwwwwwwwwwwek",
+            ".kcwwwwwwwwkwwwwwwwwwwkkkkk.",
+            "..kccwwwwwkccccccccccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwck......kwck....",
+            "..........kkkk......kkkk....",
+        ],
+        // 7 crouch, to spring
+        &[
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            ".kk......................k..",
+            "kwwk.................k..kek.",
+            "kwwwk...............kek.kwwk",
+            "kwwwwkkk...kkkkkkkkkwwwkwwwk",
+            "kwwwwwwwkkkwwwwwwwwwwwwwwwwk",
+            "kcwwwwwwwwwkwwwwwwwwwwwewwwk",
+            ".kcwwwwwwwwkwwwwwwwwwwwwwwek",
+            "..kccwwwwwkwwwwwwwwwwwkkkkk.",
+            "...kkccccckccccccccccckk....",
+            ".....kkkkkkkkkkkkkkkkkkk....",
+        ],
+        // 8 leap: stretched out
+        &[
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            ".kk...............kwwwkwwwk.",
+            "kwwk.............kwwwwwwwk..",
+            "kwwwk............kwwwwewwwk.",
+            "kwwwwkkk...kkkkkkwwwwwwwwwek",
+            "kwwwwwwwkkkwwwwwwwwwwwwkkkk.",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwwk....",
+            "..kccwwwwwkwwwwwwwwwwwck....",
+            "...kkccccckccccccccccck.....",
+            ".....kkkkkkwckkkkkkkwckk....",
+            ".......kkwckk.......kkwck...",
+            "......kwckk...........kwck..",
+            "......kkk..............kkk..",
+        ],
+        // 9 the pounce: arched high, forelegs tucked, nose straight down
+        &[
+            "............kkkkkk..........",
+            "..........kkwwwwwwkk........",
+            ".........kwwwwwwwwwwkk......",
+            "........kwwwwwwwwwwwwwk.....",
+            ".......kwwwwwwwwwwwwwwk.....",
+            ".......kwwwwwwcccwwwwwwkkk..",
+            ".....kkwwwwwcckkkcwwwwwkek..",
+            "...kkwwwwwwckk...kwwwwwwk...",
+            "..kwwwwwwwwk.....kwcwwwwk...",
+            ".kwwwwwwwwck....kcckwwwwk...",
+            ".kwwwwwwcwk......kkkwwwek...",
+            "kwwwwcwckwk........kcwwck...",
+            "kcccckwkwck.........kwwk....",
+            ".kkkkcckck..........kcck....",
+            ".....kk.k............kek....",
+            "......................k.....",
+        ],
+        // 10 dive: in the snow, hind legs kicking and tail up
+        &[
+            "......k.....................",
+            ".....kwk....................",
+            "....kwwwk...................",
+            "....kwwwk......k............",
+            "....kwwwwk....kwk...........",
+            ".....kwwwwk...kwk..kk.......",
+            ".....kwwwwk..kwwk.kwwk......",
+            ".....kwwwwwk.kwk.kwwk.......",
+            "......kwwwwkkkwkkwwk........",
+            ".......kwwwwwwwwwwk.........",
+            "........kwwwwwwwwwk.........",
+            ".........kwwwwwwwwk.........",
+            "..........kkwwwwwk..........",
+            "...........kwwwwwk..........",
+            "............kwwwk...........",
+            ".............kkk............",
+        ],
+        // 11 dive: kicking the other way, tail swung over
+        &[
+            "..........k.................",
+            ".........kwk................",
+            "........kwwwk.k.............",
+            "........kwwwkkwk............",
+            ".......kwwwwkkwk............",
+            ".......kwwwwkwwk............",
+            ".......kwwwwkwk.............",
+            ".......kwwwwkwk....k........",
+            "........kwwwkwwkkkkwkk......",
+            "........kwwwwwwwwwwwwwk.....",
+            "........kwwwwwwwwwkkkk......",
+            ".........kwwwwwwwwk.........",
+            "..........kkwwwwwk..........",
+            "...........kwwwwwk..........",
+            "............kwwwk...........",
+            ".............kkk............",
+        ],
+        // 12 shake: fur on end
+        &[
+            "............................",
+            "....................k...k...",
+            "...................kek.kek..",
+            ".k................kwwwkwwwk.",
+            "kwk..............kwwwwwwwk..",
+            "kwwk.......k.k.k.kwwwwewwwk.",
+            "kwwwkk....kwkwkwkwwwwwwwwwek",
+            "kwwwwwkk..kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwkkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkckcckcckccck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwck......kwck....",
+            "..........kkkk......kkkk....",
+        ],
+        // 13 shake: the other way
+        &[
+            "............................",
+            "...................k...k....",
+            "..................kek.kek...",
+            "..k..............kwwwkwwwk..",
+            ".kwk............kwwwwwwwk...",
+            "kwwk........k.k.kwwwwewwwk..",
+            "kwwwk......kwkwkwwwwwwwwwek.",
+            "kwwwwkkkk.kwwwwwwwwwwwwkkkk.",
+            "kwwwwwwwwkkwwwwwwwwwwwwk....",
+            "kcwwwwwwwwwkwwwwwwwwwwwk....",
+            ".kcwwwwwwwwkwwwwwwwwwwck....",
+            "..kccwwwwwkcckcckcckcck.....",
+            "...kkccccckwckkkkkkkwck.....",
+            ".....kkkkkkwck......kwck....",
+            "..........kwck......kwck....",
+            "..........kkkk......kkkk....",
+        ],
+    ],
+};
+
+/// The snow the fox has dived into, drawn in front of it while it is in
+/// it: a heap where it went in, as wide as its front half and up to its
+/// middle, and a few flakes thrown up. As large as the fox, and placed as
+/// it is. Snow, not a figure, so it has no outline.
+pub const PLUNGE: Sprite = Sprite {
+    width: 28,
+    height: 16,
+    frames: &[&[
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        "............................",
+        ".........c.......w..........",
+        "............w.......c.......",
+        "..........wwwwwwww..........",
+        ".........wwwwwwwwwwww.......",
+        "........wwwwwwwwwwwwww......",
+        ".......cwwwwwwwwwwwwwwc.....",
+        "......ccwwwwwwwwwwwwwwcc....",
+        ".....ccccccwwwwwwwwwcccccc..",
+    ]],
+};
+
+/// The snow the fox throws up as it dives and shakes off when it is out:
+/// a few flakes about it, nearer and further. As large as the fox, and
+/// placed as it is; no outline.
+pub const PUFF: Sprite = Sprite {
+    width: 28,
+    height: 16,
+    frames: &[
+        &[
+            "............c.........w.....",
+            "........w...................",
+            "....c.........w......c......",
+            "............................",
+            ".........c..............w...",
+            "w...........................",
+            "........................c...",
+            "...c........................",
+            "..........................w.",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+        ],
+        &[
+            "......w.........c.......c...",
+            "............................",
+            "..........c.................",
+            "c.......................w...",
+            ".............w..............",
+            "............................",
+            "...........................c",
+            ".w..........................",
+            "........................w...",
+            "............................",
+            "c...........................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+            "............................",
+        ],
+    ],
+};
+
+/// The snowball's sizes, from the first, about as large as the pet's eye,
+/// to the last, about as high as the reindeer: how many of its pixels
+/// across it is. Each is shown in `BALL_TURNS` frames, a turn apart.
+pub const BALL_SIZES: [usize; 9] = [5, 7, 9, 11, 13, 15, 17, 19, 21];
+pub const BALL_TURNS: usize = 8;
+/// How large every frame of it is: as large as it grows. It stands on
+/// the last row in the middle of the frame, whatever its size.
+pub const BALL_BOX: usize = 21;
+
+/// The snowball, rolling: at each of its sizes, a frame for each eighth of
+/// a turn (the first of them at its smallest size, turned not at all; then
+/// the rest of that size, then the next size). It is lit from the upper
+/// left, as the snow is, and darker toward the lower right, and on it are
+/// a speck and two lumps of darker snow that go round with it, so that it
+/// can be seen to turn (the smallest has no room for them). Worked out the
+/// first time it is asked for, in the letters of `PALETTE`.
+pub static SNOWBALL: LazyLock<Sprite> = LazyLock::new(|| {
+    let frames: Vec<&'static [&'static str]> = BALL_SIZES
+        .iter()
+        .flat_map(|across| (0..BALL_TURNS).map(move |turn| ball(*across, turn)))
+        .map(|rows| {
+            let rows: Vec<&'static str> = rows
+                .into_iter()
+                .map(|row| &*Box::leak(row.into_boxed_str()))
+                .collect();
+            &*Box::leak(rows.into_boxed_slice())
+        })
+        .collect();
+    Sprite {
+        width: BALL_BOX,
+        height: BALL_BOX,
+        frames: Box::leak(frames.into_boxed_slice()),
+    }
+});
+
+/// One frame of the snowball: so many pixels across, turned so many
+/// eighths. Its outline is the outer ring of it; inside, how much light
+/// falls on each pixel goes by where on a ball it would be.
+fn ball(across: usize, turn: usize) -> Vec<String> {
+    let size = BALL_BOX as f64;
+    let radius = across as f64 / 2.0;
+    let (cx, cy) = (size / 2.0, size - radius);
+    let inside = |x: i64, y: i64| {
+        let (dx, dy) = (x as f64 + 0.5 - cx, y as f64 + 0.5 - cy);
+        (0..BALL_BOX as i64).contains(&x)
+            && (0..BALL_BOX as i64).contains(&y)
+            && dx * dx + dy * dy <= (radius - 0.05).powi(2) + 0.3
+    };
+    // The speck and the lumps: where each is as it has turned, its colour
+    // and how large it is.
+    let angle = turn as f64 * std::f64::consts::TAU / BALL_TURNS as f64;
+    let marks: Vec<(f64, f64, char, f64)> = ['g', 'q', 'q']
+        .into_iter()
+        .enumerate()
+        .map(|(index, colour)| {
+            let at = angle + index as f64 * std::f64::consts::TAU / 3.0;
+            let large = if index == 0 {
+                0.5
+            } else {
+                (0.17 * radius).max(0.6)
+            };
+            let far = 0.52 * radius;
+            (cx + far * at.cos(), cy + far * at.sin(), colour, large)
+        })
+        .collect();
+    // (Toward the viewer and up to the left.)
+    let light = [-0.55f64, -0.65, 0.52];
+    let length = light.iter().map(|part| part * part).sum::<f64>().sqrt();
+    (0..BALL_BOX as i64)
+        .map(|y| {
+            (0..BALL_BOX as i64)
+                .map(|x| {
+                    if !inside(x, y) {
+                        return '.';
+                    }
+                    let edge = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+                        .iter()
+                        .any(|(dx, dy)| !inside(x + dx, y + dy));
+                    if edge {
+                        return 'k';
+                    }
+                    let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+                    let (nx, ny) = ((px - cx) / radius, (py - cy) / radius);
+                    let nz = (1.0 - nx * nx - ny * ny).max(0.0).sqrt();
+                    let lit = (nx * light[0] + ny * light[1] + nz * light[2]) / length;
+                    let mut shade = if lit < -0.05 {
+                        'q'
+                    } else if lit < 0.32 {
+                        'c'
+                    } else {
+                        'w'
+                    };
+                    if across >= 7 {
+                        for (mx, my, colour, large) in &marks {
+                            if (px - mx).powi(2) + (py - my).powi(2) <= large * large {
+                                // A lump is a shade darker than the snow
+                                // it is on; the speck is the speck.
+                                shade = match (colour, shade) {
+                                    ('g', _) => 'g',
+                                    (_, 'w') => 'c',
+                                    _ => 'q',
+                                };
+                            }
+                        }
+                    }
+                    shade
+                })
+                .collect()
+        })
+        .collect()
+}

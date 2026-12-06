@@ -806,15 +806,16 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 run_for(&mut workspace, &mut windows, Duration::ZERO)?;
                 workspace.perch_command(arg)?;
             }
-            // runner:reindeer, runner:penguins, runner:chase and
-            // runner:carols set one of the visitors out along the bottom
+            // runner:reindeer, runner:penguins, runner:chase,
+            // runner:carols, runner:fox and runner:snowball (only where
+            // snow lies) set one of the visitors out along the bottom
             // now (`:SEED` after it is which way it goes, and the rest a
             // seed gives), runner:at:FRACTION keeps the one under way that
             // far through it for a picture, and runner:off puts it away.
             // runner:due says when
             // the next is due by the clock; runner:due:SECONDS has them
             // come by the clock, as in the app, the next that many seconds
-            // from now. Where none can come the first four are errors.
+            // from now. Where none can come the first six are errors.
             "runner" => {
                 if let Some(line) = workspace.runner_command(arg)? {
                     println!("{line}");
@@ -831,8 +832,8 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
             // due now, as its timetable would have it: it sets out when
             // it is its turn, at once if nothing is on and no pause runs
-            // (sleigh, plow, bird, elf, owl, reindeer, penguins, chase or
-            // carols).
+            // (sleigh, plow, bird, elf, owl, reindeer, penguins, chase,
+            // carols, fox or snowball).
             // The steps that set one out at once (santa:fly, plow:go,
             // perch:bird, runner:reindeer and the like) do not wait for
             // a turn, but what they set out is on, and nothing is let go

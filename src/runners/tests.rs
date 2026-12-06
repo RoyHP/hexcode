@@ -11,6 +11,14 @@ const BAND: Band = Band {
     tag: Some((434.0, 616.0)),
     snowman: None,
     button: None,
+    snow: Some(SNOWFALL),
+};
+/// Snow as it lies after it has snowed a while: enough for a snowball.
+const SNOWFALL: Snowfall = Snowfall {
+    seed: 1,
+    fallen: 2000.0,
+    lies: true,
+    bare: [None; BARE],
 };
 /// An hour of the clock, some time in 2027.
 const HOUR: i64 = 1_800_000_000;
@@ -85,7 +93,7 @@ fn season(hours: i64) -> Vec<(f64, Kind)> {
 
 /// How many of each kind come an hour, on the whole, of `all` over so
 /// many hours.
-fn rates(all: &[(f64, Kind)], hours: i64) -> [f64; 4] {
+fn rates(all: &[(f64, Kind)], hours: i64) -> [f64; 6] {
     Kind::ALL.map(|kind| {
         let count = all.iter().filter(|(_, k)| *k == kind).count();
         count as f64 / hours as f64
@@ -137,7 +145,7 @@ fn a_chase_comes_one_hour_in_two_and_the_same_hours_whenever_asked() {
     // And as they fall due, over a few years: an hour with one has one,
     // some minutes from either end of it, so never two close together.
     let all = season(20_000);
-    let [_, _, chases, _] = rates(&all, 20_000);
+    let [_, _, chases, ..] = rates(&all, 20_000);
     assert!((0.47..=0.53).contains(&chases), "{chases}");
     let (least, ..) = spread(&gaps(&all, Kind::Chase), (0.0, 0.0));
     assert!(least >= 2.0 * EDGE - 1e-6, "{least}");
@@ -154,10 +162,15 @@ fn a_chase_comes_one_hour_in_two_and_the_same_hours_whenever_asked() {
 #[test]
 fn the_reindeer_come_every_30_to_50_minutes_the_penguins_every_45_to_60_and_the_carol_singers_every_30_to_90_each_by_a_chain_of_their_own()
  {
-    let [reindeer, penguins, carols] = CHAINS;
+    let [reindeer, penguins, carols, fox, snowball] = CHAINS;
     assert_eq!(
         (carols.kind, carols.every),
         (Kind::Carols, (1800.0, 5400.0))
+    );
+    assert_eq!((fox.kind, fox.every), (Kind::Fox, (1800.0, 5400.0)));
+    assert_eq!(
+        (snowball.kind, snowball.every),
+        (Kind::Snowball, (1800.0, 5400.0))
     );
     assert_eq!(
         (reindeer.kind, reindeer.every),
@@ -195,10 +208,12 @@ fn the_reindeer_come_every_30_to_50_minutes_the_penguins_every_45_to_60_and_the_
     // moments and no others, nothing moved, so every time from one to the
     // next is the chain's.
     let all = season(SEASON);
-    let [reindeer, penguins, chases, carols] = rates(&all, SEASON);
+    let [reindeer, penguins, chases, carols, foxes, snowballs] = rates(&all, SEASON);
     assert!((reindeer - 60.0 / 40.0).abs() < 0.015, "{reindeer}");
     assert!((penguins - 60.0 / 52.5).abs() < 0.01, "{penguins}");
     assert!((carols - 1.0).abs() < 0.015, "{carols}");
+    assert!((foxes - 1.0).abs() < 0.03, "{foxes}");
+    assert!((snowballs - 1.0).abs() < 0.03, "{snowballs}");
     assert!((0.45..=0.55).contains(&chases), "{chases}");
     let to = (HOUR + SEASON * 3600) as f64;
     for chain in CHAINS {
@@ -263,9 +278,9 @@ fn the_reindeer_come_every_30_to_50_minutes_the_penguins_every_45_to_60_and_the_
         }
         after
     };
-    let [reindeer, penguins, _] = CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, to));
+    let [reindeer, penguins, ..] = CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, to));
     let year = (HOUR + 365 * 24 * 3600) as f64;
-    let [all_reindeer, all_penguins, _] =
+    let [all_reindeer, all_penguins, ..] =
         CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, year));
     for after in [
         after(&reindeer, &penguins),
@@ -643,7 +658,7 @@ fn a_long_stretch_of_the_clock_has_every_visit_of_its_schedule_and_no_other() {
     let start = Instant::now();
     let mut runners = Runners::new(SEED, true);
     let mut turns = Turns::default();
-    let mut seen = [0usize; 4];
+    let mut seen = [0usize; 6];
     let hours = 72;
     let mut tick = 0.0;
     let mut ended = None;
@@ -863,6 +878,7 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             tag: Some((217.0, 308.0)),
             snowman: None,
             button: None,
+            snow: BAND.snow,
         },
         Band {
             viewport: (1600, 1000),
@@ -871,6 +887,7 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             tag: None,
             snowman: None,
             button: None,
+            snow: BAND.snow,
         },
     ] {
         for kind in Kind::ALL {
@@ -929,6 +946,7 @@ fn however_wide_the_window_no_visit_is_longer_than_its_kind_allows() {
                 tag: Some((0.3 * points as f32 * scale, 0.45 * points as f32 * scale)),
                 snowman: None,
                 button: None,
+                snow: BAND.snow,
             };
             for seed in 0..30 {
                 for (kind, most) in [
@@ -1020,6 +1038,7 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         tag: Some((40.0, 260.0)),
         snowman: None,
         button: None,
+        snow: BAND.snow,
     };
     let plan = Plan::new(Kind::Reindeer, 1, &narrow).unwrap();
     assert!(crossing(&plan).all(|(_, figures)| figures.iter().all(|f| f.moving)));
@@ -1029,7 +1048,7 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
 #[test]
 fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
     let start = Instant::now();
-    for kind in [Kind::Reindeer, Kind::Penguins, Kind::Carols] {
+    for kind in [Kind::Reindeer, Kind::Penguins, Kind::Carols, Kind::Fox] {
         // A seed with a stop.
         let (seed, plan) = (0..)
             .map(|seed| (seed, Plan::new(kind, seed, &BAND).unwrap()))
@@ -1299,6 +1318,7 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             tag: Some((0.25 * width as f32 * scale, 0.32 * width as f32 * scale)),
             snowman: None,
             button: None,
+            snow: BAND.snow,
         };
         // Two points to each of their pixels, as the pet's, and never
         // anything smaller.
@@ -1315,7 +1335,7 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             // the strip, twelve and a half at the most, and the carol
             // singers' lantern, which is as high, by as much.
             let high = kind.tallest();
-            let tall = [Kind::Reindeer, Kind::Carols].contains(&kind);
+            let tall = [Kind::Reindeer, Kind::Carols, Kind::Snowball].contains(&kind);
             let over = (high as f32 * pixel as f32 - band.room).max(0.0) / scale;
             let most_over = if tall { 12.5 } else { 2.5 };
             assert!(
@@ -1338,7 +1358,9 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             // as that lets it, and otherwise in the snow, on the bottom
             // edge (and the singers, all three, as the one with the
             // lantern).
-            if tall {
+            if kind == Kind::Snowball {
+                // (It rolls on the bottom edge whatever lies.)
+            } else if tall {
                 assert!(most <= 2.0, "{width}x{height}@{scale}: {most}");
             } else {
                 assert!(most >= 3.0, "{width}x{height}@{scale} {kind:?}: {most}");
@@ -1538,6 +1560,12 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
             assert!(frame[art.height - 1].contains(outline));
         }
         // Some frame reaches every edge: no row or column of nothing.
+        // (Not the snow laid over the fox, which is as large as the fox
+        // and placed as it is.)
+        if matches!(shape, Shape::Plunge | Shape::Puff) {
+            assert_eq!(shape.size(), Shape::Fox.size());
+            continue;
+        }
         let edge = |pick: &dyn Fn(&str) -> char| {
             art.frames
                 .iter()
@@ -2004,6 +2032,7 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
         tag: Some((40.0, 260.0)),
         snowman: None,
         button: None,
+        snow: BAND.snow,
     };
     let plan = Plan::new(Kind::Carols, 1, &narrow).unwrap();
     assert!(
@@ -2147,7 +2176,7 @@ fn those_that_stop_keep_clear_of_the_snowman_as_of_the_tag() {
             snowman: Some(snowman),
             ..BAND
         };
-        for kind in [Kind::Reindeer, Kind::Carols] {
+        for kind in [Kind::Reindeer, Kind::Carols, Kind::Fox] {
             let mut stopped = 0;
             for seed in 0..200 {
                 let Some(plan) = Plan::new(kind, seed, &band) else {
@@ -2171,5 +2200,445 @@ fn those_that_stop_keep_clear_of_the_snowman_as_of_the_tag() {
             }
             assert!(stopped > 0, "{kind:?} never stopped");
         }
+    }
+}
+
+/// The window with the snow along the bottom as thin as it ever is: too
+/// little for a snowball, nothing for the fox to dive into.
+fn bare() -> Band {
+    let mut bare = [None; BARE];
+    bare[0] = Some((0.0, BAND.viewport.0 as f32));
+    Band {
+        snow: Some(Snowfall {
+            lies: false,
+            bare,
+            ..SNOWFALL
+        }),
+        ..BAND
+    }
+}
+
+#[test]
+fn the_fox_and_the_snowball_come_every_30_to_90_minutes_and_the_same_whenever_asked() {
+    // As chance has them, by chains of their own: never closer than half
+    // an hour nor further than an hour and a half, about once an hour.
+    let span = (HOUR as f64, HOUR as f64 + 400.0 * 24.0 * 3600.0);
+    for kind in [Kind::Fox, Kind::Snowball] {
+        let chain = CHAINS.into_iter().find(|chain| chain.kind == kind).unwrap();
+        let moments = chain_moments(SEED, chain, span.0, span.1);
+        let gaps: Vec<f64> = moments.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let (least, most, mean, inside) = spread(&gaps, (1800.0, 5400.0));
+        assert_eq!(inside, 1.0, "{kind:?}: {least} {most}");
+        assert!((mean - 3600.0).abs() < 30.0, "{kind:?}: {mean}");
+        // Whenever an hour is asked about, and whatever was asked before,
+        // the same; and a new window has them where the old one did.
+        let hours: Vec<i64> = (0..200).map(|count| HOUR + count * 3600).collect();
+        let first: Vec<Vec<(f64, Kind)>> = hours.iter().map(|hour| visits(*hour)).collect();
+        let runners = Runners::new(SEED, true);
+        for (index, hour) in hours.iter().enumerate().rev() {
+            assert_eq!(&runners.hour(*hour)[..], &first[index][..]);
+        }
+    }
+    // Each its own: not at the moments of the other, nor of the singers.
+    let at = |kind: Kind| {
+        let chain = CHAINS.into_iter().find(|chain| chain.kind == kind).unwrap();
+        chain_moments(SEED, chain, span.0, span.0 + 30.0 * 86_400.0)
+    };
+    let (fox, ball, carols) = (at(Kind::Fox), at(Kind::Snowball), at(Kind::Carols));
+    let together = |a: &[f64], b: &[f64]| {
+        a.iter()
+            .filter(|x| b.iter().any(|y| (*x - y).abs() < 60.0))
+            .count()
+    };
+    assert!(together(&fox, &ball) < fox.len() / 10);
+    assert!(together(&fox, &carols) < fox.len() / 10);
+}
+
+#[test]
+fn the_fox_stops_clear_listens_and_dives_only_where_there_is_snow_to_dive_into() {
+    let tagged = |band: Band| Band {
+        snowman: Some((2200.0, 2300.0)),
+        ..band
+    };
+    for (band, dives) in [(tagged(BAND), true), (tagged(bare()), false)] {
+        let mut stopped = 0;
+        for seed in 0..60 {
+            let plan = Plan::new(Kind::Fox, seed, &band).unwrap();
+            assert_eq!(plan.dives, dives);
+            assert!(plan.lasts() <= FOX_FOR + 0.01, "{seed}: {}", plan.lasts());
+            let Some(stop) = plan.stop else {
+                continue;
+            };
+            stopped += 1;
+            let p = plan.pixel as f32;
+            let width = plan.width();
+            let mut poses: Vec<&str> = Vec::new();
+            let mut rose = 0.0f32;
+            for (since, figures) in crossing(&plan) {
+                let fox = figures.iter().find(|f| f.shape == Shape::Fox);
+                // The snow it dived into is there only while it is in it.
+                let plunge = figures.iter().any(|f| f.shape == Shape::Plunge);
+                assert_eq!(
+                    plunge,
+                    fox.is_some_and(|f| f.pose.starts_with("in the snow")),
+                    "{seed} {since}"
+                );
+                let Some(fox) = fox else { continue };
+                if poses.last() != Some(&fox.pose) {
+                    poses.push(fox.pose);
+                }
+                rose = rose.max(fox.rise);
+                if !fox.stopped() {
+                    continue;
+                }
+                // Where it stands, leaps and lands: in the window, and
+                // clear of the tag and the snowman.
+                for figure in &figures {
+                    let wide = figure.shape.size().0 as f32 * p;
+                    assert!(
+                        figure.x >= 0.0 && figure.x + wide <= width,
+                        "{seed} {since}"
+                    );
+                    for keep in band.keep() {
+                        assert!(
+                            clear_of_tag(figure.x, wide, p, Some(keep)),
+                            "{seed} {since}"
+                        );
+                    }
+                }
+            }
+            let hunting = [
+                "listening, its head cocked",
+                "listening, its head cocked the other way",
+                "crouching",
+                "leaping",
+                "pouncing, nose down",
+                "in the snow, hind legs kicking",
+                "shaking off the snow",
+            ];
+            for pose in hunting {
+                let once = poses.contains(&pose);
+                let always = pose.starts_with("listening");
+                assert_eq!(once, dives || always, "{seed}: {pose} in {poses:?}");
+            }
+            assert_eq!(poses.first(), Some(&"trotting"));
+            assert_eq!(poses.last(), Some(&"trotting"));
+            assert_eq!(rose, if dives { LEAP_RISE } else { 0.0 }, "{seed}");
+            // It stops as long as its hunt takes, and the pet hears of it
+            // once, when it is in the snow (and not where it only listens).
+            assert_eq!(plan.stopped_for(), if dives { HUNT_FOR } else { HARK_FOR });
+            let cues = plan.cues();
+            if dives {
+                assert_eq!(cues.len(), 1);
+                assert!((cues[0].0 - (stop / plan.speed + 3.5)).abs() < 1e-3);
+                assert_eq!(cues[0].1, Cue::Fox);
+            } else {
+                assert!(cues.is_empty());
+            }
+        }
+        assert!(stopped > 40, "{stopped}");
+    }
+    // Where part of the bottom is bare (a snowball's track, or behind the
+    // plow), it stops and dives where it is not, however little lies on
+    // the whole (a track over half the width leaves too little for a
+    // snowball, and the fox dives in the other half all the same); and
+    // where there is nowhere else to stop, it only listens.
+    let width = BAND.viewport.0 as f32;
+    let half = (0.0, 0.47 * width);
+    for (bare, lies, anywhere) in [
+        (half, false, true),
+        (half, true, true),
+        ((0.6 * width, width), false, true),
+        ((0.0, width), false, false),
+    ] {
+        let mut spans = [None; BARE];
+        spans[0] = Some(bare);
+        let band = Band {
+            snow: Some(Snowfall {
+                lies,
+                bare: spans,
+                ..SNOWFALL
+            }),
+            ..BAND
+        };
+        let mut dived = 0;
+        for seed in 0..60 {
+            let plan = Plan::new(Kind::Fox, seed, &band).unwrap();
+            assert!(plan.lasts() <= FOX_FOR + 0.01);
+            // (Every one that stops can stop where it is snowy.)
+            assert_eq!(plan.dives, anywhere && plan.stop.is_some(), "{seed}");
+            if !plan.dives {
+                continue;
+            }
+            dived += 1;
+            for (_, figures) in crossing(&plan) {
+                for figure in figures.iter().filter(|f| !f.moving) {
+                    let wide = figure.shape.size().0 as f32 * plan.pixel as f32;
+                    assert!(figure.x >= bare.1 || figure.x + wide <= bare.0, "{seed}");
+                }
+            }
+        }
+        assert_eq!(dived > 40, anywhere, "{dived}");
+    }
+    // Two bare stretches with snow between them: it dives between them,
+    // or beyond them, never in them.
+    let mut spans = [None; BARE];
+    spans[0] = Some((0.0, 0.3 * width));
+    spans[1] = Some((0.7 * width, width));
+    let band = Band {
+        snow: Some(Snowfall {
+            lies: false,
+            bare: spans,
+            ..SNOWFALL
+        }),
+        ..BAND
+    };
+    for seed in 0..60 {
+        let plan = Plan::new(Kind::Fox, seed, &band).unwrap();
+        assert_eq!(plan.dives, plan.stop.is_some(), "{seed}");
+        for (_, figures) in crossing(&plan) {
+            for figure in figures.iter().filter(|f| !f.moving) {
+                let wide = figure.shape.size().0 as f32 * plan.pixel as f32;
+                assert!(figure.x >= 0.3 * width && figure.x + wide <= 0.7 * width);
+            }
+        }
+    }
+    // Which way it goes is the seed's: both ways, about as often.
+    let rightward = (0..200)
+        .filter(|seed| Plan::new(Kind::Fox, *seed, &BAND).unwrap().rightward)
+        .count();
+    assert!((70..=130).contains(&rightward), "{rightward}");
+}
+
+#[test]
+fn the_snowball_rolls_across_without_stopping_growing_and_turning_as_it_goes() {
+    for (viewport, room, scale) in [((2600, 1600), 72.0, 2.0), ((800, 600), 30.0, 1.0)] {
+        let band = Band {
+            viewport,
+            room,
+            scale,
+            ..BAND
+        };
+        for seed in 0..20 {
+            let plan = Plan::new(Kind::Snowball, seed, &band).unwrap();
+            assert!(plan.lasts() <= SNOWBALL_FOR + 0.01);
+            let (mut sizes, mut turns, mut frames) = (Vec::new(), 0, None);
+            for (_, figures) in crossing(&plan) {
+                let Some(ball) = figures.first() else {
+                    continue;
+                };
+                assert_eq!(figures.len(), 1);
+                assert!(!ball.stopped() && ball.shape == Shape::Snowball);
+                let size = ball.frame / art::BALL_TURNS;
+                if sizes.last() != Some(&size) {
+                    sizes.push(size);
+                }
+                if frames.is_some_and(|frame| frame != ball.frame) {
+                    turns += 1;
+                }
+                frames = Some(ball.frame);
+            }
+            // From its smallest to its largest, a size at a time, and
+            // turning all the way.
+            let all: Vec<usize> = (0..art::BALL_SIZES.len()).collect();
+            assert_eq!(sizes, all, "{seed}");
+            assert!(turns > 30, "{seed}: {turns}");
+            // The pet hears of it half-way across.
+            assert_eq!(plan.cues().len(), 1);
+            assert_eq!(plan.cues()[0].1, Cue::Snowball);
+        }
+    }
+    // Where too little snow lies, or none falls, there is none.
+    assert!(Plan::new(Kind::Snowball, 1, &bare()).is_none());
+    assert!(Plan::new(Kind::Snowball, 1, &Band { snow: None, ..BAND }).is_none());
+}
+
+#[test]
+fn a_snowball_due_where_too_little_snow_lies_does_not_come_and_is_not_queued() {
+    let (hour, at) = an_hour_with(Kind::Snowball);
+    let now = Instant::now();
+    let mut turns = Turns::default();
+    let mut runners = Runners::new(SEED, true);
+    runners.tend_in_turn(
+        now,
+        wall(hour, at + 0.5),
+        None,
+        &stage(Some(bare())),
+        &mut turns,
+    );
+    assert!(!runners.busy());
+    assert!(runners.booked.is_empty());
+    assert!(!turns.waits(Act::Snowball));
+    // Nor later, when snow lies: that moment is gone.
+    let later = now + secs(1.0);
+    runners.tend_in_turn(
+        later,
+        wall(hour, at + 1.5),
+        None,
+        &stage(Some(BAND)),
+        &mut turns,
+    );
+    assert!(!runners.busy());
+    // Where it lies, it comes.
+    let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
+    runners.tend_in_turn(
+        now,
+        wall(hour, at + 0.5),
+        None,
+        &stage(Some(BAND)),
+        &mut turns,
+    );
+    assert_eq!(runners.under_way(), Some(Kind::Snowball));
+    // One asked for by a step is not queued either.
+    let mut runners = Runners::new(SEED, false);
+    let mut turns = Turns::default();
+    assert!(!runners.book(now, Kind::Snowball, 1, &bare(), &mut turns));
+    assert!(!runners.busy() && runners.booked.is_empty() && !turns.waits(Act::Snowball));
+    // And one that waited, if the snow has gone from under it by its
+    // turn, does not set out: the queue sees it never did.
+    let mut runners = Runners::new(SEED, false);
+    let mut turns = Turns::default();
+    turns.due(Act::Reindeer, now);
+    assert!(runners.book(now, Kind::Snowball, 1, &BAND, &mut turns));
+    assert!(turns.waits(Act::Snowball));
+    turns.clear();
+    turns.due(Act::Snowball, now);
+    let then = now + secs(100.0);
+    turns.tend(then, &facts(&runners));
+    runners.tend_in_turn(then, None, None, &stage(Some(bare())), &mut turns);
+    assert!(!runners.busy());
+    // The fox comes whatever lies.
+    let (hour, at) = an_hour_with(Kind::Fox);
+    let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
+    runners.tend_in_turn(
+        now,
+        wall(hour, at + 0.5),
+        None,
+        &stage(Some(bare())),
+        &mut turns,
+    );
+    assert_eq!(runners.under_way(), Some(Kind::Fox));
+}
+
+#[test]
+fn a_snowball_leaves_a_track_as_far_as_it_rolled_which_stays_and_fills() {
+    let now = Instant::now();
+    for seed in 0..8 {
+        let mut runners = Runners::new(SEED, false);
+        assert!(runners.start(now, Kind::Snowball, seed, &BAND, None));
+        let rightward = runners.visit.as_ref().unwrap().plan.rightward;
+        let plan = runners.visit.as_ref().unwrap().plan.clone();
+        // As it rolls, the track reaches to where it touches the bottom,
+        // from the side it came in at.
+        let mut reached = 0.0;
+        for step in 1..=10 {
+            let since = step as f32 * 0.5;
+            runners.tend(now + secs(since), None, None, &stage(Some(BAND)));
+            let track = *runners.tracks().last().unwrap();
+            assert_eq!((track.seed, track.moment), (SNOWFALL.seed, SNOWFALL.fallen));
+            let contact = plan.contact(since).unwrap() / plan.width();
+            let (edge, end) = if rightward {
+                (track.from, track.to)
+            } else {
+                (1.0 - track.to, 1.0 - track.from)
+            };
+            assert_eq!(edge, 0.0, "{seed}");
+            let rolled = if rightward { contact } else { 1.0 - contact };
+            assert!(
+                (end - rolled.clamp(0.0, 1.0)).abs() < 1e-4,
+                "{seed} {since}"
+            );
+            assert!(end >= reached);
+            reached = end;
+        }
+        assert!(reached > 0.2, "{seed}: {reached}");
+        // Cut short (the window covered): the snowball is gone, nothing of
+        // it is left to draw, and its track is as far as it got.
+        runners.tend(now + secs(5.2), None, Some(Grounded::Unseen), &stage(None));
+        assert!(!runners.busy() && runners.look(now + secs(5.2)).is_none());
+        let track = *runners.tracks().last().unwrap();
+        let end = if rightward {
+            track.to
+        } else {
+            1.0 - track.from
+        };
+        assert_eq!(end, reached);
+        // While it snows on, it stays; once what has fallen since is as
+        // much as lies anywhere, it is forgotten; and so it is if the
+        // weather is put back before it was made, or is another.
+        let later = |fallen: f64, seed: u64| Band {
+            snow: Some(Snowfall {
+                seed,
+                fallen,
+                ..SNOWFALL
+            }),
+            ..BAND
+        };
+        let kept = |band: Band| {
+            let mut runners = Runners::new(SEED, false);
+            runners.tracks = vec![track];
+            runners.tend(now, None, None, &stage(Some(band)));
+            runners.tracks().len()
+        };
+        assert_eq!(kept(later(SNOWFALL.fallen + 600.0, 1)), 1);
+        assert_eq!(kept(later(SNOWFALL.fallen + TRACK_KEPT - 1.0, 1)), 1);
+        assert_eq!(kept(later(SNOWFALL.fallen + TRACK_KEPT + 1.0, 1)), 0);
+        assert_eq!(kept(later(SNOWFALL.fallen - 10.0, 1)), 0);
+        assert_eq!(kept(later(SNOWFALL.fallen + 10.0, 2)), 0);
+    }
+    // A whole crossing leaves a track all the way.
+    let mut runners = Runners::new(SEED, false);
+    assert!(runners.start(now, Kind::Snowball, 3, &BAND, None));
+    let lasts = runners.visit.as_ref().unwrap().plan.lasts();
+    let mut since = 0.0;
+    while runners.busy() {
+        since += 0.25;
+        runners.tend(now + secs(since), None, None, &stage(Some(BAND)));
+    }
+    assert!(since <= lasts + 0.5);
+    let track = runners.tracks()[0];
+    assert_eq!((track.from, track.to), (0.0, 1.0));
+    // In it lies what has fallen since, and no more: nothing at first,
+    // more and more as it snows on (as where the plow has been), and in
+    // the end as much as anywhere.
+    let clock = |fallen: f64| crate::snow::Clock::at(1, fallen);
+    let made = 2000.0;
+    let track = |fallen: f64| crate::snow::drift::lying(&clock(fallen), made);
+    let all = |fallen: f64| crate::snow::drift::lying(&clock(fallen), 0.0);
+    assert_eq!(track(made), 0.0);
+    assert!(track(made + 120.0) > 0.0);
+    assert!(track(made + 600.0) > track(made + 120.0));
+    let filled = made + TRACK_KEPT;
+    assert!((track(filled) - all(filled)).abs() < 0.01 * all(filled));
+}
+
+#[test]
+fn a_fox_cut_short_in_its_leap_goes_on_from_where_it_had_got_to() {
+    // However far into its hunt it is when it must go on, it goes on from
+    // where it was: never a jump forward of more than a step of its trot.
+    let plan = (0..)
+        .map(|seed| Plan::new(Kind::Fox, seed, &BAND).unwrap())
+        .find(|plan| plan.stop.is_some() && plan.dives)
+        .unwrap();
+    let (stop, p) = (plan.stop.unwrap(), plan.pixel as f32);
+    let stops = stop / plan.speed;
+    for tenth in 0..60 {
+        let mut cut = plan.clone();
+        cut.cut = Some(stops + tenth as f32 * 0.1);
+        let mut was: Option<f32> = None;
+        for (since, figures) in crossing(&cut) {
+            let Some(fox) = figures.iter().find(|f| f.shape == Shape::Fox) else {
+                was = None;
+                continue;
+            };
+            if let Some(was) = was {
+                let step = (fox.x - was).abs();
+                assert!(step <= 3.0 * p, "{tenth} {since}: {was} to {}", fox.x);
+            }
+            was = Some(fox.x);
+        }
+        assert!(cut.lasts() <= plan.lasts() + 0.01);
     }
 }
