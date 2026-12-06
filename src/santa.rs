@@ -6,7 +6,10 @@
 //! When in the hour it sets out, and by what way, are worked out from a
 //! seed and the hour and nothing else. A moment the app or its window was
 //! not there for has no flight: none is made up later, and one cut short
-//! (the window covered, the Mac put to sleep) is over.
+//! (the window covered, the Mac put to sleep) is over. At its moment a
+//! flight falls due, and sets out when it is its turn (see `turns`): at
+//! once if nothing else is on, and otherwise as soon as what is on has
+//! ended and the pause after it is over, ahead of all else that waits.
 //!
 //! On some flights it lets a present go on its way: see `present`. On
 //! Christmas Eve it comes every five minutes: see `eve`.
@@ -17,8 +20,10 @@ pub mod present;
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::turns::{Act, Turns, Word};
+
 pub use art::{HEIGHT, WIDTH};
-pub use eve::{Span, halo};
+pub use eve::{APART as EVE_APART, Span, halo};
 
 /// How long it takes from wholly out of sight on the left to wholly out of
 /// sight on the right.
@@ -383,6 +388,15 @@ impl Next {
     }
 }
 
+/// A flight that has fallen due and waits for its turn: its way, the
+/// present it lets go, if any, and whether it is one of Christmas Eve's.
+#[derive(Clone, Copy, Debug)]
+struct Booked {
+    way: Way,
+    drop: Option<present::Drop>,
+    eve: bool,
+}
+
 /// What the clock says of the flights: one is due now, or the next is so
 /// many seconds off.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -406,6 +420,9 @@ pub struct Santa {
     /// Which hours of the clock are Christmas Eve's, when it comes every
     /// five minutes: none on any other day (see `eve`).
     eve: Option<eve::Span>,
+    /// The flight that waits for its turn, if one does. Never two: one
+    /// that falls due while another waits is dropped.
+    booked: Option<Booked>,
 }
 
 impl Santa {
@@ -416,6 +433,7 @@ impl Santa {
             flight: None,
             flown: None,
             eve: None,
+            booked: None,
         }
     }
 
@@ -441,11 +459,19 @@ impl Santa {
     }
 
     /// Let time pass. `grounded` is why it cannot fly now, if it cannot:
-    /// a flight sets out only if nothing keeps it down at its moment; one
-    /// in the air is over as soon as something does, or if it has not
-    /// been looked at for a while; and while the window cannot be seen
-    /// nothing is asked for at all.
-    pub fn tend(&mut self, now: Instant, wall: Option<Wall>, grounded: Option<Grounded>) -> Next {
+    /// a flight falls due only if nothing keeps it down at its moment,
+    /// and sets out when `turns` lets it go: at once, if nothing else is
+    /// on. One in the air is over as soon as something keeps it down, or
+    /// if it has not been looked at for a while; and while the window
+    /// cannot be seen nothing is asked for at all, and one that waited is
+    /// missed.
+    pub fn tend_in_turn(
+        &mut self,
+        now: Instant,
+        wall: Option<Wall>,
+        grounded: Option<Grounded>,
+        turns: &mut Turns,
+    ) -> Next {
         if let Some(flight) = &mut self.flight {
             let over =
                 grounded.is_some() || flight.along(now).is_none() || !flight.kept_up(now, wall);
@@ -460,26 +486,111 @@ impl Santa {
             }
             self.flight = None;
         }
-        let Some(wall) = wall.filter(|_| self.hourly && grounded.is_none()) else {
+        let Some(wall) = wall.filter(|_| grounded.is_none()) else {
+            if self.booked.take().is_some() {
+                turns.forget(Act::Sleigh);
+            }
             return Next::Nothing;
         };
-        match self.due(wall) {
-            Due::Now { which, at } => {
-                self.flown = Some(wall.hour as f64 + at);
-                let (hour, way) = self.flight_of(wall.hour, which);
-                self.flight = Some(Flight {
-                    way: Way::of(self.seed, hour, way),
-                    began: now,
-                    looked: (now, Some(wall.secs())),
-                    held: None,
-                    drop: self.drop_of(wall.hour, which),
-                    eve: self.eve.is_some_and(|eve| eve.holds(wall.hour)),
-                });
-                Next::Flying
+        if self.hourly
+            && let Due::Now { which, at } = self.due(wall)
+        {
+            self.flown = Some(wall.hour as f64 + at);
+            let (hour, way) = self.flight_of(wall.hour, which);
+            let booked = Booked {
+                way: Way::of(self.seed, hour, way),
+                drop: self.drop_of(wall.hour, which),
+                eve: self.eve.is_some_and(|eve| eve.holds(wall.hour)),
+            };
+            match self.booked {
+                // While one waits, the next is dropped: never two. (It
+                // cannot be, as they come: see `turns::SLEIGH_WAITS`.
+                // But at the midnight the Eve begins: the last flight of
+                // the day before may still wait when the Eve's first
+                // falls due. Then one flies, in the turn the other
+                // waited for, and it is the Eve's.)
+                Some(waiting) if booked.eve && !waiting.eve => self.booked = Some(booked),
+                Some(_) => {}
+                None => {
+                    if turns.due(Act::Sleigh, now) == Word::Go {
+                        self.set_out(booked, now, Some(wall));
+                        return Next::Flying;
+                    }
+                    self.booked = Some(booked);
+                }
             }
+        }
+        if let Some(booked) = self.booked {
+            match turns.word(Act::Sleigh) {
+                Word::Go => {
+                    self.booked = None;
+                    self.set_out(booked, now, Some(wall));
+                    return Next::Flying;
+                }
+                Word::Wait => {}
+                Word::Gone => self.booked = None,
+            }
+        }
+        if !self.hourly {
+            return Next::Nothing;
+        }
+        match self.due(wall) {
             // The next moment is still to come: the ones gone by (the app
             // was not open, the window not seen) are not made up.
             Due::In(wait) => Next::At(now + Duration::from_secs_f64(wait)),
+            Due::Now { .. } => Next::Flying,
+        }
+    }
+
+    /// Let time pass with nothing else to take turns with: a flight sets
+    /// out at its moment.
+    #[cfg(test)]
+    pub fn tend(&mut self, now: Instant, wall: Option<Wall>, grounded: Option<Grounded>) -> Next {
+        self.tend_in_turn(now, wall, grounded, &mut Turns::default())
+    }
+
+    /// A flight sets out now.
+    fn set_out(&mut self, booked: Booked, now: Instant, wall: Option<Wall>) {
+        self.flight = Some(Flight {
+            way: booked.way,
+            began: now,
+            looked: (now, wall.map(|wall| wall.secs())),
+            held: None,
+            drop: booked.drop,
+            eve: booked.eve,
+        });
+    }
+
+    /// For tests: a flight falls due now, on the way a seed gives, and
+    /// sets out when it is its turn. (Not if one waits already.)
+    pub fn book(&mut self, now: Instant, seed: u64, turns: &mut Turns) {
+        if self.booked.is_some() {
+            return;
+        }
+        let booked = Booked {
+            way: Way::of(seed, 0, 0),
+            drop: None,
+            eve: self.eve.is_some(),
+        };
+        if turns.due(Act::Sleigh, now) == Word::Go {
+            self.set_out(booked, now, None);
+        } else {
+            self.booked = Some(booked);
+        }
+    }
+
+    /// Whether a flight is in the air: it is on, for the queue, until it
+    /// is out of the window.
+    pub fn flying(&self) -> bool {
+        self.flight.is_some()
+    }
+
+    /// How long until the next flight falls due by the clock, in seconds;
+    /// none if it does not fly by the clock.
+    pub fn next_in(&self, wall: Option<Wall>) -> Option<f64> {
+        match self.due(wall.filter(|_| self.hourly)?) {
+            Due::Now { .. } => Some(0.0),
+            Due::In(wait) => Some(wait),
         }
     }
 
@@ -587,10 +698,15 @@ impl Santa {
                 look.frame,
             );
         }
+        let waits = if self.booked.is_some() {
+            ", one waiting for its turn"
+        } else {
+            ""
+        };
         match wall.filter(|_| self.hourly).map(|wall| self.due(wall)) {
-            Some(Due::Now { .. }) => "santa: none, next now".to_owned(),
-            Some(Due::In(wait)) => format!("santa: none, next in {wait:.0}s"),
-            None => "santa: none, and none by the clock".to_owned(),
+            Some(Due::Now { .. }) => format!("santa: none{waits}, next now"),
+            Some(Due::In(wait)) => format!("santa: none{waits}, next in {wait:.0}s"),
+            None => format!("santa: none{waits}, and none by the clock"),
         }
     }
 }
@@ -810,6 +926,148 @@ mod tests {
         let next = santa.tend(over, wall(hour, moments.first + 8.0), None);
         let wait = 3600.0 - (moments.first + 8.0) + Moments::of(SEED, hour + 3600).first;
         assert_eq!(next, Next::At(over + Duration::from_secs_f64(wait)));
+    }
+
+    #[test]
+    fn a_flight_due_while_something_else_is_on_waits_its_turn_and_is_the_flight_it_would_have_been()
+    {
+        use crate::turns::{Facts, PAUSE};
+        let start = Instant::now();
+        let (hour, moments) = an_hour_with(false);
+        let after = |secs: f64| start + Duration::from_secs_f64(secs);
+        let at = |secs: f64| wall(hour, moments.first + secs);
+        let mut reindeer = Facts::default();
+        reindeer.on[Act::Reindeer.index()] = true;
+        // The flight as it is with nothing else on.
+        let mut alone = Santa::new(SEED, true);
+        assert_eq!(alone.tend(start, at(0.0), None), Next::Flying);
+        // A reindeer is crossing the bottom at its moment: it does not
+        // set out, and asks for no frame of its own while it waits.
+        let mut turns = Turns::default();
+        let mut santa = Santa::new(SEED, true);
+        turns.tend(start, &reindeer);
+        let next = santa.tend_in_turn(start, at(0.0), None, &mut turns);
+        assert!(matches!(next, Next::At(_)), "{next:?}");
+        assert!(!santa.flying() && turns.waits(Act::Sleigh));
+        for secs in [1.0, 5.0] {
+            turns.tend(after(secs), &reindeer);
+            let next = santa.tend_in_turn(after(secs), at(secs), None, &mut turns);
+            assert!(matches!(next, Next::At(_)), "{next:?}");
+            assert!(!santa.flying());
+        }
+        // The reindeer has gone: the pause, and then it flies, the way
+        // it would have gone at its moment and with what it carried.
+        let wake = match turns.settle(after(8.0), &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        let pause = wake.duration_since(after(8.0)).as_secs_f64();
+        assert!((PAUSE.0..=PAUSE.1).contains(&pause), "{pause}");
+        turns.tend(wake, &Facts::default());
+        let next = santa.tend_in_turn(wake, at(8.0 + pause), None, &mut turns);
+        assert_eq!(next, Next::Flying);
+        assert!(santa.flying() && !turns.waits(Act::Sleigh));
+        let two = Duration::from_secs(2);
+        assert_eq!(
+            santa.look(wake + two, WINDOW, 2.0),
+            alone.look(start + two, WINDOW, 2.0)
+        );
+        assert!(santa.look(wake + two, WINDOW, 2.0).is_some());
+        assert_eq!(santa.carries(), alone.carries());
+        // The window is covered while one waits: it is missed, and does
+        // not come when the window is seen again.
+        let mut turns = Turns::default();
+        let mut santa = Santa::new(SEED, true);
+        turns.tend(start, &reindeer);
+        santa.tend_in_turn(start, at(0.0), None, &mut turns);
+        assert!(turns.waits(Act::Sleigh));
+        let unseen = Some(Grounded::Unseen);
+        let next = santa.tend_in_turn(after(1.0), at(1.0), unseen, &mut turns);
+        assert_eq!(next, Next::Nothing);
+        assert!(!turns.waits(Act::Sleigh));
+        turns.tend(after(60.0), &Facts::default());
+        let next = santa.tend_in_turn(after(60.0), at(60.0), None, &mut turns);
+        assert!(matches!(next, Next::At(_)), "{next:?}");
+        assert!(!santa.flying());
+        // A step has one fall due while another flies: it waits, and a
+        // second asked for meanwhile is not added to it.
+        let mut turns = Turns::default();
+        let mut santa = Santa::new(SEED, false);
+        santa.fly(start, 3, None);
+        let mut flying = Facts::default();
+        flying.on[Act::Sleigh.index()] = true;
+        turns.tend(start, &flying);
+        santa.book(after(1.0), 5, &mut turns);
+        santa.book(after(2.0), 6, &mut turns);
+        assert!(turns.waits(Act::Sleigh));
+        let line = turns.describe(after(3.0));
+        assert!(line.contains("waiting=[sleigh 2.0s] next=sleigh"), "{line}");
+    }
+
+    #[test]
+    fn the_eves_first_flight_takes_the_place_of_one_of_the_day_before_that_still_waits() {
+        use crate::turns::Facts;
+        let start = Instant::now();
+        let after = |secs: f64| start + Duration::from_secs_f64(secs);
+        let mut santa = Santa::new(SEED, true);
+        santa.set_eve(Some(Span {
+            from: HOUR,
+            to: HOUR + 86_400,
+        }));
+        let (_, first) = santa.flights(HOUR).next().unwrap();
+        // The last flight of the day before fell due seconds before
+        // midnight with a reindeer crossing, and waits.
+        let mut turns = Turns::default();
+        let mut reindeer = Facts::default();
+        reindeer.on[Act::Reindeer.index()] = true;
+        turns.tend(start, &reindeer);
+        assert_eq!(turns.due(Act::Sleigh, start), Word::Wait);
+        santa.booked = Some(Booked {
+            way: Way::of(SEED, HOUR - 3600, 0),
+            drop: None,
+            eve: false,
+        });
+        // The Eve's first falls due while it does: still one flight
+        // waits, since when the other did, and it is the Eve's.
+        turns.tend(after(40.0), &Facts::default());
+        let next = santa.tend_in_turn(after(40.0), wall(HOUR, first), None, &mut turns);
+        assert!(matches!(next, Next::At(_)), "{next:?}");
+        assert!(santa.booked.is_some_and(|booked| booked.eve));
+        let line = turns.describe(after(40.0));
+        assert!(
+            line.contains("waiting=[sleigh 40.0s] next=sleigh"),
+            "{line}"
+        );
+        let line = santa.describe(after(40.0), wall(HOUR, first + 1.0), None, WINDOW, 2.0);
+        assert!(
+            line.starts_with("santa: none, one waiting for its turn, next in "),
+            "{line}"
+        );
+        // It flies when the pause is over, with the glow of the Eve.
+        let wake = match turns.settle(after(40.0), &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        turns.tend(wake, &Facts::default());
+        let into = first + wake.duration_since(after(40.0)).as_secs_f64();
+        let next = santa.tend_in_turn(wake, wall(HOUR, into), None, &mut turns);
+        assert_eq!(next, Next::Flying);
+        assert!(santa.flight.as_ref().is_some_and(|flight| flight.eve));
+        // One of the Eve's own that waits is not put out by the next of
+        // them (which cannot come so soon: see `turns::SLEIGH_WAITS`).
+        let mut other = Santa::new(SEED, true);
+        other.set_eve(santa.eve);
+        let waiting = Booked {
+            way: Way::of(SEED, HOUR, 5),
+            drop: None,
+            eve: true,
+        };
+        other.booked = Some(waiting);
+        let mut turns = Turns::default();
+        turns.tend(start, &reindeer);
+        turns.due(Act::Sleigh, start);
+        other.tend_in_turn(after(1.0), wall(HOUR, first), None, &mut turns);
+        assert_eq!(other.booked.map(|booked| booked.way), Some(waiting.way));
     }
 
     #[test]

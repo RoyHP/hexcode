@@ -11,18 +11,22 @@
 //! size it does not come: the bottom is then not cleared, and what lies
 //! there melts by itself.
 //!
-//! When it sets out is worked out from the storm, and so from the weather
-//! alone: so many seconds of fall after the storm ends. From that moment
-//! on the bottom is clear, and only what falls after it lies there; the
-//! plow is what is seen of that. So next to nothing is kept: of the plow
-//! that it is crossing now and which moment it last set out at, and of
-//! the clearing only what the weather does not say, that the last one
-//! was cut short (the window covered, the Mac put to sleep) and how far
-//! the blade had got. What was ahead of it then stays as it was. A storm
-//! the window was not there for (the weather was put elsewhere, or it
-//! does not snow) has no plow made up for it afterwards, and a crossing
-//! cut short is over: when the window is seen again no plow stands
-//! half-way along it, and none sets out a second time.
+//! When it falls due is worked out from the storm, and so from the weather
+//! alone: so many seconds of fall after the storm ends. It sets out then
+//! if nothing else is on, and otherwise when it is its turn (see
+//! `turns`): it waits as long as there is a bank for it to clear, and if
+//! that has melted by itself there is nothing to plow and it does not
+//! come. From the moment it sets out the bottom is clear, and only what
+//! falls after it lies there; the plow is what is seen of that. So next
+//! to nothing is kept: of the plow that it is crossing now and which
+//! moment it last fell due at, and of the clearing only what the weather
+//! does not say: that the last plow set out later than its moment, or
+//! that it was cut short (the window covered, the Mac put to sleep) and
+//! how far the blade had got. What was ahead of it then stays as it was.
+//! A storm the window was not there for (the weather was put elsewhere,
+//! or it does not snow) has no plow made up for it afterwards, and a
+//! crossing cut short is over: when the window is seen again no plow
+//! stands half-way along it, and none sets out a second time.
 //!
 //! The snow stands still while the window cannot be seen, and the storm
 //! with it; so the plow's moment does not go by unseen either. It comes
@@ -32,16 +36,17 @@ mod art;
 
 use std::time::{Duration, Instant};
 
-use super::{Clock, drift, pixel};
+use super::{Clock, HEAVY, drift, pixel};
+use crate::turns::{Act, Turns, Word};
 
 pub use art::{HEIGHT, WIDTH};
 
 /// How long it takes from wholly out of sight on the left to wholly out of
-/// sight on the right.
-pub const CROSSING: Duration = Duration::from_secs(9);
+/// sight on the right: it is in no hurry.
+pub const CROSSING: Duration = Duration::from_secs(18);
 /// How long after a storm has ended it sets out, in seconds of fall.
 const AFTER: f64 = 10.0;
-/// How late it may set out, in seconds of fall. The snow is looked at
+/// How late it may fall due, in seconds of fall. The snow is looked at
 /// several times a second while it falls; a moment the weather was put
 /// past is missed.
 const LATE: f64 = 2.0;
@@ -312,6 +317,31 @@ pub struct Plow {
     /// A clearing that was not all of the bottom. The weather alone would
     /// have all of it clear from that moment.
     part: Option<Part>,
+    /// The weather's last moment, if no plow set out at it: one had to
+    /// wait for its turn, and set out later or not at all.
+    late: Option<Late>,
+    /// What waits for its turn, if anything does.
+    waits: Option<Waits>,
+}
+
+/// A moment of the weather's at which no plow set out, as something else
+/// was on: which weather's, the moment, and how far it had snowed when
+/// the plow did set out, none while it waits (and none for good if the
+/// bank melted first, and it never came). The bottom is clear from when
+/// it set out, not from the moment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Late {
+    seed: u64,
+    moment: f64,
+    set_out: Option<f64>,
+}
+
+/// What waits for its turn: the plow of the weather's last moment, or one
+/// a test asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Waits {
+    Storm,
+    Asked,
 }
 
 /// A clearing that was not all of the bottom: which weather's moment it
@@ -328,8 +358,10 @@ struct Part {
 impl Plow {
     /// Let time pass. `band` is what it has to drive in, and is none
     /// while it is stopped: it does not snow, or the window cannot be
-    /// seen. A plow sets out when the weather comes to its moment, and
-    /// only then, and only if the band has room for it; one that is
+    /// seen. A plow falls due when the weather comes to its moment, and
+    /// only then, and only if the band has room for it; it sets out when
+    /// `turns` lets it go, which is at once if nothing else is on, and
+    /// waits for that as long as there is a bank to clear. One that is
     /// crossing is over as soon as it is stopped, if it has not been
     /// looked at for a while, if the band has no room for it any more, or
     /// if the weather is put back before it. Over before it was across,
@@ -338,12 +370,13 @@ impl Plow {
     /// Returns when it next looks other than it does now, while it is
     /// crossing: the window is to be drawn again then, and need not be
     /// before.
-    pub fn tend(
+    pub fn tend_in_turn(
         &mut self,
         now: Instant,
         wall: Option<f64>,
         clock: &Clock,
         band: Option<Band>,
+        turns: &mut Turns,
     ) -> Option<Instant> {
         if let Some(crossing) = &mut self.crossing {
             let look = band.and_then(|band| Some((crossing.look(now, band)?, band)));
@@ -372,8 +405,49 @@ impl Plow {
                 self.crossing = None;
             }
         }
+        // (The weather put elsewhere: what waited for a moment that is
+        // not there any more waits no longer.)
+        if self
+            .late
+            .is_some_and(|late| late.seed != clock.seed || late.moment > clock.fallen)
+        {
+            self.late = None;
+            if self.waits == Some(Waits::Storm) {
+                self.waits = None;
+                turns.forget(Act::Plow);
+            }
+        }
         let band = band?;
         let at = clock.fallen;
+        // One that waits sets out when it is let go. It waits as long as
+        // there is a bank to clear, and asks again when the queue has
+        // forgotten it (the window was not seen for a while): the snow
+        // stood still meanwhile, and its bank lies as it did.
+        if let Some(waits) = self.waits {
+            if waits == Waits::Storm && !self.bank_lies(clock) {
+                self.waits = None;
+                turns.forget(Act::Plow);
+            } else {
+                let word = match turns.word(Act::Plow) {
+                    Word::Gone => turns.due(Act::Plow, now),
+                    word => word,
+                };
+                if word == Word::Go {
+                    self.waits = None;
+                    // (No room for it any more: it does not come.)
+                    band.pixel()?;
+                    match waits {
+                        Waits::Storm => {
+                            if let Some(late) = &mut self.late {
+                                late.set_out = Some(at);
+                            }
+                        }
+                        Waits::Asked => self.sent = Some(at),
+                    }
+                    return self.set_out(now, wall, at, band);
+                }
+            }
+        }
         // No moment has just come: one gone by is not made up.
         let moment = last(clock, |moment| moment <= at && at - moment < LATE)?;
         if self.gone == Some((clock.seed, moment)) {
@@ -390,6 +464,46 @@ impl Plow {
             });
             return None;
         }
+        if turns.due(Act::Plow, now) == Word::Go {
+            // (What is known of the last storm's plow, if that one was
+            // late or never came, is kept: what lies ahead of this one's
+            // blade has lain since then.)
+            self.waits = None;
+            return self.set_out(now, wall, moment, band);
+        }
+        // Something else is on: the bank lies until the plow has had its
+        // turn.
+        self.late = Some(Late {
+            seed: clock.seed,
+            moment,
+            set_out: None,
+        });
+        self.waits = Some(Waits::Storm);
+        None
+    }
+
+    /// Let time pass with nothing else to take turns with: it sets out at
+    /// its moment.
+    #[cfg(test)]
+    pub fn tend(
+        &mut self,
+        now: Instant,
+        wall: Option<f64>,
+        clock: &Clock,
+        band: Option<Band>,
+    ) -> Option<Instant> {
+        self.tend_in_turn(now, wall, clock, band, &mut Turns::default())
+    }
+
+    /// It sets out now: the bottom is clear from `moment` on, behind its
+    /// blade.
+    fn set_out(
+        &mut self,
+        now: Instant,
+        wall: Option<f64>,
+        moment: f64,
+        band: Band,
+    ) -> Option<Instant> {
         let crossing = Crossing {
             moment,
             began: now,
@@ -402,16 +516,39 @@ impl Plow {
         crossing.changes(now, band)
     }
 
+    /// Whether there is a bank along the bottom for a plow that waits to
+    /// clear: more lies there than an ordinary fall ever leaves. Once the
+    /// storm's snow has melted back to that, there is nothing to plow.
+    fn bank_lies(&self, clock: &Clock) -> bool {
+        drift::lying(clock, self.cleared(clock).since) > HEAVY
+    }
+
+    /// Whether it is driving across: it is on, for the queue, until it is
+    /// out of the window.
+    pub fn driving(&self) -> bool {
+        self.crossing.is_some()
+    }
+
     /// Since when the snow along the bottom has lain: since the plow last
     /// set out, as far across as it got then, and since the time before
     /// in what is ahead of it while it crosses or was when it was cut
     /// short.
     pub fn cleared(&self, clock: &Clock) -> Cleared {
         let at = clock.fallen;
+        // (A moment at which the plow had to wait is none of the
+        // weather's clearings: the bottom was cleared when it set out.)
+        let late = self.late.filter(|late| late.seed == clock.seed);
         let latest = |before: f64| {
             let within = |moment: f64| moment <= at && moment < before;
+            let own = |moment: f64| within(moment) && late.is_none_or(|late| late.moment != moment);
             let sent = self.sent.filter(|sent| within(*sent));
-            sent.into_iter().chain(last(clock, within)).reduce(f64::max)
+            let moved = late
+                .and_then(|late| late.set_out)
+                .filter(|set_out| within(*set_out));
+            sent.into_iter()
+                .chain(moved)
+                .chain(last(clock, own))
+                .reduce(f64::max)
         };
         let Some(since) = latest(f64::INFINITY) else {
             return Cleared {
@@ -454,12 +591,28 @@ impl Plow {
         });
     }
 
+    /// For tests: a plow falls due now, whatever the weather, and sets
+    /// out when it is its turn. (Not if one waits already, or is
+    /// crossing.)
+    pub fn book(&mut self, now: Instant, clock: &Clock, turns: &mut Turns) {
+        if self.waits.is_some() || self.crossing.is_some() {
+            return;
+        }
+        if turns.due(Act::Plow, now) == Word::Go {
+            self.send(now, clock, None);
+        } else {
+            self.waits = Some(Waits::Asked);
+        }
+    }
+
     /// For tests: put it away, and have the bottom as the weather alone
     /// leaves it.
     pub fn away(&mut self) {
         self.crossing = None;
         self.sent = None;
         self.part = None;
+        self.late = None;
+        self.waits = None;
     }
 
     /// What to draw, if it is crossing and the band has room for it.
@@ -525,6 +678,9 @@ impl Plow {
                 band.needs() / scale,
             )
         };
+        if self.waits.is_some() {
+            return format!("plow: none, waiting for its turn{last}{room}");
+        }
         match due(clock) {
             Some(wait) => format!("plow: none, next in {wait:.0}s of fall{last}{room}"),
             None if last.is_empty() => format!("plow: none until a storm has been{room}"),
@@ -537,6 +693,8 @@ impl Plow {
 mod tests {
     use super::super::{Look as Weather, Stage, Storm, when};
     use super::*;
+    use crate::santa::Next;
+    use crate::turns::{self, Facts};
 
     /// A window of 1300 by 800 points at two pixels to a point, and the
     /// band under its sessions' windows: sixty-two pixels high.
@@ -667,7 +825,7 @@ mod tests {
     fn no_storm_comes_before_the_plow_of_the_one_before_is_across() {
         // Storms come one after another, half an hour apart at the least:
         // none is on while another is, and after each the plow has set
-        // out and crossed (nine seconds of an ordinary fall, which is the
+        // out and crossed (eighteen seconds of an ordinary fall, which is the
         // clock on the wall's) long before the next begins.
         let crossing = CROSSING.as_secs_f64();
         let mut shortest = f64::MAX;
@@ -839,19 +997,19 @@ mod tests {
     fn cut_short_it_has_cleared_the_bottom_as_far_as_its_blade_got_and_no_further() {
         let start = Instant::now();
         let clock = |since: f64| after(moment() + since);
-        // A third of the way across (three seconds in), the window is
+        // A third of the way across (six seconds in), the window is
         // covered: a change of Space is enough.
         let mut plow = Plow::default();
         let mut blade = 0.0;
-        for tenth in 0..=30 {
+        for tenth in 0..=60 {
             let since = f64::from(tenth) / 10.0;
             let now = start + secs(since);
             assert!(plow.tend(now, None, &clock(since), Some(BAND)).is_some());
             blade = plow.look(now, BAND).unwrap().cleared();
         }
         assert!((860.0..940.0).contains(&blade), "{blade}");
-        let covered = start + secs(3.05);
-        assert_eq!(plow.tend(covered, None, &clock(3.0), None), None);
+        let covered = start + secs(6.05);
+        assert_eq!(plow.tend(covered, None, &clock(6.0), None), None);
         // What the plow got to is clear from its moment on; the rest has
         // lain since before it, which here is since it began to snow.
         let part = Cleared {
@@ -859,7 +1017,7 @@ mod tests {
             before: 0.0,
             reach: blade / 2600.0,
         };
-        assert_eq!(plow.cleared(&clock(3.0)), part);
+        assert_eq!(plow.cleared(&clock(6.0)), part);
         // So the first third of the bottom is bare and the rest as deep
         // as it was, column for column.
         let lie = drift::Lie::along_the_bottom(WINDOW, 62.0, 2.0).unwrap();
@@ -872,10 +1030,10 @@ mod tests {
             (passed, lie.heights(deep, &[]))
         };
         let untouched = lie.heights(
-            |_| drift::bank(drift::lying(&clock(3.0), 0.0), lie.deepest),
+            |_| drift::bank(drift::lying(&clock(6.0), 0.0), lie.deepest),
             &[],
         );
-        let (passed, now) = heights(&plow, &clock(3.0));
+        let (passed, now) = heights(&plow, &clock(6.0));
         assert_eq!(passed, (blade / 4.0) as usize);
         assert!((215..235).contains(&passed), "{passed}");
         assert!(now[..passed].iter().all(|high| *high == 0));
@@ -883,7 +1041,7 @@ mod tests {
         assert!(now[passed..].iter().all(|high| *high >= 2), "{now:?}");
         // Uncovered again, no plow stands there, none sets out a second
         // time for that storm, and nothing asks for a frame.
-        for since in [3.2, 4.0, 9.5, 60.0, 600.0] {
+        for since in [6.2, 8.0, 18.5, 60.0, 600.0] {
             let now = start + secs(since);
             assert_eq!(plow.tend(now, None, &clock(since), Some(BAND)), None);
             assert_eq!(plow.look(now, BAND), None);
@@ -898,7 +1056,7 @@ mod tests {
         // The next storm's plow clears all of it again.
         let following = storms(CALM, 60)[1].ends() + AFTER;
         let began = start + secs(4000.0);
-        for half in 0..18 {
+        for half in 0..36 {
             let since = f64::from(half) / 2.0;
             let then = after(following + 0.5 + since);
             assert!(
@@ -908,11 +1066,11 @@ mod tests {
         }
         let across = began + CROSSING;
         assert_eq!(
-            plow.tend(across, None, &after(following + 9.5), Some(BAND)),
+            plow.tend(across, None, &after(following + 18.5), Some(BAND)),
             None
         );
         assert_eq!(
-            plow.cleared(&after(following + 9.5)),
+            plow.cleared(&after(following + 18.5)),
             all(following, moment())
         );
         // A plow that knows nothing of the cut (the app was opened
@@ -936,7 +1094,7 @@ mod tests {
         // storm left, and how far it has cleared is where its blade is:
         // nothing at first, then steadily more, all of it at the end.
         let mut was = f32::MIN;
-        for tenth in 0..90 {
+        for tenth in 0..180 {
             let since = f64::from(tenth) / 10.0;
             let (now, clock) = (start + secs(since), after(moment() + since));
             assert!(
@@ -955,13 +1113,13 @@ mod tests {
         }
         assert!(was > 2500.0, "{was}");
         // Once it is across, the bottom has only what has fallen since
-        // its moment: nothing yet, and for minutes after less than the
+        // its moment: next to nothing yet, and for minutes after less than the
         // windows.
-        let (now, clock) = (start + CROSSING, after(moment() + 9.0));
+        let (now, clock) = (start + CROSSING, after(moment() + 18.0));
         assert_eq!(plow.tend(now, None, &clock, Some(BAND)), None);
         assert_eq!(plow.look(now, BAND), None);
         assert_eq!(plow.cleared(&clock), all(moment(), 0.0));
-        assert!(drift::lying(&clock, moment()) < 0.05);
+        assert!(drift::lying(&clock, moment()) < 0.1);
         assert!(drift::lying(&clock, 0.0) > 2.0);
         for minutes in [1.0, 5.0, 15.0] {
             let clock = after(moment() + minutes * 60.0);
@@ -1006,7 +1164,7 @@ mod tests {
     }
 
     #[test]
-    fn it_takes_nine_seconds_along_the_bottom_edge_out_of_sight_at_both_ends() {
+    fn it_takes_eighteen_seconds_along_the_bottom_edge_out_of_sight_at_both_ends() {
         let now = Instant::now();
         let mut plow = Plow::default();
         plow.send(now, &after(100.0), None);
@@ -1019,20 +1177,20 @@ mod tests {
         assert_eq!(first.place(), ((-wide, 1600.0 - high), (wide, high)));
         // Steadily across: as far in each second as in any other, to one
         // of its own pixels, and never a part of one.
-        let xs: Vec<f32> = (0..9)
+        let xs: Vec<f32> = (0..18)
             .map(|sec| look(&plow, sec * 1000).unwrap().x)
             .collect();
         for pair in xs.windows(2) {
-            assert!((pair[1] - pair[0] - (2600.0 + wide) / 9.0).abs() <= 4.0);
+            assert!((pair[1] - pair[0] - (2600.0 + wide) / 18.0).abs() <= 4.0);
         }
-        for ms in (0..9000).step_by(7) {
+        for ms in (0..18_000).step_by(7) {
             let at = look(&plow, ms).unwrap();
             assert_eq!(at.x.rem_euclid(4.0), 0.0, "{at:?}");
             assert_eq!(at.y, first.y);
         }
-        let last = look(&plow, 8999).unwrap();
+        let last = look(&plow, 17_999).unwrap();
         assert!(last.x > 2600.0 - 5.0, "{last:?}");
-        assert_eq!(look(&plow, 9000), None);
+        assert_eq!(look(&plow, 18_000), None);
         // Its frames follow the clock.
         let frames: Vec<usize> = (0..5)
             .map(|n| look(&plow, n * 160).unwrap().frame)
@@ -1050,16 +1208,16 @@ mod tests {
         assert_eq!(plow.cleared(&after(100.0)), all(0.0, 0.0));
         // Sent across and gone, the bottom stays clear from then on.
         plow.send(now, &after(100.0), None);
-        for half in 1..18 {
+        for half in 1..36 {
             let since = f64::from(half) / 2.0;
             let on = plow.tend(now + secs(since), None, &after(100.0 + since), Some(BAND));
             assert!(on.is_some());
         }
         assert_eq!(
-            plow.tend(now + CROSSING, None, &after(109.0), Some(BAND)),
+            plow.tend(now + CROSSING, None, &after(118.0), Some(BAND)),
             None
         );
-        assert_eq!(plow.cleared(&after(109.0)), all(100.0, 0.0));
+        assert_eq!(plow.cleared(&after(118.0)), all(100.0, 0.0));
         // In a window with no room there is nothing to draw.
         plow.send(now, &after(100.0), Some(0.5));
         let nowhere = Band {
@@ -1228,7 +1386,7 @@ mod tests {
                 looks.push(look);
                 now = next;
             }
-            assert_eq!(now.duration_since(start).as_secs(), 9);
+            assert_eq!(now.duration_since(start).as_secs(), 18);
             // No look twice: no frame was for nothing.
             assert!(looks.windows(2).all(|pair| pair[0] != pair[1]));
             // One for each pixel of the way, or where it goes faster
@@ -1236,12 +1394,13 @@ mod tests {
             // so: and no more.
             let pixel = band.pixel().unwrap();
             let steps = (band.viewport.0 / pixel) as usize + WIDTH;
-            let most = steps.min(9000 / 16);
+            let most = steps.min(18_000 / 16);
             assert!(looks.len() > most * 9 / 10, "{}", looks.len());
             assert!(looks.len() <= most + 1, "{} {most}", looks.len());
         }
-        // (In the narrow window that is some fifty a second, fewer than
-        // a screen draws.) And when it is not crossing, none.
+        // (In the narrow window that is some twenty-five a second, and
+        // in this one under forty: fewer than a screen draws.) And when
+        // it is not crossing, none.
         let mut plow = Plow::default();
         let now = Instant::now();
         assert_eq!(
@@ -1252,6 +1411,253 @@ mod tests {
             plow.tend(now, None, &after(moment() + 50.0), Some(BAND)),
             None
         );
+    }
+
+    /// What the queue is told while one visitor or another is on.
+    fn on(act: Act) -> Facts {
+        let mut facts = Facts::default();
+        facts.on[act.index()] = true;
+        facts
+    }
+
+    #[test]
+    fn due_while_something_else_is_on_it_waits_its_turn_and_the_bank_lies_until_it_drives() {
+        let start = Instant::now();
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        let clock = |since: f64| after(moment() + since);
+        // A reindeer is crossing at the plow's moment: no plow sets out,
+        // it asks for no frame, and the bank lies as the storm left it.
+        turns.tend(start, &on(Act::Reindeer));
+        let next = plow.tend_in_turn(start, None, &clock(0.0), Some(BAND), &mut turns);
+        assert_eq!(next, None);
+        assert!(!plow.driving() && turns.waits(Act::Plow));
+        for since in [0.5, 1.0, 4.0, 9.0] {
+            let now = start + secs(since);
+            turns.tend(now, &on(Act::Reindeer));
+            let next = plow.tend_in_turn(now, None, &clock(since), Some(BAND), &mut turns);
+            assert_eq!(next, None, "{since}");
+            assert_eq!(plow.look(now, BAND), None);
+            assert_eq!(plow.cleared(&clock(since)), all(0.0, 0.0));
+            assert!(drift::lying(&clock(since), 0.0) > 2.0);
+            assert_eq!(
+                plow.describe(now, &clock(since), None, BAND),
+                "plow: none, waiting for its turn"
+            );
+        }
+        // The reindeer has gone: the pause, and then the plow is let go
+        // and sets out, half a minute and more after its moment.
+        let gone = start + secs(10.0);
+        let wake = match turns.settle(gone, &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        let pause = wake.duration_since(gone).as_secs_f64();
+        assert!(
+            (turns::PAUSE.0..=turns::PAUSE.1).contains(&pause),
+            "{pause}"
+        );
+        let late = 10.0 + pause;
+        turns.tend(wake, &Facts::default());
+        let next = plow.tend_in_turn(wake, None, &clock(late), Some(BAND), &mut turns);
+        assert!(next.is_some() && plow.driving() && !turns.waits(Act::Plow));
+        assert_eq!(turns.settle(wake, &on(Act::Plow)), Next::Nothing);
+        // The bottom is clear from when it set out, behind its blade as
+        // it goes: not from the moment it had to let pass.
+        let mut was = f32::MIN;
+        for tenth in 1..180 {
+            let since = f64::from(tenth) / 10.0;
+            let now = wake + secs(since);
+            let then = clock(late + since);
+            assert!(
+                plow.tend_in_turn(now, None, &then, Some(BAND), &mut turns)
+                    .is_some()
+            );
+            let cleared = plow.cleared(&then);
+            assert_eq!((cleared.since, cleared.before), (moment() + late, 0.0));
+            assert!(cleared.reach >= was && cleared.reach <= 1.0);
+            was = cleared.reach;
+        }
+        assert!(was > 0.95, "{was}");
+        let across = wake + CROSSING;
+        let then = clock(late + 18.0);
+        assert_eq!(
+            plow.tend_in_turn(across, None, &then, Some(BAND), &mut turns),
+            None
+        );
+        assert_eq!(plow.cleared(&then), all(moment() + late, 0.0));
+        // It does not come a second time for that storm.
+        for since in [19.0, 60.0, 600.0] {
+            let now = wake + secs(since);
+            let then = clock(late + since);
+            turns.tend(now, &Facts::default());
+            assert_eq!(
+                plow.tend_in_turn(now, None, &then, Some(BAND), &mut turns),
+                None
+            );
+            assert_eq!(plow.cleared(&then), all(moment() + late, 0.0));
+        }
+        let line = plow.describe(wake + secs(60.0), &clock(late + 60.0), None, BAND);
+        assert_eq!(line, "plow: none, last set out 60s of fall ago");
+        // One a test's step has fall due waits the same way, and the
+        // bottom is clear from when it drove.
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        turns.tend(start, &on(Act::Elf));
+        plow.book(start, &after(100.0), &mut turns);
+        assert!(!plow.driving() && turns.waits(Act::Plow));
+        let wake = match turns.settle(start + secs(4.0), &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        turns.tend(wake, &Facts::default());
+        let next = plow.tend_in_turn(wake, None, &after(150.0), Some(BAND), &mut turns);
+        assert!(next.is_some() && plow.driving());
+        assert_eq!(plow.cleared(&after(150.0)).since, 150.0);
+    }
+
+    #[test]
+    fn one_that_waits_until_its_bank_has_melted_does_not_come_and_one_unseen_asks_again() {
+        let start = Instant::now();
+        let clock = |since: f64| after(moment() + since);
+        // The queue is never free (a test's steps set one out after
+        // another): the plow waits for as long as more lies along the
+        // bottom than an ordinary fall leaves, which after this storm is
+        // some five minutes. Nothing else ends its wait: the queue does
+        // not drop it as it drops the others.
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        let taken = |since: f64| {
+            if (since / 5.0) as i64 % 2 == 0 {
+                on(Act::Bird)
+            } else {
+                on(Act::Elf)
+            }
+        };
+        let mut since = 0.0;
+        loop {
+            let now = start + secs(since);
+            turns.tend(now, &taken(since));
+            let then = clock(since);
+            assert_eq!(
+                plow.tend_in_turn(now, None, &then, Some(BAND), &mut turns),
+                None
+            );
+            if !turns.waits(Act::Plow) {
+                break;
+            }
+            assert!(drift::lying(&then, 0.0) > HEAVY, "{since}");
+            since += 1.0;
+            assert!(since < 3000.0);
+        }
+        assert!((240.0..turns::WAITS).contains(&since), "{since}");
+        assert!(drift::lying(&clock(since), 0.0) <= HEAVY);
+        // Then there is nothing to plow: it does not come, when the queue
+        // is free either, and nothing was cleared at that moment.
+        for later in [since + 100.0, since + 200.0] {
+            let now = start + secs(later);
+            turns.tend(now, &Facts::default());
+            assert_eq!(
+                plow.tend_in_turn(now, None, &clock(later), Some(BAND), &mut turns),
+                None
+            );
+            assert!(!plow.driving() && !turns.waits(Act::Plow));
+            assert_eq!(plow.cleared(&clock(later)), all(0.0, 0.0));
+        }
+        let line = plow.describe(start, &clock(since + 200.0), None, BAND);
+        assert_eq!(line, "plow: none until a storm has been");
+        // The window is covered while one waits: the queue is emptied,
+        // and the snow stands still. Seen again, the bank lies as it did,
+        // and the plow asks again and has its turn.
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        turns.tend(start, &on(Act::Sleigh));
+        plow.tend_in_turn(start, None, &clock(0.0), Some(BAND), &mut turns);
+        assert!(turns.waits(Act::Plow));
+        let covered = Facts {
+            grounded: true,
+            ..Facts::default()
+        };
+        let now = start + secs(3.0);
+        turns.tend(now, &covered);
+        assert_eq!(
+            plow.tend_in_turn(now, None, &clock(3.0), None, &mut turns),
+            None
+        );
+        assert!(!turns.waits(Act::Plow));
+        let seen = start + secs(4000.0);
+        turns.tend(seen, &Facts::default());
+        let next = plow.tend_in_turn(seen, None, &clock(3.1), Some(BAND), &mut turns);
+        assert!(next.is_some() && plow.driving());
+        assert_eq!(plow.cleared(&clock(3.1)).since, moment() + 3.1);
+        // The weather is put back before the moment while one waits: it
+        // waits no more.
+        let mut turns = Turns::default();
+        let mut plow = Plow::default();
+        turns.tend(start, &on(Act::Sleigh));
+        plow.tend_in_turn(start, None, &clock(0.0), Some(BAND), &mut turns);
+        assert!(turns.waits(Act::Plow));
+        plow.tend_in_turn(start, None, &clock(-30.0), Some(BAND), &mut turns);
+        assert!(!turns.waits(Act::Plow));
+        turns.tend(start + secs(100.0), &Facts::default());
+        let now = start + secs(100.0);
+        assert_eq!(
+            plow.tend_in_turn(now, None, &clock(-20.0), Some(BAND), &mut turns),
+            None
+        );
+        assert!(!plow.driving());
+    }
+
+    #[test]
+    fn what_lies_ahead_of_the_next_storms_plow_has_lain_since_the_last_drove_or_since_before() {
+        let start = Instant::now();
+        let (first, second) = (moment(), storms(CALM, 60)[1].ends() + AFTER);
+        for came in [true, false] {
+            // At the first storm's moment something else is on.
+            let mut turns = Turns::default();
+            let mut plow = Plow::default();
+            turns.tend(start, &on(Act::Reindeer));
+            plow.tend_in_turn(start, None, &after(first), Some(BAND), &mut turns);
+            assert!(turns.waits(Act::Plow));
+            let mut since = 0.0;
+            if came {
+                // A hundred seconds on it has its turn, and crosses.
+                since = 100.0;
+                let mut turns = Turns::default();
+                while since == 100.0 || plow.driving() {
+                    let (now, clock) = (start + secs(since), after(first + since));
+                    plow.tend_in_turn(now, None, &clock, Some(BAND), &mut turns);
+                    since += 0.5;
+                }
+            } else {
+                // It never does: its bank melts while it waits.
+                while turns.waits(Act::Plow) {
+                    since += 1.0;
+                    let taken = if (since / 5.0) as i64 % 2 == 0 {
+                        Act::Bird
+                    } else {
+                        Act::Elf
+                    };
+                    let (now, clock) = (start + secs(since), after(first + since));
+                    turns.tend(now, &on(taken));
+                    plow.tend_in_turn(now, None, &clock, Some(BAND), &mut turns);
+                }
+            }
+            assert!(!plow.driving());
+            // The next storm's plow sets out at its own moment. Ahead of
+            // its blade the snow has lain since the last one drove, late
+            // as it was, or since before that if it never came: not since
+            // the moment the weather alone would say.
+            let mut turns = Turns::default();
+            let now = start + secs(second - first);
+            let next = plow.tend_in_turn(now, None, &after(second), Some(BAND), &mut turns);
+            assert!(next.is_some() && plow.driving());
+            let clock = after(second + 0.2);
+            plow.tend_in_turn(now + secs(0.2), None, &clock, Some(BAND), &mut turns);
+            let cleared = plow.cleared(&clock);
+            let before = if came { first + 100.0 } else { 0.0 };
+            assert_eq!((cleared.since, cleared.before), (second, before));
+        }
     }
 
     #[test]
@@ -1278,7 +1684,7 @@ mod tests {
             "plow: crossing along=0.00 at=-60,778 size=60x22 cleared_to=-4 frame=0"
         );
         // Cut short: how far it got.
-        for tenth in 1..=30 {
+        for tenth in 1..=60 {
             let since = f64::from(tenth) / 10.0;
             plow.tend(
                 now + secs(since),
@@ -1287,7 +1693,7 @@ mod tests {
                 Some(BAND),
             );
         }
-        plow.tend(now + secs(3.1), None, &after(moment() + 3.0), None);
+        plow.tend(now + secs(6.1), None, &after(moment() + 6.0), None);
         assert_eq!(
             says(&plow, moment() + 40.0),
             "plow: none, last set out 40s of fall ago and was cut short 34% of the way across"

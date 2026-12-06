@@ -10,6 +10,9 @@
 //! There it lies until it is clicked, when it opens with a sparkle, or
 //! until its time is up. Up to `MOST` may be in the window at once, each
 //! clear of the others; one let go while so many are there is not taken.
+//! One that lies on the window of a session that is not shown just now
+//! is kept, and is there again when its window is: it gives way to a new
+//! one only when there would be more than `MOST` of them otherwise.
 //!
 //! Which flights let one go, how far along, and which of the six presents
 //! it is are worked out from the seed and the hour, as everything else
@@ -246,6 +249,15 @@ pub struct Ground {
 }
 
 impl Ground {
+    /// The same, with one thing more to keep clear of if there is one:
+    /// where a bird sits, for a present that is about to come down. (Once
+    /// it has landed it is the bird that keeps clear of the present.)
+    pub fn clear_of(&self, taken: Option<Block>) -> Ground {
+        let mut ground = self.clone();
+        ground.taken.extend(taken);
+        ground
+    }
+
     fn ledge(&self, home: Home) -> Option<&Ledge> {
         self.ledges.iter().find(|ledge| ledge.home == home)
     }
@@ -686,7 +698,8 @@ impl Present {
     /// How many stand in the way of another: one in the air or opening
     /// does, and one at rest that has somewhere to be drawn. One at rest
     /// out of sight (its window is not up, or has no room left on its
-    /// edge) does not: the next takes its place.
+    /// edge) does not: the next is taken all the same, and has its place
+    /// if there would be more than `MOST` otherwise (see `let_go`).
     fn in_the_way(&self, places: &[Option<(f32, f32)>]) -> Vec<bool> {
         self.gifts
             .iter()
@@ -698,8 +711,10 @@ impl Present {
     /// The sleigh lets one go, at `wall` by the clock. It is not taken if
     /// `MOST` are to be seen already, or if there is nowhere for it to
     /// land clear of everything, those that are there among it: then
-    /// there is none this flight. `held` keeps it at that much of its
-    /// fall, for a picture. Returns whether it was taken.
+    /// there is none this flight. One that lies out of sight stays for
+    /// it, unless there are `MOST` already: then the oldest of those out
+    /// of sight gives way. `held` keeps it at that much of its fall, for
+    /// a picture. Returns whether it was taken.
     pub fn let_go(
         &mut self,
         leaving: Leaving,
@@ -720,8 +735,15 @@ impl Present {
         let Some((home, share)) = around.landing(leaving.from.0, pixel) else {
             return false;
         };
-        let mut seen = in_the_way.into_iter();
-        self.gifts.retain(|_| seen.next().unwrap_or(true));
+        // (Fewer than `MOST` are to be seen, so where there are `MOST`
+        // one of them is out of sight.)
+        let mut seen = in_the_way;
+        while self.gifts.len() >= MOST
+            && let Some(oldest) = seen.iter().position(|seen| !seen)
+        {
+            self.gifts.remove(oldest);
+            seen.remove(oldest);
+        }
         self.given += 1;
         self.gifts.push(Gift {
             serial: self.given,
@@ -1892,21 +1914,58 @@ mod tests {
         assert_eq!(designs, [4]);
         // One at rest that is out of sight does not hold the next up:
         // its window is not up (another session is shown in its place),
-        // and the next flight's present takes its place. The old one is
-        // simply gone.
+        // and the next flight's present is taken.
         present.rest(now, clock(now), 1, Home::Window(1), 0.5);
         let mut away = one_window();
         away.ledges[0].home = Home::Window(2);
         away.sessions.push(2);
+        let mut back = one_window();
+        back.sessions.push(2);
+        let designs = |present: &Present, ground: &Ground, at: Instant| -> Vec<usize> {
+            let looks = present.looks(at, clock(at), ground, Some(PIXEL), 2.0);
+            looks.iter().map(|look| look.design).collect()
+        };
         assert_eq!(seen(&present, &away, now), None);
         assert!(let_go(&mut present, &away, 4, now));
         let landed = now + secs(5.0);
         tended(&mut present, &away, landed);
         let look = seen(&present, &away, landed).unwrap();
         assert_eq!((look.design, look.over), (4, false));
-        // Back at the first session's window there is nothing: the one
-        // there is rests on the other's.
-        assert_eq!(seen(&present, &one_window(), landed), None);
+        // The old one is not thrown away for that: back at the first
+        // session's window it lies where it lay, and the new one waits
+        // out of sight in its turn.
+        assert_eq!(present.each().count(), 2);
+        assert_eq!(designs(&present, &back, landed), [1]);
+        assert_eq!(designs(&present, &away, landed), [4]);
+        // Nor for the next: there is room for three.
+        assert!(let_go(&mut present, &away, 5, landed));
+        let third = landed + secs(5.0);
+        tended(&mut present, &away, third);
+        assert_eq!(designs(&present, &away, third), [4, 5]);
+        assert_eq!(designs(&present, &back, third), [1]);
+        // It gives way only when its place is needed: with three there
+        // already, one more is taken while fewer than three are to be
+        // seen, and the one out of sight goes for it.
+        assert!(let_go(&mut present, &away, 2, third));
+        let fourth = third + secs(5.0);
+        tended(&mut present, &away, fourth);
+        assert_eq!(designs(&present, &away, fourth), [4, 5, 2]);
+        // (The new one came down at the bottom of the window, which is
+        // there whichever session is shown.)
+        let floor = present.looks(fourth, clock(fourth), &back, Some(PIXEL), 2.0);
+        assert_eq!(floor.len(), 1);
+        assert_eq!((floor[0].design, floor[0].y), (2, BOTTOM));
+        assert_eq!(present.each().count(), 3);
+        // And with three to be seen, none more.
+        assert!(!let_go(&mut present, &away, 3, fourth));
+        // Of two out of sight, the older goes and the other stays.
+        present.rest(now, clock(now), 1, Home::Window(1), 0.3);
+        assert!(present.rest_another(now, clock(now), (2, Home::Window(1), 0.7), &back, PIXEL));
+        assert!(let_go(&mut present, &away, 4, now));
+        assert!(let_go(&mut present, &away, 5, landed));
+        tended(&mut present, &away, third);
+        assert_eq!(designs(&present, &away, third), [4, 5]);
+        assert_eq!(designs(&present, &back, third), [2]);
         // The same where its edge has no room left for it.
         let mut full = one_window();
         full.taken.push(block((410.0, 74.0), (2560.0, 104.0)));

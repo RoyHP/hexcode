@@ -37,6 +37,7 @@ mod snow;
 mod sprite;
 mod stage;
 mod state;
+mod turns;
 mod update;
 mod usage;
 mod window;
@@ -164,6 +165,13 @@ Testing (no window):
                        bird sends it off) |
                        runner:reindeer|penguins|chase[:SEED] |
                        runner:at:FRACTION | runner:off | runner:due[:SECS] |
+                       turn:due:sleigh|plow|bird|elf|reindeer|penguins|chase[:SEED]
+                       (one falls due now and comes when it is its turn:
+                       one at a time, half a minute to a minute apart;
+                       the steps above set theirs out at once instead;
+                       the plow takes no seed) |
+                       turn:pause:SECS (the pause that runs ends then) |
+                       turn:off (nothing waits and no pause runs) |
                        frames:MS | window:unfocused|focused|hidden|shown |
                        window:WxH (the window is dragged to that size) |
                        update:ready | update:click (an update is ready,

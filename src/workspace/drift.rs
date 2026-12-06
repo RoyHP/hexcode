@@ -291,14 +291,16 @@ impl Settling {
     ///
     /// Returns when the window is to be drawn again for any of this,
     /// which is only while the plow is crossing: when it has moved.
-    fn tend(
+    /// `turns` says when a plow that has fallen due may set out.
+    fn tend_in_turn(
         &mut self,
         now: Instant,
         wall: Option<f64>,
         clock: &snow::Clock,
         band: Option<plow::Band>,
+        turns: &mut crate::turns::Turns,
     ) -> Option<Instant> {
-        let next = self.plow.tend(now, wall, clock, band);
+        let next = self.plow.tend_in_turn(now, wall, clock, band, turns);
         self.falling = band.is_some();
         let Some(band) = band else {
             self.put_away();
@@ -311,9 +313,26 @@ impl Settling {
         next
     }
 
+    /// Let time pass with nothing else to take turns with.
+    #[cfg(test)]
+    fn tend(
+        &mut self,
+        now: Instant,
+        wall: Option<f64>,
+        clock: &snow::Clock,
+        band: Option<plow::Band>,
+    ) -> Option<Instant> {
+        self.tend_in_turn(now, wall, clock, band, &mut Default::default())
+    }
+
     /// Whether the plow is driving across now, as of the last frame.
     pub(super) fn plowing(&self) -> bool {
         self.plow_look.is_some()
+    }
+
+    /// The plow, as the queue asks about it.
+    pub(super) fn plow(&self) -> &plow::Plow {
+        &self.plow
     }
 
     /// How far across the window the plow has cleared the bottom, of a
@@ -1117,7 +1136,10 @@ impl Workspace {
     pub(super) fn tend_drift(&mut self, now: Instant) -> Option<Instant> {
         let band = drift::falling(self.snow.clock()).then(|| self.plow_band());
         let wall = band.and_then(|_| plow::wall());
-        let next = self.settling.tend(now, wall, self.snow.clock(), band);
+        let turns = &mut self.turns.turns;
+        let next = self
+            .settling
+            .tend_in_turn(now, wall, self.snow.clock(), band, turns);
         band?;
 
         // The plow's picture, while it crosses.
@@ -1837,6 +1859,28 @@ impl Workspace {
         Ok(())
     }
 
+    /// For tests: a plow falls due now, whatever the weather, and sets
+    /// out when it is its turn. Says why not, if it cannot drive.
+    pub(super) fn book_plow(&mut self, now: Instant) -> std::result::Result<(), String> {
+        if let Some(why) = self.plow_stopped() {
+            return Err(format!("the plow cannot drive: {why}"));
+        }
+        if !drift::falling(self.snow.clock()) {
+            return Err("the plow cannot drive: no frame has let the snow fall yet".to_owned());
+        }
+        let band = self.plow_band();
+        if band.pixel().is_none() {
+            return Err(format!(
+                "the plow cannot drive: the band under the windows is {:.1} points high and it needs {:.1}",
+                band.room / band.scale,
+                band.needs() / band.scale,
+            ));
+        }
+        let turns = &mut self.turns.turns;
+        self.settling.plow.book(now, self.snow.clock(), turns);
+        Ok(())
+    }
+
     /// What the drift and the plow are doing, in two lines, for
     /// diagnostics: how much lies now, how much of it the last frame drew
     /// (a frame drawn before the snow was put elsewhere drew what lay
@@ -2059,16 +2103,16 @@ mod tests {
             let fallen = moment + now.duration_since(began).as_secs_f64();
             next = settling.tend(now, None, &at(fallen), Some(BAND));
         }
-        assert_eq!(now.duration_since(began).as_secs(), 9);
+        assert_eq!(now.duration_since(began).as_secs(), 18);
         assert_eq!(settling.plow_look, None);
-        // (It passes 680 of its own pixels on the way, more in a second
-        // than a screen draws frames: so a frame each sixtieth of a
-        // second or so, and no more.)
-        assert!((520..=564).contains(&frames), "{frames}");
+        // (It passes 680 of its own pixels on the way, under forty in a
+        // second, which is fewer than a screen draws frames: so a frame
+        // for each of them, and no more.)
+        assert!((640..=682).contains(&frames), "{frames}");
         // Afterwards, while what is left melts: nothing again.
         for sec in 0..900 {
             now += Duration::from_secs(1);
-            let clock = at(moment + 9.0 + f64::from(sec));
+            let clock = at(moment + 18.0 + f64::from(sec));
             assert_eq!(settling.tend(now, None, &clock, Some(BAND)), None);
         }
         // Kept somewhere for a picture, it asks for nothing either.

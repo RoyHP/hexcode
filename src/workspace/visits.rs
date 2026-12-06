@@ -27,28 +27,37 @@ pub(super) struct Perches {
 }
 
 impl Perches {
-    /// Whether a visitor is on the stage or about to be (see
-    /// `Perching::busy`): the elf, a bird flying in or off, or one due.
-    /// Not a bird sitting on its edge.
-    pub(super) fn busy(&self, now: Instant) -> bool {
-        self.perching.busy(now)
+    /// Tell the queue which of them is on (see `Perching::tell`): the elf
+    /// while he peeks, a bird while it flies in and lands, and either
+    /// while it is still finding its place. Not a bird sitting on its
+    /// edge, nor one flying off.
+    pub(super) fn tell(&self, now: Instant, facts: &mut crate::turns::Facts) {
+        self.perching.tell(now, facts);
+    }
+
+    /// For tests: one falls due now, and comes when it is its turn.
+    pub(super) fn book(
+        &mut self,
+        now: Instant,
+        who: Who,
+        seed: u64,
+        turns: &mut crate::turns::Turns,
+    ) {
+        self.perching.book(now, who, seed, turns);
+    }
+
+    /// When the next falls due by the clock, in seconds from now, and
+    /// which it is.
+    pub(super) fn next_due(&self, hourly: bool) -> Option<(f64, &'static str)> {
+        self.perching.next(santa::Wall::now(), hourly)
     }
 
     /// Where a bird sits, if one does (see `Perching::sits`): in physical
-    /// pixels, its picture and the room above it it hops into. Whatever
-    /// else comes to the window keeps clear of it. (Nothing else asks yet:
-    /// it is here for the next of them that comes.)
-    #[allow(dead_code)]
+    /// pixels, its picture and the room above it it hops into. A present
+    /// comes down clear of it (see `Workspace::tend_present`).
     pub(super) fn sits(&self, now: Instant, scale: f32) -> Option<Block> {
         self.perching.sits(now, perch::pixel(scale))
     }
-}
-
-/// When the sleigh sets out in an hour (`hour` in seconds since 1970), in
-/// seconds from the hour's start: the visitors keep clear of its flights.
-/// The one place the visitors ask the sleigh.
-pub(super) fn sleigh_flights(sleigh: &santa::Santa, hour: i64) -> Vec<f64> {
-    sleigh.flights(hour).map(|(_, at)| at).collect()
 }
 
 /// What a frame found for them: the window as they find it, and how each
@@ -115,16 +124,14 @@ impl Workspace {
     pub(super) fn tend_perch(&mut self, now: Instant) -> santa::Next {
         let grounded = self.perch_grounded();
         let wall = grounded.is_none().then(santa::Wall::now).flatten();
-        let clear = self.winter_stage_clear();
         let pointer = (self.mouse_inside && !self.panel_open()).then(|| self.mouse.into());
         let pixel = perch::pixel(self.scale);
         let by_clock = self.options.sleigh_by_clock;
-        let sleigh = &self.santa;
-        let flights = |hour| sleigh_flights(sleigh, hour);
+        let turns = &mut self.turns.turns;
         let perches = &mut self.perches;
-        let next = perches.perching.tend(
-            now, wall, grounded, by_clock, clear, pointer, pixel, &flights,
-        );
+        let next = perches
+            .perching
+            .tend(now, wall, grounded, by_clock, pointer, pixel, turns);
         let bird = perches.perching.bird_kind();
         if bird.is_none() {
             perches.bird = None;
@@ -363,11 +370,9 @@ impl Workspace {
                     return Err(wrong("SECONDS is how long until the next visit"));
                 }
                 let wall = santa::Wall::now().ok_or_else(|| wrong("the clock cannot be read"))?;
-                let sleigh = &self.santa;
-                let flights = |hour| sleigh_flights(sleigh, hour);
                 self.perches
                     .perching
-                    .due_in(wall, secs, &flights)
+                    .due_in(wall, secs)
                     .ok_or_else(|| wrong("no visit is due by the clock in the next day"))?;
                 return Ok(());
             }
@@ -405,8 +410,6 @@ impl Workspace {
 
     /// What the visitors are doing, in a line, for diagnostics.
     pub(super) fn describe_perch(&self) -> String {
-        let sleigh = &self.santa;
-        let flights = |hour| sleigh_flights(sleigh, hour);
         self.perches.perching.describe(
             Instant::now(),
             santa::Wall::now(),
@@ -414,7 +417,6 @@ impl Workspace {
             self.options.sleigh_by_clock,
             perch::pixel(self.scale),
             self.scale,
-            &flights,
         )
     }
 }

@@ -812,6 +812,18 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     println!("{line}");
                 }
             }
+            // turn:due:KIND[:SEED] has one of the winter's visitors fall
+            // due now, as its timetable would have it: it sets out when
+            // it is its turn, at once if nothing is on and no pause runs
+            // (sleigh, plow, bird, elf, reindeer, penguins or chase).
+            // The steps that set one out at once (santa:fly, plow:go,
+            // perch:bird, runner:reindeer and the like) do not wait for
+            // a turn, but what they set out is on, and nothing is let go
+            // under it. turn:pause:SECONDS has the pause that runs end
+            // that many seconds from now, and turn:off empties the queue.
+            // dump says who is on, who waits and how long, when the pause
+            // ends and what falls due next.
+            "turn" => workspace.turn_command(arg)?,
             "move" => {
                 let (x, y) = arg.split_once(',').ok_or_else(|| anyhow!("move:<x>,<y>"))?;
                 workspace.mouse_move_in(aim, x.parse::<f32>()? * scale, y.parse::<f32>()? * scale);

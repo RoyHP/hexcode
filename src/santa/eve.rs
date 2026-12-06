@@ -45,6 +45,8 @@ const STRETCH: f64 = 300.0;
 /// later than that it may come, in seconds.
 const FROM: f64 = 30.0;
 const WITHIN: f64 = 60.0;
+/// How far apart two flights of the Eve fall due at the least, in seconds.
+pub const APART: f64 = STRETCH - WITHIN;
 /// How many hours either side of the Eve are looked through for the
 /// nearest flight of another day that lets a present go. (About one in
 /// two does: it is never far.)

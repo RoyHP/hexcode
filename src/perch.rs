@@ -27,17 +27,20 @@
 //! It only passes over a label for a moment, as it flies, and never rests
 //! on one.
 //!
-//! When they come is worked out from a seed, the hour, and when the sleigh
-//! flies then, and nothing else: about twice an hour a bird and three times
-//! an hour the elf, never two close together, and well clear of the
-//! sleigh's flights (less far when the sleigh is out every few minutes, as
-//! on Christmas Eve, so that they still come). A visit sets out only when
-//! nothing else is on the stage (see `Perching::busy`), and one that cannot
-//! (the stage is taken, there is nowhere to land or to peek from, the
-//! window was not seen) is missed, and not made up later. Where a bird
-//! lands and where the elf peeks are found again whenever they are drawn,
-//! from where the windows are then; a bird whose window is closed or hidden
-//! is gone with it.
+//! When they fall due is worked out from a seed and the hour, and nothing
+//! else: about twice an hour a bird and three times an hour the elf, each
+//! in a five minutes of the hour of its own. Neither knows of the other,
+//! nor of the sleigh: one that falls due sets out when it is its turn (see
+//! `turns`), at once if nothing else is on, and otherwise half a minute to
+//! a minute after what was on has ended. The elf has his turn until he is
+//! gone; a bird only until it has landed and settled: while it sits, and
+//! when it flies off later, others may come, and keep clear of where it
+//! sits. One that cannot set out when it is let go (there is nowhere to
+//! land or to peek from, a bird is still here) does not come, and a moment
+//! the window was not seen at is missed: neither is made up later. Where a
+//! bird lands and where the elf peeks are found again whenever they are
+//! drawn, from where the windows are then; a bird whose window is closed
+//! or hidden is gone with it.
 //!
 //! While nothing moves nothing is asked for: a bird sitting still between
 //! one hop and the next asks for a frame when it next does something, and
@@ -50,9 +53,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::santa::{
-    self, Grounded, Next, Wall,
+    Grounded, Next, Wall,
     present::{Block, Ground, Home, Ledge},
 };
+use crate::turns::{Act as Turn, Facts, Turns, Word};
 
 pub use art::{BIRD_HEIGHT, BIRD_WIDTH, ELF_HEIGHT, ELF_WIDTH};
 
@@ -63,25 +67,11 @@ pub const SEED: u64 = 0x0b1d_ca2d_e1f5_9e6a;
 const POINTS: f32 = 2.0;
 
 /// Each hour is so many stretches of so many seconds, and a visit is at
-/// most one in a stretch. No visit lasts longer than `LONGEST`.
+/// most one in a stretch, anywhere in it.
 const SLOT: f64 = 300.0;
 const SLOTS: usize = 12;
-const LONGEST: f64 = 50.0;
-/// How far from one another visits are at the least, in seconds: from the
-/// end of one to the start of the next. And as far from a flight of the
-/// sleigh, where it flies seldom; where it flies often (every few minutes,
-/// on Christmas Eve), so far that there is still `ROOM` between two
-/// flights to set out in, but never nearer than `BEFORE_LEAST` before it
-/// sets out or `AFTER_LEAST` after it has landed.
-pub const APART: f64 = 120.0;
-const BEFORE_LEAST: f64 = 40.0;
-const AFTER_LEAST: f64 = 15.0;
-const ROOM: f64 = 30.0;
-/// How far into an hour the first visit may be, and how far before its end
-/// the last ends: so that the last of one hour and the first of the next
-/// are `APART` too.
-const EDGE: f64 = 60.0;
-/// How late a visit may set out, in seconds; later, it is missed.
+/// How late a visit may fall due, in seconds; later, it is missed. And
+/// how long one let go may wait for the window to be looked over for it.
 const LATE: f64 = 2.0;
 
 /// How long a bird stays: between the two of these, in seconds.
@@ -103,14 +93,16 @@ const SLEPT: f64 = 1.5;
 
 /// How long each part of the elf's peek takes, in seconds: out, a look one
 /// way and the other (each between the two of `LOOKS`), a blink, a moment
-/// still, a wave if he waves, and back.
+/// still, a wave if he waves, and back. So a peek is some four to five
+/// seconds, and six or so with a wave.
 const SLIDES_OUT: f32 = 0.45;
-const LOOKS: (f32, f32) = (0.8, 1.2);
+const LOOKS: (f32, f32) = (1.1, 1.6);
 const BLINKS: f32 = 0.15;
-const RESTS: f32 = 0.5;
-const WAVES: f32 = 0.9;
-/// How long his hand is one way, waving, before it is the other.
-const WAGS: f32 = 0.15;
+const RESTS: f32 = 1.0;
+const WAVES: f32 = 1.4;
+/// How long his hand is one way, waving, before it is the other: four
+/// times this way and that.
+const WAGS: f32 = 0.175;
 const DUCKS: f32 = 0.4;
 /// How much of him there must be room to show, and how much of him shows
 /// at the most, in art pixels: from the side, enough for an ear and an eye
@@ -266,104 +258,18 @@ impl Moment {
     }
 }
 
-/// When the sleigh sets out, as the visits of an hour need to know it: in
-/// seconds from the hour's start, for that hour and the hours either side
-/// of it. `of` gives an hour's own (`hour` in seconds since 1970, what it
-/// gives in seconds from that hour's start).
-pub fn flights_near(hour: i64, of: &dyn Fn(i64) -> Vec<f64>) -> Vec<f64> {
-    let mut flights: Vec<f64> = [-3600.0, 0.0, 3600.0]
-        .into_iter()
-        .flat_map(|offset| {
-            of(hour + offset as i64)
-                .into_iter()
-                .map(move |at| at + offset)
-        })
-        .collect();
-    flights.sort_by(f64::total_cmp);
-    flights
-}
-
-/// How far a visit keeps from the landing of one flight and the setting
-/// out of the next, with so many seconds between the two: `APART` from
-/// each, where there is room for that; otherwise less, so as to leave
-/// `ROOM` to set out in, down to the least either way.
-fn margins(gap: f64) -> (f64, f64) {
-    let spare = gap - LONGEST - ROOM;
-    if spare >= 2.0 * APART {
-        return (APART, APART);
-    }
-    let extra = (spare - AFTER_LEAST - BEFORE_LEAST).max(0.0) / 2.0;
-    (
-        (AFTER_LEAST + extra).min(APART),
-        (BEFORE_LEAST + extra).min(APART),
-    )
-}
-
-/// The times in an hour a visit may set out at, as stretches from and to
-/// (seconds from the hour's start): within the hour's `EDGE`s, and not so
-/// near a flight of the sleigh that the visit (`LONGEST` at the most) and
-/// the flight would come within their margins of one another. `flights`
-/// are as `flights_near` gives them.
-fn open_times(flights: &[f64]) -> Vec<(f64, f64)> {
-    let crossing = santa::CROSSING.as_secs_f64();
-    let mut shut: Vec<(f64, f64)> = flights
-        .iter()
-        .enumerate()
-        .map(|(index, at)| {
-            let before = index
-                .checked_sub(1)
-                .map_or(f64::INFINITY, |last| at - (flights[last] + crossing));
-            let after = flights
-                .get(index + 1)
-                .map_or(f64::INFINITY, |next| next - (at + crossing));
-            let (_, keep_before) = margins(before);
-            let (keep_after, _) = margins(after);
-            (at - keep_before - LONGEST, at + crossing + keep_after)
-        })
-        .collect();
-    shut.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut open = Vec::new();
-    let mut from = EDGE;
-    let end = 3600.0 - EDGE - LONGEST;
-    for (start, stop) in shut {
-        if start > from {
-            open.push((from, start.min(end)));
-        }
-        from = from.max(stop);
-    }
-    if end > from {
-        open.push((from, end));
-    }
-    open.retain(|(from, to)| to > from);
-    open
-}
-
-/// The part of `open` from `from` to `to`.
-fn within(open: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
-    open.iter()
-        .map(|(a, b)| (a.max(from), b.min(to)))
-        .filter(|(a, b)| b > a)
-        .collect()
-}
-
 /// The visits of an hour, the earliest first. A bird comes once, twice or
 /// three times (twice as often as either of those), and the elf two, three
-/// or four times; each in a stretch of the hour of its own, at a time
-/// chance gives among those open (see `open_times`), and `APART` from the
-/// one before. `flights` are when the sleigh sets out, as `flights_near`
-/// gives them. In the rare hour with fewer stretches open than that, there
-/// are as many as there are.
-pub fn moments(seed: u64, hour: i64, flights: &[f64]) -> Vec<Moment> {
-    let open = open_times(flights);
-    let length = |stretches: &[(f64, f64)]| stretches.iter().map(|(a, b)| b - a).sum::<f64>();
+/// or four times; each in a stretch of the hour of its own, at a time in
+/// it that chance gives. Nothing keeps one clear of another, or of
+/// anything else: what is on when it falls due is the queue's to see to
+/// (`turns`).
+pub fn moments(seed: u64, hour: i64) -> Vec<Moment> {
     let coin = |salt: u64| usize::from(chance(seed, hour, salt) < 0.5);
     let birds = 1 + coin(1) + coin(2);
     let elves = 2 + coin(3) + coin(4);
-    let stretch = |slot: usize| within(&open, slot as f64 * SLOT, (slot + 1) as f64 * SLOT);
-    let mut free: Vec<usize> = (0..SLOTS)
-        .filter(|slot| length(&stretch(*slot)) >= 1.0)
-        .collect();
-    let wanted = (birds + elves).min(free.len());
+    let mut free: Vec<usize> = (0..SLOTS).collect();
+    let wanted = birds + elves;
     for index in 0..wanted {
         let left = free.len() - index;
         let pick =
@@ -376,31 +282,25 @@ pub fn moments(seed: u64, hour: i64, flights: &[f64]) -> Vec<Moment> {
         .map(|(index, slot)| (*slot, if index < birds { Who::Bird } else { Who::Elf }))
         .collect();
     chosen.sort_by_key(|(slot, _)| *slot);
-    let mut visits: Vec<Moment> = Vec::new();
-    for (slot, who) in chosen {
-        let earliest = visits
-            .last()
-            .map_or(f64::MIN, |last| last.at + LONGEST + APART);
-        let times = within(&stretch(slot), earliest, f64::MAX);
-        let total = length(&times);
-        if total <= 0.0 {
-            continue;
-        }
-        let mut into = total * chance(seed, hour, 30 + slot as u64);
-        let at = times
-            .iter()
-            .find_map(|(from, to)| {
-                if into <= to - from {
-                    Some(from + into)
-                } else {
-                    into -= to - from;
-                    None
-                }
-            })
-            .unwrap_or(times[times.len() - 1].1);
-        visits.push(Moment { at, who, slot });
-    }
-    visits
+    chosen
+        .into_iter()
+        .map(|(slot, who)| Moment {
+            at: SLOT * (slot as f64 + chance(seed, hour, 30 + slot as u64)),
+            who,
+            slot,
+        })
+        .collect()
+}
+
+/// The longest a visitor is on, for the queue, in seconds: a bird from
+/// when it is let go until it has flown in and settled, the elf until he
+/// is gone again; each with the moment it may wait for the window to be
+/// looked over.
+pub fn longest(who: Who) -> f64 {
+    LATE + f64::from(match who {
+        Who::Bird => CRUISE.1 + DROPS + SETTLES,
+        Who::Elf => SLIDES_OUT + 2.0 * LOOKS.1 + BLINKS + RESTS + WAVES + DUCKS,
+    })
 }
 
 /// What the clock says of the visits: one is due now, the next is so
@@ -1620,13 +1520,17 @@ impl Look {
 
 // ---- the visits -----------------------------------------------------------
 
-/// When the sleigh sets out in an hour, as the window knows it: `hour` in
-/// seconds since 1970, what it gives in seconds from that hour's start.
-pub type Flights<'a> = &'a dyn Fn(i64) -> Vec<f64>;
+/// A visit that has fallen due and waits for its turn: which, and what
+/// the rest of it is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Booked {
+    who: Who,
+    seed: u64,
+}
 
-/// A visit that is due, waiting for a frame that has looked the window
-/// over (see `Perching::wants_survey`): which, its seed, and when it was
-/// due, by the clock (seconds since 1970).
+/// A visit that has been let go, waiting for a frame that has looked the
+/// window over (see `Perching::wants_survey`): which, its seed, and when
+/// it was let go, by the clock (seconds since 1970).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Pending {
     who: Who,
@@ -1649,8 +1553,12 @@ pub struct Perching {
     /// The moment of the last visit by the clock (set out or missed), in
     /// seconds since 1970: a moment has one visit, and an earlier none.
     done: Option<f64>,
+    /// Those that have fallen due and wait for their turn: one of a kind
+    /// at the most.
+    booked: Vec<Booked>,
     pending: Option<Pending>,
-    /// Whether `around` was looked over since the visit pending was due.
+    /// Whether `around` was looked over since the visit pending was let
+    /// go.
     fresh: bool,
     bird: Option<Bird>,
     elf: Option<Elf>,
@@ -1696,6 +1604,7 @@ impl Perching {
             clocked: false,
             shift: 0.0,
             done: None,
+            booked: Vec::new(),
             pending: None,
             fresh: false,
             bird: None,
@@ -1709,12 +1618,12 @@ impl Perching {
     }
 
     /// The visits of an hour (see `moments`), kept once worked out.
-    fn moments_in(&self, hour: i64, flights: Flights) -> Rc<[Moment]> {
+    fn moments_in(&self, hour: i64) -> Rc<[Moment]> {
         let mut known = self.known.borrow_mut();
         if let Some((_, visits)) = known.iter().find(|(known, _)| *known == hour) {
             return visits.clone();
         }
-        let visits: Rc<[Moment]> = moments(self.seed, hour, &flights_near(hour, flights)).into();
+        let visits: Rc<[Moment]> = moments(self.seed, hour).into();
         if known.len() >= LOOKS_AHEAD as usize + 2 {
             known.remove(0);
         }
@@ -1722,21 +1631,49 @@ impl Perching {
         visits
     }
 
-    /// Whether anything of theirs is on the stage or about to be, so that
-    /// no other visitor sets out: a visit due and about to set out, the elf
-    /// while he peeks, and a bird while it flies in or off. A bird sitting
-    /// on its edge is not: others may come meanwhile, and keep clear of
-    /// where it sits (`sits`).
-    pub fn busy(&self, now: Instant) -> bool {
-        let flying = self
-            .bird
-            .as_ref()
-            .is_some_and(|bird| match bird.stage(bird.kept.time(now)) {
-                Stage::In(_) | Stage::Off(..) => true,
-                Stage::Sitting(after) => after >= bird.stays,
-                Stage::Over => false,
-            });
-        self.pending.is_some() || self.elf.is_some() || flying
+    /// Whether a visitor is on, for the queue (see `turns`): the elf from
+    /// when he is let go until he is gone; a bird from when it is let go
+    /// until it has flown in, landed and settled. A bird sitting on its
+    /// edge is not, nor one flying off: others may come meanwhile, and
+    /// keep clear of where it sits (`sits`).
+    pub fn on(&self, now: Instant, who: Who) -> bool {
+        let let_go = self.pending.is_some_and(|pending| pending.who == who);
+        let here = match who {
+            Who::Bird => self
+                .bird
+                .as_ref()
+                .is_some_and(|bird| matches!(bird.stage(bird.kept.time(now)), Stage::In(_))),
+            Who::Elf => self.elf.is_some(),
+        };
+        let_go || here
+    }
+
+    /// Whether one of a kind was let go and waits for a frame to look
+    /// the window over for it: it has not set out yet, and does not if
+    /// there is nowhere for it.
+    pub fn finding(&self, who: Who) -> bool {
+        self.pending.is_some_and(|pending| pending.who == who)
+    }
+
+    /// Tell the queue which of them is on, and which was let go and is
+    /// still finding its place (see `turns::Facts`).
+    pub fn tell(&self, now: Instant, facts: &mut Facts) {
+        for who in [Who::Bird, Who::Elf] {
+            let index = Turn::of_visitor(who).index();
+            facts.pending[index] = self.finding(who);
+            facts.on[index] = self.on(now, who) && !self.finding(who);
+        }
+    }
+
+    /// Whether one of a kind is here, or about to be: then another of it
+    /// does not come.
+    fn here(&self, who: Who) -> bool {
+        let let_go = self.pending.is_some_and(|pending| pending.who == who);
+        let_go
+            || match who {
+                Who::Bird => self.bird.is_some(),
+                Who::Elf => self.elf.is_some(),
+            }
     }
 
     /// Where a bird sits now, if one does, on the window as the last frame
@@ -1820,9 +1757,9 @@ impl Perching {
     /// What the clock says is due: a moment that has come in the last
     /// second or two and has had no visit; otherwise how long until the
     /// next, and whose it is; or that there is none in the next day.
-    fn due(&self, wall: Wall, flights: Flights) -> Due {
+    fn due(&self, wall: Wall) -> Due {
         let now = wall.hour as f64 + wall.into;
-        let visits = self.moments_in(wall.hour, flights);
+        let visits = self.moments_in(wall.hour);
         let undone = |at: f64| self.done.is_none_or(|done| wall.hour as f64 + at > done);
         let due = visits
             .iter()
@@ -1836,7 +1773,7 @@ impl Perching {
         (0..=LOOKS_AHEAD)
             .map(|ahead| wall.hour + ahead * 3600)
             .find_map(|hour| {
-                let visits = self.moments_in(hour, flights);
+                let visits = self.moments_in(hour);
                 let next = visits.iter().find(|moment| hour as f64 + moment.at > now)?;
                 Some(Due::In(hour as f64 + next.at - now, next.who))
             })
@@ -1845,11 +1782,11 @@ impl Perching {
 
     /// Let time pass. `grounded` is why there can be none now, if there
     /// cannot (out of season, the snow off, the window not seen): then
-    /// whatever is here is gone at once, and nothing is asked for. `hourly`
-    /// is whether they come by the clock; `clear` whether the stage is free
-    /// for a visit to set out (`winter_stage_clear`); `pointer` where the
-    /// pointer is, if it is over the window; `pixel` how large their
-    /// pixels are; `flights` when the sleigh sets out.
+    /// whatever is here is gone at once, what waited is missed, and
+    /// nothing is asked for. `hourly` is whether they come by the clock;
+    /// `pointer` where the pointer is, if it is over the window; `pixel`
+    /// how large their pixels are; and `turns` says when one that has
+    /// fallen due may set out: at once, if nothing else is on.
     #[allow(clippy::too_many_arguments)]
     pub fn tend(
         &mut self,
@@ -1857,15 +1794,15 @@ impl Perching {
         wall: Option<Wall>,
         grounded: Option<Grounded>,
         hourly: bool,
-        clear: bool,
         pointer: Option<(f32, f32)>,
         pixel: u32,
-        flights: Flights,
+        turns: &mut Turns,
     ) -> Next {
         if grounded.is_some() {
             self.bird = None;
             self.elf = None;
             self.pending = None;
+            self.forget(turns);
             return Next::Nothing;
         }
         self.pointer = pointer;
@@ -1874,11 +1811,54 @@ impl Perching {
         let bird = self.tend_bird(now, clock, pointer, pixel);
         let elf = self.tend_elf(now, clock, pixel);
         let mut next = sooner(bird, elf);
-        let Some(wall) = secs.filter(|_| hourly || self.clocked) else {
+        let Some(wall) = secs else {
             self.pending = None;
+            self.forget(turns);
             return next;
         };
         let clock = wall.hour as f64 + wall.into;
+        // What waited and is let go now; what waits no more is missed.
+        let mut go = None;
+        self.booked
+            .retain(|booked| match turns.word(Turn::of_visitor(booked.who)) {
+                Word::Go => {
+                    go = Some(*booked);
+                    false
+                }
+                Word::Wait => true,
+                Word::Gone => false,
+            });
+        // The moments that have come: each falls due, and is let go at
+        // once if it is its turn.
+        let by_clock = hourly || self.clocked;
+        while by_clock && let Due::Now { hour, moment } = self.due(wall) {
+            self.done = Some(hour as f64 + moment.at);
+            // (Never two of a kind waiting; and while the one of its kind
+            // is still here, none comes.)
+            let waits = self.booked.iter().any(|booked| booked.who == moment.who);
+            if waits || self.here(moment.who) {
+                continue;
+            }
+            let booked = Booked {
+                who: moment.who,
+                seed: moment.seed(self.seed, hour),
+            };
+            match turns.due(Turn::of_visitor(moment.who), now) {
+                Word::Go => go = Some(booked),
+                _ => self.booked.push(booked),
+            }
+        }
+        // Let go, it sets out as soon as a frame has looked the window
+        // over. (Not if the one of its kind is still here: the queue sees
+        // that it never set out.)
+        if let Some(booked) = go.filter(|booked| !self.here(booked.who)) {
+            self.pending = Some(Pending {
+                who: booked.who,
+                seed: booked.seed,
+                due: clock,
+            });
+            self.fresh = false;
+        }
         if let Some(pending) = self.pending {
             if self.fresh {
                 self.pending = None;
@@ -1900,32 +1880,23 @@ impl Perching {
                 return Next::Flying;
             }
         }
-        if let Due::Now { hour, moment } = self.due(wall, flights) {
-            self.done = Some(hour as f64 + moment.at);
-            // (The stage is taken, or the one of its kind is still here:
-            // missed.)
-            let here = match moment.who {
-                Who::Bird => self.bird.is_some(),
-                Who::Elf => self.elf.is_some(),
-            };
-            if clear && !here {
-                self.pending = Some(Pending {
-                    who: moment.who,
-                    seed: moment.seed(self.seed, hour),
-                    due: clock,
-                });
-                self.fresh = false;
-                return Next::Flying;
-            }
+        if !by_clock {
+            return next;
         }
-        let wait = match self.due(wall, flights) {
+        let wait = match self.due(wall) {
             Due::In(wait, _) => wait,
             // (Nothing in the next day: a look again in an hour.)
             Due::Never => 3600.0 - wall.into,
-            // (Two at once: never, as they are worked out.)
             Due::Now { .. } => return Next::Flying,
         };
         sooner(next, Next::At(now + Duration::from_secs_f64(wait.max(0.0))))
+    }
+
+    /// What waited for its turn waits no more.
+    fn forget(&mut self, turns: &mut Turns) {
+        for booked in self.booked.drain(..) {
+            turns.forget(Turn::of_visitor(booked.who));
+        }
     }
 
     fn tend_bird(
@@ -2195,6 +2166,26 @@ impl Perching {
         self.start(now, wall, who, seed, pixel, given)
     }
 
+    /// For tests: a visit falls due now, as a seed has it, and sets out
+    /// when it is its turn. (Not if one of its kind waits already, or is
+    /// here.)
+    pub fn book(&mut self, now: Instant, who: Who, seed: u64, turns: &mut Turns) {
+        if self.booked.iter().any(|booked| booked.who == who) || self.here(who) {
+            return;
+        }
+        if turns.due(Turn::of_visitor(who), now) != Word::Go {
+            self.booked.push(Booked { who, seed });
+            return;
+        }
+        let wall = Wall::now().map(|wall| shifted(wall, self.shift));
+        self.pending = Some(Pending {
+            who,
+            seed,
+            due: wall.map_or(0.0, |wall| wall.hour as f64 + wall.into),
+        });
+        self.fresh = false;
+    }
+
     /// For tests: keep the one that came last at a point of its visit, from
     /// 0 (it has just set out) to 1 (it has just gone), for a picture.
     /// Returns whether there was one.
@@ -2230,12 +2221,13 @@ impl Perching {
         self.bird = None;
         self.elf = None;
         self.pending = None;
+        self.booked.clear();
     }
 
     /// For tests: come by the clock from now on, even offscreen, with the
     /// clock put forward so that the next visit is due in `secs` seconds.
     /// Returns which it is, if any is due in the next day.
-    pub fn due_in(&mut self, wall: Wall, secs: f64, flights: Flights) -> Option<Who> {
+    pub fn due_in(&mut self, wall: Wall, secs: f64) -> Option<Who> {
         self.clocked = true;
         let secs = secs.clamp(0.0, 3600.0);
         let now = shifted(wall, self.shift);
@@ -2245,7 +2237,7 @@ impl Perching {
         let after = (at + secs).max(self.done.map_or(f64::MIN, |done| done + 1.0)) - secs;
         let next = (0..=LOOKS_AHEAD).find_map(|ahead| {
             let hour = now.hour + ahead * 3600;
-            let visits = self.moments_in(hour, flights);
+            let visits = self.moments_in(hour);
             let moment = visits
                 .iter()
                 .find(|moment| hour as f64 + moment.at > after)?;
@@ -2267,6 +2259,18 @@ impl Perching {
             kept.looked.1 = kept.looked.1.map(|looked| looked + by);
         }
         Some(next.1)
+    }
+
+    /// When the next visit falls due by the clock, in seconds from now,
+    /// and whose it is. None if they do not come by the clock, or none
+    /// comes in the next day.
+    pub fn next(&self, wall: Option<Wall>, hourly: bool) -> Option<(f64, &'static str)> {
+        let wall = wall.filter(|_| hourly || self.clocked)?;
+        match self.due(shifted(wall, self.shift)) {
+            Due::Now { moment, .. } => Some((0.0, who_name(moment.who))),
+            Due::In(wait, who) => Some((wait, who_name(who))),
+            Due::Never => None,
+        }
     }
 
     /// What the bird and the elf look like now, if they are here, in the
@@ -2296,7 +2300,6 @@ impl Perching {
         hourly: bool,
         pixel: u32,
         scale: f32,
-        flights: Flights,
     ) -> String {
         if let Some(grounded) = grounded {
             return format!("perch: none: {}", grounded.why());
@@ -2350,7 +2353,7 @@ impl Perching {
         };
         let due = wall
             .filter(|_| hourly || self.clocked)
-            .map(|wall| self.due(shifted(wall, self.shift), flights));
+            .map(|wall| self.due(shifted(wall, self.shift)));
         let next = match due {
             _ if self.pending.is_some() => "next now".to_owned(),
             Some(Due::Now { moment, .. }) => format!("next now ({})", who_name(moment.who)),
@@ -2358,7 +2361,19 @@ impl Perching {
             Some(Due::Never) => format!("none due by the clock in the next {LOOKS_AHEAD} hours"),
             None => "none by the clock".to_owned(),
         };
-        format!("perch: bird={bird}; elf={elf}; {next}")
+        let waiting: Vec<&str> = self
+            .booked
+            .iter()
+            .map(|booked| who_name(booked.who))
+            .collect();
+        if waiting.is_empty() {
+            format!("perch: bird={bird}; elf={elf}; {next}")
+        } else {
+            format!(
+                "perch: bird={bird}; elf={elf}; {next}; waiting for a turn: {}",
+                waiting.join(", ")
+            )
+        }
     }
 }
 
@@ -2372,7 +2387,7 @@ fn who_name(who: Who) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::santa::Moments;
+    use crate::turns;
     use std::collections::HashSet;
 
     /// A window of 1300 by 800 points at two pixels to a point, where
@@ -2394,26 +2409,20 @@ mod tests {
         Duration::from_secs_f32(secs)
     }
 
-    /// When the sleigh sets out in an hour, as it does but on Christmas
-    /// Eve.
-    fn sleigh(hour: i64) -> Vec<f64> {
-        let moments = Moments::of(santa::SEED, hour);
-        [Some(moments.first), moments.second]
-            .into_iter()
-            .flatten()
-            .collect()
+    fn visits(hour: i64) -> Vec<Moment> {
+        moments(SEED, hour)
     }
 
-    const SLEIGH: Flights<'static> = &sleigh;
-
-    /// When it sets out on Christmas Eve: every five minutes, from so far
-    /// into each hour.
-    fn eve(phase: f64) -> impl Fn(i64) -> Vec<f64> {
-        move |_| (0..12).map(|n| phase + n as f64 * 300.0).collect()
+    /// Whether either of them is on, for the queue.
+    fn on_stage(perching: &Perching, now: Instant) -> bool {
+        perching.on(now, Who::Bird) || perching.on(now, Who::Elf)
     }
 
-    fn visits(hour: i64, flights: Flights) -> Vec<Moment> {
-        moments(SEED, hour, &flights_near(hour, flights))
+    /// What they tell the queue: which of them is on.
+    fn facts(perching: &Perching, now: Instant) -> Facts {
+        let mut facts = Facts::default();
+        perching.tell(now, &mut facts);
+        facts
     }
 
     const WINDOW: Cover = Cover {
@@ -2532,67 +2541,64 @@ mod tests {
         perching
     }
 
-    /// Let time pass as a frame does, with no clock and the stage clear.
+    /// Let time pass as a frame does, with no clock and nothing else to
+    /// take turns with.
     fn tend(
         perching: &mut Perching,
         now: Instant,
         pointer: Option<(f32, f32)>,
         pixel: u32,
     ) -> Next {
-        perching.tend(now, None, None, false, true, pointer, pixel, SLEIGH)
+        perching.tend(
+            now,
+            None,
+            None,
+            false,
+            pointer,
+            pixel,
+            &mut Turns::default(),
+        )
     }
 
     // ---- when they come ----
 
     #[test]
-    fn the_visits_are_always_the_same_and_keep_their_distance_from_each_other_and_the_sleigh() {
-        let crossing = santa::CROSSING.as_secs_f64();
-        let one = |_: i64| vec![1800.0];
-        let two = |_: i64| vec![700.0, 2900.0];
-        let eve = eve(17.0);
-        let cases: [(Flights, bool); 4] =
-            [(SLEIGH, false), (&eve, false), (&one, true), (&two, true)];
-        for (flights, seldom) in cases {
-            let mut last_end = f64::MIN;
-            for count in 0..5000 {
-                let hour = HOUR + count * 3600;
-                let got = visits(hour, flights);
-                assert_eq!(got, visits(hour, flights));
-                for visit in &got {
-                    assert!((0.0..3600.0).contains(&visit.at), "{visit:?}");
-                    let at = (count * 3600) as f64 + visit.at;
-                    // From the end of the one before, however long it was.
-                    assert!(at - last_end >= APART, "{last_end} {at}");
-                    last_end = at + LONGEST;
-                    // From the sleigh: two minutes where it flies seldom,
-                    // and never nearer than the least where it flies often.
-                    for flight in flights_near(hour, flights) {
-                        let before = flight - (visit.at + LONGEST);
-                        let after = visit.at - (flight + crossing);
-                        let (least_before, least_after) = if seldom {
-                            (APART, APART)
-                        } else {
-                            (BEFORE_LEAST, AFTER_LEAST)
-                        };
-                        assert!(
-                            before >= least_before || after >= least_after,
-                            "{visit:?} by a flight at {flight}"
-                        );
-                    }
-                }
+    fn the_visits_are_always_the_same_each_in_a_five_minutes_of_the_hour_of_its_own() {
+        let mut slots = [0usize; SLOTS];
+        let mut close = 0;
+        let mut last = f64::MIN;
+        for count in 0..5000 {
+            let hour = HOUR + count * 3600;
+            let got = visits(hour);
+            assert_eq!(got, visits(hour));
+            // The earliest first, each anywhere in a stretch of its own.
+            assert!(got.windows(2).all(|pair| pair[0].slot < pair[1].slot));
+            for visit in &got {
+                let from = SLOT * visit.slot as f64;
+                assert!((from..from + SLOT).contains(&visit.at), "{visit:?}");
+                slots[visit.slot] += 1;
+                let at = (count * 3600) as f64 + visit.at;
+                close += usize::from(at - last < 60.0);
+                last = at;
             }
         }
-        assert_ne!(
-            visits(HOUR, SLEIGH),
-            moments(SEED + 1, HOUR, &flights_near(HOUR, SLEIGH))
-        );
+        // Every stretch of the hour has as many as another, about.
+        let each = slots.iter().sum::<usize>() as f64 / SLOTS as f64;
+        for count in slots {
+            assert!((count as f64 / each - 1.0).abs() < 0.1, "{slots:?}");
+        }
+        // Nothing keeps two apart, or clear of anything else: now and
+        // then two fall due within a minute, and then they take turns
+        // (see `turns`).
+        assert!(close > 0);
+        assert_ne!(visits(HOUR), moments(SEED + 1, HOUR));
     }
 
     /// How many birds and elves come an hour, over so many hours.
-    fn rates(flights: Flights, hours: i64) -> (f64, f64) {
+    fn rates(hours: i64) -> (f64, f64) {
         let (mut birds, mut elves) = (0, 0);
         for count in 0..hours {
-            for visit in visits(HOUR + count * 3600, flights) {
+            for visit in visits(HOUR + count * 3600) {
                 match visit.who {
                     Who::Bird => birds += 1,
                     Who::Elf => elves += 1,
@@ -2604,14 +2610,14 @@ mod tests {
 
     #[test]
     fn about_twice_an_hour_a_bird_comes_and_three_times_the_elf() {
-        let (birds, elves) = rates(SLEIGH, 20_000);
+        let (birds, elves) = rates(20_000);
         assert!((1.9..=2.05).contains(&birds), "{birds}");
         assert!((2.85..=3.05).contains(&elves), "{elves}");
         // Spread over the hour: every five minutes has some, and none has
         // more than twice its share.
         let mut minutes = [0usize; 60];
         for count in 0..20_000 {
-            for visit in visits(HOUR + count * 3600, SLEIGH) {
+            for visit in visits(HOUR + count * 3600) {
                 minutes[(visit.at / 60.0) as usize] += 1;
             }
         }
@@ -2619,44 +2625,6 @@ mod tests {
             let share = five.iter().sum::<usize>() as f64 / ((birds + elves) * 20_000.0 / 12.0);
             assert!((0.4..=2.0).contains(&share), "{share}");
         }
-    }
-
-    #[test]
-    fn on_christmas_eve_with_the_sleigh_out_every_five_minutes_they_come_as_often() {
-        for phase in [0.0, 41.0, 150.0, 222.5, 299.0] {
-            let eve = eve(phase);
-            let (birds, elves) = rates(&eve, 4000);
-            assert!((1.9..=2.05).contains(&birds), "{phase}: {birds}");
-            assert!((2.85..=3.05).contains(&elves), "{phase}: {elves}");
-        }
-    }
-
-    #[test]
-    fn where_the_sleigh_leaves_no_room_none_comes_and_it_says_so() {
-        let busy = |_: i64| (0..180).map(|n| n as f64 * 20.0).collect::<Vec<f64>>();
-        assert!(visits(HOUR, &busy).is_empty());
-        let perching = perching(one_window());
-        let wall = Some(Wall {
-            hour: HOUR,
-            into: 10.0,
-        });
-        let line = perching.describe(Instant::now(), wall, None, true, PIXEL, 2.0, &busy);
-        assert!(
-            line.ends_with("none due by the clock in the next 24 hours"),
-            "{line}"
-        );
-        let mut perching = perching;
-        assert_eq!(
-            perching.due_in(
-                Wall {
-                    hour: HOUR,
-                    into: 10.0
-                },
-                2.0,
-                &busy
-            ),
-            None
-        );
     }
 
     #[test]
@@ -2671,7 +2639,7 @@ mod tests {
         let kinds: Vec<Kind> = (0..4000)
             .flat_map(|count| {
                 let hour = HOUR + count * 3600;
-                visits(hour, SLEIGH)
+                visits(hour)
                     .into_iter()
                     .filter(|visit| visit.who == Who::Bird)
                     .map(move |visit| Kind::of(visit.seed(SEED, hour)))
@@ -2687,7 +2655,7 @@ mod tests {
         (0..)
             .map(|count| HOUR + count * 3600)
             .find_map(|hour| {
-                let first = *visits(hour, SLEIGH).first()?;
+                let first = *visits(hour).first()?;
                 (first.who == who).then_some((hour, first))
             })
             .unwrap()
@@ -2701,73 +2669,162 @@ mod tests {
     fn a_visit_sets_out_at_its_moment_once_and_one_missed_is_not_made_up() {
         let start = Instant::now();
         let (hour, first) = an_hour_with(Who::Bird);
-        let by_clock =
-            |perching: &mut Perching, at: Instant, into: f64, hourly: bool, clear: bool| {
-                perching.tend(
-                    at,
-                    wall(hour, into),
-                    None,
-                    hourly,
-                    clear,
-                    None,
-                    PIXEL,
-                    SLEIGH,
-                )
-            };
+        let by_clock = |perching: &mut Perching, at: Instant, into: f64, hourly: bool| {
+            perching.tend(
+                at,
+                wall(hour, into),
+                None,
+                hourly,
+                None,
+                PIXEL,
+                &mut Turns::default(),
+            )
+        };
         let mut perching = perching(one_window());
         // Before its moment, one wake-up at it, and nothing else.
-        let next = by_clock(&mut perching, start, first.at - 100.0, true, true);
+        let next = by_clock(&mut perching, start, first.at - 100.0, true);
         assert_eq!(next, Next::At(start + Duration::from_secs(100)));
         assert!(!perching.wants_survey());
         // At its moment: a frame, to look the window over, and then it
         // comes.
         let at = start + Duration::from_secs(100);
-        assert_eq!(
-            by_clock(&mut perching, at, first.at, true, true),
-            Next::Flying
-        );
-        assert!(perching.wants_survey() && perching.busy(at));
+        assert_eq!(by_clock(&mut perching, at, first.at, true), Next::Flying);
+        assert!(perching.wants_survey() && on_stage(&perching, at));
         perching.saw(one_window(), PIXEL);
         let at = at + secs(0.016);
         assert_eq!(
-            by_clock(&mut perching, at, first.at + 0.016, true, true),
+            by_clock(&mut perching, at, first.at + 0.016, true),
             Next::Flying
         );
         assert!(perching.bird_kind().is_some());
         // Not again at the same moment.
         perching.clear();
         assert_ne!(
-            by_clock(&mut perching, at, first.at + 0.5, true, true),
+            by_clock(&mut perching, at, first.at + 0.5, true),
             Next::Flying
         );
         assert!(perching.bird_kind().is_none());
-        // With the stage taken at its moment, it does not come, then or
-        // later.
-        let mut perching = self::perching(one_window());
-        let next = by_clock(&mut perching, start, first.at, true, false);
-        assert!(matches!(next, Next::At(_)), "{next:?}");
-        perching.saw(one_window(), PIXEL);
-        for later in [0.5, 1.0, 1.5, 5.0] {
-            let next = by_clock(&mut perching, start, first.at + later, true, true);
-            assert!(matches!(next, Next::At(_)), "{next:?}");
-            assert!(perching.bird_kind().is_none() && !perching.busy(start));
-        }
         // Nor with nowhere to land: no session is up.
         let mut perching = self::perching(Around::default());
-        by_clock(&mut perching, start, first.at, true, true);
+        by_clock(&mut perching, start, first.at, true);
         perching.saw(Around::default(), PIXEL);
-        by_clock(&mut perching, start, first.at + 0.1, true, true);
-        assert!(perching.bird_kind().is_none() && !perching.busy(start));
+        by_clock(&mut perching, start, first.at + 0.1, true);
+        assert!(perching.bird_kind().is_none() && !on_stage(&perching, start));
         // A moment some seconds gone (the app was not open) is missed.
         let mut perching = self::perching(one_window());
-        let next = by_clock(&mut perching, start, first.at + 3.0, true, true);
+        let next = by_clock(&mut perching, start, first.at + 3.0, true);
         assert!(matches!(next, Next::At(_)), "{next:?}");
         // Offscreen, none by the clock.
         let mut perching = self::perching(one_window());
         assert_eq!(
-            by_clock(&mut perching, start, first.at, false, true),
+            by_clock(&mut perching, start, first.at, false),
             Next::Nothing
         );
+    }
+
+    #[test]
+    fn a_visit_due_while_something_else_is_on_waits_its_turn_and_comes_after_the_pause() {
+        let start = Instant::now();
+        let (hour, first) = an_hour_with(Who::Elf);
+        let after = |secs: f64| start + Duration::from_secs_f64(secs);
+        let mut turns = Turns::default();
+        let mut perching = perching(one_window());
+        // A reindeer is crossing the bottom at its moment.
+        let mut reindeer = Facts::default();
+        reindeer.on[Turn::Reindeer.index()] = true;
+        turns.tend(start, &reindeer);
+        let tend = |perching: &mut Perching, turns: &mut Turns, secs: f64| {
+            let wall = wall(hour, first.at + secs);
+            perching.tend(after(secs), wall, None, true, None, PIXEL, turns)
+        };
+        let next = tend(&mut perching, &mut turns, 0.0);
+        assert!(matches!(next, Next::At(_)), "{next:?}");
+        assert!(turns.waits(Turn::Elf) && !perching.wants_survey());
+        let says = |perching: &Perching, secs: f64| {
+            let wall = wall(hour, first.at + secs);
+            perching.describe(after(secs), wall, None, true, PIXEL, 2.0)
+        };
+        let line = says(&perching, 1.0);
+        assert!(line.ends_with("; waiting for a turn: elf"), "{line}");
+        // His moment long gone, he waits: he is not missed, and asks for
+        // no frame of his own meanwhile.
+        for secs in [1.0, 3.0, 10.0] {
+            turns.tend(after(secs), &reindeer);
+            let next = tend(&mut perching, &mut turns, secs);
+            assert!(matches!(next, Next::At(_)), "{next:?}");
+            assert!(!perching.elf_here() && turns.waits(Turn::Elf), "{secs}");
+        }
+        // The reindeer has gone: the pause, and then he is let go, and
+        // peeks as soon as a frame has looked the window over.
+        let wake = match turns.settle(after(15.0), &Facts::default()) {
+            Next::At(wake) => wake,
+            next => panic!("{next:?}"),
+        };
+        let pause = wake.duration_since(after(15.0)).as_secs_f64();
+        assert!(
+            (turns::PAUSE.0..=turns::PAUSE.1).contains(&pause),
+            "{pause}"
+        );
+        turns.tend(wake, &Facts::default());
+        assert_eq!(tend(&mut perching, &mut turns, 15.0 + pause), Next::Flying);
+        assert!(perching.wants_survey() && perching.on(wake, Who::Elf));
+        assert_eq!(turns.settle(wake, &facts(&perching, wake)), Next::Nothing);
+        perching.saw(one_window(), PIXEL);
+        turns.tend(wake, &facts(&perching, wake));
+        tend(&mut perching, &mut turns, 15.0 + pause + 0.016);
+        assert!(perching.elf_here());
+        assert!(says(&perching, 20.0 + pause).contains("; elf=behind "));
+    }
+
+    #[test]
+    fn a_bird_holds_the_others_up_only_until_it_has_landed_and_a_second_does_not_come_to_it() {
+        let start = Instant::now();
+        let mut turns = Turns::default();
+        let mut perching = perching(one_window());
+        // One falls due, and comes at once.
+        perching.book(start, Who::Bird, 6, &mut turns);
+        assert!(perching.on(start, Who::Bird) && perching.wants_survey());
+        perching.saw(one_window(), PIXEL);
+        let tend = |perching: &mut Perching, turns: &mut Turns, now: Instant| {
+            turns.tend(now, &facts(perching, now));
+            // (The clock is the real one, which hardly goes on meanwhile:
+            // they go by the app's own time.)
+            let next = perching.tend(now, Wall::now(), None, false, None, PIXEL, turns);
+            turns.settle(now, &facts(perching, now));
+            next
+        };
+        let began = start + secs(0.016);
+        tend(&mut perching, &mut turns, began);
+        let state = self::state(&perching);
+        // It is on while it flies in, and no longer: sitting, and flying
+        // off later, it holds nothing up.
+        let mut at = 0.0;
+        let mut landed = None;
+        while at < state.flies_in + state.stays + 4.0 {
+            at += 0.05;
+            let now = began + secs(at);
+            tend(&mut perching, &mut turns, now);
+            assert_eq!(perching.on(now, Who::Bird), at < state.flies_in, "{at}");
+            if at >= state.flies_in && landed.is_none() {
+                landed = Some(now);
+                // The elf falls due as it lands: he waits out the pause
+                // and peeks while the bird sits.
+                perching.book(now, Who::Elf, 1, &mut turns);
+                assert!(turns.waits(Turn::Elf));
+                // And another bird: it does not come to one that is here.
+                perching.book(now, Who::Bird, 2, &mut turns);
+                assert!(!turns.waits(Turn::Bird));
+            }
+            if perching.elf_here() {
+                break;
+            }
+            if perching.wants_survey() {
+                perching.saw(one_window(), PIXEL);
+            }
+        }
+        let waited = at - state.flies_in;
+        assert!((29.9..=61.0).contains(&waited), "{waited}");
+        assert!(perching.elf_here() && !perching.on(began + secs(at), Who::Bird));
     }
 
     #[test]
@@ -2777,32 +2834,40 @@ mod tests {
             let mut perching = perching(one_window());
             for count in 0..48 {
                 let hour = HOUR + count * 3600;
-                for visit in visits(hour, SLEIGH) {
+                for visit in visits(hour) {
                     for into in [visit.at, visit.at + 0.5] {
                         let next = perching.tend(
                             now,
                             wall(hour, into),
                             Some(grounded),
                             true,
-                            true,
                             None,
                             PIXEL,
-                            SLEIGH,
+                            &mut Turns::default(),
                         );
                         assert_eq!(next, Next::Nothing);
                         assert!(!perching.wants_survey());
                     }
                 }
             }
+            // One that waits for its turn is missed with those that are
+            // here.
+            let mut turns = Turns::default();
+            let mut busy = Facts::default();
+            busy.on[Turn::Plow.index()] = true;
+            turns.tend(now, &busy);
+            perching.book(now, Who::Elf, 2, &mut turns);
+            assert!(turns.waits(Turn::Elf));
             perching
                 .send(now, Who::Bird, 1, PIXEL, (None, None))
                 .unwrap();
             perching
                 .send(now, Who::Elf, 1, PIXEL, (None, None))
                 .unwrap();
-            let next = perching.tend(now, None, Some(grounded), true, true, None, PIXEL, SLEIGH);
+            let next = perching.tend(now, None, Some(grounded), true, None, PIXEL, &mut turns);
             assert_eq!(next, Next::Nothing);
             assert!(perching.bird_kind().is_none() && !perching.elf_here());
+            assert!(!turns.waits(Turn::Elf) && perching.booked.is_empty());
         }
     }
 
@@ -3148,7 +3213,9 @@ mod tests {
                 step(at(off.length() - 0.1), at(off.length() - 0.05)),
             );
             assert!(early > late, "{early} {late}");
-            assert!(perching.busy(now + secs(0.3)));
+            // (Flying off, it holds nobody up: its turn was over when it
+            // had landed.)
+            assert!(!on_stage(&perching, now + secs(0.3)));
         }
     }
 
@@ -3170,7 +3237,7 @@ mod tests {
                 assert_eq!(next, Next::Flying);
             } else {
                 assert_eq!(next, Next::Nothing);
-                assert!(!perching.busy(began + secs(at)));
+                assert!(!on_stage(&perching, began + secs(at)));
             }
             at += 1.0 / 60.0;
         }
@@ -3187,7 +3254,7 @@ mod tests {
             tend(&mut perching, began + secs(1.0), None, PIXEL),
             Next::Flying
         );
-        assert!(perching.busy(began + secs(1.0)));
+        assert!(on_stage(&perching, began + secs(1.0)));
         assert!(perching.sits(began + secs(1.0), PIXEL).is_none());
         // Sitting: a wake-up when its picture next changes, no sooner, and
         // frames only while it is off its edge (a hop, the little hop of
@@ -3215,7 +3282,7 @@ mod tests {
                 sits.from.1 <= bounds.from.1 && sits.to.1 >= bounds.to.1,
                 "{sits:?} {bounds:?}"
             );
-            assert!(!perching.busy(now));
+            assert!(!on_stage(&perching, now));
             match next {
                 Next::At(when) => {
                     waits += 1;
@@ -3298,6 +3365,135 @@ mod tests {
     }
 
     #[test]
+    fn one_let_go_with_nowhere_to_come_to_does_not_come_and_costs_the_others_no_pause() {
+        let start = Instant::now();
+        let mut turns = Turns::default();
+        // No session's window is up: there is no edge to land on.
+        let mut perching = perching(Around::default());
+        let look = |perching: &mut Perching, turns: &mut Turns, now: Instant| {
+            turns.tend(now, &facts(perching, now));
+            let next = perching.tend(now, None, None, false, None, PIXEL, turns);
+            if perching.wants_survey() {
+                perching.saw(Around::default(), PIXEL);
+            }
+            (next, turns.settle(now, &facts(perching, now)))
+        };
+        // A bird falls due and is let go: it asks for the window to be
+        // looked over, and the queue keeps its turn meanwhile.
+        perching.book(start, Who::Bird, 6, &mut turns);
+        assert!(perching.finding(Who::Bird) && perching.wants_survey());
+        let told = facts(&perching, start);
+        assert!(told.pending[Turn::Bird.index()] && !told.on[Turn::Bird.index()]);
+        perching.saw(Around::default(), PIXEL);
+        turns.settle(start, &told);
+        assert!(turns.describe(start).contains("on=bird for 0.0s"));
+        // The next frame finds nowhere for it: it does not come, and the
+        // queue is free at once, with no pause.
+        let soon = start + secs(0.016);
+        look(&mut perching, &mut turns, soon);
+        assert!(perching.bird_kind().is_none() && !perching.finding(Who::Bird));
+        assert_eq!(
+            turns.describe(soon),
+            "turns: on=nothing; waiting=none; no pause"
+        );
+        // So a reindeer due just then sets out without waiting.
+        assert_eq!(turns.due(Turn::Reindeer, soon), Word::Go);
+        // The elf with nowhere to peek from, the same.
+        let mut turns = Turns::default();
+        perching.book(start, Who::Elf, 2, &mut turns);
+        assert!(perching.finding(Who::Elf));
+        perching.saw(Around::default(), PIXEL);
+        turns.settle(start, &facts(&perching, start));
+        look(&mut perching, &mut turns, soon);
+        assert!(!perching.elf_here());
+        assert_eq!(
+            turns.describe(soon),
+            "turns: on=nothing; waiting=none; no pause"
+        );
+    }
+
+    #[test]
+    fn a_present_let_go_over_a_sitting_bird_comes_down_clear_of_it() {
+        use crate::santa::present::{Leaving, Present};
+        let around = one_window();
+        let ground = &around.ground;
+        let mut perching = bird(6, None);
+        let state = self::state(&perching);
+        let sitting = state.kept.began + secs(state.flies_in + 1.0);
+        tend(&mut perching, sitting, None, PIXEL);
+        let seat = perching.sits(sitting, PIXEL).unwrap();
+        let pixel = crate::santa::pixel(around.viewport, 2.0).unwrap();
+        let meets = |a: &Block, b: &Block| {
+            a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
+        };
+        // Where one let go from so far along comes to rest: on the window
+        // as it is, or as a present about to come down is to find it,
+        // with the bird's seat taken.
+        let lands = |from: f32, landing: &Ground| -> Option<Block> {
+            let mut present = Present::default();
+            let leaving = Leaving {
+                design: 1,
+                from: (from, 60.0),
+                at: sitting,
+            };
+            if !present.let_go(leaving, 0.0, landing, pixel, None) {
+                return None;
+            }
+            // (Once it is down it is placed by the window alone, as it is
+            // on every frame after.)
+            let later = sitting + secs(6.0);
+            present.tend(later, 6.0, None, ground, Some(pixel), 2.0);
+            let looks = present.looks(later, 6.0, ground, Some(pixel), 2.0);
+            looks.first().map(|look| look.bounds())
+        };
+        let mut onto = 0;
+        let mut from = seat.from.0 - 600.0;
+        while from < seat.to.0 {
+            from += 8.0;
+            let Some(plain) = lands(from, ground) else {
+                continue;
+            };
+            if !meets(&plain, &seat) {
+                continue;
+            }
+            // It would have come down on the bird: it does not.
+            onto += 1;
+            let clear = lands(from, &ground.clear_of(Some(seat)));
+            let clear = clear.unwrap_or_else(|| panic!("none from {from}"));
+            assert!(!meets(&clear, &seat), "{clear:?} on {seat:?}");
+        }
+        assert!(onto > 3, "{onto}");
+        // And with no bird sitting, nothing is different.
+        assert_eq!(ground.clear_of(None), *ground);
+    }
+
+    #[test]
+    fn neither_is_on_for_longer_than_the_queue_is_told_it_can_be() {
+        let around = one_window();
+        let now = Instant::now();
+        let (mut bird, mut elf): (f64, f64) = (0.0, 0.0);
+        for seed in 0..3000 {
+            let mut one = perching(around.clone());
+            one.send(now, Who::Bird, seed, PIXEL, (None, None)).unwrap();
+            bird = bird.max(f64::from(state(&one).flies_in));
+            let mut other = perching(around.clone());
+            other
+                .send(now, Who::Elf, seed, PIXEL, (None, None))
+                .unwrap();
+            elf = elf.max(f64::from(other.elf.clone().unwrap().length()));
+        }
+        // No flight in and no peek is longer, with time to be a little
+        // late; and the longest peek is as long as that, nearly. (A
+        // flight in is as long as its way, which in this window is short.)
+        for (who, most) in [(Who::Bird, bird), (Who::Elf, elf)] {
+            let longest = longest(who) - LATE;
+            assert!(most <= longest + 0.001, "{who:?}: {most}");
+            assert!(most > longest - 0.5, "{who:?}: {most}");
+        }
+        assert!(elf > longest(Who::Elf) - LATE - 0.1, "{elf}");
+    }
+
+    #[test]
     fn the_elf_shows_only_over_empty_stage_and_is_wholly_hidden_at_the_start_and_the_end() {
         let around = one_window();
         let mut sides = HashSet::new();
@@ -3353,7 +3549,11 @@ mod tests {
                     "{elf:?} showed {most}"
                 );
                 assert!(look(elf.length() + 0.01).is_none());
-                assert!((3.0..=5.0).contains(&elf.length()), "{}", elf.length());
+                // Four to five seconds, and a second and a half more
+                // with a wave.
+                let length = f64::from(elf.length());
+                let range = if elf.waves { 5.59..=6.61 } else { 4.19..=5.21 };
+                assert!(range.contains(&length), "{length}");
             }
         }
         // From behind the window's top and either side (on its left, below
@@ -3453,13 +3653,13 @@ mod tests {
             if doing == Doing::Waves {
                 frames.insert(perching.looks(now, &one_window(), PIXEL).1.unwrap().frame);
             }
-            assert!(perching.busy(now));
+            assert!(on_stage(&perching, now));
             at += 0.02;
         }
         assert_eq!(frames, HashSet::from([art::WAVE, art::WAVE_OVER]));
         let after = began + secs(elf.length() + 0.05);
         tend(&mut perching, after, None, PIXEL);
-        assert!(!perching.elf_here() && !perching.busy(after));
+        assert!(!perching.elf_here() && !on_stage(&perching, after));
     }
 
     // ---- the rest ----
@@ -3487,10 +3687,9 @@ mod tests {
             clock(100.0),
             None,
             false,
-            true,
             None,
             PIXEL,
-            SLEIGH,
+            &mut Turns::default(),
         );
         assert!(perching.bird_kind().is_some());
         perching.tend(
@@ -3498,10 +3697,9 @@ mod tests {
             clock(1000.0),
             None,
             false,
-            true,
             None,
             PIXEL,
-            SLEIGH,
+            &mut Turns::default(),
         );
         assert!(perching.bird_kind().is_none());
     }
@@ -3511,7 +3709,7 @@ mod tests {
         let now = Instant::now();
         let perching = perching(one_window());
         let says = |perching: &Perching, grounded| {
-            perching.describe(now, None, grounded, true, PIXEL, 2.0, SLEIGH)
+            perching.describe(now, None, grounded, true, PIXEL, 2.0)
         };
         assert_eq!(
             says(&perching, Some(Grounded::Off)),
@@ -3522,15 +3720,7 @@ mod tests {
             "perch: bird=none; elf=none; none by the clock"
         );
         let (hour, first) = an_hour_with(Who::Elf);
-        let line = perching.describe(
-            now,
-            wall(hour, first.at - 90.0),
-            None,
-            true,
-            PIXEL,
-            2.0,
-            SLEIGH,
-        );
+        let line = perching.describe(now, wall(hour, first.at - 90.0), None, true, PIXEL, 2.0);
         assert_eq!(line, "perch: bird=none; elf=none; next elf in 90s");
         let mut perching = bird(3, Some(Kind::Robin));
         perching.hold(0.5, PIXEL);
@@ -3667,8 +3857,8 @@ mod tests {
             hour: HOUR,
             into: 10.0,
         };
-        let who = perching.due_in(now, 2.0, SLEIGH).unwrap();
-        let line = perching.describe(Instant::now(), Some(now), None, false, PIXEL, 2.0, SLEIGH);
+        let who = perching.due_in(now, 2.0).unwrap();
+        let line = perching.describe(Instant::now(), Some(now), None, false, PIXEL, 2.0);
         assert!(
             line.ends_with(&format!("next {} in 2s", who_name(who))),
             "{line}"
@@ -3677,33 +3867,65 @@ mod tests {
         // come: one that has not been comes in that time.
         let start = Instant::now();
         let mut perching = self::perching(one_window());
-        perching.due_in(now, 1.0, SLEIGH);
-        perching.tend(start, Some(now), None, false, true, None, PIXEL, SLEIGH);
+        perching.due_in(now, 1.0);
+        perching.tend(
+            start,
+            Some(now),
+            None,
+            false,
+            None,
+            PIXEL,
+            &mut Turns::default(),
+        );
         let later = Wall {
             hour: HOUR,
             into: 11.0,
         };
         assert_eq!(
-            perching.tend(start, Some(later), None, false, true, None, PIXEL, SLEIGH),
+            perching.tend(
+                start,
+                Some(later),
+                None,
+                false,
+                None,
+                PIXEL,
+                &mut Turns::default()
+            ),
             Next::Flying
         );
         perching.saw(one_window(), PIXEL);
-        perching.tend(start, Some(later), None, false, true, None, PIXEL, SLEIGH);
+        perching.tend(
+            start,
+            Some(later),
+            None,
+            false,
+            None,
+            PIXEL,
+            &mut Turns::default(),
+        );
         assert!(perching.bird_kind().is_some() || perching.elf_here());
         perching.clear();
-        perching.due_in(later, 1000.0, SLEIGH);
-        let line = perching.describe(start, Some(later), None, false, PIXEL, 2.0, SLEIGH);
+        perching.due_in(later, 1000.0);
+        let line = perching.describe(start, Some(later), None, false, PIXEL, 2.0);
         assert!(line.ends_with(" in 1000s"), "{line}");
         // Never so far that the clock cannot be worked out.
-        perching.due_in(later, 1e20, SLEIGH);
-        perching.describe(start, Some(later), None, false, PIXEL, 2.0, SLEIGH);
+        perching.due_in(later, 1e20);
+        perching.describe(start, Some(later), None, false, PIXEL, 2.0);
         // A visit under way stays when the clock is put forward.
         let mut perching = bird(1, None);
         let began = state(&perching).kept.began;
         let clock = |into: f64| Some(Wall { hour: HOUR, into });
         // (Sent by the real clock; these tests go by one of their own.)
         perching.bird.as_mut().unwrap().kept.looked.1 = None;
-        perching.tend(began, clock(10.0), None, false, true, None, PIXEL, SLEIGH);
+        perching.tend(
+            began,
+            clock(10.0),
+            None,
+            false,
+            None,
+            PIXEL,
+            &mut Turns::default(),
+        );
         assert!(perching.bird_kind().is_some());
         perching.due_in(
             Wall {
@@ -3711,17 +3933,15 @@ mod tests {
                 into: 10.1,
             },
             500.0,
-            SLEIGH,
         );
         perching.tend(
             began + secs(0.1),
             clock(10.1),
             None,
             false,
-            true,
             None,
             PIXEL,
-            SLEIGH,
+            &mut Turns::default(),
         );
         assert!(perching.bird_kind().is_some());
     }

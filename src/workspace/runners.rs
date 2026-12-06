@@ -119,6 +119,18 @@ impl Visitors {
         self.runners.busy()
     }
 
+    /// Which kind is under way, if one is: it is on, for the queue.
+    pub(super) fn under_way(&self) -> Option<Kind> {
+        self.runners.under_way()
+    }
+
+    /// When the next falls due by the clock, in seconds from now, and
+    /// which it is.
+    pub(super) fn next_due(&self) -> Option<(f64, &'static str)> {
+        let next = self.runners.next(santa::Wall::now());
+        next.map(|(wait, kind)| (wait, kind.name()))
+    }
+
     /// What tells a figure's picture from every other drawn in the same
     /// frame: its shape, which of the visit's it is, and its pose.
     fn pictured(figure: &Figure) -> (Shape, usize, usize, bool) {
@@ -201,23 +213,25 @@ impl Workspace {
     pub(super) fn tend_runners(&mut self, now: Instant) -> santa::Next {
         let grounded = self.runners_grounded();
         let wall = grounded.is_none().then(santa::Wall::now).flatten();
-        let sleigh = &self.santa;
-        let flights = |hour| visits::sleigh_flights(sleigh, hour);
         // The plow drives through whatever is on its way: a visit it meets
-        // is over.
+        // is over. (They take turns, so only a test's step brings the two
+        // together.)
         if self.settling.plowing() {
             self.runners.runners.off(now);
         }
         // (The window is only looked over for a visit when there is one
-        // under way or due: the snow draws many frames between visits.)
-        let wanted = grounded.is_none() && self.runners.runners.wanted(wall, &flights);
+        // under way, waiting or due: the snow draws many frames between
+        // visits.)
+        let wanted = grounded.is_none() && self.runners.runners.wanted(wall);
         let stage = runners::Stage {
             band: wanted.then(|| self.runner_band()),
-            clear: self.winter_stage_clear(),
             dog_free: self.dog_free(),
-            flights: &flights,
         };
-        let (next, cues) = self.runners.runners.tend(now, wall, grounded, &stage);
+        let turns = &mut self.turns.turns;
+        let (next, cues) = self
+            .runners
+            .runners
+            .tend_in_turn(now, wall, grounded, &stage, turns);
         let room = stage.band.map(|band| band.room);
         let skin = self.pet_skin();
         if let Some(view) = &mut self.pet {
@@ -393,12 +407,10 @@ impl Workspace {
             Order::Due(secs) => {
                 let wall = santa::Wall::now()
                     .ok_or_else(|| anyhow::anyhow!("this Mac's clock cannot be read"))?;
-                let sleigh = &self.santa;
-                let flights = |hour| visits::sleigh_flights(sleigh, hour);
                 if let Some(secs) = secs {
-                    self.runners.runners.due_in(wall, secs, &flights);
+                    self.runners.runners.due_in(wall, secs);
                 }
-                let line = match self.runners.runners.next(Some(wall), &flights) {
+                let line = match self.runners.runners.next(Some(wall)) {
                     Some((wait, kind)) => {
                         format!("runner: next is the {} in {wait:.0}s", kind.name())
                     }
@@ -426,6 +438,25 @@ impl Workspace {
         Ok(None)
     }
 
+    /// For tests: one of a kind falls due now, by a seed, and sets out
+    /// when it is its turn. Says why not, if none can come.
+    pub(super) fn book_runner(
+        &mut self,
+        now: Instant,
+        kind: Kind,
+        seed: u64,
+    ) -> std::result::Result<(), String> {
+        if kind == Kind::Chase && !self.dog_free() {
+            return Err("the dog is asleep in his place, and stays there".to_owned());
+        }
+        let band = self.runner_band();
+        let turns = &mut self.turns.turns;
+        if !self.runners.runners.book(now, kind, seed, &band, turns) {
+            return Err("there is no room at all under the windows".to_owned());
+        }
+        Ok(())
+    }
+
     /// What is crossing the bottom of the window and where, when the next
     /// is due, or why none comes, in a line, for diagnostics.
     pub(super) fn describe_runners(&self) -> String {
@@ -435,15 +466,12 @@ impl Workspace {
             .into_iter()
             .find(|(figure, ..)| figure.shape != Shape::Spray)
             .map(|(_, at, size)| self.viewport.1 as f32 - at.y - size.y);
-        let sleigh = &self.santa;
-        let flights = |hour| visits::sleigh_flights(sleigh, hour);
         let mut line = self.runners.runners.describe(
             now,
             santa::Wall::now(),
             self.runners_grounded(),
             self.scale,
             lift,
-            &flights,
         );
         if self.pet_out() {
             line.push_str("; the pet's place is empty");

@@ -1,4 +1,5 @@
 use super::*;
+use crate::turns::{self, Facts, Turns};
 
 /// A window of 1300 by 800 points at two pixels to a point: the band
 /// under its sessions' windows (seventy-two pixels high) and the tag
@@ -20,38 +21,16 @@ fn secs(secs: f32) -> Duration {
     Duration::from_secs_f32(secs)
 }
 
-/// When the sleigh sets out in an hour, as it does but on Christmas Eve.
-fn sleigh(hour: i64) -> Vec<f64> {
-    let moments = santa::Moments::of(santa::SEED, hour);
-    [Some(moments.first), moments.second]
-        .into_iter()
-        .flatten()
-        .collect()
-}
-
-/// When it sets out on Christmas Eve: once in every five minutes, so far
-/// into them and up to a minute later, as chance has it.
-fn eve(phase: f64) -> impl Fn(i64) -> Vec<f64> {
-    move |hour| {
-        (0..12)
-            .map(|n| phase + n as f64 * 300.0 + 60.0 * chance(7, hour, n))
-            .collect()
-    }
-}
-
-/// The window as a test has it: a band (or none), whether the stage is
-/// clear, and the dog awake.
-fn stage(band: Option<Band>, clear: bool) -> Stage<'static> {
+/// The window as a test has it: a band (or none), and the dog awake.
+fn stage(band: Option<Band>) -> Stage {
     Stage {
         band,
-        clear,
         dog_free: true,
-        flights: &sleigh,
     }
 }
 
-fn visits(hour: i64, flights: &dyn Fn(i64) -> Vec<f64>) -> Vec<(f64, Kind)> {
-    moments(SEED, hour, flights)
+fn visits(hour: i64) -> Vec<(f64, Kind)> {
+    moments(SEED, hour)
 }
 
 /// The first hour from `HOUR` on with a visit of a kind, and its moment.
@@ -59,7 +38,7 @@ fn an_hour_with(kind: Kind) -> (i64, f64) {
     (0..)
         .map(|hours| HOUR + hours * 3600)
         .find_map(|hour| {
-            let moments = visits(hour, &sleigh);
+            let moments = visits(hour);
             let found = moments.iter().find(|(_, which)| *which == kind);
             found.map(|(at, _)| (hour, *at))
         })
@@ -81,41 +60,22 @@ fn crossing(plan: &Plan) -> impl Iterator<Item = (f32, Vec<Figure>)> + '_ {
     })
 }
 
-/// Every visit over so many hours from `HOUR` on, in seconds since 1970,
-/// in order, each hour asked for once; and checks on the way that every
-/// visit keeps its distance: from each flight of the sleigh by its margin
-/// (and never less than `LEAST`), from the visit before by `OWN_LEAST`,
-/// and a chase within its hour's `EDGE`s.
-fn season(flights: &dyn Fn(i64) -> Vec<f64>, hours: i64) -> Vec<(f64, Kind)> {
+/// Every visit that falls due over so many hours from `HOUR` on, in
+/// seconds since 1970, in order, each hour asked for once; and checks on
+/// the way that each is in its hour, and a chase within its hour's
+/// `EDGE`s.
+fn season(hours: i64) -> Vec<(f64, Kind)> {
     let mut all: Vec<(f64, Kind)> = Vec::new();
     for count in 0..hours {
         let hour = HOUR + count * 3600;
-        let these = visits(hour, flights);
+        let these = visits(hour);
         assert!(these.windows(2).all(|pair| pair[0].0 <= pair[1].0));
-        let near = perch::flights_near(hour, flights);
         for (at, kind) in &these {
             assert!((0.0..3600.0).contains(at), "{at}");
             if *kind == Kind::Chase {
                 assert!((EDGE..=3600.0 - EDGE).contains(at), "{at}");
             }
-            for (index, flight) in near.iter().enumerate() {
-                let gap = if at < flight {
-                    index
-                        .checked_sub(1)
-                        .map_or(f64::INFINITY, |i| flight - near[i])
-                } else {
-                    near.get(index + 1)
-                        .map_or(f64::INFINITY, |next| next - flight)
-                };
-                let keep = margin(gap);
-                assert!(keep >= LEAST);
-                assert!((at - flight).abs() >= keep - 1e-6, "{at} {flight} {keep}");
-            }
-            let at = hour as f64 + at;
-            if let Some((last, _)) = all.last() {
-                assert!(at - last >= OWN_LEAST - 1e-6, "{last} {at}");
-            }
-            all.push((at, *kind));
+            all.push((hour as f64 + at, *kind));
         }
     }
     all
@@ -153,47 +113,38 @@ fn spread(gaps: &[f64], every: (f64, f64)) -> (f64, f64, f64, f64) {
     (least, most, mean, inside as f64 / gaps.len() as f64)
 }
 
-/// The sleigh as it flies over a season of ninety days from `HOUR` on,
-/// Christmas Eve among them (the twenty-fourth day, as the window finds
-/// it): an hour's flights, in seconds from its start.
-fn whole_season() -> (santa::Span, impl Fn(i64) -> Vec<f64>) {
-    let eve = santa::Span {
-        from: HOUR + 23 * 24 * 3600,
-        to: HOUR + 24 * 24 * 3600,
-    };
-    let mut santa = santa::Santa::new(santa::SEED, true);
-    santa.set_eve(Some(eve));
-    let flights = move |hour: i64| santa.flights(hour).map(|(_, at)| at).collect::<Vec<f64>>();
-    (eve, flights)
-}
-
 const SEASON: i64 = 90 * 24;
 
-/// The times of the chain a kind comes by.
-fn every_of(kind: Kind) -> (f64, f64) {
-    let chain = CHAINS.into_iter().find(|chain| chain.kind == kind);
-    chain.map_or((0.0, 0.0), |chain| chain.every)
+/// What the visits tell the queue: which kind is under way.
+fn facts(runners: &Runners) -> Facts {
+    let mut facts = Facts::default();
+    if let Some(kind) = runners.under_way() {
+        facts.on[Act::of(kind).index()] = true;
+    }
+    facts
 }
 
 #[test]
 fn a_chase_comes_one_hour_in_two_and_the_same_hours_whenever_asked() {
-    // Ten years of hours: the share is the seed's, whatever the sleigh.
+    // Ten years of hours: the share is the seed's.
     let chases = (0..87_600)
         .filter(|count| chance(SEED, HOUR + count * 3600, 1) < CHASES)
         .count() as f64
         / 87_600.0;
     assert!((0.49..=0.51).contains(&chases), "{chases}");
-    // And as they come, over a few years with the sleigh as it flies: an
-    // hour with one has one, at a place clear of all else.
-    let all = season(&sleigh, 20_000);
+    // And as they fall due, over a few years: an hour with one has one,
+    // some minutes from either end of it, so never two close together.
+    let all = season(20_000);
     let [_, _, chases] = rates(&all, 20_000);
     assert!((0.47..=0.53).contains(&chases), "{chases}");
+    let (least, ..) = spread(&gaps(&all, Kind::Chase), (0.0, 0.0));
+    assert!(least >= 2.0 * EDGE - 1e-6, "{least}");
     // The hours that had one in three before are among those that have
     // one now (the chance is the hour's, as it was).
     for count in 0..2000 {
         let hour = HOUR + count * 3600;
         if chance(SEED, hour, 1) < 1.0 / 3.0 {
-            assert!(visits(hour, &sleigh).iter().any(|(_, k)| *k == Kind::Chase));
+            assert!(visits(hour).iter().any(|(_, k)| *k == Kind::Chase));
         }
     }
 }
@@ -210,10 +161,9 @@ fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each
         (penguins.kind, penguins.every),
         (Kind::Penguins, (2700.0, 3600.0))
     );
-    // As chance has them, before any is moved clear of anything: always
-    // within the chain's times, any time in them as likely as another, and
-    // their middle on the whole (forty minutes, fifty-two and a half), run
-    // after run and across the runs.
+    // As chance has them: always within the chain's times, any time in
+    // them as likely as another, and their middle on the whole (forty
+    // minutes, fifty-two and a half), run after run and across the runs.
     let span = (HOUR as f64, HOUR as f64 + 2000.0 * 24.0 * 3600.0);
     for chain in CHAINS {
         let moments = chain_moments(SEED, chain, span.0, span.1);
@@ -232,32 +182,32 @@ fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each
             assert!((*count as f64 / each - 1.0).abs() < 0.08, "{minutes:?}");
         }
     }
-    // As they come, over a season with the sleigh as it flies (Christmas
-    // Eve and all): moved now and then to keep clear of it and of each
-    // other, and as often as ever on the whole. A time from one to the next
-    // is then outside the chain's times only by as much as the two visits
-    // were moved, which is never more than `FURTHEST` each (and no visit
-    // is put where the worse of its two times is more outside than where
-    // it could be put nearer: see
-    // `a_visit_moved_spoils_neither_of_its_times_more_than_it_must`). Most
-    // are inside: the penguins, kept clear of the reindeer as well, a
-    // little fewer.
-    let (_, flights) = whole_season();
-    let all = season(&flights, SEASON);
+    // And as they fall due, hour by hour over a season: the chains'
+    // moments and no others, nothing moved, so every time from one to the
+    // next is the chain's.
+    let all = season(SEASON);
     let [reindeer, penguins, chases] = rates(&all, SEASON);
     assert!((reindeer - 60.0 / 40.0).abs() < 0.015, "{reindeer}");
     assert!((penguins - 60.0 / 52.5).abs() < 0.01, "{penguins}");
     assert!((0.45..=0.55).contains(&chases), "{chases}");
-    for (chain, share) in CHAINS.into_iter().zip([0.97, 0.9]) {
+    let to = (HOUR + SEASON * 3600) as f64;
+    for chain in CHAINS {
         let kind = chain.kind;
-        let (least, most, mean, inside) = spread(&gaps(&all, kind), chain.every);
-        assert!(inside >= share, "{kind:?}: {inside}");
-        for gap in [least, most] {
-            assert!(
-                outside(chain.every, gap) <= 2.0 * FURTHEST,
-                "{kind:?}: {gap}"
-            );
+        let due: Vec<f64> = all
+            .iter()
+            .filter(|(_, k)| *k == kind)
+            .map(|(at, _)| *at)
+            .collect();
+        let chained: Vec<f64> = chain_moments(SEED, chain, HOUR as f64, to)
+            .into_iter()
+            .filter(|at| *at < to)
+            .collect();
+        assert_eq!(due.len(), chained.len(), "{kind:?}");
+        for (due, chained) in due.iter().zip(&chained) {
+            assert!((due - chained).abs() < 1e-3, "{kind:?}: {due} {chained}");
         }
+        let (least, most, mean, inside) = spread(&gaps(&all, kind), chain.every);
+        assert_eq!(inside, 1.0, "{kind:?}: {least} {most}");
         let middle = (chain.every.0 + chain.every.1) / 2.0;
         assert!((mean - middle).abs() < 10.0, "{kind:?}: {mean}");
     }
@@ -284,9 +234,8 @@ fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each
     }
     // Nor to each other: how long after a reindeer the next penguins are
     // due is anything from no time to the most, over a season and over a
-    // year of them, and no length of it stands out. (As they come, never
-    // less than five minutes: a penguin due nearer is moved, to five
-    // minutes after as often as not, and that length stands out.)
+    // year of them, and no length of it stands out. (Nothing keeps the
+    // two apart: where they fall due together, they take turns.)
     let after = |reindeer: &[f64], penguins: &[f64]| {
         let mut after = [0usize; 60];
         for at in reindeer {
@@ -300,8 +249,7 @@ fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each
         }
         after
     };
-    let [reindeer, penguins] =
-        CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, (HOUR + SEASON * 3600) as f64));
+    let [reindeer, penguins] = CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, to));
     let year = (HOUR + 365 * 24 * 3600) as f64;
     let [all_reindeer, all_penguins] =
         CHAINS.map(|chain| chain_moments(SEED, chain, HOUR as f64, year));
@@ -313,43 +261,28 @@ fn the_reindeer_come_every_30_to_50_minutes_and_the_penguins_every_45_to_60_each
         let most = *after.iter().max().unwrap() as f64 / after.iter().sum::<usize>() as f64;
         assert!(used >= 55 && most < 0.04, "{after:?}");
     }
-    let of = |kind: Kind| -> Vec<f64> {
-        all.iter()
-            .filter(|(_, k)| *k == kind)
-            .map(|(at, _)| *at)
-            .collect()
-    };
-    let came = after(&of(Kind::Reindeer), &of(Kind::Penguins));
-    assert!(came[..5].iter().all(|count| *count == 0), "{came:?}");
-    assert!(came[5..].iter().all(|count| *count > 0), "{came:?}");
     // Another seed has other chains.
-    assert_ne!(visits(HOUR, &sleigh), moments(SEED + 1, HOUR, &sleigh));
+    assert_ne!(visits(HOUR), moments(SEED + 1, HOUR));
 }
 
 #[test]
 fn the_visits_about_a_moment_are_the_same_whatever_was_asked_before() {
-    let (the_eve, flights) = whole_season();
     // Asked hour by hour from the start, from the end, and in no order at
     // all, by the same window and by new ones: the same.
-    let hours: Vec<i64> = (0..300)
-        .map(|count| the_eve.from - 100 * 3600 + count * 3600)
-        .collect();
-    let first: Vec<_> = hours.iter().map(|hour| visits(*hour, &flights)).collect();
-    let backwards: Vec<_> = hours
-        .iter()
-        .rev()
-        .map(|hour| visits(*hour, &flights))
-        .collect();
+    let hours: Vec<i64> = (0..300).map(|count| HOUR + count * 3600).collect();
+    let first: Vec<_> = hours.iter().map(|hour| visits(*hour)).collect();
+    let backwards: Vec<_> = hours.iter().rev().map(|hour| visits(*hour)).collect();
     assert!(first.iter().eq(backwards.iter().rev()));
     let runners = Runners::new(SEED, true);
     for step in [7, 1, 13, 1] {
         for index in (0..hours.len()).step_by(step) {
             let index = (index * 37) % hours.len();
-            assert_eq!(&runners.hour(hours[index], &flights)[..], &first[index][..]);
+            assert_eq!(&runners.hour(hours[index])[..], &first[index][..]);
         }
     }
     // Across the start of a run of each chain, which is where the visits
-    // of one run end and those of the next begin.
+    // of one run end and those of the next begin: its first visit is
+    // there, at its moment, and none twice.
     for chain in CHAINS {
         let kind = chain.kind;
         for run in 0..40 {
@@ -358,289 +291,292 @@ fn the_visits_about_a_moment_are_the_same_whatever_was_asked_before() {
             let around: Vec<f64> = [hour - 3600, hour, hour + 3600]
                 .iter()
                 .flat_map(|hour| {
-                    let these = visits(*hour, &flights);
                     let start = *hour as f64;
-                    these
+                    visits(*hour)
                         .into_iter()
                         .filter(|(_, k)| *k == kind)
                         .map(move |(at, _)| start + at)
                 })
                 .collect();
-            // Its first visit is there (at its moment or moved as little
-            // as it takes), and none twice.
             assert!(
-                around.iter().any(|at| (at - begins).abs() <= FURTHEST),
+                around.iter().any(|at| (at - begins).abs() < 1e-3),
                 "{kind:?} {run}"
             );
             assert!(
-                around.windows(2).all(|pair| pair[1] - pair[0] > 1500.0),
+                around
+                    .windows(2)
+                    .all(|pair| pair[1] - pair[0] >= chain.every.0 - 1e-3),
                 "{around:?}"
             );
-            let again: Vec<f64> = [hour + 3600, hour - 3600, hour]
-                .iter()
-                .flat_map(|hour| {
-                    let start = *hour as f64;
-                    visits(*hour, &flights)
-                        .into_iter()
-                        .filter(|(_, k)| *k == kind)
-                        .map(move |(at, _)| start + at)
-                })
-                .collect();
-            let (mut a, mut b) = (around.clone(), again);
-            a.sort_by(f64::total_cmp);
-            b.sort_by(f64::total_cmp);
-            assert_eq!(a, b);
-        }
-    }
-    // An hour's visits lean on nothing beyond its `Span`: worked out from
-    // more runs and more of the sleigh, they are the same.
-    for count in (0..SEASON).step_by(17) {
-        let hour = HOUR + count * 3600;
-        let span = Span::of(SEED, hour);
-        let wide = Span {
-            penguins: (span.penguins.0 - 1, span.penguins.1 + 1),
-            reindeer: (span.reindeer.0 - 2, span.reindeer.1 + 2),
-            flights: (
-                span.flights.0 - 40.0 * 3600.0,
-                span.flights.1 + 40.0 * 3600.0,
-            ),
-        };
-        assert_eq!(
-            visits_of(SEED, hour, span, &sky(hour, span.flights, &flights)),
-            visits_of(SEED, hour, wide, &sky(hour, wide.flights, &flights)),
-            "{count}"
-        );
-    }
-}
-
-#[test]
-fn an_ordinary_day_has_room_for_five_minutes_between_them_all() {
-    // Away from Christmas Eve every visit keeps five minutes from every
-    // flight and from every other visit: no flight of an ordinary hour is
-    // so near another that there is no room for that near it.
-    let all = season(&sleigh, 20_000);
-    for pair in all.windows(2) {
-        assert!(pair[1].0 - pair[0].0 >= APART - 1e-6, "{pair:?}");
-    }
-    for (at, _) in &all {
-        let hour = HOUR + ((at - HOUR as f64) / 3600.0).floor() as i64 * 3600;
-        for flight in perch::flights_near(hour, &sleigh) {
-            assert!(
-                (at - hour as f64 - flight).abs() >= APART - 1e-6,
-                "{at} {flight}"
-            );
         }
     }
 }
 
 #[test]
-fn a_visit_moved_spoils_neither_of_its_times_more_than_it_must() {
-    let minutes = |minutes: f64| minutes * 60.0;
-    // The sleigh at 238 minutes and a reindeer at 243 shut penguins out of
-    // 233 to 248.
-    let flights = [minutes(238.0)];
-    let (far, near) = (kept_from(&flights, false), kept_from(&flights, true));
-    let reindeer = [minutes(243.0)];
-    let shut = Shut {
-        far: &far,
-        near: &near,
-        others: &reindeer,
-    };
-    let every = (2700.0, 3600.0);
-    let place = |at: f64, last: f64, next: f64| {
-        placed(minutes(at), &shut, every, (minutes(last), minutes(next))).map(|at| at / 60.0)
-    };
-    // Free, and both times kept: at its moment.
-    assert_eq!(place(220.0, 170.0, 270.0), Some(220.0));
-    // Due at 238.1, between penguins at 189.5 and 284.4: at 233 the two
-    // times are 43.5 and 51.4 minutes, at 248 they would be 58.5 and 36.4.
-    // The first is spoilt the less, though the second keeps the time from
-    // the one before.
-    let at = place(238.1, 189.5, 284.4).unwrap();
-    assert!((at - 233.0).abs() < 1e-9, "{at}");
-    // Where one end keeps both times and the other does not, the end that
-    // does, though it is the further.
-    let at = place(240.0, 190.0, 300.0).unwrap();
-    assert!((at - 248.0).abs() < 1e-9, "{at}");
-    // Where neither can, as evenly as there is room for: between two
-    // visits too far apart for both times, halfway (here free).
-    let at = place(200.0, 120.0, 300.0).unwrap();
-    assert!((at - 210.0).abs() < 1e-9, "{at}");
-}
-
-#[test]
-fn on_christmas_eve_with_the_sleigh_out_every_five_minutes_they_all_still_come() {
-    // The real Eve, and Eves where the sleigh comes at other moments of
-    // its five minutes: every reindeer and penguins of the chains comes,
-    // between two flights, and as often a chase as on any day.
-    let (the_eve, flights) = whole_season();
-    let all = season(&flights, SEASON);
-    let on_eve: Vec<(f64, Kind)> = all
-        .iter()
-        .copied()
-        .filter(|(at, _)| (the_eve.from as f64..the_eve.to as f64).contains(at))
-        .collect();
-    // Every one its chain has on the Eve comes on the Eve (but perhaps one
-    // at either end, moved over the edge of it).
-    let (from, to) = (the_eve.from as f64, the_eve.to as f64);
-    for chain in CHAINS {
-        let kind = chain.kind;
-        let due = chain_moments(SEED, chain, from, to).len();
-        let came = on_eve.iter().filter(|(_, k)| *k == kind).count();
-        assert!(came.abs_diff(due) <= 2, "{kind:?}: {came} of {due}");
-    }
-    let [_, _, chases] = rates(&on_eve, 24);
-    assert!((0.25..=0.75).contains(&chases), "{chases}");
-    // Moved more than on other days, a time from one to the next is
-    // outside the chain's times by no more than the two were moved, which
-    // is `FURTHEST` each at the most; on the whole most are inside.
-    for kind in [Kind::Reindeer, Kind::Penguins] {
-        let every = every_of(kind);
-        let eve_gaps: Vec<f64> = gaps(&on_eve, kind);
-        let (least, most, _, inside) = spread(&eve_gaps, every);
-        assert!(inside >= 0.8, "{kind:?} {inside}");
-        for gap in [least, most] {
-            assert!(outside(every, gap) <= 2.0 * FURTHEST, "{kind:?} {gap}");
-        }
-    }
-    for phase in [0.0, 30.0, 41.0, 150.0, 222.5, 240.0] {
-        let all = season(&eve(phase), 2000);
-        let [reindeer, penguins, chases] = rates(&all, 2000);
-        assert!((reindeer - 60.0 / 40.0).abs() < 0.02, "{phase}: {reindeer}");
-        assert!((penguins - 60.0 / 52.5).abs() < 0.02, "{phase}: {penguins}");
-        assert!((0.45..=0.55).contains(&chases), "{phase}: {chases}");
-        for kind in [Kind::Reindeer, Kind::Penguins] {
-            let every = every_of(kind);
-            let (least, most, mean, _) = spread(&gaps(&all, kind), every);
-            for gap in [least, most] {
-                assert!(
-                    outside(every, gap) <= 2.0 * FURTHEST,
-                    "{phase} {kind:?}: {gap}"
-                );
-            }
-            let middle = (every.0 + every.1) / 2.0;
-            assert!((mean - middle).abs() < 20.0, "{phase} {kind:?}: {mean}");
-        }
-    }
-}
-
-#[test]
-fn where_the_sleigh_leaves_no_room_none_comes_and_it_says_so() {
-    let busy = |_: i64| (0..180).map(|n| n as f64 * 20.0).collect::<Vec<f64>>();
-    assert!(visits(HOUR, &busy).is_empty());
+fn an_hours_visits_are_looked_up_before_anything_is_worked_out() {
+    // The window asks about the hour it is in on every frame while a
+    // visit is due: what was worked out once is kept, and found again
+    // without anything being worked out (it is the very same list).
     let runners = Runners::new(SEED, true);
-    let line = runners.describe(Instant::now(), wall(HOUR, 10.0), None, 2.0, None, &busy);
-    assert_eq!(
-        line,
-        "runner: none, none due for two days (none this hour: no room between the sleigh's flights)"
-    );
-    assert_eq!(runners.next(wall(HOUR, 10.0), &busy), None);
-    // And nothing at all to go by: nothing breaks.
-    let none = |_: i64| Vec::new();
-    assert!(!visits(HOUR, &none).is_empty());
+    let first = runners.hour(HOUR);
+    for _ in 0..1000 {
+        assert!(Rc::ptr_eq(&first, &runners.hour(HOUR)));
+    }
+    // A few hours are kept at a time: enough for the hour, and the one
+    // looked ahead to.
+    let next = runners.hour(HOUR + 3600);
+    assert!(Rc::ptr_eq(&first, &runners.hour(HOUR)));
+    assert!(Rc::ptr_eq(&next, &runners.hour(HOUR + 3600)));
+    assert!(runners.known.borrow().len() <= 4);
+    // And an hour costs little to work out anew: a year of them, each
+    // asked of a window that has kept none.
+    let began = Instant::now();
+    for count in 0..8760 {
+        Runners::new(SEED, true).hour(HOUR + count * 3600);
+    }
+    assert!(began.elapsed() < Duration::from_secs(20));
 }
 
 #[test]
-fn a_visit_keeps_further_from_the_sleigh_the_more_room_there_is() {
-    assert_eq!(margin(f64::INFINITY), APART);
-    assert_eq!(margin(2.0 * APART + ROOM), APART);
-    assert_eq!(margin(300.0), 120.0);
-    assert_eq!(margin(60.0), LEAST);
-    assert_eq!(margin(0.0), LEAST);
-    // The least is room for the sleigh to cross, the longest visit and
-    // a few seconds more.
-    assert!(LEAST >= santa::CROSSING.as_secs_f64() + LONGEST + 2.0);
-    // Somewhere in what is open, by how far through it.
-    let open = [(100.0, 200.0), (300.0, 400.0)];
-    assert_eq!(somewhere(&open, 0.0), Some(100.0));
-    assert_eq!(somewhere(&open, 0.75), Some(350.0));
-    assert_eq!(somewhere(&open, 1.0), Some(400.0));
-    assert_eq!(somewhere(&[], 0.5), None);
-    assert_eq!(
-        left_open(0.0, 100.0, vec![(10.0, 20.0), (15.0, 30.0), (90.0, 120.0)]),
-        vec![(0.0, 10.0), (30.0, 90.0)]
-    );
-}
-
-#[test]
-fn a_visit_sets_out_at_its_moment_once_and_only_on_a_clear_stage() {
+fn a_visit_sets_out_at_its_moment_once_and_at_once_if_nothing_else_is_on() {
     let start = Instant::now();
     let (hour, at) = an_hour_with(Kind::Reindeer);
     let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
     // Before it, a wake-up at its moment and nothing else.
-    let (next, cues) = runners.tend(
+    let (next, cues) = runners.tend_in_turn(
         start,
         wall(hour, at - 100.0),
         None,
-        &stage(Some(BAND), true),
+        &stage(Some(BAND)),
+        &mut turns,
     );
     assert_eq!(next, Next::At(start + Duration::from_secs(100)));
     assert!(cues.is_empty() && !runners.busy());
     // At it, the reindeer sets out, and is drawn as it moves.
     let began = start + Duration::from_secs(100);
-    let (next, _) = runners.tend(began, wall(hour, at), None, &stage(Some(BAND), true));
+    let (next, _) =
+        runners.tend_in_turn(began, wall(hour, at), None, &stage(Some(BAND)), &mut turns);
     assert!(moving(next, began), "{next:?}");
     let look = runners.look(began).unwrap();
     assert_eq!(look.kind, Kind::Reindeer);
     assert!(runners.busy());
+    assert_eq!(runners.under_way(), Some(Kind::Reindeer));
     // Put back to its moment after, it does not come again.
     runners.off(began);
-    let (next, _) = runners.tend(began, wall(hour, at + 0.5), None, &stage(Some(BAND), true));
+    let (next, _) = runners.tend(began, wall(hour, at + 0.5), None, &stage(Some(BAND)));
     assert!(matches!(next, Next::At(_)), "{next:?}");
     assert!(!runners.busy());
-    // Something else crossing at its moment: it does not set out then, but
-    // it may still in the second or two it has once the stage is clear.
+}
+
+#[test]
+fn a_visit_due_while_something_else_is_on_waits_its_turn_and_comes_after_the_pause() {
+    let start = Instant::now();
+    let (hour, at) = an_hour_with(Kind::Penguins);
+    let after = |secs: f64| start + Duration::from_secs_f64(secs);
     let mut runners = Runners::new(SEED, true);
-    let (next, _) = runners.tend(began, wall(hour, at), None, &stage(Some(BAND), false));
-    assert_eq!(next, Next::At(began + Duration::from_millis(250)));
+    let mut turns = Turns::default();
+    // The sleigh is in the air at its moment.
+    let mut sleigh = Facts::default();
+    sleigh.on[Act::Sleigh.index()] = true;
+    turns.tend(start, &sleigh);
+    let tend = |runners: &mut Runners, turns: &mut Turns, secs: f64| {
+        let wall = wall(hour, at + secs);
+        runners.tend_in_turn(after(secs), wall, None, &stage(Some(BAND)), turns)
+    };
+    tend(&mut runners, &mut turns, 0.0);
+    assert!(!runners.busy() && turns.waits(Act::Penguins));
+    let line = runners.describe(start, wall(hour, at + 1.0), None, 2.0, None);
+    assert!(line.contains("waiting for a turn: penguins"), "{line}");
+    // (The window is looked over for it while it waits: it may be let go
+    // at any frame.)
+    assert!(runners.wanted(None));
+    // Its moment long gone, it waits still: it is not missed.
+    for secs in [1.0, 2.5, 5.0] {
+        turns.tend(after(secs), &sleigh);
+        tend(&mut runners, &mut turns, secs);
+        assert!(!runners.busy() && turns.waits(Act::Penguins), "{secs}");
+        assert_eq!(turns.settle(after(secs), &sleigh), {
+            let longest = Duration::from_secs_f64(Act::Sleigh.longest());
+            Next::At(start + longest)
+        });
+    }
+    // The sleigh is gone: the pause, and then the penguins, in the frame
+    // the queue asked for.
+    let wake = match turns.settle(after(8.0), &Facts::default()) {
+        Next::At(wake) => wake,
+        next => panic!("{next:?}"),
+    };
+    let pause = wake.duration_since(after(8.0)).as_secs_f64();
+    assert!(
+        (turns::PAUSE.0..=turns::PAUSE.1).contains(&pause),
+        "{pause}"
+    );
+    turns.tend(after(8.0 + pause - 0.1), &Facts::default());
+    tend(&mut runners, &mut turns, 8.0 + pause - 0.1);
     assert!(!runners.busy());
-    let (next, _) = runners.tend(began, wall(hour, at + 1.0), None, &stage(Some(BAND), true));
-    assert!(moving(next, began), "{next:?}");
+    turns.tend(wake, &Facts::default());
+    let (next, _) = tend(&mut runners, &mut turns, 8.0 + pause);
+    assert!(moving(next, wake), "{next:?}");
+    assert_eq!(runners.under_way(), Some(Kind::Penguins));
+    assert!(!turns.waits(Act::Penguins));
+    assert_eq!(turns.settle(wake, &facts(&runners)), Next::Nothing);
+}
+
+#[test]
+fn of_two_visits_due_together_one_comes_first_and_never_two_of_a_kind_wait() {
+    let start = Instant::now();
+    let after = |secs: f64| start + Duration::from_secs_f64(secs);
+    let mut runners = Runners::new(SEED, false);
+    let mut turns = Turns::default();
+    // A reindeer falls due, and a chase and penguins in the same moment,
+    // as it sets out.
+    assert!(runners.book(start, Kind::Reindeer, 1, &BAND, &mut turns));
+    assert_eq!(runners.under_way(), Some(Kind::Reindeer));
+    turns.settle(start, &facts(&runners));
+    assert!(runners.book(start, Kind::Chase, 1, &BAND, &mut turns));
+    assert!(runners.book(start, Kind::Penguins, 1, &BAND, &mut turns));
+    assert_eq!(runners.under_way(), Some(Kind::Reindeer));
+    assert!(turns.waits(Act::Penguins) && turns.waits(Act::Chase));
+    // More penguins while those wait: dropped, the first wait as they did.
+    assert!(runners.book(start, Kind::Penguins, 7, &BAND, &mut turns));
+    assert_eq!(runners.booked.len(), 2);
+    assert_eq!(
+        runners.booked[1],
+        Booked {
+            kind: Kind::Penguins,
+            seed: 1
+        }
+    );
+    // A quarter of a second at a time: one at a time, the penguins before
+    // the chase (of two that fell due together, the first in the queue's
+    // order of kinds), and each half a minute to a minute after the one
+    // before has gone.
+    let mut came = vec![(Kind::Reindeer, 0.0)];
+    let mut ended = None;
+    let mut tick = 0.0;
+    while tick < 200.0 {
+        tick += 0.25;
+        let now = after(tick);
+        let was = runners.under_way();
+        turns.tend(now, &facts(&runners));
+        runners.tend_in_turn(now, None, None, &stage(Some(BAND)), &mut turns);
+        turns.settle(now, &facts(&runners));
+        match (was, runners.under_way()) {
+            (Some(_), None) => ended = Some(tick),
+            (None, Some(kind)) => {
+                let pause = tick - ended.unwrap();
+                assert!((29.5..=60.5).contains(&pause), "{kind:?}: {pause}");
+                came.push((kind, tick));
+            }
+            (before, after) => assert_eq!(before, after),
+        }
+    }
+    let kinds: Vec<Kind> = came.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds, [Kind::Reindeer, Kind::Penguins, Kind::Chase]);
+    assert!(runners.booked.is_empty() && !runners.busy());
+}
+
+#[test]
+fn a_visit_that_waited_ten_minutes_is_dropped_and_one_with_no_room_holds_nothing_up() {
+    let start = Instant::now();
+    let after = |secs: f64| start + Duration::from_secs_f64(secs);
+    let mut runners = Runners::new(SEED, false);
+    let mut turns = Turns::default();
+    // Something is on, minute after minute: a test's steps set out a bird
+    // and the elf by turns, each as the other ends.
+    let on = |act: Act| {
+        let mut facts = Facts::default();
+        facts.on[act.index()] = true;
+        facts
+    };
+    let busy = on(Act::Elf);
+    turns.tend(start, &on(Act::Bird));
+    assert!(runners.book(start, Kind::Reindeer, 1, &BAND, &mut turns));
+    let mut tick = 0.0;
+    while tick < turns::WAITS + 5.0 {
+        tick += 1.0;
+        let on = if (tick / 5.0) as i64 % 2 == 0 {
+            on(Act::Bird)
+        } else {
+            on(Act::Elf)
+        };
+        if tick < turns::WAITS {
+            assert!(turns.waits(Act::Reindeer), "{tick}");
+        }
+        turns.tend(after(tick), &on);
+        runners.tend_in_turn(after(tick), None, None, &stage(Some(BAND)), &mut turns);
+        turns.settle(after(tick), &on);
+        assert!(!runners.busy(), "{tick}");
+    }
+    assert!(runners.booked.is_empty() && !turns.waits(Act::Reindeer));
+    // One let go into a window with no room under its sessions' windows
+    // does not come, and the queue is free again at once: no pause for
+    // what never set out.
+    let mut turns = Turns::default();
+    turns.tend(start, &busy);
+    assert!(runners.book(start, Kind::Penguins, 1, &BAND, &mut turns));
+    let low = Band { room: 0.0, ..BAND };
+    let free = after(100.0);
+    turns.tend(free, &Facts::default());
+    let rested = match turns.settle(free, &Facts::default()) {
+        Next::At(rested) => rested,
+        next => panic!("{next:?}"),
+    };
+    turns.tend(rested, &Facts::default());
+    runners.tend_in_turn(rested, None, None, &stage(Some(low)), &mut turns);
+    assert!(!runners.busy() && runners.booked.is_empty());
+    assert_eq!(turns.settle(rested, &facts(&runners)), Next::Nothing);
+    assert!(runners.book(rested, Kind::Reindeer, 1, &BAND, &mut turns));
+    assert_eq!(runners.under_way(), Some(Kind::Reindeer));
 }
 
 #[test]
 fn a_moment_that_was_missed_is_not_made_up_and_the_next_is_not_missed_for_it() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Penguins);
-    let after = visits(hour, &sleigh)
+    let after = visits(hour)
         .into_iter()
         .map(|(at, _)| at)
         .find(|moment| *moment > at)
-        .unwrap_or_else(|| visits(hour + 3600, &sleigh)[0].0 + 3600.0);
-    // The stage is never clear while it may set out: it is missed, and
-    // the next is waited for.
-    let mut runners = Runners::new(SEED, true);
-    for tenth in 0..20 {
-        let into = at + f64::from(tenth) / 10.0;
-        runners.tend(now, wall(hour, into), None, &stage(Some(BAND), false));
-        assert!(!runners.busy());
-    }
-    let (next, _) = runners.tend(now, wall(hour, at + 2.0), None, &stage(Some(BAND), true));
-    assert_eq!(
-        next,
-        Next::At(now + Duration::from_secs_f64(after - at - 2.0))
-    );
-    assert!(!runners.busy());
+        .unwrap_or_else(|| visits(hour + 3600)[0].0 + 3600.0);
     // The window was not seen at its moment: nothing asked for then, and
     // seen again later, the next.
     let mut runners = Runners::new(SEED, true);
     let unseen = Some(Grounded::Unseen);
-    let (next, _) = runners.tend(now, wall(hour, at), unseen, &stage(None, true));
+    let (next, _) = runners.tend(now, wall(hour, at), unseen, &stage(None));
     assert_eq!(next, Next::Nothing);
-    let (next, _) = runners.tend(now, wall(hour, at + 5.0), None, &stage(Some(BAND), true));
+    let (next, _) = runners.tend(now, wall(hour, at + 5.0), None, &stage(Some(BAND)));
     assert_eq!(
         next,
         Next::At(now + Duration::from_secs_f64(after - at - 5.0))
     );
+    // One that waited for its turn when the window was covered is missed
+    // too: seen again, nothing waits.
+    let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
+    let mut busy = Facts::default();
+    busy.on[Act::Plow.index()] = true;
+    turns.tend(now, &busy);
+    runners.tend_in_turn(now, wall(hour, at), None, &stage(Some(BAND)), &mut turns);
+    assert!(turns.waits(Act::Penguins) && runners.booked.len() == 1);
+    runners.tend_in_turn(now, wall(hour, at + 1.0), unseen, &stage(None), &mut turns);
+    assert!(!turns.waits(Act::Penguins) && runners.booked.is_empty());
     // No room for them at their moment: missed too.
     let mut runners = Runners::new(SEED, true);
     let low = Band { room: 0.0, ..BAND };
-    runners.tend(now, wall(hour, at), None, &stage(Some(low), true));
+    runners.tend(now, wall(hour, at), None, &stage(Some(low)));
+    assert!(!runners.busy());
+    runners.tend(now, wall(hour, at + 1.0), None, &stage(Some(BAND)));
     assert!(!runners.busy());
     // A little late (the app was busy), it still sets out.
     let mut runners = Runners::new(SEED, true);
-    let (next, _) = runners.tend(now, wall(hour, at + 1.5), None, &stage(Some(BAND), true));
+    let (next, _) = runners.tend(now, wall(hour, at + 1.5), None, &stage(Some(BAND)));
     assert!(moving(next, now), "{next:?}");
+    // Later than that, it is missed.
+    let mut runners = Runners::new(SEED, true);
+    runners.tend(now, wall(hour, at + 2.5), None, &stage(Some(BAND)));
+    assert!(!runners.busy());
 }
 
 #[test]
@@ -650,16 +586,34 @@ fn a_chase_due_while_the_dog_sleeps_is_missed_and_not_made_up() {
     let mut runners = Runners::new(SEED, true);
     let asleep = Stage {
         dog_free: false,
-        ..stage(Some(BAND), true)
+        ..stage(Some(BAND))
     };
+    let mut turns = Turns::default();
     for tenth in 0..20 {
         let into = at + f64::from(tenth) / 10.0;
-        let (_, cues) = runners.tend(now, wall(hour, into), None, &asleep);
+        let (_, cues) = runners.tend_in_turn(now, wall(hour, into), None, &asleep, &mut turns);
         assert!(cues.is_empty() && !runners.busy() && !runners.dog_out());
+        assert!(!turns.waits(Act::Chase));
     }
     // Awake a moment later: too late.
-    runners.tend(now, wall(hour, at + 2.5), None, &stage(Some(BAND), true));
+    runners.tend(now, wall(hour, at + 2.5), None, &stage(Some(BAND)));
     assert!(!runners.busy() && !runners.dog_out());
+    // One that waited for its turn while he was awake, and is let go when
+    // he has fallen asleep, does not come either.
+    let mut runners = Runners::new(SEED, false);
+    let mut turns = Turns::default();
+    let mut busy = Facts::default();
+    busy.on[Act::Bird.index()] = true;
+    turns.tend(now, &busy);
+    assert!(runners.book(now, Kind::Chase, 1, &BAND, &mut turns));
+    let later = now + Duration::from_secs(120);
+    turns.tend(later, &Facts::default());
+    turns.settle(later, &Facts::default());
+    let later = later + Duration::from_secs(61);
+    turns.tend(later, &Facts::default());
+    let (_, cues) = runners.tend_in_turn(later, None, None, &asleep, &mut turns);
+    assert!(cues.is_empty() && !runners.busy() && !runners.dog_out());
+    assert_eq!(turns.settle(later, &facts(&runners)), Next::Nothing);
     // The others come whether he sleeps or not.
     let (hour, at) = an_hour_with(Kind::Reindeer);
     let mut runners = Runners::new(SEED, true);
@@ -670,32 +624,43 @@ fn a_chase_due_while_the_dog_sleeps_is_missed_and_not_made_up() {
 #[test]
 fn a_long_stretch_of_the_clock_has_every_visit_of_its_schedule_and_no_other() {
     // Three days of the clock, looked at every half second as a window
-    // does that is drawn now and then; each visit gone through to its end.
+    // does that is drawn now and then; each visit gone through to its
+    // end, and the queue told of it as the window tells it.
     let start = Instant::now();
     let mut runners = Runners::new(SEED, true);
+    let mut turns = Turns::default();
     let mut seen = [0usize; 3];
     let hours = 72;
     let mut tick = 0.0;
-    let mut began_at = None;
+    let mut ended = None;
+    let mut waited = 0;
     while tick < f64::from(hours) * 3600.0 {
         let (hour, into) = (HOUR + (tick / 3600.0).floor() as i64 * 3600, tick % 3600.0);
         let now = start + Duration::from_secs_f64(tick);
         let was = runners.busy();
-        runners.tend(now, wall(hour, into), None, &stage(Some(BAND), true));
+        turns.tend(now, &facts(&runners));
+        runners.tend_in_turn(now, wall(hour, into), None, &stage(Some(BAND)), &mut turns);
+        turns.settle(now, &facts(&runners));
+        waited += usize::from(!runners.booked.is_empty());
         if runners.busy() && !was {
             let kind = runners.look(now).unwrap().kind;
             seen[Kind::ALL.iter().position(|k| *k == kind).unwrap()] += 1;
-            if let Some(before) = began_at {
-                assert!(tick - before >= APART, "{before} {tick}");
+            // Never two together, and never one hard on another: half a
+            // minute at the least since the last was gone.
+            if let Some(ended) = ended {
+                assert!(tick - ended >= turns::PAUSE.0 - 0.5, "{ended} {tick}");
             }
-            began_at = Some(tick);
+        }
+        if was && !runners.busy() {
+            ended = Some(tick);
         }
         tick += 0.5;
     }
     // Every one the schedule has, and so about a reindeer every forty
     // minutes (a hundred and eight in three days), penguins every
-    // fifty-two and a half (eighty-two), and a chase every other hour.
-    let scheduled = season(&sleigh, i64::from(hours));
+    // fifty-two and a half (eighty-two), and a chase every other hour:
+    // those that fell due while another crossed came after it.
+    let scheduled = season(i64::from(hours));
     let of = |kind: Kind| scheduled.iter().filter(|(_, k)| *k == kind).count();
     assert_eq!(seen, Kind::ALL.map(of), "{seen:?}");
     assert!(
@@ -703,6 +668,7 @@ fn a_long_stretch_of_the_clock_has_every_visit_of_its_schedule_and_no_other() {
         "{seen:?}"
     );
     assert!((25..=47).contains(&seen[2]), "{seen:?}");
+    assert!(waited > 0, "none ever had to wait");
 }
 
 #[test]
@@ -712,18 +678,18 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
         let mut runners = Runners::new(SEED, true);
         for sec in 0..24 * 3600 {
             let wall = wall(HOUR + sec / 3600 * 3600, (sec % 3600) as f64);
-            let (next, cues) = runners.tend(now, wall, Some(grounded), &stage(None, true));
+            let (next, cues) = runners.tend(now, wall, Some(grounded), &stage(None));
             assert_eq!(next, Next::Nothing);
             assert!(cues.is_empty() && !runners.busy());
         }
         // One under way is over at once (and the dog back at once too).
         runners.start(now, Kind::Chase, 1, &BAND, None);
-        let (next, cues) = runners.tend(now, wall(HOUR, 10.0), Some(grounded), &stage(None, true));
+        let (next, cues) = runners.tend(now, wall(HOUR, 10.0), Some(grounded), &stage(None));
         assert_eq!(next, Next::Nothing);
         assert_eq!(cues, [Cue::Home]);
         assert!(!runners.busy() && runners.look(now).is_none() && !runners.dog_out());
         assert_eq!(
-            runners.describe(now, wall(HOUR, 10.0), Some(grounded), 2.0, None, &sleigh),
+            runners.describe(now, wall(HOUR, 10.0), Some(grounded), 2.0, None),
             format!("runner: none: {}", grounded.why())
         );
     }
@@ -731,8 +697,8 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
     let mut runners = Runners::new(SEED, false);
     for hours in 0..48 {
         let hour = HOUR + hours * 3600;
-        for (at, _) in visits(hour, &sleigh) {
-            let (next, _) = runners.tend(now, wall(hour, at), None, &stage(Some(BAND), true));
+        for (at, _) in visits(hour) {
+            let (next, _) = runners.tend(now, wall(hour, at), None, &stage(Some(BAND)));
             assert_eq!(next, Next::Nothing);
             assert!(!runners.busy());
         }
@@ -743,7 +709,7 @@ fn nothing_comes_out_of_season_or_with_the_snow_off_or_in_a_window_not_seen() {
 fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_way() {
     let start = Instant::now();
     let (hour, at) = an_hour_with(Kind::Reindeer);
-    let band = stage(Some(BAND), true);
+    let band = stage(Some(BAND));
     let going = |runners: &mut Runners| {
         let (next, _) = runners.tend(start, wall(hour, at), None, &band);
         assert!(moving(next, start));
@@ -756,7 +722,7 @@ fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_wa
     going(&mut runners);
     let then = start + secs(1.0);
     let unseen = Some(Grounded::Unseen);
-    runners.tend(then, wall(hour, at + 1.0), unseen, &stage(None, true));
+    runners.tend(then, wall(hour, at + 1.0), unseen, &stage(None));
     assert!(!runners.busy());
     runners.tend(then, wall(hour, at + 1.2), None, &band);
     assert!(!runners.busy());
@@ -778,15 +744,19 @@ fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_wa
         viewport: (2000, 1600),
         ..BAND
     };
-    let other = stage(Some(other), true);
+    let other = stage(Some(other));
     runners.tend(start + secs(0.9), wall(hour, at + 0.9), None, &other);
     assert!(!runners.busy());
-    // The sleigh sets out while it is under way (the stage is not clear):
-    // it carries on.
+    // Whatever else is on meanwhile (they take turns, so only a test's
+    // step brings that about), it carries on.
     let mut runners = Runners::new(SEED, true);
     going(&mut runners);
-    let taken = stage(Some(BAND), false);
-    runners.tend(start + secs(0.9), wall(hour, at + 0.9), None, &taken);
+    let mut turns = Turns::default();
+    let mut sleigh = Facts::default();
+    sleigh.on[Act::Sleigh.index()] = true;
+    turns.tend(start, &sleigh);
+    let later = start + secs(0.9);
+    runners.tend_in_turn(later, wall(hour, at + 0.9), None, &band, &mut turns);
     assert!(runners.busy());
     // One kept for a picture stays, but not in a window that cannot show
     // it.
@@ -795,7 +765,7 @@ fn a_visit_is_over_once_the_window_is_not_seen_and_never_carries_on_from_half_wa
     let (next, _) = runners.tend(start + secs(60.0), None, None, &band);
     assert_eq!(next, Next::Nothing);
     assert!(runners.look(start + secs(60.0)).is_some());
-    runners.tend(start + secs(61.0), None, unseen, &stage(None, true));
+    runners.tend(start + secs(61.0), None, unseen, &stage(None));
     assert!(runners.look(start + secs(61.0)).is_none());
 }
 
@@ -811,7 +781,7 @@ fn a_standing_figure_is_not_thought_to_have_stalled_when_its_wake_up_comes_late(
             let lasts = runners.visit.as_ref().unwrap().plan.lasts();
             let mut now = start;
             while runners.busy() {
-                let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+                let (next, _) = runners.tend(now, None, None, &stage(Some(BAND)));
                 let Next::At(at) = next else {
                     break;
                 };
@@ -828,10 +798,10 @@ fn a_standing_figure_is_not_thought_to_have_stalled_when_its_wake_up_comes_late(
     let start = Instant::now();
     let mut runners = Runners::new(SEED, false);
     runners.start(start, Kind::Reindeer, 1, &BAND, None);
-    let (Next::At(at), _) = runners.tend(start, None, None, &stage(Some(BAND), true)) else {
+    let (Next::At(at), _) = runners.tend(start, None, None, &stage(Some(BAND))) else {
         panic!()
     };
-    runners.tend(at + secs(1.1), None, None, &stage(Some(BAND), true));
+    runners.tend(at + secs(1.1), None, None, &stage(Some(BAND)));
     assert!(!runners.busy());
 }
 
@@ -845,7 +815,7 @@ fn a_visit_asks_for_a_frame_only_when_something_in_it_looks_different() {
         let mut now = start;
         let mut frames = 0;
         loop {
-            let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+            let (next, _) = runners.tend(now, None, None, &stage(Some(BAND)));
             let Next::At(at) = next else {
                 break;
             };
@@ -863,7 +833,7 @@ fn a_visit_asks_for_a_frame_only_when_something_in_it_looks_different() {
         let rate = frames as f32 / lasts;
         assert!(rate <= 61.0, "{kind:?}: {rate}");
         assert!(!runners.busy());
-        let (next, _) = runners.tend(now, None, None, &stage(Some(BAND), true));
+        let (next, _) = runners.tend(now, None, None, &stage(Some(BAND)));
         assert_eq!(next, Next::Nothing);
     }
 }
@@ -948,7 +918,7 @@ fn however_wide_the_window_no_visit_is_longer_than_its_kind_allows() {
                 ] {
                     let lasts = Plan::new(kind, seed, &band).unwrap().lasts();
                     assert!(lasts <= most + 0.001, "{kind:?} {points} {lasts}");
-                    assert!(f64::from(lasts) <= LONGEST);
+                    assert!(f64::from(lasts) <= kind.longest() + 0.001);
                 }
             }
         }
@@ -1051,7 +1021,7 @@ fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
         runners.start(start, kind, seed, &BAND, None);
         let mut now = start;
         while now < start + secs(since + 0.2) {
-            let (Next::At(at), _) = runners.tend(now, None, None, &stage(Some(BAND), true)) else {
+            let (Next::At(at), _) = runners.tend(now, None, None, &stage(Some(BAND))) else {
                 panic!()
             };
             now = at;
@@ -1070,7 +1040,7 @@ fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
             tag: Some((stopped.x + 2.0 * p, stopped.x + 20.0 * p)),
             ..BAND
         };
-        let (next, _) = runners.tend(now, None, None, &stage(Some(moved), true));
+        let (next, _) = runners.tend(now, None, None, &stage(Some(moved)));
         assert!(moving(next, now), "{kind:?} {next:?}");
         let later = now + secs(0.3);
         let look = runners.look(later).unwrap();
@@ -1093,13 +1063,18 @@ fn the_penguins_never_overlap_and_are_gone_in_a_few_seconds_and_one_may_stand_up
     for seed in 0..300 {
         let plan = Plan::new(Kind::Penguins, seed, &BAND).unwrap();
         counts[plan.sliders.len()] += 1;
-        assert!(plan.lasts() < 9.0, "{seed}: {}", plan.lasts());
+        assert!(plan.lasts() < 9.5, "{seed}: {}", plan.lasts());
         // Slightly different speeds, the later never the faster.
         let speeds: Vec<f32> = plan.sliders.iter().map(|s| s.speed).collect();
         assert!(
             speeds.windows(2).all(|pair| pair[1] < pair[0]),
             "{speeds:?}"
         );
+        // The first slides at 270 to 342 points a second (a tenth slower
+        // than the 300 to 380 it once did), and in a window this wide no
+        // faster for its width.
+        let first = speeds[0] / BAND.scale;
+        assert!((270.0..=342.0).contains(&first), "{first}");
         let p = plan.pixel as f32;
         let wide = art::PENGUIN.width as f32 * p;
         let mut standing = false;
@@ -1210,14 +1185,14 @@ fn the_dog_never_catches_the_gingerbread_man_and_is_out_until_both_are_gone() {
     let mut runners = Runners::new(SEED, false);
     runners.start(start, Kind::Chase, 3, &BAND, None);
     let lasts = runners.visit.as_ref().unwrap().plan.lasts();
-    let (_, cues) = runners.tend(start, None, None, &stage(Some(BAND), true));
+    let (_, cues) = runners.tend(start, None, None, &stage(Some(BAND)));
     assert_eq!(cues, [Cue::Off]);
     assert!(runners.dog_out());
     let mut now = start;
     let mut all = Vec::new();
     while runners.busy() {
         now += Duration::from_millis(16);
-        let (_, cues) = runners.tend(now, None, None, &stage(Some(BAND), true));
+        let (_, cues) = runners.tend(now, None, None, &stage(Some(BAND)));
         all.extend(cues);
     }
     assert_eq!(all, [Cue::Chase, Cue::Back]);
@@ -1231,22 +1206,22 @@ fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
         let start = Instant::now();
         let mut runners = Runners::new(SEED, false);
         runners.start(start, Kind::Chase, 3, &BAND, None);
-        runners.tend(start, None, None, &stage(Some(BAND), true));
+        runners.tend(start, None, None, &stage(Some(BAND)));
         let now = start + secs(2.0);
-        runners.tend(start + secs(1.5), None, None, &stage(Some(BAND), true));
+        runners.tend(start + secs(1.5), None, None, &stage(Some(BAND)));
         let (next, cues) = match cut {
             "off" => {
                 runners.off(now);
-                runners.tend(now, None, None, &stage(Some(BAND), true))
+                runners.tend(now, None, None, &stage(Some(BAND)))
             }
             "resize" => {
                 let other = Band {
                     viewport: (2000, 1600),
                     ..BAND
                 };
-                runners.tend(now, None, None, &stage(Some(other), true))
+                runners.tend(now, None, None, &stage(Some(other)))
             }
-            _ => runners.tend(now + secs(3.0), None, None, &stage(Some(BAND), true)),
+            _ => runners.tend(now + secs(3.0), None, None, &stage(Some(BAND))),
         };
         let now = if cut == "stall" { now + secs(3.0) } else { now };
         // Nothing crosses any more, but his place is still empty.
@@ -1255,13 +1230,13 @@ fn a_chase_cut_short_has_the_dog_back_a_moment_later_and_never_at_once() {
         assert!(cues.is_empty(), "{cut}: {cues:?}");
         let back = now + secs(RETURN);
         assert_eq!(next, Next::At(back), "{cut}");
-        assert!(runners.wanted(None, &sleigh));
+        assert!(runners.wanted(None));
         // Then he is back, once.
-        let (next, cues) = runners.tend(back, None, None, &stage(Some(BAND), true));
+        let (next, cues) = runners.tend(back, None, None, &stage(Some(BAND)));
         assert_eq!(cues, [Cue::Home], "{cut}");
         assert_eq!(next, Next::Nothing);
         assert!(!runners.dog_out());
-        let (_, cues) = runners.tend(back + secs(1.0), None, None, &stage(Some(BAND), true));
+        let (_, cues) = runners.tend(back + secs(1.0), None, None, &stage(Some(BAND)));
         assert!(cues.is_empty());
     }
 }
@@ -1588,12 +1563,12 @@ fn a_visit_asked_for_so_many_seconds_from_now_is_the_next_and_comes_then() {
         for secs in [0.0, 1.0, 30.0, 200.0, 600.0] {
             let mut runners = Runners::new(SEED, false);
             let wall = Wall { hour, into: 1234.5 };
-            runners.due_in(wall, secs, &sleigh);
-            let (wait, kind) = runners.next(Some(wall), &sleigh).unwrap();
+            runners.due_in(wall, secs);
+            let (wait, kind) = runners.next(Some(wall)).unwrap();
             assert!((wait - secs).abs() < 1e-6, "{hour} {secs}: {wait}");
             // Nothing comes before it.
             let mut runners2 = Runners::new(SEED, false);
-            runners2.due_in(wall, secs, &sleigh);
+            runners2.due_in(wall, secs);
             let at = |into: f64| {
                 let into = wall.into + into;
                 Some(Wall {
@@ -1602,10 +1577,10 @@ fn a_visit_asked_for_so_many_seconds_from_now_is_the_next_and_comes_then() {
                 })
             };
             for tenth in 0..(secs * 10.0) as i64 {
-                runners2.tend(now, at(tenth as f64 / 10.0), None, &stage(Some(BAND), true));
+                runners2.tend(now, at(tenth as f64 / 10.0), None, &stage(Some(BAND)));
                 assert!(!runners2.busy(), "{hour} {secs} {tenth}");
             }
-            runners2.tend(now, at(secs), None, &stage(Some(BAND), true));
+            runners2.tend(now, at(secs), None, &stage(Some(BAND)));
             assert_eq!(runners2.look(now).map(|look| look.kind), Some(kind));
         }
     }
@@ -1616,9 +1591,8 @@ fn it_says_what_is_crossing_or_when_the_next_is_due() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Reindeer);
     let mut runners = Runners::new(SEED, true);
-    let says = |runners: &Runners, into: f64| {
-        runners.describe(now, wall(hour, into), None, 2.0, None, &sleigh)
-    };
+    let says =
+        |runners: &Runners, into: f64| runners.describe(now, wall(hour, into), None, 2.0, None);
     assert_eq!(
         says(&runners, at - 90.0),
         "runner: none, next reindeer in 90s"
@@ -1636,10 +1610,10 @@ fn it_says_what_is_crossing_or_when_the_next_is_due() {
     assert_eq!(says(&offscreen, at), "runner: none, none by the clock");
     // Due so many seconds from now, it is.
     let mut runners = Runners::new(SEED, false);
-    runners.due_in(Wall { hour, into: 100.0 }, 30.0, &sleigh);
-    let (wait, _) = runners.next(wall(hour, 100.0), &sleigh).unwrap();
+    runners.due_in(Wall { hour, into: 100.0 }, 30.0);
+    let (wait, _) = runners.next(wall(hour, 100.0)).unwrap();
     assert!((wait - 30.0).abs() < 1e-6, "{wait}");
-    let (next, _) = runners.tend(now, wall(hour, 130.0), None, &stage(Some(BAND), true));
+    let (next, _) = runners.tend(now, wall(hour, 130.0), None, &stage(Some(BAND)));
     assert!(moving(next, now), "{next:?}");
 }
 
@@ -1648,16 +1622,16 @@ fn the_window_is_looked_over_for_them_only_while_one_is_under_way_or_due() {
     let now = Instant::now();
     let (hour, at) = an_hour_with(Kind::Chase);
     let mut runners = Runners::new(SEED, true);
-    assert!(!runners.wanted(wall(hour, at - 10.0), &sleigh));
-    assert!(runners.wanted(wall(hour, at), &sleigh));
-    assert!(runners.wanted(wall(hour, at + 1.9), &sleigh));
-    assert!(!runners.wanted(wall(hour, at + 2.0), &sleigh));
-    assert!(!runners.wanted(None, &sleigh));
+    assert!(!runners.wanted(wall(hour, at - 10.0)));
+    assert!(runners.wanted(wall(hour, at)));
+    assert!(runners.wanted(wall(hour, at + 1.9)));
+    assert!(!runners.wanted(wall(hour, at + 2.0)));
+    assert!(!runners.wanted(None));
     // Offscreen, none by the clock: only one under way.
     let mut offscreen = Runners::new(SEED, false);
-    assert!(!offscreen.wanted(wall(hour, at), &sleigh));
+    assert!(!offscreen.wanted(wall(hour, at)));
     offscreen.start(now, Kind::Penguins, 1, &BAND, None);
-    assert!(offscreen.wanted(None, &sleigh));
-    runners.tend(now, wall(hour, at), None, &stage(Some(BAND), true));
-    assert!(runners.wanted(None, &sleigh) && runners.dog_out());
+    assert!(offscreen.wanted(None));
+    runners.tend(now, wall(hour, at), None, &stage(Some(BAND)));
+    assert!(runners.wanted(None) && runners.dog_out());
 }

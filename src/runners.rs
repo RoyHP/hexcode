@@ -22,28 +22,19 @@
 //! pixel at a time and not on every lump, so that it glides rather than
 //! trembles.
 //!
-//! When each comes is worked out from a seed, the clock and the sleigh's
-//! flights, and nothing else. The reindeer comes every 30 to 50 minutes,
-//! a chance time each time, so about every forty; the penguins every 45
-//! to 60, so about every fifty-two and a half; each kind by a chain of
-//! its own, at no fixed minute of the hour, and never in step with the
-//! other for long. One hour in two has a chase. Each keeps five minutes
-//! from the others and from the sleigh where there is room for that, and
-//! less where there is not (on Christmas Eve the sleigh flies every five
-//! minutes), but never so near a flight that the two could meet: a
-//! reindeer or penguins due too near is moved (half an hour at the most,
-//! a few minutes on the whole) to where its times from the one before
-//! and to the next are spoilt the least. So now and then the time from
-//! one to the next is outside its kind's: by a few minutes, rarely by as
-//! much as a quarter of an hour (the penguins, kept clear of the
-//! reindeer as well, more often than the reindeer), and never by more
-//! than the two were moved. Where the sleigh leaves no room at all, none comes. A
-//! moment the window was not there for, or that came while something
-//! else was crossing it, has no visit: none is made up later (the next
-//! comes at its own time), and one cut short (the window covered, the
-//! Mac put to sleep) is over.
-//! A visit already under way when the sleigh sets out (only an app that
-//! stood still, or a test, can bring that about) carries on and finishes.
+//! When each falls due is worked out from a seed and the clock, and
+//! nothing else. The reindeer every 30 to 50 minutes, a chance time each
+//! time, so about every forty; the penguins every 45 to 60, so about
+//! every fifty-two and a half; each kind by a chain of its own, at no
+//! fixed minute of the hour, and never in step with the other for long.
+//! One hour in two has a chase, anywhere in it. None of them knows of the
+//! others, or of the sleigh: what falls due sets out when it is its turn
+//! (see `turns`), at once if nothing else is on, and otherwise half a
+//! minute to a minute after what was on has ended. So the time from one
+//! reindeer to the next is its chain's, give or take what one of the two
+//! waited. A moment the window was not there for has no visit: none is
+//! made up later (the next comes at its own time), and one cut short (the
+//! window covered, the Mac put to sleep) is over.
 //!
 //! Everything about a visit, once it has set out, is worked out from its
 //! seed and how long ago it set out: where each figure is, which frame it
@@ -56,46 +47,23 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::perch;
-use crate::santa::{self, Grounded, Next, Wall};
+use crate::santa::{Grounded, Next, Wall};
+use crate::turns::{Act, Turns, Word};
 
 use art::Sprite;
 
 /// What the visits of the app are worked out from. It is the same every
 /// time the app is opened, as the sleigh's is.
 pub const SEED: u64 = 0x91e5_70a1_dee2_0b3c;
-/// How far apart two visits are, and a visit and a flight of the sleigh,
-/// where there is room for that, in seconds.
-const APART: f64 = 300.0;
-/// How far apart two visits of an hour are at the least, where the
-/// sleigh leaves too little room for `APART`.
-const OWN_LEAST: f64 = 120.0;
-/// The longest a visit lasts, in seconds, whatever the window.
-pub const LONGEST: f64 = 20.0;
-/// How far a visit sets out from a flight of the sleigh at the least: the
-/// time the sleigh takes to cross, the longest a visit lasts, and a few
-/// seconds more, so that the two can never meet.
-const LEAST: f64 = santa::CROSSING.as_secs_f64() + LONGEST + 5.0;
-/// How much of the time between two flights is left to set out in, at
-/// the least, before the visits keep less than `APART` from them.
-const ROOM: f64 = 60.0;
-/// How far from either end of the hour a chase sets out: so that it is
-/// clear of the chases of the hours either side.
+/// How far from either end of the hour a chase falls due: so that it is
+/// some minutes from the chases of the hours either side.
 const EDGE: f64 = 150.0;
 /// How many hours on the clock is looked through for the next visit.
 const AHEAD: i64 = 48;
 /// How many hours in each one have a chase.
 const CHASES: f64 = 0.5;
-/// How far a visit of a chain is moved at the most. With no room for it
-/// so near its moment it has no visit, which only a sleigh out every few
-/// seconds brings about.
-const FURTHEST: f64 = 1800.0;
-/// What a visit of a chain may have to keep clear of: what is so near it
-/// that a place it could be moved to is too near that.
-const NEAR: f64 = FURTHEST + APART + 1.0;
-/// How late a visit may set out, in seconds. A moment the app was not
-/// awake for, or that came while something else crossed the window, is
-/// missed.
+/// How late a visit may fall due, in seconds. A moment the app was not
+/// awake for is missed.
 const LATE: f64 = 2.0;
 /// How much later than it asked to be looked at a visit may be looked
 /// at, in seconds, and how far the clock on the wall may go another way
@@ -164,14 +132,17 @@ const FLICK: usize = 6;
 /// little slower than the one before, so that none ever comes up behind
 /// another; and how long after the one before each sets out, in seconds.
 /// In a wide window all go faster, so that it is all over in no more than
-/// `PENGUINS_FOR` seconds.
-const SLIDE: (f32, f32) = (300.0, 380.0);
+/// `PENGUINS_FOR` seconds. (They are in no great hurry: a tenth slower
+/// than they once were, in a wide window as in any.)
+const SLIDE: (f32, f32) = (270.0, 342.0);
 const SLOWER: (f32, f32) = (0.88, 0.97);
 const BEHIND: (f32, f32) = (0.3, 0.55);
-const PENGUINS_FOR: f32 = 12.0;
-/// How long each frame of a slide, and of the snow it throws up, is shown.
-const WOBBLE_MS: f32 = 100.0;
-const SPRAY_MS: f32 = 80.0;
+const PENGUINS_FOR: f32 = 13.3;
+/// How long each frame of a slide, and of the snow it throws up, is shown:
+/// as much longer as they slide slower, so that they wobble as often on
+/// their way as they did.
+const WOBBLE_MS: f32 = 111.0;
+const SPRAY_MS: f32 = 89.0;
 /// How likely the last of them is to stand up on the way, and where, as a
 /// share of the way across: about the middle.
 const STANDS: f64 = 0.6;
@@ -233,6 +204,16 @@ impl Kind {
 
     pub fn named(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    /// The longest a visit of the kind lasts, in seconds, whatever the
+    /// window.
+    pub fn longest(self) -> f64 {
+        f64::from(match self {
+            Kind::Reindeer => REINDEER_FOR,
+            Kind::Penguins => PENGUINS_FOR,
+            Kind::Chase => CHASE_FOR,
+        })
     }
 
     /// How many of its pixels high the tallest of its figures is.
@@ -319,74 +300,6 @@ fn chance(seed: u64, hour: i64, salt: u64) -> f64 {
 
 // ---- when they come ---------------------------------------------------
 
-/// How far a visit keeps from a flight of the sleigh on the side where the
-/// next (or last) flight is so many seconds away: `APART` where there is
-/// room for that and `ROOM` to set out in between, otherwise half of what
-/// there is, but never less than `LEAST`.
-fn margin(gap: f64) -> f64 {
-    ((gap - ROOM) / 2.0).clamp(LEAST, APART)
-}
-
-/// The stretches of `from..to` left once each of `shut` is taken out.
-fn left_open(from: f64, to: f64, mut shut: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    shut.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut open = Vec::new();
-    let mut at = from;
-    for (start, end) in shut {
-        if start > at {
-            open.push((at, start.min(to)));
-        }
-        at = at.max(end);
-    }
-    if to > at {
-        open.push((at, to));
-    }
-    open.retain(|(start, end)| end > start);
-    open
-}
-
-/// The times in an hour a chase may set out at, as stretches from and to
-/// (seconds from the hour's start): within its `EDGE`s and clear of each
-/// flight of the sleigh by `APART`, or (`closer`) by its margins.
-/// `flights` are in seconds from the hour's start, in order, with those
-/// of the hours either side, as `perch::flights_near` gives them.
-fn open_times(flights: &[f64], closer: bool) -> Vec<(f64, f64)> {
-    let shut = flights
-        .iter()
-        .enumerate()
-        .map(|(index, at)| {
-            let before = index
-                .checked_sub(1)
-                .map_or(f64::INFINITY, |last| at - flights[last]);
-            let after = flights
-                .get(index + 1)
-                .map_or(f64::INFINITY, |next| next - at);
-            if closer {
-                (at - margin(before), at + margin(after))
-            } else {
-                (at - APART, at + APART)
-            }
-        })
-        .collect();
-    left_open(EDGE, 3600.0 - EDGE, shut)
-}
-
-/// Somewhere in `open`, `chance` being how far through all of it.
-fn somewhere(open: &[(f64, f64)], chance: f64) -> Option<f64> {
-    let all: f64 = open.iter().map(|(start, end)| end - start).sum();
-    if all <= 0.0 {
-        return None;
-    }
-    let mut left = chance.clamp(0.0, 1.0) * all;
-    for (start, end) in open {
-        if left < end - start {
-            return Some(start + left);
-        }
-        left -= end - start;
-    }
-    open.last().map(|(_, end)| *end)
-}
-
 // The reindeer and the penguins each come by a chain of their own: from
 // one visit of the kind to the next is a chance time between the two of
 // the chain's `every`, any as likely as another (30 to 50 minutes for the
@@ -408,14 +321,9 @@ fn somewhere(open: &[(f64, f64)], chance: f64) -> Option<f64> {
 // each run's times then are as chance would have them had it been
 // walked, and the runs' lengths were chosen to be as they would be.
 //
-// Then each visit is placed where it keeps clear of the sleigh, as near
-// its moment as that lets it be and, where it can, one of its chain's
-// times after the visit before as that came (`placed`): the reindeer
-// first, the penguins clear of them as well, and the chase, which is an
-// hour's own, anywhere in its hour that is clear of all of them. A run's
-// visits are placed in order, each after the one before, so all of a
-// run is placed together; what an hour's visits lean on is in its
-// `Span`.
+// A visit falls due at its chain's moment, wherever that is: nothing
+// here keeps it clear of anything. What is on when it falls due is the
+// queue's to see to (`turns`).
 
 /// A kind that comes by a chain, and its chain.
 #[derive(Clone, Copy, Debug)]
@@ -575,8 +483,7 @@ fn run_moments(seed: u64, chain: Chain, run: i64) -> Vec<f64> {
 }
 
 /// A chain's moments from `from` to `to` (seconds since 1970), as chance
-/// has them, before any is placed clear of anything.
-#[cfg(test)]
+/// has them.
 fn chain_moments(seed: u64, chain: Chain, from: f64, to: f64) -> Vec<f64> {
     (run_of(seed, chain, from)..=run_of(seed, chain, to))
         .flat_map(|run| run_moments(seed, chain, run))
@@ -584,302 +491,34 @@ fn chain_moments(seed: u64, chain: Chain, from: f64, to: f64) -> Vec<f64> {
         .collect()
 }
 
-/// The stretches of time a flight of the sleigh keeps a visit out of,
-/// each flight's by `APART` either side, or (`closer`) by its margins.
-/// `flights` are when it sets out, in order, all on one time line.
-fn kept_from(flights: &[f64], closer: bool) -> Vec<(f64, f64)> {
-    flights
-        .iter()
-        .enumerate()
-        .map(|(index, at)| {
-            if !closer {
-                return (at - APART, at + APART);
-            }
-            let before = index
-                .checked_sub(1)
-                .map_or(f64::INFINITY, |last| at - flights[last]);
-            let after = flights
-                .get(index + 1)
-                .map_or(f64::INFINITY, |next| next - at);
-            (at - margin(before), at + margin(after))
-        })
-        .collect()
-}
-
-/// How far a time from one visit to the next is outside `every`, in
-/// seconds: none if it is inside.
-fn outside(every: (f64, f64), time: f64) -> f64 {
-    (every.0 - time).max(time - every.1).max(0.0)
-}
-
-/// Where a visit of a chain due at `at` comes, given when the visit before
-/// it came (`last`, not a number if there is none) and when the next is due
-/// (`next`): somewhere within `FURTHEST` of `at` that is free, and of those
-/// the one where the worse of its two times, from the visit before and to
-/// the next, is least outside the chain's `every`; the nearest to `at` (the
-/// earlier, of two as near) where more than one does as well as that. So a
-/// visit that is free and keeps both times comes at its moment, and one
-/// moved is moved as little as keeps them, or else where the two are spoilt
-/// the least and evenly: never, to keep one, where the other is spoilt the
-/// more.
-///
-/// Free is `APART` from the sleigh's flights (`shut.far`, see `kept_from`)
-/// and from the visits it gives way to (`shut.others`). Where nothing is
-/// free so near, the same keeping from the sleigh only the margins its
-/// flights leave (`shut.near`): first `APART` from the others, then
-/// `OWN_LEAST`. None, if there is no room for it even then.
-fn placed(at: f64, shut: &Shut, every: (f64, f64), (last, next): (f64, f64)) -> Option<f64> {
-    let worse = |moment: f64| {
-        let before = if last.is_nan() {
-            0.0
-        } else {
-            outside(every, moment - last)
-        };
-        before.max(outside(every, next - moment))
-    };
-    // (How spoilt the times are goes down and then up again as a visit is
-    // moved later, so the best place is where it stops going down, where
-    // it starts going up again, halfway between the two visits, a moment
-    // as near as it may be moved, or an end of what is shut.)
-    let wanted = [
-        at,
-        at - FURTHEST,
-        at + FURTHEST,
-        last + every.0,
-        last + every.1,
-        next - every.1,
-        next - every.0,
-        (last + next) / 2.0,
-    ];
-    let (far, near) = (shut.far, shut.near);
-    [(far, APART), (near, APART), (near, OWN_LEAST)]
-        .into_iter()
-        .find_map(|(flights, apart)| {
-            let others = shut
-                .others
-                .iter()
-                .map(|other| (other - apart, other + apart));
-            let joined = joined(flights.iter().copied().chain(others).collect());
-            let free = |moment: &f64| {
-                (moment - at).abs() <= FURTHEST
-                    && !joined.iter().any(|(from, to)| from < moment && moment < to)
-            };
-            wanted
-                .iter()
-                .copied()
-                .filter(|moment| !moment.is_nan())
-                .chain(joined.iter().flat_map(|(from, to)| [*from, *to]))
-                .filter(free)
-                .min_by(|a, b| {
-                    // (Within a hundredth of a second is as well.)
-                    let (a_worse, b_worse) = (worse(*a), worse(*b));
-                    let as_well = (a_worse - b_worse).abs() < 0.01;
-                    (if as_well {
-                        std::cmp::Ordering::Equal
-                    } else {
-                        a_worse.total_cmp(&b_worse)
-                    })
-                    .then((a - at).abs().total_cmp(&(b - at).abs()))
-                    .then(a.total_cmp(b))
-                })
-        })
-}
-
-/// Stretches of time, in order, any that meet made one.
-fn joined(mut shut: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
-    shut.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut joined: Vec<(f64, f64)> = Vec::new();
-    for (from, to) in shut {
-        match joined.last_mut() {
-            Some(last) if from < last.1 => last.1 = last.1.max(to),
-            _ => joined.push((from, to)),
-        }
-    }
-    joined
-}
-
-/// What a visit of a chain keeps clear of: the sleigh's flights, by
-/// `APART` (`far`) and by their margins (`near`), each in order, and the
-/// visits it gives way to (`others`), in order.
-struct Shut<'a> {
-    far: &'a [(f64, f64)],
-    near: &'a [(f64, f64)],
-    others: &'a [f64],
-}
-
-impl Shut<'_> {
-    /// Where the visits of a chain's `run`th run come, earliest first
-    /// (see `placed`), each worked out after the one before it, as that
-    /// came. (The first of a run goes by the last moment of the run
-    /// before, as chance had it.)
-    fn run(&self, seed: u64, chain: Chain, run: i64) -> Vec<f64> {
-        let moments = run_moments(seed, chain, run);
-        let ends = run_begins(seed, chain, run + 1);
-        let before = run_moments(seed, chain, run - 1);
-        let mut last = before.last().copied().unwrap_or(f64::NAN);
-        let mut found_all = Vec::with_capacity(moments.len());
-        for (index, at) in moments.iter().enumerate() {
-            let next = moments.get(index + 1).copied().unwrap_or(ends);
-            let found = placed(*at, &self.near_to(*at), chain.every, (last, next));
-            found_all.extend(found);
-            last = found.unwrap_or(*at);
-        }
-        found_all
-    }
-
-    /// Only what is within `NEAR` of a moment.
-    fn near_to(&self, at: f64) -> Shut<'_> {
-        // (Each stretch kept from a flight begins no more than `APART`
-        // before it, and they are in the order of their flights.)
-        let kept = |shut: &'_ [(f64, f64)]| {
-            let first = shut.partition_point(|(from, _)| *from < at - NEAR - 2.0 * APART);
-            let last = shut.partition_point(|(from, _)| *from < at + NEAR);
-            first..last.max(first)
-        };
-        let first = self.others.partition_point(|other| *other < at - NEAR);
-        let last = self.others.partition_point(|other| *other < at + NEAR);
-        Shut {
-            far: &self.far[kept(self.far)],
-            near: &self.near[kept(self.near)],
-            others: &self.others[first..last.max(first)],
-        }
-    }
-}
-
-/// From when to when a chain's runs from `first` to `last` take, and
-/// what is within `NEAR` of that.
-fn reached(seed: u64, chain: Chain, (first, last): (i64, i64)) -> (f64, f64) {
-    (
-        run_begins(seed, chain, first) - NEAR,
-        run_begins(seed, chain, last + 1) + NEAR,
-    )
-}
-
-/// Where the visits come of a chain's runs from `first` to `last`, in
-/// order, keeping clear of `shut`.
-fn chain_placed(seed: u64, chain: Chain, (first, last): (i64, i64), shut: &Shut) -> Vec<f64> {
-    (first..=last)
-        .flat_map(|run| shut.run(seed, chain, run))
-        .collect()
-}
-
-/// What an hour's visits are worked out from: the runs of the penguins'
-/// chain that may have a visit in it, or near enough to keep a chase
-/// from it (one is moved by `FURTHEST` at the most); the runs of the
-/// reindeer's chain that may have a visit any of those gives way to; and
-/// from when to when the sleigh's flights are all that any of those
-/// keeps clear of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Span {
-    penguins: (i64, i64),
-    reindeer: (i64, i64),
-    flights: (f64, f64),
-}
-
-impl Span {
-    fn of(seed: u64, hour: i64) -> Span {
-        let [reindeer, penguin] = CHAINS;
-        let start = hour as f64;
-        let runs = |chain, (from, to): (f64, f64)| {
-            (
-                run_of(seed, chain, from - FURTHEST),
-                run_of(seed, chain, to + FURTHEST),
-            )
-        };
-        let penguins = runs(penguin, (start - APART, start + 3600.0 + APART));
-        let reindeer_runs = runs(reindeer, reached(seed, penguin, penguins));
-        Span {
-            penguins,
-            reindeer: reindeer_runs,
-            flights: reached(seed, reindeer, reindeer_runs),
-        }
-    }
-}
-
-/// When the sleigh sets out from `from` to `to` (in seconds since 1970)
-/// and in the hours of the clock either side of that, in order, by the
-/// hours of the clock that `hour` is one of. (Each flight's margins lean
-/// on the flights before and after it.) `flights` gives an hour's own, in
-/// seconds from its start.
-fn sky(hour: i64, (from, to): (f64, f64), flights: &dyn Fn(i64) -> Vec<f64>) -> Vec<f64> {
-    let hours = |at: f64| ((at - hour as f64) / 3600.0).floor() as i64;
-    let mut sky: Vec<f64> = (hours(from) - 1..=hours(to) + 1)
-        .flat_map(|hours| {
-            let start = hour + hours * 3600;
-            flights(start).into_iter().map(move |at| start as f64 + at)
-        })
-        .collect();
-    sky.sort_by(f64::total_cmp);
-    sky
-}
-
-/// The visits of an hour (`hour`, when it began, in seconds since 1970),
-/// given its `Span` and when the sleigh sets out in that (`sky`): when
-/// each comes, in seconds from the hour's start, earliest first, and what
-/// it is.
-///
-/// A reindeer or penguins come where their chain has them (see
-/// `CHAINS`), moved where that is too near the sleigh as `placed` has
-/// it; the penguins give way to the reindeer as well. One hour in two
-/// has a chase, anywhere in the hour (within its `EDGE`s) that keeps
-/// `APART` from the sleigh and from the others where the hour has room
-/// for that, and otherwise closer, as close as `margin` and `OWN_LEAST`
-/// let it be; with no room left, none. The same whenever it is asked for.
-fn visits_of(seed: u64, hour: i64, span: Span, sky: &[f64]) -> Vec<(f64, Kind)> {
+/// The visits of an hour (`hour`, when it began, in seconds since 1970):
+/// when each falls due, in seconds from the hour's start, earliest first,
+/// and what it is. A reindeer or penguins where their chain has them (see
+/// `CHAINS`); and one hour in two has a chase, anywhere in the hour within
+/// its `EDGE`s. The same whenever it is asked for, and cheap to ask: a run
+/// or two of each chain.
+pub fn moments(seed: u64, hour: i64) -> Vec<(f64, Kind)> {
     let start = hour as f64;
-    let (far, near) = (kept_from(sky, false), kept_from(sky, true));
-    let [reindeer, penguins] = CHAINS;
-    let mut shut = Shut {
-        far: &far,
-        near: &near,
-        others: &[],
-    };
-    let (first, second) = (reindeer.kind, penguins.kind);
-    let reindeer = chain_placed(seed, reindeer, span.reindeer, &shut);
-    shut.others = &reindeer;
-    let penguins = chain_placed(seed, penguins, span.penguins, &shut);
-    let mut moments: Vec<(f64, Kind)> = [(&reindeer, first), (&penguins, second)]
+    let mut moments: Vec<(f64, Kind)> = CHAINS
         .into_iter()
-        .flat_map(|(all, kind)| all.iter().map(move |at| (at - start, kind)))
+        .flat_map(|chain| {
+            chain_moments(seed, chain, start, start + 3600.0)
+                .into_iter()
+                .map(move |at| (at - start, chain.kind))
+        })
         .filter(|(at, _)| (0.0..3600.0).contains(at))
         .collect();
     if chance(seed, hour, 1) < CHASES {
-        let near_hour = |at: &f64| (-3600.0..7200.0).contains(at);
-        let flights: Vec<f64> = sky.iter().map(|at| at - start).filter(near_hour).collect();
-        let (far, near) = (open_times(&flights, false), open_times(&flights, true));
-        let others: Vec<f64> = reindeer
-            .iter()
-            .chain(&penguins)
-            .map(|at| at - start)
-            .filter(near_hour)
-            .collect();
-        let clear_by = |open: &[(f64, f64)], apart: f64| {
-            let shut = others.iter().map(|at| (at - apart, at + apart));
-            let open = open
-                .iter()
-                .flat_map(|(from, to)| left_open(*from, *to, shut.clone().collect()))
-                .collect::<Vec<_>>();
-            somewhere(&open, chance(seed, hour, 2))
-        };
-        let at = clear_by(&far, APART)
-            .or_else(|| clear_by(&near, APART))
-            .or_else(|| clear_by(&near, OWN_LEAST));
-        if let Some(at) = at {
-            moments.push((at, Kind::Chase));
-        }
+        let at = EDGE + (3600.0 - 2.0 * EDGE) * chance(seed, hour, 2);
+        moments.push((at, Kind::Chase));
     }
     moments.sort_by(|a, b| a.0.total_cmp(&b.0));
     moments
 }
 
-/// The moments of an hour's visits, in seconds from its start, earliest
-/// first (see `visits_of`). `flights` gives when the sleigh sets out in an
-/// hour of the clock (`hour` in seconds since 1970, what it gives in
-/// seconds from that hour's start).
-#[cfg(test)]
-fn moments(seed: u64, hour: i64, flights: &dyn Fn(i64) -> Vec<f64>) -> Vec<(f64, Kind)> {
-    let span = Span::of(seed, hour);
-    visits_of(seed, hour, span, &sky(hour, span.flights, flights))
+/// What a visit that fell due at a moment of an hour is worked out from.
+pub fn plan_seed(seed: u64, hour: i64, at: f64) -> u64 {
+    (hour as u64) ^ (at as u64).rotate_left(20) ^ seed
 }
 
 // ---- where they go ----------------------------------------------------
@@ -1557,19 +1196,23 @@ pub struct Look {
 }
 
 /// What the window says of itself to the visits, each frame: the band at
-/// the bottom (none while nothing may come), whether nothing else is
-/// crossing it, whether the dog may go out (he is not, as the pet, asleep
-/// in his place), and when the sleigh sets out in an hour (`hour` in
-/// seconds since 1970, what it gives in seconds from that hour's start).
-pub struct Stage<'a> {
+/// the bottom (none while nothing may come), and whether the dog may go
+/// out (he is not, as the pet, asleep in his place).
+pub struct Stage {
     pub band: Option<Band>,
-    pub clear: bool,
     pub dog_free: bool,
-    pub flights: &'a dyn Fn(i64) -> Vec<f64>,
 }
 
-/// The visits: the one under way, if there is one, and the moment of the
-/// last.
+/// A visit that has fallen due and waits for its turn: what comes, and
+/// what it is worked out from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Booked {
+    kind: Kind,
+    seed: u64,
+}
+
+/// The visits: the one under way, if there is one, those that wait for
+/// their turn, and the moment of the last.
 pub struct Runners {
     seed: u64,
     /// Whether they come by the clock. Offscreen they do not unless a
@@ -1579,20 +1222,31 @@ pub struct Runners {
     /// wall's.
     ahead: f64,
     visit: Option<Visit>,
+    /// Those that have fallen due and wait for their turn: one of a kind
+    /// at the most.
+    booked: Vec<Booked>,
     /// The moment of the last visit by the clock, in seconds since 1970:
     /// a moment has one visit, and an earlier one none after it.
     done: Option<f64>,
     /// When the dog is back in his place after a chase cut short.
     returning: Option<Instant>,
-    /// The visits of the last few hours asked about, each with the
-    /// sleigh's flights around it that they were worked out from: the
-    /// window asks every frame while one is due.
+    /// The visits of the last few hours asked about: the window asks
+    /// every frame while one is due.
     known: RefCell<Vec<Known>>,
 }
 
-/// An hour's visits as they were worked out: the hour, the flights
-/// around it, and its visits.
-type Known = (i64, Vec<f64>, Rc<[(f64, Kind)]>);
+/// An hour's visits as they were worked out: the hour, and its visits.
+type Known = (i64, Rc<[(f64, Kind)]>);
+
+/// Of two things asked of the window, the sooner.
+fn sooner(a: Next, b: Next) -> Next {
+    match (a, b) {
+        (Next::Flying, _) | (_, Next::Flying) => Next::Flying,
+        (Next::At(a), Next::At(b)) => Next::At(a.min(b)),
+        (Next::At(at), Next::Nothing) | (Next::Nothing, Next::At(at)) => Next::At(at),
+        (Next::Nothing, Next::Nothing) => Next::Nothing,
+    }
+}
 
 impl Runners {
     pub fn new(seed: u64, hourly: bool) -> Self {
@@ -1601,6 +1255,7 @@ impl Runners {
             hourly,
             ahead: 0.0,
             visit: None,
+            booked: Vec::new(),
             done: None,
             returning: None,
             known: RefCell::default(),
@@ -1611,6 +1266,12 @@ impl Runners {
     /// under way.
     pub fn busy(&self) -> bool {
         self.visit.is_some()
+    }
+
+    /// Which kind is under way, if one is: it is on, for the queue, until
+    /// the last of it has gone.
+    pub fn under_way(&self) -> Option<Kind> {
+        self.visit.as_ref().map(|visit| visit.plan.kind)
     }
 
     /// Whether the dog is out after the gingerbread man: from just before
@@ -1634,31 +1295,27 @@ impl Runners {
         }
     }
 
-    /// The moments of an hour's visits.
-    fn hour(&self, hour: i64, flights: &dyn Fn(i64) -> Vec<f64>) -> Rc<[(f64, Kind)]> {
-        let span = Span::of(self.seed, hour);
-        let sky = sky(hour, span.flights, flights);
+    /// The moments of an hour's visits: kept once worked out, and looked
+    /// for among those kept before anything is worked out.
+    fn hour(&self, hour: i64) -> Rc<[(f64, Kind)]> {
         let mut known = self.known.borrow_mut();
-        if let Some((.., visits)) = known
-            .iter()
-            .find(|(at, around, _)| *at == hour && *around == sky)
-        {
+        if let Some((_, visits)) = known.iter().find(|(at, _)| *at == hour) {
             return visits.clone();
         }
-        let visits: Rc<[(f64, Kind)]> = visits_of(self.seed, hour, span, &sky).into();
+        let visits: Rc<[(f64, Kind)]> = moments(self.seed, hour).into();
         if known.len() >= 4 {
             known.remove(0);
         }
-        known.push((hour, sky, visits.clone()));
+        known.push((hour, visits.clone()));
         visits
     }
 
     /// What the clock says is due: a moment of this hour that has come in
     /// the last second or two and has not had its visit; otherwise how
     /// long until the next, in this hour or one after, and which.
-    fn due(&self, wall: Wall, flights: &dyn Fn(i64) -> Vec<f64>) -> Due {
+    fn due(&self, wall: Wall) -> Due {
         let wall = self.shifted(wall);
-        let hour = self.hour(wall.hour, flights);
+        let hour = self.hour(wall.hour);
         let undone = |at: f64| self.done.is_none_or(|done| wall.hour as f64 + at > done);
         let now = |(at, _): &&(f64, Kind)| (0.0..LATE).contains(&(wall.into - at)) && undone(*at);
         if let Some((at, kind)) = hour.iter().find(now) {
@@ -1672,21 +1329,21 @@ impl Runners {
         }
         (1..=AHEAD)
             .find_map(|hours| {
-                let first = self
-                    .hour(wall.hour + hours * 3600, flights)
-                    .first()
-                    .copied();
+                let first = self.hour(wall.hour + hours * 3600).first().copied();
                 first.map(|(at, kind)| Due::In(hours as f64 * 3600.0 + at - wall.into, kind))
             })
             .unwrap_or(Due::Never)
     }
 
     /// Whether there is anything for them to look at the window for now:
-    /// a visit is under way, one is due by the clock, or the dog is on his
-    /// way back.
-    pub fn wanted(&self, wall: Option<Wall>, flights: &dyn Fn(i64) -> Vec<f64>) -> bool {
-        let due = |wall: Wall| matches!(self.due(wall, flights), Due::Now { .. });
-        self.busy() || self.returning.is_some() || wall.filter(|_| self.hourly).is_some_and(due)
+    /// a visit is under way, one waits for its turn or falls due by the
+    /// clock, or the dog is on his way back.
+    pub fn wanted(&self, wall: Option<Wall>) -> bool {
+        let due = |wall: Wall| matches!(self.due(wall), Due::Now { .. });
+        self.busy()
+            || self.returning.is_some()
+            || !self.booked.is_empty()
+            || wall.filter(|_| self.hourly).is_some_and(due)
     }
 
     /// The visit under way is over before its time: if it was a chase, the
@@ -1699,20 +1356,75 @@ impl Runners {
         }
     }
 
+    /// Let the visit under way go on, if there is one and nothing ends it.
+    /// Returns when it next looks other than it does now; nothing if none
+    /// is under way any more.
+    fn tend_visit(
+        &mut self,
+        now: Instant,
+        secs: Option<f64>,
+        grounded: Option<Grounded>,
+        stage: &Stage,
+        cues: &mut Vec<Cue>,
+    ) -> Next {
+        let Some(visit) = &mut self.visit else {
+            return Next::Nothing;
+        };
+        let fits = stage.band.is_some_and(|band| {
+            band.viewport == visit.plan.viewport && band.pixel() == Some(visit.plan.pixel)
+        });
+        if grounded.is_some() || !fits || !visit.kept_up(now, secs) {
+            self.cut_short(now);
+            return Next::Nothing;
+        }
+        visit.move_off(now, stage.band.and_then(|band| band.tag));
+        let given = visit.plan.cues();
+        let since = visit.since(now);
+        let upto = since.unwrap_or(f32::MAX);
+        while let Some((at, cue)) = given.get(visit.cued).copied() {
+            if at > upto {
+                break;
+            }
+            cues.push(cue);
+            visit.cued += 1;
+        }
+        if let Some(since) = since {
+            visit.looked = (now, secs);
+            // (One kept for a picture goes nowhere.)
+            return match visit.held {
+                Some(_) => Next::Nothing,
+                None => {
+                    let next = visit.began + Duration::from_secs_f32(visit.plan.changes(since));
+                    visit.expects = next;
+                    Next::At(next)
+                }
+            };
+        }
+        // Across and gone: the dog is back.
+        if visit.plan.kind == Kind::Chase {
+            cues.push(Cue::Back);
+        }
+        self.visit = None;
+        Next::Nothing
+    }
+
     /// Let time pass. `grounded` is why nothing may come now, if nothing
-    /// may. A visit sets out only at its moment, and only if nothing keeps
-    /// it from it then; one under way is over as soon as something does,
-    /// if it has not been looked at about when it asked to be, or if the
-    /// window is not the size it set out in any more.
+    /// may. A visit falls due only at its moment, and only if nothing
+    /// keeps it from it then; it sets out when `turns` lets it go, which
+    /// is at once if nothing else is on. One under way is over as soon as
+    /// something keeps it from the window, if it has not been looked at
+    /// about when it asked to be, or if the window is not the size it set
+    /// out in any more.
     ///
     /// Returns what the window is to do for it next, and what the pet is
     /// to do about it.
-    pub fn tend(
+    pub fn tend_in_turn(
         &mut self,
         now: Instant,
         wall: Option<Wall>,
         grounded: Option<Grounded>,
         stage: &Stage,
+        turns: &mut Turns,
     ) -> (Next, Vec<Cue>) {
         let mut cues = Vec::new();
         if self.returning.is_some_and(|at| now >= at) {
@@ -1720,80 +1432,90 @@ impl Runners {
             cues.push(Cue::Home);
         }
         let secs = wall.map(|wall| wall.hour as f64 + wall.into);
-        if let Some(visit) = &mut self.visit {
-            let fits = stage.band.is_some_and(|band| {
-                band.viewport == visit.plan.viewport && band.pixel() == Some(visit.plan.pixel)
+        let mut next = self.tend_visit(now, secs, grounded, stage, &mut cues);
+        if grounded.is_some() {
+            // (Out of sight, the dog is back at once: nothing is drawn
+            // now. And what waited is missed.)
+            if self.returning.take().is_some() {
+                cues.push(Cue::Home);
+            }
+            for booked in self.booked.drain(..) {
+                turns.forget(Act::of(booked.kind));
+            }
+            return (Next::Nothing, cues);
+        }
+        // What waited and is let go now sets out; what waits no more is
+        // missed.
+        let mut go = None;
+        self.booked
+            .retain(|booked| match turns.word(Act::of(booked.kind)) {
+                Word::Go => {
+                    go = Some(*booked);
+                    false
+                }
+                Word::Wait => true,
+                Word::Gone => false,
             });
-            if grounded.is_none() && fits && visit.kept_up(now, secs) {
-                visit.move_off(now, stage.band.and_then(|band| band.tag));
-                let given = visit.plan.cues();
-                let since = visit.since(now);
-                let upto = since.unwrap_or(f32::MAX);
-                while let Some((at, cue)) = given.get(visit.cued).copied() {
-                    if at > upto {
-                        break;
-                    }
-                    cues.push(cue);
-                    visit.cued += 1;
-                }
-                if let Some(since) = since {
-                    visit.looked = (now, secs);
-                    // (One kept for a picture goes nowhere.)
-                    let next = match visit.held {
-                        Some(_) => Next::Nothing,
-                        None => {
-                            let next =
-                                visit.began + Duration::from_secs_f32(visit.plan.changes(since));
-                            visit.expects = next;
-                            Next::At(next)
-                        }
-                    };
-                    return (self.or_back(next), cues);
-                }
-                // Across and gone: the dog is back.
-                if visit.plan.kind == Kind::Chase {
-                    cues.push(Cue::Back);
-                }
-                self.visit = None;
-            } else {
-                self.cut_short(now);
-            }
-        }
-        // (Out of sight, the dog is back at once: nothing is drawn now.)
-        if grounded.is_some() && self.returning.take().is_some() {
-            cues.push(Cue::Home);
-        }
-        let Some(wall) = wall.filter(|_| self.hourly && grounded.is_none()) else {
-            return (self.or_back(Next::Nothing), cues);
-        };
-        let next = match self.due(wall, stage.flights) {
-            Due::Now { kind, at } => {
-                let shifted = self.shifted(wall);
-                let free = stage.clear && (kind != Kind::Chase || stage.dog_free);
-                let plan = stage.band.filter(|_| free).and_then(|band| {
-                    let seed = (shifted.hour as u64) ^ (at as u64).rotate_left(20) ^ self.seed;
-                    Plan::new(kind, seed, &band)
-                });
-                match plan {
-                    Some(plan) => {
+        // The moments that have come: each falls due, and sets out at once
+        // if it is its turn. The ones gone by (the app was not open, the
+        // window not seen) are not made up.
+        let mut by_clock = Next::Nothing;
+        if let Some(wall) = wall.filter(|_| self.hourly) {
+            by_clock = loop {
+                match self.due(wall) {
+                    Due::Now { kind, at } => {
+                        let shifted = self.shifted(wall);
                         self.done = Some(shifted.hour as f64 + at);
-                        self.visit = Some(Visit::new(plan, now, secs, None));
-                        let (next, more) = self.tend(now, Some(wall), grounded, stage);
-                        cues.extend(more);
-                        return (next, cues);
+                        // (Never two of a kind waiting; and a chase due
+                        // while the dog sleeps is missed.)
+                        let waits = self.booked.iter().any(|booked| booked.kind == kind);
+                        if waits || (kind == Kind::Chase && !stage.dog_free) {
+                            continue;
+                        }
+                        let booked = Booked {
+                            kind,
+                            seed: plan_seed(self.seed, shifted.hour, at),
+                        };
+                        match turns.due(Act::of(kind), now) {
+                            Word::Go => go = Some(booked),
+                            _ => self.booked.push(booked),
+                        }
                     }
-                    // Something else is crossing, the dog is asleep, or
-                    // there is no room: it may yet set out in the second
-                    // or two it has, and otherwise it is missed.
-                    None => Next::At(now + Duration::from_millis(250)),
+                    Due::In(wait, _) => break Next::At(now + Duration::from_secs_f64(wait)),
+                    Due::Never => break Next::Nothing,
                 }
+            };
+        }
+        // (With no room for it, or the dog asleep by now, it does not
+        // come: the queue sees that it never set out.)
+        if let Some(booked) = go {
+            let free = booked.kind != Kind::Chase || stage.dog_free;
+            let plan = stage
+                .band
+                .filter(|_| free)
+                .and_then(|band| Plan::new(booked.kind, booked.seed, &band));
+            if let Some(plan) = plan {
+                if self.visit.is_some() {
+                    self.cut_short(now);
+                }
+                self.visit = Some(Visit::new(plan, now, secs, None));
+                next = self.tend_visit(now, secs, grounded, stage, &mut cues);
             }
-            // The next moment is still to come: the ones gone by (the app
-            // was not open, the window not seen) are not made up.
-            Due::In(wait, _) => Next::At(now + Duration::from_secs_f64(wait)),
-            Due::Never => Next::Nothing,
-        };
-        (self.or_back(next), cues)
+        }
+        (self.or_back(sooner(next, by_clock)), cues)
+    }
+
+    /// Let time pass with nothing else to take turns with: a visit sets
+    /// out at its moment.
+    #[cfg(test)]
+    fn tend(
+        &mut self,
+        now: Instant,
+        wall: Option<Wall>,
+        grounded: Option<Grounded>,
+        stage: &Stage,
+    ) -> (Next, Vec<Cue>) {
+        self.tend_in_turn(now, wall, grounded, stage, &mut Turns::default())
     }
 
     /// What the window is to do next, or sooner if the dog is to be back
@@ -1830,6 +1552,27 @@ impl Runners {
         true
     }
 
+    /// For tests: a visit of a kind falls due now, by a seed, and sets out
+    /// when it is its turn. False if it was let go at once and the band
+    /// has no room for it. (Nothing, if one of its kind waits already.)
+    pub fn book(
+        &mut self,
+        now: Instant,
+        kind: Kind,
+        seed: u64,
+        band: &Band,
+        turns: &mut Turns,
+    ) -> bool {
+        if self.booked.iter().any(|booked| booked.kind == kind) {
+            return true;
+        }
+        if turns.due(Act::of(kind), now) == Word::Go {
+            return self.start(now, kind, seed, band, None);
+        }
+        self.booked.push(Booked { kind, seed });
+        true
+    }
+
     /// For tests: keep the visit under way so far through it (0 to 1).
     /// False if there is none.
     pub fn hold(&mut self, along: f32) -> bool {
@@ -1849,14 +1592,14 @@ impl Runners {
     /// many seconds from now: the first visit to come with none in the
     /// `secs` before it, so that it is the next. (Nothing, if none comes
     /// for `AHEAD` hours.)
-    pub fn due_in(&mut self, wall: Wall, secs: f64, flights: &dyn Fn(i64) -> Vec<f64>) {
+    pub fn due_in(&mut self, wall: Wall, secs: f64) {
         self.hourly = true;
         self.done = None;
         let shifted = self.shifted(wall);
         let all: Vec<f64> = (-1..=AHEAD)
             .flat_map(|hours| {
                 let start = hours as f64 * 3600.0;
-                self.hour(shifted.hour + hours * 3600, flights)
+                self.hour(shifted.hour + hours * 3600)
                     .iter()
                     .map(move |(at, _)| start + at)
                     .collect::<Vec<_>>()
@@ -1876,13 +1619,9 @@ impl Runners {
     /// When the next visit is due by the clock, and what it is: so many
     /// seconds from now. None if they do not come by the clock, or none
     /// comes for a day and more.
-    pub fn next(
-        &self,
-        wall: Option<Wall>,
-        flights: &dyn Fn(i64) -> Vec<f64>,
-    ) -> Option<(f64, Kind)> {
+    pub fn next(&self, wall: Option<Wall>) -> Option<(f64, Kind)> {
         let wall = wall.filter(|_| self.hourly)?;
-        match self.due(wall, flights) {
+        match self.due(wall) {
             Due::Now { kind, .. } => Some((0.0, kind)),
             Due::In(wait, kind) => Some((wait, kind)),
             Due::Never => None,
@@ -1910,25 +1649,25 @@ impl Runners {
         grounded: Option<Grounded>,
         scale: f32,
         lift: Option<f32>,
-        flights: &dyn Fn(i64) -> Vec<f64>,
     ) -> String {
         if let Some(grounded) = grounded {
             return format!("runner: none: {}", grounded.why());
         }
-        let next = match (self.next(wall, flights), wall.filter(|_| self.hourly)) {
+        let next = match (self.next(wall), wall.filter(|_| self.hourly)) {
             (Some((wait, kind)), _) if wait <= 0.0 => format!("next {} now", kind.name()),
             (Some((wait, kind)), _) => format!("next {} in {wait:.0}s", kind.name()),
             (None, Some(_)) => "none due for two days".to_owned(),
             (None, None) => "none by the clock".to_owned(),
         };
-        let crowded = wall.filter(|_| self.hourly).is_some_and(|wall| {
-            let wall = self.shifted(wall);
-            open_times(&perch::flights_near(wall.hour, flights), true).is_empty()
-        });
-        let next = if crowded {
-            format!("{next} (none this hour: no room between the sleigh's flights)")
-        } else {
+        let next = if self.booked.is_empty() {
             next
+        } else {
+            let kinds: Vec<&str> = self
+                .booked
+                .iter()
+                .map(|booked| booked.kind.name())
+                .collect();
+            format!("{next}; waiting for a turn: {}", kinds.join(", "))
         };
         let visit = self.visit.as_ref();
         let Some((visit, look)) = visit.zip(self.look(now)) else {

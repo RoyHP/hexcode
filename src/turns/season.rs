@@ -1,0 +1,354 @@
+//! A whole winter through the queue: every timetable as the app has it
+//! (the sleigh's, Christmas Eve among its days; the bird's and the elf's;
+//! the reindeer's, the penguins' and the chase's; the plow after every
+//! storm of a weather), each visitor on for as long as its kind is, and
+//! the queue itself deciding who goes when. It says how often each kind
+//! falls due and sets out, how long those that waited did, and how far
+//! apart the reindeer and the penguins come now that they wait their turn.
+//!
+//! What it leaves out: a window that cannot be seen, a dog asleep, a band
+//! with no room; and the seconds of fall the plow goes by are taken for
+//! seconds of the clock.
+
+use super::tests::World;
+use super::*;
+use crate::runners::{Band, Plan};
+use crate::snow::Clock;
+
+/// An hour of the clock, some time in 2027.
+const HOUR: i64 = 1_800_000_000;
+/// A season: ninety days, Christmas Eve the twenty-fourth of them.
+const SEASON: i64 = 90 * 24;
+const EVE: santa::Span = santa::Span {
+    from: HOUR + 23 * 24 * 3600,
+    to: HOUR + 24 * 24 * 3600,
+};
+/// The window the visitors along the bottom cross.
+const BAND: Band = Band {
+    viewport: (2600, 1600),
+    room: 72.0,
+    scale: 2.0,
+    tag: Some((434.0, 616.0)),
+};
+
+/// One that falls due: when, in seconds from `HOUR`; how long it is on;
+/// and for a bird, how long it stays after and how long its flight off is.
+#[derive(Clone, Copy, Debug)]
+struct Due {
+    at: f64,
+    act: Act,
+    lasts: f64,
+    stays: f64,
+    off: f64,
+}
+
+/// All that falls due in so many hours from `HOUR`, the earliest first.
+fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
+    let mut sleigh = santa::Santa::new(santa::SEED, true);
+    sleigh.set_eve(eve);
+    let mut all = Vec::new();
+    let plain = |at: f64, act: Act, lasts: f64| Due {
+        at,
+        act,
+        lasts,
+        stays: 0.0,
+        off: 0.0,
+    };
+    for count in 0..hours {
+        let hour = HOUR + count * 3600;
+        let start = (count * 3600) as f64;
+        for (_, at) in sleigh.flights(hour) {
+            let lasts = santa::CROSSING.as_secs_f64();
+            all.push(plain(start + at, Act::Sleigh, lasts));
+        }
+        for moment in perch::moments(perch::SEED, hour) {
+            let roll = |salt: u64| {
+                chance(
+                    77 ^ (hour as u64).rotate_left(17),
+                    salt + 10 * moment.slot as u64,
+                )
+            };
+            all.push(match moment.who {
+                // It flies in for a second or three, sits for half a
+                // minute or so, and flies off.
+                perch::Who::Bird => Due {
+                    at: start + moment.at,
+                    act: Act::Bird,
+                    lasts: 1.24 + 1.6 * roll(1),
+                    stays: 20.0 + 20.0 * roll(2),
+                    off: 0.84 + 1.6 * roll(3),
+                },
+                // He slides out, looks one way and the other, holds
+                // still, waves one time in two, and ducks.
+                perch::Who::Elf => {
+                    let looks = 2.2 + 0.5 * (roll(1) + roll(2));
+                    let waves = if roll(3) < 0.5 { 1.4 } else { 0.0 };
+                    let lasts = 0.45 + looks + 0.15 + 1.0 + waves + 0.4;
+                    plain(start + moment.at, Act::Elf, lasts)
+                }
+            });
+        }
+        for (at, kind) in runners::moments(runners::SEED, hour) {
+            let seed = runners::plan_seed(runners::SEED, hour, at);
+            let plan = Plan::new(kind, seed, &BAND).unwrap();
+            all.push(plain(start + at, Act::of(kind), f64::from(plan.lasts())));
+        }
+    }
+    let mut fallen = 0.0;
+    while let Some((_, moment)) = plow::next(&Clock::at(1, fallen)) {
+        if moment >= (hours * 3600) as f64 {
+            break;
+        }
+        all.push(plain(moment, Act::Plow, plow::CROSSING.as_secs_f64()));
+        fallen = moment + 1.0;
+    }
+    all.sort_by(|a, b| a.at.total_cmp(&b.at));
+    all
+}
+
+/// What became of all of a kind that fell due.
+#[derive(Default, Clone)]
+struct Tally {
+    due: usize,
+    started: usize,
+    at_once: usize,
+    /// How long after falling due each set out.
+    delays: Vec<f64>,
+    /// Dropped after waiting ten minutes.
+    expired: usize,
+    /// Not queued: one of its kind waited already, or (a bird) one was
+    /// still here.
+    lost: usize,
+    /// When each set out.
+    starts: Vec<f64>,
+}
+
+impl Tally {
+    fn sorted(&self) -> Vec<f64> {
+        let mut delays = self.delays.clone();
+        delays.sort_by(f64::total_cmp);
+        delays
+    }
+
+    fn greatest(&self) -> f64 {
+        self.delays.iter().copied().fold(0.0, f64::max)
+    }
+}
+
+/// The whole of it through the queue; `counted` is the stretch of it the
+/// tallies are of, all of it if none.
+fn run(events: &[Due], counted: Option<(f64, f64)>) -> [Tally; ACTS] {
+    let counted = |at: f64| counted.is_none_or(|(from, to)| (from..to).contains(&at));
+    let mut tallies: [Tally; ACTS] = Default::default();
+    let mut world = World::new(SEED);
+    // The bird that is here, if one is: until when, once it has set out.
+    let mut bird: Option<Due> = None;
+    let mut bird_here = f64::MIN;
+    let mut seen = 0;
+    let mut secs = 0.0;
+    let mut settle = |world: &mut World, bird: &mut Option<Due>, bird_here: &mut f64| {
+        for fate in &world.log[seen..] {
+            // (The bird that waited has come, or was dropped for
+            // waiting.)
+            if fate.act == Act::Bird
+                && !fate.twin
+                && let (Some(began), Some(due)) = (fate.began, bird.take())
+            {
+                *bird_here = began + due.lasts + due.stays + due.off;
+            }
+            if !counted(fate.due) {
+                continue;
+            }
+            let tally = &mut tallies[fate.act.index()];
+            tally.due += 1;
+            match fate.began {
+                Some(began) => {
+                    tally.started += 1;
+                    tally.at_once += usize::from(began - fate.due < 0.05);
+                    tally.delays.push(began - fate.due);
+                    tally.starts.push(began);
+                }
+                None if fate.twin => tally.lost += 1,
+                None => tally.expired += 1,
+            }
+        }
+        seen = world.log.len();
+    };
+    for due in events {
+        world.run(secs, due.at);
+        settle(&mut world, &mut bird, &mut bird_here);
+        secs = due.at;
+        // (A bird does not come to one that is here, or that waits.)
+        if due.act == Act::Bird && (due.at < bird_here || bird.is_some()) {
+            world.log.push(super::tests::Fate {
+                act: Act::Bird,
+                due: due.at,
+                began: None,
+                twin: true,
+            });
+            continue;
+        }
+        if due.act == Act::Bird {
+            bird = Some(*due);
+        }
+        world.frame(secs, &[(due.act, due.lasts)]);
+        settle(&mut world, &mut bird, &mut bird_here);
+    }
+    world.run(secs, secs + 1200.0);
+    settle(&mut world, &mut bird, &mut bird_here);
+    tallies
+}
+
+/// The 95th of a hundred, of delays sorted.
+fn p95(sorted: &[f64]) -> f64 {
+    let index = (sorted.len() as f64 * 0.95) as usize;
+    let last = sorted.len().saturating_sub(1);
+    sorted.get(index.min(last)).copied().unwrap_or(0.0)
+}
+
+/// From one start of a kind to the next: the least, the greatest, and the
+/// share within the kind's own range and within five minutes more.
+fn gaps(tally: &Tally, every: (f64, f64)) -> (f64, f64, f64, f64) {
+    let gaps: Vec<f64> = tally.starts.windows(2).map(|p| p[1] - p[0]).collect();
+    let least = gaps.iter().copied().fold(f64::MAX, f64::min);
+    let most = gaps.iter().copied().fold(f64::MIN, f64::max);
+    let within = |by: f64| {
+        let range = every.0 - by..=every.1 + by;
+        let count = gaps.iter().filter(|gap| range.contains(*gap)).count();
+        100.0 * count as f64 / gaps.len().max(1) as f64
+    };
+    (least, most, within(1e-6), within(300.0))
+}
+
+const EVERY: [(Act, (f64, f64)); 2] = [
+    (Act::Reindeer, (1800.0, 3000.0)),
+    (Act::Penguins, (2700.0, 3600.0)),
+];
+
+fn table(title: &str, tallies: &[Tally; ACTS], hours: f64) {
+    println!("{title}");
+    println!(
+        "  {:<9} {:>6} {:>9} {:>8} {:>10} {:>8} {:>8} {:>8} {:>8}",
+        "kind", "due/h", "started/h", "at once", "delay mean", "p95", "max", "expired", "lost"
+    );
+    for (act, tally) in Act::ALL.iter().zip(tallies) {
+        let delays = tally.sorted();
+        let mean = delays.iter().sum::<f64>() / delays.len().max(1) as f64;
+        let share = |n: usize| 100.0 * n as f64 / tally.due.max(1) as f64;
+        println!(
+            "  {:<9} {:>6.3} {:>9.3} {:>7.1}% {:>9.1}s {:>7.1}s {:>7.1}s {:>7.2}% {:>7.2}%",
+            act.name(),
+            tally.due as f64 / hours,
+            tally.started as f64 / hours,
+            100.0 * tally.at_once as f64 / tally.started.max(1) as f64,
+            mean,
+            p95(&delays),
+            tally.greatest(),
+            share(tally.expired),
+            share(tally.lost),
+        );
+    }
+    for (act, every) in EVERY {
+        let tally = &tallies[act.index()];
+        if tally.starts.len() < 2 {
+            continue;
+        }
+        let (least, most, within, wider) = gaps(tally, every);
+        println!(
+            "  {:<9} from one start to the next: least {:.1} min, greatest {:.1} min, {:.1}% within {:.0} to {:.0} min, {:.1}% within five minutes more either way",
+            act.name(),
+            least / 60.0,
+            most / 60.0,
+            within,
+            every.0 / 60.0,
+            every.1 / 60.0,
+            wider
+        );
+    }
+}
+
+/// What holds of any stretch of it, however crowded.
+fn check(tallies: &[Tally; ACTS], eve: bool) {
+    // Every flight of the sleigh sets out, no later than the longest act
+    // and the longest pause after it fell due.
+    let sleigh = &tallies[Act::Sleigh.index()];
+    assert_eq!(
+        (sleigh.started, sleigh.expired, sleigh.lost),
+        (sleigh.due, 0, 0)
+    );
+    assert!(sleigh.greatest() <= SLEIGH_WAITS, "{}", sleigh.greatest());
+    // The plow always comes, behind a flight at the worst and whatever
+    // was on.
+    let plow = &tallies[Act::Plow.index()];
+    assert_eq!((plow.started, plow.lost), (plow.due, 0));
+    let most = 2.0 * (LONGEST + PAUSE.1);
+    assert!(plow.greatest() <= most, "{}", plow.greatest());
+    for (act, tally) in Act::ALL.iter().zip(tallies) {
+        // Nothing waits ten minutes: nothing is ever dropped for that.
+        assert_eq!(tally.expired, 0, "{act:?}");
+        assert!(tally.greatest() < WAITS, "{act:?}");
+        // On an ordinary day none waits five minutes; on the Eve, with
+        // the sleigh out every five, the rest take what turns are left.
+        if !eve {
+            assert!(tally.greatest() < 300.0, "{act:?}: {}", tally.greatest());
+        }
+        // Next to none is lost to one of its kind waiting (and a bird
+        // to one that still sits here, as ever).
+        let lost = tally.lost as f64 / tally.due.max(1) as f64;
+        let most = if *act == Act::Bird { 0.08 } else { 0.01 };
+        assert!(lost <= most, "{act:?}: {lost}");
+    }
+}
+
+#[test]
+fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
+    let events = timetable(Some(EVE), SEASON);
+    let season = run(&events, None);
+    table(
+        "now: a season of ninety days, Christmas Eve among them",
+        &season,
+        SEASON as f64,
+    );
+    check(&season, true);
+    let (from, to) = ((EVE.from - HOUR) as f64, (EVE.to - HOUR) as f64);
+    let eve = run(&events, Some((from, to)));
+    table("now: Christmas Eve alone", &eve, 24.0);
+    check(&eve, true);
+    // All 288 flights of the Eve, and the others still come that day.
+    assert_eq!(eve[Act::Sleigh.index()].started, 24 * 12);
+    for act in [Act::Bird, Act::Elf, Act::Reindeer, Act::Penguins] {
+        let tally = &eve[act.index()];
+        assert!(tally.started * 10 >= tally.due * 9, "{act:?}");
+    }
+    // Most of what falls due sets out at once, all season.
+    for (act, tally) in Act::ALL.iter().zip(&season) {
+        assert!(tally.at_once * 10 >= tally.started * 8, "{act:?}");
+    }
+    // The reindeer and the penguins come as far apart as their kind
+    // does, give or take the minute or two one may wait.
+    for (act, every) in EVERY {
+        let (least, most, _, wider) = gaps(&season[act.index()], every);
+        assert!(least >= every.0 - 300.0, "{act:?}: {least}");
+        assert!(most <= every.1 + 300.0, "{act:?}: {most}");
+        assert_eq!(wider, 100.0, "{act:?}");
+    }
+}
+
+#[test]
+fn two_ordinary_years_through_the_queue() {
+    let hours = 2 * 365 * 24;
+    let events = timetable(None, hours);
+    let years = run(&events, None);
+    table("now: two ordinary years", &years, hours as f64);
+    check(&years, false);
+    for (act, tally) in Act::ALL.iter().zip(&years) {
+        assert!(tally.at_once * 10 >= tally.started * 8, "{act:?}");
+    }
+    for (act, every) in EVERY {
+        let (least, most, within, wider) = gaps(&years[act.index()], every);
+        assert!(least >= every.0 - 300.0, "{act:?}: {least}");
+        assert!(most <= every.1 + 300.0, "{act:?}: {most}");
+        assert!(within >= 90.0, "{act:?}: {within}");
+        assert_eq!(wider, 100.0, "{act:?}");
+    }
+}

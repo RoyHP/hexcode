@@ -19,6 +19,7 @@ mod eve;
 mod popout;
 mod runners;
 mod strand;
+mod turns;
 mod visits;
 
 use crate::{
@@ -2127,6 +2128,8 @@ pub struct Workspace {
     perches: visits::Perches,
     /// What crosses the bottom of the window now and then.
     runners: runners::Visitors,
+    /// Whose turn it is among the winter's visitors: see `turns`.
+    turns: turns::Queue,
     /// The small pixel creature above the stack, while it is turned on.
     pet: Option<PetView>,
     /// What the pointer is over, for showing and clicking buttons.
@@ -3371,6 +3374,7 @@ impl Workspace {
             strand: Default::default(),
             perches: Default::default(),
             runners,
+            turns: Default::default(),
             pet: None,
             hover: Hover::None,
             mouse_inside: false,
@@ -6627,26 +6631,17 @@ impl Workspace {
         )
     }
 
-    /// Whether a winter visitor may set out now: the sleigh is not in the
-    /// air, the plow is not driving, and no other visitor is busy. (A bird
-    /// sitting on a window's edge is not busy; see `perch::Perching`.)
-    fn winter_stage_clear(&self) -> bool {
-        let now = Instant::now();
-        self.santa.look(now, self.viewport, self.scale).is_none()
-            && !self.settling.plowing()
-            && !self.perches.busy(now)
-            && !self.runners.busy()
-    }
-
     /// Let the sleigh's time pass, and have its picture ready while it is
     /// in the air; returns what it needs next: a frame at once while it
     /// flies, otherwise one at the moment it may next set out, and nothing
-    /// at all while the window cannot be seen or it does not snow.
+    /// at all while the window cannot be seen or it does not snow. A
+    /// flight that falls due sets out when it is its turn (see `turns`).
     fn tend_santa(&mut self, now: Instant) -> santa::Next {
         let grounded = self.santa_grounded();
         // (The clock as this frame read it: see `tend_eve`.)
         let wall = self.eve.wall().filter(|_| grounded.is_none());
-        let next = self.santa.tend(now, wall, grounded);
+        let turns = &mut self.turns.turns;
+        let next = self.santa.tend_in_turn(now, wall, grounded, turns);
         let Some(look) = self.santa.look(now, self.viewport, self.scale) else {
             // Between flights there is nothing of it.
             self.santa_view = None;
@@ -6797,8 +6792,10 @@ impl Workspace {
         }
         let leaving = self.santa.lets_go(now, self.viewport, self.scale);
         if let Some((leaving, pixel)) = leaving.zip(pixel) {
-            gift.present
-                .let_go(leaving, wall, &gift.ground, pixel, None);
+            // (It comes down clear of a bird that sits there, as of all
+            // else.)
+            let ground = gift.ground.clear_of(self.perches.sits(now, self.scale));
+            gift.present.let_go(leaving, wall, &ground, pixel, None);
         }
         let next = gift
             .present
@@ -7072,10 +7069,14 @@ impl Workspace {
         };
         let sleigh = santa::Way::of(seed, 0, 0).place(drop.along, self.viewport, pixel);
         let leaving = Leaving::off(sleigh, pixel, drop.design, now);
+        let ground = self
+            .gift
+            .ground
+            .clear_of(self.perches.sits(now, self.scale));
         let taken = self
             .gift
             .present
-            .let_go(leaving, wall, &self.gift.ground, pixel, Some(held));
+            .let_go(leaving, wall, &ground, pixel, Some(held));
         let fall = self
             .gift
             .present
@@ -7264,6 +7265,10 @@ impl Workspace {
         if let Some(at) = self.tend_eve(now) {
             sooner(at);
         }
+        // (The queue before those who take turns, and again after: what
+        // it lets go sets out in this frame, and what has just ended is
+        // seen to have.)
+        self.tend_turns(now);
         heed_sleigh(self.tend_santa(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_present(now), &mut animating, &mut sooner);
         if let Some(at) = self.tend_drift(now) {
@@ -7272,6 +7277,7 @@ impl Workspace {
         self.tend_lights();
         heed_sleigh(self.tend_perch(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_runners(now), &mut animating, &mut sooner);
+        heed_sleigh(self.settle_turns(now), &mut animating, &mut sooner);
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -11761,6 +11767,7 @@ impl Workspace {
             .chain(std::iter::once(self.describe_perch()))
             // What crosses the bottom now and then.
             .chain(std::iter::once(self.describe_runners()))
+            .chain(std::iter::once(self.describe_turns()))
             .chain(self.describe_usage())
             .chain(self.pointer_link().map(|link| {
                 let cells: Vec<String> = link
