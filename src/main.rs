@@ -141,7 +141,7 @@ Testing (no window):
                        snow:seed:N | snow:at:SECS |
                        snow:light|usual|heavy|building|storm|easing |
                        santa:fly[:SEED] | santa:at:FRACTION[:SEED] | santa:off |
-                       santa:clock:SEED (one flight in three lets a
+                       santa:clock:SEED (one flight in two lets a
                        present go, as in the app) |
                        day:eve | day:ordinary | day:clock:MM-DD:HH:MM:SS
                        (on the Eve, in season, the sleigh comes every five
@@ -150,6 +150,8 @@ Testing (no window):
                        present:fly[:SEED[:DESIGN[:ALONG]]] |
                        present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
                        present:rest[:ID|bottom|at:X,Y[:DESIGN]] |
+                       present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
+                       beside those there are, up to three) |
                        present:open[:MS] | present:age:SECS | present:off |
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |

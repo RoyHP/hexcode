@@ -159,14 +159,14 @@ impl Workspace {
     }
 
     /// The window as the visitors find it, given the tiles this frame
-    /// draws in it: as a present finds it (the present itself, `present`,
-    /// among what is taken), and the windows and previews there are to hide
+    /// draws in it: as a present finds it (the presents themselves,
+    /// `present`, among what is taken), and the windows and previews there are to hide
     /// behind, whole and at rest. While a panel is open over the windows,
     /// only which sessions there are: no edge to land on or peek from.
     fn perch_survey(
         &self,
         tiles: &[(&TileGpu, TileParams)],
-        present: Option<santa::present::Look>,
+        present: &[santa::present::Look],
     ) -> Around {
         if self.panel_open() {
             let sessions = self.slots.iter().map(|slot| slot.session.id).collect();
@@ -180,9 +180,8 @@ impl Workspace {
             };
         }
         let mut ground = self.window_ground(tiles);
-        ground
-            .taken
-            .extend(present.filter(|look| !look.over).map(|look| look.bounds()));
+        let at_rest = present.iter().filter(|look| !look.over);
+        ground.taken.extend(at_rest.map(|look| look.bounds()));
         // The title bar is not taken as a whole, as it is for a present:
         // only its buttons are. It has nothing else in it, and the elf
         // coming up from behind a window's top, or a bird's head as it
@@ -254,7 +253,7 @@ impl Workspace {
         &self,
         now: Instant,
         tiles: &[(&TileGpu, TileParams)],
-        present: Option<santa::present::Look>,
+        present: &[santa::present::Look],
     ) -> Seen {
         if !self.perches.perching.wants_survey() || self.perch_grounded().is_some() {
             return None;

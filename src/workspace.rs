@@ -2792,23 +2792,20 @@ struct SantaView {
     drawn: Option<usize>,
 }
 
-/// The present the sleigh lets go, and what it is drawn with.
+/// The presents the sleigh lets go, and what they are drawn with.
 #[derive(Default)]
 struct PresentView {
     present: santa::present::Present,
-    /// Its picture: a tile, and which present and what of it is in the
+    /// A picture for each present there is (by which it is: see
+    /// `Look::of`): a tile, and which present and what of it is in the
     /// tile's texture now. There is none while there is no present.
-    picture: Option<(
-        TileGpu,
-        wgpu::Texture,
-        std::cell::Cell<Option<PresentDrawn>>,
-    )>,
+    pictures: Vec<PresentPicture>,
     /// The window as the last frame drawn had it: where a present can
     /// rest, and what it must keep clear of.
     ground: santa::present::Ground,
-    /// The present as the last frame drew it, which is what a click is
-    /// on: none if it was not drawn.
-    look: Option<santa::present::Look>,
+    /// The presents as the last frame drew them, which is what a click
+    /// is on: none that was not drawn.
+    look: Vec<santa::present::Look>,
     /// Where the one last opened by a click lay, and when it was clicked
     /// (see `present_press`).
     opened: Option<(santa::present::Block, Instant)>,
@@ -2822,6 +2819,15 @@ struct PresentView {
 
 /// Which present is in the texture, and what of it.
 type PresentDrawn = (usize, santa::present::Shown);
+
+/// One present's picture: which present it is for, its tile, its texture,
+/// and what is in that now.
+type PresentPicture = (
+    u64,
+    TileGpu,
+    wgpu::Texture,
+    std::cell::Cell<Option<PresentDrawn>>,
+);
 
 /// The parts of a session's title above its window that are written in,
 /// given all that its tile takes up. (The tile is as wide as the window
@@ -5719,7 +5725,7 @@ impl Workspace {
         // A present at rest lies over whatever it came down on (the tag
         // under a window, it may be): the pointer on it is on nothing
         // under it, and nothing under it lights up.
-        if press_is_the_presents(self.gift.look, point) {
+        if self.present_under(point).is_some() {
             return Hover::None;
         }
         // The pet's bubble lies over whatever it reaches, and the pet over
@@ -6797,15 +6803,20 @@ impl Workspace {
         let next = gift
             .present
             .tend(now, wall, grounded, &gift.ground, pixel, self.scale);
-        if !gift.present.lies() {
-            gift.picture = None;
-            gift.look = None;
-        } else if gift.picture.is_none() {
+        // A picture for each there is, and none for one gone.
+        let there: Vec<u64> = gift.present.each().collect();
+        gift.pictures.retain(|(of, ..)| there.contains(of));
+        gift.look.retain(|look| there.contains(&look.of));
+        for of in there {
+            if gift.pictures.iter().any(|(had, ..)| *had == of) {
+                continue;
+            }
             let (width, height) = (santa::present::WIDTH, santa::present::HEIGHT);
             let (sprite, pixels) = self
                 .scene
                 .create_pixels(&self.gpu, width as u32, height as u32);
-            gift.picture = Some((sprite, pixels, std::cell::Cell::new(None)));
+            gift.pictures
+                .push((of, sprite, pixels, std::cell::Cell::new(None)));
         }
         next
     }
@@ -6821,7 +6832,7 @@ impl Workspace {
         &self,
         now: Instant,
         tiles: &[(&TileGpu, TileParams)],
-    ) -> (santa::present::Ground, Option<santa::present::Look>) {
+    ) -> (santa::present::Ground, Vec<santa::present::Look>) {
         let wanted = present_surveyed(
             self.gift.present.lies(),
             self.santa.carries(),
@@ -6832,29 +6843,32 @@ impl Workspace {
         };
         let ground = self.present_survey(tiles);
         let wall = santa::present::wall();
-        let look = self
+        let looks = self
             .gift
             .present
-            .look(now, wall, &ground, Some(pixel), self.scale);
-        if let Some(look) = look
-            && let Some((_, pixels, drawn)) = &self.gift.picture
-            && drawn.get() != Some((look.design, look.shown))
-        {
-            let rgba = santa::present::picture(look.design, look.shown);
-            Scene::write_pixels(&self.gpu, pixels, &rgba);
-            drawn.set(Some((look.design, look.shown)));
+            .looks(now, wall, &ground, Some(pixel), self.scale);
+        for look in &looks {
+            let picture = self.gift.pictures.iter().find(|(of, ..)| *of == look.of);
+            if let Some((_, _, pixels, drawn)) = picture
+                && drawn.get() != Some((look.design, look.shown))
+            {
+                let rgba = santa::present::picture(look.design, look.shown);
+                Scene::write_pixels(&self.gpu, pixels, &rgba);
+                drawn.set(Some((look.design, look.shown)));
+            }
         }
-        (ground, look)
+        (ground, looks)
     }
 
-    /// The present's tile, if it is drawn this frame, and whether it is
+    /// A present's tile, if it is drawn this frame, and whether it is
     /// drawn over everything, as the sleigh is (see `present_layers`).
     fn present_tile(
         &self,
         look: Option<santa::present::Look>,
     ) -> Option<((&TileGpu, TileParams), bool)> {
         let look = look?;
-        let (sprite, ..) = self.gift.picture.as_ref()?;
+        let picture = self.gift.pictures.iter().find(|(of, ..)| *of == look.of);
+        let (_, sprite, ..) = picture?;
         let size = Vec2::new(santa::present::WIDTH as f32, santa::present::HEIGHT as f32)
             * look.pixel as f32;
         let center = Vec2::new(look.x, look.y) + size / 2.0;
@@ -6865,17 +6879,24 @@ impl Workspace {
         Some(((sprite, params), look.over))
     }
 
+    /// The present at rest at a point, as the last frame drew it, if one
+    /// is there (the newest, where two are drawn there).
+    fn present_under(&self, point: Vec2) -> Option<santa::present::Look> {
+        let mut looks = self.gift.look.iter().rev().copied();
+        looks.find(|look| press_is_the_presents(Some(*look), point))
+    }
+
     /// Whether the pointer is on a present at rest, to be shown as a
     /// pointing hand: it can be clicked.
     pub fn over_present(&self) -> bool {
-        self.mouse_inside && !self.panel_open() && press_is_the_presents(self.gift.look, self.mouse)
+        self.mouse_inside && !self.panel_open() && self.present_under(self.mouse).is_some()
     }
 
     /// Whose a press of a button is, where the pointer is now: the
     /// present's or not (see `present_press`).
     fn press_on_present(&self, button: MouseButton, now: Instant) -> PresentPress {
         present_press(
-            self.gift.look,
+            self.present_under(self.mouse),
             self.gift.opened,
             self.panel_open(),
             button == MouseButton::Left,
@@ -6891,10 +6912,12 @@ impl Workspace {
     /// keeps the sparkle so far in, for a picture.
     fn open_present(&mut self, wherever: bool, held: Option<Duration>) -> bool {
         let now = Instant::now();
-        let on = |look: &santa::present::Look| {
-            wherever || press_is_the_presents(Some(*look), self.mouse)
+        let at_rest = |look: &&santa::present::Look| !look.over;
+        let look = match wherever {
+            true => self.gift.look.iter().find(at_rest).copied(),
+            false => self.present_under(self.mouse),
         };
-        let Some(look) = self.gift.look.filter(on) else {
+        let Some(look) = look else {
             return false;
         };
         if !self.gift.present.open(now, &look, held) {
@@ -6902,7 +6925,7 @@ impl Workspace {
         }
         // (What was drawn is no longer there to be clicked; and a second
         // click there straight after is the rest of this one.)
-        self.gift.look = None;
+        self.gift.look.retain(|drawn| drawn.of != look.of);
         if !wherever {
             self.gift.opened = Some((look.bounds(), now));
         }
@@ -6933,16 +6956,18 @@ impl Workspace {
     /// room; `rest:at:X,Y` puts one with the middle of
     /// its foot at that point whatever is there, to see who is given a
     /// click on one that lies over something; each is of the design
-    /// numbered after it, if one is. `open` opens the one at rest as a
-    /// click on it does, and `open:MS` keeps its sparkle that far in;
-    /// `age:SECONDS` has it lain there that much longer; `off` takes it
-    /// away. Whatever cannot be done says so: a test that asks for a
+    /// numbered after it, if one is, and takes the place of any there are.
+    /// `add` with the same after it puts one more at rest beside those
+    /// there are, clear of them (up to `present::MOST`, the oldest giving
+    /// way). `open` opens the first at rest as a click on it does, and
+    /// `open:MS` keeps its sparkle that far in; `age:SECONDS` has them
+    /// lain there that much longer; `off` takes them away. Whatever cannot be done says so: a test that asks for a
     /// present and gets none must not pass for it.
     pub fn present_command(&mut self, command: &str) -> Result<()> {
         use santa::present::{DESIGNS, Drop, Home, Leaving};
         let usage = || {
             anyhow::anyhow!(
-                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|age:SECONDS|off"
+                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|age:SECONDS|off"
             )
         };
         let design = |given: Option<&str>| -> Result<Option<usize>> {
@@ -6975,7 +7000,7 @@ impl Workspace {
                 }
                 return Ok(());
             }
-            "fly" | "fall" | "rest" => {}
+            "fly" | "fall" | "rest" | "add" => {}
             _ => return Err(usage()),
         }
         let Some(pixel) = self.present_pixel() else {
@@ -6985,7 +7010,7 @@ impl Workspace {
                     .map_or("the window is too small", santa::Grounded::why)
             );
         };
-        if verb == "rest" {
+        if verb == "rest" || verb == "add" {
             let home = match parts.next() {
                 Some("bottom") => Home::Floor,
                 Some("at") => {
@@ -7005,7 +7030,19 @@ impl Workspace {
             };
             let design = design(parts.next())?.unwrap_or(0);
             // (In the middle of its edge, or the nearest place to that
-            // with room.)
+            // with room: for one more, clear of those there are.)
+            if verb == "add" {
+                let one = (design, home, 0.5);
+                let ground = &self.gift.ground;
+                if !self
+                    .gift
+                    .present
+                    .rest_another(now, wall, one, ground, pixel)
+                {
+                    anyhow::bail!("present:{command}: there is no room for another present there");
+                }
+                return Ok(());
+            }
             if self.gift.ground.place(home, 0.5, pixel).is_none() {
                 anyhow::bail!("present:{command}: there is no room for a present there");
             }
@@ -7686,17 +7723,28 @@ impl Workspace {
         // where the tiles leave it room; one in the air or opening is
         // over an open panel too, just under the sleigh.
         let (ground, present) = self.present_seen(now, &tiles);
-        let present = self.present_on_the_drift(present);
-        let (resting, over) = present_layers(self.present_tile(present));
+        let present: Vec<santa::present::Look> = (present.into_iter())
+            .filter_map(|look| self.present_on_the_drift(Some(look)))
+            .collect();
+        let (mut resting, mut over) = (Vec::new(), Vec::new());
+        for look in &present {
+            let (at_rest, above) = present_layers(self.present_tile(Some(*look)));
+            resting.extend(at_rest);
+            over.extend(above);
+        }
         // The elf peeks out from behind the windows, with the snow; a bird
         // sits in front of them, with what has settled.
-        let perched = self.perch_seen(now, &tiles, present);
+        let perched = self.perch_seen(now, &tiles, &present);
         let (bird, elf) = self.perch_tiles(&perched);
         // The snow is behind everything, and the sleigh flies over
         // everything, an open panel too. What has settled lies over the
         // window and under a panel.
         let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
         let settled = [settled, self.runner_tiles(now)].concat();
+        // (Presents at rest are in their own layer, over what has settled:
+        // the first is that layer, and any more come straight after it.)
+        let mut resting = resting.into_iter();
+        let first = resting.next();
         let tiles = frame_layers(
             elf.into_iter()
                 .chain(self.snow_behind(&tiles))
@@ -7704,10 +7752,9 @@ impl Workspace {
                 .collect(),
             cuts.of(tiles),
             settled.into_iter().chain(bird).collect(),
-            resting,
-            self.launcher_tiles()
-                .into_iter()
-                .flatten()
+            first,
+            resting
+                .chain(self.launcher_tiles().into_iter().flatten())
                 .chain(over)
                 .chain(self.nose_glow(now)),
             self.santa_tile(now),

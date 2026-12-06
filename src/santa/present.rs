@@ -1,4 +1,4 @@
-//! On about one flight in three the sleigh lets a present go. Where there
+//! On about one flight in two the sleigh lets a present go. Where there
 //! is room for it a little way on, it is tossed from the pile behind the
 //! driver: it goes up in an arc and comes down on the top edge of a
 //! session's window, clear of the title and the buttons there. (The
@@ -8,7 +8,8 @@
 //! window. Either way it only goes on the way the sleigh is going, never
 //! back, so where it comes to rest follows from where the sleigh was.
 //! There it lies until it is clicked, when it opens with a sparkle, or
-//! until its time is up.
+//! until its time is up. Up to `MOST` may be in the window at once, each
+//! clear of the others; one let go while so many are there is not taken.
 //!
 //! Which flights let one go, how far along, and which of the six presents
 //! it is are worked out from the seed and the hour, as everything else
@@ -28,7 +29,13 @@ use super::{Grounded, Moments, Next, chance};
 pub use art::{DESIGNS, HEIGHT, WIDTH};
 
 /// How many flights in each one let a present go.
-const SHARE: f64 = 1.0 / 3.0;
+const SHARE: f64 = 0.5;
+/// How many presents may be in the window at once: in the air, at rest
+/// or opening. One let go while so many are there is not taken. (On
+/// Christmas Eve, when the sleigh comes every five minutes and one flight
+/// in two lets one go, a present that lies its ten minutes seldom has
+/// more than one or two beside it.)
+pub const MOST: usize = 3;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
 const LETS_GO: (f32, f32) = (0.4, 0.8);
@@ -65,7 +72,7 @@ const FADES: Duration = Duration::from_millis(800);
 const STALL: Duration = Duration::from_secs(1);
 const LONGEST_FALL: Duration = Duration::from_secs(2);
 /// How many flights either side are looked through for the nearest that
-/// lets a present go. (It is one in three: the next is never far.)
+/// lets a present go. (It is one in two: the next is never far.)
 const FAR: usize = 200;
 
 /// What a flight lets go, and when.
@@ -521,6 +528,8 @@ pub struct Look {
     pub shown: Shown,
     pub opacity: f32,
     pub over: bool,
+    /// Which of the presents there are it is.
+    pub of: u64,
 }
 
 impl Look {
@@ -574,6 +583,8 @@ enum Stage {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Gift {
+    /// Which it is of all there have been, to tell it from the others.
+    serial: u64,
     design: usize,
     home: Home,
     /// How far along its edge it rests, from 0 to 1.
@@ -583,10 +594,12 @@ struct Gift {
     looked: Instant,
 }
 
-/// The present there is, if there is one: there is never more than one.
+/// The presents there are, the oldest first: none, or up to `MOST`.
 #[derive(Default)]
 pub struct Present {
-    gift: Option<Gift>,
+    gifts: Vec<Gift>,
+    /// How many there have been, to tell each from the others.
+    given: u64,
 }
 
 /// What the clock on the wall says: seconds since 1970.
@@ -622,34 +635,71 @@ impl Present {
     /// A session has been started again and is another session now, in
     /// the same window: a present on that window is on it still.
     pub fn follow(&mut self, old: u64, new: u64) {
-        if let Some(gift) = &mut self.gift
-            && gift.home == Home::Window(old)
-        {
-            gift.home = Home::Window(new);
+        for gift in &mut self.gifts {
+            if gift.home == Home::Window(old) {
+                gift.home = Home::Window(new);
+            }
         }
     }
 
     /// Whether there is one: in the air, lying there, or opening.
     pub fn lies(&self) -> bool {
-        self.gift.is_some()
+        !self.gifts.is_empty()
     }
 
-    /// Whether there is one that stands in the way of another: one in
-    /// the air or opening does, and one at rest that has somewhere to be
-    /// drawn. One at rest out of sight (its window is not up, or has no
-    /// room left on its edge) does not: the next takes its place.
-    fn in_the_way(&self, ground: &Ground, pixel: u32) -> bool {
-        self.gift.as_ref().is_some_and(|gift| {
-            !matches!(gift.stage, Stage::Resting { .. })
-                || ground.place(gift.home, gift.share, pixel).is_some()
-        })
+    /// Which presents there are (see `Look::of`), the oldest first.
+    pub fn each(&self) -> impl Iterator<Item = u64> + '_ {
+        self.gifts.iter().map(|gift| gift.serial)
+    }
+
+    /// Where each present stands now, oldest first: its picture's
+    /// top-left corner, as `Ground::place` finds it for one at rest or in
+    /// the air (where it is to land), keeping clear of those before it as
+    /// of everything else; where it was clicked, for one opening. None for
+    /// one whose window is not up, or has no room left on its edge. So the
+    /// first stays where it came to rest, and a later one gives way to an
+    /// earlier where both cannot be (the windows were laid out again).
+    fn places(&self, ground: &Ground, pixel: u32) -> Vec<Option<(f32, f32)>> {
+        let mut around: Option<Ground> = None;
+        let mut places = Vec::with_capacity(self.gifts.len());
+        for gift in &self.gifts {
+            let place = match gift.stage {
+                Stage::Opening { at, .. } => Some(at),
+                _ => around
+                    .as_ref()
+                    .unwrap_or(ground)
+                    .place(gift.home, gift.share, pixel),
+            };
+            if let Some(place) = place
+                && self.gifts.len() > 1
+            {
+                around
+                    .get_or_insert_with(|| ground.clone())
+                    .taken
+                    .push(keeps(place, pixel));
+            }
+            places.push(place);
+        }
+        places
+    }
+
+    /// How many stand in the way of another: one in the air or opening
+    /// does, and one at rest that has somewhere to be drawn. One at rest
+    /// out of sight (its window is not up, or has no room left on its
+    /// edge) does not: the next takes its place.
+    fn in_the_way(&self, places: &[Option<(f32, f32)>]) -> Vec<bool> {
+        self.gifts
+            .iter()
+            .zip(places)
+            .map(|(gift, place)| !matches!(gift.stage, Stage::Resting { .. }) || place.is_some())
+            .collect()
     }
 
     /// The sleigh lets one go, at `wall` by the clock. It is not taken if
-    /// there is one already to be seen, or if there is nowhere for it to
-    /// land clear of everything: then there is none this flight. `held`
-    /// keeps it at that much of its fall, for a picture. Returns whether
-    /// it was taken.
+    /// `MOST` are to be seen already, or if there is nowhere for it to
+    /// land clear of everything, those that are there among it: then
+    /// there is none this flight. `held` keeps it at that much of its
+    /// fall, for a picture. Returns whether it was taken.
     pub fn let_go(
         &mut self,
         leaving: Leaving,
@@ -658,13 +708,23 @@ impl Present {
         pixel: u32,
         held: Option<f32>,
     ) -> bool {
-        if self.in_the_way(ground, pixel) {
+        let places = self.places(ground, pixel);
+        let in_the_way = self.in_the_way(&places);
+        if in_the_way.iter().filter(|seen| **seen).count() >= MOST {
             return false;
         }
-        let Some((home, share)) = ground.landing(leaving.from.0, pixel) else {
+        let mut around = ground.clone();
+        around
+            .taken
+            .extend(places.iter().flatten().map(|place| keeps(*place, pixel)));
+        let Some((home, share)) = around.landing(leaving.from.0, pixel) else {
             return false;
         };
-        self.gift = Some(Gift {
+        let mut seen = in_the_way.into_iter();
+        self.gifts.retain(|_| seen.next().unwrap_or(true));
+        self.given += 1;
+        self.gifts.push(Gift {
+            serial: self.given,
             design: leaving.design % DESIGNS,
             home,
             share,
@@ -679,10 +739,41 @@ impl Present {
         true
     }
 
-    /// For tests: one lying there from now, so far along its edge, in
-    /// place of any there is.
+    /// For tests: one lying there from now, so far along its edge (or the
+    /// nearest place to that with room), in place of any there are.
     pub fn rest(&mut self, now: Instant, wall: f64, design: usize, home: Home, share: f32) {
-        self.gift = Some(Gift {
+        self.gifts.clear();
+        self.lay(now, wall, design, home, share);
+    }
+
+    /// For tests: one more lying there from now, as `rest` puts one, beside
+    /// those there are, if there is room for it there clear of them (the
+    /// oldest gives way to it if `MOST` are there). Returns whether there
+    /// was.
+    pub fn rest_another(
+        &mut self,
+        now: Instant,
+        wall: f64,
+        (design, home, share): (usize, Home, f32),
+        ground: &Ground,
+        pixel: u32,
+    ) -> bool {
+        let before = self.gifts.clone();
+        if self.gifts.len() >= MOST {
+            self.gifts.remove(0);
+        }
+        self.lay(now, wall, design, home, share);
+        let placed = self.places(ground, pixel).last().copied().flatten();
+        if placed.is_none() {
+            self.gifts = before;
+        }
+        placed.is_some()
+    }
+
+    fn lay(&mut self, now: Instant, wall: f64, design: usize, home: Home, share: f32) {
+        self.given += 1;
+        self.gifts.push(Gift {
+            serial: self.given,
             design: design % DESIGNS,
             home,
             share: share.clamp(0.0, 1.0),
@@ -691,45 +782,45 @@ impl Present {
         });
     }
 
-    /// For tests: have it lain there that much longer than it has.
+    /// For tests: have them lain there that much longer than they have.
     pub fn age(&mut self, by: Duration) {
-        if let Some(Gift {
-            stage: Stage::Resting { wall, .. },
-            ..
-        }) = &mut self.gift
-        {
-            *wall -= by.as_secs_f64();
+        for gift in &mut self.gifts {
+            if let Stage::Resting { wall, .. } = &mut gift.stage {
+                *wall -= by.as_secs_f64();
+            }
         }
     }
 
-    /// Take it away.
+    /// Take them away.
     pub fn clear(&mut self) {
-        self.gift = None;
+        self.gifts.clear();
     }
 
-    /// How long its fall takes from leaving to lying still, while it is
-    /// in the air and has somewhere to land.
+    /// How long the fall of the one last let go takes from leaving to
+    /// lying still, while it is in the air and has somewhere to land.
     pub fn falls_for(&self, ground: &Ground, pixel: u32, scale: f32) -> Option<Duration> {
-        let gift = self.gift.as_ref()?;
+        let places = self.places(ground, pixel);
+        let (gift, place) = self.gifts.iter().zip(places).next_back()?;
         let Stage::Falling { from, .. } = gift.stage else {
             return None;
         };
-        let to = lands_at(ground.place(gift.home, gift.share, pixel)?, pixel);
+        let to = lands_at(place?, pixel);
         Some(Duration::from_secs_f32(
             Path::new(from, to, gift.home, pixel, scale).takes(),
         ))
     }
 
     /// Let time pass. `grounded` is why the sleigh cannot fly now, if it
-    /// cannot, and what keeps it down does for the present too: out of
-    /// season or with the snow off it is gone at once; while the window
-    /// cannot be seen or is too small for it, nothing is asked for, and
-    /// one that was in the air then is simply at rest afterwards. It is
+    /// cannot, and what keeps it down does for the presents too: out of
+    /// season or with the snow off they are gone at once; while the window
+    /// cannot be seen or is too small for them, nothing is asked for, and
+    /// one that was in the air then is simply at rest afterwards. One is
     /// gone as well when the session whose window it was on is no more,
     /// and when its time is up, which goes by the clock on the wall
     /// (`wall`, in seconds since 1970) as well as by the app's own time.
-    /// `pixel` is how large each of its pixels is in this window, as the
-    /// sleigh's are.
+    /// `pixel` is how large each of their pixels is in this window, as the
+    /// sleigh's are. Each goes its own way: what is asked for is what the
+    /// one that asks soonest asks.
     pub fn tend(
         &mut self,
         now: Instant,
@@ -739,85 +830,46 @@ impl Present {
         pixel: Option<u32>,
         scale: f32,
     ) -> Next {
-        let Some(gift) = &mut self.gift else {
-            return Next::Nothing;
-        };
-        if matches!(grounded, Some(Grounded::Season | Grounded::Off)) || ground.gone(gift.home) {
-            self.gift = None;
+        if matches!(grounded, Some(Grounded::Season | Grounded::Off)) {
+            self.gifts.clear();
             return Next::Nothing;
         }
-        let seen = grounded.is_none();
-        let stalled = now.saturating_duration_since(gift.looked) > STALL;
-        gift.looked = now;
-        if let Stage::Falling {
-            from,
-            left,
-            wall: left_wall,
-            held,
-        } = gift.stage
-        {
-            let place = pixel
-                .filter(|_| seen)
-                .and_then(|pixel| Some((ground.place(gift.home, gift.share, pixel)?, pixel)));
-            let after = now.saturating_duration_since(left);
-            // (The app's time stands still while the Mac sleeps, and the
-            // clock does not.)
-            let slept = passed(left_wall, wall) > after + STALL;
-            let landed = match place {
-                _ if held.is_some() => None,
-                // Not watched all the way down: it lies where it was
-                // going, from when it left.
-                _ if !seen || stalled || slept => Some(Duration::ZERO),
-                Some((place, pixel)) => {
-                    let to = lands_at(place, pixel);
-                    let path = Path::new(from, to, gift.home, pixel, scale);
-                    let takes = Duration::from_secs_f32(path.takes());
-                    (after >= takes).then_some(takes)
+        self.gifts.retain(|gift| !ground.gone(gift.home));
+        let seen = pixel.filter(|_| grounded.is_none());
+        let places = seen.map(|pixel| self.places(ground, pixel));
+        // One pushed along its edge by one there before it is from then on
+        // where it was pushed to, so that it does not jump back the moment
+        // that one goes.
+        if let (Some(pixel), Some(places)) = (seen, &places) {
+            for (gift, place) in self.gifts.iter_mut().zip(places).skip(1) {
+                let (Some((x, _)), Some(ledge)) = (place, ground.ledge(gift.home)) else {
+                    continue;
+                };
+                let alone = ground.place(gift.home, gift.share, pixel);
+                if matches!(gift.stage, Stage::Resting { .. }) && alone.map(|at| at.0) != Some(*x) {
+                    gift.share = Ground::share(ledge, pixel, *x);
                 }
-                None => (after >= LONGEST_FALL).then_some(LONGEST_FALL),
+            }
+        }
+        let mut next = Next::Nothing;
+        let mut kept = Vec::with_capacity(self.gifts.len());
+        for (index, gift) in self.gifts.iter_mut().enumerate() {
+            let place = seen.zip(places.as_ref().and_then(|places| places[index]));
+            let (stays, wants) = gift.tend(now, wall, grounded.is_none(), place, scale);
+            kept.push(stays);
+            next = match (next, wants) {
+                (Next::Flying, _) | (_, Next::Flying) => Next::Flying,
+                (Next::At(a), Next::At(b)) => Next::At(a.min(b)),
+                (Next::Nothing, other) | (other, Next::Nothing) => other,
             };
-            match landed {
-                Some(took) => {
-                    gift.stage = Stage::Resting {
-                        since: left + took,
-                        wall: left_wall + took.as_secs_f64(),
-                    }
-                }
-                None if held.is_some() || !seen => return Next::Nothing,
-                None => return Next::Flying,
-            }
         }
-        let left = match gift.stage {
-            Stage::Resting { since, wall: then } => {
-                STAYS.saturating_sub(lain(since, then, now, wall))
-            }
-            _ => STAYS,
-        };
-        match gift.stage {
-            Stage::Falling { .. } => Next::Flying,
-            Stage::Resting { .. } if left.is_zero() => {
-                self.gift = None;
-                Next::Nothing
-            }
-            Stage::Resting { .. } if !seen => Next::Nothing,
-            Stage::Resting { .. } if left <= FADES => Next::Flying,
-            Stage::Resting { .. } => Next::At(now + left - FADES),
-            Stage::Opening { held: Some(_), .. } if seen => Next::Nothing,
-            Stage::Opening { since, .. }
-                if seen && now.saturating_duration_since(since) < opens() =>
-            {
-                Next::Flying
-            }
-            Stage::Opening { .. } => {
-                self.gift = None;
-                Next::Nothing
-            }
-        }
+        let mut kept = kept.into_iter();
+        self.gifts.retain(|_| kept.next().unwrap_or(true));
+        next
     }
 
-    /// What to draw, if there is one and it has somewhere to be: one whose
-    /// window is not up just now, or has no room on its edge, is not
-    /// drawn.
+    /// For tests: what to draw of the oldest that has somewhere to be.
+    #[cfg(test)]
     pub fn look(
         &self,
         now: Instant,
@@ -826,52 +878,38 @@ impl Present {
         pixel: Option<u32>,
         scale: f32,
     ) -> Option<Look> {
-        let gift = self.gift.as_ref()?;
-        let pixel = pixel?;
-        let look = |(x, y): (f32, f32), shown: Shown, opacity: f32, over: bool| Look {
-            x,
-            y,
-            pixel,
-            design: gift.design,
-            shown,
-            opacity,
-            over,
-        };
-        match gift.stage {
-            Stage::Falling {
-                from, left, held, ..
-            } => {
-                let place = ground.place(gift.home, gift.share, pixel)?;
-                let to = lands_at(place, pixel);
-                let path = Path::new(from, to, gift.home, pixel, scale);
-                let after = match held {
-                    Some(part) => part * path.takes(),
-                    None => now.saturating_duration_since(left).as_secs_f32(),
-                };
-                let (x, y) = path.at(after);
-                // (Its picture is as far from its room's corner on the
-                // way as it is at rest.)
-                let corner = (x - (to.0 - place.0), y - (to.1 - place.1));
-                Some(look(corner, Shown::Whole, 1.0, true))
-            }
-            Stage::Resting { since, wall: then } => {
-                let place = ground.place(gift.home, gift.share, pixel)?;
-                let left = STAYS.saturating_sub(lain(since, then, now, wall));
-                let opacity = (left.as_secs_f32() / FADES.as_secs_f32()).clamp(0.0, 1.0);
-                Some(look(place, Shown::Whole, opacity, false))
-            }
-            Stage::Opening { since, at, held } => {
-                let after = held.unwrap_or_else(|| now.saturating_duration_since(since));
-                Some(look(at, opening(after)?, 1.0, true))
-            }
-        }
+        let looks = self.looks(now, wall, ground, pixel, scale);
+        looks.into_iter().next()
     }
 
-    /// It was clicked where it is drawn as `look`: it opens there. Only
-    /// one at rest does. `held` keeps it so far into its sparkle, for a
-    /// picture. Returns whether it opened.
+    /// What to draw, oldest first, of those that have somewhere to be: one
+    /// whose window is not up just now, or has no room on its edge, is
+    /// not drawn.
+    pub fn looks(
+        &self,
+        now: Instant,
+        wall: f64,
+        ground: &Ground,
+        pixel: Option<u32>,
+        scale: f32,
+    ) -> Vec<Look> {
+        let Some(pixel) = pixel else {
+            return Vec::new();
+        };
+        let places = self.places(ground, pixel);
+        self.gifts
+            .iter()
+            .zip(places)
+            .filter_map(|(gift, place)| gift.look(now, wall, place, pixel, scale))
+            .collect()
+    }
+
+    /// The one drawn as `look` was clicked: it opens there. Only one at
+    /// rest does. `held` keeps it so far into its sparkle, for a picture.
+    /// Returns whether it opened.
     pub fn open(&mut self, now: Instant, look: &Look, held: Option<Duration>) -> bool {
-        match &mut self.gift {
+        let gift = self.gifts.iter_mut().find(|gift| gift.serial == look.of);
+        match gift {
             Some(gift) if matches!(gift.stage, Stage::Resting { .. }) && !look.over => {
                 gift.stage = Stage::Opening {
                     since: now,
@@ -884,9 +922,12 @@ impl Present {
         }
     }
 
-    /// Whether there is one, where and what it is doing, in a line, for
-    /// diagnostics. Places and sizes are in points: of the present as it
-    /// is drawn, and the middle of that, which is where to click it.
+    /// Whether there are any, where and what each is doing, in a line, for
+    /// diagnostics. Places and sizes are in points: of each present as it
+    /// is drawn, and the middle of that, which is where to click it. One
+    /// is told of as it always was ("present: resting ..."); several, each
+    /// so, after how many there are ("presents: 2: resting ...; falling
+    /// ...").
     pub fn describe(
         &self,
         now: Instant,
@@ -896,22 +937,186 @@ impl Present {
         pixel: Option<u32>,
         scale: f32,
     ) -> String {
-        let Some(gift) = &self.gift else {
-            return "present: none".to_owned();
+        let seen = pixel.filter(|_| grounded.is_none());
+        let places = seen.map(|pixel| self.places(ground, pixel));
+        let each: Vec<String> = self
+            .gifts
+            .iter()
+            .enumerate()
+            .map(|(index, gift)| {
+                let place = places.as_ref().and_then(|places| places[index]);
+                gift.describe(now, wall, grounded, ground, seen.zip(place), scale)
+            })
+            .collect();
+        match each.len() {
+            0 => "present: none".to_owned(),
+            1 => format!("present: {}", each[0]),
+            count => format!("presents: {count}: {}", each.join("; ")),
+        }
+    }
+}
+
+/// The part of the window a present whose picture stands at `place`
+/// keeps another from: all its picture's width and its box's height, and
+/// a pixel more either side, so that two never touch.
+fn keeps(place: (f32, f32), pixel: u32) -> Block {
+    let pixel = pixel as f32;
+    Block {
+        from: (
+            place.0 - pixel,
+            place.1 + (HEIGHT - art::BOX_HEIGHT) as f32 * pixel,
+        ),
+        to: (
+            place.0 + (WIDTH + 1) as f32 * pixel,
+            place.1 + HEIGHT as f32 * pixel,
+        ),
+    }
+}
+
+impl Gift {
+    /// Let its time pass, `place` being where it stands now and how large
+    /// its pixels are, if it can be seen and has somewhere to be, and
+    /// `seen` whether the window can be seen. Returns whether it is still
+    /// there, and what it asks for (see `Present::tend`).
+    fn tend(
+        &mut self,
+        now: Instant,
+        wall: f64,
+        seen: bool,
+        place: Option<(u32, (f32, f32))>,
+        scale: f32,
+    ) -> (bool, Next) {
+        let stalled = now.saturating_duration_since(self.looked) > STALL;
+        self.looked = now;
+        if let Stage::Falling {
+            from,
+            left,
+            wall: left_wall,
+            held,
+        } = self.stage
+        {
+            let after = now.saturating_duration_since(left);
+            // (The app's time stands still while the Mac sleeps, and the
+            // clock does not.)
+            let slept = passed(left_wall, wall) > after + STALL;
+            let landed = match place {
+                _ if held.is_some() => None,
+                // Not watched all the way down: it lies where it was
+                // going, from when it left.
+                _ if !seen || stalled || slept => Some(Duration::ZERO),
+                Some((pixel, place)) => {
+                    let to = lands_at(place, pixel);
+                    let path = Path::new(from, to, self.home, pixel, scale);
+                    let takes = Duration::from_secs_f32(path.takes());
+                    (after >= takes).then_some(takes)
+                }
+                None => (after >= LONGEST_FALL).then_some(LONGEST_FALL),
+            };
+            match landed {
+                Some(took) => {
+                    self.stage = Stage::Resting {
+                        since: left + took,
+                        wall: left_wall + took.as_secs_f64(),
+                    }
+                }
+                None if held.is_some() || !seen => return (true, Next::Nothing),
+                None => return (true, Next::Flying),
+            }
+        }
+        let left = match self.stage {
+            Stage::Resting { since, wall: then } => {
+                STAYS.saturating_sub(lain(since, then, now, wall))
+            }
+            _ => STAYS,
         };
-        let doing = match gift.stage {
+        match self.stage {
+            Stage::Falling { .. } => (true, Next::Flying),
+            Stage::Resting { .. } if left.is_zero() => (false, Next::Nothing),
+            Stage::Resting { .. } if !seen => (true, Next::Nothing),
+            Stage::Resting { .. } if left <= FADES => (true, Next::Flying),
+            Stage::Resting { .. } => (true, Next::At(now + left - FADES)),
+            Stage::Opening { held: Some(_), .. } if seen => (true, Next::Nothing),
+            Stage::Opening { since, .. }
+                if seen && now.saturating_duration_since(since) < opens() =>
+            {
+                (true, Next::Flying)
+            }
+            Stage::Opening { .. } => (false, Next::Nothing),
+        }
+    }
+
+    /// What to draw of it, standing at `place`, if it has somewhere to be.
+    fn look(
+        &self,
+        now: Instant,
+        wall: f64,
+        place: Option<(f32, f32)>,
+        pixel: u32,
+        scale: f32,
+    ) -> Option<Look> {
+        let look = |(x, y): (f32, f32), shown: Shown, opacity: f32, over: bool| Look {
+            x,
+            y,
+            pixel,
+            design: self.design,
+            shown,
+            opacity,
+            over,
+            of: self.serial,
+        };
+        match self.stage {
+            Stage::Falling {
+                from, left, held, ..
+            } => {
+                let place = place?;
+                let to = lands_at(place, pixel);
+                let path = Path::new(from, to, self.home, pixel, scale);
+                let after = match held {
+                    Some(part) => part * path.takes(),
+                    None => now.saturating_duration_since(left).as_secs_f32(),
+                };
+                let (x, y) = path.at(after);
+                // (Its picture is as far from its room's corner on the
+                // way as it is at rest.)
+                let corner = (x - (to.0 - place.0), y - (to.1 - place.1));
+                Some(look(corner, Shown::Whole, 1.0, true))
+            }
+            Stage::Resting { since, wall: then } => {
+                let left = STAYS.saturating_sub(lain(since, then, now, wall));
+                let opacity = (left.as_secs_f32() / FADES.as_secs_f32()).clamp(0.0, 1.0);
+                Some(look(place?, Shown::Whole, opacity, false))
+            }
+            Stage::Opening { since, at, held } => {
+                let after = held.unwrap_or_else(|| now.saturating_duration_since(since));
+                Some(look(at, opening(after)?, 1.0, true))
+            }
+        }
+    }
+
+    /// Where it is and what it is doing, for `Present::describe`: `place`
+    /// is where it stands and how large its pixels are, if it can be seen
+    /// and has somewhere to be.
+    fn describe(
+        &self,
+        now: Instant,
+        wall: f64,
+        grounded: Option<Grounded>,
+        ground: &Ground,
+        place: Option<(u32, (f32, f32))>,
+        scale: f32,
+    ) -> String {
+        let doing = match self.stage {
             Stage::Falling { .. } => "falling",
             Stage::Resting { .. } => "resting",
             Stage::Opening { .. } => "opening",
         };
-        let on = match gift.home {
+        let on = match self.home {
             Home::Window(session) => format!("session {session}"),
             Home::Floor => "the bottom".to_owned(),
             Home::Put(..) => "nothing".to_owned(),
         };
-        let mut line = format!("present: {doing} design={} on={on}", gift.design + 1);
-        let seen = pixel.filter(|_| grounded.is_none());
-        let look = self.look(now, wall, ground, seen, scale);
+        let mut line = format!("{doing} design={} on={on}", self.design + 1);
+        let look = place.and_then(|(pixel, at)| self.look(now, wall, Some(at), pixel, scale));
         match look {
             Some(look) => {
                 let Block { from, to } = look.bounds();
@@ -934,12 +1139,12 @@ impl Present {
                 let why = grounded.map_or("", Grounded::why);
                 line.push_str(&format!(" out of sight: {why}"));
             }
-            None if ground.ledge(gift.home).is_none() => {
+            None if ground.ledge(self.home).is_none() => {
                 line.push_str(" out of sight: its window is not up");
             }
             None => line.push_str(" out of sight: no room for it there"),
         }
-        match gift.stage {
+        match self.stage {
             Stage::Falling {
                 held: Some(part), ..
             } => {
@@ -1104,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn about_one_flight_in_three_lets_a_present_go_and_always_the_same_ones() {
+    fn about_one_flight_in_two_lets_a_present_go_and_always_the_same_ones() {
         let (mut all, mut with) = (0, 0);
         let mut alongs = Vec::new();
         for (hour, which) in flights(20_000) {
@@ -1122,7 +1327,7 @@ mod tests {
             alongs.push(drop.along);
         }
         let share = f64::from(with) / f64::from(all);
-        assert!((0.31..=0.36).contains(&share), "{share}");
+        assert!((0.49..=0.51).contains(&share), "{share}");
         // Anywhere in that part: as often in its first half as its last.
         let middle = (LETS_GO.0 + LETS_GO.1) / 2.0;
         let early = alongs.iter().filter(|along| **along < middle).count() as f64;
@@ -1163,9 +1368,9 @@ mod tests {
             all += 1;
             changed += usize::from(drop.design != first_choice(SEED, flight));
         }
-        // Some twenty thousand presents: each of the six a sixth of them,
+        // Some thirty thousand presents: each of the six a sixth of them,
         // near enough.
-        assert!(all > 18_000, "{all}");
+        assert!(all > 28_000, "{all}");
         for (design, count) in counts.iter().enumerate() {
             let share = *count as f64 * DESIGNS as f64 / all as f64;
             assert!((0.94..=1.06).contains(&share), "design {design}: {share}");
@@ -1626,34 +1831,65 @@ mod tests {
     }
 
     #[test]
-    fn there_is_one_at_a_time_and_one_out_of_sight_gives_way_to_the_next() {
+    fn up_to_three_are_there_at_once_clear_of_each_other_and_one_out_of_sight_gives_way() {
         let now = Instant::now();
         let ground = one_window();
         let mut present = Present::default();
         assert!(!present.lies());
-        assert!(let_go(&mut present, &ground, 1, now));
-        // In the air: another flight's is not taken.
-        assert!(!let_go(&mut present, &ground, 4, now + secs(0.5)));
-        // Nor while it lies there to be seen, for as long as it does.
+        // Let go one after another, all from the same place: each is
+        // taken while fewer than three are there.
+        for (index, design) in [1, 2, 3].into_iter().enumerate() {
+            let at = now + secs(index as f64 * 0.5);
+            assert!(let_go(&mut present, &ground, design, at), "{design}");
+        }
+        assert_eq!(MOST, 3);
+        // In the air, three are as many as there may be: another flight's
+        // is not taken.
+        assert!(!let_go(&mut present, &ground, 4, now + secs(1.5)));
+        // Nor while they lie there to be seen. Each lies clear of the
+        // others and of all else, the first where it came down.
         let later = now + secs(5.0);
         let next = tended(&mut present, &ground, later);
         assert!(matches!(next, Next::At(_)), "{next:?}");
         assert!(!let_go(&mut present, &ground, 4, later));
-        let nearly = now + STAYS - secs(1.0);
-        tended(&mut present, &ground, nearly);
-        assert!(!let_go(&mut present, &ground, 4, nearly));
-        let look = seen(&present, &ground, later).unwrap();
-        assert_eq!(look.design, 1);
-        // Nor while it is opening.
-        assert!(present.open(later, &look, None));
+        let looks = present.looks(later, clock(later), &ground, Some(PIXEL), 2.0);
+        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
+        assert_eq!(designs, [1, 2, 3]);
+        let from = 900.0 + PILE.0 * PIXEL as f32;
+        let alone = comes_down(&ground, from).unwrap().1;
+        assert_eq!((looks[0].x, looks[0].y), alone);
+        for (index, look) in looks.iter().enumerate() {
+            assert!(!look.over);
+            let stands = stands_in((look.x, look.y));
+            for block in &ground.taken {
+                assert!(!meet(&stands, block), "{look:?} {block:?}");
+            }
+            for other in &looks[index + 1..] {
+                let theirs = stands_in((other.x, other.y));
+                assert!(!meet(&stands, &theirs), "{look:?} {other:?}");
+            }
+        }
+        // Nor while one of them is opening; once it is gone, the next is.
+        assert!(present.open(later, &looks[1], None));
         assert!(!let_go(&mut present, &ground, 4, later));
-        // Once it is gone, the next is.
         let again = later + secs(1.0);
         tended(&mut present, &ground, again);
-        assert!(!present.lies());
+        assert_eq!(present.each().count(), 2);
+        // The third, pushed along by those before it, stays where it was.
+        let stays = present.looks(again, clock(again), &ground, Some(PIXEL), 2.0);
+        assert_eq!((stays[1].design, stays[1].x), (3, looks[2].x));
         assert!(let_go(&mut present, &ground, 4, again));
-        let look = seen(&present, &ground, again);
-        assert_eq!(look.map(|look| look.design), Some(4));
+        let landed = again + secs(5.0);
+        tended(&mut present, &ground, landed);
+        let looks = present.looks(landed, clock(landed), &ground, Some(PIXEL), 2.0);
+        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
+        assert_eq!(designs, [1, 3, 4]);
+        // Each goes when its own ten minutes are up.
+        let gone = now + STAYS + secs(4.0);
+        tended(&mut present, &ground, gone);
+        let looks = present.looks(gone, clock(gone), &ground, Some(PIXEL), 2.0);
+        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
+        assert_eq!(designs, [4]);
         // One at rest that is out of sight does not hold the next up:
         // its window is not up (another session is shown in its place),
         // and the next flight's present takes its place. The old one is
@@ -2073,7 +2309,7 @@ mod tests {
         }
         // A step that asks for the flights the clock gives gets them as
         // the app has them, presents and all: of the first flights of a
-        // good many hours, about a third have one to let go.
+        // good many hours, about half have one to let go.
         let mut santa = Santa::new(SEED, false);
         santa.by_clock(SEED);
         let (mut flown, mut carried) = (0, 0);
@@ -2095,7 +2331,7 @@ mod tests {
         }
         assert!(flown > 500, "{flown}");
         let share = carried as f64 / flown as f64;
-        assert!((0.25..=0.42).contains(&share), "{share}");
+        assert!((0.42..=0.58).contains(&share), "{share}");
         // Given one, it lets it go; kept still for a picture, it does
         // not (the picture's present is put there by the test).
         let drop = Drop::sure(1, 0, 0);

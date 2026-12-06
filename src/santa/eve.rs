@@ -8,7 +8,10 @@
 //! minute, and never sooner than four after the last. The moments are
 //! worked out from the seed and the hour, as an ordinary hour's are, and
 //! the rest is as it is on any day: only with the window seen, a moment
-//! missed is not made up, and about one flight in three lets a present go.
+//! missed is not made up, and one flight in two lets a present go, as on
+//! any day: about six an hour. Each of the twelve has its own even chance,
+//! drawn as the first flight of an hour that began where its stretch does
+//! is (see `flight`), so it shares nothing with any other flight.
 //!
 //! The half minute at the start keeps the first flight of the Eve clear of
 //! the last of the day before, which may come in that day's last second;
@@ -44,7 +47,7 @@ const FROM: f64 = 30.0;
 const WITHIN: f64 = 60.0;
 /// How many hours either side of the Eve are looked through for the
 /// nearest flight of another day that lets a present go. (About one in
-/// three does: it is never far.)
+/// two does: it is never far.)
 const FAR: i64 = 200;
 /// How long the glow takes to swell and fade once, in seconds, and how
 /// strong it is at its faintest and at its strongest (0 to 1).
@@ -543,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn on_the_eve_about_one_flight_in_three_lets_a_present_go() {
+    fn on_the_eve_one_flight_in_two_lets_a_present_go_as_on_any_day() {
         let mut lets_go = 0;
         let flights = 3000 * FLIGHTS;
         for count in 0..3000 {
@@ -553,7 +556,22 @@ mod tests {
             }
         }
         let share = lets_go as f64 / flights as f64;
-        assert!((0.31..=0.36).contains(&share), "{share}");
+        assert!((0.48..=0.52).contains(&share), "{share}");
+        // And over the flights of one whole Eve, as the sleigh has them:
+        // about six presents an hour.
+        let mut santa = Santa::new(SEED, true);
+        santa.set_eve(Some(eve(HOUR, 24)));
+        let (mut flown, mut with) = (0, 0);
+        for count in 0..24 {
+            let hour = HOUR + count * 3600;
+            for (which, _) in santa.flights(hour) {
+                flown += 1;
+                with += usize::from(santa.drop_of(hour, which).is_some());
+            }
+        }
+        assert_eq!(flown, 24 * FLIGHTS);
+        let share = with as f64 / flown as f64;
+        assert!((0.43..=0.57).contains(&share), "{share}");
         // A flight of the Eve carries the present its moment gives it.
         let now = Instant::now();
         let span = eve(HOUR, 24);
@@ -611,10 +629,10 @@ mod tests {
                 }
             }
         }
-        // About a third of a whole Eve's flights, and each present about
-        // as often as any other.
+        // About half of a whole Eve's flights (some six an hour), and
+        // each present about as often as any other.
         let per_eve = eve_presents as f64 / 120.0;
-        assert!((85.0..=107.0).contains(&per_eve), "{per_eve}");
+        assert!((135.0..=153.0).contains(&per_eve), "{per_eve}");
         for count in seen {
             let share = count as f64 * DESIGNS as f64 / eve_presents as f64;
             assert!((0.9..=1.1).contains(&share), "{seen:?}");

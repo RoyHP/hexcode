@@ -728,7 +728,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // those two are errors. santa:clock:SEED has it fly by the
             // clock from then on, as it does in the app, at the moments
             // that seed gives: and as in the app, about one of those
-            // flights in three lets a present go.
+            // flights in two lets a present go.
             "santa" => workspace.santa_command(arg)?,
             // day:eve has it be Christmas Eve from then on, whatever the
             // clock says (in season, with Snow on, the sleigh then comes
@@ -747,10 +747,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // one at rest on the focused session's window, present:rest:ID on
             // that session's, present:rest:bottom at the bottom of the
             // app's window, and present:rest:at:X,Y wherever it is told,
-            // over whatever is there (`:DESIGN` after any of them).
-            // present:open opens it as a click does (present:open:MS
-            // keeps its sparkle that far in), present:age:SECONDS has it
-            // lain there that much longer, and present:off takes it away.
+            // over whatever is there (`:DESIGN` after any of them), each in
+            // place of any there are; present:add and the same after it
+            // put one more beside those there are, clear of them (up to
+            // three). present:open opens the first at rest as a click does
+            // (present:open:MS keeps its sparkle that far in),
+            // present:age:SECONDS has them lain there that much longer,
+            // and present:off takes them away.
             // No present ever comes in a test that did not ask for one,
             // or for the flights the clock gives (santa:clock). Where a
             // present can be is only looked for while there is one to
