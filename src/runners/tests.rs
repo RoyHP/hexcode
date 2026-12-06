@@ -9,6 +9,8 @@ const BAND: Band = Band {
     room: 72.0,
     scale: 2.0,
     tag: Some((434.0, 616.0)),
+    snowman: None,
+    button: None,
 };
 /// An hour of the clock, some time in 2027.
 const HOUR: i64 = 1_800_000_000;
@@ -859,12 +861,16 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             room: 36.0,
             scale: 1.0,
             tag: Some((217.0, 308.0)),
+            snowman: None,
+            button: None,
         },
         Band {
             viewport: (1600, 1000),
             room: 80.0,
             scale: 2.0,
             tag: None,
+            snowman: None,
+            button: None,
         },
     ] {
         for kind in Kind::ALL {
@@ -921,6 +927,8 @@ fn however_wide_the_window_no_visit_is_longer_than_its_kind_allows() {
                 room: 40.0 * scale,
                 scale,
                 tag: Some((0.3 * points as f32 * scale, 0.45 * points as f32 * scale)),
+                snowman: None,
+                button: None,
             };
             for seed in 0..30 {
                 for (kind, most) in [
@@ -1010,6 +1018,8 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         room: 72.0,
         scale: 2.0,
         tag: Some((40.0, 260.0)),
+        snowman: None,
+        button: None,
     };
     let plan = Plan::new(Kind::Reindeer, 1, &narrow).unwrap();
     assert!(crossing(&plan).all(|(_, figures)| figures.iter().all(|f| f.moving)));
@@ -1051,6 +1061,8 @@ fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
         let p = plan.pixel as f32;
         let moved = Band {
             tag: Some((stopped.x + 2.0 * p, stopped.x + 20.0 * p)),
+            snowman: None,
+            button: None,
             ..BAND
         };
         let (next, _) = runners.tend(now, None, None, &stage(Some(moved)));
@@ -1285,6 +1297,8 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             room: strip * scale,
             scale,
             tag: Some((0.25 * width as f32 * scale, 0.32 * width as f32 * scale)),
+            snowman: None,
+            button: None,
         };
         // Two points to each of their pixels, as the pet's, and never
         // anything smaller.
@@ -1931,6 +1945,8 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
     // of two), they stop beside it, as near the middle as they can.
     let tagged = Band {
         tag: Some((1250.0, 1432.0)),
+        snowman: None,
+        button: None,
         ..BAND
     };
     for seed in 0..50 {
@@ -1986,6 +2002,8 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
         room: 72.0,
         scale: 2.0,
         tag: Some((40.0, 260.0)),
+        snowman: None,
+        button: None,
     };
     let plan = Plan::new(Kind::Carols, 1, &narrow).unwrap();
     assert!(
@@ -2114,4 +2132,44 @@ fn the_carol_singers_wait_their_turn_as_the_others_do_and_cut_short_are_gone() {
     }));
     runners.tend(start + secs(0.5), None, None, &other);
     assert!(!runners.busy());
+}
+
+#[test]
+fn those_that_stop_keep_clear_of_the_snowman_as_of_the_tag() {
+    // Where the reindeer and the carol singers would like to stop, about
+    // the middle and in the first half of the window, a snowman stands.
+    let width = BAND.viewport.0 as f32;
+    for snowman in [
+        (0.47 * width, 0.47 * width + 68.0),
+        (0.30 * width, 0.30 * width + 68.0),
+    ] {
+        let band = Band {
+            snowman: Some(snowman),
+            ..BAND
+        };
+        for kind in [Kind::Reindeer, Kind::Carols] {
+            let mut stopped = 0;
+            for seed in 0..200 {
+                let Some(plan) = Plan::new(kind, seed, &band) else {
+                    continue;
+                };
+                let p = plan.pixel as f32;
+                for (since, figures) in crossing(&plan) {
+                    if !figures.iter().any(|f| f.stopped()) {
+                        continue;
+                    }
+                    stopped += 1;
+                    for figure in &figures {
+                        let wide = figure.shape.size().0 as f32 * p;
+                        let (from, to) = snowman;
+                        assert!(
+                            figure.x + wide <= from || figure.x >= to,
+                            "{kind:?} {seed} {since}: {figure:?} over {snowman:?}"
+                        );
+                    }
+                }
+            }
+            assert!(stopped > 0, "{kind:?} never stopped");
+        }
+    }
 }

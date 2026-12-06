@@ -174,10 +174,17 @@ impl Workspace {
     /// is lower), and the tag under the focused window.
     fn runner_band(&self) -> runners::Band {
         let l = &self.layout;
-        let button = self.new_button_params();
-        let button = button.center.y + button.size.y / 2.0;
+        let plus = self.new_button_params();
+        let button = plus.center.y + plus.size.y / 2.0;
         let windows = l.centers.map(|(_, y)| y + l.tile.1 / 2.0);
         let lowest = windows.into_iter().fold(button, f32::max);
+        // (The button, where those standing in the band would reach up
+        // over it.)
+        let reach = 2.0 * self.scale * runners::STANDING_REACH as f32;
+        let button = (button > self.viewport.1 as f32 - reach).then(|| {
+            let half = plus.size.x / 2.0;
+            (plus.center.x - half, plus.center.x + half)
+        });
         let tag = self.tag_params(PROMPTS_TAG).map(|(_, p)| {
             let half = p.size.x / 2.0;
             (p.center.x - half, p.center.x + half)
@@ -187,6 +194,8 @@ impl Workspace {
             room: self.viewport.1 as f32 - lowest,
             scale: self.scale,
             tag,
+            snowman: self.snowman_block().map(|b| (b.from.0, b.to.0)),
+            button,
         }
     }
 

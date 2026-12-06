@@ -225,6 +225,10 @@ const OPEN: f32 = 0.6;
 const NOTE_EVERY: f32 = 1.3;
 const NOTE_FOR: f32 = 1.5;
 const NOTE_TOP: usize = 28;
+/// How far up from the bottom edge of the window, in their pixels, the
+/// carol singers reach where they stand, notes and all: what stands there
+/// is in their way.
+pub const STANDING_REACH: usize = NOTE_TOP;
 const NOTE_DRIFTS: (f32, f32) = (1.5, 1.3);
 const NOTE_FADES: [(f32, f32); 3] = [(0.9, 0.75), (1.1, 0.5), (1.3, 0.25)];
 /// No note sets out so near the end of the song.
@@ -711,6 +715,13 @@ pub struct Band {
     pub room: f32,
     pub scale: f32,
     pub tag: Option<(f32, f32)>,
+    /// Where the snowman stands, from its left edge to its right, if he
+    /// does: one that stops keeps clear of him as of the tag.
+    pub snowman: Option<(f32, f32)>,
+    /// The button below the stack, from its left edge to its right, where
+    /// it comes down into the band (in a small window): one that stops
+    /// keeps clear of it too.
+    pub button: Option<(f32, f32)>,
 }
 
 impl Band {
@@ -720,6 +731,17 @@ impl Band {
     pub fn pixel(&self) -> Option<u32> {
         let pixel = (2.0 * self.scale).round().max(1.0) as u32;
         (self.viewport.0 > 0 && self.viewport.1 > 0 && self.room > 0.0).then_some(pixel)
+    }
+
+    /// What one that stops is to keep clear of along the bottom: the tag,
+    /// the snowman and the button below the stack, those of them there
+    /// are.
+    fn keep(&self) -> Vec<(f32, f32)> {
+        self.tag
+            .into_iter()
+            .chain(self.snowman)
+            .chain(self.button)
+            .collect()
     }
 }
 
@@ -917,7 +939,7 @@ impl Plan {
         let between = |(low, high): (f32, f32), salt: u64| low + (high - low) * roll(salt);
         match kind {
             Kind::Reindeer => {
-                plan.stop = plan.spot(between(STOPS, 2), art::REINDEER.width, band.tag);
+                plan.stop = plan.spot(between(STOPS, 2), art::REINDEER.width, &band.keep());
                 let stops = if plan.stop.is_some() {
                     2.0 * HALT + GAZE
                 } else {
@@ -944,7 +966,7 @@ impl Plan {
                 // Only the last may stand up: then none comes up behind
                 // it while it stands.
                 if f64::from(roll(20)) < STANDS {
-                    let at = plan.spot(between(STANDS_AT, 21), art::PENGUIN.width, band.tag);
+                    let at = plan.spot(between(STANDS_AT, 21), art::PENGUIN.width, &band.keep());
                     if let Some(last) = plan.sliders.last_mut() {
                         last.stands = at;
                     }
@@ -974,7 +996,7 @@ impl Plan {
                 // tag, nor the light, nor a part of them out of the
                 // window.)
                 let wide = CHOIR_WIDE + LIT;
-                let lit = plan.spot(between(SINGS_AT, 2), wide, band.tag);
+                let lit = plan.spot(between(SINGS_AT, 2), wide, &band.keep());
                 plan.stop = lit.map(|along| along - (LIT as u32 * pixel) as f32);
                 let stops = if plan.stop.is_some() {
                     2.0 * TURN + SONG
@@ -1029,10 +1051,11 @@ impl Plan {
 
     /// How far along its way a figure `wide` of its pixels wide is to
     /// stop: with its middle so much of the way across the window from
-    /// the side it came in at, or if that is on the tag (or too near it),
-    /// as near there as it can be and clear of it. None if it cannot be
-    /// anywhere wholly in the window and clear of the tag.
-    fn spot(&self, share: f32, wide: usize, tag: Option<(f32, f32)>) -> Option<f32> {
+    /// the side it came in at, or if that is on the tag or the snowman (or
+    /// too near either), as near there as it can be and clear of them.
+    /// None if it cannot be anywhere wholly in the window and clear of
+    /// them.
+    fn spot(&self, share: f32, wide: usize, keep: &[(f32, f32)]) -> Option<f32> {
         let p = self.p();
         let (width, wide) = (self.width(), wide as f32 * p);
         let middle = if self.rightward {
@@ -1053,9 +1076,15 @@ impl Plan {
                 width - along
             }
         };
-        let fine = |x: f32| x >= 0.0 && x + wide <= width && clear_of_tag(x, wide, p, tag);
+        let fine = |x: f32| {
+            x >= 0.0
+                && x + wide <= width
+                && keep
+                    .iter()
+                    .all(|&span| clear_of_tag(x, wide, p, Some(span)))
+        };
         let mut tries = vec![wanted];
-        if let Some((from, to)) = tag {
+        for &(from, to) in keep {
             // (Past either end of it, and a pixel more, so that being put
             // on a whole pixel does not bring it back.)
             tries.push(from - (CLEAR + 1.0) * p - wide);

@@ -30,6 +30,8 @@ const BAND: Band = Band {
     room: 72.0,
     scale: 2.0,
     tag: Some((434.0, 616.0)),
+    snowman: None,
+    button: None,
 };
 
 /// One that falls due: when, in seconds from `HOUR`; how long it is on;
