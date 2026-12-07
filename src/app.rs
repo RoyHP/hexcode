@@ -26,6 +26,7 @@ use winit::{
 };
 
 use crate::{
+    colour_panel,
     gpu::{self, Gpu},
     keymap, links, menu, notify,
     popout::{self, Closing, Order, Win},
@@ -49,6 +50,8 @@ enum UserEvent {
     Wake,
     /// Settings… was chosen from the app's menu (see `menu`).
     Settings,
+    /// The system's colour panel moved or closed (see `colour_panel`).
+    ColourPanel(colour_panel::News),
 }
 
 /// The window of a session that was popped out of the main one, and
@@ -1032,6 +1035,10 @@ impl ApplicationHandler<UserEvent> for App {
                 menu::install(view, move || {
                     let _ = proxy.send_event(UserEvent::Settings);
                 });
+                let proxy = self.proxy.clone();
+                colour_panel::install(move |news| {
+                    let _ = proxy.send_event(UserEvent::ColourPanel(news));
+                });
                 self.state = Some(state);
             }
             Err(e) => self.fail(event_loop, e),
@@ -1069,6 +1076,14 @@ impl ApplicationHandler<UserEvent> for App {
             // the windows, in `about_to_wait`.)
             if let Some(state) = &mut self.state {
                 state.workspace.settings_from_menu();
+                state.window.request_redraw();
+            }
+            return;
+        }
+        if let UserEvent::ColourPanel(news) = event {
+            if let Some(state) = &mut self.state
+                && state.workspace.colour_panel_news(news)
+            {
                 state.window.request_redraw();
             }
             return;
@@ -1230,6 +1245,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Err(e) = Command::new("/usr/bin/open").arg("-t").arg(&path).spawn() {
                     log::warn!("could not open {}: {e}", path.display());
                 }
+            }
+            if let Some(ask) = state.workspace.take_colour_panel() {
+                colour_panel::ask(ask);
             }
         }
         if let Err(e) = result {

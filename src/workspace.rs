@@ -2152,7 +2152,7 @@ pub struct Workspace {
     settings: Option<Settings>,
     /// The theme the terminals are drawn in now: the one the settings
     /// name, or one being tried in them (see `tend_theme`).
-    theme: &'static Theme,
+    theme: Theme,
     /// The pictures over its page of things had, while that is shown.
     shelf: achievements::ShelfView,
     /// The session-options panel, when open.
@@ -2192,6 +2192,10 @@ pub struct Workspace {
     readout: Readout,
     /// A file the host should open in the user's editor.
     open_request: Option<PathBuf>,
+    /// What the host is to do with the system's colour panel, and whether
+    /// it was opened for the editor of a theme (see `colour_panel`).
+    colour_panel: Option<crate::colour_panel::Ask>,
+    colour_panel_open: bool,
     /// The last press on an empty part of the title bar: when, and where.
     title_press: Option<(Instant, Vec2)>,
     /// The title bar was double-clicked; the host does what the system
@@ -3334,7 +3338,11 @@ impl Workspace {
         options: Options,
     ) -> Result<Self> {
         let font = options.font();
-        let theme = theme::named(options.config.theme.as_deref());
+        let theme = theme::chosen(
+            options.config.theme.as_deref(),
+            &options.config.custom_themes,
+        )
+        .clone();
         let term = TermRenderer::new(&gpu, font.load(scale)?);
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
@@ -3437,6 +3445,8 @@ impl Workspace {
             usage: Usage::default(),
             readout: Readout::default(),
             open_request: None,
+            colour_panel: None,
+            colour_panel_open: false,
             title_press: None,
             title_double_click: false,
             clicks: links::Clicks::default(),
@@ -3675,7 +3685,7 @@ impl Workspace {
                             .and_then(|s| s.remote_id.as_ref())
                             .is_some_and(|id| self.moved.contains(id)),
                 );
-                Session::remote(id, link, grid, option_as_alt, self.theme)?
+                Session::remote(id, link, grid, option_as_alt, &self.theme)?
             }
             _ => {
                 let spec = self.spawn_spec(id, &launch)?;
@@ -3684,7 +3694,7 @@ impl Workspace {
                     &spec,
                     grid,
                     option_as_alt,
-                    self.theme,
+                    &self.theme,
                     self.waker.clone(),
                 )?
             }
@@ -7207,6 +7217,7 @@ impl Workspace {
         // show as well.)
         self.pops.news();
         self.tend_theme();
+        self.tend_colour_panel();
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -8785,7 +8796,17 @@ impl Workspace {
                     Key::Q => return KeyOutcome::Quit,
                     Key::V => return KeyOutcome::Paste,
                     Key::W | Key::Comma => {
-                        self.settings = None;
+                        // (With a theme's changes unsaved, the first time
+                        // says so.)
+                        let how = if input.key == Key::W { "⌘W" } else { "⌘," };
+                        if self
+                            .settings
+                            .as_mut()
+                            .is_some_and(|panel| panel.may_close(how))
+                        {
+                            self.settings = None;
+                        }
+                        self.launcher_dirty = true;
                         return KeyOutcome::Handled;
                     }
                     _ => {}
@@ -10828,7 +10849,7 @@ impl Workspace {
             let was = self.options.font();
             // An open settings panel marks the theme the file says now.
             if let Some(panel) = &mut self.settings {
-                panel.theme_reread(config.theme.clone());
+                panel.theme_reread(config.theme.clone(), config.custom_themes.clone());
             }
             self.options.config = config;
             // Another font in the settings is in use at once. One that
@@ -10942,7 +10963,17 @@ impl Workspace {
     fn apply_settings(&mut self, action: settings::Action) {
         match action {
             settings::Action::None => {}
-            settings::Action::Close => self.settings = None,
+            settings::Action::Close => {
+                // (Only a click outside the panel closes it so while a
+                // theme is being made: its keys are the editor's.)
+                if self
+                    .settings
+                    .as_mut()
+                    .is_some_and(|panel| panel.may_close("click outside"))
+                {
+                    self.settings = None;
+                }
+            }
             settings::Action::Change(change) => {
                 // The file is changed as it is on disk now, and then read
                 // back: what the panel shows is what was saved.
@@ -10975,6 +11006,10 @@ impl Workspace {
                         Err(problem) => panel.set_note(format!("not saved: {problem}")),
                     }
                 }
+            }
+            settings::Action::PickColour(rgb) => {
+                self.colour_panel = Some(crate::colour_panel::Ask::Open(rgb));
+                self.colour_panel_open = true;
             }
             settings::Action::EditFile => {
                 self.settings = None;

@@ -97,8 +97,16 @@ impl Workspace {
     /// them at the page of themes, and there `settings:point:N` points at
     /// the Nth row in sight.
     pub fn settings_command(&mut self, arg: &str) -> Result<()> {
-        let usage = || anyhow::anyhow!("settings:achievements|themes|point:N");
+        let usage = || {
+            anyhow::anyhow!(
+                "settings:achievements|themes|point:N|edit:NAME|copy:NAME|row:ROW|panel:#RRGGBB|panel:closed|save|delete:NAME"
+            )
+        };
         match arg.split_once(':').unwrap_or((arg, "")) {
+            (step @ ("edit" | "copy" | "row" | "panel" | "delete"), rest) if !rest.is_empty() => {
+                self.theme_editor_command(step, rest)
+            }
+            ("save", "") => self.theme_editor_command("save", ""),
             ("themes", "") => {
                 self.open_themes();
                 Ok(())

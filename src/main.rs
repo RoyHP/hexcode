@@ -5,6 +5,7 @@ mod app;
 mod billing;
 mod browser;
 mod cap;
+mod colour_panel;
 mod config;
 mod days;
 mod dirs;
@@ -166,7 +167,23 @@ Testing (no window):
                        settings:themes (the settings, at the page of
                        themes; settings:point:N there points at the Nth
                        row in sight) | theme:NAME (the terminals' theme
-                       written into the settings, as choosing it does) |
+                       written into the settings, as choosing it does; one
+                       of your own is custom:NAME) |
+                       settings:edit:NAME | settings:copy:NAME (the editor
+                       of a theme of your own opened on that theme, as ⌘E
+                       and ⌘D do on the page of themes; NAME a built-in
+                       one's, or custom:NAME for one of your own) |
+                       settings:row:ROW (the editor's focus on the name or
+                       a colour: background, text, cursor, red,
+                       bright-red...; then text:#RRGGBB and key:enter type
+                       its hex code, key:left|right, key:[ ] and key:{ }
+                       nudge it, key:backspace makes it auto) |
+                       settings:panel:#RRGGBB | settings:panel:closed (the
+                       colour panel, opened with key:enter on a colour,
+                       moved to that colour, or closed: it never opens
+                       here) | settings:save (⌘S) |
+                       settings:delete:NAME (that theme of your own
+                       deleted, Delete pressed twice) |
                        menu:settings (Settings… chosen from the app's
                        menu: the main window forward, the settings open) |
                        drift:after:SECS |

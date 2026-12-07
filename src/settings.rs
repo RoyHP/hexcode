@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod achievements;
+mod theme_editor;
 mod themes;
 
 use achievements::Page;
@@ -172,10 +173,19 @@ enum Item {
     Gift(usize),
     /// The terminals' theme: it opens the page of them.
     Theme,
-    /// A theme on that page (by its place in `theme::all()`), to keep it.
+    /// A theme on that page (by its place in the list), to keep it.
     ThemeRow(usize),
+    /// The mark at the end of its row, to make it one's own.
+    ThemeEdit(usize),
     /// Back from that page to the settings.
     ThemesBack,
+    /// In the editor of a theme: its name (0), or a colour (from 1).
+    EditorRow(usize),
+    /// A colour's swatch, to open the colour panel on it.
+    EditorSwatch(usize),
+    EditorSave,
+    /// Back from the editor to the page of themes.
+    EditorBack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,6 +196,9 @@ pub enum Action {
     Change(Change),
     /// Open the config file for editing.
     EditFile,
+    /// Open the system's colour panel, set to that colour (see
+    /// `colour_panel`).
+    PickColour([u8; 3]),
 }
 
 /// The room a machine's plan takes on its row, before its removal.
@@ -235,6 +248,9 @@ pub struct Settings {
     keyed: bool,
     /// The page of themes, while it is open in place of the settings.
     themes: Option<themes::ThemePicker>,
+    /// The editor of a theme of the user's own, while it is open over
+    /// that page.
+    editor: Option<theme_editor::Editor>,
     /// When that page last opened or closed (see `TURN_GUARD`).
     turned: Option<Instant>,
 }
@@ -400,6 +416,7 @@ impl Settings {
             page: Page::Settings,
             keyed: false,
             themes: None,
+            editor: None,
             turned: None,
         }
     }
@@ -456,6 +473,13 @@ impl Settings {
             // A theme kept: back to the settings, at its row.
             Change::Theme(_) => {
                 self.close_themes();
+                self.settle();
+                return;
+            }
+            // One of the user's own saved, or deleted: the page of them,
+            // on it or where it was.
+            Change::SaveTheme { .. } | Change::DeleteTheme(_) => {
+                self.themes_changed(change);
                 self.settle();
                 return;
             }
@@ -817,9 +841,13 @@ impl Settings {
                 Action::None
             }
             Item::ThemeRow(index) => self.keep_theme(index),
+            Item::ThemeEdit(index) => self.edit_theme(index, false),
             Item::ThemesBack => {
                 self.close_themes();
                 Action::None
+            }
+            Item::EditorRow(_) | Item::EditorSwatch(_) | Item::EditorSave | Item::EditorBack => {
+                self.editor_activate(item)
             }
         }
     }

@@ -369,6 +369,9 @@ struct Shared {
     bell: StdCell<bool>,
     size: StdCell<SizeReportSize>,
     clipboard: RefCell<Option<String>>,
+    /// Whether the theme's background is a light one: what a program
+    /// that asks is told of the colours (see `Theme::is_light`).
+    light: StdCell<bool>,
 }
 
 pub struct Session {
@@ -427,7 +430,7 @@ pub struct Session {
     stopping: bool,
     /// The colours it is drawn in. The terminal holds most of them; a
     /// selection's and the text under the cursor are put on here.
-    theme: &'static Theme,
+    theme: Theme,
 }
 
 /// How a session ended.
@@ -444,6 +447,15 @@ fn rgb(c: RgbColor) -> [u8; 3] {
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
+/// What a program that asks is told of the colours.
+fn scheme(light: bool) -> ColorScheme {
+    if light {
+        ColorScheme::Light
+    } else {
+        ColorScheme::Dark
+    }
 }
 
 /// Give a terminal a theme's colours, as its own: what a program sets
@@ -557,7 +569,7 @@ impl Session {
         spec: &SpawnSpec,
         grid: Grid,
         option_as_alt: bool,
-        theme: &'static Theme,
+        theme: &Theme,
         waker: Waker,
     ) -> Result<Self> {
         let backend = Backend::Local(Pty::spawn(spec, grid.pty_size(), waker)?);
@@ -570,7 +582,7 @@ impl Session {
         link: RemoteLink,
         grid: Grid,
         option_as_alt: bool,
-        theme: &'static Theme,
+        theme: &Theme,
     ) -> Result<Self> {
         Self::new(id, Backend::Remote(link), grid, option_as_alt, theme)
     }
@@ -580,7 +592,7 @@ impl Session {
         backend: Backend,
         grid: Grid,
         option_as_alt: bool,
-        theme: &'static Theme,
+        theme: &Theme,
     ) -> Result<Self> {
         let shared = Rc::new(Shared {
             replies: RefCell::new(Vec::new()),
@@ -588,6 +600,7 @@ impl Session {
             bell: StdCell::new(false),
             size: StdCell::new(size_report(grid)),
             clipboard: RefCell::new(None),
+            light: StdCell::new(theme.is_light()),
         });
 
         let mut term = Terminal::new(TerminalOptions {
@@ -622,7 +635,8 @@ impl Session {
             watch_clipboard(&mut term, &shared)?;
             term.on_xtversion(|_t| Some(concat!("hexcode ", env!("CARGO_PKG_VERSION"))))
                 .map_err(|e| anyhow!("{e}"))?;
-            term.on_color_scheme(|_t| Some(ColorScheme::Dark))
+            let s = shared.clone();
+            term.on_color_scheme(move |_t| Some(scheme(s.light.get())))
                 .map_err(|e| anyhow!("{e}"))?;
             term.on_device_attributes(|_t| {
                 Some(DeviceAttributes {
@@ -683,19 +697,38 @@ impl Session {
             started: Instant::now(),
             exit: None,
             stopping: false,
-            theme,
+            theme: theme.clone(),
         })
     }
 
     /// Draw the terminal in another theme's colours from the next frame
-    /// on, all of it.
-    pub fn set_theme(&mut self, theme: &'static Theme) {
-        if std::ptr::eq(self.theme, theme) {
+    /// on, all of it. A program that asked to be told when the colours
+    /// go from dark to light or back (mode 2031) is told.
+    pub fn set_theme(&mut self, theme: &Theme) {
+        if self.theme == *theme {
             return;
         }
-        self.theme = theme;
+        let same = self.theme.same_colours(theme);
+        self.theme = theme.clone();
+        if same {
+            return;
+        }
         if let Err(e) = repaint(&mut self.term, theme) {
             log::warn!("{e:#}");
+        }
+        let light = theme.is_light();
+        if self.shared.light.replace(light) != light && self.mode(Mode::COLOR_SCHEME_REPORT) {
+            let mut report = [0; 16];
+            match scheme(light).encode_report(&mut report) {
+                Ok(length) => {
+                    self.shared
+                        .replies
+                        .borrow_mut()
+                        .extend_from_slice(&report[..length]);
+                    self.flush_replies();
+                }
+                Err(e) => log::warn!("could not tell of the colours: {e}"),
+            }
         }
         self.invalidate();
     }
@@ -703,13 +736,13 @@ impl Session {
     /// Whether what the terminal shows behind its text, and its text, are
     /// in its theme's colours: not when its program set its own.
     pub fn in_theme_colours(&self) -> bool {
-        let theme = self.theme;
+        let theme = &self.theme;
         self.term.bg_color().ok().flatten() == Some(theme::color(theme.background))
             && self.term.fg_color().ok().flatten() == Some(theme::color(theme.foreground))
     }
 
-    pub fn theme(&self) -> &'static Theme {
-        self.theme
+    pub fn theme(&self) -> &Theme {
+        &self.theme
     }
 
     pub fn grid(&self) -> Grid {
@@ -2452,6 +2485,7 @@ mod tests {
             bell: StdCell::new(false),
             size: StdCell::new(size_report(grid(40, 4))),
             clipboard: RefCell::new(None),
+            light: StdCell::new(false),
         });
         let mut term = terminal(40, 4);
         watch_clipboard(&mut term, &shared).unwrap();
@@ -3115,7 +3149,7 @@ mod tests {
 
     /// A session whose program does nothing, for its terminal to be
     /// written to directly.
-    fn quiet_session(theme: &'static Theme) -> Session {
+    fn quiet_session(theme: &Theme) -> Session {
         let spec = SpawnSpec {
             argv: vec!["/bin/sleep".into(), "30".into()],
             cwd: None,
@@ -3158,9 +3192,15 @@ mod tests {
         let cursor = frame.cursor.unwrap();
         assert_eq!(cursor.color, nord.cursor.unwrap());
         assert_eq!(cursor.text, nord.cursor_text);
-        // The same again asks for nothing.
+        // The same again asks for nothing, and nor do its colours under
+        // another name.
         session.set_theme(nord);
         assert!(!session.needs_frame());
+        let mut renamed = nord.clone();
+        renamed.name = "Nord (custom)".into();
+        session.set_theme(&renamed);
+        assert!(!session.needs_frame());
+        assert_eq!(session.theme().name, "Nord (custom)");
 
         // A cursor colour a program sets takes the theme's text colour
         // under it away: on another cursor it might not show.
@@ -3195,5 +3235,79 @@ mod tests {
             (picked.bg, picked.fg),
             (Some([0xff; 3]), [0x28, 0x2c, 0x34])
         );
+    }
+
+    /// Whether a session's program was sent that, as its terminal's line
+    /// gives back what it is sent, within a while.
+    fn echoed(session: &Session, sent: &[u8]) -> bool {
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        while Instant::now() < until {
+            while let Some(chunk) = session.backend.try_read() {
+                seen.extend(chunk.data);
+            }
+            if seen.windows(sent.len()).any(|said| said == sent) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn a_light_theme_is_said_to_be_light_and_a_program_that_asked_is_told_when_it_turns() {
+        let spec = SpawnSpec {
+            argv: vec!["/bin/cat".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let grid = Grid::fit(8 * 40 + 12, 16 * 6 + 12, 8, 16, 6);
+        let hexcode = theme::named(None);
+        let mut session =
+            Session::spawn(1, &spec, grid, false, hexcode, std::sync::Arc::new(|| {})).unwrap();
+        let asked = |session: &mut Session| {
+            session.shared.replies.borrow_mut().clear();
+            session.term.vt_write(b"\x1b[?996n");
+            std::mem::take(&mut *session.shared.replies.borrow_mut())
+        };
+        assert_eq!(asked(&mut session), b"\x1b[?997;1n");
+        // A theme of one's own on paper.
+        let mut all = theme::custom::colours(theme::find("Nord").unwrap());
+        all[0] = Some([0xf4, 0xf1, 0xe8]);
+        all[1] = Some([0x22; 3]);
+        let paper = theme::custom::theme_of("Paper", &all).unwrap();
+        assert!(paper.is_light() && !hexcode.is_light());
+        session.set_theme(&paper);
+        assert_eq!(asked(&mut session), b"\x1b[?997;2n");
+        session.set_theme(hexcode);
+        assert_eq!(asked(&mut session), b"\x1b[?997;1n");
+        // A program that asks to be told of a change (mode 2031) is told
+        // each time it turns, light and dark.
+        session.term.vt_write(b"\x1b[?2031h");
+        session.set_theme(&paper);
+        assert!(echoed(&session, b"[?997;2n"));
+        session.set_theme(hexcode);
+        assert!(echoed(&session, b"[?997;1n"));
+        // From one dark theme to another, nothing is said. A mark sent
+        // after it ends the line `cat` gives back whole: on it are the two
+        // said before, and nothing more.
+        session.set_theme(theme::find("Nord").unwrap());
+        session.backend.answer(b"mark\n");
+        let count = |seen: &[u8], what: &[u8]| {
+            seen.windows(what.len())
+                .filter(|said| *said == what)
+                .count()
+        };
+        let until = Instant::now() + Duration::from_secs(5);
+        let mut seen = Vec::new();
+        // (Once as the line gives it back as it is sent, once from cat.)
+        while count(&seen, b"mark") < 2 && Instant::now() < until {
+            while let Some(chunk) = session.backend.try_read() {
+                seen.extend(chunk.data);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(count(&seen, b"mark"), 2, "{seen:?}");
+        assert_eq!(count(&seen, b"?997"), 2, "{seen:?}");
     }
 }

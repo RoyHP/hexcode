@@ -15,8 +15,14 @@
 //! "HexCode" is first: what the terminals have always looked like, the
 //! core's own sixteen on a grey-blue. It is what a settings file that
 //! names no theme, or one there is no such theme as, gets.
+//!
+//! Themes of the user's own (`custom`) are kept in the settings file. One
+//! of them chosen is written there as `custom:` and its name, so that it
+//! never stands for a built-in one of the same name, which may come with
+//! a later version: a plain name is always a built-in one's, and HexCode
+//! always HexCode's colours.
 
-use std::sync::OnceLock;
+use std::{borrow::Cow, sync::OnceLock};
 
 use libghostty_vt::style::{Palette, RgbColor};
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
@@ -26,12 +32,16 @@ pub type Rgb = [u8; 3];
 /// What `scripts/themes.py` made: one theme a line.
 const DATA: &str = include_str!("theme/themes.txt");
 
+pub mod custom;
+
 /// The name HexCode's own colours go by in the list and in the file.
 pub const HEXCODE: &str = "HexCode";
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Theme {
-    pub name: &'static str,
+    /// The built-in ones' are in the program; one of the user's own is
+    /// theirs.
+    pub name: Cow<'static, str>,
     pub background: Rgb,
     pub foreground: Rgb,
     /// The sixteen colours programs name: black, red, green, yellow, blue,
@@ -82,6 +92,45 @@ impl Theme {
             self.cursor_text.unwrap_or(self.background),
         )
     }
+
+    /// Whether it gives every colour as the other does, whatever either
+    /// is called: a theme tried under another name is nothing to draw
+    /// again for.
+    pub fn same_colours(&self, other: &Theme) -> bool {
+        self.background == other.background
+            && self.foreground == other.foreground
+            && self.palette == other.palette
+            && self.own_palette == other.own_palette
+            && self.cursor == other.cursor
+            && self.cursor_text == other.cursor_text
+            && self.selection == other.selection
+            && self.selection_text == other.selection_text
+    }
+
+    /// Whether its background is a light one: what programs that ask are
+    /// told (and are told again when it changes). None built in is; one
+    /// of the user's own may be.
+    pub fn is_light(&self) -> bool {
+        luminance(self.background) > LIGHT_ABOVE
+    }
+}
+
+/// Where black and white text stand out equally from a background, by
+/// its luminance: above it a background is light. The script that makes
+/// the file leaves out every theme whose background is.
+const LIGHT_ABOVE: f64 = 0.179_128_784_747_792;
+
+/// A colour's relative luminance, as WCAG works it out.
+fn luminance(rgb: Rgb) -> f64 {
+    let channel = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
 }
 
 pub fn color(rgb: Rgb) -> RgbColor {
@@ -97,7 +146,7 @@ pub fn color(rgb: Rgb) -> RgbColor {
 fn hexcode() -> Theme {
     let core = Palette::default();
     Theme {
-        name: HEXCODE,
+        name: Cow::Borrowed(HEXCODE),
         background: [0x28, 0x2c, 0x34],
         foreground: [0xff, 0xff, 0xff],
         palette: std::array::from_fn(|i| [core.0[i].r, core.0[i].g, core.0[i].b]),
@@ -136,7 +185,7 @@ fn parse(line: &'static str) -> Option<Theme> {
         *to = (*from)?;
     }
     (!name.is_empty() && name != HEXCODE).then_some(Theme {
-        name,
+        name: Cow::Borrowed(name),
         background: (*background)?,
         foreground: (*foreground)?,
         palette,
@@ -184,7 +233,7 @@ pub fn all() -> &'static [Theme] {
                 theme
             })
             .collect();
-        themes.sort_by_cached_key(|theme| folded(theme.name));
+        themes.sort_by_cached_key(|theme| folded(&theme.name));
         themes.insert(0, hexcode());
         themes
     })
@@ -205,30 +254,58 @@ pub fn named(name: Option<&str>) -> &'static Theme {
     name.and_then(find).unwrap_or(&all()[0])
 }
 
+/// What the settings file says before the name of a theme of the user's
+/// own, when it is the one in use.
+pub const CUSTOM: &str = "custom:";
+
+/// What the settings file is to say for a theme in use: a built-in one's
+/// name, or one of the user's own (`own`) after `CUSTOM`.
+pub fn choice(name: &str, own: bool) -> String {
+    if own {
+        format!("{CUSTOM}{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// The user's own theme of that name, as it is written or in other
+/// capitals.
+pub fn find_own<'a>(name: &str, own: &'a [custom::Custom]) -> Option<&'a custom::Custom> {
+    own.iter()
+        .find(|custom| custom.theme.name == name)
+        .or_else(|| {
+            own.iter()
+                .find(|custom| custom.theme.name.eq_ignore_ascii_case(name))
+        })
+}
+
+/// The theme the settings name (see `choice`): HexCode's colours if they
+/// name none, or one there is not. A plain name with no built-in theme
+/// of its own is also looked for among the user's own, as a file written
+/// before `CUSTOM` was may name one.
+pub fn chosen<'a>(name: Option<&str>, own: &'a [custom::Custom]) -> &'a Theme {
+    let found = name.and_then(|name| match name.strip_prefix(CUSTOM) {
+        Some(mine) => find_own(mine, own).map(|custom| &custom.theme),
+        None => find(name).or_else(|| find_own(name, own).map(|custom| &custom.theme)),
+    });
+    found.unwrap_or_else(|| named(None))
+}
+
+/// Whether what the settings say is in use (`choice`) is that theme of
+/// the user's own, as `chosen` reads it.
+pub fn names_own(choice: &str, name: &str) -> bool {
+    match choice.strip_prefix(CUSTOM) {
+        Some(mine) => mine.eq_ignore_ascii_case(name),
+        None => find(choice).is_none() && choice.eq_ignore_ascii_case(name),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Where black and white text stand out equally from a background, by
-    /// its luminance: above it a background is light. The script that
-    /// makes the file leaves out every theme whose background is.
-    const LIGHT_ABOVE: f64 = 0.179_128_784_747_792;
-
-    /// A colour's relative luminance, as WCAG works it out.
-    fn luminance(rgb: Rgb) -> f64 {
-        let channel = |c: u8| {
-            let c = f64::from(c) / 255.0;
-            if c <= 0.04045 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
-    }
-
     fn is_light(theme: &Theme) -> bool {
-        luminance(theme.background) > LIGHT_ABOVE
+        theme.is_light()
     }
 
     #[test]
@@ -272,7 +349,7 @@ mod tests {
     fn hexcode_comes_first_and_the_rest_by_name_whatever_their_capitals() {
         let all = all();
         assert!(all[0].is_hexcode());
-        let names: Vec<String> = all[1..].iter().map(|t| folded(t.name)).collect();
+        let names: Vec<String> = all[1..].iter().map(|t| folded(&t.name)).collect();
         let mut sorted = names.clone();
         sorted.sort();
         assert_eq!(names, sorted);
@@ -284,7 +361,7 @@ mod tests {
         let at = |name: &str| all.iter().position(|t| t.name == name).unwrap();
         let first = |letter: char| {
             all.iter()
-                .position(|t| folded(t.name).starts_with(letter))
+                .position(|t| folded(&t.name).starts_with(letter))
                 .unwrap()
         };
         assert!((first('o')..first('p')).contains(&at("Ōmisoka Quiet")));

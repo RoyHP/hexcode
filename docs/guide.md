@@ -1155,6 +1155,25 @@ few letters to narrow it. As you move through it with the arrows (or the
 mouse wheel) every terminal takes the theme you are on, so you see it on
 your own sessions, with a sample beside the list; Enter or a click keeps
 it, and Escape (or closing the settings) puts back the one you had.
+To make a theme of your own, press Cmd+E on any theme in the list (or click
+the ✎ at the end of its row): an editor opens with that theme's colours,
+named "<theme> (custom)". It lists all 22 of them (the background, the
+text, the cursor and the text under it, the selection's background and
+text, and the sixteen colours programs name, eight and their bright
+versions), each with its hex code, and every change shows on your
+sessions at once. On a colour, type a hex code (`#1e2030`, or three
+digits), or nudge it: the left and right arrows turn its hue, `[` and `]`
+make it lighter or darker, `{` and `}` more or less vivid; Enter opens the
+macOS colour panel for it, and Backspace sets the cursor and selection
+colours back to the theme's own ("auto"). Cmd+S saves it, under the name
+at the top, and makes it the theme in use; Escape leaves without saving
+(asking first if there is anything unsaved). Your own themes come first in
+the list, marked "yours": Cmd+E edits one, Cmd+D makes a copy, and Delete
+removes it once you have asked twice. They are kept in the settings file,
+under `custom_themes`, every colour of each, so a theme of yours never
+changes by itself; choosing one writes `"theme": "custom:<name>"`. A theme
+of your own may be light, though the window round the terminals stays
+dark.
 Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as

@@ -10,6 +10,10 @@ use serde_json::{Value, json};
 use crate::{
     dirs::{display_path, expand_path},
     remote::Machine,
+    theme::{
+        self,
+        custom::{self, Custom},
+    },
 };
 
 pub mod achievements;
@@ -315,6 +319,12 @@ pub enum Change {
     Opened { number: u64, at: u64 },
     /// The terminals' colours: a theme, by its name.
     Theme(String),
+    /// A theme of the user's own saved and chosen: in the place of the one
+    /// called `was` when it is one being changed, and otherwise added.
+    SaveTheme { was: Option<String>, theme: Custom },
+    /// A theme of the user's own taken away. If it was the one in use,
+    /// HexCode's colours are.
+    DeleteTheme(String),
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -404,13 +414,17 @@ pub struct Config {
     /// name, or a command. Not given, it is the system's text editor.
     pub editor: Option<String>,
     /// The theme the terminals are drawn in, by name, as the file says
-    /// it. Not given, or one there is no such theme as, they have
-    /// HexCode's own colours (see `theme::named`); the name stays in the
-    /// file as it was all the same.
+    /// it: a built-in one's, or one of the user's own after `custom:` (see
+    /// `theme::chosen`). Not given, or one there is no such theme as, they
+    /// have HexCode's own colours; the name stays in the file as it was
+    /// all the same.
     pub theme: Option<String>,
     /// What has been had: for now, the gifts that have come out of
     /// presents (see `achievements`).
     pub achievements: achievements::Achievements,
+    /// Themes of the user's own (see `theme::custom`), those that could
+    /// be read.
+    pub custom_themes: Vec<Custom>,
 }
 
 /// The font sizes there is any sense in, in points. (The largest is far
@@ -504,6 +518,7 @@ impl Default for Config {
             editor: None,
             theme: None,
             achievements: achievements::Achievements::default(),
+            custom_themes: Vec::new(),
         }
     }
 }
@@ -606,6 +621,7 @@ impl Config {
                 .filter(|editor| !editor.is_empty()),
             theme: text(value, "theme"),
             achievements: achievements::Achievements::from_json(value.get("achievements")),
+            custom_themes: custom::read_all(&list("custom_themes")),
         }
     }
 
@@ -745,6 +761,26 @@ impl Config {
                 self.achievements.had(*number, *at);
             }
             Change::Theme(name) => self.theme = Some(name.clone()),
+            Change::SaveTheme { was, theme } => {
+                let name = theme.theme.name.to_string();
+                replace(
+                    &mut self.custom_themes,
+                    |had| was.as_deref() == Some(&*had.theme.name),
+                    Some(theme.clone()),
+                    |old, now| *old = now,
+                );
+                self.theme = Some(theme::choice(&name, true));
+            }
+            Change::DeleteTheme(name) => {
+                self.custom_themes.retain(|had| had.theme.name != *name);
+                if self
+                    .theme
+                    .as_ref()
+                    .is_some_and(|chosen| theme::names_own(chosen, name))
+                {
+                    self.theme = Some(theme::HEXCODE.to_owned());
+                }
+            }
         }
     }
 
@@ -884,8 +920,63 @@ impl Config {
                 document["theme"] = json!(name);
                 Ok(())
             }),
+            // Only an entry that could be read is ever the one changed:
+            // one that could not stays in the file as it was.
+            // Only the entry that is the theme, the first so called that
+            // can be read, is changed: one that cannot be read, or another
+            // by the same name, stays in the file as it was.
+            Change::SaveTheme { was, theme } => edit_document(path, |document, file| {
+                let name = &theme.theme.name;
+                let list = document
+                    .get("custom_themes")
+                    .and_then(Value::as_array)
+                    .map_or(&[][..], Vec::as_slice);
+                let at = was.as_deref().and_then(|was| first_own(list, was));
+                // One written into the file since the panel read it (by
+                // hand, or by another copy of the app) is not saved over.
+                let renamed = was
+                    .as_deref()
+                    .is_none_or(|was| !was.eq_ignore_ascii_case(name));
+                if renamed && first_own(list, name).is_some_and(|other| Some(other) != at) {
+                    bail!("not saved: you already have a theme called {name}");
+                }
+                edit_list(document, file, "custom_themes", |list| match at {
+                    Some(at) => theme.write_over(&mut list[at]),
+                    None => list.push(theme.to_json()),
+                })?;
+                document["theme"] = json!(theme::choice(name, true));
+                Ok(())
+            }),
+            Change::DeleteTheme(name) => edit_document(path, |document, file| {
+                edit_list(document, file, "custom_themes", |list| {
+                    if let Some(at) = first_own(list, name) {
+                        list.remove(at);
+                    }
+                })?;
+                if text(document, "theme").is_some_and(|chosen| theme::names_own(&chosen, name)) {
+                    document["theme"] = json!(theme::HEXCODE);
+                }
+                Ok(())
+            }),
         }
     }
+}
+
+/// Where in the file's list of the user's own themes the first so called
+/// is, of those that can be read: as it is written, or in other capitals.
+fn first_own(list: &[Value], name: &str) -> Option<usize> {
+    let called = |exact: bool| {
+        list.iter().position(|entry| {
+            Custom::from_json(entry).is_some_and(|had| {
+                if exact {
+                    had.theme.name == name
+                } else {
+                    had.theme.name.eq_ignore_ascii_case(name)
+                }
+            })
+        })
+    };
+    called(true).or_else(|| called(false))
 }
 
 /// Change the file as it is on disk now. `change` is given what the file
@@ -1880,5 +1971,215 @@ mod tests {
         assert_eq!(kept["snow"], false);
         assert_eq!(Config::load(&path).0.theme.as_deref(), Some("Nord"));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A theme of one's own: Nord's colours on another background.
+    fn mine(name: &str, background: [u8; 3]) -> Custom {
+        let mut all = custom::colours(theme::find("Nord").unwrap());
+        all[0] = Some(background);
+        Custom {
+            based_on: "Nord".into(),
+            theme: custom::theme_of(name, &all).unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_theme_of_ones_own_is_saved_chosen_changed_and_deleted_and_the_rest_kept() {
+        let path = scratch("custom-themes");
+        let read = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+        let start = json!({
+            "theme": "Nord",
+            "sidebar": "left",
+            "custom_themes": [
+                "not a theme",
+                { "name": "Broken", "colors": { "background": "#zz0000" } },
+            ],
+        });
+        fs::write(&path, start.to_string()).unwrap();
+        let mut config = Config::load(&path).0;
+        assert!(config.custom_themes.is_empty());
+
+        // Saved, it is added and chosen; what could not be read stays.
+        let change = Change::SaveTheme {
+            was: None,
+            theme: mine("Harbour", [1, 2, 3]),
+        };
+        Config::save(&path, &change).unwrap();
+        config.apply(&change);
+        let file = read();
+        assert_eq!(file["custom_themes"][0], "not a theme");
+        assert_eq!(file["custom_themes"][1]["name"], "Broken");
+        assert_eq!(file["custom_themes"][2]["colors"]["background"], "#010203");
+        assert_eq!(file["theme"], "custom:Harbour");
+        assert_eq!(file["sidebar"], "left");
+        let loaded = Config::load(&path).0;
+        assert_eq!(loaded, config);
+        assert_eq!(loaded.custom_themes, [mine("Harbour", [1, 2, 3])]);
+        let chosen = theme::chosen(loaded.theme.as_deref(), &loaded.custom_themes);
+        assert_eq!(chosen.background, [1, 2, 3]);
+
+        // Changed and renamed, it stays in its place, with whatever else
+        // its entry holds.
+        let mut file = read();
+        file["custom_themes"][2]["note"] = json!("for evenings");
+        fs::write(&path, file.to_string()).unwrap();
+        let change = Change::SaveTheme {
+            was: Some("Harbour".into()),
+            theme: mine("Quay", [4, 5, 6]),
+        };
+        Config::save(&path, &change).unwrap();
+        config.apply(&change);
+        let file = read();
+        assert_eq!(file["custom_themes"].as_array().unwrap().len(), 3);
+        assert_eq!(file["custom_themes"][2]["name"], "Quay");
+        assert_eq!(file["custom_themes"][2]["note"], "for evenings");
+        assert_eq!(file["theme"], "custom:Quay");
+        assert_eq!(Config::load(&path).0, config);
+
+        // Another, not the one chosen, deleted: the choice stands.
+        let other = Change::SaveTheme {
+            was: None,
+            theme: mine("Lantern", [7, 8, 9]),
+        };
+        for change in [other, Change::Theme("custom:Quay".into())] {
+            Config::save(&path, &change).unwrap();
+            config.apply(&change);
+        }
+        let change = Change::DeleteTheme("Lantern".into());
+        Config::save(&path, &change).unwrap();
+        config.apply(&change);
+        assert_eq!(read()["theme"], "custom:Quay");
+        assert_eq!(Config::load(&path).0, config);
+
+        // The one in use deleted, HexCode's colours are in use.
+        let change = Change::DeleteTheme("Quay".into());
+        Config::save(&path, &change).unwrap();
+        config.apply(&change);
+        let file = read();
+        assert_eq!(file["theme"], theme::HEXCODE);
+        assert_eq!(file["custom_themes"].as_array().unwrap().len(), 2);
+        assert_eq!(file["custom_themes"][0], "not a theme");
+        let loaded = Config::load(&path).0;
+        assert_eq!(loaded, config);
+        assert!(loaded.custom_themes.is_empty());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn of_a_theme_of_ones_own_written_twice_only_the_first_is_touched_and_its_colours_keep_the_rest()
+     {
+        let path = scratch("custom-twice");
+        let mut first = mine("Harbour", [1, 2, 3]).to_json();
+        first["colors"]["comment"] = json!("my own note");
+        let start = json!({
+            "custom_themes": [
+                first,
+                mine("Lantern", [7, 8, 9]).to_json(),
+                mine("HARBOUR", [4, 5, 6]).to_json(),
+            ],
+        });
+        fs::write(&path, start.to_string()).unwrap();
+        // Read as the first so called.
+        let config = Config::load(&path).0;
+        assert_eq!(config.custom_themes.len(), 2);
+        assert_eq!(config.custom_themes[0].theme.background, [1, 2, 3]);
+        // Changed, with its cursor left to the theme: that one is, with
+        // what else its colours held, and the other stays as it was.
+        let mut changed = mine("Harbour", [3, 2, 1]);
+        changed.theme.cursor = None;
+        let change = Change::SaveTheme {
+            was: Some("Harbour".into()),
+            theme: changed.clone(),
+        };
+        Config::save(&path, &change).unwrap();
+        let file = read_value(&path);
+        let list = file["custom_themes"].as_array().unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0]["colors"]["comment"], "my own note");
+        assert_eq!(list[0]["colors"]["background"], "#030201");
+        assert!(list[0]["colors"].get("cursor").is_none());
+        assert_eq!(list[1]["name"], "Lantern");
+        assert_eq!(list[2], start["custom_themes"][2]);
+        assert_eq!(Config::load(&path).0.custom_themes[0], changed);
+        // Deleted, the first goes, and the other is had from then on.
+        Config::save(&path, &Change::DeleteTheme("Harbour".into())).unwrap();
+        assert_eq!(
+            read_value(&path)["custom_themes"].as_array().unwrap().len(),
+            2
+        );
+        let own = Config::load(&path).0.custom_themes;
+        assert_eq!(own[1].theme.name, "HARBOUR");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_new_theme_under_a_name_the_file_has_since_been_given_is_not_saved_over_it() {
+        let path = scratch("custom-since");
+        // Read when the panel opened: none.
+        fs::write(&path, json!({ "theme": "Nord" }).to_string()).unwrap();
+        let config = Config::load(&path).0;
+        assert!(config.custom_themes.is_empty());
+        // Written into the file by hand since.
+        let by_hand = json!({ "custom_themes": [mine("Quay", [1, 2, 3]).to_json()] });
+        fs::write(&path, by_hand.to_string()).unwrap();
+        for (was, name) in [(None, "quay"), (Some("Harbour"), "QUAY")] {
+            let change = Change::SaveTheme {
+                was: was.map(str::to_owned),
+                theme: mine(name, [9, 9, 9]),
+            };
+            let problem = Config::save(&path, &change).unwrap_err().to_string();
+            assert_eq!(
+                problem,
+                format!("not saved: you already have a theme called {name}")
+            );
+            assert_eq!(read_value(&path), by_hand);
+        }
+        // Itself, changed in place, is saved.
+        let change = Change::SaveTheme {
+            was: Some("Quay".into()),
+            theme: mine("quay", [9, 9, 9]),
+        };
+        Config::save(&path, &change).unwrap();
+        assert_eq!(read_value(&path)["custom_themes"][0]["name"], "quay");
+        let _ = fs::remove_file(&path);
+    }
+
+    fn read_value(path: &Path) -> Value {
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_plain_name_is_a_built_in_themes_and_ones_own_is_named_after_custom() {
+        let own = [
+            mine("Harbour", [1, 2, 3]),
+            mine("Nord", [4, 5, 6]),
+            mine("HexCode", [7, 8, 9]),
+        ];
+        let background = |name: &str| theme::chosen(Some(name), &own).background;
+        assert_eq!(background("custom:harbour"), [1, 2, 3]);
+        // As a file written before `custom:` names one, where no built-in
+        // one has the name.
+        assert_eq!(background("harbour"), [1, 2, 3]);
+        // One of the user's own under a built-in's name (by hand, or since
+        // given to a built-in one) takes nothing from it: both are had.
+        let nord = theme::find("Nord").unwrap();
+        assert!(std::ptr::eq(theme::chosen(Some("Nord"), &own), nord));
+        assert_eq!(background("custom:Nord"), [4, 5, 6]);
+        // HexCode is always HexCode's colours.
+        for name in [
+            None,
+            Some("HexCode"),
+            Some("hexcode"),
+            Some("Gone"),
+            Some("custom:Gone"),
+        ] {
+            assert!(theme::chosen(name, &own).is_hexcode(), "{name:?}");
+        }
+        assert_eq!(background("custom:HexCode"), [7, 8, 9]);
+        // Which settings name one of the user's own.
+        assert!(theme::names_own("custom:NORD", "Nord"));
+        assert!(!theme::names_own("Nord", "Nord"));
+        assert!(theme::names_own("Harbour", "Harbour"));
+        assert!(!theme::names_own("custom:Quay", "Harbour"));
     }
 }
