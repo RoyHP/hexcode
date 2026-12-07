@@ -40,8 +40,8 @@ const BUNDLE_ID: Option<&str> = option_env!("HEXCODE_BUNDLE_ID");
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long after starting the first look is taken, and how often after.
-const FIRST_LOOK: Duration = Duration::from_secs(10);
-const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
+const FIRST_LOOK: Duration = Duration::from_secs(7);
+const LOOK_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 /// What a download's progress reads once it is all here and being unpacked
 /// and checked.
 const CHECKING: u64 = u64::MAX;
@@ -892,7 +892,7 @@ impl Updater {
                 }
             }
             thread::sleep(FIRST_LOOK);
-            // The log says when the answer changes, not every hour.
+            // The log says when the answer changes, not every look.
             let mut said = None;
             loop {
                 let looked = check();
