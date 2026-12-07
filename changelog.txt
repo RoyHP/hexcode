@@ -4,6 +4,11 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.6 (2026-12-07)
+  - Changed: the new-session panel always lists the folder's past conversations under the directory, following it as you type, with "New conversation" first and marked, so Enter starts a new one; "Continue the last one" is second. The Conversation option (new, continue last, pick one) is gone: pick a row instead.
+  - Fixed: the RC badge now shows when remote control is turned on during a session with /remote-control or /rc, or by Claude Code itself, and no longer goes off when it reconnects. It reads what Claude Code (2.1.199 and later) tells its helpers while remote control is connected. On another machine, update its agent from the machines view (Cmd+M).
+  - Changed, in the winter theme: the snowman is a third smaller, the same drawing and just as sharp: 79 points tall, on every screen.
+
 0.12.5 (2026-12-07)
   - Changed: HexCode uses about a fifth less memory: about 122 MB with one session instead of 155, 278 MB with eight instead of 314. The store of letters for drawing text starts small and grows only when needed, small labels no longer each set aside room they never use, and the program sent to your other machines is read from disk when it is sent instead of being kept in memory.
   - Changed: a key press no longer draws a frame that shows nothing new, so typing costs about a fifth less, and what you type can appear a display refresh sooner. Several sessions printing at once cost about an eighth less.
