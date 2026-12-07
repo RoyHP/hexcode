@@ -666,13 +666,13 @@ fn corner(clear: f32) -> Corner {
 
 #[test]
 fn it_has_its_place_whole_or_it_has_none() {
-    // In a window of ordinary size: on the bank's own pixels and of their
-    // size, its right side a little in from where the windows end, on the
-    // bottom edge, a hundred and sixty points high.
+    // In a window of ordinary size: on the bank's own pixels, its own
+    // three of their four, its right side a little in from where the
+    // windows end, on the bottom edge, a hundred and eighteen points high.
     let place = corner(0.0).place().unwrap();
-    assert_eq!((place.pixel, place.grid, place.foot), (4, 4, 1600.0));
-    assert_eq!(place.bounds(), ((2320.0, 1284.0), (2552.0, 1600.0)));
-    assert_eq!(place.columns(), WIDTH);
+    assert_eq!((place.pixel, place.grid, place.foot), (3, 4, 1600.0));
+    assert_eq!(place.bounds(), ((2380.0, 1363.0), (2554.0, 1600.0)));
+    assert_eq!(place.columns(), (WIDTH * 3).div_ceil(4));
     // Kept clear of what is to its left, it is smaller, and on the bank's
     // pixels still; and where it cannot be, it is not there at all.
     let kept = corner(2400.0).place().unwrap();
@@ -713,15 +713,15 @@ fn it_has_its_place_whole_or_it_has_none() {
     let wades = [0.0, 0.9, 2.0, 4.1, 15.0, 24.0, f32::NAN];
     let wades = wades.map(|bank| place.wades(bank, Form::Whole));
     assert_eq!(wades, [1, 1, 2, 5, 15, WADES, 1]);
-    assert_eq!(place.wades(24.0, Form::Mound), Form::Mound.wades());
+    assert_eq!(place.wades(24.0, Form::Mound), Form::Mound.wades() * 3 / 4);
     assert_eq!(kept.wades(24.0, Form::Mound), Form::Mound.wades() / 2);
-    // Its pixels are the bank's at any scale, or smaller where the window
-    // is low: whole ones of the screen, counted from the window's left
-    // edge and its bottom.
+    // Its pixels are seven tenths of the bank's at any scale, made whole,
+    // or smaller where the window is low: whole ones of the screen,
+    // counted from the window's left edge and its bottom.
     for (scale, grid, pixel) in [
-        (1.0, 2, 2),
-        (1.25, 3, 3),
-        (1.5, 3, 3),
+        (1.0, 2, 1),
+        (1.25, 3, 2),
+        (1.5, 3, 2),
         (2.0, 4, 3),
         (3.0, 6, 3),
     ] {

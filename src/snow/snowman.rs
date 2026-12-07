@@ -628,11 +628,16 @@ const INSET: f32 = 6.0;
 pub const WADES: usize = 16;
 /// How much of the window's height it may be at the most.
 const TALLEST: f32 = 0.3;
+/// How large its pixels are at the most, against the snow's: seven
+/// tenths, made whole pixels of the screen (three of the snow's four on a
+/// screen of twice the points, a hundred and eighteen points high), so it
+/// is the same drawing, only smaller, and as sharp.
+const SIZE: f32 = 0.7;
 
 impl Corner {
     /// Where it stands in this corner: on the bottom edge, its right side
     /// a little in from where the windows end, in front of the corner of
-    /// the window there. Its pixels are the snow's, or smaller in a window
+    /// the window there. Its pixels are seven tenths of the snow's (`SIZE`), or smaller in a window
     /// that is low (it is never more than `TALLEST` of the window's
     /// height) or narrow (it keeps clear of the stack and the tags); and
     /// where even pixels of the screen's own size are too large, it has no
@@ -643,7 +648,8 @@ impl Corner {
         let tallest = self.viewport.1 as f32 * TALLEST;
         let right = self.right.min(self.viewport.0 as f32) - (INSET * self.scale).round();
         let mut low = true;
-        for pixel in (1..=grid).rev() {
+        let largest = (grid as f32 * SIZE).round().max(1.0) as u32;
+        for pixel in (1..=largest).rev() {
             let size = pixel as f32;
             if HEIGHT as f32 * size > tallest {
                 continue;
