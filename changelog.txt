@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.4 (2026-12-07)
+  - Changed, in the winter theme: the snowman is a quarter smaller, the same drawing and just as sharp: about 118 points tall instead of 158.
+
 0.12.3 (2026-12-07)
   - Changed: the snow costs much less to draw: about half as much in a storm, about a third as much while the plow clears the bank, and somewhat less while the sleigh or a visitor crosses the window. Where the flakes are is worked out only when they move, not on every frame, and what stays the same through a flake's whole fall is worked out once. Nothing looks different and nothing moves less smoothly.
 
