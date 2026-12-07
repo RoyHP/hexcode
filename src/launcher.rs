@@ -3259,6 +3259,10 @@ impl Launcher {
             Shown::Missing(why) => say(c, why, DIM),
             Shown::Loading => say(c, "looking…", DIM),
             Shown::Failed(why) => say(c, &format!("could not list them: {why}"), WARN),
+            // On another machine the folder is taken as written, and the
+            // same folder written another way has no conversations there:
+            // "none found" does not claim there are none.
+            Shown::Ready([]) if self.remote().is_some() => say(c, "none found in this folder", DIM),
             Shown::Ready([]) => say(c, "none yet in this folder", DIM),
             Shown::Ready(_) => {
                 let list = self.filtered();
@@ -5576,6 +5580,7 @@ mod tests {
         answer(&mut l, Ok(Vec::new()));
         let note = l.note.clone().unwrap().0;
         assert!(note.contains("None found in ~ on mini"), "{note}");
+        assert!(all_text(&mut l).contains("none found in this folder"));
         assert!(matches!(
             l.key(&press(Key::Enter)),
             Action::Start(Launch::Remote { .. })
