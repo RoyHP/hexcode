@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.1 (2026-12-06)
+  - New: themes of your own. In the settings' list of terminal themes, Cmd+E on any theme (or the ✎ at the end of its row) opens an editor that starts from that theme's colours: all 22 of them, each with its hex code, every change showing on your sessions at once. Type a hex code, nudge a colour's hue, lightness and vividness with the arrows and [ ] { }, or press Enter for the macOS colour panel. Cmd+S saves it under the name you give it and makes it the theme in use. Your own themes come first in the list, marked "yours", and can be edited again, copied (Cmd+D) and deleted. They may be light. (This version was not published on its own: it first comes with 0.12.2.)
+
 0.11.2 (2026-12-06)
   - New: ten more terminal themes, among them some of the best known: Dracula, Solarized Dark, Gruvbox Dark and Gruvbox Dark Hard (taken from their authors' own releases), and TokyoNight with its Moon, Night and Storm variants, Solarized Osaka Night and Nvim Dark (themes under the Apache 2.0 licence are now taken too). 354 in all. Each one's author and licence is in THIRD-PARTY-NOTICES.md.
 
