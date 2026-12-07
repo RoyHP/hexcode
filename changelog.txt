@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.11.2 (2026-12-06)
+  - New: ten more terminal themes, among them some of the best known: Dracula, Solarized Dark, Gruvbox Dark and Gruvbox Dark Hard (taken from their authors' own releases), and TokyoNight with its Moon, Night and Storm variants, Solarized Osaka Night and Nvim Dark (themes under the Apache 2.0 licence are now taken too). 354 in all. Each one's author and licence is in THIRD-PARTY-NOTICES.md.
+
 0.11.1 (2026-12-06)
   - New: colour themes for the terminals. "Terminal theme", first under "The app" in the settings, opens a list of 344 dark themes built into HexCode (nothing else need be installed for them), each with a strip of its colours. Type a few letters to narrow the list. As you move through it every terminal takes the theme you are on, so you see it on your own sessions, with a sample beside the list; Enter or a click keeps it, and Escape puts back the one you had. It is kept in the settings file as "theme". Left as it was, the terminals keep HexCode's own colours. Colours a program sets for itself still win over the theme's. The themes come from the iTerm2-Color-Schemes collection, those of them whose authors' licences allow it; each one's author and licence is in THIRD-PARTY-NOTICES.md, in the app and in the source.
   - Changed: in the new-session panel, a folder on another machine with no past conversations in the list says "none found in this folder" rather than "none yet", since it may only be written another way there.
