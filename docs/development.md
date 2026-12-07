@@ -84,8 +84,9 @@ control is on, so the helper works those out: billing from the usage windows
 only subscribers are sent and from the cache lifetime (an hour within a
 plan, five minutes on usage credits; if you have fixed the cache lifetime
 yourself, from a usage window being used up instead), remote control from
-the notices
-Claude Code writes into the conversation's transcript.
+the `CLAUDE_CODE_BRIDGE_SESSION_ID` variable Claude Code (2.1.199 and later)
+gives its hooks and status line while it is connected, and otherwise from
+the notices it writes into the conversation's transcript.
 
 How a session is signed in Claude Code does say, when asked: the helper
 runs `claude auth status` in its own environment (the session's), for the

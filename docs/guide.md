@@ -186,11 +186,13 @@ next reports. Where a label is short of
 room the effort goes first, then the model, then the window; under a
 preview the window is said only where the title keeps room. Two marks appear only when they apply:
 
-- **RC** in green while remote control is on, whether it was started with
-  the session or switched on with `/remote-control`, and gone again when it
-  is disconnected. (Remote control that Claude Code turns on by itself,
-  from a setting rather than the flag or the command, leaves no trace to
-  read and is not marked.)
+- **RC** in green while remote control is on, however it was turned on
+  (with the session, with `/remote-control` or `/rc`, or by Claude Code
+  itself, from a setting or when it reconnects), and gone again when it is
+  disconnected. Turned on later, it shows within a few seconds, or at the
+  latest with the session's next prompt or tool. (With Claude Code before
+  2.1.199, only remote control started with the session, or switched on
+  with a notice in the conversation, is seen.)
 - **The cost so far on a red chip** when the session is not covered by a
   subscription plan: `credits` when a subscription has run into paid usage
   credits, `API` when it is billed per token (an API key or a cloud
@@ -428,35 +430,33 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
 - **Recent** directories, and a grid of the repositories inside your usual
   parent folders. Click one to choose it.
 - **Options**, each mapping to a `claude` flag: remote control, skipping
-  permission prompts, a new git worktree, continuing or resuming a
-  conversation, permission mode, model, effort, and "Auto-compact" (how
+  permission prompts, a new git worktree, permission mode, model, effort,
+  and "Auto-compact" (how
   full the conversation may get before Claude Code compacts it by itself:
   its own choice, `auto`, or a number of tokens from 100k up, passed as
   `--autocompact`). None is switched on to
   begin with. Choices are remembered in
   `~/.config/hexcode/launcher.json`, and sessions opened without the panel
   (at launch, or with Cmd+Shift+N) use them too.
-- **Conversation** is one of those options and has three values. "new" is
-  a new conversation. "continue last" takes up the folder's most recent
-  one (on this Mac, if a session already has that one open, you are taken
-  to that session instead). "pick one" lists the folder's past
-  conversations under the row, the newest first, five at a time: each with
-  its name, the worktree it ran in if any, "open" if a session has it open
-  now, and how long ago it was last used. The list is read once the folder
-  is chosen (not while you are still typing it), and on another machine
-  that machine is asked for it. The newest one that is not open is marked
-  for you; Space or a click marks another, the arrows and the mouse wheel
-  move through the list, typing there narrows it down, and Tab leaves it.
-  The button then says "Resume session" and resumes the marked
-  conversation with the options chosen in the panel (a new worktree is not
-  among them: a conversation is resumed where it ran), or "Go to session"
-  if it is open already. Enter on a conversation resumes that one. While
-  the row says "pick one" nothing new is started by accident: Enter on
-  another folder shows that folder's conversations (the button then says
-  "Show conversations"). A folder with none starts a new conversation as
-  usual; on another machine, where a folder written another way may just
-  not be found, Enter asks once more first. Which conversation was picked is not
-  remembered: the panel opens on "new".
+- **Conversation**, under the directory: the folder's past conversations on
+  the chosen machine, newest first, each with its name, the worktree it ran
+  in if any, "open" if a session has it open now, and how long ago it was
+  last used. The list follows the directory: a folder picked from the lists
+  is shown at once, and one being typed once you pause (a moment longer on
+  another machine, which is asked for it). The first row, "New
+  conversation", is marked to begin with, so Enter starts a new one. The
+  second, "Continue the last one", takes up the folder's most recent
+  conversation (on this Mac, if a session already has that one open, you
+  are taken to that session instead). Down from the directory field goes
+  into the list (after any completions); the arrows and the mouse wheel
+  move through it, typing narrows it down, Space marks a row, Enter or a
+  double click starts the row, and Tab leaves it. The button then says
+  "Resume session" and resumes the conversation with the options chosen in
+  the panel (a new worktree is not among them: a conversation is resumed
+  where it ran), or "Go to session" if it is open already. Which row was
+  marked is not remembered: the panel always opens on "New conversation",
+  and sessions opened without the panel (at launch, or with Cmd+Shift+N)
+  always start a new conversation.
 
 Starting the app brings back the sessions of the last run. From a terminal,
 `hexcode [DIR]...` also opens one Claude Code session per directory given. With neither, no session is started unasked: the
