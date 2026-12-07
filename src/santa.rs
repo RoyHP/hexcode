@@ -70,15 +70,7 @@ impl Wall {
     pub fn now() -> Option<Wall> {
         let since = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
         let secs = since.as_secs() as libc::time_t;
-        // SAFETY: both arguments are valid storage of our own, and
-        // `localtime_r` fills in `local` unless it returns null.
-        let local = unsafe {
-            let mut local: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&secs, &mut local).is_null() {
-                return None;
-            }
-            local
-        };
+        let local = crate::days::local_tm(secs)?;
         Some(Self::at(since, local.tm_gmtoff))
     }
 

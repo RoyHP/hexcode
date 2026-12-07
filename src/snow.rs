@@ -176,16 +176,9 @@ pub fn in_season() -> bool {
 /// This Mac's own calendar and clock: the month (1 is January), the day of
 /// the week (0 is Sunday) and the hour.
 pub fn local_time() -> Option<(u32, u32, u32)> {
-    // SAFETY: both calls are given valid storage of our own, and
-    // `localtime_r` fills in `local` unless it returns null.
-    let local = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut local: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&now, &mut local).is_null() {
-            return None;
-        }
-        local
-    };
+    // SAFETY: `time` is given no storage, and returns the time.
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let local = crate::days::local_tm(now)?;
     Some((
         (local.tm_mon + 1) as u32,
         local.tm_wday as u32,
@@ -871,7 +864,7 @@ fn side(shape: usize, scale: f32) -> u32 {
 }
 
 /// Where it snows, in physical pixels.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sky {
     pub width: f32,
     pub height: f32,
@@ -1072,7 +1065,7 @@ fn roll(seed: u64, at: i64, salt: u64) -> f64 {
 /// chance says where.
 pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Option<Flake> {
     let lots = [false, true].map(|beside| sky.lot(beside));
-    placed(index, clock, sky, &lots, false)
+    placed(index, clock, sky, &lots, false, None)
 }
 
 /// `flake`, given the sky's two lots; if `in_sight`, none that is wholly
@@ -1085,6 +1078,7 @@ fn placed(
     sky: Sky,
     lots: &[Option<Lot>; 2],
     in_sight: bool,
+    ways: Option<&mut Ways>,
 ) -> Option<Flake> {
     // (Salts of their own, as no trip's: see `from`.)
     const DEPTH: u64 = 0x5707_0000_0000_0001;
@@ -1146,30 +1140,26 @@ fn placed(
     // out beyond what there is of the window, with no wind to bring it
     // in, is not there this time.
     let arrives = began + way / speed;
-    let (across, lean) = match clock.swept(began).zip(clock.swept(arrives)) {
-        Some((set_out, arrived)) => (arrived - set_out, clock.swept - set_out),
-        None => (
-            clock.blown(began, arrives),
-            clock.blown(began, clock.fallen),
-        ),
+    // (All of that is the same all the way down, and is kept from one
+    // look to the next where it can be: see `Ways`.)
+    let trip_of = Trip {
+        index,
+        rank,
+        storms,
+        began,
+        arrives,
+        speed,
+        trip,
     };
-    let (across, lean) = (speed * across, speed * lean);
-    let room = lot.span + across.abs();
-    let from = chance(index, 5 + trip as u64) * room - across.max(0.0);
-    if from >= lot.width + (-across).max(0.0) {
-        return None;
-    }
-    // As many more of them as the stretch is wider for the wind, or
-    // there would be fewer in sight for it.
-    let amount = clock.weather_at(began).amount;
-    let amount = if storms {
-        dense(amount) - amount.min(HEAVY)
-    } else {
-        amount.min(HEAVY)
+    let (from, set_out) = match ways {
+        Some(ways) => ways.kept(index, trip, || trip_of.way_down(lot, clock))?,
+        None => trip_of.way_down(lot, clock)?,
     };
-    if rank as f64 + 0.5 >= lot.thick * amount * room {
-        return None;
-    }
+    let lean = match set_out {
+        Some(set_out) => clock.swept - set_out,
+        None => clock.blown(began, clock.fallen),
+    };
+    let lean = speed * lean;
     // Swaying a little on the way (less in a wind, which hurries a flake
     // through its sway), and leaning with the wind there has been since
     // it set out.
@@ -1193,17 +1183,136 @@ fn placed(
     })
 }
 
+/// What comes of a flake's way down: where across it sets out, and how
+/// far the wind had taken a flake by then (see `Clock::swept`), if the
+/// storms kept tell; or nothing, if it does not fall that time.
+type Setting = Option<(f64, Option<f64>)>;
+
+/// One way down of one flake: which flake, which of its lot it is and
+/// whether it is a storm's own, when it set out and when it comes down,
+/// how fast it falls, and which of its ways down this is.
+struct Trip {
+    index: usize,
+    rank: usize,
+    storms: bool,
+    began: f64,
+    arrives: f64,
+    speed: f64,
+    trip: f64,
+}
+
+impl Trip {
+    /// What of the way down is the same all the way (see `Setting`): no
+    /// setting out if it does not fall this time, because it would set
+    /// out beyond what there is of the window, or the weather it set out
+    /// in has too few for it to be one of them.
+    fn way_down(&self, lot: &Lot, clock: &Clock) -> Setting {
+        let Self {
+            index,
+            rank,
+            storms,
+            began,
+            arrives,
+            speed,
+            trip,
+        } = *self;
+        let swept = clock.swept(began).zip(clock.swept(arrives));
+        let across = match swept {
+            Some((set_out, arrived)) => arrived - set_out,
+            None => clock.blown(began, arrives),
+        };
+        let across = speed * across;
+        let room = lot.span + across.abs();
+        let from = chance(index, 5 + trip as u64) * room - across.max(0.0);
+        if from >= lot.width + (-across).max(0.0) {
+            return None;
+        }
+        // As many more of them as the stretch is wider for the wind, or
+        // there would be fewer in sight for it.
+        let amount = clock.weather_at(began).amount;
+        let amount = if storms {
+            dense(amount) - amount.min(HEAVY)
+        } else {
+            amount.min(HEAVY)
+        };
+        if rank as f64 + 0.5 >= lot.thick * amount * room {
+            return None;
+        }
+        Some((from, swept.map(|(set_out, _)| set_out)))
+    }
+}
+
+/// Each flake's way down as it was worked out, kept for the ticks it
+/// takes to fall: what wind it meets on the way and whether it falls at
+/// all are the same all the way down, and in a storm, with thousands of
+/// flakes, working those out again every tick was most of what the snow
+/// cost. What is kept is what the same sums came to, so the flakes are
+/// where they would be without it, to the last bit.
+#[derive(Default)]
+struct Ways {
+    /// What they were worked out for: the weather's seed, the storms the
+    /// clock keeps (those are what `swept` counts from), and the sky.
+    /// For anything else none of them holds.
+    of: Option<(u64, i64, Sky)>,
+    /// By flake: which of its ways down, and what came of it.
+    each: Vec<Option<(f64, Setting)>>,
+}
+
+impl Ways {
+    /// Have them be for this clock and this sky, forgetting all if they
+    /// were for others.
+    fn hold(&mut self, clock: &Clock, sky: Sky) {
+        let of = Some((clock.seed, clock.near.0, sky));
+        if self.of != of {
+            self.of = of;
+            self.each.clear();
+        }
+    }
+
+    /// A flake's way down `trip`, worked out with `work` if it is not
+    /// the one kept.
+    fn kept(&mut self, index: usize, trip: f64, work: impl FnOnce() -> Setting) -> Setting {
+        if index >= self.each.len() {
+            self.each.resize(index + 1, None);
+        }
+        match self.each[index] {
+            Some((kept, then)) if kept == trip => then,
+            _ => {
+                let then = work();
+                self.each[index] = Some((trip, then));
+                then
+            }
+        }
+    }
+}
+
 /// The flakes that are falling and can be seen, each with which one it
 /// is.
 pub fn flakes(clock: &Clock, sky: Sky) -> impl Iterator<Item = (usize, Flake)> + '_ {
+    falling(clock, sky, None)
+}
+
+/// `flakes`, with each one's way down kept in `ways` from one look to
+/// the next, if given.
+fn falling<'a>(
+    clock: &'a Clock,
+    sky: Sky,
+    mut ways: Option<&'a mut Ways>,
+) -> impl Iterator<Item = (usize, Flake)> + 'a {
     // (While no storm is near, the many a storm has are not looked for.)
     let slowest = f64::from(sky.way() / sky.scale) / SLOWEST;
     let lots = [false, true].map(|beside| sky.lot(beside));
     let stormy = clock.stormy(slowest);
     let own = if stormy { sky.own() } else { 0..0 };
+    if let Some(ways) = ways.as_deref_mut() {
+        ways.hold(clock, sky);
+    }
     (0..sky.within(stormy))
         .chain(own)
-        .filter_map(move |index| Some((index, placed(index, clock, sky, &lots, true)?)))
+        .filter_map(move |index| {
+            let ways = ways.as_deref_mut();
+            Some((index, placed(index, clock, sky, &lots, true, ways)?))
+        })
         .filter(move |(_, flake)| flake.seen(sky))
 }
 
@@ -1212,6 +1321,14 @@ pub fn flakes(clock: &Clock, sky: Sky) -> impl Iterator<Item = (usize, Flake)> +
 pub struct Fall {
     clock: Clock,
     seen: Vec<(usize, Flake)>,
+    /// What the flakes in sight were last found for: how far it had
+    /// snowed, and in what sky. The flakes move only a tick at a time,
+    /// and the window is drawn more often than that while anything else
+    /// moves (the sleigh, the pet, a visitor): between ticks the flakes
+    /// are where they were, and are not worked out again.
+    found: Option<(u64, Sky)>,
+    /// Each flake's way down, kept from one tick to the next.
+    ways: Ways,
 }
 
 impl Fall {
@@ -1219,6 +1336,8 @@ impl Fall {
         Self {
             clock: Clock::new(seed),
             seen: Vec::new(),
+            found: None,
+            ways: Ways::default(),
         }
     }
 
@@ -1229,6 +1348,7 @@ impl Fall {
     /// Have it be another moment of another seed's weather.
     pub fn put(&mut self, clock: Clock) {
         self.clock = clock;
+        self.found = None;
     }
 
     /// Let it snow in a sky (in none while the snow is turned off or it is
@@ -1239,9 +1359,21 @@ impl Fall {
     pub fn tend(&mut self, now: Instant, sky: Option<Sky>, visible: bool) -> Option<Instant> {
         let sky = sky.filter(|sky| sky.most() > 0);
         let next = self.clock.advance(now, sky.is_some() && visible);
+        // (Where the flakes are is all in how far it has snowed, the
+        // weather and the wind too: the same that far is the same flakes.)
+        let found = sky.map(|sky| (self.clock.fallen.to_bits(), sky));
+        if found.is_some() && found == self.found {
+            return next;
+        }
+        self.found = found;
         self.seen.clear();
+        if sky.is_none() {
+            // (Nor anything of their ways down while it does not snow.)
+            self.ways = Ways::default();
+        }
         if let Some(sky) = sky {
-            self.seen.extend(flakes(&self.clock, sky));
+            self.seen
+                .extend(falling(&self.clock, sky, Some(&mut self.ways)));
             // Kind by kind, so that each kind is drawn all at once. (The
             // flakes are all of one colour, so which of two is in front
             // of the other changes nothing.)
@@ -1329,7 +1461,7 @@ mod tests {
         let lots = [false, true].map(|beside| sky.lot(beside));
         let stormy = own && clock.stormy(f64::from(sky.way() / sky.scale) / SLOWEST);
         let within = sky.within(true);
-        let place = |index| placed(index, clock, sky, &lots, false);
+        let place = |index| placed(index, clock, sky, &lots, false, None);
         (0..2 * EVER)
             .map(|index| (index < within).then(|| place(index)).flatten())
             .chain(
@@ -1677,6 +1809,102 @@ mod tests {
         fall.tend(at(4020), Some(sky), true);
         assert_eq!(fall.clock().fallen(), fallen);
         assert!(!fall.seen.is_empty());
+    }
+
+    #[test]
+    fn between_ticks_the_flakes_are_not_worked_out_again() {
+        let sky_of = sky;
+        let sky = sky_of(2600.0, 1600.0, Some(400.0));
+        let start = Instant::now();
+        let mut fall = Fall::new(CALM);
+        fall.put(Clock::at(CALM, when(CALM, 0.0, Look::Storm).unwrap()));
+        let found = |fall: &Fall| {
+            let mut every: Vec<_> = flakes(fall.clock(), sky).collect();
+            every.sort_by_key(|(_, flake)| flake.kind);
+            every
+        };
+        fall.tend(start, Some(sky), true);
+        assert!(!fall.seen.is_empty());
+        assert_eq!(fall.seen, found(&fall));
+        // (Marked, to tell whether they were worked out again.)
+        fall.seen.truncate(1);
+        // Frames drawn before the next tick find the flakes as they were.
+        let tick = fall.clock().tick();
+        for part in [0, 1, 2] {
+            fall.tend(start + tick * part / 3, Some(sky), true);
+            assert_eq!(fall.seen.len(), 1);
+        }
+        // At the tick they have moved, and are found where they are now.
+        fall.tend(start + tick, Some(sky), true);
+        assert_eq!(fall.seen, found(&fall));
+        // In another sky, or at another moment put, they are found again
+        // at once: another seed's weather too, as far on as this one's.
+        fall.seen.truncate(1);
+        let wider = sky_of(2800.0, 1600.0, Some(400.0));
+        fall.tend(start + tick, Some(wider), true);
+        assert!(fall.seen.len() > 1);
+        fall.tend(start + tick, Some(sky), true);
+        fall.seen.truncate(1);
+        fall.put(Clock::at(CALM, fall.clock().fallen() + 1.0));
+        fall.tend(start + tick, Some(sky), true);
+        assert_eq!(fall.seen, found(&fall));
+        fall.seen.truncate(1);
+        fall.put(Clock::at(CALM + 1, fall.clock().fallen()));
+        fall.tend(start + tick, Some(sky), true);
+        assert_eq!(fall.seen, found(&fall));
+    }
+
+    #[test]
+    fn the_ways_down_kept_put_every_flake_where_working_it_out_afresh_does() {
+        // Tick by tick, as the window has it: as a storm comes in (the
+        // storms the clock keeps move on at its start), at its height,
+        // and as it eases; long enough for flakes in sight to come round
+        // and set out again; in a sky with a strip beside a window, and
+        // then, the window made smaller and the sessions closed, in one
+        // without.
+        let coming = Storm::of(CALM, 3).unwrap();
+        let moments = [
+            coming.begins - 2.0,
+            when(CALM, 0.0, Look::Storm).unwrap(),
+            when(CALM, 0.0, Look::Easing).unwrap(),
+        ];
+        let skies = [sky(2600.0, 1600.0, Some(400.0)), sky(1600.0, 1000.0, None)];
+        for at in moments {
+            let start = Instant::now();
+            let mut fall = Fall::new(CALM);
+            fall.put(Clock::at(CALM, at));
+            let near = fall.clock().near.0;
+            let mut moved_on = false;
+            let mut came_round = false;
+            let mut trips: Vec<Option<f64>> = Vec::new();
+            for tick in 0..1200u32 {
+                let sky = skies[usize::from(tick >= 1100)];
+                fall.tend(start + FAST_TICK * tick, Some(sky), true);
+                // (Each of the first ticks, and the ten after the sky
+                // changes; now and then otherwise, which is enough to see
+                // a flake that set out from the wrong place, for the
+                // whole of its way down.)
+                if tick < 120 || (1100..1110).contains(&tick) || tick % 10 == 0 {
+                    let mut afresh: Vec<_> = flakes(fall.clock(), sky).collect();
+                    afresh.sort_by_key(|(_, flake)| flake.kind);
+                    assert_eq!(fall.seen, afresh, "{at} + {tick} ticks");
+                }
+                moved_on |= fall.clock().near.0 != near;
+                // (Which way down each kept is on, to see that some have
+                // come round on another.)
+                let now: Vec<Option<f64>> = (fall.ways.each.iter())
+                    .map(|kept| kept.map(|(trip, _)| trip))
+                    .collect();
+                came_round |= trips
+                    .iter()
+                    .zip(&now)
+                    .any(|(was, is)| was.zip(*is).is_some_and(|(was, is)| was != is));
+                trips = now;
+            }
+            // (The first goes over into the storm's own spell.)
+            assert_eq!(moved_on, at == moments[0], "{at}");
+            assert!(came_round, "{at}");
+        }
     }
 
     #[test]

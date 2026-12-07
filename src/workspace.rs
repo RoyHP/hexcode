@@ -5530,12 +5530,6 @@ impl Workspace {
         favorite.problem().is_none().then_some(favorite)
     }
 
-    /// Whether a project is one of the favorites.
-    fn is_favorite(&self, project: &ProjectKey) -> bool {
-        self.favorite_of(project)
-            .is_some_and(|favorite| self.options.config.favorites.contains(&favorite))
-    }
-
     /// The star before a project's heading: an outline, filled in gold
     /// once the project is a favorite.
     fn heading_star_params(&self, index: usize, settled: bool) -> Option<TileParams> {
@@ -5544,7 +5538,8 @@ impl Workspace {
         if self.heading_inset() == 0.0 {
             return None;
         }
-        self.favorite_of(&heading.key)?;
+        // (Worked out once: it is asked for every frame, for every heading.)
+        let favorite = self.favorite_of(&heading.key)?;
         let side = self.layout.heading_h;
         let y = if settled {
             heading.y.target().y
@@ -5554,7 +5549,8 @@ impl Workspace {
         let center = Vec2::new(self.layout.preview_left + side / 2.0, y).round();
         let pointed = self.hover == Hover::HeadingStar(index);
         let [r, g, b] = STAR_GOLD.map(|c| f32::from(c) / 255.0);
-        let (icon, fill) = match (self.is_favorite(&heading.key), pointed) {
+        let chosen = self.options.config.favorites.contains(&favorite);
+        let (icon, fill) = match (chosen, pointed) {
             (true, true) => (Icon::StarFilled, [1.0, 0.88, 0.45, 1.0]),
             (true, false) => (Icon::StarFilled, [r, g, b, 1.0]),
             (false, true) => (Icon::Star, [r, g, b, 1.0]),

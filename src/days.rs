@@ -108,6 +108,34 @@ fn month_and_day(days: i64) -> (u32, u32) {
     (month as u32, day as u32)
 }
 
+/// The calendar and clock of this Mac at a second since 1970, as
+/// `localtime_r` has them. A frame asks for them a dozen times or more
+/// (the season, the sleigh's clock, the pet's day), always of the same
+/// second or nearly: the last second asked about is kept, and asked of
+/// the system again only for another.
+pub fn local_tm(secs: libc::time_t) -> Option<libc::tm> {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(libc::time_t, libc::tm)>> =
+            const { std::cell::Cell::new(None) };
+    }
+    if let Some((kept, local)) = LAST.get()
+        && kept == secs
+    {
+        return Some(local);
+    }
+    // SAFETY: both arguments are valid storage of our own, and
+    // `localtime_r` fills in `local` unless it returns null.
+    let local = unsafe {
+        let mut local: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&secs, &mut local).is_null() {
+            return None;
+        }
+        local
+    };
+    LAST.set(Some((secs, local)));
+    Some(local)
+}
+
 /// One reading of the clock: so long since 1970 at Greenwich, in seconds,
 /// on a clock so many seconds ahead of Greenwich.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,15 +156,7 @@ impl Reading {
     /// and how far ahead of Greenwich it is then.
     pub fn at(since: f64) -> Option<Reading> {
         let secs = since.floor() as libc::time_t;
-        // SAFETY: both arguments are valid storage of our own, and
-        // `localtime_r` fills in `local` unless it returns null.
-        let local = unsafe {
-            let mut local: libc::tm = std::mem::zeroed();
-            if libc::localtime_r(&secs, &mut local).is_null() {
-                return None;
-            }
-            local
-        };
+        let local = local_tm(secs)?;
         Some(Reading {
             since,
             ahead: local.tm_gmtoff,
@@ -340,6 +360,46 @@ impl Calendar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clock_kept_for_a_second_is_the_systems_for_that_second() {
+        let system = |secs: libc::time_t| {
+            // SAFETY: as in `local_tm`.
+            unsafe {
+                let mut local: libc::tm = std::mem::zeroed();
+                assert!(!libc::localtime_r(&secs, &mut local).is_null());
+                local
+            }
+        };
+        let fields = |tm: libc::tm| {
+            (
+                tm.tm_year,
+                tm.tm_mon,
+                tm.tm_mday,
+                tm.tm_wday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec,
+                tm.tm_gmtoff,
+            )
+        };
+        // Asked again and again, of one second and of others in turn (an
+        // hour, a day and half a year apart), it says what the system says.
+        let now = 1_765_000_000;
+        for secs in [
+            now,
+            now,
+            now + 1,
+            now,
+            now + 3600,
+            now + 86_400,
+            now + 15_768_000,
+            now,
+        ] {
+            let kept = local_tm(secs).expect("a time");
+            assert_eq!(fields(kept), fields(system(secs)), "{secs}");
+        }
+    }
 
     /// Midnight at Greenwich on the first of January 2027, in seconds
     /// since 1970.
