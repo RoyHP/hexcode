@@ -760,7 +760,8 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // present:gift:GIFT[:BURST] has the next one opened hold that
             // gift and open with that burst, present:send clicks away the
             // gift that is out, present:age:SECONDS has them lain there
-            // that much longer,
+            // that much longer, present:wiggle has each at rest wiggle now
+            // (present:wiggle:FRACTION keeps it that far through one),
             // and present:off takes them away.
             // No present ever comes in a test that did not ask for one,
             // or for the flights the clock gives (santa:clock). Where a
@@ -853,8 +854,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // (`:hat` after one with a head, with its hat; snowman:finished
             // is the scarf and the hat); snowman:slumped|tilted|heap has it
             // melted that far; snowman:none has nothing of it, and
-            // snowman:auto leaves it to the weather again. Where there can
-            // be none, a look asked for is an error.
+            // snowman:auto leaves it to the weather again; snowman:next:PHASE
+            // puts the snow where its own life next comes to that phase
+            // (waiting, building, finished, thawing, ending or resting).
+            // Where there can be none, a look asked for is an error.
             "snowman" => workspace.snowman_command(arg)?,
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
             // due now, as its timetable would have it: it sets out when

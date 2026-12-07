@@ -58,14 +58,18 @@ const BESIDE_MOST: f64 = 110.0;
 /// window would have.
 const STRAY: f64 = 0.28;
 /// How many flakes of each lot (those across the whole window, those
-/// beside a session) there can be at all. The thickest storm, leaning the
-/// most, asks for 1790 of those beside a session and 1096 of the others in
-/// a window of ordinary height, so there it is never cut short; in a
-/// window more than some two thousand points high it can be. Nearly all
-/// of them are out of sight, upwind of the window, beyond what there is
-/// of it, or below it: what costs is a flake in sight, which is a tile to
-/// draw, and working out where the others are costs next to nothing.
+/// beside a session) there can be at all like any other, and how many of
+/// a storm's own (see `DENSER`), which come after those: a flake is one
+/// or the other by which it is, whatever the window, so a window resized
+/// brings some and takes some and moves none. The thickest storm, leaning
+/// the most, asks for some 4500 of its own beside a session in a
+/// window of ordinary height, so there it is never cut short; in a window
+/// more than some two thousand points high it can be. Nearly all of them
+/// are out of sight, upwind of the window, beyond what there is of it, or
+/// below it: what costs is a flake in sight, which is a tile to draw, and
+/// the others are left as soon as they are known not to be.
 const EVER: usize = 1800;
+const OWN_EVER: usize = 4600;
 /// How far a flake falls before it comes round again, in points.
 const FALL: f32 = 2048.0;
 /// How wide a stretch the flakes are laid across, in points: those of the
@@ -110,16 +114,46 @@ const DROP: f64 = 70.0;
 /// the wind takes a flake for each point it falls.
 const STORM_AMOUNT: (f64, f64) = (3.6, 4.6);
 const STORM_SPEED: (f64, f64) = (2.3, 2.9);
-const STORM_LEAN: (f64, f64) = (0.24, 0.34);
+const STORM_LEAN: (f64, f64) = (0.3, 0.4);
 
-/// How many kinds of flake there are, and the rows of each, `#` being a
-/// pixel that is drawn.
-pub const KINDS: usize = 3;
+/// A storm's own flakes, those more than the heaviest fall without one
+/// has, are this many times as many as its weather says: the weather
+/// (what settles, what the pet and the snowman make of it) is as it was,
+/// and the storm looks thicker than that. Half of them (`FAR`) are small
+/// and far off, fainter and slower, leaning less; some (`NEAR`) are large
+/// and near, brighter and faster, drawn with pixels twice the size; the
+/// rest are like any other flake, though more often of the larger kinds.
+const DENSER: f64 = 3.5;
+const FAR: f64 = 0.5;
+const NEAR: f64 = 0.12;
+const NEAR_SPEED: (f64, f64) = (26.0, 34.0);
+const FAR_SPEED: (f64, f64) = (7.0, 14.0);
+/// The slowest any flake falls.
+const SLOWEST: f64 = FAR_SPEED.0;
+/// A storm's wind comes in gusts: it blows this much harder (and as much
+/// less hard) at the most, as three swells of so many seconds of fall,
+/// each this much of it, come and go together. The strongest gusts raise
+/// a faint veil of blown snow (see `Clock::veil`).
+const GUST: f64 = 0.5;
+const GUSTS: [(f64, f64); 3] = [(29.0, 0.5), (12.0, 0.3), (6.5, 0.2)];
+/// How thick that veil is at the most: behind the windows, and over them,
+/// where it is only at the bottom and so faint that what is read is never
+/// hidden.
+pub const VEIL: (f32, f32) = (0.2, 0.09);
+
+/// How many kinds of flake there are, the rows of each, `#` being a
+/// pixel that is drawn, and how many of a flake's steps each pixel is: the
+/// last two are a storm's near flakes, the shapes of the others drawn
+/// twice the size.
+pub const KINDS: usize = 5;
 const SHAPES: [&[&str]; KINDS] = [
     &["#"],
     &[".#.", "###", ".#."],
     &["..#..", "#.#.#", ".###.", "#.#.#", "..#.."],
+    &[".#.", "###", ".#."],
+    &["..#..", "#.#.#", ".###.", "#.#.#", "..#.."],
 ];
+const CHUNK: [u32; KINDS] = [1, 1, 1, 2, 2];
 
 /// Whether it snows in a month (1 is January): November to January.
 fn snowy(month: u32) -> bool {
@@ -193,6 +227,8 @@ struct Storm {
     amount: f64,
     speed: f64,
     lean: f64,
+    /// Where in its swell each of its gusts is as it begins.
+    gusts: [f64; 3],
 }
 
 /// From 0 to 1 as `along` goes from 0 to 1, starting and ending gently.
@@ -281,6 +317,7 @@ fn run(seed: u64, run: i64) -> [Storm; RUN] {
             amount: between(STORM_AMOUNT, 13),
             speed,
             lean: between(STORM_LEAN, 15) * side,
+            gusts: std::array::from_fn(|which| roll(19 + which as u64) * std::f64::consts::TAU),
         };
         (storm, gained)
     });
@@ -371,10 +408,51 @@ impl Storm {
         ease((at - self.begins) / RISE) * (1.0 - ease((at - self.calms()) / DROP))
     }
 
-    /// All of `wind` up to a moment added up. (The wind has risen before
-    /// it drops, so its two halves are added up apart.)
+    /// All of `wind` up to a moment added up, gusts and all. (The wind
+    /// has risen before it drops, so its two halves are added up apart.)
+    /// The gusts are a swell about the steady wind, as strong as the wind
+    /// is, the more so the stronger: what they add up to is that swell's
+    /// own sum, so they are worked out in a moment as the rest is.
     fn blown(&self, at: f64) -> f64 {
-        RISE * eased((at - self.begins) / RISE) - DROP * eased((at - self.calms()) / DROP)
+        // (Before it there is none of it, and after it all, which is the
+        // same however long after: most flakes are in neither.)
+        if at <= self.begins {
+            return 0.0;
+        }
+        if at >= self.ends() {
+            return self.calms() - self.begins + (DROP - RISE) / 2.0;
+        }
+        let steady =
+            RISE * eased((at - self.begins) / RISE) - DROP * eased((at - self.calms()) / DROP);
+        let wind = self.wind(at);
+        steady + GUST * wind * wind * self.swelled(at)
+    }
+
+    /// The gusts at a moment, each as far through its swell as it is.
+    /// Each storm's come at moments of their own.
+    fn swell(&self, at: f64) -> impl Iterator<Item = (f64, f64, f64)> + '_ {
+        GUSTS
+            .iter()
+            .zip(self.gusts)
+            .map(move |((period, share), phase)| {
+                let turn = std::f64::consts::TAU / period;
+                (turn, *share, turn * (at - self.begins) + phase)
+            })
+    }
+
+    /// All of the gusts added up from some moment on: a swell that goes
+    /// neither way for long.
+    fn swelled(&self, at: f64) -> f64 {
+        self.swell(at)
+            .map(|(turn, share, angle)| -share * angle.cos() / turn)
+            .sum()
+    }
+
+    /// How hard the gusts blow at a moment, from -1 to 1.
+    fn gust(&self, at: f64) -> f64 {
+        self.swell(at)
+            .map(|(_, share, angle)| share * angle.sin())
+            .sum()
     }
 
     fn stage(&self, at: f64) -> Option<Stage> {
@@ -527,6 +605,10 @@ pub struct Clock {
     /// met or can meet, and where the last of those ends. They are asked
     /// for by every flake, every frame.
     near: (i64, [Option<Storm>; 4]),
+    /// How far sideways the wind has taken a flake, for each point it
+    /// falls in a second of an ordinary fall, counted from some moment
+    /// before those storms (see `swept`): now. Every flake asks for it.
+    swept: f64,
     /// Time gone by that has not come to a whole tick yet.
     owed: Duration,
     last: Option<Instant>,
@@ -540,14 +622,17 @@ impl Clock {
     /// The snow of a seed when it has snowed so far.
     pub fn at(seed: u64, fallen: f64) -> Self {
         let fallen = fallen.max(0.0);
-        Self {
+        let mut clock = Self {
             seed,
             fallen,
             weather: weather(seed, fallen),
             near: Self::near(seed, spell_of(seed, fallen).0),
+            swept: 0.0,
             owed: Duration::ZERO,
             last: None,
-        }
+        };
+        clock.swept = clock.swept_at(fallen);
+        clock
     }
 
     fn near(seed: u64, spell: i64) -> (i64, [Option<Storm>; 4]) {
@@ -608,10 +693,38 @@ impl Clock {
     /// How far sideways the wind takes a flake between two moments, for
     /// each point it falls in a second of an ordinary fall.
     fn blown(&self, from: f64, to: f64) -> f64 {
+        if let Some((from, to)) = self.swept(from).zip(self.swept(to)) {
+            return to - from;
+        }
         (self.spell(from)..=self.spell(to))
             .filter_map(|spell| self.storm(spell))
             .map(|storm| storm.lean * (storm.blown(to) - storm.blown(from)))
             .sum()
+    }
+
+    /// How far sideways the wind has taken a flake by a moment, counted
+    /// from before the storms kept: if the moment is one they tell all of
+    /// (no storm before them has any wind after it, and none after them
+    /// any before it). The difference of two is `blown`: worked out so,
+    /// each flake needs the storm whose wind it is in only at the moments
+    /// it set out and comes down, and the one now is kept.
+    fn swept(&self, at: f64) -> Option<f64> {
+        let storms = &self.near.1;
+        let first = storms[0].map_or(f64::NEG_INFINITY, |storm| storm.begins);
+        let last = storms[3].map_or(f64::INFINITY, |storm| storm.ends());
+        (first..=last).contains(&at).then(|| {
+            storms
+                .iter()
+                .flatten()
+                .map(|storm| storm.lean * storm.blown(at))
+                .sum()
+        })
+    }
+
+    /// `swept` now. (It always tells all of now: the storms kept are
+    /// those about it.)
+    fn swept_at(&self, at: f64) -> f64 {
+        self.swept(at).unwrap_or_default()
     }
 
     /// Whether any flake now falling has met a storm since it set out, or
@@ -623,6 +736,18 @@ impl Clock {
         (self.spell(from)..=self.spell(to))
             .filter_map(|spell| self.storm(spell))
             .any(|storm| storm.begins < to && storm.ends() > from)
+    }
+
+    /// How thick a veil of blown snow there is now, from none (0) to the
+    /// most (1): only in a storm's strongest gusts, rising and falling
+    /// with them over a second or two of the clock on the wall.
+    pub fn veil(&self) -> f32 {
+        let Some(storm) = self.storm(self.near.0) else {
+            return 0.0;
+        };
+        let wind = storm.wind(self.fallen);
+        let gust = storm.gust(self.fallen);
+        (wind * wind * ease((gust - 0.5) / 0.4)) as f32
     }
 
     /// How long until the flakes move again once they have.
@@ -642,6 +767,7 @@ impl Clock {
             self.near = Self::near(self.seed, spell);
         }
         self.weather = self.weather_at(self.fallen);
+        self.swept = self.swept_at(self.fallen);
     }
 
     /// Let time pass, if it is snowing; returns when the flakes next move.
@@ -671,6 +797,8 @@ pub struct Flake {
     pub y: f32,
     pub size: f32,
     pub opacity: f32,
+    /// Which kind of flake it is.
+    pub kind: usize,
 }
 
 /// A part of the window, in physical pixels: its top-left corner and its
@@ -727,12 +855,18 @@ fn pixel(scale: f32) -> u32 {
     (2.0 * scale).round().max(1.0) as u32
 }
 
+/// The steps a kind of flake moves in, in physical pixels: one of its
+/// own pixels, so a near flake's are twice the size.
+fn stride(kind: usize, scale: f32) -> u32 {
+    pixel(scale) * CHUNK[kind]
+}
+
 /// How wide (and high) a kind of flake is, in physical pixels: a tenth
 /// more than its rows at the size of a step, and a whole number, so that
 /// it is drawn pixel for pixel. (The smallest kind, one row, comes out as
 /// it was: a tenth of it is under half a pixel.)
 fn side(shape: usize, scale: f32) -> u32 {
-    let rows = SHAPES[shape].len() as f32;
+    let rows = SHAPES[shape].len() as f32 * CHUNK[shape] as f32;
     (rows * 2.2 * scale).round().max(1.0) as u32
 }
 
@@ -763,17 +897,25 @@ struct Lot {
 }
 
 impl Lot {
-    /// How many of its flakes there can be: no more than a heavy fall of
-    /// them while no storm is near, and otherwise the thickest storm's,
-    /// laid as far upwind as the strongest wind brings them across in
-    /// the whole of their way down.
+    /// How many of its flakes like any other there can be: a heavy fall
+    /// of them, and while a storm is near, laid as far upwind as the
+    /// strongest wind brings them across in the whole of their way down.
     fn most(&self, way: f64, stormy: bool) -> usize {
         let most = if stormy {
-            self.thick * STORM_AMOUNT.1 * (self.span + STORM_LEAN.1 * way)
+            self.thick * HEAVY * (self.span + STORM_LEAN.1 * (way + gusted(SPEED.1)))
         } else {
             self.thick * HEAVY * self.span
         };
         (most.ceil() as usize).min(EVER)
+    }
+
+    /// How many of a storm's own there can be: the thickest storm's, laid
+    /// as far upwind as its fastest are brought across.
+    fn own(&self, way: f64) -> usize {
+        let thickest = dense(STORM_AMOUNT.1) - HEAVY;
+        let most =
+            self.thick * thickest * (self.span + STORM_LEAN.1 * (way + gusted(NEAR_SPEED.1)));
+        (most.ceil() as usize).min(OWN_EVER)
     }
 }
 
@@ -832,19 +974,48 @@ impl Sky {
     /// How many flakes there can be, whatever the weather: `flake` has
     /// none from this one on.
     pub fn most(&self) -> usize {
-        self.within(true)
+        if self.lots().next().is_none() {
+            return 0;
+        }
+        self.own().end
     }
 
-    /// How many flakes there can be while no storm is near, or whatever
-    /// the weather.
+    /// How many flakes like any other there can be while no storm is
+    /// near, or whatever the weather.
     fn within(&self, stormy: bool) -> usize {
         let way = f64::from(self.way() / self.scale);
         let most = self.lots().map(|lot| lot.most(way, stormy)).max();
         most.map_or(0, |most| most * 2)
     }
+
+    /// Which flakes are a storm's own.
+    fn own(&self) -> std::ops::Range<usize> {
+        let way = f64::from(self.way() / self.scale);
+        let most = self.lots().map(|lot| lot.own(way)).max().unwrap_or(0);
+        2 * EVER..2 * (EVER + most)
+    }
 }
 
-/// Which kind of flake one is: mostly the small ones.
+/// How many flakes there are of a lot for a fall so heavy: as many as it
+/// says, and a storm's own more than that.
+fn dense(amount: f64) -> f64 {
+    if amount > HEAVY {
+        HEAVY + (amount - HEAVY) * DENSER
+    } else {
+        amount
+    }
+}
+
+/// How much further sideways than the steady wind the gusts can take a
+/// flake as fast as this in all of its way down, in points.
+fn gusted(speed: f64) -> f64 {
+    let reach: f64 = (GUSTS.iter())
+        .map(|(period, share)| share * period / std::f64::consts::TAU)
+        .sum();
+    2.0 * GUST * reach * speed
+}
+
+/// Which kind of flake one of the ordinary ones is: mostly the small ones.
 pub fn shape(index: usize) -> usize {
     match index / 2 % 7 {
         0 => 2,
@@ -900,29 +1071,89 @@ fn roll(seed: u64, at: i64, salt: u64) -> f64 {
 /// round, the weather as it is then says whether it falls that time, and
 /// chance says where.
 pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Option<Flake> {
+    let lots = [false, true].map(|beside| sky.lot(beside));
+    placed(index, clock, sky, &lots, false)
+}
+
+/// `flake`, given the sky's two lots; if `in_sight`, none that is wholly
+/// above or below the window, which are left as soon as that is known:
+/// the most of them are below it, and working out where each is across
+/// costs more than where it is down.
+fn placed(
+    index: usize,
+    clock: &Clock,
+    sky: Sky,
+    lots: &[Option<Lot>; 2],
+    in_sight: bool,
+) -> Option<Flake> {
+    // (Salts of their own, as no trip's: see `from`.)
+    const DEPTH: u64 = 0x5707_0000_0000_0001;
+    const KIND: u64 = 0x5707_0000_0000_0002;
     let (beside, rank) = (index % 2 == 1, index / 2);
-    let lot = sky.lot(beside)?;
+    let lot = lots[usize::from(beside)].as_ref()?;
     let scale = f64::from(sky.scale);
     // Everything is worked out in points, and put in pixels at the end.
     let way = f64::from(sky.way()) / scale;
-    if rank >= lot.most(way, true) {
+    // A storm's own come after all those like any other, each counted
+    // from the first of its own.
+    let storms = rank >= EVER;
+    let (rank, most) = if storms {
+        (rank - EVER, lot.own(way))
+    } else {
+        (rank, lot.most(way, true))
+    };
+    if rank >= most {
         return None;
     }
+    // A storm's own flakes are near or far, or between; the rest are as
+    // they ever were.
+    let depth = if storms { chance(index, DEPTH) } else { NEAR };
+    let (near, far) = (depth < NEAR, depth >= 1.0 - FAR);
+    let (speed, kind) = if near {
+        (NEAR_SPEED, if chance(index, KIND) < 0.7 { 3 } else { 4 })
+    } else if far {
+        (FAR_SPEED, usize::from(chance(index, KIND) < 0.3))
+    } else if storms {
+        // (Those between are more often the larger kinds.)
+        let larger = chance(index, KIND);
+        (
+            SPEED,
+            usize::from(larger > 0.3) + usize::from(larger > 0.75),
+        )
+    } else {
+        (SPEED, shape(index))
+    };
     // From just above the window to well below it.
-    let speed = SPEED.0 + (SPEED.1 - SPEED.0) * chance(index, 1);
+    let speed = speed.0 + (speed.1 - speed.0) * chance(index, 1);
     let start = chance(index, 2) * way;
     let trip = ((start + clock.fallen * speed) / way).floor();
     // How far it had snowed when the flake set out this time. (From which
     // time it is, not from where the flake is now: the same number all the
     // way down, to the last bit.)
     let began = (trip * way - start) / speed;
+    let size = f64::from(side(kind, sky.scale));
+    let y = (clock.fallen - began) * speed - ABOVE - size / scale;
+    let pixel = f64::from(stride(kind, sky.scale));
+    let step = |at: f64| ((at * scale / pixel).floor() * pixel) as f32;
+    let y = step(y);
+    if in_sight && (y + size as f32 <= 0.0 || y >= sky.height) {
+        return None;
+    }
     // A wind takes a flake out of where it can be seen, so flakes set out
     // from further upwind too, as far as the wind will bring them across
     // in the whole of their way down. Each sets out somewhere else every
     // time, anywhere in the stretch its lot is laid across; one that sets
     // out beyond what there is of the window, with no wind to bring it
     // in, is not there this time.
-    let across = speed * clock.blown(began, began + way / speed);
+    let arrives = began + way / speed;
+    let (across, lean) = match clock.swept(began).zip(clock.swept(arrives)) {
+        Some((set_out, arrived)) => (arrived - set_out, clock.swept - set_out),
+        None => (
+            clock.blown(began, arrives),
+            clock.blown(began, clock.fallen),
+        ),
+    };
+    let (across, lean) = (speed * across, speed * lean);
     let room = lot.span + across.abs();
     let from = chance(index, 5 + trip as u64) * room - across.max(0.0);
     if from >= lot.width + (-across).max(0.0) {
@@ -930,7 +1161,13 @@ pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Option<Flake> {
     }
     // As many more of them as the stretch is wider for the wind, or
     // there would be fewer in sight for it.
-    if rank as f64 + 0.5 >= lot.thick * clock.weather_at(began).amount * room {
+    let amount = clock.weather_at(began).amount;
+    let amount = if storms {
+        dense(amount) - amount.min(HEAVY)
+    } else {
+        amount.min(HEAVY)
+    };
+    if rank as f64 + 0.5 >= lot.thick * amount * room {
         return None;
     }
     // Swaying a little on the way (less in a wind, which hurries a flake
@@ -939,17 +1176,20 @@ pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Option<Flake> {
     let turn = chance(index, 3) * std::f64::consts::TAU;
     let sway =
         (clock.fallen * (0.25 + 0.3 * chance(index, 4)) + turn).sin() * SWAY / clock.weather.speed;
-    let lean = speed * clock.blown(began, clock.fallen);
-    let size = f64::from(side(shape(index), sky.scale));
     let x = from + lean + sway;
-    let y = (clock.fallen - began) * speed - ABOVE - size / scale;
-    let pixel = f64::from(pixel(sky.scale));
-    let step = |at: f64| ((at * scale / pixel).floor() * pixel) as f32;
+    let (faint, bright) = if near {
+        (0.36, 0.22)
+    } else if far {
+        (0.12, 0.18)
+    } else {
+        (0.16, 0.24)
+    };
     Some(Flake {
         x: step(x),
-        y: step(y),
+        y,
         size: size as f32,
-        opacity: 0.16 + 0.24 * chance(index, 6) as f32,
+        opacity: faint + bright * chance(index, 6) as f32,
+        kind,
     })
 }
 
@@ -957,22 +1197,14 @@ pub fn flake(index: usize, clock: &Clock, sky: Sky) -> Option<Flake> {
 /// is.
 pub fn flakes(clock: &Clock, sky: Sky) -> impl Iterator<Item = (usize, Flake)> + '_ {
     // (While no storm is near, the many a storm has are not looked for.)
-    let slowest = f64::from(sky.way() / sky.scale) / SPEED.0;
-    (0..sky.within(clock.stormy(slowest)))
-        .filter_map(move |index| Some((index, flake(index, clock, sky)?)))
+    let slowest = f64::from(sky.way() / sky.scale) / SLOWEST;
+    let lots = [false, true].map(|beside| sky.lot(beside));
+    let stormy = clock.stormy(slowest);
+    let own = if stormy { sky.own() } else { 0..0 };
+    (0..sky.within(stormy))
+        .chain(own)
+        .filter_map(move |index| Some((index, placed(index, clock, sky, &lots, true)?)))
         .filter(move |(_, flake)| flake.seen(sky))
-}
-
-/// How many tiles of a kind to keep when there are `have` of them and the
-/// flakes in sight need `wanted`: as many as are needed, made a few at a
-/// time as a fall thickens, and the many a storm needed given up once it
-/// is well over.
-pub fn pool(have: usize, wanted: usize) -> usize {
-    if have > 2 * wanted + 32 {
-        wanted
-    } else {
-        have.max(wanted)
-    }
 }
 
 /// The snow as a window keeps it: how far it has snowed, and the flakes
@@ -1010,35 +1242,21 @@ impl Fall {
         self.seen.clear();
         if let Some(sky) = sky {
             self.seen.extend(flakes(&self.clock, sky));
+            // Kind by kind, so that each kind is drawn all at once. (The
+            // flakes are all of one colour, so which of two is in front
+            // of the other changes nothing.)
+            self.seen.sort_by_key(|(_, flake)| flake.kind);
         }
         next
     }
 
-    /// How many tiles of each kind the flakes in sight need: a tile draws
-    /// any flake of its kind.
-    pub fn wanted(&self) -> [usize; KINDS] {
-        let mut wanted = [0; KINDS];
-        for (index, _) in &self.seen {
-            wanted[shape(*index)] += 1;
-        }
-        wanted
-    }
-
-    /// The flakes to draw behind what is in front of the snow: each with
-    /// its kind and which tile of that kind draws it, no tile twice.
-    pub fn drawn<'a>(
-        &'a self,
-        front: &'a Front,
-    ) -> impl Iterator<Item = (usize, usize, Flake)> + 'a {
-        let mut used = [0; KINDS];
+    /// The flakes to draw behind what is in front of the snow, kind by
+    /// kind.
+    pub fn drawn<'a>(&'a self, front: &'a Front) -> impl Iterator<Item = Flake> + 'a {
         self.seen
             .iter()
-            .filter(|(_, flake)| flake.drawn(front))
-            .map(move |(index, flake)| {
-                let kind = shape(*index);
-                used[kind] += 1;
-                (kind, used[kind] - 1, *flake)
-            })
+            .map(|(_, flake)| *flake)
+            .filter(|flake| flake.drawn(front))
     }
 }
 
@@ -1055,13 +1273,14 @@ pub fn describe(clock: &Clock, sky: Sky) -> String {
         .filter(|index| flake(*index, clock, sky).is_some())
         .count();
     format!(
-        "snow: amount={:.2} storm={storm} speed={:.2} lean={:.2} flakes={falling} in_view={} usual={} tick={}ms seed={} at={:.1}",
+        "snow: amount={:.2} storm={storm} speed={:.2} lean={:.2} flakes={falling} in_view={} usual={} veil={:.2} tick={}ms seed={} at={:.1}",
         weather.amount,
         weather.speed,
         // (No wind is no lean, not a lean of less than nothing.)
         weather.lean + 0.0,
         flakes(clock, sky).count(),
         sky.usual(),
+        clock.veil(),
         clock.tick().as_millis(),
         clock.seed,
         clock.fallen,
@@ -1097,18 +1316,35 @@ mod tests {
     }
 
     /// Every flake there can be in a sky, falling in it or not.
+    /// Every flake there can be in a sky, each at its own index whether
+    /// it is falling or not (so that two looks, in one sky or two, can be
+    /// laid side by side). Those past what a sky can have are not worked
+    /// out, nor, while no storm is near, a storm's own: none is falling.
     fn all(clock: &Clock, sky: Sky) -> Vec<Option<Flake>> {
-        (0..sky.most())
-            .map(|index| flake(index, clock, sky))
+        all_of(clock, sky, true)
+    }
+
+    /// `all`, or with `own` false, only those like any other.
+    fn all_of(clock: &Clock, sky: Sky, own: bool) -> Vec<Option<Flake>> {
+        let lots = [false, true].map(|beside| sky.lot(beside));
+        let stormy = own && clock.stormy(f64::from(sky.way() / sky.scale) / SLOWEST);
+        let within = sky.within(true);
+        let place = |index| placed(index, clock, sky, &lots, false);
+        (0..2 * EVER)
+            .map(|index| (index < within).then(|| place(index)).flatten())
+            .chain(
+                sky.own()
+                    .map(|index| stormy.then(|| place(index)).flatten()),
+            )
             .collect()
     }
 
     /// See that between one look at the flakes and the next, a tick
     /// later, none did what a flake may not: each moves a step sideways
-    /// at the most and a step down (two if `fast`, in a storm's wind),
-    /// sets out above the window and is gone only below it.
+    /// at the most and a step down (two if `fast`, in a storm's wind), a
+    /// step being one of its own pixels, sets out above the window and is
+    /// gone only below it.
     fn follows(was: &[Option<Flake>], now: &[Option<Flake>], sky: Sky, fast: bool, at: f64) {
-        let step = pixel(sky.scale) as f32;
         for (index, pair) in was.iter().zip(now).enumerate() {
             match pair {
                 (None, None) => {}
@@ -1122,6 +1358,9 @@ mod tests {
                     assert!(b.y + b.size <= 0.0, "{index} at {at}: {b:?}");
                 }
                 (Some(a), Some(b)) => {
+                    // (A step is one of its own pixels.)
+                    assert_eq!(a.kind, b.kind);
+                    let step = stride(b.kind, sky.scale) as f32;
                     let down = if fast { 2.0 } else { 1.0 };
                     assert!(b.y - a.y <= down * step, "{index} at {at}: {a:?} {b:?}");
                     assert!((b.x - a.x).abs() <= step, "{index} at {at}: {a:?} {b:?}");
@@ -1135,12 +1374,22 @@ mod tests {
     /// that every flake follows from where it was. Returns the most
     /// flakes there were at once, and the most in sight.
     fn walk(clock: &mut Clock, sky: Sky, until: impl Fn(&Clock) -> bool) -> (usize, usize) {
-        let mut was = all(clock, sky);
+        walk_of(clock, sky, until, true)
+    }
+
+    /// `walk`, or with `own` false, among those like any other only.
+    fn walk_of(
+        clock: &mut Clock,
+        sky: Sky,
+        until: impl Fn(&Clock) -> bool,
+        own: bool,
+    ) -> (usize, usize) {
+        let mut was = all_of(clock, sky, own);
         let (mut most, mut most_seen) = (0, 0);
         while !until(clock) {
             let fast = clock.weather.speed > 1.0;
             clock.step();
-            let now = all(clock, sky);
+            let now = all_of(clock, sky, own);
             follows(&was, &now, sky, fast, clock.fallen);
             most = most.max(now.iter().flatten().count());
             most_seen = most_seen.max(now.iter().flatten().filter(|flake| flake.seen(sky)).count());
@@ -1236,6 +1485,32 @@ mod tests {
             let was = sky(2400.0, 1500.0, Some(380.0));
             let wider = sky(2400.0, 1500.0, Some(520.0));
             assert!(only_shows_more(&clock, was, wider, 380.0) > 40);
+        }
+    }
+
+    #[test]
+    fn in_a_storm_a_window_made_much_wider_moves_none_of_its_own_flakes() {
+        // So wide that there are fewer flakes for each point of it, which
+        // is where a storm's own would once have been told from the rest
+        // by how many there were.
+        let storm = storms(CALM, 40)[0];
+        for at in [storm.begins + RISE + 30.0, storm.begins + RISE + 90.0] {
+            let clock = after(at);
+            let was = sky(6000.0, 1500.0, None);
+            let wider = sky(6800.0, 1500.0, None);
+            assert!(was.lot(false).unwrap().thick > wider.lot(false).unwrap().thick);
+            // Some go, and some come at its right; those that stay are
+            // where they were, of a storm's own as of the rest.
+            let (mut both, mut own) = (0, 0);
+            for index in 0..was.most().max(wider.most()) {
+                if let (Some(a), Some(b)) = (flake(index, &clock, was), flake(index, &clock, wider))
+                {
+                    assert_eq!(a, b, "flake {index} at {at}");
+                    both += 1;
+                    own += usize::from(index >= 2 * EVER);
+                }
+            }
+            assert!(both > 400 && own > 200, "{both} {own}");
         }
     }
 
@@ -1375,7 +1650,9 @@ mod tests {
         fall.tend(at(31), Some(sky), true);
         let (fallen, seen) = (fall.clock().fallen(), fall.seen.clone());
         assert!(fallen > 0.0 && seen.len() > 20);
-        assert_eq!(seen, flakes(fall.clock(), sky).collect::<Vec<_>>());
+        let mut every: Vec<_> = flakes(fall.clock(), sky).collect();
+        every.sort_by_key(|(_, flake)| flake.kind);
+        assert_eq!(seen, every);
         // Not seen, nothing is asked for and nothing moves, however long;
         // the flakes are still there to be drawn if something else has
         // the window drawn.
@@ -1393,7 +1670,7 @@ mod tests {
         let fallen = fall.clock().fallen();
         for none in [None, Some(super::tests::sky(0.0, 0.0, None))] {
             assert_eq!(fall.tend(at(4010), none, true), None);
-            assert!(fall.seen.is_empty() && fall.wanted() == [0; KINDS]);
+            assert!(fall.seen.is_empty());
             assert_eq!(fall.drawn(&Front::default()).count(), 0);
         }
         // Turned on again, it has not snowed meanwhile.
@@ -1409,6 +1686,7 @@ mod tests {
             y: 200.0,
             size: 12.0,
             opacity: 0.3,
+            kind: 2,
         };
         let patch = |from: (f32, f32), to: (f32, f32)| Patch { from, to };
         let covered = |patch: Patch| Front {
@@ -1455,17 +1733,14 @@ mod tests {
     }
 
     #[test]
-    fn the_flakes_drawn_each_have_a_tile_of_their_kind_and_no_tile_twice() {
+    fn the_flakes_drawn_come_kind_by_kind_each_as_large_as_its_kind() {
         let sky = sky(2600.0, 1600.0, Some(400.0));
         let start = Instant::now();
         let mut fall = Fall::new(CALM);
         fall.put(Clock::at(CALM, when(CALM, 0.0, Look::Storm).unwrap()));
         fall.tend(start, Some(sky), true);
-        let wanted = fall.wanted();
-        assert_eq!(wanted.iter().sum::<usize>(), fall.seen.len());
-        assert!(wanted.iter().all(|wanted| *wanted > 10), "{wanted:?}");
         // With a session's window in front, those wholly behind it are
-        // left out, and the rest still have a tile each.
+        // left out.
         let window = Patch {
             from: (420.0, 120.0),
             to: (2580.0, 1560.0),
@@ -1480,28 +1755,24 @@ mod tests {
         let mut counts = Vec::new();
         for front in &fronts {
             let drawn: Vec<_> = fall.drawn(front).collect();
-            let mut tiles = std::collections::HashSet::new();
-            for (kind, tile, flake) in &drawn {
-                assert!(*tile < wanted[*kind], "{kind} {tile}");
-                assert!(tiles.insert((*kind, *tile)), "{kind} {tile} twice");
+            // Kind by kind, so that each kind is drawn at once; in a storm
+            // every kind is there, the near ones too.
+            assert!(drawn.windows(2).all(|pair| pair[0].kind <= pair[1].kind));
+            for kind in 0..KINDS {
+                assert!(
+                    drawn.iter().filter(|flake| flake.kind == kind).count() > 3,
+                    "{kind}"
+                );
+            }
+            for flake in &drawn {
                 assert!(flake.drawn(front) && flake.seen(sky));
-                // The tile is of the flake's own kind: as large as it.
-                assert_eq!(flake.size, picture(*kind, sky.scale).0 as f32);
+                // As large as the picture of its kind.
+                assert_eq!(flake.size, picture(flake.kind, sky.scale).0 as f32);
             }
             counts.push(drawn.len());
         }
         assert_eq!(counts[0], fall.seen.len());
         assert!(counts[1] > 30 && counts[1] + 30 < counts[0], "{counts:?}");
-        // As many tiles are kept as are needed; the many a storm needed
-        // are given up once far fewer are, and not before.
-        assert_eq!(pool(0, 0), 0);
-        assert_eq!(pool(0, 12), 12);
-        assert_eq!(pool(12, 40), 40);
-        assert_eq!(pool(40, 12), 40);
-        assert_eq!(pool(100, 34), 100);
-        assert_eq!(pool(101, 34), 34);
-        assert_eq!(pool(200, 0), 0);
-        assert_eq!(pool(32, 0), 32);
     }
 
     #[test]
@@ -1523,7 +1794,8 @@ mod tests {
                 assert_eq!(every, flakes(&clock, sky).collect::<Vec<_>>(), "at {at}");
                 let near = clock.stormy(f64::from(sky.way() / sky.scale) / SPEED.0);
                 *if near { &mut stormy } else { &mut calm } += 1;
-                assert!(sky.within(false) * 2 < sky.within(true));
+                assert!(sky.within(false) < sky.within(true));
+                assert!(sky.within(true) <= 2 * EVER && 2 * EVER < sky.most());
             }
         }
         assert!(calm > 300 && stormy > 100, "{calm} {stormy}");
@@ -1552,13 +1824,13 @@ mod tests {
             at(10_000.0, 10_000.0, Some(5_000.0)),
             at(10_000.0, 10_000.0, Some(20.0)),
         ] {
-            assert!(sky.most() <= 2 * EVER && sky.most() > 0);
+            assert!(sky.most() <= 2 * (EVER + OWN_EVER) && sky.most() > 0);
             let storm = after(when(CALM, 0.0, Look::Storm).unwrap());
             // None past the most there can be, whatever the weather.
             assert_eq!(flake(sky.most(), &storm, sky), None);
             assert_eq!(flake(sky.most() + 1, &storm, sky), None);
-            assert_eq!(flake(2 * EVER, &storm, sky), None);
-            assert_eq!(flake(2 * EVER + 1, &storm, sky), None);
+            assert_eq!(flake(2 * (EVER + OWN_EVER), &storm, sky), None);
+            assert_eq!(flake(2 * (EVER + OWN_EVER) + 1, &storm, sky), None);
         }
         for empty in [
             sky(0.0, 0.0, None),
@@ -1600,17 +1872,23 @@ mod tests {
                 let way = f64::from(sky.way() / sky.scale);
                 for lot in sky.lots() {
                     // What the thickest storm with the strongest wind
-                    // asks for is within what there can be.
-                    let asked = lot.thick * STORM_AMOUNT.1 * (lot.span + STORM_LEAN.1 * way);
+                    // and gusts asks for is within what there can be:
+                    // of those like any other, and of its own.
+                    let reach = |speed| lot.span + STORM_LEAN.1 * (way + gusted(speed));
+                    let asked = lot.thick * HEAVY * reach(SPEED.1);
                     assert!(asked <= EVER as f64, "{asked} in {sky:?}");
                     assert_eq!(lot.most(way, true), asked.ceil() as usize);
+                    let own = dense(STORM_AMOUNT.1) - HEAVY;
+                    let asked = lot.thick * own * reach(NEAR_SPEED.1);
+                    assert!(asked <= OWN_EVER as f64, "{asked} in {sky:?}");
+                    assert_eq!(lot.own(way), asked.ceil() as usize);
                 }
             }
         }
         // (In one more than some two thousand points high it is.)
         let tall = sky(2600.0, 4400.0, Some(400.0));
         let way = f64::from(tall.way() / tall.scale);
-        assert!(tall.lots().any(|lot| lot.most(way, true) == EVER));
+        assert!(tall.lots().any(|lot| lot.own(way) == OWN_EVER));
         // So there are as many flakes in sight as the weather says,
         // beside a session as much as anywhere, in a storm as in an
         // ordinary fall: so many for each point of width in the whole of
@@ -1639,7 +1917,7 @@ mod tests {
                 counted += count(&clock);
                 // (The flakes in sight set out over the last minute or
                 // so, when the weather was much what it is.)
-                let amount = clock.weather_at(clock.fallen - 30.0).amount;
+                let amount = dense(clock.weather_at(clock.fallen - 30.0).amount);
                 expected += lot.thick * lot.width * amount * shown;
             }
             let share = counted / expected;
@@ -1655,7 +1933,7 @@ mod tests {
                     clock.step();
                 }
             }
-            let expected = lot.thick * lot.width * storm.amount * shown;
+            let expected = lot.thick * lot.width * dense(storm.amount) * shown;
             let share = counted / looks / expected;
             assert!((0.88..=1.12).contains(&share), "{share} of {seed}");
         }
@@ -1701,7 +1979,7 @@ mod tests {
                 let clock = Clock::at(CALM, (at + f64::from(spells) * spell).max(0.0));
                 assert_eq!(clock.weather_at(at), weather(CALM, at), "{spells}");
                 let blown = clock.blown(storm.begins, storm.ends());
-                assert_eq!(blown, storm.lean * storm.blown(storm.ends()));
+                assert!((blown - storm.lean * storm.blown(storm.ends())).abs() < 1e-9);
                 assert!(clock.stormy(1.0) == (spells == 0) || clock.weather.storm.is_some());
             }
         }
@@ -2030,13 +2308,22 @@ mod tests {
         let beside = sky(2600.0, 1600.0, Some(400.0));
         for (sky, seed) in [(open, CALM), (beside, 2)] {
             let storm = &storms(seed, 40)[0];
-            // From an ordinary fall, through all of the storm, to well
-            // after the last of its flakes has gone.
-            let mut clock = Clock::at(seed, storm.begins - 120.0);
-            let calm = flakes(&clock, sky).count();
-            let ends = storm.ends() + 300.0;
-            let (most, most_seen) = walk(&mut clock, sky, |clock| clock.fallen >= ends);
-            assert!(most <= 2 * EVER, "{most}");
+            // From an ordinary fall into the storm's height, and from the
+            // end of that to well after the last of its flakes has gone.
+            // (All of its height is much as the start of it.)
+            let calm = flakes(&Clock::at(seed, storm.begins - 120.0), sky).count();
+            let mut clock = Clock::at(seed, storm.begins - 30.0);
+            let height = storm.begins + RISE + 30.0;
+            let (most, most_seen) = walk(&mut clock, sky, |clock| clock.fallen >= height);
+            // (A storm's own are all gone some five minutes of fall after
+            // the flakes have thinned.)
+            let mut clock = Clock::at(seed, storm.thins - 30.0);
+            let ends = storm.thins + THICKEN + FALL as f64 / SLOWEST + 10.0;
+            let (most, most_seen) = {
+                let (later, later_seen) = walk(&mut clock, sky, |clock| clock.fallen >= ends);
+                (most.max(later), most_seen.max(later_seen))
+            };
+            assert!(most <= 2 * (EVER + OWN_EVER), "{most}");
             // Several times as many as before it, and then few again.
             assert!(most_seen >= calm * 3, "{most_seen} from {calm}");
             let after = flakes(&clock, sky).count();
@@ -2133,13 +2420,16 @@ mod tests {
             count(heavy)
         );
         assert!(count(heavy) >= count(ends) * 2);
+        // (It comes through some storms on the way; the storm's own flakes
+        // are seen to in a storm's own test, and not again here.)
         let mut clock = Clock::at(CALM, light);
-        walk(&mut clock, sky, |clock| clock.fallen >= ends);
+        walk_of(&mut clock, sky, |clock| clock.fallen >= ends, false);
     }
 
     #[test]
     fn in_an_ordinary_fall_a_flake_goes_one_step_at_a_time_and_in_a_storm_two_at_the_most() {
         let sky = sky(2600.0, 1600.0, None);
+        // (In steps of each flake's own pixels.)
         let most_down = |clock: &mut Clock, ticks: usize| {
             let mut most = 0.0f32;
             let mut was = all(clock, sky);
@@ -2148,20 +2438,19 @@ mod tests {
                 let now = all(clock, sky);
                 for (a, b) in was.iter().zip(&now) {
                     if let (Some(a), Some(b)) = (a, b) {
-                        most = most.max(b.y - a.y);
+                        most = most.max((b.y - a.y) / stride(b.kind, sky.scale) as f32);
                     }
                 }
                 was = now;
             }
             most
         };
-        // A step is four pixels here.
         let mut calm = after(when(CALM, 0.0, Look::Usual).unwrap());
         assert_eq!(calm.tick(), TICK);
-        assert_eq!(most_down(&mut calm, 300), 4.0);
+        assert_eq!(most_down(&mut calm, 300), 1.0);
         let mut storm = after(when(CALM, 0.0, Look::Storm).unwrap());
         assert_eq!(storm.tick(), FAST_TICK);
-        assert_eq!(most_down(&mut storm, 300), 8.0);
+        assert_eq!(most_down(&mut storm, 300), 2.0);
         // As soon as there is any wind they move twice as often.
         let rising = after(when(CALM, 0.0, Look::Building).unwrap() + 3.0);
         assert!(rising.weather.speed > 1.0 && rising.weather.speed < 1.1);
@@ -2191,11 +2480,12 @@ mod tests {
                     (b.x - a.x) * storm.lean as f32 > 0.0,
                     "{index}: {a:?} {b:?}"
                 );
-                // The slowest falls 9 points a second in an ordinary
-                // fall, the fastest 20: two pixels to a point.
+                // The slowest (a far one) falls 7 points a second in an
+                // ordinary fall, the fastest (a near one) 34: two pixels
+                // to a point.
                 let speed = f64::from(b.y - a.y) / 2.0 / 3.0;
-                assert!(speed > 9.0 * storm.speed - 2.0, "{index}: {speed}");
-                assert!(speed < 20.0 * storm.speed + 2.0, "{index}: {speed}");
+                assert!(speed > SLOWEST * storm.speed - 3.0, "{index}: {speed}");
+                assert!(speed < NEAR_SPEED.1 * storm.speed + 3.0, "{index}: {speed}");
             }
             assert!(moved > 100, "{moved}");
         }
@@ -2337,9 +2627,10 @@ mod tests {
     #[test]
     fn a_flake_is_a_tenth_larger_than_its_rows_and_still_sharp() {
         // At two pixels to a point a step is four pixels: the kinds of
-        // one, three and five rows would be 4, 12 and 20 across.
+        // one, three and five rows would be 4, 12 and 20 across, and the
+        // near ones, of pixels twice the size, 24 and 40.
         let sizes: Vec<u32> = (0..KINDS).map(|shape| picture(shape, 2.0).0).collect();
-        assert_eq!(sizes, [4, 13, 22]);
+        assert_eq!(sizes, [4, 13, 22, 26, 44]);
         assert_eq!(picture(1, 1.0).0, 7);
         for scale in [1.0, 1.5, 2.0, 3.0] {
             for shape in 0..KINDS {
@@ -2349,9 +2640,11 @@ mod tests {
                     scale,
                     ..sky(1000.0, 800.0, None)
                 };
+                // (The near ones fall only in a storm.)
+                let storm = after(when(CALM, 0.0, Look::Storm).unwrap());
                 let flake = (0..sky.most())
-                    .filter(|index| super::shape(*index) == shape)
-                    .find_map(|index| flake(index, &after(0.0), sky))
+                    .filter_map(|index| flake(index, &storm, sky))
+                    .find(|flake| flake.kind == shape)
                     .unwrap();
                 assert_eq!(flake.size, size as f32);
                 // Every pixel is all there or not there at all, the
@@ -2369,5 +2662,127 @@ mod tests {
                 assert_eq!(rows, size as usize);
             }
         }
+    }
+
+    #[test]
+    fn a_storm_is_thicker_than_its_weather_with_near_flakes_and_far_ones() {
+        let sky = sky(2600.0, 1600.0, None);
+        for seed in [CALM, 2, 3] {
+            // (Counted over a while: where a flake sets out is chance.)
+            let seen = |look| -> Vec<Flake> {
+                let at = when(seed, 0.0, look).unwrap();
+                (0..20)
+                    .flat_map(|step| {
+                        let clock = Clock::at(seed, at + f64::from(step) * 5.0);
+                        flakes(&clock, sky)
+                            .map(|(_, flake)| flake)
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            };
+            let (usual, storm) = (seen(Look::Usual), seen(Look::Storm));
+            // Seven or eight times as many as an ordinary fall, where its
+            // weather says four.
+            let more = storm.len() as f64 / usual.len() as f64;
+            assert!(more > 6.0, "{seed}: {more}");
+            // Some of them near: large and bright; many far: small and
+            // faint; none of those in an ordinary fall.
+            let near: Vec<_> = storm.iter().filter(|flake| flake.kind >= 3).collect();
+            assert!(near.len() * 30 > storm.len() && near.len() * 6 < storm.len());
+            assert!(
+                near.iter()
+                    .all(|flake| flake.opacity >= 0.36 && flake.size >= 26.0)
+            );
+            let faint = storm.iter().filter(|flake| flake.opacity < 0.2).count();
+            assert!(faint * 5 > storm.len(), "{faint}");
+            assert!(
+                usual
+                    .iter()
+                    .all(|flake| flake.kind < 3 && flake.opacity >= 0.16)
+            );
+        }
+        // A fall that is no storm is as it ever was: no more of it than
+        // its weather says, and every flake of it one like any other.
+        for amount in [LIGHT, 1.0, HEAVY] {
+            assert_eq!(dense(amount), amount);
+        }
+        for look in [Look::Light, Look::Usual, Look::Heavy] {
+            let clock = Clock::at(CALM, when(CALM, 0.0, look).unwrap());
+            for (index, _) in flakes(&clock, sky) {
+                assert!(index < 2 * EVER, "{look:?} {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_storms_wind_comes_in_gusts_and_never_turns() {
+        for seed in [CALM, 2, 3, 4] {
+            let storm = storms(seed, 40)[0];
+            let clock = Clock::at(seed, storm.begins + RISE + 60.0);
+            // How far the wind takes a flake in each second of fall, all
+            // through the storm's height.
+            let pushes: Vec<f64> = (0..)
+                .map(|second| storm.begins + RISE + f64::from(second))
+                .take_while(|at| *at < storm.thins)
+                .map(|at| clock.blown(at, at + 1.0) / storm.lean)
+                .collect();
+            let mean = pushes.iter().sum::<f64>() / pushes.len() as f64;
+            let most = pushes.iter().copied().fold(f64::MIN, f64::max);
+            let least = pushes.iter().copied().fold(f64::MAX, f64::min);
+            // Half as hard again, and half as hard, at the most, and
+            // always the way the storm blows.
+            assert!(
+                most > 1.3 * mean && least < 0.7 * mean,
+                "{least} {mean} {most}"
+            );
+            assert!(least > 0.0 && most < 1.7 * mean, "{least} {mean} {most}");
+            // And from the start of the storm to its end, too.
+            let mut at = storm.begins;
+            while at < storm.ends() {
+                assert!(
+                    clock.blown(at, at + 1.0) * storm.lean >= 0.0,
+                    "{seed} at {at}"
+                );
+                at += 1.0;
+            }
+        }
+    }
+
+    #[test]
+    fn the_strongest_gusts_raise_a_faint_veil_for_a_moment() {
+        for seed in [CALM, 2, 3, 4] {
+            let storm = storms(seed, 40)[0];
+            // None outside a storm.
+            for at in [storm.begins - 60.0, storm.ends() + 1.0, 100.0] {
+                assert_eq!(Clock::at(seed, at.max(0.0)).veil(), 0.0);
+            }
+            // Through the storm, tick by tick: now and then, never for
+            // long by the clock on the wall, rising and falling.
+            let mut clock = Clock::at(seed, storm.begins);
+            let (mut ticks, mut veiled, mut longest, mut lasted) = (0, 0, 0.0f64, 0.0);
+            let mut was = clock.veil();
+            while clock.fallen < storm.ends() {
+                let tick = clock.tick().as_secs_f64();
+                clock.step();
+                let veil = clock.veil();
+                assert!((0.0..=1.0).contains(&veil));
+                assert!((veil - was).abs() < 0.2, "{was} {veil}");
+                ticks += 1;
+                if veil > 0.05 {
+                    veiled += 1;
+                    lasted += tick;
+                    longest = longest.max(lasted);
+                } else {
+                    lasted = 0.0;
+                }
+                was = veil;
+            }
+            let part = f64::from(veiled) / f64::from(ticks);
+            assert!((0.03..0.3).contains(&part), "{seed}: {part}");
+            assert!((1.0..8.0).contains(&longest), "{seed}: {longest}");
+        }
+        // Over the windows it is faint, and only at the bottom: what is
+        // read is never more than faintly behind it.
+        assert!(VEIL.1 <= 0.1 && VEIL.0 <= 0.25);
     }
 }

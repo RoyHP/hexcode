@@ -658,7 +658,8 @@ mod tests {
         let said = s.describe_gifts();
         assert!(said.contains("showing place 1 (not opened yet)"), "{said}");
         for gift in GIFTS {
-            assert!(!page.to_lowercase().contains(gift.name), "{}", gift.name);
+            let name = gift.name.to_lowercase();
+            assert!(!page.to_lowercase().contains(&name), "{}", gift.name);
             if gift.name != "kite" {
                 assert!(!said.contains(gift.name), "{said}");
             }

@@ -157,6 +157,8 @@ Testing (no window):
                        present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
                        beside those there are, up to three) |
                        present:open[:MS] | present:age:SECS | present:off |
+                       present:wiggle[:FRACTION] (each at rest wiggles
+                       now, or is kept that far through a wiggle) |
                        present:gift:GIFT[:BURST] (what the next one opened
                        holds: 1 to 43 or a name, teddy-bear; BURST
                        confetti, sparkles, stars, ring, streamers, hearts
@@ -210,6 +212,8 @@ Testing (no window):
                        snowman:none | snowman:auto (the snowman in the
                        corner, built or melted that far whatever the
                        weather; auto leaves it to the weather again) |
+                       snowman:next:waiting|building|finished|thawing|
+                       ending|resting (the snow put where it next is so) |
                        turn:due:sleigh|plow|bird|elf|owl|reindeer|penguins|
                        chase|carols|fox|snowball[:SEED] (one falls due now and comes when it
                        is its turn:

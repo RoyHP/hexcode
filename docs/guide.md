@@ -57,8 +57,8 @@ and, under it (beside it on a low preview), one that takes the session out
 into a window of its own (see [A session in a window of its
 own](#a-session-in-a-window-of-its-own)). The close button takes two
 presses: the first turns it red and puts "close?" beside it, and a second,
-at least half a second later and within three seconds, ends the session. A
-flurry of clicks counts as one, and a key, a click elsewhere or moving off
+within three seconds (a quick double click will do), ends the session. A
+flurry of clicks closes only one session, and a key, a click elsewhere or moving off
 the preview puts the button back. (Cmd+W closes the focused session with
 one press, as before.) Both buttons act when the press is let go on them; a
 press that moves is a drag of the preview. On a small preview they are
@@ -1188,21 +1188,27 @@ file; see [Copying from a session on another Mac](#copying-from-a-session-on-ano
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
-faster and leaning with the wind (the first comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
+faster, bigger near you and smaller far off, driven sideways by the wind in gusts, and in the strongest
+gusts a faint white veil rises from the bottom for a moment (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
 storm that was on then is still on when the window is seen again). Some of it settles: a thin layer, a pixel or two deep, along the tops
 of the full-size windows and along the bottom of the app's window, under the sessions. After a storm it is deep: along the bottom a bank
 that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
 that piles up behind its title row, where each piece of text gets a dark plate under it for as long as snow is behind it. It melts over some minutes. It is never
 over a terminal, nor over anything that is read or clicked. After a storm a small plow drives slowly along the bottom, once,
 and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). In the bottom
-right corner, under the windows, a small snowman builds itself as it snows, over the first hour and a half or so: a mound, a ball, a
+right corner a snowman builds itself as it snows, over half an hour or so (quicker in a storm), standing on the bottom edge
+and in front of the window's corner: a mound, a ball, a
 second on it, a head, then coal for eyes and buttons, a carrot, two sticks for arms and a scarf, and a hat from the first storm that
-finds it with a head. A storm's bank snows it in a little until the plow has been, and when the fall has been light for a while it
-melts away and begins again (where the strip under the windows is too low for it, there is none). Once or twice an hour in those months, while
+finds it with a head. A storm's bank snows it in a little until the plow has been. Finished, it stands for three
+quarters of an hour to an hour and a half and then melts away over ten minutes; it melts sooner if the fall turns light
+for a while. The next begins an hour or two later, if it is still snowing (and where a tag or a button of the window is
+in its place, there is none). Where the snowball has rolled through a storm's bank, the snow fills its track again in a
+few minutes. Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
-may lie on the "prompts" tag). Click it to open it; left alone, it is gone after ten minutes. Up to three can be
+may lie on the "prompts" tag). It glows faintly, and every so often gives a little wiggle so that it is noticed (not while you type in that session).
+Click it to open it; left alone, it is gone after ten minutes. Up to three can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a fourth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,

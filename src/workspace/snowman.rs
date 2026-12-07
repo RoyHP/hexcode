@@ -1,8 +1,8 @@
 //! The snowman (see `snow::snowman`), as the window keeps and draws it:
 //! how far the sum that gives it has got, one picture, and where the last
-//! frame had it stand. It stands in the bottom right corner, in the strip
-//! under the sessions' windows, on the bottom edge and in front of the
-//! bank along it: a little of the bank's snow, as the last frame drew
+//! frame had it stand. It stands in the bottom right corner, on the bottom
+//! edge, in front of the bank along it and of the corner of the session's
+//! window there: a little of the bank's snow, as the last frame drew
 //! that, is drawn again over its foot (as for those who cross the bottom,
 //! see `runners`), a pixel of it in an ordinary fall where so much lies
 //! there (where the layer is thinner, or the plow has been, it stands on
@@ -12,8 +12,8 @@
 //! whoever crosses the bottom and whatever the bank passes behind are in
 //! front of it, and a panel that is open is over it.
 //!
-//! It covers nothing. Its place is under the windows by the layout; and a
-//! frame in which anything of the window is in its place all the same (a
+//! It is in front of the corner of the session's window, and of nothing
+//! else: a frame in which anything else of the window is in its place (a
 //! preview dragged across it, the tag under a window too narrow to hold
 //! both) is drawn without it. A present keeps clear of its corner (see
 //! `Workspace::present_survey`). It is in no hit test.
@@ -25,7 +25,7 @@
 use std::cell::Cell;
 
 use super::*;
-use crate::snow::snowman::{self, Corner, Look, NoRoom, Place, WADES};
+use crate::snow::snowman::{self, Corner, Look, NoRoom, Phase, Place, WADES};
 
 /// What a `snowman:` step of a test asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,6 +35,8 @@ enum Order {
     Stand(Option<Look>),
     /// Have it be what the weather has made of it again.
     Weather,
+    /// Put the snow at the next moment it is in a phase of its time.
+    Next(Phase),
 }
 
 /// Read a `snowman:` step. Anything after what it takes is a mistake, and
@@ -42,13 +44,14 @@ enum Order {
 fn order(command: &str) -> Result<Order> {
     let usage = || {
         anyhow::anyhow!(
-            "snowman:none|mound|ball|two|head[:hat]|coal[:hat]|carrot[:hat]|arms[:hat]|scarf[:hat]|finished|slumped[:hat]|tilted[:hat]|heap[:hat]|auto"
+            "snowman:none|mound|ball|two|head[:hat]|coal[:hat]|carrot[:hat]|arms[:hat]|scarf[:hat]|finished|slumped[:hat]|tilted[:hat]|heap[:hat]|auto|next:waiting|building|finished|thawing|ending|resting"
         )
     };
     let mut parts = command.split(':');
     let name = parts.next().unwrap_or_default();
     let order = match name {
         "auto" => Order::Weather,
+        "next" => Order::Next(parts.next().and_then(Phase::named).ok_or_else(usage)?),
         "none" => Order::Stand(None),
         name => {
             let hat = match parts.clone().next() {
@@ -124,15 +127,21 @@ fn why_no_room(none: NoRoom) -> String {
     }
 }
 
-/// The corner as the snowman finds it in a window laid out so: where the
-/// right-hand one of the sessions' windows ends, and the strip under them.
-fn corner(layout: &Layout, viewport: (u32, u32), scale: f32) -> Corner {
+/// The corner as the snowman finds it in a window laid out so, with
+/// cells of labels `cell` wide: where the right-hand one of the sessions'
+/// windows ends, and what it keeps clear of: the stack's column, and the
+/// tag under the right-hand window (which begins where the window does,
+/// twelve cells and one more for what is around them).
+fn corner(layout: &Layout, viewport: (u32, u32), scale: f32, cell: f32) -> Corner {
     let l = layout;
+    let window = l.centers[1].0 - l.tile.0 / 2.0;
     Corner {
         viewport,
         scale,
         right: l.centers[1].0 + l.tile.0 / 2.0,
-        room: viewport.1 as f32 - (l.centers[0].1 + l.tile.1 / 2.0),
+        clear: (l.preview_left + l.preview_w)
+            .max(l.stack_w)
+            .max(window + 6.0 * scale + 13.0 * cell),
     }
 }
 
@@ -155,7 +164,8 @@ impl Workspace {
 
     /// The corner as the snowman finds it now.
     fn snowman_corner(&self) -> Corner {
-        corner(&self.layout, self.viewport, self.scale)
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        corner(&self.layout, self.viewport, self.scale, cell)
     }
 
     /// The part of the window a present is to keep clear of for the
@@ -209,16 +219,25 @@ impl Workspace {
         }
         // In the snow before it: as deep as the bank under its foot (not
         // under its arms) makes it, and never so deep that a small one
-        // would be all under it.
+        // would be all under it. (In the snow's own pixels, which may be
+        // larger than its own in a small window.)
         let size = place.pixel as f32;
-        let (from, to) = (place.left + 3.0 * size, place.left + 14.0 * size);
-        let wades = place
-            .wades(self.bank_under(from, to) / size)
-            .min(look.form.wades());
-        let lip = self.bank_lip(place.left, snowman::WIDTH, 0, wades);
+        let foot = snowman::FOOT;
+        let (from, to) = (
+            place.left + foot.0 as f32 * size,
+            place.left + foot.1 as f32 * size,
+        );
+        let wades = place.wades(self.bank_under(from, to) / place.grid as f32, look.form);
+        let columns = place.columns();
+        let lip = self.bank_lip(place.left, columns, 0, wades);
         if let Some(lip) = &lip {
+            if (self.snowman.wade.as_ref())
+                .is_some_and(|wade| wade.pixels.width() != columns as u32)
+            {
+                self.snowman.wade = None;
+            }
             let wade = self.snowman.wade.get_or_insert_with(|| {
-                let (width, height) = (snowman::WIDTH as u32, WADES as u32);
+                let (width, height) = (columns as u32, WADES as u32);
                 let (sprite, pixels) = self.scene.create_pixels(&self.gpu, width, height);
                 Wade {
                     sprite,
@@ -259,7 +278,15 @@ impl Workspace {
             return settled;
         };
         let place = shown.place;
+        // (The sessions' windows are not in its way: it stands in front of
+        // the corner of the one there.)
+        let window = |tile: &TileGpu| {
+            self.slots
+                .iter()
+                .any(|slot| std::ptr::eq(tile, &slot.pane_tile))
+        };
         let taken = (tiles.iter())
+            .filter(|(tile, _)| !window(tile))
             .filter_map(|(_, p)| drift::stands(self.viewport, p))
             .any(|patch| meets(&patch, place.bounds()));
         standing.taken.set(taken);
@@ -274,9 +301,10 @@ impl Workspace {
         let size = (to.0 - from.0, to.1 - from.1);
         let mut mine = vec![(&view.sprite, plain(from, size))];
         if let Some(wade) = standing.wade.as_ref().filter(|_| shown.wades > 0) {
-            // (On the bank's own rows, from the bottom edge up.)
-            let high = (WADES as u32 * place.pixel) as f32;
-            mine.push((&wade.sprite, plain((from.0, to.1 - high), (size.0, high))));
+            // (On the bank's own rows and columns, from the bottom edge up.)
+            let grid = place.grid as f32;
+            let (wide, high) = (place.columns() as f32 * grid, WADES as f32 * grid);
+            mine.push((&wade.sprite, plain((from.0, to.1 - high), (wide, high))));
         }
         let after = self.settling.after_the_bank(&settled);
         settled.splice(after..after, mine);
@@ -288,7 +316,10 @@ impl Workspace {
     /// `scarf`, each with all that comes before it; `slumped`, `tilted`
     /// and `heap`, of one that had everything; `:hat` after any that has
     /// a head, with the hat; `finished`, the scarf and the hat; `none`,
-    /// nothing of it), or `auto`, as the weather has made it again. Where
+    /// nothing of it), or `auto`, as the weather has made it again;
+    /// `next:PHASE` puts the snow at the next moment the weather has it in
+    /// that phase of its time (`waiting`, `building`, `finished`,
+    /// `thawing`, `ending`, `resting`), as `snow:` steps put it. Where
     /// there can be none (it is not the season, the snow is off, the
     /// window cannot be seen, the strip under the windows has no room for
     /// it) a look asked for says so: a test that asks for a snowman and
@@ -298,6 +329,16 @@ impl Workspace {
     pub fn snowman_command(&mut self, command: &str) -> Result<()> {
         let stand = match order(command)? {
             Order::Weather => {
+                self.snowman.forced = None;
+                return Ok(());
+            }
+            Order::Next(phase) => {
+                let clock = self.snow.clock();
+                let seed = clock.seed();
+                let at = snowman::Snowman::next(seed, clock.fallen(), phase).ok_or_else(|| {
+                    anyhow::anyhow!("snowman:{command}: not within two days of snow")
+                })?;
+                self.snow.put(snow::Clock::at(seed, at));
                 self.snowman.forced = None;
                 return Ok(());
             }
@@ -367,7 +408,7 @@ impl Workspace {
         };
         format!(
             "snowman: {is}; {place}; {}; the last frame drew: {drew}; picture made {} times, {} steps summed",
-            life.describe(),
+            life.describe(snow::weather(clock.seed(), clock.fallen()).amount),
             self.snowman.made,
             self.snowman.snowman.summed(),
         )
@@ -391,13 +432,14 @@ mod tests {
     }
 
     #[test]
-    fn it_is_never_where_anything_in_the_window_is_however_the_window_is_laid_out() {
-        let (mut stands, mut gone) = (0, 0);
+    fn it_keeps_clear_of_the_stack_and_the_tags_however_the_window_is_laid_out() {
+        let (mut stands, mut gone, mut big) = (0, 0, 0);
         for scale in [1.0f32, 1.5, 2.0] {
             for points in [
                 (400.0, 300.0),
+                (700.0, 450.0),
                 (800.0, 500.0),
-                (900.0, 560.0),
+                (1000.0, 700.0),
                 (1300.0, 800.0),
                 (1500.0, 950.0),
                 (2560.0, 1440.0),
@@ -417,71 +459,60 @@ mod tests {
                 ] {
                     let cell = cell(scale, larger);
                     let l = Layout::new(viewport, scale, inset * scale, cell, columns);
+                    let label = cell.width as f32 * l.label_scale;
                     let what = format!("{viewport:?} at {scale}, {inset} {columns} {larger}");
-                    let place = match corner(&l, viewport, scale).place() {
+                    let place = match corner(&l, viewport, scale, label).place() {
                         Ok(place) => place,
                         Err(none) => {
-                            // Only where the text is small, and so the
-                            // strip low: then it is lower than it needs.
-                            let NoRoom::Low { room, needs } = none else {
-                                panic!("{what}: {none:?}");
-                            };
-                            assert!(room < needs && larger < 0.9, "{what}");
+                            // Only in a window too small for it.
+                            assert!(points.0 <= 800.0, "{what}: {none:?}");
                             gone += 1;
                             continue;
                         }
                     };
                     stands += 1;
-                    let pixel = place.pixel as f32;
-                    assert_eq!(pixel, (2.0 * scale).round(), "{what}");
                     let (from, to) = place.bounds();
-                    // In the window, on its bottom edge, on the bank's
-                    // own pixels.
+                    let grid = place.grid as f32;
+                    assert_eq!(grid, (2.0 * scale).round(), "{what}");
+                    // In the window, on its bottom edge, on the bank's own
+                    // pixels, and never more than three tenths of it high.
                     assert!(from.0 >= 0.0 && to.0 <= width, "{what}");
                     assert_eq!(to.1, height, "{what}");
-                    assert_eq!(from.0 % pixel, 0.0, "{what}");
-                    // Under the sessions' windows, a pixel of the screen
-                    // clear of them at the least, and not past the
-                    // right-hand one's right edge.
+                    assert_eq!(from.0 % grid, 0.0, "{what}");
+                    assert!(to.1 - from.1 <= height * 0.3, "{what}");
+                    assert_eq!(to.1 - from.1, snowman::HEIGHT as f32 * place.pixel as f32);
+                    // Not past the right-hand window's right edge.
                     let windows = l.centers.map(|(x, y)| {
                         let half = (l.tile.0 / 2.0, l.tile.1 / 2.0);
                         ((x - half.0, y - half.1), (x + half.0, y + half.1))
                     });
-                    for (_, corner) in windows {
-                        assert!(from.1 >= corner.1 + 1.0, "{what}");
-                    }
                     assert!(to.0 <= windows[1].1.0, "{what}");
-                    assert_eq!(height - from.1, snowman::HEIGHT as f32 * pixel, "{what}");
                     // Right of the stack's column: of its previews, and of
                     // the button under them wherever the stack ends.
                     assert!(from.0 >= l.preview_left + l.preview_w, "{what}");
-                    assert!(from.0 >= windows[0].0.0, "{what}");
-                    // Right of the tag under the focused window, which
-                    // begins where its window does: of its twelve cells
-                    // and one more for what is around them, under a
-                    // window with room for the tag and for it. (Under a
-                    // narrower one, the frame that has the tag in its
-                    // place is drawn without it: see the next test.)
-                    let cells = |count: f32| count * cell.width as f32 * l.label_scale;
-                    for (window, _) in windows {
-                        let tag = window.0 + 6.0 * scale + cells(13.0);
-                        if l.tile.0 >= cells(13.0) + 60.0 * scale {
-                            assert!(from.0 >= tag || to.0 <= window.0, "{what}");
-                        }
-                    }
+                    assert!(from.0 >= l.stack_w, "{what}");
+                    // Right of the tag under either window, which begins
+                    // where its window does: of its twelve cells and one
+                    // more for what is around them.
+                    let tag = windows[1].0.0 + 6.0 * scale + 13.0 * label;
+                    assert!(from.0 >= tag, "{what}");
+                    // A hundred and sixty points high where there is room.
+                    big += usize::from(place.pixel as f32 == grid);
                 }
             }
         }
-        // With text of the usual size and larger it stands in every one.
-        assert_eq!(stands + gone, 3 * 7 * 6);
-        assert!(stands >= 3 * 7 * 5 && gone > 0, "{stands} {gone}");
+        assert_eq!(stands + gone, 3 * 8 * 6);
+        assert!(
+            stands >= 3 * 8 * 5 && big > stands / 2,
+            "{stands} {gone} {big}"
+        );
     }
 
     #[test]
     fn a_frame_with_anything_in_its_place_is_one_it_is_not_in() {
         let viewport = (2600, 1600);
         let l = Layout::new(viewport, 2.0, 56.0, cell(2.0, 0.9), 1);
-        let place = corner(&l, viewport, 2.0).place().unwrap();
+        let place = corner(&l, viewport, 2.0, 16.0).place().unwrap();
         let bounds = place.bounds();
         let tile = |center: (f32, f32), size: (f32, f32)| {
             let center = Vec2::from(center).extend(0.0);
@@ -489,10 +520,11 @@ mod tests {
         };
         let there =
             |p: TileParams| drift::stands(viewport, &p).is_some_and(|patch| meets(&patch, bounds));
-        // The window over it is not in its place, nor is the tag at the
-        // other end of the strip.
+        // The window behind it meets its place (it stands in front of its
+        // corner: the frame leaves the sessions' windows out of this); the
+        // tag at the other end of the strip does not.
         let (x, y) = l.centers[0];
-        assert!(!there(tile((x, y), l.tile)));
+        assert!(there(tile((x, y), l.tile)));
         let under = y + l.tile.1 / 2.0 + 30.0;
         assert!(!there(tile(
             (x - l.tile.0 / 2.0 + 100.0, under),

@@ -15,7 +15,8 @@
 //! The snowball rolls on the bottom edge itself, in front of the bank and
 //! through it, and the bank is bare behind it: its track (`runners::Track`)
 //! is told to the bank as the plow's clearing is (see `runner_tracks`), and
-//! stays, filling, when the snowball has gone.
+//! stays, filling as the snow falls and drifts into it (`drift::refilled`),
+//! when the snowball has gone.
 //!
 //! Nothing here asks for a frame but a visit under way, and that only
 //! while something in it moves; between visits, one wake-up at the moment
@@ -153,7 +154,7 @@ struct Wade {
     place: Option<(Vec2, Vec2)>,
 }
 
-/// How much snow lies in a snowball's track (see `drift::lying`), as last
+/// How much snow lies in a snowball's track (see `drift::refilled`), as last
 /// worked out: for which weather, step of the fall and track.
 type TrackLies = ((u64, i64, u64), f64);
 
@@ -326,7 +327,7 @@ impl Workspace {
 
     /// Where the snowballs' tracks are, from where to where across the
     /// window in physical pixels, and how much snow lies in each (as
-    /// `drift::lying` says): what the bank along the bottom has there, if
+    /// `drift::refilled` says): what the bank along the bottom has there, if
     /// it is less than it would have. Nothing while it does not snow.
     pub(super) fn runner_tracks(&self) -> Vec<(f32, f32, f64)> {
         let clock = self.snow.clock();
@@ -352,7 +353,7 @@ impl Workspace {
             let lies = match kept.iter().find(|(at, _)| *at == of) {
                 Some((_, lies)) => *lies,
                 None => {
-                    let lies = fallen::lying(clock, track.moment);
+                    let lies = fallen::refilled(clock, track.moment);
                     kept.push((of, lies));
                     lies
                 }

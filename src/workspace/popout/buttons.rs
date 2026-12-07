@@ -183,6 +183,29 @@ impl Workspace {
         self.pops.armed.pressed_on(on);
     }
 
+    /// A mouse button went down or came up in the main window: over the
+    /// stack (on a preview, sliding or not, or between two), while it is
+    /// too soon after a close for a close button to be armed, it is too
+    /// soon again (see `popout::SETTLES`).
+    pub(in crate::workspace) fn armed_heard(&mut self) {
+        let over = self.mouse.x < self.layout.stack_w
+            || matches!(
+                self.hover_at(self.mouse),
+                Hover::Stack(_) | Hover::StackClose(_) | Hover::StackPop(_)
+            );
+        if over {
+            self.pops.armed.heard(Instant::now());
+        }
+    }
+
+    /// Whether every preview in the stack is where it is going: none is
+    /// sliding into another's place.
+    fn stack_still(&self) -> bool {
+        (self.stack.iter())
+            .filter_map(|id| self.slot(*id))
+            .all(|slot| slot.motion.placed())
+    }
+
     /// The armed close button is put back: a key was pressed, something
     /// typed or dropped on the window, the window lost the keyboard, the
     /// pointer left it. A press
@@ -236,7 +259,8 @@ impl Workspace {
                 };
                 // (Counted from now, when it is let go: see the rule.)
                 let now = Instant::now();
-                if self.pops.armed.press(id, now, center.into()) == Pressed::Ends {
+                let still = self.stack_still();
+                if self.pops.armed.press(id, now, center.into(), still) == Pressed::Ends {
                     self.last_swap = Some(Instant::now());
                     self.remove(id);
                 }

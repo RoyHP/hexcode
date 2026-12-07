@@ -24,12 +24,14 @@
 //! to be clicked as before.
 
 mod art;
+mod wiggle;
 
 use std::time::{Duration, Instant};
 
 use super::{Grounded, Moments, Next, chance};
 
 pub use art::{DESIGNS, HEIGHT, WIDTH};
+pub use wiggle::Pose;
 
 /// How many flights in each one let a present go.
 const SHARE: f64 = 0.5;
@@ -515,6 +517,8 @@ pub struct Look {
     pub over: bool,
     /// Which of the presents there are it is.
     pub of: u64,
+    /// How it leans and glows (see `wiggle`).
+    pub pose: Pose,
 }
 
 impl Look {
@@ -577,6 +581,8 @@ struct Gift {
     stage: Stage,
     /// When it was last looked at.
     looked: Instant,
+    /// When it wiggles as it lies there.
+    wiggle: wiggle::Wiggle,
 }
 
 /// The presents there are, the oldest first: none, or up to `MOST`.
@@ -730,6 +736,7 @@ impl Present {
                 held: held.map(|part| part.clamp(0.0, 1.0)),
             },
             looked: leaving.at,
+            wiggle: wiggle::Wiggle::new(self.given, wall),
         });
         true
     }
@@ -774,6 +781,8 @@ impl Present {
             share: share.clamp(0.0, 1.0),
             stage: Stage::Resting { since: now, wall },
             looked: now,
+            // (Put there by a test: its wiggles are the same each run.)
+            wiggle: wiggle::Wiggle::new(self.given, 0.0),
         });
     }
 
@@ -1029,7 +1038,12 @@ impl Gift {
             Stage::Resting { .. } if left.is_zero() => (false, Next::Nothing),
             Stage::Resting { .. } if !seen => (true, Next::Nothing),
             Stage::Resting { .. } if left <= FADES => (true, Next::Flying),
-            Stage::Resting { .. } => (true, Next::At(now + left - FADES)),
+            // (Woken for its wiggles too, where it is to be seen.)
+            Stage::Resting { since, .. } => {
+                let fades = now + left - FADES;
+                let wiggle = place.and_then(|_| self.wiggle.due(since, now, fades));
+                (true, Next::At(wiggle.map_or(fades, |at| at.min(fades))))
+            }
             Stage::Opening { held: Some(_), .. } if seen => (true, Next::Nothing),
             Stage::Opening { since, .. }
                 if seen && now.saturating_duration_since(since) < opens() =>
@@ -1058,6 +1072,7 @@ impl Gift {
             opacity,
             over,
             of: self.serial,
+            pose: Pose::BARE,
         };
         match self.stage {
             Stage::Falling {
@@ -1079,7 +1094,11 @@ impl Gift {
             Stage::Resting { since, wall: then } => {
                 let left = STAYS.saturating_sub(lain(since, then, now, wall));
                 let opacity = (left.as_secs_f32() / FADES.as_secs_f32()).clamp(0.0, 1.0);
-                Some(look(place?, Shown::Whole, opacity, false))
+                let fades = now + left.saturating_sub(FADES);
+                Some(Look {
+                    pose: self.wiggle.pose(since, now, fades),
+                    ..look(place?, Shown::Whole, opacity, false)
+                })
             }
             // (What opens it draws it.)
             Stage::Opening { .. } => None,
@@ -1145,6 +1164,10 @@ impl Gift {
             }
             Stage::Resting { since, wall: then } => {
                 let left = STAYS.saturating_sub(lain(since, then, now, wall));
+                if look.is_some() {
+                    let fades = now + left.saturating_sub(FADES);
+                    line.push_str(&self.wiggle.describe(since, now, fades));
+                }
                 line.push_str(&format!(" goes in {:.0}s", left.as_secs_f32()));
             }
             Stage::Opening { held: Some(_), .. } => line.push_str(" (held)"),
@@ -1962,6 +1985,8 @@ mod tests {
         let ground = one_window();
         let mut present = Present::default();
         present.rest(now, clock(now), 0, Home::Window(1), 0.5);
+        // (Its wiggles aside: see `wiggle`.)
+        present.calm();
         let tend = |present: &mut Present, after: f64| {
             present.tend(
                 now + secs(after),
@@ -2004,6 +2029,7 @@ mod tests {
         // One that fell has its ten minutes from when it landed.
         let mut present = Present::default();
         assert!(let_go(&mut present, &ground, 0, now));
+        present.calm();
         let fell = present.falls_for(&ground, PIXEL, 2.0).unwrap();
         let frames = (fell.as_secs_f64() * 60.0) as u32;
         for frame in 0..=frames {
@@ -2039,6 +2065,7 @@ mod tests {
         // For tests it can be made older than it is.
         let mut present = Present::default();
         present.rest(now, clock(now), 0, Home::Window(1), 0.5);
+        present.calm();
         present.age(Duration::from_secs(590));
         assert!(due_about(tend(&mut present, 0.0), now + secs(10.0) - FADES));
         present.age(Duration::from_secs(590));
@@ -2064,6 +2091,8 @@ mod tests {
         let lying = || {
             let mut present = Present::default();
             present.rest(now, clock(now), 0, Home::Window(1), 0.5);
+            // (Its wiggles aside: see `wiggle`.)
+            present.calm();
             present
         };
         let tend = |present: &mut Present, after: f64, wall: f64, grounded| {
@@ -2128,6 +2157,7 @@ mod tests {
         // nine minutes left.
         let mut present = Present::default();
         assert!(let_go(&mut present, &ground, 0, now));
+        present.calm();
         assert_eq!(tend(&mut present, 0.2, 0.2, None), Next::Flying);
         let next = tend(&mut present, 0.3, 60.0, None);
         assert!(due_about(next, now + secs(0.3 + 540.0) - FADES), "{next:?}");
@@ -2437,6 +2467,8 @@ mod tests {
         let fresh = || {
             let mut present = Present::default();
             assert!(let_go(&mut present, &ground, 0, now));
+            // (Its wiggles aside: see `wiggle`.)
+            present.calm();
             let next = present.tend(
                 now + secs(0.2),
                 clock(now + secs(0.2)),
@@ -2660,13 +2692,16 @@ mod tests {
         assert_eq!(says(&present, 0.0, None), "present: none");
         // At rest: which one (numbered from one), on what, where it is
         // drawn and how large in points, where to click it, and how
-        // long it has left.
+        // long it has left. (When it next wiggles is told too: see
+        // `wiggle`. These are kept from it.)
         present.rest(now, clock(now), 2, Home::Window(1), 0.5);
+        present.calm();
         assert_eq!(
             says(&present, 0.0, None),
             "present: resting design=3 on=session 1 at=722,38 size=36x21 middle=740,48 goes in 600s"
         );
         present.rest(now, clock(now), 0, Home::Floor, 0.0);
+        present.calm();
         assert_eq!(
             says(&present, 90.0, None),
             "present: resting design=1 on=the bottom at=28,776 size=24x24 middle=40,788 goes in 510s"

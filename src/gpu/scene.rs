@@ -133,15 +133,30 @@ impl TileParams {
     }
 }
 
-/// Per-tile GPU resources.
+/// Per-tile GPU resources: its picture, and how it is sampled. How it is
+/// drawn each frame is not kept with it, so one tile may be drawn more
+/// than once in a frame (every flake of a kind is the one tile).
 pub struct TileGpu {
+    bind_group: wgpu::BindGroup,
+}
+
+/// Where a frame's tiles are put for the shader, all at once: one write
+/// a frame, where a write for each tile cost a buffer of its own made and
+/// thrown away. It grows when a frame has more tiles than it holds.
+struct Frame {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    holds: usize,
 }
 
 pub struct Scene {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    frame_layout: wgpu::BindGroupLayout,
+    frame: std::cell::RefCell<Option<Frame>>,
+    /// The frame's tiles as the shader has them, kept so as not to be
+    /// made anew each frame.
+    uniforms: std::cell::RefCell<Vec<TileUniform>>,
     sampler: wgpu::Sampler,
     /// For pixel art: each texel a hard-edged square, however enlarged.
     nearest: wgpu::Sampler,
@@ -154,12 +169,27 @@ impl Scene {
         let shader = gpu
             .device
             .create_shader_module(wgpu::include_wgsl!("scene.wgsl"));
-        let layout = texture_sampler_layout(gpu, "scene", true);
+        let layout = texture_sampler_layout(gpu, "scene", false);
+        let frame_layout = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("scene tiles"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
         let pipeline = quad_pipeline(
             gpu,
             "scene",
             &shader,
-            &layout,
+            &[Some(&frame_layout), Some(&layout)],
             &[],
             target_format,
             Some(PREMULTIPLIED),
@@ -198,6 +228,9 @@ impl Scene {
         Self {
             pipeline,
             layout,
+            frame_layout,
+            frame: Default::default(),
+            uniforms: Default::default(),
             sampler,
             nearest,
             blank,
@@ -219,31 +252,50 @@ impl Scene {
         content: &wgpu::TextureView,
         sampler: &wgpu::Sampler,
     ) -> TileGpu {
-        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("tile"),
-            size: size_of::<TileUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tile"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
                     resource: wgpu::BindingResource::TextureView(content),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 2,
+                    binding: 1,
                     resource: wgpu::BindingResource::Sampler(sampler),
                 },
             ],
         });
-        TileGpu { buffer, bind_group }
+        TileGpu { bind_group }
+    }
+
+    /// Room for a frame of `tiles` tiles, made larger if there is not.
+    fn frame_for(&self, gpu: &Gpu, tiles: usize) -> std::cell::RefMut<'_, Frame> {
+        let mut frame = self.frame.borrow_mut();
+        if frame.as_ref().is_none_or(|frame| frame.holds < tiles) {
+            // (Room to spare, so that it is seldom made again.)
+            let holds = tiles.next_power_of_two().max(256);
+            let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("scene tiles"),
+                size: (holds * size_of::<TileUniform>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("scene tiles"),
+                layout: &self.frame_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            });
+            *frame = Some(Frame {
+                buffer,
+                bind_group,
+                holds,
+            });
+        }
+        std::cell::RefMut::map(frame, |frame| frame.as_mut().expect("made above"))
     }
 
     /// A tile showing a small fixed picture, `size` pixels square (RGBA,
@@ -365,7 +417,9 @@ impl Scene {
         tiles: &[(&TileGpu, TileParams)],
     ) {
         let vp = Self::view_projection(viewport.0 as f32, viewport.1 as f32);
-        for (tile, p) in tiles {
+        let mut uniforms = self.uniforms.borrow_mut();
+        uniforms.clear();
+        for (_, p) in tiles {
             let model = Self::model(p);
             let margin = p.glow_radius.max(0.0);
             let uniform = TileUniform {
@@ -399,9 +453,14 @@ impl Scene {
                 _pad: 0.0,
                 crop: p.crop.into(),
             };
-            gpu.queue
-                .write_buffer(&tile.buffer, 0, bytemuck::bytes_of(&uniform));
+            uniforms.push(uniform);
         }
+        let frame = (!tiles.is_empty()).then(|| {
+            let frame = self.frame_for(gpu, tiles.len());
+            gpu.queue
+                .write_buffer(&frame.buffer, 0, bytemuck::cast_slice(&uniforms));
+            frame
+        });
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
@@ -421,11 +480,17 @@ impl Scene {
             })],
             ..Default::default()
         });
+        let Some(frame) = frame else {
+            return;
+        };
         pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &frame.bind_group, &[]);
         // A tile kept to some rows of the picture is cut off at them by
         // the scissor rectangle, which stays as it is until it changes.
         let mut rows = (0, viewport.1);
-        for (tile, p) in tiles {
+        let mut bound: Option<&TileGpu> = None;
+        for (first, run) in runs(viewport.1, tiles) {
+            let (tile, p) = &tiles[first];
             let Some(wanted) = p.rows(viewport.1) else {
                 continue;
             };
@@ -433,8 +498,62 @@ impl Scene {
                 rows = wanted;
                 pass.set_scissor_rect(0, rows.0, viewport.0, rows.1);
             }
-            pass.set_bind_group(0, &tile.bind_group, &[]);
-            pass.draw(0..4, 0..1);
+            if !bound.is_some_and(|bound| std::ptr::eq(bound, *tile)) {
+                pass.set_bind_group(1, &tile.bind_group, &[]);
+                bound = Some(tile);
+            }
+            pass.draw(0..4, first as u32..(first + run) as u32);
         }
+    }
+}
+
+/// The tiles to draw, in runs that are drawn at once: tiles one after
+/// another that show the same picture, kept to the same rows. Each run
+/// is its first tile, and how many there are in it.
+fn runs<'a, T>(
+    height: u32,
+    tiles: &'a [(&'a T, TileParams)],
+) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut first = 0;
+    std::iter::from_fn(move || {
+        let (tile, p) = tiles.get(first)?;
+        let rows = p.rows(height);
+        let run = tiles[first..]
+            .iter()
+            .take_while(|(other, q)| std::ptr::eq(*other, *tile) && q.rows(height) == rows)
+            .count();
+        first += run;
+        Some((first - run, run))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tiles_showing_one_picture_one_after_another_are_drawn_at_once() {
+        let (flake, star, window) = (0u8, 1u8, 2u8);
+        let plain = TileParams::plain(Vec3::ZERO, Vec2::ONE);
+        let kept = TileParams {
+            clip: Some((10.0, 90.0)),
+            ..plain
+        };
+        let tiles = [
+            (&window, plain),
+            (&flake, plain),
+            (&flake, plain),
+            (&flake, plain),
+            (&star, plain),
+            (&star, plain),
+            // (Kept to other rows: a run of its own.)
+            (&star, kept),
+            (&flake, plain),
+        ];
+        let runs: Vec<_> = runs(100, &tiles).collect();
+        assert_eq!(runs, [(0, 1), (1, 3), (4, 2), (6, 1), (7, 1)]);
+        // Every tile is drawn once, in the order given.
+        assert_eq!(runs.iter().map(|(_, run)| run).sum::<usize>(), tiles.len());
+        assert_eq!(super::runs::<u8>(100, &[]).count(), 0);
     }
 }

@@ -151,6 +151,32 @@ pub fn lying(clock: &Clock, since: f64) -> f64 {
     lies
 }
 
+/// How much snow lies in a track a snowball cleared at `since` (see
+/// `runners::Track`): what has fallen in it since then, and the wind's
+/// drifting too, which fills it from the snow around it, the faster the
+/// more snow comes. A storm fills one plainly in a minute or two and
+/// as full as the rest in three to five; an ordinary fall, which brings a
+/// tenth as much snow in a minute, takes some ten times as long. (Where
+/// the plow has been since, less lies around it, and the bank there has
+/// whichever is less.)
+pub fn refilled(clock: &Clock, since: f64) -> f64 {
+    let (fell, all) = (lying(clock, since), lying(clock, 0.0));
+    // How much snow has come since, in seconds of an ordinary fall.
+    let now = (clock.fallen / STEP).floor();
+    let mut step = (since.max(now * STEP - BACK).max(0.0) / STEP).floor();
+    let mut came = 0.0;
+    while step < now {
+        came += clock.weather_at((step + 0.5) * STEP).amount * STEP;
+        step += 1.0;
+    }
+    let drifted = 1.0 - (-came / DRIFTS).exp();
+    fell + (all - fell).max(0.0) * drifted
+}
+
+/// How much snow (in seconds of an ordinary fall) it takes the wind to
+/// drift two thirds of what a track lacks into it.
+const DRIFTS: f64 = 700.0;
+
 /// How many pixels deep that much snow lies where there is a lump and
 /// room for `room` of them, a storm's snow filling `fills` of the room:
 /// what no storm has added to lies thin, as deep as an ordinary fall ever
@@ -1823,5 +1849,58 @@ mod tests {
         };
         let line = describe(buried, 1.0, (2, 15));
         assert!(line.ends_with(" bottom=15.00 of 15"), "{line}");
+    }
+
+    #[test]
+    fn a_track_fills_with_drifting_snow_in_minutes_in_a_storm_and_slower_in_an_ordinary_fall() {
+        // A track made in a storm's deep bank, at its height, and what lies
+        // in it so many minutes by the clock on the wall later: as a share
+        // of what it lacks of the bank around it.
+        let storm = storm();
+        let made = storm.begins + 80.0;
+        let speed = super::super::weather(CALM, made).speed;
+        let filled = |made: f64, speed: f64, minutes: f64| {
+            let clock = after(made + minutes * 60.0 * speed);
+            let (fell, all) = (lying(&clock, made), lying(&clock, 0.0));
+            (refilled(&clock, made) - fell) / (all - fell)
+        };
+        // Plainly within a minute or two, as full as the rest in four or
+        // five; not at once.
+        assert!(filled(made, speed, 0.25) < 0.25);
+        assert!(filled(made, speed, 1.0) > 0.4);
+        assert!(filled(made, speed, 2.0) > 0.7);
+        assert!(filled(made, speed, 3.0) > 0.9);
+        assert!(filled(made, speed, 5.0) > 0.93);
+        // And so the bank in it is as deep as the bank around it by then,
+        // and a minute in, it is plainly deeper than the snow that fell
+        // in it alone would make it.
+        let depths = |minutes: f64| {
+            let clock = after(made + minutes * 60.0 * speed);
+            [
+                lying(&clock, made),
+                refilled(&clock, made),
+                lying(&clock, 0.0),
+            ]
+            .map(|lying| bank(lying, BANK))
+        };
+        let [_, filled_up, around] = depths(4.0);
+        assert!(filled_up > around - 0.5, "{filled_up} {around}");
+        let [fell, drifted, around] = depths(1.0);
+        assert!(
+            drifted - fell > 0.4 * (around - fell),
+            "{fell} {drifted} {around}"
+        );
+        assert!(drifted - fell > 2.0, "{fell} {drifted} {around}");
+        // An ordinary fall drifts some ten times slower.
+        let calm = when(CALM, 0.0, Look::Usual).unwrap();
+        assert!(filled(calm, 1.0, 4.0) < 0.35);
+        assert!(filled(calm, 1.0, 10.0) > 0.45);
+        // It never has more than the rest, and while it does not snow
+        // more, nothing comes.
+        for minutes in [0.0, 1.0, 3.0, 10.0] {
+            let clock = after(made + minutes * 60.0 * speed);
+            assert!(refilled(&clock, made) <= lying(&clock, 0.0) + 1e-9);
+        }
+        assert_eq!(refilled(&after(made), made), 0.0);
     }
 }

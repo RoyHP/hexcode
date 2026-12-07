@@ -716,10 +716,14 @@ pub fn preview_buttons(size: (f32, f32), scale: f32) -> PreviewButtons {
 /// How long a close button waits for its second press, from its first.
 pub const ARMED_FOR: Duration = Duration::from_secs(3);
 
-/// The least time between a press and the one that ends the session:
-/// longer than a double click takes, so that two presses are two
-/// decisions and a flurry of them is one.
-pub const SECOND_PRESS_AFTER: Duration = Duration::from_millis(500);
+/// How long after a close button ends its session a press arms no close
+/// button, counted again from each press or release over the stack that
+/// comes in that time: a flurry of clicks goes on after the second, and
+/// the stack slides another session's button under the pointer, which
+/// the third would arm and the fourth close. Nor does one arm while the
+/// stack is still moving. So a flurry ends one session however long it
+/// goes on, wherever its clicks land.
+pub const SETTLES: Duration = Duration::from_millis(400);
 
 /// How far a close button may be from where it was armed and still be
 /// the same button to the eye, in pixels.
@@ -730,31 +734,32 @@ const ARMED_SLACK: f32 = 1.5;
 pub enum Pressed {
     /// It waits for a second press now, and says so.
     Armed,
-    /// A press that came with the one before it: nothing, and it waits on.
-    TooSoon,
     /// The second press: the session ends.
     Ends,
+    /// Too soon after one ended a session, or while the stack moves:
+    /// nothing comes of it.
+    Settling,
 }
 
 /// The close button that has been pressed once and waits for a second
-/// press before it ends its session: whose it is, when it was first
-/// pressed and last (a press is counted from when the button is let go
-/// on it, which is when it does anything), and where it was. Ending a
+/// press before it ends its session: whose it is, when it was pressed (a
+/// press is counted from when the button is let go on it, which is when
+/// it does anything), and where it was. Ending a
 /// session cannot be taken
 /// back, and a preview's close button is small and beside another, so
 /// one press only arms it; it shows that it is armed, and anything that
 /// is not a second press on it puts it back as it was. There is never
 /// more than one, and never one that cannot be seen. (Only a preview has
 /// one: a session at full size is closed from its preview, or by the
-/// key.)
+/// key.) And when it last ended a session, or heard a press after one
+/// (see `SETTLES`).
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Armed(Option<Waiting>);
+pub struct Armed(Option<Waiting>, Option<Instant>);
 
 #[derive(Clone, Copy, Debug)]
 struct Waiting {
     session: SessionId,
     first: Instant,
-    last: Instant,
     at: (f32, f32),
 }
 
@@ -762,35 +767,54 @@ impl Armed {
     /// A press on a session's close button, which is at `at`: `now` is
     /// when the mouse button was let go on it, however long it was held.
     /// (Counted from when it went down, a press held a while would arm
-    /// the button for what was left of its time only, or for none; and
-    /// the hold would pass for a pause between two presses.) The first
-    /// arms it (and so disarms any other); a later one on the same button
-    /// ends its session, unless it came too soon after the press before
-    /// it to be a decision of its own. A flurry of presses is one press:
-    /// each that comes too soon is the one the next is measured from. It
-    /// buys no time, though: the button waits `ARMED_FOR` from the first
-    /// press and no longer, so a flurry that goes on past that finds it
-    /// put back, and arms it afresh.
-    pub fn press(&mut self, session: SessionId, now: Instant, at: (f32, f32)) -> Pressed {
-        match &mut self.0 {
+    /// the button for what was left of its time only, or for none.) The
+    /// first arms it (and so disarms any other); the next on the same
+    /// button ends its session, however soon it comes: a quick double
+    /// click closes. The button waits `ARMED_FOR` from the first press
+    /// and no longer; a press after that finds it put back, and arms it
+    /// afresh. A press that would arm one while the stack is not `still`,
+    /// or within `SETTLES` of a session ended (see `heard`), does nothing
+    /// but put off when one can.
+    pub fn press(
+        &mut self,
+        session: SessionId,
+        now: Instant,
+        at: (f32, f32),
+        still: bool,
+    ) -> Pressed {
+        match self.0 {
             Some(waiting) if waiting.session == session && now < waiting.first + ARMED_FOR => {
-                if now < waiting.last + SECOND_PRESS_AFTER {
-                    waiting.last = now;
-                    Pressed::TooSoon
-                } else {
-                    self.0 = None;
-                    Pressed::Ends
-                }
+                self.0 = None;
+                self.1 = Some(now);
+                Pressed::Ends
+            }
+            _ if !still || self.settling(now) => {
+                self.1 = Some(now);
+                Pressed::Settling
             }
             _ => {
                 self.0 = Some(Waiting {
                     session,
                     first: now,
-                    last: now,
                     at,
                 });
                 Pressed::Armed
             }
+        }
+    }
+
+    /// Whether it is too soon after a session ended for a press to arm a
+    /// close button.
+    fn settling(&self, now: Instant) -> bool {
+        self.1.is_some_and(|ended| now < ended + SETTLES)
+    }
+
+    /// A press or a release over the stack, wherever it lands there (on
+    /// a preview sliding up, between two): while it is too soon after a
+    /// session ended, it is too soon again from now.
+    pub fn heard(&mut self, now: Instant) {
+        if self.settling(now) {
+            self.1 = Some(now);
         }
     }
 
@@ -2372,63 +2396,159 @@ mod tests {
         assert_eq!(armed.which(), None);
         assert_eq!(armed.until(), None);
         // The first press arms it, and it waits three seconds.
-        assert_eq!(armed.press(4, t, at), Pressed::Armed);
+        assert_eq!(armed.press(4, t, at, true), Pressed::Armed);
         assert_eq!(armed.which(), Some(4));
         assert_eq!(armed.until(), Some(t + ARMED_FOR));
         // The second ends the session, and nothing is armed after it.
-        assert_eq!(armed.press(4, t + ms(900), at), Pressed::Ends);
+        assert_eq!(armed.press(4, t + ms(900), at, true), Pressed::Ends);
         assert_eq!(armed.which(), None);
         // So a third press only arms again.
-        assert_eq!(armed.press(4, t + ms(1500), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(1500), at, true), Pressed::Armed);
         // A second press that is plainly meant, early and late.
         for after in [600, 2900] {
             let mut armed = Armed::default();
-            assert_eq!(armed.press(4, t, at), Pressed::Armed);
-            assert_eq!(armed.press(4, t + ms(after), at), Pressed::Ends, "{after}");
+            assert_eq!(armed.press(4, t, at, true), Pressed::Armed);
+            assert_eq!(
+                armed.press(4, t + ms(after), at, true),
+                Pressed::Ends,
+                "{after}"
+            );
         }
     }
 
+    /// A stack of five previews, one under another, as the main window
+    /// lays them out and moves them (with the stack's own springs), and the
+    /// pointer resting on the first one's close button: `clicks`, so many
+    /// milliseconds from the first, go to it as the window sends them on
+    /// (a press or release anywhere over the stack is heard; one on a
+    /// close button, but for the moment after a close when the stack is
+    /// left alone, is a press on it). Returns how many sessions were
+    /// closed, and after which click each was.
+    fn clicked(clicks: &[u64]) -> Vec<usize> {
+        use crate::stage::{Motion, Pose};
+        const APART: f32 = 131.0;
+        const GUARD: Duration = Duration::from_millis(400);
+        let pose = |y: f32| Pose {
+            x: 0.0,
+            y,
+            z: 0.0,
+            scale: 1.0,
+            dim: 0.0,
+        };
+        let pointer = 20.0;
+        let mut stack: Vec<(SessionId, Motion)> = (1..=5)
+            .map(|id| (id, Motion::at(pose((id - 1) as f32 * APART))))
+            .collect();
+        let start = Instant::now();
+        let mut armed = Armed::default();
+        let (mut closed, mut swapped) = (Vec::new(), None::<Instant>);
+        let mut next = 0;
+        let frame = 1.0 / 60.0;
+        for tick in 0..600 {
+            let now = start + Duration::from_secs_f32(tick as f32 * frame);
+            for (_, motion) in &mut stack {
+                motion.step(frame);
+            }
+            // What is under the pointer: a preview, and its close button
+            // if the pointer is on that (it is near the preview's top).
+            let under = stack.iter().find_map(|(id, motion)| {
+                let top = motion.pose().y;
+                let button = top + pointer;
+                (top <= pointer && pointer <= top + 102.0).then_some((
+                    *id,
+                    (0.0, button),
+                    (button - pointer).abs() <= 11.0,
+                ))
+            });
+            armed.tend(now, under.map(|(id, at, _)| (id, at)));
+            while next < clicks.len() && start + Duration::from_millis(clicks[next]) <= now {
+                next += 1;
+                // Pressed and let go: both are heard over the stack.
+                armed.heard(now);
+                armed.heard(now);
+                if swapped.is_some_and(|at| now < at + GUARD) {
+                    continue;
+                }
+                let Some((id, at, true)) = under else {
+                    continue;
+                };
+                let still = stack.iter().all(|(_, motion)| motion.placed());
+                if armed.press(id, now, at, still) == Pressed::Ends {
+                    closed.push(next);
+                    swapped = Some(now);
+                    stack.retain(|(other, _)| *other != id);
+                    for (place, (_, motion)) in stack.iter_mut().enumerate() {
+                        motion.set_target(pose(place as f32 * APART));
+                    }
+                }
+            }
+        }
+        closed
+    }
+
     #[test]
-    fn a_flurry_of_clicks_on_a_close_button_is_one_decision_and_ends_nothing() {
+    fn a_burst_of_clicks_on_a_close_button_ends_one_session_as_the_stack_moves_up() {
+        // A double click, however quick, closes at its second click.
+        for apart in [0, 80, 170] {
+            assert_eq!(clicked(&[0, apart]), [2], "{apart}");
+        }
+        // A burst, the stack sliding the next preview up under it: one.
+        for (count, apart) in [(6, 150), (6, 200), (6, 250), (10, 130), (10, 160)]
+            .into_iter()
+            .chain([(10, 190), (10, 220), (10, 250), (6, 70), (10, 100)])
+        {
+            let clicks: Vec<u64> = (0..count).map(|click| click * apart).collect();
+            assert_eq!(clicked(&clicks), [2], "{count} clicks {apart} ms apart");
+        }
+        // And when the stack has come to rest and the clicks have stopped
+        // a while, a double click closes the next one.
+        assert_eq!(clicked(&[0, 100, 200, 300, 1300, 1400]), [2, 6]);
+    }
+
+    #[test]
+    fn a_quick_double_click_on_a_close_button_ends_its_session() {
         let t = Instant::now();
         let ms = Duration::from_millis;
         let at = (0.0, 0.0);
-        // Three quick clicks: the third is as hasty as the second.
-        let mut armed = Armed::default();
-        assert_eq!(armed.press(4, t, at), Pressed::Armed);
-        assert_eq!(armed.press(4, t + ms(170), at), Pressed::TooSoon);
-        assert_eq!(armed.press(4, t + ms(340), at), Pressed::TooSoon);
-        assert_eq!(armed.press(4, t + ms(510), at), Pressed::TooSoon);
-        assert_eq!(armed.which(), Some(4));
-        // A slow double click, as slow as the system lets one be.
-        for apart in [120, 360, 499] {
+        // However soon the second press comes, it closes.
+        for apart in [0, 80, 170, 360, 499] {
             let mut armed = Armed::default();
-            assert_eq!(armed.press(4, t, at), Pressed::Armed);
+            assert_eq!(armed.press(4, t, at, true), Pressed::Armed);
             assert_eq!(
-                armed.press(4, t + ms(apart), at),
-                Pressed::TooSoon,
+                armed.press(4, t + ms(apart), at, true),
+                Pressed::Ends,
                 "{apart}"
             );
-            assert_eq!(armed.which(), Some(4));
-            // It is the hasty press that the next is measured from.
-            assert_eq!(armed.press(4, t + ms(apart + 300), at), Pressed::TooSoon);
-            assert_eq!(armed.press(4, t + ms(apart + 300 + 500), at), Pressed::Ends);
+            assert_eq!(armed.which(), None);
         }
-        // A flurry buys no time: the button waits three seconds from the
-        // first press, however many came after.
+        // A flurry of clicks: the first two end the session, and those
+        // that come on quickly after (on another session's button, which
+        // the stack has moved under the pointer by then) do nothing, so
+        // the flurry ends no second session.
         let mut armed = Armed::default();
-        armed.press(4, t, at);
-        for n in 1..=7 {
-            assert_eq!(armed.press(4, t + ms(400 * n), at), Pressed::TooSoon, "{n}");
-            assert_eq!(armed.until(), Some(t + ARMED_FOR));
+        assert_eq!(armed.press(4, t, at, true), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(170), at, true), Pressed::Ends);
+        for after in [340, 510, 680, 850, 1020, 1390] {
+            assert_eq!(
+                armed.press(5, t + ms(after), at, true),
+                Pressed::Settling,
+                "{after}"
+            );
+            assert_eq!(armed.which(), None);
         }
-        // Kept up past that, it arms the button afresh and still ends
-        // nothing: no click of it is ever a second decision.
-        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Armed);
-        assert_eq!(armed.until(), Some(t + ms(3200) + ARMED_FOR));
-        assert_eq!(armed.press(4, t + ms(3600), at), Pressed::TooSoon);
-        // And a pause after it, then a click, is a decision.
-        assert_eq!(armed.press(4, t + ms(4200), at), Pressed::Ends);
+        // A while after the last, a press arms the next one as ever, and
+        // a quick second press closes it.
+        let calm = t + ms(1390) + SETTLES;
+        assert_eq!(armed.press(5, calm, at, true), Pressed::Armed);
+        assert_eq!(armed.which(), Some(5));
+        assert_eq!(armed.press(5, calm + ms(150), at, true), Pressed::Ends);
+        // The button still waits three seconds and no longer: a press
+        // after that arms it afresh, and the one after that closes.
+        let mut armed = Armed::default();
+        armed.press(4, t, at, true);
+        assert_eq!(armed.press(4, t + ms(3000), at, true), Pressed::Armed);
+        assert_eq!(armed.until(), Some(t + ms(3000) + ARMED_FOR));
+        assert_eq!(armed.press(4, t + ms(3150), at, true), Pressed::Ends);
     }
 
     #[test]
@@ -2438,7 +2558,7 @@ mod tests {
         let at = (100.0, 50.0);
         let arm = || {
             let mut armed = Armed::default();
-            armed.press(4, t, at);
+            armed.press(4, t, at, true);
             armed
         };
         // Time: after three seconds a press arms it afresh.
@@ -2447,7 +2567,7 @@ mod tests {
         assert!(armed.tend(t + ARMED_FOR, Some((4, at))));
         assert_eq!(armed.which(), None);
         let mut armed = arm();
-        assert_eq!(armed.press(4, t + ms(3100), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(3100), at, true), Pressed::Armed);
         assert_eq!(armed.until(), Some(t + ms(3100) + ARMED_FOR));
         // The pointer left its preview, or a panel opened over it: no
         // close button is in the picture.
@@ -2473,7 +2593,7 @@ mod tests {
         let mut armed = arm();
         assert!(armed.disarm());
         assert!(!armed.disarm());
-        assert_eq!(armed.press(4, t + ms(900), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(900), at, true), Pressed::Armed);
         // A press of the mouse anywhere else, or on another button.
         let mut armed = arm();
         assert!(armed.pressed_on(None));
@@ -2495,12 +2615,18 @@ mod tests {
         let t = Instant::now();
         let ms = Duration::from_millis;
         let mut armed = Armed::default();
-        armed.press(4, t, (0.0, 0.0));
+        armed.press(4, t, (0.0, 0.0), true);
         // A press on another arms that one: it is not a second press.
-        assert_eq!(armed.press(5, t + ms(600), (0.0, 70.0)), Pressed::Armed);
+        assert_eq!(
+            armed.press(5, t + ms(600), (0.0, 70.0), true),
+            Pressed::Armed
+        );
         assert_eq!(armed.which(), Some(5));
         // And the first is as it was: a press on it is a first press.
-        assert_eq!(armed.press(4, t + ms(1200), (0.0, 0.0)), Pressed::Armed);
+        assert_eq!(
+            armed.press(4, t + ms(1200), (0.0, 0.0), true),
+            Pressed::Armed
+        );
         assert_eq!(armed.which(), Some(4));
     }
 
@@ -2585,34 +2711,32 @@ mod tests {
         // having waited its three seconds; and letting go then arms it
         // afresh, for all of three seconds and not for a sliver of them.
         let mut armed = Armed::default();
-        assert_eq!(armed.press(4, t, at), Pressed::Armed);
+        assert_eq!(armed.press(4, t, at, true), Pressed::Armed);
         assert!(!armed.pressed_on(Some(4)));
         assert!(!armed.tend(t + ms(2999), shown));
         assert!(armed.tend(t + ms(3000), shown));
-        assert_eq!(armed.press(4, t + ms(3500), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(3500), at, true), Pressed::Armed);
         assert_eq!(armed.until(), Some(t + ms(3500) + ARMED_FOR));
-        // So a click right after it ends nothing, and the button waits.
-        assert_eq!(armed.press(4, t + ms(3650), at), Pressed::TooSoon);
+        // (A click right after it closes, as any second press does.)
+        let mut quick = armed;
+        assert_eq!(quick.press(4, t + ms(3650), at, true), Pressed::Ends);
         assert!(!armed.tend(t + ms(6400), shown));
         assert!(armed.tend(t + ms(6500), shown));
         // A first press held for more than three seconds: armed when it
         // is let go, and still armed in the picture drawn then.
         let mut armed = Armed::default();
         assert!(!armed.tend(t + ms(3200), None));
-        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Armed);
+        assert_eq!(armed.press(4, t + ms(3200), at, true), Pressed::Armed);
         assert!(!armed.tend(t + ms(3200), shown));
         assert!(!armed.tend(t + ms(6199), shown));
         assert_eq!(armed.until(), Some(t + ms(3200) + ARMED_FOR));
         // A first press held for two seconds, then a click 300 ms after
-        // letting go: the hold was no pause, and nothing ends.
+        // letting go: the button waits three seconds from the letting go,
+        // so the click closes.
         let mut armed = Armed::default();
-        assert_eq!(armed.press(4, t + ms(2000), at), Pressed::Armed);
-        assert_eq!(armed.press(4, t + ms(2300), at), Pressed::TooSoon);
-        assert_eq!(armed.which(), Some(4));
-        // And the pause after that is measured from the click let go
-        // last, as in any flurry.
-        assert_eq!(armed.press(4, t + ms(2700), at), Pressed::TooSoon);
-        assert_eq!(armed.press(4, t + ms(3200), at), Pressed::Ends);
+        assert_eq!(armed.press(4, t + ms(2000), at, true), Pressed::Armed);
+        assert_eq!(armed.until(), Some(t + ms(2000) + ARMED_FOR));
+        assert_eq!(armed.press(4, t + ms(2300), at, true), Pressed::Ends);
     }
 
     #[test]

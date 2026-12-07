@@ -40,7 +40,8 @@ pub struct Gift {
     /// these.
     pub number: u16,
     /// What it is called, as the pet says it after "a" or "an", or alone
-    /// for a pair.
+    /// for a pair: in small letters, as in the middle of a sentence, but
+    /// for a name of its own, which keeps its capital (a Frisbee).
     pub name: &'static str,
     /// What goes before it: "a", "an", or nothing.
     pub article: &'static str,
@@ -123,7 +124,7 @@ pub const GIFTS: &[Gift] = &[
     gift(37, "tennis ball", "a", Dog, true, art::TENNIS_BALL),
     gift(38, "rope tug", "a", Dog, true, art::ROPE),
     gift(39, "squeaky chicken", "a", Dog, true, art::CHICKEN),
-    gift(40, "flying disc", "a", Dog, true, art::DISC),
+    gift(40, "Frisbee", "a", Dog, true, art::DISC),
     gift(41, "chew ring", "a", Dog, true, art::CHEW_RING),
     gift(42, "toy squirrel", "a", Dog, true, art::SQUIRREL),
     gift(43, "squeaky pizza", "a", Dog, true, art::PIZZA),
@@ -223,9 +224,10 @@ pub fn named(text: &str) -> Option<usize> {
         return (1..=GIFTS.len()).contains(&number).then(|| number - 1);
     }
     let wanted = text.replace(['-', '_'], " ").to_lowercase();
+    // (A name with a capital is asked for in any case: frisbee.)
     GIFTS
         .iter()
-        .position(|gift| gift.name.replace('-', " ") == wanted)
+        .position(|gift| gift.name.replace('-', " ").to_lowercase() == wanted)
 }
 
 /// A gift by its number, as the settings file keeps what has been had.
@@ -382,7 +384,7 @@ mod tests {
             (37, "tennis ball"),
             (38, "rope tug"),
             (39, "squeaky chicken"),
-            (40, "flying disc"),
+            (40, "Frisbee"),
             (41, "chew ring"),
             (42, "toy squirrel"),
             (43, "squeaky pizza"),
@@ -402,6 +404,29 @@ mod tests {
             numbered(17).map(|at| GIFTS[at].said()),
             Some("A jigsaw puzzle".into())
         );
+    }
+
+    #[test]
+    fn the_flying_disc_is_a_frisbee_now_with_its_capital_and_its_number_as_it_was() {
+        let frisbee = named("frisbee").unwrap();
+        assert_eq!(named("Frisbee"), Some(frisbee));
+        assert_eq!(named("flying disc"), None);
+        let gift = &GIFTS[frisbee];
+        // (What has been had is kept by number: one had as a flying disc
+        // is had as a Frisbee.)
+        assert_eq!((gift.number, gift.name, gift.article), (40, "Frisbee", "a"));
+        assert_eq!(numbered(40), Some(frisbee));
+        assert_eq!(gift.said(), "A Frisbee");
+        for dog in [false, true] {
+            for line in remarks(frisbee, 3, dog) {
+                assert!(line.contains("A Frisbee"), "{line}");
+                assert!(!line.to_lowercase().contains("disc"), "{line}");
+            }
+        }
+        // Every other name is in small letters, as in a sentence.
+        for other in GIFTS.iter().filter(|other| other.number != 40) {
+            assert_eq!(other.name, other.name.to_lowercase());
+        }
     }
 
     #[test]

@@ -2109,10 +2109,11 @@ pub struct Workspace {
     /// snow) moves while it can, in use or not.
     window_visible: bool,
     /// The snow (how far it has snowed, and the flakes in sight this
-    /// frame), and tiles to draw them with: for each kind of flake, as
-    /// many as there are of it in sight (none while it is turned off).
+    /// frame), and tiles to draw them with: one for each kind of flake,
+    /// which draws every flake of it, and after those one for a storm's
+    /// veil of blown snow (none while it is turned off).
     snow: snow::Fall,
-    snow_tiles: [Vec<TileGpu>; snow::KINDS],
+    snow_tiles: Vec<TileGpu>,
     /// The sleigh that flies across once an hour while it snows, and its
     /// picture while it is in the air.
     santa: santa::Santa,
@@ -2855,8 +2856,8 @@ struct PresentView {
     unwrapping: unwrapping::Unwrapping,
 }
 
-/// Which present is in the texture, and what of it.
-type PresentDrawn = (usize, santa::present::Shown);
+/// Which present is in the texture, and what of it, in what pose.
+type PresentDrawn = (usize, santa::present::Shown, santa::present::Pose);
 
 /// One present's picture: which present it is for, its tile, its texture,
 /// and what is in that now.
@@ -6654,15 +6655,15 @@ impl Workspace {
         // A window that cannot be seen is left alone: the flakes hang
         // where they are, and the weather with them.
         let next = self.snow.tend(now, sky, self.window_visible);
-        // A tile draws any flake of its kind.
-        let wanted = self.snow.wanted();
-        for (kind, (tiles, wanted)) in self.snow_tiles.iter_mut().zip(wanted).enumerate() {
-            let keep = snow::pool(tiles.len(), wanted);
-            tiles.truncate(keep);
-            if tiles.len() < keep {
-                let (size, rgba) = snow::picture(kind, self.scale);
-                tiles.resize_with(keep, || self.scene.create_picture(&self.gpu, size, &rgba));
-            }
+        if sky.is_none() {
+            self.snow_tiles.clear();
+        } else if self.snow_tiles.is_empty() {
+            let (scene, gpu) = (&self.scene, &self.gpu);
+            self.snow_tiles = (0..snow::KINDS)
+                .map(|kind| snow::picture(kind, self.scale))
+                .map(|(size, rgba)| scene.create_picture(gpu, size, &rgba))
+                .chain([scene.create_button(gpu)])
+                .collect();
         }
         next
     }
@@ -6849,7 +6850,9 @@ impl Workspace {
     /// Let the present's time pass: take one the sleigh lets go, and have
     /// its picture ready while there is one. Returns what it needs next:
     /// frames while it is in the air, opening or fading, a frame when
-    /// one at rest is due to go, and otherwise nothing.
+    /// one at rest is due to go, a frame at each beat of its wiggle and
+    /// one when the next is due (see `santa::present::wiggle`), and
+    /// otherwise nothing.
     fn tend_present(&mut self, now: Instant) -> santa::Next {
         let grounded = self.santa_grounded();
         let pixel = self.present_pixel();
@@ -6860,6 +6863,9 @@ impl Workspace {
         // with it.)
         if gift.present.lies() {
             gift.ground.sessions = self.slots.iter().map(|slot| slot.session.id).collect();
+            // (Keys go to the focused session: one on its window keeps
+            // still while it is typed in.)
+            gift.present.heard(self.active, self.last_key);
         }
         let leaving = self.santa.lets_go(now, self.viewport, self.scale);
         if let Some((leaving, pixel)) = leaving.zip(pixel) {
@@ -6918,11 +6924,10 @@ impl Workspace {
         for look in &looks {
             let picture = self.gift.pictures.iter().find(|(of, ..)| *of == look.of);
             if let Some((_, _, pixels, drawn)) = picture
-                && drawn.get() != Some((look.design, look.shown))
+                && drawn.get() != Some((look.design, look.shown, look.pose))
             {
-                let rgba = santa::present::picture(look.design, look.shown);
-                Scene::write_pixels(&self.gpu, pixels, &rgba);
-                drawn.set(Some((look.design, look.shown)));
+                Scene::write_pixels(&self.gpu, pixels, &look.picture());
+                drawn.set(Some((look.design, look.shown, look.pose)));
             }
         }
         (ground, looks)
@@ -7030,13 +7035,15 @@ impl Workspace {
     /// `open:MS` keeps its opening that far in; `gift:GIFT[:BURST]` has
     /// the next one opened hold that gift, and `send` clicks away the
     /// gift that is out (see `unwrapping_command`); `age:SECONDS` has them
-    /// lain there that much longer; `off` takes them away. Whatever cannot be done says so: a test that asks for a
+    /// lain there that much longer; `wiggle` has each at rest wiggle now,
+    /// and `wiggle:FRACTION` keeps it that far through a wiggle (0 to 1),
+    /// for a picture; `off` takes them away. Whatever cannot be done says so: a test that asks for a
     /// present and gets none must not pass for it.
     pub fn present_command(&mut self, command: &str) -> Result<()> {
         use santa::present::{DESIGNS, Drop, Home, Leaving};
         let usage = || {
             anyhow::anyhow!(
-                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|off"
+                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|wiggle[:FRACTION]|off"
             )
         };
         let design = |given: Option<&str>| -> Result<Option<usize>> {
@@ -7072,6 +7079,16 @@ impl Workspace {
             "gift" | "send" => {
                 let rest: Vec<&str> = parts.collect();
                 return self.unwrapping_command(verb, &rest);
+            }
+            "wiggle" => {
+                let held = parts.next();
+                let held = held
+                    .map(|part| present_number("how far through its wiggle", part, 0.0, 1.0))
+                    .transpose()?;
+                if !self.gift.present.wiggle(now, held) {
+                    anyhow::bail!("present:wiggle: no present is at rest");
+                }
+                return Ok(());
             }
             "fly" | "fall" | "rest" | "add" => {}
             _ => return Err(usage()),
@@ -7198,8 +7215,8 @@ impl Workspace {
         };
         self.snow
             .drawn(&front)
-            .filter_map(|(kind, tile, flake)| {
-                let tile = self.snow_tiles[kind].get(tile)?;
+            .filter_map(|flake| {
+                let tile = self.snow_tiles.get(flake.kind)?;
                 let size = Vec2::splat(flake.size);
                 let center = Vec2::new(flake.x, flake.y) + size / 2.0;
                 let params = TileParams {
@@ -7208,7 +7225,34 @@ impl Workspace {
                 };
                 Some((tile, params))
             })
+            .chain(self.snow_veil(false))
             .collect()
+    }
+
+    /// A storm's veil of blown snow, while a gust raises one: over the
+    /// sky behind the windows, and (`front`) much fainter over the
+    /// windows too, thickest at the bottom and gone at the top, so what
+    /// is read is never more than faintly and briefly behind it.
+    fn snow_veil(&self, front: bool) -> Option<(&TileGpu, TileParams)> {
+        let tile = self.snow_tiles.get(snow::KINDS)?;
+        let veil = self.snow.clock().veil();
+        if veil < 0.01 || !self.snowing() {
+            return None;
+        }
+        let (most, icon) = if front {
+            (snow::VEIL.1, Icon::FadeUp)
+        } else {
+            (snow::VEIL.0, Icon::Blank)
+        };
+        let size = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        Some((
+            tile,
+            TileParams {
+                icon,
+                fill: [0.86, 0.91, 1.0, most * veil],
+                ..TileParams::plain((size / 2.0).extend(0.0), size)
+            },
+        ))
     }
 
     /// Draw everything into `target`.
@@ -7833,6 +7877,10 @@ impl Workspace {
         let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
         let settled = self.snowman_among(settled, &tiles);
         let settled = [settled, self.runner_tiles(now)].concat();
+        let settled = settled
+            .into_iter()
+            .chain(self.snow_veil(true))
+            .collect::<Vec<_>>();
         // (Presents at rest are in their own layer, over what has settled:
         // the first is that layer, and any more come straight after it.)
         let mut resting = resting.into_iter();
@@ -10234,6 +10282,7 @@ impl Workspace {
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let mods = self.mods;
+        self.armed_heard();
         // A press anywhere but on a close button that waits for its
         // second press puts that button back.
         if pressed {
@@ -13582,6 +13631,7 @@ mod snow_tests {
             y,
             size: 12.0,
             opacity: 0.3,
+            kind: 2,
         };
         let front = snow::Front {
             covered: vec![patch],

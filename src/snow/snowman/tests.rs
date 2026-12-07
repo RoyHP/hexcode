@@ -21,12 +21,18 @@ fn storm() -> Weather {
 }
 
 /// Let a weather last so many seconds of fall, and say how the snowman
-/// looked at each step of it.
+/// looked at each step of it: as luck has it, of every chance in its
+/// time the middling one.
 fn through(life: &mut Life, weather: Weather, seconds: f64) -> Vec<Option<Look>> {
+    lucky(life, weather, seconds, 0.5)
+}
+
+/// The same, with every chance in its time so: 0 the least, 1 the most.
+fn lucky(life: &mut Life, weather: Weather, seconds: f64, luck: f64) -> Vec<Option<Look>> {
     let steps = (seconds / drift::STEP) as usize;
     (0..steps)
         .map(|_| {
-            life.step(weather, drift::STEP);
+            life.step(weather, drift::STEP, luck);
             life.look()
         })
         .collect()
@@ -151,7 +157,7 @@ fn it_is_built_stage_by_stage_as_the_snow_falls_and_not_in_minutes() {
     // An ordinary fall, with no storm: each stage in its turn, none left
     // out and none gone back on, and no hat.
     let mut life = Life::default();
-    let looks = through(&mut life, fall(1.0), 3.0 * 3600.0);
+    let looks = through(&mut life, fall(1.0), 1.5 * 3600.0);
     let order = [
         None,
         named("mound"),
@@ -164,49 +170,70 @@ fn it_is_built_stage_by_stage_as_the_snow_falls_and_not_in_minutes() {
         named("scarf"),
     ];
     assert_eq!(in_turn(&looks), order);
-    // Nothing for the first few minutes, a head after some three quarters
-    // of an hour, and all but the hat in an hour and a half or so.
+    // Nothing for the first few minutes (until enough lies), a head
+    // after some twenty-five, and all but the hat in some three quarters
+    // of an hour: from the mound to the scarf, half an hour to three
+    // quarters.
     let first = |look: Option<Look>| {
         let step = looks.iter().position(|at| *at == look).unwrap();
         (step + 1) as f64 * drift::STEP / 60.0
     };
-    assert!((4.0..10.0).contains(&first(named("mound"))));
-    assert!((35.0..60.0).contains(&first(named("head"))));
-    assert!((80.0..110.0).contains(&first(named("scarf"))));
-    // And then it stands as it is, however long it snows.
-    let more = through(&mut life, fall(1.2), 6.0 * 3600.0);
-    assert_eq!(in_turn(&more), [named("scarf")]);
+    assert!((4.0..9.0).contains(&first(named("mound"))));
+    assert!((20.0..30.0).contains(&first(named("head"))));
+    let building = first(named("scarf")) - first(named("mound"));
+    assert!((30.0..45.0).contains(&building), "{building}");
+    assert_eq!(life.phase(), Phase::Finished);
     // A heavier fall builds it sooner, by as much as it is heavier.
     let mut heavy = Life::default();
-    let looks = through(&mut heavy, fall(1.5), 3.0 * 3600.0);
-    let sooner = looks.iter().position(|at| *at == named("head")).unwrap();
-    let head = first(named("head")) * 60.0 / drift::STEP;
-    assert!((sooner as f64) < head * 0.75 && (sooner as f64) > head * 0.55);
+    let looks = through(&mut heavy, fall(1.5), 2.0 * 3600.0);
+    let sooner = looks.iter().position(|at| *at == named("scarf")).unwrap();
+    let scarf = first(named("scarf")) * 60.0 / drift::STEP;
+    assert!((sooner as f64) < scarf * 0.8 && (sooner as f64) > scarf * 0.55);
+    // And a storm, with four times the snow, much sooner: it is finished
+    // in a quarter of an hour by the clock on the wall.
+    let mut stormy = Life {
+        lying: 4.0,
+        ..Life::default()
+    };
+    let looks = through(&mut stormy, storm(), 3600.0);
+    let wall = looks
+        .iter()
+        .position(|at| *at == with_hat("scarf"))
+        .unwrap() as f64
+        * drift::STEP
+        / storm().speed;
+    assert!((8.0 * 60.0..15.0 * 60.0).contains(&wall), "{wall}");
 }
 
 #[test]
 fn a_storm_leaves_it_a_hat_once_it_has_a_head_to_wear_it() {
     // A storm that finds a ball leaves no hat on it.
     let mut life = Life::default();
-    through(&mut life, fall(1.0), 1200.0);
+    through(&mut life, fall(1.0), 700.0);
     assert_eq!(life.look(), named("ball"));
-    let looks = through(&mut life, storm(), 600.0);
+    let looks = through(&mut life, storm(), 300.0);
     assert!(looks.iter().flatten().all(|look| !look.wears.hat));
     assert!(!life.hat);
     // It builds on through the storm, and faster for it.
     assert_eq!(life.look(), named("two"));
-    // No hat comes of an ordinary fall, however long.
-    through(&mut life, fall(1.0), 2400.0);
-    assert_eq!(life.look(), named("carrot"));
+    // No hat comes of an ordinary fall.
+    through(&mut life, fall(1.0), 400.0);
+    assert_eq!(life.look(), named("head"));
     // The next storm finds it with a head: the hat is on at its first
     // step, and stays when the storm is over.
     let looks = through(&mut life, storm(), 40.0);
     assert!(looks.iter().flatten().all(|look| look.wears.hat));
-    through(&mut life, fall(1.0), 3600.0);
+    through(&mut life, fall(1.0), 1200.0);
     assert_eq!(life.look(), with_hat("scarf"));
+    // A storm that comes when it is finished leaves one too.
+    let mut finished = Life::default();
+    through(&mut finished, fall(1.0), 3000.0);
+    assert_eq!(finished.look(), named("scarf"));
+    through(&mut finished, storm(), 40.0);
+    assert_eq!(finished.look(), with_hat("scarf"));
     // A storm whose wind is only rising or dropping is not one yet.
     let mut early = Life::default();
-    through(&mut early, fall(1.0), 3600.0);
+    through(&mut early, fall(1.0), 1800.0);
     for stage in [Stage::Building, Stage::Easing] {
         let weather = Weather {
             storm: Some(stage),
@@ -217,25 +244,104 @@ fn a_storm_leaves_it_a_hat_once_it_has_a_head_to_wear_it() {
     }
 }
 
+/// A snowman built in an ordinary fall, with the hat a storm left it.
+fn finished() -> Life {
+    let mut life = Life::default();
+    through(&mut life, fall(1.0), 3000.0);
+    through(&mut life, storm(), 40.0);
+    through(&mut life, fall(1.0), 600.0);
+    assert_eq!(life.look(), with_hat("scarf"));
+    life
+}
+
+#[test]
+fn a_finished_one_stands_its_time_then_melts_and_the_next_waits_an_hour_or_two() {
+    for luck in [0.0, 0.5, 1.0] {
+        // From when it is finished, it stands three quarters of an hour to
+        // an hour and a half, as its chance has it, however it snows: here
+        // a heavy fall.
+        let mut life = Life::default();
+        let built = lucky(&mut life, fall(1.0), 3000.0, luck);
+        let finished = built.iter().position(|at| *at == named("scarf")).unwrap();
+        let stands = STANDS.0 + (STANDS.1 - STANDS.0) * luck;
+        assert_eq!(life.stands, stands);
+        assert_eq!(life.phase(), Phase::Finished);
+        let mut looks = built[finished..].to_vec();
+        looks.extend(lucky(&mut life, fall(1.7), 4.0 * 3600.0, luck));
+        let first = |look: Option<Look>| looks.iter().position(|at| *at == look).unwrap();
+        let took = |from: usize, to: usize| (to - from) as f64 * drift::STEP;
+        let melts = first(named("slumped"));
+        assert!(
+            (took(0, melts) - stands).abs() <= 2.0 * drift::STEP,
+            "{luck}"
+        );
+        // Then it melts in ten minutes, whatever the weather: a heavy
+        // fall mends nothing now. Slumped, tilted, a heap, a third of the
+        // time each, and gone.
+        let ended = [
+            named("scarf"),
+            named("slumped"),
+            named("tilted"),
+            named("heap"),
+            None,
+            named("mound"),
+        ];
+        assert_eq!(in_turn(&looks)[..6], ended, "{luck}");
+        let gone = melts + looks[melts..].iter().position(Option::is_none).unwrap();
+        assert!(
+            (took(melts, gone) - ENDS).abs() <= 2.0 * drift::STEP,
+            "{luck}"
+        );
+        let tilts = first(named("tilted"));
+        assert!((took(melts, tilts) - ENDS / 3.0).abs() <= 2.0 * drift::STEP);
+        // And the next is begun an hour or two later, as its chance has
+        // it, though it snows heavily all the while.
+        let rests = RESTS.0 + (RESTS.1 - RESTS.0) * luck;
+        let begun = first(named("mound"));
+        let waited = took(gone, begun);
+        assert!(
+            waited >= rests && waited <= rests + 60.0,
+            "{luck}: {waited}"
+        );
+    }
+    // In a storm, all of that is by the clock on the wall: the snow's own
+    // clock goes two and a half times as fast.
+    let mut life = finished();
+    life.stood = life.stands;
+    let looks = through(&mut life, storm(), 2.0 * ENDS * storm().speed);
+    let gone = looks.iter().position(Option::is_none).unwrap() as f64 * drift::STEP;
+    assert!(
+        (gone / storm().speed - ENDS).abs() <= 2.0 * drift::STEP,
+        "{gone}"
+    );
+    assert_eq!(life.phase(), Phase::Resting);
+    // Nothing is given a hat or built while it rests.
+    through(&mut life, storm(), 600.0);
+    assert_eq!((life.look(), life.packed, life.hat), (None, 0.0, false));
+}
+
 #[test]
 fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
-    let mut life = Life::default();
-    through(&mut life, fall(1.0), 2.0 * 3600.0);
-    through(&mut life, storm(), 40.0);
-    through(&mut life, fall(1.0), 1800.0);
-    assert_eq!(life.look(), with_hat("scarf"));
+    let mut life = finished();
     // A fall that is light for a moment does nothing: what lies is still
     // more than it melts under.
     through(&mut life, fall(0.5), 60.0);
-    through(&mut life, fall(1.0), 1200.0);
+    through(&mut life, fall(1.0), 600.0);
     assert_eq!((life.look(), life.thawed), (with_hat("scarf"), 0.0));
-    // One that stays light melts it: slumped, then its head tilting, then
-    // a heap with what it wore on it, then nothing. Once it has begun it
-    // goes on in an ordinary fall: here the snow is back half way through,
-    // and the new one is begun as soon as the old has gone.
+    // One that stays light melts it, after a few minutes: slumped, then
+    // its head tilting, then a heap with what it wore on it, then
+    // nothing. Once it has begun it goes on in an ordinary fall: here
+    // the snow is back half way through, and the new one is begun as
+    // soon as the old has gone and enough lies.
     let mut looks = through(&mut life, fall(0.5), 500.0);
-    assert!(life.thawed > 0.0 && life.lying < THAWS_BELOW);
-    looks.extend(through(&mut life, fall(1.1), 2400.0));
+    let light = looks
+        .iter()
+        .position(|at| *at != with_hat("scarf"))
+        .unwrap();
+    let minutes = light as f64 * drift::STEP / 60.0;
+    assert!((2.0..4.0).contains(&minutes), "{minutes}");
+    assert!(life.thawed > 0.0 && life.lying < THAWS_BELOW && !life.ending);
+    looks.extend(through(&mut life, fall(1.1), 900.0));
     let melted = [
         with_hat("scarf"),
         with_hat("slumped"),
@@ -248,7 +354,7 @@ fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
     ];
     assert_eq!(in_turn(&looks), melted);
     // It takes seven minutes, a third of them for each, and then there is
-    // nothing for a while.
+    // nothing for a little while.
     let first = |look: Option<Look>| looks.iter().position(|at| *at == look).unwrap();
     let took = |from: usize, to: usize| (to - from) as f64 * drift::STEP;
     let (slumped, tilted) = (first(with_hat("slumped")), first(with_hat("tilted")));
@@ -256,18 +362,15 @@ fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
     assert!((MELTS - 8.0..=MELTS + 4.0).contains(&took(slumped, gone)));
     assert!((136.0..=144.0).contains(&took(slumped, tilted)));
     assert!((136.0..=144.0).contains(&took(tilted, heap)));
-    assert!(took(gone, first(named("mound"))) > 120.0);
+    assert!(took(gone, first(named("mound"))) > 30.0);
     // The new one has no hat: that went with the old.
     assert!(!life.hat && life.thawed == 0.0);
 
-    // A fall that turns heavy while it melts mends it, once enough lies
-    // again: back the way it went, as fast, and it stands as it stood,
-    // hat and all.
-    let mut mended = Life::default();
-    through(&mut mended, fall(1.0), 2.0 * 3600.0);
-    through(&mut mended, storm(), 40.0);
-    through(&mut mended, fall(1.0), 1800.0);
-    let mut looks = through(&mut mended, fall(0.5), 400.0);
+    // A fall that turns heavy while it melts so mends it, once enough
+    // lies again: back the way it went, as fast, and it stands as it
+    // stood, hat and all.
+    let mut mended = finished();
+    let mut looks = through(&mut mended, fall(0.5), 260.0);
     assert_eq!(mended.look(), with_hat("slumped"));
     looks.extend(through(&mut mended, fall(1.7), 1200.0));
     let back = [
@@ -279,8 +382,9 @@ fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
     ];
     assert_eq!(in_turn(&looks), back);
     assert_eq!((mended.thawed, mended.packed), (0.0, SCARF));
+    assert_eq!(mended.phase(), Phase::Finished);
     // So does a storm, however far gone it is.
-    through(&mut mended, fall(0.5), 900.0);
+    through(&mut mended, fall(0.5), 720.0);
     assert_eq!(mended.look(), with_hat("heap"));
     let looks = through(&mut mended, storm(), 1500.0);
     assert_eq!(looks.last(), Some(&with_hat("scarf")));
@@ -288,7 +392,7 @@ fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
 
     // One that had no head yet goes back the way it came.
     let mut small = Life::default();
-    through(&mut small, fall(1.0), 2000.0);
+    through(&mut small, fall(1.0), 1100.0);
     assert_eq!(small.look(), named("two"));
     let looks = through(&mut small, fall(0.45), 1500.0);
     let back = [named("two"), named("ball"), named("mound"), None];
@@ -299,6 +403,65 @@ fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
     assert_eq!(in_turn(&looks), [None]);
     // And nothing melts that is not there.
     assert_eq!(small.thawed, 0.0);
+}
+
+#[test]
+fn where_it_is_in_its_time_is_said_with_what_comes_next() {
+    let mut life = Life::default();
+    assert_eq!(life.phase(), Phase::Waiting);
+    assert!(life.describe(1.0).starts_with("waiting; 0 of 2250"));
+    through(&mut life, fall(1.0), 1200.0);
+    assert_eq!(life.phase(), Phase::Building);
+    assert!(
+        life.describe(1.0).contains("; the next part in "),
+        "{}",
+        life.describe(1.0)
+    );
+    let mut life = finished();
+    let said = life.describe(1.0);
+    assert!(said.starts_with("finished; it melts in "), "{said}");
+    life.stood = life.stands;
+    through(&mut life, fall(1.0), 60.0);
+    assert_eq!(life.phase(), Phase::Ending);
+    assert!(
+        life.describe(1.0).starts_with("ending; gone in 9."),
+        "{}",
+        life.describe(1.0)
+    );
+    through(&mut life, fall(1.0), ENDS);
+    assert_eq!(life.phase(), Phase::Resting);
+    assert!(
+        life.describe(1.0)
+            .starts_with("resting; the next is begun in ")
+    );
+    let mut thawing = finished();
+    through(&mut thawing, fall(0.5), 260.0);
+    assert_eq!(thawing.phase(), Phase::Thawing);
+    for name in [
+        "waiting", "building", "finished", "thawing", "ending", "resting",
+    ] {
+        assert_eq!(Phase::named(name).map(Phase::name), Some(name));
+    }
+    assert_eq!(Phase::named("melting"), None);
+}
+
+#[test]
+fn the_next_moment_of_each_phase_can_be_found_to_be_shown() {
+    for seed in [1, 2, 7] {
+        let mut from = 0.0;
+        for phase in [
+            Phase::Building,
+            Phase::Finished,
+            Phase::Ending,
+            Phase::Resting,
+            Phase::Building,
+        ] {
+            let found = Snowman::next(seed, from, phase).unwrap();
+            assert!(found >= from);
+            assert_eq!(at(seed, found).phase(), phase, "{seed} {phase:?}");
+            from = found;
+        }
+    }
 }
 
 #[test]
@@ -364,16 +527,16 @@ fn it_goes_by_the_snow_that_lies_as_the_drift_does() {
             );
         }
     }
-    // Over two days of a seed's weather it never begins to melt but when
-    // less lies than it melts under, and whenever so little lies under
-    // one that stands, it melts (or has just melted away).
+    // Over two days of a seed's weather it never begins to melt early but
+    // when less lies than it melts under, and whenever so little lies
+    // under one that stands, it melts (or has just melted away).
     let (mut melts, mut mended) = (0, 0);
     for seed in 1..=12 {
         let mut snowman = Snowman::default();
         let mut was = Life::default();
         for step in 1..(48 * 900) {
             let life = snowman.when(seed, f64::from(step) * drift::STEP);
-            if life.thawed > 0.0 && was.thawed == 0.0 {
+            if life.thawed > 0.0 && was.thawed == 0.0 && !life.ending {
                 assert!(life.lying < THAWS_BELOW, "{seed} at {step}");
                 assert!(was.look().is_some(), "{seed} at {step}");
                 melts += 1;
@@ -397,9 +560,9 @@ fn it_goes_by_the_snow_that_lies_as_the_drift_does() {
 }
 
 #[test]
-fn through_a_season_it_stands_most_of_the_time_and_melts_now_and_then() {
-    let (mut steps, mut there, mut whole, mut finished) = (0u32, 0u32, 0u32, 0u32);
-    let (mut melts, mut hats, mut changes) = (0u32, 0u32, 0u32);
+fn through_a_season_one_stands_an_hour_or_so_and_after_a_while_another() {
+    let (mut steps, mut there, mut finished, mut resting) = (0u32, 0u32, 0u32, 0u32);
+    let (mut ends, mut early, mut hats, mut changes) = (0u32, 0u32, 0u32, 0u32);
     for seed in 1..=20 {
         let mut snowman = Snowman::default();
         let mut was = Life::default();
@@ -409,31 +572,38 @@ fn through_a_season_it_stands_most_of_the_time_and_melts_now_and_then() {
             steps += 1;
             there += u32::from(look.is_some());
             let built = look.filter(|look| look.form == Form::Whole);
-            whole += u32::from(built.is_some());
-            finished += u32::from(built.is_some_and(|look| look.wears.scarf && look.wears.hat));
-            melts += u32::from(life.thawed > 0.0 && was.thawed == 0.0);
+            finished += u32::from(built.is_some_and(|look| look.wears.scarf));
+            resting += u32::from(life.phase() == Phase::Resting);
+            ends += u32::from(life.ending && !was.ending);
+            early += u32::from(life.thawed > 0.0 && was.thawed == 0.0 && !life.ending);
             hats += u32::from(life.hat && !was.hat);
             changes += u32::from(look != was.look());
             was = life;
         }
     }
     let part = |count: u32| f64::from(count) / f64::from(steps);
-    // Something of it nearly always, all three balls for most of the
-    // time, and finished for more than two thirds of it.
-    assert!(part(there) > 0.95, "{}", part(there));
-    assert!(part(whole) > 0.8, "{}", part(whole));
-    assert!(part(finished) > 0.66, "{}", part(finished));
-    // In forty days of snow it melts a hundred times or so: once in some
-    // hours, not once in minutes and not once in a week.
+    // Something of it for most of the time, finished for a good part of
+    // it, and nothing between one and the next for a third or so.
+    assert!(part(there) > 0.5, "{}", part(there));
+    assert!(part(finished) > 0.25, "{}", part(finished));
+    assert!((0.2..0.5).contains(&part(resting)), "{}", part(resting));
+    // In forty days of snow, some five snowmen a day stand their time
+    // and melt; and a few times a day one melts early, as the fall turns
+    // light for a few minutes.
     let days = 20.0 * 2.0;
-    let a_day = f64::from(melts) / days;
-    assert!((1.5..6.0).contains(&a_day), "{a_day}");
+    let a_day = f64::from(ends) / days;
+    assert!((3.0..9.0).contains(&a_day), "{a_day}");
+    let a_day = f64::from(early) / days;
+    assert!((2.0..12.0).contains(&a_day), "{a_day}");
     // Nearly every one got its hat.
-    assert!(hats >= melts / 2 && hats <= melts + 20, "{hats} {melts}");
+    assert!(
+        hats >= ends / 2 && hats <= ends + early + 20,
+        "{hats} {ends}"
+    );
     // And its picture is made again some dozens of times a day: it
     // stands still.
     let a_day = f64::from(changes) / days;
-    assert!((10.0..80.0).contains(&a_day), "{a_day}");
+    assert!((20.0..200.0).contains(&a_day), "{a_day}");
 }
 
 #[test]
@@ -455,7 +625,7 @@ fn a_small_one_is_never_all_under_the_snow_before_it() {
     }
     // A mound and a heap are low, and the snow before them is too; the
     // others are in a storm's bank as deep as any is.
-    assert_eq!(Form::Mound.wades(), 1);
+    assert!(Form::Mound.wades() < WADES);
     assert!(Form::Heap.wades() < WADES);
     for form in [Form::Ball, Form::Two, Form::Whole, Form::Slumped] {
         assert!(form.wades() >= WADES, "{form:?}");
@@ -484,70 +654,95 @@ fn a_look_is_named_as_a_step_names_it() {
 }
 
 /// A corner of a window of 1300 by 800 points on a display of scale 2,
-/// its strip so many pixels high.
-fn corner(room: f32) -> Corner {
+/// nothing to keep clear of left of `clear`.
+fn corner(clear: f32) -> Corner {
     Corner {
         viewport: (2600, 1600),
         scale: 2.0,
         right: 2566.0,
-        room,
+        clear,
     }
 }
 
 #[test]
 fn it_has_its_place_whole_or_it_has_none() {
-    // In a strip just high enough: on the bank's own pixels, its right
-    // side a little in from where the windows end, and no higher than
-    // the bottom edge.
-    let place = corner(61.0).place().unwrap();
-    assert_eq!((place.pixel, place.foot), (4, 1600.0));
-    assert_eq!(place.left, 2552.0 - 17.0 * 4.0);
-    assert_eq!(place.bounds(), ((2484.0, 1540.0), (2552.0, 1600.0)));
-    // A pixel of the screen lower, and it is not there: never smaller,
-    // never cut off.
-    let low = corner(60.0).place();
-    let Err(NoRoom::Low { room, needs }) = low else {
-        panic!("{low:?}");
-    };
-    assert_eq!((room, needs), (30.0, 30.5));
-    assert!(corner(0.0).place().is_err() && corner(-5.0).place().is_err());
-    // In a higher strip it is in the same place, on the bottom edge: it
-    // does not move.
-    for room in [64.0, 65.0, 73.0, 112.0, 5000.0] {
-        assert_eq!(corner(room).place(), Ok(place), "{room}");
-    }
-    // It stands a pixel deep in an ordinary fall's snow, and deeper in a
-    // storm's bank: to the middle of its bottom ball, and no deeper.
-    let wades = [0.0, 0.9, 2.0, 4.0, 4.1, 8.0, 8.5, 15.0, 24.0, f32::NAN];
-    let wades = wades.map(|bank| place.wades(bank));
-    assert_eq!(wades, [1, 1, 1, 1, 2, 2, 3, 3, 3, 1]);
-    // A window too narrow for it has none.
+    // In a window of ordinary size: on the bank's own pixels and of their
+    // size, its right side a little in from where the windows end, on the
+    // bottom edge, a hundred and sixty points high.
+    let place = corner(0.0).place().unwrap();
+    assert_eq!((place.pixel, place.grid, place.foot), (4, 4, 1600.0));
+    assert_eq!(place.bounds(), ((2320.0, 1284.0), (2552.0, 1600.0)));
+    assert_eq!(place.columns(), WIDTH);
+    // Kept clear of what is to its left, it is smaller, and on the bank's
+    // pixels still; and where it cannot be, it is not there at all.
+    let kept = corner(2400.0).place().unwrap();
+    assert_eq!((kept.pixel, kept.left), (2, 2436.0));
+    assert_eq!(kept.columns(), WIDTH.div_ceil(2));
+    assert_eq!(corner(2500.0).place(), Err(NoRoom::Narrow));
     let narrow = Corner {
-        viewport: (70, 1600),
-        ..corner(80.0)
+        viewport: (60, 1600),
+        ..corner(0.0)
     };
     assert_eq!(narrow.place(), Err(NoRoom::Narrow));
-    // Its pixels are the bank's at any scale: whole ones of the screen,
-    // counted from the window's left edge and its bottom.
-    for (scale, pixel) in [(1.0, 2), (1.25, 3), (1.5, 3), (2.0, 4), (3.0, 6)] {
+    // Never more than three tenths of the window high: smaller in a low
+    // window, and none in one too low for pixels of the screen's own.
+    for (high, pixel) in [(1000, Some(3)), (600, Some(2)), (500, Some(1)), (260, None)] {
+        let low = Corner {
+            viewport: (2600, high),
+            ..corner(0.0)
+        };
+        let place = low.place();
+        assert_eq!(place.map(|place| place.pixel).ok(), pixel, "{high}");
+        if let Ok(place) = place {
+            let ((_, top), (_, bottom)) = place.bounds();
+            assert!(bottom - top <= high as f32 * 0.3);
+        }
+    }
+    let low = Corner {
+        viewport: (2600, 260),
+        ..corner(0.0)
+    };
+    let Err(NoRoom::Low { room, needs }) = low.place() else {
+        panic!();
+    };
+    assert_eq!(room, 130.0);
+    assert!((needs - 131.7).abs() < 0.1, "{needs}");
+    // It stands a pixel deep in an ordinary fall's snow, and deeper in a
+    // storm's bank: as deep as the bank, to the middle of its bottom ball
+    // and no deeper; a mound less deep, so as not to be under it.
+    let wades = [0.0, 0.9, 2.0, 4.1, 15.0, 24.0, f32::NAN];
+    let wades = wades.map(|bank| place.wades(bank, Form::Whole));
+    assert_eq!(wades, [1, 1, 2, 5, 15, WADES, 1]);
+    assert_eq!(place.wades(24.0, Form::Mound), Form::Mound.wades());
+    assert_eq!(kept.wades(24.0, Form::Mound), Form::Mound.wades() / 2);
+    // Its pixels are the bank's at any scale, or smaller where the window
+    // is low: whole ones of the screen, counted from the window's left
+    // edge and its bottom.
+    for (scale, grid, pixel) in [
+        (1.0, 2, 2),
+        (1.25, 3, 3),
+        (1.5, 3, 3),
+        (2.0, 4, 3),
+        (3.0, 6, 3),
+    ] {
         for right in [401.0, 777.5, 1290.0] {
             let corner = Corner {
                 viewport: (1301, 807),
                 scale,
                 right,
-                room: 140.0,
+                clear: 0.0,
             };
             let place = corner.place().unwrap();
-            assert_eq!(place.pixel, pixel);
-            assert_eq!(place.left % pixel as f32, 0.0);
+            assert_eq!((place.grid, place.pixel), (grid, pixel), "{scale}");
+            assert_eq!(place.left % grid as f32, 0.0);
             let ((left, top), (right_side, bottom)) = place.bounds();
             assert_eq!((left, bottom), (place.left, 807.0));
             assert_eq!(807.0 - top, (HEIGHT as u32 * pixel) as f32);
             // (Six points in from where the windows end, and less than a
-            // pixel of its own more.)
+            // pixel of the bank's more.)
             let inset = right - right_side;
             let least = (6.0 * scale).round();
-            assert!(inset >= least && inset < least + pixel as f32, "{inset}");
+            assert!(inset >= least && inset < least + grid as f32, "{inset}");
         }
     }
 }

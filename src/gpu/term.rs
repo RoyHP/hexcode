@@ -205,7 +205,7 @@ pub(super) fn quad_pipeline(
     gpu: &Gpu,
     label: &str,
     shader: &wgpu::ShaderModule,
-    layout: &wgpu::BindGroupLayout,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
     buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
     format: wgpu::TextureFormat,
     blend: Option<wgpu::BlendState>,
@@ -214,7 +214,7 @@ pub(super) fn quad_pipeline(
         .device
         .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
-            bind_group_layouts: &[Some(layout)],
+            bind_group_layouts: layouts,
             immediate_size: 0,
         });
     gpu.device
@@ -278,7 +278,7 @@ impl TermRenderer {
             gpu,
             "term",
             &shader,
-            &layout,
+            &[Some(&layout)],
             &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Instance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -296,7 +296,7 @@ impl TermRenderer {
             gpu,
             "mip",
             &mip_shader,
-            &mip_layout,
+            &[Some(&mip_layout)],
             &[],
             TEXTURE_FORMAT,
             None,

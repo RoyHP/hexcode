@@ -36,23 +36,29 @@ struct Tile {
     crop: vec2<f32>,
 };
 
-@group(0) @binding(0) var<uniform> tile: Tile;
-@group(0) @binding(1) var content_tex: texture_2d<f32>;
-@group(0) @binding(2) var content_sampler: sampler;
+// Every tile of a frame, in the order drawn: a run of tiles showing the
+// same picture is drawn at once, each instance being one of them.
+@group(0) @binding(0) var<storage, read> tiles: array<Tile>;
+@group(1) @binding(0) var content_tex: texture_2d<f32>;
+@group(1) @binding(1) var content_sampler: sampler;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
     // Pixel position relative to the content rect's centre.
     @location(0) local: vec2<f32>,
+    // Which tile this is.
+    @location(1) @interpolate(flat) index: u32,
 };
 
 @vertex
-fn vs(@builtin(vertex_index) vertex: u32) -> VsOut {
+fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> VsOut {
+    let tile = tiles[index];
     let corner = vec2<f32>(f32(vertex & 1u), f32((vertex >> 1u) & 1u));
     let p = (corner - vec2<f32>(0.5)) * tile.quad;
     var out: VsOut;
     out.position = tile.mvp * vec4<f32>(p, 0.0, 1.0);
     out.local = p;
+    out.index = index;
     return out;
 }
 
@@ -128,6 +134,7 @@ fn arc(at: vec2<f32>, sc: vec2<f32>, ra: f32, rb: f32) -> f32 {
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
+    let tile = tiles[in.index];
     let half = tile.content * 0.5;
     let d = rounded_box(in.local, half, tile.radius);
     let aa = max(fwidth(d), 0.0001);
