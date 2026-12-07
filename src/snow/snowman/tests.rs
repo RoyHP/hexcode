@@ -697,17 +697,17 @@ fn corner(clear: f32) -> Corner {
 #[test]
 fn it_has_its_place_whole_or_it_has_none() {
     // In a window of ordinary size: on the bank's own pixels, its own
-    // three of their four, its right side a little in from where the
-    // windows end, on the bottom edge, a hundred and eighteen points high.
+    // two of their four, its right side a little in from where the
+    // windows end, on the bottom edge, seventy-nine points high.
     let place = corner(0.0).place().unwrap();
-    assert_eq!((place.pixel, place.grid, place.foot), (3, 4, 1600.0));
-    assert_eq!(place.bounds(), ((2380.0, 1363.0), (2554.0, 1600.0)));
-    assert_eq!(place.columns(), (WIDTH * 3).div_ceil(4));
+    assert_eq!((place.pixel, place.grid, place.foot), (2, 4, 1600.0));
+    assert_eq!(place.bounds(), ((2436.0, 1442.0), (2552.0, 1600.0)));
+    assert_eq!(place.columns(), WIDTH.div_ceil(2));
     // Kept clear of what is to its left, it is smaller, and on the bank's
     // pixels still; and where it cannot be, it is not there at all.
-    let kept = corner(2400.0).place().unwrap();
-    assert_eq!((kept.pixel, kept.left), (2, 2436.0));
-    assert_eq!(kept.columns(), WIDTH.div_ceil(2));
+    let kept = corner(2440.0).place().unwrap();
+    assert_eq!((kept.pixel, kept.left), (1, 2496.0));
+    assert_eq!(kept.columns(), WIDTH.div_ceil(4));
     assert_eq!(corner(2500.0).place(), Err(NoRoom::Narrow));
     let narrow = Corner {
         viewport: (60, 1600),
@@ -716,7 +716,7 @@ fn it_has_its_place_whole_or_it_has_none() {
     assert_eq!(narrow.place(), Err(NoRoom::Narrow));
     // Never more than three tenths of the window high: smaller in a low
     // window, and none in one too low for pixels of the screen's own.
-    for (high, pixel) in [(1000, Some(3)), (600, Some(2)), (500, Some(1)), (260, None)] {
+    for (high, pixel) in [(1000, Some(2)), (600, Some(2)), (500, Some(1)), (260, None)] {
         let low = Corner {
             viewport: (2600, high),
             ..corner(0.0)
@@ -743,16 +743,16 @@ fn it_has_its_place_whole_or_it_has_none() {
     let wades = [0.0, 0.9, 2.0, 4.1, 15.0, 24.0, f32::NAN];
     let wades = wades.map(|bank| place.wades(bank, Form::Whole));
     assert_eq!(wades, [1, 1, 2, 5, 15, WADES, 1]);
-    assert_eq!(place.wades(24.0, Form::Mound), Form::Mound.wades() * 3 / 4);
-    assert_eq!(kept.wades(24.0, Form::Mound), Form::Mound.wades() / 2);
-    // Its pixels are seven tenths of the bank's at any scale, made whole,
+    assert_eq!(place.wades(24.0, Form::Mound), Form::Mound.wades() / 2);
+    assert_eq!(kept.wades(24.0, Form::Mound), Form::Mound.wades() / 4);
+    // Its pixels are half the bank's at any scale, made whole,
     // or smaller where the window is low: whole ones of the screen,
     // counted from the window's left edge and its bottom.
     for (scale, grid, pixel) in [
         (1.0, 2, 1),
         (1.25, 3, 2),
         (1.5, 3, 2),
-        (2.0, 4, 3),
+        (2.0, 4, 2),
         (3.0, 6, 3),
     ] {
         for right in [401.0, 777.5, 1290.0] {

@@ -39,7 +39,7 @@
 //! (where the layer is so deep there), and in a storm's bank it is snowed
 //! in to the middle of its bottom ball.
 //! The plow, and whoever crosses the bottom, goes by in front of it. It
-//! is some seventy points high, and stands up out of the strip under the
+//! is seventy-nine points high, and stands up out of the strip under the
 //! sessions' windows in front of the corner of the window there; where
 //! something else of the window is in its place, it is not drawn.
 
@@ -752,16 +752,17 @@ const INSET: f32 = 6.0;
 pub const WADES: usize = 16;
 /// How much of the window's height it may be at the most.
 const TALLEST: f32 = 0.3;
-/// How large its pixels are at the most, against the snow's: seven
-/// tenths, made whole pixels of the screen (three of the snow's four on a
-/// screen of twice the points, a hundred and eighteen points high), so it
-/// is the same drawing, only smaller, and as sharp.
-const SIZE: f32 = 0.7;
+/// How large its pixels are at the most, against the snow's: half,
+/// made whole pixels of the screen (two of the snow's four on a screen of
+/// twice the points, so a point each and seventy-nine points high, as on
+/// a screen of one), so it is the same drawing, only smaller, and as
+/// sharp.
+const SIZE: f32 = 0.5;
 
 impl Corner {
     /// Where it stands in this corner: on the bottom edge, its right side
     /// a little in from where the windows end, in front of the corner of
-    /// the window there. Its pixels are seven tenths of the snow's (`SIZE`), or smaller in a window
+    /// the window there. Its pixels are half the snow's (`SIZE`), or smaller in a window
     /// that is low (it is never more than `TALLEST` of the window's
     /// height) or narrow (it keeps clear of the stack and the tags); and
     /// where even pixels of the screen's own size are too large, it has no

@@ -515,9 +515,9 @@ mod tests {
                     // more for what is around them.
                     let tag = windows[1].0.0 + 6.0 * scale + 13.0 * label;
                     assert!(from.0 >= tag, "{what}");
-                    // A hundred and eighteen points high where there is
-                    // room: seven tenths of the bank's pixels, made whole.
-                    big += usize::from(place.pixel as f32 == (grid * 0.7).round());
+                    // Seventy-nine points high where there is room: half
+                    // the bank's pixels, made whole.
+                    big += usize::from(place.pixel as f32 == (grid * 0.5).round());
                 }
             }
         }
