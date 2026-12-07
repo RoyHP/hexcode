@@ -7,12 +7,13 @@
 //! the slow work (asking other machines for their directories, reading
 //! the past conversations of a folder).
 //!
-//! With the Conversation row at "pick one", the chosen folder's past
-//! conversations are listed under that row, to resume one of them with
-//! the options above and below it. The list belongs to a folder only once
-//! the folder is settled (taken from a tile, dropped, pasted, or left
-//! behind in the field): while it is still being typed nothing is read,
-//! since on another machine every reading is a fresh connection.
+//! Under the directory the folder's past conversations are listed, always,
+//! after a row that starts a new one: that row is marked to begin with,
+//! so Enter starts a new conversation unless another row is marked. The
+//! list follows the folder: one taken from a tile, dropped or pasted is
+//! listed at once, and one being typed once the typing pauses (for a
+//! moment on this Mac, for longer on another machine, where every reading
+//! is a fresh connection), so that no key waits on it.
 
 use std::{
     fs,
@@ -83,16 +84,19 @@ pub(crate) const EFFORTS: &[&str] = &["default", "low", "medium", "high", "xhigh
 pub(crate) const AUTOCOMPACTS: &[&str] = &[
     "default", "auto", "100k", "150k", "200k", "300k", "400k", "500k", "600k", "800k",
 ];
-const CONVERSATIONS: &[&str] = &["new", "continue last", "pick one"];
-/// The Conversation row's value that lists the folder's past ones.
-const PICK: usize = 2;
-/// How many past conversations are shown at once, and the rows the list
-/// takes in all, whatever it says: those, and one under them for what is
-/// typed to narrow it down and how many more there are. (The panel is
-/// centred, and one that changed height with every answer would move
-/// under the pointer.)
-const PAST_SHOWN: usize = 5;
-const PAST_ROWS: usize = PAST_SHOWN + 1;
+/// How many past conversations are shown at once: as many as the window
+/// has room for, but never fewer than these nor more. The list takes as
+/// many rows whatever it says (the panel is centred, and one that changed
+/// height with every answer would move under the pointer).
+const PAST_LEAST: usize = 3;
+const PAST_MOST: usize = 8;
+/// How long typing in the directory field has to pause before the folder
+/// typed is listed: on this Mac, where reading it is quick, and on
+/// another machine, where it is a fresh connection each time.
+const PAUSE_HERE: Duration = Duration::from_millis(250);
+const PAUSE_THERE: Duration = Duration::from_millis(700);
+/// Two clicks on one row of the list this close together start it.
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// Something in the panel that can take focus or be clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,9 +120,12 @@ pub enum Item {
     RemoteControl,
     SkipPermissions,
     Worktree,
-    Conversation,
-    /// A past conversation in the list under the Conversation row, counted
-    /// from the top of the list as it is filtered (not from what is shown).
+    /// The first row of the list of conversations: a new one.
+    New,
+    /// The second: the folder's last conversation, taken up again.
+    Last,
+    /// A past conversation in the list, counted from the top of the list
+    /// as it is filtered (not from what is shown).
     Past(usize),
     Mode,
     Model,
@@ -135,7 +142,6 @@ pub struct Choices {
     pub remote_control: bool,
     pub skip_permissions: bool,
     pub worktree: bool,
-    pub conversation: usize,
     pub mode: usize,
     pub model: usize,
     pub effort: usize,
@@ -151,7 +157,6 @@ impl Default for Choices {
             remote_control: false,
             skip_permissions: false,
             worktree: false,
-            conversation: 0,
             mode: 0,
             model: 0,
             effort: 0,
@@ -162,22 +167,15 @@ impl Default for Choices {
 
 impl Choices {
     /// Arguments for a session started without the panel (at launch, or
-    /// with Cmd+Shift+N): the remembered options, minus the two that are a
-    /// decision about one particular session.
+    /// with Cmd+Shift+N): the remembered options, less a new worktree,
+    /// which is a decision about one particular session. Such a session
+    /// is always a new conversation.
     pub fn quick_args(&self) -> Vec<String> {
         Self {
             worktree: false,
-            conversation: 0,
             ..self.clone()
         }
         .args()
-    }
-
-    /// Whether a start may go instead to a session that has the folder's
-    /// last conversation open: "continue last", and no new worktree asked
-    /// for (that is a session of its own, whatever is open).
-    pub fn joins_last(&self) -> bool {
-        self.conversation == 1 && !self.worktree
     }
 
     /// What the rows shared with the session-options panel say, as the
@@ -195,16 +193,21 @@ impl Choices {
         }
     }
 
-    /// Extra arguments for `claude`.
+    /// Extra arguments for `claude`, for a new conversation.
     pub fn args(&self) -> Vec<String> {
+        self.args_for(false)
+    }
+
+    /// The same, or (`last`) for taking up the folder's last conversation.
+    /// (A past conversation picked from the list is not a choice of these:
+    /// it goes with the one picked, as `--resume` and its id.)
+    fn args_for(&self, last: bool) -> Vec<String> {
         let picks = self.picks();
         let mut args = picks.leading();
         if self.worktree {
             args.push("--worktree".to_owned());
         }
-        // Which conversation is picked is not a choice of these: it goes
-        // with the one picked, as `--resume` and its id.
-        if self.conversation == 1 {
+        if last {
             args.push("--continue".to_owned());
         }
         args.extend(picks.trailing());
@@ -243,9 +246,10 @@ impl Choices {
                 .get("skip_permissions")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            // (Which conversation to open is no choice of these: a file
+            // from a version that had a row for it may still say, and is
+            // not listened to.)
             worktree: flag("worktree", defaults.worktree),
-            // Which conversation to open is a per-launch choice.
-            conversation: 0,
             mode: pick("mode", MODES),
             model: pick("model", MODELS),
             effort: pick("effort", EFFORTS),
@@ -594,10 +598,10 @@ enum Listed {
     Ready(Vec<Conversation>),
 }
 
-/// What the list under the Conversation row says.
+/// What the list of conversations says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown<'a> {
-    /// The folder is still being typed.
+    /// The folder is still being typed: nothing is said of it yet.
     Typing,
     /// There is no folder to list: why.
     Missing(&'a str),
@@ -606,53 +610,59 @@ enum Shown<'a> {
     Ready(&'a [Conversation]),
 }
 
-/// What Start does in "pick one" (see [`Launcher::past_plan`]).
-enum Plan {
-    /// Resume the conversation picked, of this folder.
-    Resume(PastKey, Conversation),
-    /// Start a new session: the folder is known to have none.
+/// Which row of the list of conversations is marked: what Start does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum Mark {
+    /// A new conversation: the first row, marked to begin with.
+    #[default]
     New,
-    /// Another machine's folder has none: say so first.
-    Confirm(PastKey),
-    /// Start nothing: show this folder's conversations (on this machine)
-    /// to pick from, asking for them if need be.
+    /// The folder's last conversation, with `--continue`.
+    Last,
+    /// A past conversation, with the folder it was picked in: the
+    /// conversation itself, never its place in a list, so that a list that
+    /// changes cannot turn it into another.
+    Past(PastKey, Conversation),
+}
+
+/// What Start does (see [`Launcher::plan`]).
+enum Plan {
+    /// Resume the conversation marked, of this folder.
+    Resume(PastKey, Conversation),
+    /// Take up the folder's last conversation.
+    Last,
+    /// Start nothing: the conversation marked is not one of the folder
+    /// Start would go to, or cannot be seen. Show that folder's
+    /// conversations (on this machine) instead, asking for them if need be.
     Show(usize, String),
-    /// As any other start would (which may be to say why it cannot).
-    Other,
+    /// A new conversation, as any other start would (which may be to say
+    /// why it cannot).
+    New,
 }
 
 /// What Start says when it shows a list rather than start anything.
-const PICK_NOTE: &str = "Pick a conversation below to resume, or set Conversation to \"new\"";
+const SHOW_NOTE: &str = "These are the folder's conversations now: Enter starts the one marked";
 
-/// What is said when another machine's folder has no conversations.
-fn none_there(key: &PastKey) -> String {
-    let name = key.machine.as_ref().map_or("this Mac", |m| m.name.as_str());
-    format!(
-        "None found in {} on {name}: Enter again starts a new one",
-        key.dir
-    )
-}
-
-/// The list of a folder's past conversations, and what has been picked
-/// from it.
+/// The list of a folder's past conversations, and which of its rows is
+/// marked.
 #[derive(Default)]
 struct Past {
     /// The directory field as it was when the folder was last settled:
     /// on which machine, and what it said. Text in the field that is not
-    /// this, with the focus there, is a folder still being typed.
+    /// this is a folder still being typed.
     settled: Option<(usize, String)>,
+    /// When the field last changed while it was not settled: the folder is
+    /// settled once typing has paused (see [`Launcher::tick`]).
+    edited_at: Option<Instant>,
     /// What that came to: the folder listed, or why there is none.
     key: Option<Result<PastKey, String>>,
     /// The lists read so far, kept while the panel is open: going back to
     /// a folder does not ask again.
     known: Vec<(PastKey, Listed)>,
-    /// The lists asked for and not answered yet: one question at a time
-    /// for each folder.
+    /// The lists asked for and not answered yet: at most one of this
+    /// Mac's and one of another machine's at a time.
     asking: Vec<PastRequest>,
-    /// The conversation picked, with the folder it was picked in: the
-    /// conversation itself, never its place in a list, so that a list that
-    /// changes cannot turn it into another.
-    pick: Option<(PastKey, Conversation)>,
+    /// The row marked.
+    mark: Mark,
     /// What is typed to narrow the list down.
     filter: String,
     /// The first row of the list shown.
@@ -667,17 +677,15 @@ struct Past {
     /// workspace last said; and the time to say how long ago against.
     open: Vec<(Option<Machine>, String)>,
     now: u64,
-    /// How tall the panel was at the last frame, and when turning the
-    /// Conversation row last changed that: a click just after was aimed
-    /// at what was under the pointer before.
-    height: u16,
-    resized_at: Option<Instant>,
-    /// Another machine's folder said to have no conversations, for which
-    /// the next Start begins a new one.
-    confirmed: Option<PastKey>,
-    /// Something was typed to narrow the list down since the focus last
-    /// came to it (or to the row above it).
-    typed_here: bool,
+    /// How many rows of cells the window has room for, the panel at its
+    /// full size: the list takes what the rest leaves (none known: the
+    /// least).
+    room: u16,
+    /// The row last clicked, and when: a second click on it soon after
+    /// starts it.
+    clicked: Option<(String, Instant)>,
+    /// When Start last showed a list rather than start anything.
+    showed_at: Option<Instant>,
 }
 
 /// What is known about a machine's directories.
@@ -744,7 +752,7 @@ pub struct Launcher {
     form: Option<Form>,
     /// The folders marked as favorites, on whichever machine.
     favorites: Vec<Favorite>,
-    /// The chosen folder's past conversations, with "pick one".
+    /// The chosen folder's past conversations.
     past: Past,
     hits: Vec<Hit>,
     pads: Vec<Hit>,
@@ -1069,7 +1077,7 @@ impl Launcher {
         let dir = dir.unwrap_or_else(|| "~".to_owned());
         let mut known = vec![Known::Ready(local)];
         known.extend(machines.iter().map(|_| Known::NotAsked));
-        Self {
+        let mut panel = Self {
             machines,
             machine: 0,
             known,
@@ -1090,7 +1098,10 @@ impl Launcher {
             past: Past::default(),
             hits: Vec::new(),
             pads: Vec::new(),
-        }
+        };
+        // The folder offered is listed straight away.
+        panel.settle();
+        panel
     }
 
     /// The path being typed, as the folder so far (with its slash) and
@@ -1459,7 +1470,7 @@ impl Launcher {
                 self.refresh();
                 // A search may come to another folder now there is
                 // something of the machine's to search.
-                if !self.typing_folder() {
+                if !self.unsettled() {
                     self.settle();
                 }
             }
@@ -1468,7 +1479,6 @@ impl Launcher {
 
     fn cycle(&mut self, item: Item, forward: bool) {
         let (value, count) = match item {
-            Item::Conversation => (&mut self.choices.conversation, CONVERSATIONS.len()),
             Item::Mode => (&mut self.choices.mode, MODES.len()),
             Item::Model => (&mut self.choices.model, MODELS.len()),
             Item::Effort => (&mut self.choices.effort, EFFORTS.len()),
@@ -1480,28 +1490,6 @@ impl Launcher {
         } else {
             *value + count - 1
         } % count;
-        if item == Item::Conversation {
-            self.conversation_changed();
-        }
-    }
-
-    /// The Conversation row was turned to another value. Turned to "pick
-    /// one", the folder's list is shown (and a list that could not be read
-    /// before is asked for again).
-    fn conversation_changed(&mut self) {
-        // To or from "pick one" the panel changes height, and being
-        // centred, everything moves under the pointer.
-        if self.past.height != 0 && self.rows() != self.past.height {
-            self.past.resized_at = Some(Instant::now());
-        }
-        if self.picking() {
-            self.past
-                .known
-                .retain(|(_, listed)| !matches!(listed, Listed::Failed(_)));
-            self.settle();
-            self.past.shown_at = Some(Instant::now());
-        }
-        self.fix_focus();
     }
 
     fn save_form(&mut self) -> Action {
@@ -1596,8 +1584,8 @@ impl Launcher {
                 }
                 return Action::None;
             }
-            Item::Past(row) => {
-                self.pick(row);
+            Item::New | Item::Last | Item::Past(_) => {
+                self.mark_row(item);
                 return Action::None;
             }
             Item::Favorite(i) => return self.take_favorite(i),
@@ -1629,9 +1617,7 @@ impl Launcher {
             // worktree is no part of that.
             Item::Worktree if self.resuming() => {}
             Item::Worktree => self.choices.worktree ^= true,
-            Item::Conversation | Item::Mode | Item::Model | Item::Effort | Item::Autocompact => {
-                self.cycle(item, true)
-            }
+            Item::Mode | Item::Model | Item::Effort | Item::Autocompact => self.cycle(item, true),
             _ => {}
         }
         Action::None
@@ -1695,12 +1681,17 @@ impl Launcher {
 
     fn start(&mut self, shell: bool) -> Action {
         // ("Open a shell" has nothing to do with conversations.)
-        if !shell && self.picking() {
-            match self.past_plan() {
+        let mut last = false;
+        if !shell {
+            // What is started is what is marked from now on: the button
+            // pressed with the focus on another row of the list starts that
+            // row, and the workspace goes by the mark.
+            self.past.mark = self.chosen();
+            match self.plan() {
                 Plan::Resume(key, found) => return self.resume(&key, &found),
-                Plan::Confirm(key) => return self.confirm_new(key),
                 Plan::Show(machine, dir) => return self.show_past(machine, dir),
-                Plan::New | Plan::Other => {}
+                Plan::Last => last = true,
+                Plan::New => {}
             }
         }
         // A favorite on another machine is started there: the one the
@@ -1754,7 +1745,7 @@ impl Launcher {
                 args: if shell {
                     Vec::new()
                 } else {
-                    self.choices.args()
+                    self.choices.args_for(last)
                 },
                 shell,
             });
@@ -1770,7 +1761,7 @@ impl Launcher {
         } else {
             Launch::Claude {
                 cwd: Some(path),
-                args: self.choices.args(),
+                args: self.choices.args_for(last),
             }
         })
     }
@@ -1859,7 +1850,6 @@ impl Launcher {
         if self.filtering() {
             let clean: String = text.chars().filter(|c| !c.is_control()).collect();
             if !clean.is_empty() {
-                self.past.typed_here = true;
                 self.edit_filter(|filter| filter.push_str(&clean));
             }
             return;
@@ -1894,7 +1884,9 @@ impl Launcher {
 
     /// Text from an input method.
     pub fn text(&mut self, text: &str) {
+        let before = (self.machine, self.dir.clone());
         self.typed(text);
+        self.edited(before);
     }
 
     /// Text from the clipboard: a folder pasted into the field is a
@@ -1944,28 +1936,37 @@ impl Launcher {
         if input.action == KeyAction::Release {
             return Action::None;
         }
+        // A held Enter starts one thing, not one and then another; and an
+        // Enter just after another showed a list instead of starting
+        // anything was aimed at what was there before.
+        let hasty = self
+            .past
+            .showed_at
+            .is_some_and(|at| at.elapsed() < CLICK_GUARD);
+        if matches!(input.key, Key::Enter | Key::NumpadEnter)
+            && (input.action == KeyAction::Repeat || hasty)
+        {
+            return Action::None;
+        }
+        let before = (self.machine, self.dir.clone());
         let (in_field, in_list) = (self.focus == Item::Dir, self.in_list());
         let action = match self.past_key(input) {
             Some(action) => action,
             None => self.other_key(input),
         };
+        // Tab takes the list in one step, however long it is: come to it
+        // from below, it lands on the row marked.
+        if input.key == Key::Tab && !in_list && self.in_list() {
+            self.enter_list();
+        }
         self.left_field(in_field);
-        self.came_to_list(in_list);
+        self.edited(before);
         action
     }
 
-    /// Whether the focus is in the list of past conversations or on the
-    /// row above it.
+    /// Whether the focus is on a row of the list of conversations.
     fn in_list(&self) -> bool {
-        matches!(self.focus, Item::Past(_) | Item::Conversation)
-    }
-
-    /// The focus has just moved, from inside the list if `was`: come to it
-    /// from elsewhere, nothing has been typed there yet.
-    fn came_to_list(&mut self, was: bool) {
-        if !was && self.in_list() {
-            self.past.typed_here = false;
-        }
+        matches!(self.focus, Item::New | Item::Last | Item::Past(_))
     }
 
     /// The focus has just moved, from the field if `in_field`: the folder
@@ -1976,12 +1977,21 @@ impl Launcher {
         }
     }
 
+    /// An input has been handled that the field was `before`: if it
+    /// changed and is not settled, the pause before it is listed begins
+    /// again.
+    fn edited(&mut self, before: (usize, String)) {
+        if (before.0 != self.machine || before.1 != self.dir) && self.unsettled() {
+            self.past.edited_at = Some(Instant::now());
+        }
+    }
+
     fn other_key(&mut self, input: &KeyInput) -> Action {
         let ctrl = input.mods.contains(Mods::CTRL);
         let shift = input.mods.contains(Mods::SHIFT);
         let cycles = matches!(
             self.focus,
-            Item::Conversation | Item::Mode | Item::Model | Item::Effort | Item::Autocompact
+            Item::Mode | Item::Model | Item::Effort | Item::Autocompact
         );
         let in_field = matches!(self.focus, Item::Dir | Item::FormName | Item::FormHost);
         match input.key {
@@ -2084,14 +2094,7 @@ impl Launcher {
     }
 
     pub fn click(&mut self, col: u16, row: u16) -> Action {
-        if self
-            .past
-            .resized_at
-            .is_some_and(|at| at.elapsed() < CLICK_GUARD)
-        {
-            return Action::None;
-        }
-        let (in_field, in_list) = (self.focus == Item::Dir, self.in_list());
+        let in_field = self.focus == Item::Dir;
         let action = match self.item_at(col, row) {
             Some(item @ (Item::Dir | Item::FormName | Item::FormHost)) => {
                 self.focus = item;
@@ -2118,17 +2121,35 @@ impl Launcher {
                     .find(|(row, _)| *row == drawn)
                     .map(|(_, id)| id.clone());
                 let row = id.and_then(|id| self.filtered().iter().position(|found| found.id == id));
-                if let Some(row) = row {
-                    self.pick(row);
+                match row {
+                    Some(row) => self.clicked_row(Item::Past(row)),
+                    None => Action::None,
                 }
-                Action::None
             }
+            Some(item @ (Item::New | Item::Last)) => self.clicked_row(item),
             Some(item) => self.activate(item),
             None => Action::None,
         };
         self.left_field(in_field);
-        self.came_to_list(in_list);
         action
+    }
+
+    /// A row of the list clicked: it is marked, and clicked twice, started.
+    fn clicked_row(&mut self, item: Item) -> Action {
+        self.mark_row(item);
+        let Some(what) = self.row_name(item) else {
+            return Action::None;
+        };
+        let twice = self
+            .past
+            .clicked
+            .take()
+            .is_some_and(|(before, at)| before == what && at.elapsed() < DOUBLE_CLICK);
+        if twice {
+            return self.start(false);
+        }
+        self.past.clicked = Some((what, Instant::now()));
+        Action::None
     }
 
     /// Returns true if the highlighted item changed.
@@ -2141,16 +2162,19 @@ impl Launcher {
 
     /// Height of the panel in cells.
     pub fn rows(&self) -> u16 {
-        self.build().0.rows.len() as u16
+        // (The list takes the room the rest leaves: laid out once with
+        // the least, the rest is known.)
+        let least = self.build_with(PAST_LEAST).0.rows.len();
+        (least + self.past_room_after(least) - PAST_LEAST) as u16
     }
 
     /// Lay the panel out as terminal cells.
     pub fn frame(&mut self) -> Frame {
-        let (canvas, cursor) = self.build();
+        let room = self.past_room();
+        let (canvas, cursor) = self.build_with(room);
         self.hits = canvas.hits;
         self.pads = canvas.pads;
-        self.past.drawn = self.shown_ids();
-        self.past.height = canvas.rows.len() as u16;
+        self.past.drawn = self.shown_ids(room);
         Frame {
             rows: canvas.rows.len() as u16,
             full: true,
@@ -2261,7 +2285,8 @@ impl Launcher {
         c.hit(x..x + width, item);
     }
 
-    fn build(&self) -> (Canvas, Option<Cursor>) {
+    /// The panel, with room in its list for so many past conversations.
+    fn build_with(&self, room: usize) -> (Canvas, Option<Cursor>) {
         let mut c = Canvas::new(COLS);
         let mut cursor = None;
         let right = COLS - 2;
@@ -2436,6 +2461,9 @@ impl Launcher {
             }
         }
 
+        // The folder's conversations, right under it: they follow it.
+        cursor = cursor.or(self.past_rows(&mut c, right, room));
+
         // The favorites, wherever they are: they are the user's own list,
         // not something a machine has to be asked for.
         let (favorites, hidden) = self.favorites();
@@ -2556,8 +2584,8 @@ impl Launcher {
 
         // Options.
         c.heading("Options");
-        // The rows every panel of options has, and this one's own two: a
-        // new worktree, and which conversation.
+        // The rows every panel of options has, and this one's own: a new
+        // worktree.
         let picks = self.choices.picks();
         let worktree = Check {
             item: Item::Worktree,
@@ -2578,16 +2606,6 @@ impl Launcher {
                 cell.fg = DIM;
             }
         }
-        let conversation = Cycle {
-            item: Item::Conversation,
-            label: "Conversation",
-            value: CONVERSATIONS[self.choices.conversation],
-            flag: ["", "--continue", "--resume"][self.choices.conversation],
-        };
-        c.cycle_row(right, &conversation, self.highlight(Item::Conversation));
-        if self.picking() {
-            cursor = cursor.or(self.past_rows(&mut c, right));
-        }
         for cycle in &picks.cycles() {
             c.cycle_row(right, cycle, self.highlight(cycle.item));
         }
@@ -2599,13 +2617,14 @@ impl Launcher {
         self.button(&mut c, x + 2, "  Cancel  ", DIM, Item::Cancel);
         c.row();
         c.row();
-        let in_list = matches!(self.focus, Item::Past(_));
-        let hint = if in_list && !self.past.filter.is_empty() {
-            "↑↓ move · type to filter · enter resume · tab leave the list · esc clear the filter"
-        } else if in_list {
-            "↑↓ move · space pick · type to filter · enter resume · tab leave the list · esc cancel"
+        let hint = if self.in_list() && !self.past.filter.is_empty() {
+            "↑↓ move · type to filter · enter start this one · tab leave the list · esc clear the filter"
+        } else if self.in_list() {
+            "↑↓ move · space mark · type to filter · enter start this one · tab leave the list · esc cancel"
+        } else if self.focus == Item::Dir {
+            "↓ conversations · tab complete · enter start the one marked · esc cancel"
         } else {
-            "arrows move · space choose · ←→ change · tab complete · enter start · esc cancel"
+            "arrows move · space choose · ←→ change · enter start · esc cancel"
         };
         c.put(3, hint, DIM, 0);
         c.row();
@@ -2613,7 +2632,7 @@ impl Launcher {
     }
 }
 
-/// The list of past conversations under the Conversation row.
+/// The list of conversations under the directory.
 impl Launcher {
     /// Conversations open in a session now, by machine and id, and the
     /// time in seconds since the epoch: for marking and dating the list.
@@ -2623,20 +2642,70 @@ impl Launcher {
         self
     }
 
-    /// Whether the Conversation row says "pick one".
-    fn picking(&self) -> bool {
-        self.choices.conversation == PICK
+    /// How many rows of cells the window has room for, with the panel at
+    /// its full size: the list of conversations takes what the rest of
+    /// the panel leaves of them. Returns whether that changes the panel.
+    pub fn set_room(&mut self, rows: u16) -> bool {
+        if self.past.room == rows {
+            return false;
+        }
+        let before = self.past_room();
+        self.past.room = rows;
+        let changed = self.past_room() != before;
+        if changed {
+            self.keep_in_view();
+        }
+        changed
     }
 
-    /// Whether the folder is still being typed: the focus is in the field
-    /// and what it says is not what was last settled.
-    fn typing_folder(&self) -> bool {
-        self.focus == Item::Dir
-            && self
-                .past
-                .settled
-                .as_ref()
-                .is_none_or(|(machine, dir)| *machine != self.machine || *dir != self.dir)
+    /// How many past conversations the list shows at once: those the
+    /// window has room for once the rest of the panel is laid out, within
+    /// bounds.
+    fn past_room(&self) -> usize {
+        self.past_room_after(self.build_with(PAST_LEAST).0.rows.len())
+    }
+
+    /// The same, the panel being `least` rows tall with the least.
+    fn past_room_after(&self, least: usize) -> usize {
+        let spare = usize::from(self.past.room).saturating_sub(least);
+        (PAST_LEAST + spare).min(PAST_MOST)
+    }
+
+    /// Whether the field says something other than the folder last
+    /// settled: a folder still being typed, which is not listed yet.
+    fn unsettled(&self) -> bool {
+        self.past
+            .settled
+            .as_ref()
+            .is_none_or(|(machine, dir)| *machine != self.machine || *dir != self.dir)
+    }
+
+    /// How long typing has to pause before the folder is listed: longer
+    /// where the list would be asked of another machine.
+    fn pause(&self) -> Duration {
+        match self.target() {
+            Ok((machine, _)) if machine != 0 => PAUSE_THERE,
+            _ => PAUSE_HERE,
+        }
+    }
+
+    /// The folder typed is listed once typing has paused for long enough.
+    /// Returns whether it was listed now (the caller then asks for what
+    /// the panel wants, see [`pending_conversations`]), and otherwise when
+    /// to look again, if the field is waiting to be listed.
+    ///
+    /// [`pending_conversations`]: Self::pending_conversations
+    pub fn tick(&mut self, now: Instant) -> (bool, Option<Instant>) {
+        if !self.unsettled() {
+            return (false, None);
+        }
+        let due = self.past.edited_at.map_or(now, |at| at + self.pause());
+        if now < due {
+            return (false, Some(due));
+        }
+        self.settle();
+        self.lay_out();
+        (true, None)
     }
 
     /// Where a start from the field would go, with nothing focused but
@@ -2699,13 +2768,10 @@ impl Launcher {
     }
 
     /// The folder in the field is the one to list now: taken from a tile,
-    /// dropped, pasted, or left behind. Nothing is worked out while the
-    /// row does not say "pick one".
+    /// dropped, pasted, left behind, or typed and paused over.
     fn settle(&mut self) {
-        if !self.picking() {
-            return;
-        }
         self.past.settled = Some((self.machine, self.dir.clone()));
+        self.past.edited_at = None;
         let key = self
             .target()
             .and_then(|(machine, dir)| self.key_of(machine, &dir));
@@ -2724,15 +2790,10 @@ impl Launcher {
         self.settle();
     }
 
-    /// List another folder, or say why there is none. What was picked in
+    /// List another folder, or have none. A past conversation marked in
     /// the last one, and what was typed to narrow it down, go with it.
     fn set_key(&mut self, key: Result<PastKey, String>) {
         if self.past.key.as_ref() == Some(&key) {
-            // Its list may have come while the folder was being typed
-            // over: nothing was picked then.
-            if self.past.pick.is_none() && matches!(self.shown(), Shown::Ready(_)) {
-                self.list_arrived();
-            }
             return;
         }
         // A folder gone back to whose list could not be read is asked
@@ -2743,12 +2804,17 @@ impl Launcher {
                 .retain(|(known, listed)| known != new || !matches!(listed, Listed::Failed(_)));
         }
         self.past.key = Some(key);
-        self.past.pick = None;
-        self.past.confirmed = None;
-        self.past.typed_here = false;
+        // What was marked was of the folder before: the last one of this
+        // folder, or one of its conversations, is marked afresh.
+        self.past.mark = Mark::New;
+        // A row with the focus is another conversation now, or none.
+        if matches!(self.focus, Item::Past(_)) {
+            self.focus = Item::New;
+        }
         self.past.filter.clear();
         self.past.top = 0;
         self.past.drawn.clear();
+        self.past.clicked = None;
         if matches!(self.shown(), Shown::Ready(_)) {
             self.list_arrived();
         }
@@ -2762,17 +2828,24 @@ impl Launcher {
 
     /// The folder's conversations, if they are to be read: the caller
     /// reads them and answers with [`set_conversations`]. Asked after
-    /// every input the panel is given; nothing is asked for unless the row
-    /// says "pick one" and the folder is settled, and nothing twice.
+    /// every input the panel is given and every answer: nothing is asked
+    /// for while the folder is being typed, nothing twice, and nothing
+    /// while another list of this Mac's, or of another machine's, is
+    /// still out (that one is answered first; one machine slow to answer
+    /// does not hold up this Mac's).
     ///
     /// [`set_conversations`]: Self::set_conversations
     pub fn pending_conversations(&mut self) -> Option<PastRequest> {
-        if !self.picking() || self.typing_folder() {
+        if self.unsettled() {
             return None;
         }
         let key = self.list_key()?.clone();
         if self.past.known.iter().any(|(known, _)| *known == key)
-            || self.past.asking.iter().any(|asking| asking.key == key)
+            || self
+                .past
+                .asking
+                .iter()
+                .any(|asking| asking.key.machine.is_some() == key.machine.is_some())
         {
             return None;
         }
@@ -2790,8 +2863,8 @@ impl Launcher {
     /// The answer to [`pending_conversations`], with the conversations
     /// open now and the time. One for a question no longer waited on (one
     /// of another panel, or asked again since) is dropped; one for a
-    /// folder no longer shown is kept, for going back to it. Returns
-    /// whether the list shown changed.
+    /// folder no longer shown is kept, for going back to it, and never
+    /// shown for another. Returns whether the list shown changed.
     ///
     /// [`pending_conversations`]: Self::pending_conversations
     pub fn set_conversations(
@@ -2813,47 +2886,43 @@ impl Launcher {
         };
         self.past.known.retain(|(known, _)| *known != request.key);
         self.past.known.push((request.key.clone(), listed));
-        if self.list_key() != Some(&request.key) {
+        if self.list_key() != Some(&request.key) || self.unsettled() {
             return false;
         }
         if matches!(self.shown(), Shown::Ready(_)) {
             self.list_arrived();
+            // Typed in the list while it was on its way: the focus goes to
+            // the first match, as it does for each letter typed.
+            if self.in_list() && !self.past.filter.is_empty() {
+                self.focus = if self.filtered().is_empty() {
+                    Item::New
+                } else {
+                    Item::Past(0)
+                };
+            }
         }
         self.fix_focus();
         self.lay_out();
         true
     }
 
-    /// Rows have just appeared: the newest conversation that is not open
-    /// is picked, unless one is already.
+    /// Rows have just appeared where there were none, or others: a click
+    /// just after was aimed at what was there before.
     fn list_arrived(&mut self) {
         self.past.shown_at = Some(Instant::now());
         self.past.top = 0;
-        self.arrived_note();
-        if self.picked().is_some() {
-            return;
-        }
-        let Some(key) = self.list_key().cloned() else {
-            return;
-        };
-        let Shown::Ready(list) = self.shown() else {
-            return;
-        };
-        let newest = list
-            .iter()
-            .filter(|found| !self.is_open(&found.id))
-            .fold(None::<&Conversation>, |best, found| match best {
-                Some(best) if best.modified >= found.modified => Some(best),
-                _ => Some(found),
-            })
-            .cloned();
-        self.past.pick = newest.map(|found| (key, found));
     }
 
     fn shown(&self) -> Shown<'_> {
-        if self.typing_folder() {
+        if self.unsettled() {
             return Shown::Typing;
         }
+        self.listed()
+    }
+
+    /// What is known of the folder last settled, even while another is
+    /// being typed.
+    fn listed(&self) -> Shown<'_> {
         match &self.past.key {
             None => Shown::Loading,
             Some(Err(why)) => Shown::Missing(why),
@@ -2863,6 +2932,14 @@ impl Launcher {
                 None => Shown::Loading,
             },
         }
+    }
+
+    /// Whether the row that takes up the folder's last conversation is
+    /// there: not for a folder known to have none, nor for no folder.
+    /// (While another is typed, it stays as it was, rather than come and
+    /// go with every key.)
+    fn last_shown(&self) -> bool {
+        !matches!(self.listed(), Shown::Ready([]) | Shown::Missing(_))
     }
 
     /// The conversations listed, as narrowed down by what is typed.
@@ -2883,15 +2960,31 @@ impl Launcher {
             .collect()
     }
 
-    /// The conversation picked, if it is one of the folder listed and is
-    /// in the list as it is shown: not while the folder is being typed
+    /// The past conversation marked, if it is one of the folder listed and
+    /// is in the list as it is shown: not while the folder is being typed
     /// over, nor while what is typed in the list hides it. Only what can
-    /// be seen marked is resumed. (A pick hidden is kept, and is back when
+    /// be seen marked is resumed. (A mark hidden is kept, and is back when
     /// the list is.)
     fn picked(&self) -> Option<&Conversation> {
-        let (key, found) = self.past.pick.as_ref()?;
+        let Mark::Past(key, found) = &self.past.mark else {
+            return None;
+        };
         let shown = || self.filtered().iter().any(|listed| listed.id == found.id);
-        (Some(key) == self.list_key() && !self.typing_folder() && shown()).then_some(found)
+        (Some(key) == self.list_key() && !self.unsettled() && shown()).then_some(found)
+    }
+
+    /// The row drawn with the mark: "continue" stands for "new" where it
+    /// is not there.
+    fn marked_row(&self) -> Option<Item> {
+        match &self.past.mark {
+            Mark::Last if self.last_shown() => Some(Item::Last),
+            Mark::New | Mark::Last => Some(Item::New),
+            Mark::Past(..) => {
+                let id = &self.picked()?.id;
+                let row = self.filtered().iter().position(|found| found.id == *id)?;
+                Some(Item::Past(row))
+            }
+        }
     }
 
     fn is_open(&self, id: &str) -> bool {
@@ -2902,35 +2995,40 @@ impl Launcher {
             .any(|(at, open)| at.as_ref() == machine && open == id)
     }
 
-    /// Whether Start would resume the conversation picked.
+    /// Whether Start would resume a past conversation.
     fn resuming(&self) -> bool {
-        self.picking() && matches!(self.past_plan(), Plan::Resume(..))
+        matches!(self.plan(), Plan::Resume(..))
+    }
+
+    /// Whether a start may go instead to a session that has the folder's
+    /// last conversation open: "continue" is marked, and no new worktree
+    /// is asked for (that is a session of its own, whatever is open).
+    pub fn joins_last(&self) -> bool {
+        self.past.mark == Mark::Last && self.last_shown() && !self.choices.worktree
     }
 
     /// The first row shown, kept within the list.
-    fn top(&self, count: usize) -> usize {
-        self.past.top.min(count.saturating_sub(PAST_SHOWN))
+    fn top(&self, count: usize, room: usize) -> usize {
+        self.past.top.min(count.saturating_sub(room))
     }
 
     /// Scroll the list by rows (down is positive). Returns whether it
     /// moved.
     pub fn scroll(&mut self, rows: i32) -> bool {
-        if !self.picking() {
-            return false;
-        }
         let count = self.filtered().len();
-        let most = count.saturating_sub(PAST_SHOWN);
-        let top = (self.top(count) as i64 + i64::from(rows)).clamp(0, most as i64) as usize;
-        let moved = top != self.top(count);
+        let room = self.past_room();
+        let most = count.saturating_sub(room);
+        let top = (self.top(count, room) as i64 + i64::from(rows)).clamp(0, most as i64) as usize;
+        let moved = top != self.top(count, room);
         self.past.top = top;
-        // A focus scrolled out of view goes to the row above the list:
-        // Enter or Space on a row not seen would act on it, and moving
-        // the focus to another row would have Enter resume that one in
-        // place of the one marked.
+        // A focus scrolled out of view goes back to the field: Enter or
+        // Space on a row not seen would act on it, and the focus on any
+        // other row would have Enter start that one in place of the one
+        // marked. From the field Enter starts what is marked.
         if let Item::Past(row) = self.focus
-            && !(top..top + PAST_SHOWN).contains(&row)
+            && !(top..top + room).contains(&row)
         {
-            self.focus = Item::Conversation;
+            self.focus = Item::Dir;
         }
         if moved {
             self.lay_out();
@@ -2950,136 +3048,176 @@ impl Launcher {
             return;
         };
         let count = self.filtered().len();
-        let top = self.top(count);
+        let room = self.past_room();
+        let top = self.top(count, room);
         self.past.top = if row < top {
             row
-        } else if row >= top + PAST_SHOWN {
-            row + 1 - PAST_SHOWN
+        } else if row >= top + room {
+            row + 1 - room
         } else {
             top
         };
     }
 
-    /// The row the list is entered at: the one picked, or the first.
+    /// The row the list is entered at: the one marked.
     fn enter_list(&mut self) {
-        let list = self.filtered();
-        let picked = self.picked().map(|found| found.id.clone());
-        let row = picked
-            .and_then(|id| list.iter().position(|found| found.id == id))
-            .unwrap_or(0);
-        self.focus = Item::Past(row);
+        self.focus = self.marked_row().unwrap_or(Item::New);
         self.keep_in_view();
     }
 
-    /// A focus on a row that is not there any more goes to the
-    /// Conversation row.
-    fn fix_focus(&mut self) {
-        if let Item::Past(row) = self.focus
-            && (!self.picking() || row >= self.filtered().len())
+    /// Out of the list, downwards: to what is under it.
+    fn leave_list(&mut self) {
+        self.lay_out();
+        let rows = |item: Item| matches!(item, Item::New | Item::Last | Item::Past(_));
+        let Some(bottom) = self
+            .hits
+            .iter()
+            .filter(|h| rows(h.item))
+            .map(|h| h.row)
+            .max()
+        else {
+            return;
+        };
+        if let Some(below) = self
+            .hits
+            .iter()
+            .filter(|h| h.row > bottom)
+            .min_by_key(|h| (h.row, h.cols.start))
         {
-            self.focus = Item::Conversation;
+            self.focus = below.item;
         }
-        if matches!(self.hover, Some(Item::Past(_))) {
+    }
+
+    /// A focus on a row that is not there any more goes to the first row.
+    fn fix_focus(&mut self) {
+        let gone = match self.focus {
+            Item::Past(row) => row >= self.filtered().len(),
+            Item::Last => !self.last_shown(),
+            _ => false,
+        };
+        if gone {
+            self.focus = Item::New;
+        }
+        if matches!(self.hover, Some(Item::Past(_) | Item::Last)) {
             self.hover = None;
         }
     }
 
     /// Whether what is typed goes to the list's filter rather than to the
-    /// folder field: the focus is in the list, or on the row above it
-    /// while something is typed there already.
+    /// folder field: the focus is on a row of the list.
     fn filtering(&self) -> bool {
-        self.picking()
-            && (matches!(self.focus, Item::Past(_))
-                || (self.focus == Item::Conversation && !self.past.filter.is_empty()))
+        self.in_list()
     }
 
     /// Change what the list is narrowed down by. The focus goes to the
-    /// first match, or with none to the Conversation row.
+    /// first match, or with none to the first row.
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
         edit(&mut self.past.filter);
         self.past.top = 0;
-        let count = self.filtered().len();
-        if count == 0 {
-            self.focus = Item::Conversation;
-        } else if matches!(self.focus, Item::Past(_)) {
-            self.focus = Item::Past(0);
-        }
+        self.focus = if self.filtered().is_empty() {
+            Item::New
+        } else {
+            Item::Past(0)
+        };
         self.fix_focus();
     }
 
-    /// Pick the conversation on a row of the list.
-    fn pick(&mut self, row: usize) {
-        let Some(key) = self.list_key().cloned() else {
-            return;
-        };
-        let Some(found) = self.filtered().get(row).map(|found| (*found).clone()) else {
-            return;
-        };
-        self.past.pick = Some((key, found));
-        self.focus = Item::Past(row);
+    /// Mark a row of the list (counted as shown, for a past one).
+    fn mark_row(&mut self, item: Item) {
+        match item {
+            Item::New => self.past.mark = Mark::New,
+            Item::Last if self.last_shown() => self.past.mark = Mark::Last,
+            Item::Past(row) => {
+                let Some(key) = self.list_key().cloned() else {
+                    return;
+                };
+                let Some(found) = self.filtered().get(row).map(|found| (*found).clone()) else {
+                    return;
+                };
+                self.past.mark = Mark::Past(key, found);
+            }
+            _ => return,
+        }
+        self.focus = item;
+    }
+
+    /// What a row of the list is, as two clicks on it must agree.
+    fn row_name(&self, item: Item) -> Option<String> {
+        match item {
+            Item::New => Some("new".to_owned()),
+            Item::Last => Some("last".to_owned()),
+            Item::Past(row) => Some(format!("id {}", self.filtered().get(row)?.id)),
+            _ => None,
+        }
     }
 
     /// The keys that work the list, before anything else has them.
     /// `None` leaves the key to the rest of the panel.
     fn past_key(&mut self, input: &KeyInput) -> Option<Action> {
-        if !self.picking() {
-            return None;
-        }
         let shift = input.mods.contains(Mods::SHIFT);
         let rows = self.filtered().len();
+        let last = self.last_shown();
+        // The first past conversation, or with none the way out below.
+        let first = |l: &mut Self| {
+            if rows > 0 {
+                l.focus = Item::Past(0);
+            } else {
+                l.leave_list();
+            }
+        };
         match (input.key, self.focus) {
-            (Key::ArrowDown | Key::Tab, Item::Conversation) if rows > 0 && !shift => {
-                self.enter_list()
+            // Down from the field goes to the list, at the row marked,
+            // unless there are folders to complete to: those come first.
+            (Key::ArrowDown, Item::Dir) if !self.offering() => {
+                self.settle_if_typed();
+                self.enter_list();
             }
-            (Key::Tab, Item::Mode) if rows > 0 && shift => self.enter_list(),
-            (Key::ArrowDown, Item::Past(row)) => {
-                self.focus = if row + 1 < rows {
-                    Item::Past(row + 1)
-                } else {
-                    Item::Mode
-                };
+            (Key::ArrowDown, Item::New) if last => self.focus = Item::Last,
+            (Key::ArrowDown, Item::New | Item::Last) => first(self),
+            (Key::ArrowDown, Item::Past(row)) if row + 1 < rows => {
+                self.focus = Item::Past(row + 1);
             }
-            (Key::ArrowUp, Item::Past(row)) => {
-                self.focus = match row.checked_sub(1) {
-                    Some(above) => Item::Past(above),
-                    None => Item::Conversation,
-                };
+            (Key::ArrowDown, Item::Past(_)) => self.leave_list(),
+            (Key::ArrowUp, Item::New) => self.focus = Item::Dir,
+            (Key::ArrowUp, Item::Last) => self.focus = Item::New,
+            (Key::ArrowUp, Item::Past(0)) => {
+                self.focus = if last { Item::Last } else { Item::New };
             }
-            // Up from below comes back to the last row in view.
-            (Key::ArrowUp, Item::Mode) if rows > 0 => {
-                let top = self.top(rows);
-                self.focus = Item::Past((top + PAST_SHOWN).min(rows) - 1);
-            }
+            (Key::ArrowUp, Item::Past(row)) => self.focus = Item::Past(row - 1),
             // The list is one stop, however long.
-            (Key::Tab, Item::Past(_)) => {
-                self.focus = if shift {
-                    Item::Conversation
+            (Key::Tab, Item::New | Item::Last | Item::Past(_)) => {
+                if shift {
+                    self.focus = Item::Dir;
                 } else {
-                    Item::Mode
-                };
+                    self.leave_list();
+                }
             }
-            (Key::Enter | Key::NumpadEnter, Item::Past(row)) => {
-                self.pick(row);
+            // With nothing matching what is typed, there is nothing to
+            // start: the first row has the focus only to go on typing.
+            (Key::Enter | Key::NumpadEnter, Item::New | Item::Last | Item::Past(_))
+                if !self.past.filter.is_empty() && rows == 0 => {}
+            (Key::Enter | Key::NumpadEnter, item @ (Item::New | Item::Last | Item::Past(_))) => {
+                self.mark_row(item);
                 return Some(self.start(false));
             }
-            (Key::ArrowLeft | Key::ArrowRight, Item::Past(_)) => {}
-            (Key::Escape, Item::Past(_) | Item::Conversation) if !self.past.filter.is_empty() => {
+            (Key::ArrowLeft | Key::ArrowRight, Item::New | Item::Last | Item::Past(_)) => {}
+            (Key::Escape, Item::New | Item::Last | Item::Past(_))
+                if !self.past.filter.is_empty() =>
+            {
                 self.edit_filter(String::clear);
             }
             // With something typed, a space is part of it; with nothing,
-            // on a row of the list it picks that row (as below).
-            (Key::Space, Item::Past(_) | Item::Conversation) if !self.past.filter.is_empty() => {
-                self.past.typed_here = true;
+            // it marks the row.
+            (Key::Space, Item::New | Item::Last | Item::Past(_))
+                if !self.past.filter.is_empty() =>
+            {
                 self.edit_filter(|filter| filter.push(' '));
             }
-            // In the list, and on the row above it once something was typed
-            // there, these only ever take back what was typed to narrow it
-            // down: held down past the last letter, they must not go on to
-            // eat the folder. (Otherwise, on that row, they edit the folder
-            // as on any other row.)
-            (Key::Backspace, Item::Past(_)) | (Key::Backspace, Item::Conversation)
-                if matches!(self.focus, Item::Past(_)) || self.past.typed_here =>
-            {
+            (Key::Space, item @ (Item::New | Item::Last | Item::Past(_))) => self.mark_row(item),
+            // In the list these only ever take back what was typed to
+            // narrow it down: held down past the last letter, they must
+            // not go on to eat the folder.
+            (Key::Backspace, Item::New | Item::Last | Item::Past(_)) => {
                 if self.past.filter.is_empty() {
                 } else if input.mods.contains(Mods::SUPER) {
                     self.edit_filter(String::clear);
@@ -3089,10 +3227,7 @@ impl Launcher {
                     });
                 }
             }
-            (Key::U, Item::Past(_) | Item::Conversation)
-                if input.mods.contains(Mods::CTRL)
-                    && (matches!(self.focus, Item::Past(_)) || self.past.typed_here) =>
-            {
+            (Key::U, Item::New | Item::Last | Item::Past(_)) if input.mods.contains(Mods::CTRL) => {
                 if !self.past.filter.is_empty() {
                     self.edit_filter(String::clear);
                 }
@@ -3103,55 +3238,66 @@ impl Launcher {
         Some(Action::None)
     }
 
-    /// What Start would do in "pick one", worked out from where things
-    /// stand without changing any of it: both Start and the words on its
-    /// button come from this, so the two never disagree.
-    fn past_plan(&self) -> Plan {
+    /// The folder being typed is listed now, without waiting for the pause:
+    /// the list is being gone to, or started from.
+    fn settle_if_typed(&mut self) {
+        if self.unsettled() {
+            self.settle();
+        }
+    }
+
+    /// What Start would do, worked out from where things stand without
+    /// changing any of it: both Start and the words on its button come
+    /// from this, so the two never disagree.
+    fn plan(&self) -> Plan {
+        let mark = self.chosen();
+        // "Continue" where the folder is known to have none stands for a
+        // new one, and is drawn so.
+        if mark == Mark::New || (mark == Mark::Last && !self.last_shown()) {
+            return Plan::New;
+        }
         let Ok((machine, dir)) = self.target_at(self.focus) else {
             // (Start says why there is nowhere to start.)
-            return Plan::Other;
+            return Plan::New;
         };
-        // A folder still being typed is shown, not started in.
-        if self.typing_folder() {
-            return Plan::Show(machine, dir);
-        }
-        // A path typed part of the way that only names have in them: Start
-        // goes to the first of those, as it always has.
-        if machine == self.machine
-            && !self.exists
-            && self.prefixed == 0
-            && !self.matches.is_empty()
-            && self.filter().is_none()
-            && self.item_dir(self.focus).is_none()
-        {
-            return Plan::Other;
-        }
-        let Ok(key) = self.key_of(machine, &dir) else {
-            return Plan::Other;
-        };
-        if self.list_key() == Some(&key)
-            && let Some(found) = self.picked()
-        {
-            return Plan::Resume(key, found.clone());
-        }
-        let empty = self
-            .past
-            .known
-            .iter()
-            .any(|(known, listed)| *known == key && *listed == Listed::Ready(Vec::new()));
-        match empty {
-            // On another machine none may only mean the folder was written
-            // another way there: said so before a new one is started.
-            true if key.machine.is_some() && self.past.confirmed.as_ref() != Some(&key) => {
-                Plan::Confirm(key)
+        // A folder still being typed, or one the focus is on that is not
+        // the folder listed, may not be the one the row marked is of: it
+        // is shown, not started in. So is a conversation that what is
+        // typed in the list hides.
+        let here = !self.unsettled()
+            && self.list_key().is_some()
+            && self.key_of(machine, &dir).ok().as_ref() == self.list_key();
+        match mark {
+            Mark::Last if here => Plan::Last,
+            Mark::Past(key, found)
+                if here
+                    && Some(&key) == self.list_key()
+                    && self.filtered().iter().any(|listed| listed.id == found.id) =>
+            {
+                Plan::Resume(key, found)
             }
-            true => Plan::New,
-            false => Plan::Show(machine, dir),
+            _ => Plan::Show(machine, dir),
+        }
+    }
+
+    /// The row Start goes by: the one with the focus, while that is a row
+    /// of the list (Enter there starts it, and so does the button), and
+    /// otherwise the one marked.
+    fn chosen(&self) -> Mark {
+        match self.focus {
+            Item::New => Mark::New,
+            Item::Last if self.last_shown() => Mark::Last,
+            Item::Past(row) => match (self.list_key(), self.filtered().get(row)) {
+                (Some(key), Some(found)) => Mark::Past(key.clone(), (*found).clone()),
+                _ => self.past.mark.clone(),
+            },
+            _ => self.past.mark.clone(),
         }
     }
 
     /// Start nothing, and show the conversations of the folder Start
-    /// would go to, to pick one of them.
+    /// would go to, with nothing hiding the one marked if it is one of
+    /// them.
     fn show_past(&mut self, machine: usize, dir: String) -> Action {
         if machine != self.machine {
             // (Its folders are asked for: see `pending_listing`.)
@@ -3164,45 +3310,14 @@ impl Launcher {
         }
         self.refresh();
         self.settle_again();
-        if self.filtered().is_empty() {
-            self.focus = Item::Conversation;
-        } else {
-            self.enter_list();
+        if !self.past.filter.is_empty() {
+            self.past.filter.clear();
+            self.past.top = 0;
         }
-        self.note = Some((PICK_NOTE.to_owned(), false));
-        // The list may be known already, and empty.
-        self.arrived_note();
+        self.enter_list();
+        self.note = Some((SHOW_NOTE.to_owned(), false));
+        self.past.showed_at = Some(Instant::now());
         Action::None
-    }
-
-    /// Another machine's folder has no conversations: say so, and have
-    /// the next Start begin a new one there.
-    fn confirm_new(&mut self, key: PastKey) -> Action {
-        self.note = Some((none_there(&key), false));
-        self.past.confirmed = Some(key);
-        Action::None
-    }
-
-    /// A note left by Start that has been overtaken: the list it asked
-    /// for has come, and has nothing in it.
-    fn arrived_note(&mut self) {
-        if !matches!(&self.note, Some((note, false)) if note == PICK_NOTE) {
-            return;
-        }
-        if self.shown() != Shown::Ready(&[]) {
-            return;
-        }
-        let Some(key) = self.list_key().cloned() else {
-            return;
-        };
-        if key.machine.is_some() {
-            self.confirm_new(key);
-        } else {
-            self.note = Some((
-                "None yet in this folder: Enter starts a new one".to_owned(),
-                false,
-            ));
-        }
     }
 
     /// Take a conversation up again: in its own folder if that is the
@@ -3227,109 +3342,136 @@ impl Launcher {
 
     /// What the Start button says: what Start would do.
     fn start_label(&self) -> &'static str {
-        if !self.picking() {
-            return "  Start session  ";
-        }
-        match self.past_plan() {
+        match self.plan() {
             Plan::Resume(_, found) if self.is_open(&found.id) => "  Go to session  ",
             Plan::Resume(..) => "  Resume session  ",
             Plan::Show(..) => "  Show conversations  ",
-            Plan::New | Plan::Confirm(_) | Plan::Other => "  Start session  ",
+            Plan::New | Plan::Last => "  Start session  ",
         }
     }
 
-    /// The list's rows: always [`PAST_ROWS`] of them, whatever it says.
-    fn past_rows(&self, c: &mut Canvas, right: u16) -> Option<Cursor> {
-        let first = c.rows.len();
+    /// The list: a heading, the rows for a new conversation and for the
+    /// last one, and `room` rows for past ones, whatever it says.
+    fn past_rows(&self, c: &mut Canvas, right: u16, room: usize) -> Option<Cursor> {
         let mut cursor = None;
+        let shown = self.shown();
+        let list = self.filtered();
+        let top = self.top(list.len(), room);
+
+        // The heading, and beside it what is typed to narrow the list
+        // down and how much of it is out of sight.
+        c.heading("Conversation");
+        let mut x = 17;
+        if !self.past.filter.is_empty() {
+            x = c.put(x, "filter: ", DIM, 0);
+            x = c.put(x, &fit_tail(&self.past.filter, 40), FG, 0);
+            if self.filtering() {
+                cursor = Some(Cursor {
+                    x,
+                    y: (c.rows.len() - 1) as u16,
+                    shape: CursorShape::Bar,
+                    color: ACCENT,
+                    text: None,
+                });
+            }
+            x += 3;
+        }
+        if let Shown::Ready(all) = shown {
+            let below = list.len().saturating_sub(top + room);
+            let more = match (top, below) {
+                (0, 0) if all.len() > 1 && self.past.filter.is_empty() => {
+                    Some(format!("{} past ones, newest first", all.len()))
+                }
+                (0, 0) => None,
+                (0, below) if self.past.filter.is_empty() => {
+                    Some(format!("{below} more below · type to narrow them down"))
+                }
+                (0, below) => Some(format!("{below} more below")),
+                (above, 0) => Some(format!("{above} above")),
+                (above, below) => Some(format!("{above} above, {below} below")),
+            };
+            if let Some(more) = more {
+                c.put(x, &more, DIM, cell_flags::ITALIC);
+            }
+        }
+
+        let marked = self.marked_row();
+        let fixed = |c: &mut Canvas, item: Item, label: &str, flag: &str| {
+            c.row();
+            let on = marked == Some(item);
+            if on {
+                c.put(4, "●", ACCENT, 0);
+            }
+            c.put(
+                6,
+                label,
+                if on { FG } else { SOFT },
+                if on { cell_flags::BOLD } else { 0 },
+            );
+            c.put(46, flag, DIM, 0);
+            if let Some(bg) = self.highlight(item) {
+                c.band(2, right, bg);
+            }
+            c.hit(2..right, item);
+        };
+        fixed(c, Item::New, "New conversation", "");
+        let first = c.rows.len();
+        if self.last_shown() {
+            fixed(c, Item::Last, "Continue the last one", "--continue");
+        }
         let say = |c: &mut Canvas, text: &str, color: [u8; 3]| {
             c.row();
             c.put(
-                11,
-                &fit_head(text, usize::from(right) - 14),
+                6,
+                &fit_head(text, usize::from(right) - 9),
                 color,
                 cell_flags::ITALIC,
             );
         };
-        match self.shown() {
-            Shown::Typing => say(
-                c,
-                "the folder's conversations are listed once you move on from the field",
-                DIM,
-            ),
-            Shown::Missing(why) => say(c, why, DIM),
-            Shown::Loading => say(c, "looking…", DIM),
+        let remote = self.list_key().and_then(|key| key.machine.as_ref());
+        match shown {
+            // Nothing is said of a folder until it is settled on, nor of
+            // what is no folder at all.
+            Shown::Typing | Shown::Missing(_) => {}
+            Shown::Loading => match remote {
+                Some(machine) => say(c, &format!("asking {}…", machine.name), DIM),
+                None => say(c, "looking…", DIM),
+            },
             Shown::Failed(why) => say(c, &format!("could not list them: {why}"), WARN),
             // On another machine the folder is taken as written, and the
             // same folder written another way has no conversations there:
             // "none found" does not claim there are none.
-            Shown::Ready([]) if self.remote().is_some() => say(c, "none found in this folder", DIM),
-            Shown::Ready([]) => say(c, "none yet in this folder", DIM),
+            Shown::Ready([]) if remote.is_some() => say(c, "none found in this folder", DIM),
+            Shown::Ready([]) => say(c, "no past conversations here", DIM),
+            Shown::Ready(_) if list.is_empty() => say(c, "nothing matches", DIM),
             Shown::Ready(_) => {
-                let list = self.filtered();
-                if list.is_empty() {
-                    say(c, "nothing matches", DIM);
-                }
-                let top = self.top(list.len());
-                for (row, found) in list.iter().enumerate().skip(top).take(PAST_SHOWN) {
+                for (row, found) in list.iter().enumerate().skip(top).take(room) {
                     self.past_entry(c, right, row, found);
-                }
-                // Under them: what is typed to narrow them down, and how
-                // many more there are.
-                while c.rows.len() < first + PAST_SHOWN {
-                    c.row();
-                }
-                c.row();
-                let mut x = 11;
-                if !self.past.filter.is_empty() {
-                    x = c.put(x, "filter: ", DIM, 0);
-                    x = c.put(x, &fit_tail(&self.past.filter, 40), FG, 0);
-                    if self.filtering() {
-                        cursor = Some(Cursor {
-                            x,
-                            y: (c.rows.len() - 1) as u16,
-                            shape: CursorShape::Bar,
-                            color: ACCENT,
-                            text: None,
-                        });
-                    }
-                    x += 3;
-                }
-                let below = list.len().saturating_sub(top + PAST_SHOWN);
-                let more = match (top, below) {
-                    (0, 0) => None,
-                    (0, below) if self.past.filter.is_empty() => {
-                        Some(format!("… {below} more, type to narrow them down"))
-                    }
-                    (0, below) => Some(format!("… {below} more")),
-                    (above, 0) => Some(format!("… {above} above")),
-                    (above, below) => Some(format!("… {above} above, {below} below")),
-                };
-                if let Some(more) = more {
-                    c.put(x, &more, DIM, cell_flags::ITALIC);
                 }
             }
         }
-        while c.rows.len() < first + PAST_ROWS {
+        // The room for the last one's row, and for the past ones.
+        while c.rows.len() < first + 1 + room {
             c.row();
         }
+        c.row();
         cursor
     }
 
     /// The rows of the list shown, as (row, id): what a click on each
     /// would be aimed at.
-    fn shown_ids(&self) -> Vec<(usize, String)> {
+    fn shown_ids(&self, room: usize) -> Vec<(usize, String)> {
         let list = self.filtered();
-        let top = self.top(list.len());
+        let top = self.top(list.len(), room);
         list.iter()
             .enumerate()
             .skip(top)
-            .take(PAST_SHOWN)
+            .take(room)
             .map(|(row, found)| (row, found.id.clone()))
             .collect()
     }
 
-    /// One conversation of the list: whether it is picked, its title,
+    /// One conversation of the list: whether it is marked, its title,
     /// the worktree it ran in, whether it is open, and how long ago.
     fn past_entry(&self, c: &mut Canvas, right: u16, row: usize, found: &Conversation) {
         let item = Item::Past(row);
@@ -3354,11 +3496,11 @@ impl Launcher {
             end -= 2;
         }
         if picked {
-            c.put(9, "●", ACCENT, 0);
+            c.put(4, "●", ACCENT, 0);
         }
-        let title = fit_head(&found.title, usize::from(end.saturating_sub(12)));
+        let title = fit_head(&found.title, usize::from(end.saturating_sub(7)));
         c.put(
-            11,
+            6,
             &title,
             if picked { FG } else { SOFT },
             if picked { cell_flags::BOLD } else { 0 },
@@ -3371,47 +3513,57 @@ impl Launcher {
 
     /// What the list says, in words: for `dump`.
     pub fn describe(&self) -> Vec<String> {
-        let mut lines = vec![format!(
-            "  conversation: {}",
-            CONVERSATIONS[self.choices.conversation]
-        )];
-        if self.picking() {
-            let place = match &self.past.key {
-                Some(Ok(key)) => format!(
-                    "{} {}",
-                    key.machine.as_ref().map_or("this Mac", |m| m.name.as_str()),
-                    key.dir
-                ),
-                _ => "none".to_owned(),
-            };
-            let state = match self.shown() {
-                Shown::Typing => "typing".to_owned(),
-                Shown::Missing(why) => format!("missing ({why})"),
-                Shown::Loading => "loading".to_owned(),
-                Shown::Failed(why) => format!("failed ({why})"),
-                Shown::Ready([]) => "empty".to_owned(),
-                Shown::Ready(list) => format!("filled ({})", list.len()),
-            };
-            lines.push(format!("  list: {place}: {state}"));
-            if !self.past.filter.is_empty() {
-                lines.push(format!("  filter: {:?}", self.past.filter));
+        let mark = match &self.past.mark {
+            Mark::New => "new".to_owned(),
+            Mark::Last => "continue the last one".to_owned(),
+            Mark::Past(_, found) => format!("{} {:?}", found.id, found.title),
+        };
+        let mut lines = vec![format!("  marked: {mark}")];
+        let place = match &self.past.key {
+            Some(Ok(key)) => format!(
+                "{} {}",
+                key.machine.as_ref().map_or("this Mac", |m| m.name.as_str()),
+                key.dir
+            ),
+            _ => "none".to_owned(),
+        };
+        let state = match self.shown() {
+            Shown::Typing => "typing".to_owned(),
+            Shown::Missing(why) => format!("no folder ({why})"),
+            Shown::Loading => "loading".to_owned(),
+            Shown::Failed(why) => format!("failed ({why})"),
+            Shown::Ready([]) => "empty".to_owned(),
+            Shown::Ready(list) => format!("filled ({})", list.len()),
+        };
+        lines.push(format!("  list: {place}: {state}"));
+        if !self.past.filter.is_empty() {
+            lines.push(format!("  filter: {:?}", self.past.filter));
+        }
+        let marked = self.marked_row();
+        let flags = |item: Item| {
+            let mut flags = String::new();
+            if marked == Some(item) {
+                flags.push_str(" marked");
             }
-            for (row, found) in self.filtered().iter().enumerate() {
-                let mut line = format!("  entry: {} {:?}", found.id, found.title);
-                if let Some(tree) = &found.worktree {
-                    line.push_str(&format!(" worktree={tree}"));
-                }
-                if self.is_open(&found.id) {
-                    line.push_str(" open");
-                }
-                if self.picked().is_some_and(|picked| picked.id == found.id) {
-                    line.push_str(" picked");
-                }
-                if self.focus == Item::Past(row) {
-                    line.push_str(" focused");
-                }
-                lines.push(line);
+            if self.focus == item {
+                flags.push_str(" focused");
             }
+            flags
+        };
+        lines.push(format!("  row: new conversation{}", flags(Item::New)));
+        if self.last_shown() {
+            lines.push(format!("  row: continue the last one{}", flags(Item::Last)));
+        }
+        for (row, found) in self.filtered().iter().enumerate() {
+            let mut line = format!("  entry: {} {:?}", found.id, found.title);
+            if let Some(tree) = &found.worktree {
+                line.push_str(&format!(" worktree={tree}"));
+            }
+            if self.is_open(&found.id) {
+                line.push_str(" open");
+            }
+            line.push_str(&flags(Item::Past(row)));
+            lines.push(line);
         }
         lines.push(format!("  button: {}", self.start_label().trim()));
         lines
@@ -3558,9 +3710,8 @@ mod tests {
         c.remote_control = true;
         c.mode = 3;
         c.model = 2;
-        c.conversation = 1;
         assert_eq!(
-            c.args(),
+            c.args_for(true),
             [
                 "--remote-control",
                 "--permission-mode",
@@ -3904,17 +4055,30 @@ mod tests {
             skip_permissions: false,
             worktree: true,
             model: 3,
-            conversation: 2,
             ..Default::default()
         };
         let restored = Choices::from_json(&saved.to_json());
-        assert_eq!(
-            restored,
-            Choices {
-                conversation: 0,
-                ..saved.clone()
-            }
-        );
+        assert_eq!(restored, saved);
+        // A file from a version with a Conversation row may say which it
+        // was at: it is read as ever, and that is not listened to.
+        for said in ["new", "continue last", "pick one", "choose from list"] {
+            let old = Choices::from_json(&json!({
+                "conversation": said,
+                "model": MODELS[3],
+                "worktree": true,
+            }));
+            assert_eq!(old, saved, "{said}");
+            assert_eq!(old.quick_args(), ["--model", MODELS[3]]);
+        }
+        let file = std::env::temp_dir().join(format!(
+            "hexcode-launcher-{}-old-choices.json",
+            std::process::id()
+        ));
+        fs::write(&file, r#"{"conversation": "pick one", "effort": "high"}"#).unwrap();
+        let loaded = Choices::load(&file);
+        let _ = fs::remove_file(&file);
+        assert_eq!(loaded.effort, 3);
+        assert_eq!(loaded.args(), ["--effort", "high"]);
         // A file from before an option existed leaves it at its default,
         // which for skipping permission prompts is off; so does a value
         // that cannot be understood.
@@ -3948,10 +4112,13 @@ mod tests {
         // again as for a new one. (Which one is picked goes with it, not
         // with the choices: they never say a bare `--resume`.)
         let resumed = Choices {
-            conversation: PICK,
             effort: 3,
             ..chosen.clone()
         };
+        assert_eq!(
+            resumed.args_for(true),
+            ["--continue", "--effort", "high", "--autocompact", "400k"]
+        );
         assert_eq!(
             resumed.args(),
             ["--effort", "high", "--autocompact", "400k"]
@@ -4069,8 +4236,11 @@ mod tests {
         };
         assert_eq!((cell(col), cell(col + 5)), (REMOTE, GOLD));
 
-        // From the field, down reaches them before the recent ones.
+        // From the field, down reaches the list of conversations, and past
+        // that the favorites before the recent ones.
         l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
+        l.key(&press(Key::Tab));
         assert!(matches!(l.focus, Item::Favorite(_)));
         l.key(&press(Key::ArrowDown));
         assert!(matches!(l.focus, Item::Recent(_)));
@@ -4206,8 +4376,11 @@ mod tests {
     #[test]
     fn arrows_move_through_the_grid_and_enter_starts_there() {
         let mut l = launcher();
-        // From the field, down reaches the recent row, then the repo grid.
+        // From the field, down reaches the list of conversations; past
+        // that, the recent row, then the repo grid.
         l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
+        l.key(&press(Key::Tab));
         assert!(matches!(l.focus, Item::Recent(_)));
         l.key(&press(Key::ArrowDown));
         assert!(matches!(l.focus, Item::Repo(0, _)));
@@ -4709,23 +4882,19 @@ mod tests {
         ]
     }
 
-    /// A panel offering the project, its Conversation row at "pick one".
-    fn picking(folder: &Folder, project: &str) -> Launcher {
+    /// A panel opened at the project, with another folder among the
+    /// recent ones.
+    fn listing(folder: &Folder, project: &str) -> Launcher {
         let local = Listing {
-            recent: vec![folder.path("billing-api")],
+            recent: vec![project.to_owned(), folder.path("billing-api")],
             roots: Vec::new(),
         };
-        let mut l = Launcher::new(
+        Launcher::new(
             machines(),
             local,
             Some(Path::new(project)),
             Choices::default(),
-        );
-        l.focus = Item::Conversation;
-        l.activate(Item::Conversation);
-        l.activate(Item::Conversation);
-        assert!(l.picking());
-        l
+        )
     }
 
     /// Answer what the panel asked for.
@@ -4737,6 +4906,15 @@ mod tests {
         asked
     }
 
+    /// A panel at the project with its three conversations listed, the
+    /// shown rows' guard against hasty clicks let go.
+    fn listed(folder: &Folder, project: &str) -> Launcher {
+        let mut l = listing(folder, project);
+        answer(&mut l, Ok(talks(project)));
+        l.past.shown_at = None;
+        l
+    }
+
     fn resumed(action: Action) -> Resume {
         match action {
             Action::Resume(resume) => resume,
@@ -4744,19 +4922,81 @@ mod tests {
         }
     }
 
+    fn marked(l: &Launcher) -> Option<&str> {
+        l.picked().map(|found| found.id.as_str())
+    }
+
+    fn typed_key(key: Key, text: &str) -> KeyInput {
+        KeyInput {
+            text: Some(text.into()),
+            ..press(key)
+        }
+    }
+
     #[test]
-    fn a_picked_conversation_is_resumed_with_the_quick_arguments_and_never_a_worktree() {
+    fn the_folder_offered_is_listed_at_once_and_enter_starts_a_new_conversation() {
+        let (folder, project) = project("offered");
+        let mut l = listing(&folder, &project);
+        l.choices.model = 2;
+        // Asked for as the panel opens, as the folder really is.
+        let asked = answer(&mut l, Ok(talks(&project)));
+        assert_eq!(
+            asked.key,
+            PastKey {
+                machine: None,
+                dir: project.clone()
+            }
+        );
+        let text = all_text(&mut l);
+        let (_, new) = find(&mut l, "● New conversation");
+        let (_, last) = find(&mut l, "Continue the last one");
+        let (_, first) = find(&mut l, "Winter visitors queue");
+        assert_eq!((last, first), (new + 1, new + 2), "{text}");
+        // The newest first, each with its worktree and how long ago.
+        assert!(
+            text.contains("(worktree: queue)") && text.contains("ago"),
+            "{text}"
+        );
+        assert_eq!(l.marked_row(), Some(Item::New));
+        assert!(text.contains("Start session"), "{text}");
+        // The options no longer have a row for which conversation.
+        let options = &text[text.find("Options").unwrap()..];
+        assert!(!options.contains("Conversation") && !options.contains("‹ new ›"));
+        assert!(!text.contains("pick one"));
+        // Enter in the field: a new conversation, with the options.
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Claude { cwd, args }) => {
+                assert_eq!(cwd, Some(PathBuf::from(&project)));
+                assert_eq!(args, ["--model", "opus"]);
+            }
+            other => panic!("expected a new session, got {other:?}"),
+        }
+        // And so it is however the list stands: not there yet, or empty.
+        let mut l = listing(&folder, &project);
+        assert_eq!(l.shown(), Shown::Loading);
+        assert!(matches!(
+            l.key(&press(Key::Enter)),
+            Action::Start(Launch::Claude { .. })
+        ));
+        let mut l = listing(&folder, &project);
+        answer(&mut l, Ok(Vec::new()));
+        assert!(all_text(&mut l).contains("no past conversations here"));
+        assert!(!all_text(&mut l).contains("Continue the last one"));
+        assert!(matches!(
+            l.key(&press(Key::Enter)),
+            Action::Start(Launch::Claude { .. })
+        ));
+    }
+
+    #[test]
+    fn enter_on_a_past_conversation_resumes_it_with_the_options_and_never_a_worktree() {
         let (folder, project) = project("resumed");
-        let mut l = picking(&folder, &project);
+        let mut l = listed(&folder, &project);
         l.choices.worktree = true;
         l.choices.model = 2;
         l.choices.skip_permissions = true;
-        let asked = answer(&mut l, Ok(talks(&project)));
-        assert_eq!(asked.key.dir, project);
-        assert_eq!(asked.key.machine, None);
-        // The newest is picked by itself, and Start says what it will do.
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
-        assert!(all_text(&mut l).contains("Resume session"));
+        l.focus = Item::Past(0);
+        assert!(all_text(&mut l).contains("enter start this one"));
         let resume = resumed(l.key(&press(Key::Enter)));
         assert_eq!(resume.id, "c-queue");
         assert_eq!(resume.title, "Winter visitors queue");
@@ -4769,209 +5009,409 @@ mod tests {
             resume.args,
             ["--dangerously-skip-permissions", "--model", "opus"]
         );
-        // The worktree is still remembered for new sessions.
+        // The worktree is still remembered for new sessions, and could not
+        // be ticked while a conversation was to be resumed.
         assert!(l.choices.worktree);
-        // And it could not be ticked while a pick was to be resumed.
         l.activate(Item::Worktree);
         assert!(l.choices.worktree);
-    }
-
-    #[test]
-    fn an_open_conversation_picked_asks_for_its_session() {
-        let (folder, project) = project("jump");
-        let mut l = picking(&folder, &project);
-        let asked = l.pending_conversations().unwrap();
-        let open = vec![(None, "c-queue".to_owned()), (None, "c-badge".to_owned())];
-        l.set_conversations(&asked, Ok(talks(&project)), open, 1000);
-        // The newest that is not open is the one picked by itself.
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-menu"));
-        l.focus = Item::Conversation;
+        // Marked with Space, Enter from anywhere else resumes it, and the
+        // button says so.
+        let mut l = listed(&folder, &project);
         l.key(&press(Key::ArrowDown));
-        assert_eq!(l.focus, Item::Past(2));
-        l.key(&press(Key::ArrowUp));
-        l.key(&press(Key::ArrowUp));
-        let space = KeyInput {
-            text: Some(" ".into()),
-            ..press(Key::Space)
-        };
-        l.key(&space);
-        assert!(all_text(&mut l).contains("Go to session"));
-        assert!(matches!(
-            l.key(&press(Key::Enter)),
-            Action::Jump(Resume { id, .. }) if id == "c-queue"
-        ));
-        // With every one open, none is picked.
-        let mut l = picking(&folder, &project);
-        let asked = l.pending_conversations().unwrap();
-        let open = talks(&project)
-            .into_iter()
-            .map(|found| (None, found.id))
-            .collect();
-        l.set_conversations(&asked, Ok(talks(&project)), open, 1000);
-        assert_eq!(l.picked(), None);
-        assert!(all_text(&mut l).contains("Show conversations"));
+        assert_eq!(l.focus, Item::New);
+        l.key(&press(Key::ArrowDown));
+        l.key(&press(Key::ArrowDown));
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::Past(1));
+        // Moving does not mark; but the button says what Enter on the row
+        // with the focus does, as Enter there and the button do it.
+        assert_eq!(l.marked_row(), Some(Item::New));
+        assert!(all_text(&mut l).contains("Resume session"));
+        l.focus = Item::New;
+        assert!(all_text(&mut l).contains("Start session"));
+        l.focus = Item::Past(1);
+        l.key(&typed_key(Key::Space, " "));
+        assert_eq!(marked(&l), Some("c-badge"));
+        l.focus = Item::Mode;
+        assert!(all_text(&mut l).contains("Resume session"));
+        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-badge");
+        l.focus = Item::Dir;
+        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-badge");
+        // And back to a new one.
+        l.activate(Item::New);
+        assert!(matches!(l.key(&press(Key::Enter)), Action::Start(_)));
     }
 
     #[test]
-    fn another_folder_or_machine_clears_the_pick() {
-        let (folder, project) = project("clears");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        assert!(l.picked().is_some());
-        // Another folder taken from a tile.
-        let (col, row) = find(&mut l, "billing-api");
-        l.click(col, row);
-        assert_eq!(l.picked(), None);
-        assert_eq!(l.past.pick, None);
+    fn continuing_the_last_one_says_so_and_may_go_to_a_session_that_has_it() {
+        let (folder, project) = project("continue");
+        let mut l = listed(&folder, &project);
+        l.focus = Item::Last;
+        assert!(!l.joins_last());
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Claude { args, .. }) => assert_eq!(args, ["--continue"]),
+            other => panic!("expected the last one continued, got {other:?}"),
+        }
+        assert!(l.joins_last());
+        // With a new worktree it is a session of its own.
+        l.choices.worktree = true;
+        assert!(!l.joins_last());
+        // A folder known to have none has no such row: a new one it is.
+        let mut l = listing(&folder, &project);
+        l.past.mark = Mark::Last;
         answer(&mut l, Ok(Vec::new()));
-        // Back again: the list is known, asked for no more, and the
-        // newest is picked again by itself.
-        l.dir = project.clone();
-        l.focus = Item::Conversation;
-        l.settle();
-        assert_eq!(l.pending_conversations(), None);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
-        // Another machine.
-        l.activate(Item::Machine(1));
-        assert_eq!(l.past.pick, None);
-        let asked = l.pending_conversations().unwrap();
-        assert_eq!(asked.key.machine, Some(machines().remove(0)));
-        assert_eq!(asked.key.dir, "~");
+        assert_eq!(l.marked_row(), Some(Item::New));
+        assert!(!l.joins_last());
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Claude { args, .. }) => assert!(args.is_empty(), "{args:?}"),
+            other => panic!("expected a new session, got {other:?}"),
+        }
     }
 
     #[test]
-    fn a_late_answer_is_kept_for_its_folder_and_a_stale_one_is_dropped() {
-        let (folder, project) = project("late");
-        let mut l = picking(&folder, &project);
-        let first = l.pending_conversations().unwrap();
-        // The folder changes before the answer comes.
-        l.dir = folder.path("billing-api");
-        l.focus = Item::Conversation;
-        l.settle();
-        let second = l.pending_conversations().unwrap();
-        assert!(second.generation > first.generation);
-        // Back and forth while both are out: neither is asked twice.
-        l.dir = project.clone();
-        l.settle();
+    fn the_list_follows_the_folder_typed_once_typing_pauses() {
+        let (folder, project) = project("follows");
+        let mut l = listed(&folder, &project);
+        let other = folder.path("billing-api");
+        l.focus = Item::Dir;
+        l.key(&press(Key::U).with_ctrl());
+        for letter in other.chars() {
+            l.text(&letter.to_string());
+            // Nothing is said of the folder while it is typed, nor asked.
+            assert_eq!(l.shown(), Shown::Typing);
+            assert_eq!(l.pending_conversations(), None);
+        }
+        let now = Instant::now();
+        let (settled, due) = l.tick(now);
+        assert!(!settled);
+        let due = due.expect("a look once typing has paused");
+        assert!(due > now && due <= now + PAUSE_HERE, "{due:?}");
+        // Not before.
+        assert_eq!(l.tick(due - Duration::from_millis(5)), (false, Some(due)));
+        // Then it is listed, and asked for.
+        assert_eq!(l.tick(due), (true, None));
+        assert_eq!(l.tick(due), (false, None));
+        let asked = l.pending_conversations().unwrap();
+        assert!(asked.key.dir.ends_with("billing-api"), "{asked:?}");
+        // A path that is no folder is no list, and nothing is said of it.
+        l.text("/nothing");
+        l.tick(Instant::now() + PAUSE_HERE);
+        assert!(matches!(l.shown(), Shown::Missing(_)));
+        let text = all_text(&mut l);
+        assert!(
+            !text.contains("no such folder")
+                && !text.contains("looking")
+                && !text.contains("Continue"),
+            "{text}"
+        );
         assert_eq!(l.pending_conversations(), None);
-        l.dir = folder.path("billing-api");
-        l.settle();
-        assert_eq!(l.pending_conversations(), None);
-        // The first answer is not for what is shown, but it is kept.
-        assert!(!l.set_conversations(&first, Ok(talks(&project)), Vec::new(), 1000));
-        assert_eq!(l.shown(), Shown::Loading);
-        l.dir = project.clone();
-        l.settle();
-        assert_eq!(l.pending_conversations(), None);
+        // Taken from a tile, it is listed at once, from the cache.
+        let (col, row) = find(&mut l, "storefront");
+        l.click(col, row);
         assert_eq!(l.filtered().len(), 3);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
-        // An answer to a question this panel is not waiting on (another
-        // panel's, or one already answered) is dropped.
+        assert_eq!(l.tick(Instant::now()), (false, None));
+        // Down from the field lists what is typed without waiting.
+        l.focus = Item::Dir;
+        l.key(&press(Key::U).with_ctrl());
+        l.text(&other);
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
+        assert!(
+            l.list_key()
+                .is_some_and(|key| key.dir.ends_with("billing-api"))
+        );
+    }
+
+    #[test]
+    fn another_machine_waits_longer_and_is_asked_one_list_at_a_time() {
+        let (folder, project) = project("remote");
+        let mut l = listing(&folder, &project);
+        l.activate(Item::Machine(1));
+        let first = l.pending_conversations().unwrap();
+        assert_eq!(first.key.machine, Some(machines().remove(0)));
+        assert_eq!(first.key.dir, "~");
+        // Typed while that is out: a longer pause, and then nothing asked
+        // until the first answer is in.
+        l.focus = Item::Dir;
+        l.text("/srv/ledger");
+        let now = Instant::now();
+        let (_, due) = l.tick(now);
+        assert!(due.unwrap() > now + PAUSE_HERE, "{due:?}");
+        assert!(l.tick(now + PAUSE_THERE).0);
+        assert_eq!(
+            l.list_key().map(|key| key.dir.as_str()),
+            Some("/srv/ledger")
+        );
+        assert_eq!(l.shown(), Shown::Loading);
+        assert_eq!(l.pending_conversations(), None);
+        // The first answer is kept for its folder, and not shown for this
+        // one; now this one is asked for.
+        assert!(!l.set_conversations(&first, Ok(talks("~")), Vec::new(), 1000));
+        assert_eq!(l.shown(), Shown::Loading);
+        assert!(!all_text(&mut l).contains("Winter visitors queue"));
+        let second = l.pending_conversations().unwrap();
+        assert_eq!(second.key.dir, "/srv/ledger");
+        assert!(second.generation > first.generation);
+        assert_eq!(l.pending_conversations(), None);
+        // This Mac's list is not held up by another machine's.
+        l.activate(Item::Machine(0));
+        assert!(l.pending_conversations().is_some());
+        // An answer to a question not waited on (another panel's, or one
+        // answered already) is dropped.
         let stale = PastRequest {
             key: second.key.clone(),
             generation: 0,
         };
-        assert!(!l.set_conversations(&stale, Ok(talks(&project)), Vec::new(), 1000));
+        assert!(!l.set_conversations(&stale, Ok(Vec::new()), Vec::new(), 1000));
         assert!(!l.set_conversations(&first, Ok(Vec::new()), Vec::new(), 1000));
-        assert_eq!(l.filtered().len(), 3);
-        assert!(!l.set_conversations(&second, Ok(Vec::new()), Vec::new(), 1000));
-        l.dir = folder.path("billing-api");
-        l.settle();
-        assert_eq!(l.shown(), Shown::Ready(&[]));
+        l.activate(Item::Machine(1));
+        assert!(l.past.known.iter().any(|(key, listed)| key.dir == "~"
+            && matches!(listed, Listed::Ready(list) if list.len() == 3)));
     }
 
     #[test]
-    fn a_list_that_failed_is_asked_for_again_when_its_folder_is_chosen_again() {
-        let (folder, project) = project("again");
-        let mut l = picking(&folder, &project);
-        l.activate(Item::Machine(1));
-        answer(&mut l, Err("no answer".into()));
-        assert!(matches!(l.shown(), Shown::Failed(_)));
-        // Leaving the field without changing anything does not ask again.
-        l.focus = Item::Dir;
-        l.key(&press(Key::ArrowDown));
+    fn a_stale_answer_is_never_shown_for_a_newer_folder() {
+        let (folder, project) = project("stale");
+        let mut l = listing(&folder, &project);
+        let first = l.pending_conversations().unwrap();
+        // The folder changes before the answer comes.
+        l.paste(&folder.path("billing-api"));
         assert_eq!(l.pending_conversations(), None);
-        // The machine chosen again does.
-        l.activate(Item::Machine(1));
-        let again = answer(&mut l, Err("still no answer".into()));
-        assert_eq!(again.key.dir, "~");
-        // And so does going to another folder and back.
-        l.paste("~/srv/site");
-        answer(&mut l, Ok(Vec::new()));
-        l.key(&press(Key::U).with_ctrl());
-        l.paste("~");
-        assert!(l.pending_conversations().is_some());
-    }
-
-    #[test]
-    fn a_list_that_comes_while_the_folder_is_typed_over_is_picked_from_once_it_settles() {
-        let (folder, project) = project("typed-over");
-        let mut l = picking(&folder, &project);
-        let asked = l.pending_conversations().unwrap();
-        // Typed over, then back to what it was, before the answer comes.
+        assert!(!l.set_conversations(&first, Ok(talks(&project)), Vec::new(), 1000));
+        assert_eq!(l.shown(), Shown::Loading);
+        assert!(l.filtered().is_empty());
+        // Typed over while its own answer is out: not shown either until
+        // the folder is settled again.
+        let second = l.pending_conversations().unwrap();
         l.focus = Item::Dir;
         l.key(&press(Key::Backspace));
-        assert!(l.set_conversations(&asked, Ok(talks(&project)), Vec::new(), 1000));
-        assert_eq!(l.past.pick, None);
-        l.text(&project[project.len() - 1..]);
-        l.key(&press(Key::ArrowDown));
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
+        assert!(!l.set_conversations(&second, Ok(talks(&project)), Vec::new(), 1000));
+        assert_eq!(l.shown(), Shown::Typing);
+        l.text("i");
+        l.tick(Instant::now() + PAUSE_HERE);
+        assert_eq!(l.filtered().len(), 3);
+        // Going back to the first is from what was kept: asked no more.
+        let (col, row) = find(&mut l, "storefront");
+        l.click(col, row);
+        assert_eq!(l.pending_conversations(), None);
+        assert_eq!(l.filtered().len(), 3);
     }
 
     #[test]
-    fn a_list_in_another_order_does_not_change_which_conversation_is_picked() {
+    fn a_marked_conversation_goes_with_its_folder() {
+        let (folder, project) = project("clears");
+        let mut l = listed(&folder, &project);
+        l.activate(Item::Past(2));
+        assert_eq!(marked(&l), Some("c-menu"));
+        // Another folder taken from a tile.
+        let (col, row) = find(&mut l, "billing-api");
+        l.click(col, row);
+        assert_eq!(l.past.mark, Mark::New);
+        // Another machine.
+        let mut l = listed(&folder, &project);
+        l.activate(Item::Past(2));
+        l.activate(Item::Machine(1));
+        assert_eq!(l.past.mark, Mark::New);
+        // Typed over and back to the same folder: kept.
+        let mut l = listed(&folder, &project);
+        l.activate(Item::Past(2));
+        l.focus = Item::Dir;
+        l.key(&press(Key::Backspace));
+        assert_eq!(l.shown(), Shown::Typing);
+        assert!(all_text(&mut l).contains("Show conversations"));
+        l.text(&project[project.len() - 1..]);
+        assert_eq!(l.tick(Instant::now() + PAUSE_HERE), (false, None));
+        assert_eq!(marked(&l), Some("c-menu"));
+        // But Enter before the pause is over shows the folder typed, and
+        // starts nothing.
+        l.text("/");
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(marked(&l), Some("c-menu"));
+        assert!(l.note.as_ref().is_some_and(|(note, _)| note == SHOW_NOTE));
+        // An Enter hard on its heels was aimed at what was there before;
+        // one after that starts what is shown.
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        l.past.showed_at = None;
+        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-menu");
+    }
+
+    #[test]
+    fn the_button_starts_the_row_with_the_focus_and_the_workspace_hears_of_it() {
+        let (folder, project) = project("button");
+        // The first row has the focus, "continue" is marked: the button
+        // says, and starts, a new one; nobody is sent to a session that
+        // has the last one open.
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Last);
+        l.focus = Item::New;
+        assert!(all_text(&mut l).contains("Start session"));
+        match l.activate(Item::Start) {
+            Action::Start(Launch::Claude { args, .. }) => assert!(args.is_empty(), "{args:?}"),
+            other => panic!("expected a new session, got {other:?}"),
+        }
+        assert!(!l.joins_last());
+        // And the other way about.
+        let mut l = listed(&folder, &project);
+        l.focus = Item::Last;
+        match l.activate(Item::Start) {
+            Action::Start(Launch::Claude { args, .. }) => assert_eq!(args, ["--continue"]),
+            other => panic!("expected the last one continued, got {other:?}"),
+        }
+        assert!(l.joins_last());
+    }
+
+    #[test]
+    fn continue_goes_with_its_folder_too() {
+        let (folder, project) = project("last-folder");
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Last);
+        // Another folder taken: marked afresh.
+        let (col, row) = find(&mut l, "billing-api");
+        l.click(col, row);
+        assert_eq!(l.past.mark, Mark::New);
+        // Typed, and Enter before the pause is over: shown, not continued
+        // in a folder that may have none; and the row does not come and
+        // go while typing.
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Last);
+        l.focus = Item::Dir;
+        l.key(&press(Key::U).with_ctrl());
+        l.text(&folder.path("billing-api"));
+        assert!(l.last_shown());
+        assert!(all_text(&mut l).contains("Show conversations"));
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(l.past.mark, Mark::New);
+        // On a tile of another folder, the same.
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Last);
+        l.focus = Item::Recent(1);
+        assert!(all_text(&mut l).contains("Show conversations"));
+    }
+
+    #[test]
+    fn a_filter_typed_before_the_list_comes_has_the_focus_on_its_first_match() {
+        let (folder, project) = project("early-filter");
+        let mut l = listing(&folder, &project);
+        let asked = l.pending_conversations().unwrap();
+        l.focus = Item::Dir;
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
+        l.text("dock");
+        assert_eq!(l.focus, Item::New);
+        l.set_conversations(&asked, Ok(talks(&project)), Vec::new(), 1000);
+        assert_eq!(l.focus, Item::Past(0));
+        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-badge");
+    }
+
+    #[test]
+    fn enter_with_nothing_matching_or_held_down_starts_nothing() {
+        let (folder, project) = project("held-enter");
+        let mut l = listed(&folder, &project);
+        l.focus = Item::Past(0);
+        l.text("zzz");
+        assert_eq!(l.focus, Item::New);
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(l.key(&press(Key::NumpadEnter)), Action::None);
+        // A held Enter: only its first press counts.
+        let mut l = listed(&folder, &project);
+        let mut held = press(Key::Enter);
+        held.action = KeyAction::Repeat;
+        assert_eq!(l.key(&held), Action::None);
+        assert!(matches!(l.key(&press(Key::Enter)), Action::Start(_)));
+    }
+
+    #[test]
+    fn a_list_in_another_order_does_not_change_which_conversation_is_marked() {
         let (folder, project) = project("order");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.pick(2);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-menu"));
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Past(2));
+        assert_eq!(marked(&l), Some("c-menu"));
         // The rows are drawn; then the list changes under the pointer.
         let (col, row) = find(&mut l, "Fix the dock badge");
-        l.past.shown_at = None;
         if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
             list.reverse();
         }
-        // Start still resumes the one picked, not what is in its place.
+        // Start still resumes the one marked, not what is in its place.
+        l.focus = Item::Dir;
         assert_eq!(resumed(l.start(false)).id, "c-menu");
         // And a click is on what was drawn where it landed.
         l.click(col, row);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-badge"));
-        // A filter that moves the rows about leaves the pick alone: hidden
+        assert_eq!(marked(&l), Some("c-badge"));
+        // A filter that moves the rows about leaves the mark alone: hidden
         // while it is, and back after.
         l.focus = Item::Past(0);
         l.text("dock");
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-badge"));
+        assert_eq!(marked(&l), Some("c-badge"));
         l.text("zzz");
-        assert_eq!(l.picked(), None);
+        assert_eq!(marked(&l), None);
         l.key(&press(Key::U).with_ctrl());
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-badge"));
+        assert_eq!(marked(&l), Some("c-badge"));
     }
 
     #[test]
     fn rows_that_have_only_just_appeared_are_not_clicked() {
         let (folder, project) = project("guard");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         answer(&mut l, Ok(talks(&project)));
         let (col, row) = find(&mut l, "Settings menu item");
         l.click(col, row);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
+        assert_eq!(l.past.mark, Mark::New);
         l.past.shown_at = None;
         l.click(col, row);
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-menu"));
+        assert_eq!(marked(&l), Some("c-menu"));
+    }
+
+    #[test]
+    fn two_clicks_on_a_row_start_it_once_and_on_two_rows_start_nothing() {
+        let (folder, project) = project("double");
+        let mut l = listed(&folder, &project);
+        let (col, row) = find(&mut l, "Fix the dock badge");
+        assert_eq!(l.click(col, row), Action::None);
+        assert_eq!(resumed(l.click(col, row)).id, "c-badge");
+        // A third click is a click again, not the end of another double.
+        assert_eq!(l.click(col, row), Action::None);
+        // Two rows, one click each: only marked.
+        let mut l = listed(&folder, &project);
+        let (a, ra) = find(&mut l, "Fix the dock badge");
+        let (b, rb) = find(&mut l, "Settings menu item");
+        assert_eq!(l.click(a, ra), Action::None);
+        assert_eq!(l.click(b, rb), Action::None);
+        assert_eq!(marked(&l), Some("c-menu"));
+        // A list that changed between the two: another conversation is
+        // under the second click, which only marks it.
+        let mut l = listed(&folder, &project);
+        let (col, row) = find(&mut l, "Winter visitors queue");
+        l.click(col, row);
+        if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
+            list.reverse();
+        }
+        l.lay_out();
+        assert_eq!(l.click(col, row), Action::None);
+        // Too slow is two clicks.
+        let mut l = listed(&folder, &project);
+        l.click(col, row);
+        if let Some((_, at)) = &mut l.past.clicked {
+            *at -= DOUBLE_CLICK;
+        }
+        assert_eq!(l.click(col, row), Action::None);
+        // The first row, twice: a new conversation.
+        let mut l = listed(&folder, &project);
+        let (col, row) = find(&mut l, "New conversation");
+        l.click(col, row);
+        assert!(matches!(
+            l.click(col, row),
+            Action::Start(Launch::Claude { .. })
+        ));
     }
 
     #[test]
     fn typing_in_the_list_narrows_it_and_leaves_the_folder_alone() {
         let (folder, project) = project("filter");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
+        let mut l = listed(&folder, &project);
         // The field still holds what the panel offered.
         assert!(l.pristine);
-        l.focus = Item::Past(1);
-        l.key(&KeyInput {
-            text: Some("q".into()),
-            ..press(Key::Q)
-        });
+        l.focus = Item::New;
+        l.key(&typed_key(Key::Q, "q"));
         l.text("ue");
         assert_eq!(
             (l.dir.as_str(), l.past.filter.as_str()),
@@ -4991,30 +5431,50 @@ mod tests {
             (l.past.filter.as_str(), l.dir.as_str()),
             ("", project.as_str())
         );
-        // With nothing typed there, they do nothing at all.
-        l.focus = Item::Past(0);
-        l.key(&press(Key::Backspace));
+        // With nothing typed there, they do nothing at all, held down or
+        // not, on any row.
         let mut wipe = press(Key::Backspace);
         wipe.mods = Mods::SUPER;
-        l.key(&wipe);
-        assert_eq!((l.dir.as_str(), l.focus), (project.as_str(), Item::Past(0)));
-        // Nothing matching: said so, and the focus goes to the row above.
+        let mut held = press(Key::Backspace);
+        held.action = KeyAction::Repeat;
+        for focus in [Item::New, Item::Last, Item::Past(1)] {
+            l.focus = focus;
+            for input in [
+                &press(Key::Backspace),
+                &held,
+                &wipe,
+                &press(Key::U).with_ctrl(),
+            ] {
+                l.key(input);
+            }
+            assert_eq!((l.dir.as_str(), l.focus), (project.as_str(), focus));
+        }
+        assert!(l.pristine);
+        // Nothing matching: said so, and the focus goes to the first row,
+        // where typing carries on into the filter.
+        l.focus = Item::Past(0);
         l.text("zzz");
-        assert_eq!(l.focus, Item::Conversation);
+        assert_eq!(l.focus, Item::New);
         assert!(all_text(&mut l).contains("nothing matches"));
-        // Where typing carries on, into the filter.
         l.text("z");
         assert_eq!(l.past.filter, "zzzz");
         assert_eq!(l.dir, project);
+        // A space is part of what is typed; with nothing typed it marks.
+        l.key(&typed_key(Key::Space, " "));
+        assert_eq!(l.past.filter, "zzzz ");
         // Escape takes it away before it closes anything.
         assert_eq!(l.key(&press(Key::Escape)), Action::None);
         assert_eq!(l.past.filter, "");
+        l.focus = Item::Past(1);
+        l.key(&typed_key(Key::Space, " "));
+        assert_eq!((marked(&l), l.past.filter.as_str()), (Some("c-badge"), ""));
+        assert_eq!(l.key(&press(Key::Escape)), Action::Close);
     }
 
     #[test]
-    fn tab_takes_the_whole_list_in_one_step() {
+    fn the_list_is_reached_from_the_field_and_left_in_one_step() {
         let (folder, project) = project("tab");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         let many = (0..300)
             .map(|n| {
                 talk(
@@ -5027,79 +5487,88 @@ mod tests {
             })
             .collect();
         answer(&mut l, Ok(many));
-        l.pick(7);
-        l.focus = Item::Conversation;
-        // In: on the one picked, scrolled into view.
-        l.key(&press(Key::Tab));
+        // Down from the field: the row marked, the first to begin with.
+        l.focus = Item::Dir;
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
+        l.key(&press(Key::ArrowUp));
+        assert_eq!(l.focus, Item::Dir);
+        l.mark_row(Item::Past(7));
+        l.focus = Item::Dir;
+        l.key(&press(Key::ArrowDown));
         assert_eq!(l.focus, Item::Past(7));
         assert!(all_text(&mut l).contains("Talk 7"));
-        // Out, either way, in one step.
+        // Out, either way, in one step: down to what is below, up to the
+        // field.
         l.key(&press(Key::Tab));
-        assert_eq!(l.focus, Item::Mode);
+        assert_eq!(l.focus, Item::Recent(0));
         let mut back = press(Key::Tab);
         back.mods = Mods::SHIFT;
         l.key(&back);
         assert_eq!(l.focus, Item::Past(7));
         l.key(&back);
-        assert_eq!(l.focus, Item::Conversation);
-        // Up from the first row goes to the row above, down from the last
-        // to the one below.
-        l.focus = Item::Past(0);
-        l.key(&press(Key::ArrowUp));
-        assert_eq!(l.focus, Item::Conversation);
-        l.focus = Item::Past(299);
+        assert_eq!(l.focus, Item::Dir);
+        // Down from the last row goes on below, up from below comes back
+        // to the last row in view.
+        l.focus = Item::Past(298);
         l.key(&press(Key::ArrowDown));
-        assert_eq!(l.focus, Item::Mode);
-        // Moving does not pick.
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-7"));
+        assert_eq!(l.focus, Item::Past(299));
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::Recent(0));
+        l.key(&press(Key::ArrowUp));
+        assert_eq!(l.focus, Item::Past(299));
+        // Moving does not mark.
+        assert_eq!(marked(&l), Some("c-7"));
         // The wheel scrolls the list.
-        let before = l.top(300);
+        let room = l.past_room();
+        l.past.top = 0;
         assert!(l.scroll(3));
-        assert_eq!(l.top(300), before + 3);
+        assert_eq!(l.top(300, room), 3);
+        // While completions are offered, Down goes to them first.
+        let mut l = listing(&folder, &project);
+        l.focus = Item::Dir;
+        l.key(&press(Key::U).with_ctrl());
+        l.text(&format!("{}/", folder.0.to_str().unwrap()));
+        assert!(l.offering());
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::Match(0));
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(l.focus, Item::New);
     }
 
     #[test]
-    fn enter_on_a_folder_in_pick_one_shows_its_conversations_and_starts_nothing() {
-        let (folder, project) = project("tile");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        // The focus on a tile of another folder (the first is the one
-        // offered).
-        l.focus = Item::Recent(1);
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        assert_eq!(l.dir, folder.path("billing-api"));
-        assert!(
-            l.note
-                .as_ref()
-                .is_some_and(|(text, _)| text.contains("Pick"))
-        );
-        assert_eq!(l.shown(), Shown::Loading);
-        assert_eq!(l.focus, Item::Conversation);
-        // Known to have none: Enter starts a new session there.
-        answer(&mut l, Ok(Vec::new()));
-        assert!(all_text(&mut l).contains("none yet in this folder"));
-        match l.key(&press(Key::Enter)) {
-            Action::Start(Launch::Claude { cwd, args }) => {
-                assert_eq!(
-                    cwd,
-                    Some(folder.0.join("billing-api").canonicalize().unwrap())
-                );
-                assert!(args.is_empty(), "{args:?}");
-            }
-            other => panic!("expected a new session, got {other:?}"),
-        }
-        // "Open a shell" has nothing to do with any of it.
-        let mut l = picking(&folder, &project);
-        assert!(matches!(
-            l.activate(Item::Shell),
-            Action::Start(Launch::Shell { .. })
-        ));
+    fn a_row_scrolled_out_of_view_gives_the_focus_back_to_the_field() {
+        let (folder, project) = project("view");
+        let mut l = listing(&folder, &project);
+        let many = (0..30)
+            .map(|n| {
+                talk(
+                    &format!("c-{n}"),
+                    &format!("Talk {n}"),
+                    100 - n,
+                    &project,
+                    None,
+                )
+            })
+            .collect();
+        answer(&mut l, Ok(many));
+        l.mark_row(Item::Past(0));
+        // Scrolled within view, the focus stays where it is.
+        l.focus = Item::Past(2);
+        l.frame();
+        assert!(l.scroll(1));
+        assert_eq!(l.focus, Item::Past(2));
+        // Scrolled out of view, it goes to the field, and Enter there
+        // starts the one marked, not another row.
+        assert!(l.scroll(6));
+        assert_eq!(l.focus, Item::Dir);
+        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-0");
     }
 
     #[test]
     fn a_list_that_could_not_be_read_is_not_taken_for_an_empty_one() {
         let (folder, project) = project("failed");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         l.activate(Item::Machine(1));
         let asked = answer(&mut l, Err("connection refused".into()));
         let text = all_text(&mut l);
@@ -5107,16 +5576,14 @@ mod tests {
             text.contains("could not list them: connection refused"),
             "{text}"
         );
-        // Nothing is started as if the folder had none; it is asked about
-        // again instead.
-        l.focus = Item::Conversation;
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        answer(&mut l, Err("connection refused".into()));
-        // Turned to "pick one" again, it is asked for afresh.
+        // The last one may still be there to continue.
+        assert!(text.contains("Continue the last one"), "{text}");
+        // Leaving the field without changing anything does not ask again.
+        l.focus = Item::Dir;
+        l.key(&press(Key::ArrowDown));
         assert_eq!(l.pending_conversations(), None);
-        for _ in 0..CONVERSATIONS.len() {
-            l.activate(Item::Conversation);
-        }
+        // The machine chosen again does.
+        l.activate(Item::Machine(1));
         assert_eq!(
             l.pending_conversations().map(|again| again.key),
             Some(asked.key)
@@ -5124,52 +5591,103 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_asked_while_the_folder_is_being_typed_or_pick_one_is_not_chosen() {
-        let (folder, project) = project("quiet");
-        let mut l = Launcher::new(
-            machines(),
-            Listing::default(),
-            Some(Path::new(&project)),
-            Choices::default(),
-        );
-        l.text(&folder.path("billing-api"));
-        l.key(&press(Key::ArrowDown));
-        assert_eq!(l.pending_conversations(), None);
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Dir;
-        l.key(&press(Key::U).with_ctrl());
-        l.text(&folder.path("billing-api"));
-        assert_eq!(l.shown(), Shown::Typing);
-        assert_eq!(l.pending_conversations(), None);
-        assert!(all_text(&mut l).contains("Show conversations"));
-        // Moving on from the field settles it.
-        l.key(&press(Key::ArrowDown));
+    fn the_panel_is_one_height_whatever_the_list_says() {
+        let (folder, project) = project("height");
+        let mut l = listing(&folder, &project);
+        let mut heights = vec![("loading", l.rows())];
+        assert_eq!(l.frame().rows, l.rows());
         let asked = l.pending_conversations().unwrap();
-        assert!(asked.key.dir.ends_with("billing-api"));
-        // A folder dropped, or pasted, is settled at once.
+        l.set_conversations(&asked, Ok(talks(&project)), Vec::new(), 1000);
+        heights.push(("a few", l.rows()));
+        let many: Vec<Conversation> = (0..40)
+            .map(|n| talk(&format!("c-{n}"), &format!("Talk {n}"), n, &project, None))
+            .collect();
+        if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
+            *list = many;
+        }
+        heights.push(("many", l.rows()));
+        l.focus = Item::Past(0);
+        l.text("Talk 1");
+        heights.push(("filtered", l.rows()));
+        l.text("zzz");
+        heights.push(("nothing matches", l.rows()));
+        l.past.filter.clear();
+        if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
+            list.clear();
+        }
+        heights.push(("empty", l.rows()));
+        l.past.known.clear();
+        l.past
+            .known
+            .push((asked.key.clone(), Listed::Failed("no answer".into())));
+        heights.push(("failed", l.rows()));
         l.focus = Item::Dir;
-        l.dropped(&project);
-        assert_eq!(
-            l.list_key().map(|key| key.dir.as_str()),
-            Some(project.as_str())
-        );
-        l.key(&press(Key::U).with_ctrl());
-        l.paste(&folder.path("billing-api"));
+        l.dir.push('x');
+        assert_eq!(l.shown(), Shown::Typing);
+        heights.push(("typing", l.rows()));
+        l.settle();
+        assert!(matches!(l.shown(), Shown::Missing(_)));
+        heights.push(("missing", l.rows()));
         assert!(
-            l.list_key()
-                .is_some_and(|key| key.dir.ends_with("billing-api"))
+            heights.iter().all(|(_, rows)| *rows == heights[0].1),
+            "{heights:?}"
         );
-        // No such folder: said so.
+        assert_eq!(l.frame().rows, l.rows());
+    }
+
+    #[test]
+    fn the_list_takes_the_room_the_window_has_within_bounds() {
+        let (folder, project) = project("room");
+        let mut l = listing(&folder, &project);
+        let many: Vec<Conversation> = (0..40)
+            .map(|n| {
+                talk(
+                    &format!("c-{n}"),
+                    &format!("Talk {n}"),
+                    100 - n,
+                    &project,
+                    None,
+                )
+            })
+            .collect();
+        answer(&mut l, Ok(many));
+        let shown = |l: &mut Launcher| {
+            let text = all_text(l);
+            (0..40)
+                .filter(|n| {
+                    text.contains(&format!("Talk {n}\n")) || text.contains(&format!("Talk {n} "))
+                })
+                .count()
+        };
+        // No room known, or too little: the least, with the rows for a new
+        // one and the last one, so four at the least.
+        assert_eq!(shown(&mut l), PAST_LEAST);
+        let least = l.rows();
+        assert!(!l.set_room(10));
+        assert_eq!(l.rows(), least);
+        // Room to spare: the list takes it, and the panel fills it.
+        assert!(l.set_room(least + 4));
+        assert_eq!(shown(&mut l), PAST_LEAST + 4);
+        assert_eq!(l.rows(), least + 4);
+        // But never more than so many.
+        l.set_room(400);
+        assert_eq!(shown(&mut l), PAST_MOST);
+        // Rows the rest of the panel gives up (a search that narrows the
+        // tiles) go to the list, and the panel keeps its height.
+        l.set_room(least + 2);
+        let before = l.rows();
+        l.focus = Item::Dir;
         l.key(&press(Key::U).with_ctrl());
-        l.paste("/no/such/folder");
-        assert!(matches!(l.shown(), Shown::Missing(why) if why.contains("no such folder")));
+        l.text("storefront");
+        l.tick(Instant::now() + PAUSE_HERE);
+        assert_eq!(l.rows(), before);
+        assert_eq!(l.frame().rows, l.rows());
     }
 
     #[test]
     fn a_worktree_folder_lists_its_whole_project() {
         let (folder, project) = project("worktree");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         l.dropped(&format!("{project}/.claude/worktrees/queue/"));
         assert_eq!(
             l.list_key().map(|key| key.dir.as_str()),
@@ -5216,246 +5734,11 @@ mod tests {
         }
         // An id that could be taken for an option is never passed on.
         let (folder, project) = self::project("odd-id");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         answer(&mut l, Ok(vec![talk("--help", "Odd", 1, &project, None)]));
+        l.focus = Item::Past(0);
         assert_eq!(l.key(&press(Key::Enter)), Action::None);
         assert!(l.note.as_ref().is_some_and(|(_, is_error)| *is_error));
-    }
-
-    #[test]
-    fn the_panel_is_one_height_whatever_the_list_says() {
-        let (folder, project) = project("height");
-        let mut l = picking(&folder, &project);
-        let mut heights = vec![("loading", l.rows())];
-        assert_eq!(l.frame().rows, l.rows());
-        let asked = l.pending_conversations().unwrap();
-        l.set_conversations(&asked, Ok(talks(&project)), Vec::new(), 1000);
-        heights.push(("a few", l.rows()));
-        let many: Vec<Conversation> = (0..40)
-            .map(|n| talk(&format!("c-{n}"), &format!("Talk {n}"), n, &project, None))
-            .collect();
-        if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
-            *list = many;
-        }
-        heights.push(("many", l.rows()));
-        l.focus = Item::Past(0);
-        l.text("Talk 1");
-        heights.push(("filtered", l.rows()));
-        l.text("zzz");
-        heights.push(("nothing matches", l.rows()));
-        l.past.filter.clear();
-        if let Some((_, Listed::Ready(list))) = l.past.known.first_mut() {
-            list.clear();
-        }
-        heights.push(("empty", l.rows()));
-        l.past.known.clear();
-        l.past
-            .known
-            .push((asked.key.clone(), Listed::Failed("no answer".into())));
-        heights.push(("failed", l.rows()));
-        l.focus = Item::Dir;
-        l.dir.push('x');
-        assert_eq!(l.shown(), Shown::Typing);
-        heights.push(("typing", l.rows()));
-        l.settle();
-        assert!(matches!(l.shown(), Shown::Missing(_)));
-        heights.push(("missing", l.rows()));
-        assert!(
-            heights.iter().all(|(_, rows)| *rows == heights[0].1),
-            "{heights:?}"
-        );
-        // Five conversations at once, and a row under them for how many
-        // more there are.
-        l.dir = project.clone();
-        l.settle();
-        let many: Vec<Conversation> = (0..40)
-            .map(|n| {
-                talk(
-                    &format!("c-{n}"),
-                    &format!("Talk {n}"),
-                    100 - n,
-                    &project,
-                    None,
-                )
-            })
-            .collect();
-        l.past.known = vec![(asked.key.clone(), Listed::Ready(many))];
-        let shown = all_text(&mut l);
-        assert!(
-            shown.contains("Talk 4") && !shown.contains("Talk 5"),
-            "{shown}"
-        );
-        assert!(shown.contains("… 35 more"), "{shown}");
-        let (_, conversation) = find(&mut l, "Conversation");
-        let (_, more) = find(&mut l, "… 35 more");
-        assert_eq!(usize::from(more - conversation), PAST_ROWS);
-    }
-
-    #[test]
-    fn only_a_pick_that_can_be_seen_is_resumed() {
-        let (folder, project) = project("unseen");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        assert!(l.picked().is_some());
-        // The folder typed over, to the same folder written another way:
-        // no ● is shown, so Enter shows the list rather than resume.
-        l.focus = Item::Dir;
-        l.key(&press(Key::Backspace));
-        l.text("t/");
-        assert_eq!(l.shown(), Shown::Typing);
-        assert!(all_text(&mut l).contains("Show conversations"));
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        // Now it is shown again, and Enter resumes it.
-        assert!(l.picked().is_some());
-        assert!(matches!(l.key(&press(Key::Enter)), Action::Resume(_)));
-        // What is typed in the list hides it: not resumed either.
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Past(1);
-        l.text("menu");
-        l.focus = Item::Conversation;
-        assert_eq!(l.picked(), None);
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        // Shown again, it is still the one picked.
-        l.key(&press(Key::Escape));
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-queue"));
-    }
-
-    #[test]
-    fn the_focus_stays_on_a_row_in_view_and_empty_keys_leave_it_be() {
-        let (folder, project) = project("view");
-        let mut l = picking(&folder, &project);
-        let many = (0..30)
-            .map(|n| {
-                talk(
-                    &format!("c-{n}"),
-                    &format!("Talk {n}"),
-                    100 - n,
-                    &project,
-                    None,
-                )
-            })
-            .collect();
-        answer(&mut l, Ok(many));
-        // Scrolled within view, the focus stays where it is.
-        l.focus = Item::Past(4);
-        l.frame();
-        assert!(l.scroll(2));
-        assert_eq!(l.focus, Item::Past(4));
-        // Scrolled out of view, it goes to the row above the list, and
-        // Enter there resumes the one marked, not another row.
-        assert!(l.scroll(6));
-        assert_eq!(l.focus, Item::Conversation);
-        assert_eq!(resumed(l.key(&press(Key::Enter))).id, "c-0");
-        // Backspace and Ctrl+U with nothing typed do nothing at all.
-        l.focus = Item::Past(3);
-        l.past.top = 0;
-        l.key(&press(Key::Backspace));
-        l.key(&press(Key::U).with_ctrl());
-        assert_eq!((l.focus, l.top(30)), (Item::Past(3), 0));
-    }
-
-    fn typed_key(key: Key, text: &str) -> KeyInput {
-        KeyInput {
-            text: Some(text.into()),
-            ..press(key)
-        }
-    }
-
-    #[test]
-    fn keys_that_take_back_what_is_typed_in_the_list_never_reach_the_folder() {
-        let (folder, project) = project("held");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Past(0);
-        l.text("zz");
-        // Nothing matches: the focus is on the row above the list.
-        assert_eq!(l.focus, Item::Conversation);
-        // A held Backspace takes the letters back, and then nothing more.
-        let mut held = press(Key::Backspace);
-        l.key(&held);
-        held.action = KeyAction::Repeat;
-        for _ in 0..10 {
-            l.key(&held);
-        }
-        assert_eq!(
-            (l.past.filter.as_str(), l.dir.as_str()),
-            ("", project.as_str())
-        );
-        assert!(l.pristine);
-        assert_eq!(l.focus, Item::Conversation);
-        // Nor do Cmd+Backspace and Ctrl+U, there or in the list.
-        let mut wipe = press(Key::Backspace);
-        wipe.mods = Mods::SUPER;
-        for focus in [Item::Conversation, Item::Past(1)] {
-            l.focus = focus;
-            l.key(&wipe);
-            l.key(&press(Key::U).with_ctrl());
-            assert_eq!((l.dir.as_str(), l.focus), (project.as_str(), focus));
-        }
-    }
-
-    #[test]
-    fn a_space_goes_into_what_is_typed_and_otherwise_picks() {
-        let (folder, project) = project("space");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Past(1);
-        l.key(&typed_key(Key::Space, " "));
-        assert_eq!(l.picked().map(|found| found.id.as_str()), Some("c-badge"));
-        assert_eq!(l.past.filter, "");
-        // In the list and on the row above, once something is typed.
-        for letter in ["f", "i", "x"] {
-            l.key(&typed_key(Key::F, letter));
-        }
-        l.key(&typed_key(Key::Space, " "));
-        l.key(&typed_key(Key::T, "t"));
-        assert_eq!(l.past.filter, "fix t");
-        assert_eq!(l.focus, Item::Past(0));
-        assert!(all_text(&mut l).contains("esc clear the filter"));
-        l.text("zz");
-        assert_eq!(l.focus, Item::Conversation);
-        l.key(&typed_key(Key::Space, " "));
-        assert_eq!(l.past.filter, "fix tzz ");
-        assert!(l.picking());
-    }
-
-    #[test]
-    fn a_tile_of_another_folder_says_its_conversations_will_be_shown() {
-        let (folder, project) = project("label");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        assert!(all_text(&mut l).contains("Resume session"));
-        l.focus = Item::Recent(1);
-        assert!(all_text(&mut l).contains("Show conversations"));
-        // On the tile of the folder listed, it resumes as ever.
-        l.focus = Item::Recent(0);
-        assert!(all_text(&mut l).contains("Resume session"));
-        // A folder known to have none is started in.
-        l.focus = Item::Recent(1);
-        l.key(&press(Key::Enter));
-        answer(&mut l, Ok(Vec::new()));
-        l.dir = project.clone();
-        l.settle();
-        l.focus = Item::Recent(1);
-        assert!(all_text(&mut l).contains("Start session"));
-    }
-
-    #[test]
-    fn a_click_just_after_the_panel_changes_height_is_not_taken() {
-        let (folder, project) = project("resize");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.frame();
-        // Out of "pick one": the panel shrinks, and the next click is
-        // aimed at what was there before.
-        l.activate(Item::Conversation);
-        let (col, row) = find(&mut l, "Remote control");
-        assert_eq!(l.click(col, row), Action::None);
-        assert!(!l.choices.remote_control);
-        l.past.resized_at = None;
-        l.click(col, row);
-        assert!(l.choices.remote_control);
     }
 
     #[test]
@@ -5515,39 +5798,44 @@ mod tests {
     }
 
     #[test]
-    fn a_favorite_elsewhere_kept_open_to_pick_from_has_its_folders_asked_for() {
-        let (folder, project) = project("elsewhere");
-        let mut l = picking(&folder, &project)
-            .with_favorites(vec![Favorite::new(Some("mini"), "~/srv/billing-api")]);
-        l.focus = Item::Favorite(0);
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        assert_eq!(l.machine, 1);
-        assert_eq!(l.pending_listing(), Some(machines().remove(0)));
-        assert_eq!(
-            l.pending_conversations().map(|asked| asked.key.dir),
-            Some("~/srv/billing-api".to_owned())
-        );
+    fn an_open_conversation_marked_asks_for_its_session() {
+        let (folder, project) = project("jump");
+        let mut l = listing(&folder, &project);
+        let asked = l.pending_conversations().unwrap();
+        let open = vec![(None, "c-queue".to_owned())];
+        l.set_conversations(&asked, Ok(talks(&project)), open, 1000);
+        l.mark_row(Item::Past(0));
+        assert!(all_text(&mut l).contains("open"));
+        assert!(all_text(&mut l).contains("Go to session"));
+        assert!(matches!(
+            l.key(&press(Key::Enter)),
+            Action::Jump(Resume { id, .. }) if id == "c-queue"
+        ));
     }
 
     #[test]
-    fn a_favorite_elsewhere_found_by_a_search_is_resumed_with_one_enter() {
+    fn a_favorite_elsewhere_lists_that_machines_folder_and_resumes_there() {
         let (folder, project) = project("fav-enter");
-        let mut l = picking(&folder, &project)
+        let mut l = listing(&folder, &project)
             .with_favorites(vec![Favorite::new(Some("mini"), "~/srv/ledger")]);
         l.focus = Item::Dir;
         l.key(&press(Key::U).with_ctrl());
         l.text("ledger");
-        // Moving on from the field settles on the favorite, there.
-        l.key(&press(Key::ArrowDown));
-        assert_eq!(l.focus, Item::Favorite(0));
+        // The search comes down to the favorite there: listed after the
+        // longer pause, from that machine.
+        assert_eq!(l.pause(), PAUSE_THERE);
+        l.tick(Instant::now() + PAUSE_THERE);
         let asked = l.pending_conversations().unwrap();
         assert_eq!(asked.key.machine, Some(machines().remove(0)));
+        assert_eq!(asked.key.dir, "~/srv/ledger");
         l.set_conversations(
             &asked,
             Ok(vec![talk("c-bill", "Invoices", 5, "~/srv/ledger", None)]),
             Vec::new(),
             1000,
         );
+        l.mark_row(Item::Past(0));
+        l.focus = Item::Dir;
         assert!(all_text(&mut l).contains("Resume session"));
         match l.key(&press(Key::Enter)) {
             Action::Resume(resume) => {
@@ -5559,49 +5847,17 @@ mod tests {
             }
             other => panic!("expected the conversation resumed, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn a_list_that_comes_empty_after_start_says_what_start_does_now() {
-        let (folder, project) = project("arrived");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Recent(1);
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        assert!(l.note.as_ref().is_some_and(|(note, _)| note == PICK_NOTE));
-        answer(&mut l, Ok(Vec::new()));
-        let note = l.note.clone().unwrap().0;
-        assert!(note.contains("None yet in this folder"), "{note}");
-        assert!(matches!(l.key(&press(Key::Enter)), Action::Start(_)));
-        // On another machine, none may be a folder written another way:
-        // said so, and only the next Enter starts a new one.
-        let mut l = picking(&folder, &project);
-        l.activate(Item::Machine(1));
-        l.focus = Item::Conversation;
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        answer(&mut l, Ok(Vec::new()));
-        let note = l.note.clone().unwrap().0;
-        assert!(note.contains("None found in ~ on mini"), "{note}");
-        assert!(all_text(&mut l).contains("none found in this folder"));
-        assert!(matches!(
-            l.key(&press(Key::Enter)),
-            Action::Start(Launch::Remote { .. })
-        ));
-        // Without a Start first, the first Enter says so, the second starts.
-        let mut l = picking(&folder, &project);
-        l.activate(Item::Machine(1));
-        answer(&mut l, Ok(Vec::new()));
-        l.focus = Item::Conversation;
-        assert_eq!(l.key(&press(Key::Enter)), Action::None);
-        assert!(
-            l.note
-                .as_ref()
-                .is_some_and(|(note, _)| note.contains("None found"))
+        // Taken from its tile, the panel goes to that machine, and the
+        // list with it.
+        let mut l = listing(&folder, &project)
+            .with_favorites(vec![Favorite::new(Some("mini"), "~/srv/ledger")]);
+        let (col, row) = find(&mut l, "~/srv/ledger");
+        assert_eq!(l.click(col, row), Action::LoadListing(machines().remove(0)));
+        assert_eq!(l.machine, 1);
+        assert_eq!(
+            l.pending_conversations().map(|asked| asked.key.dir),
+            Some("~/srv/ledger".to_owned())
         );
-        assert!(matches!(
-            l.key(&press(Key::Enter)),
-            Action::Start(Launch::Remote { .. })
-        ));
     }
 
     /// What the button says, and that Start then does just that.
@@ -5611,10 +5867,10 @@ mod tests {
         let fine = match (label.as_str(), &action) {
             ("Resume session", Action::Resume(_)) | ("Go to session", Action::Jump(_)) => true,
             ("Show conversations", Action::None) => {
-                l.note.as_ref().is_some_and(|(note, _)| note == PICK_NOTE)
+                l.note.as_ref().is_some_and(|(note, _)| note == SHOW_NOTE)
             }
             ("Start session", Action::Start(_)) => true,
-            // Another machine's empty folder, or nowhere to start: why.
+            // Nowhere to start: why.
             ("Start session", Action::None) => l.note.is_some(),
             _ => false,
         };
@@ -5625,52 +5881,47 @@ mod tests {
     #[test]
     fn the_button_says_what_start_does_whatever_the_list_says() {
         let (folder, project) = project("agree");
-        let fresh = || picking(&folder, &project);
+        let fresh = || listing(&folder, &project);
         let mut seen = Vec::new();
-        // Loading.
+        // Loading, nothing marked but the first row.
         seen.push(agrees(&mut fresh()));
-        // Filled, picked.
+        // A past one marked.
         let mut l = fresh();
         answer(&mut l, Ok(talks(&project)));
+        l.mark_row(Item::Past(1));
         seen.push(agrees(&mut l));
-        // The one picked open in a session.
-        let mut l = fresh();
-        let asked = l.pending_conversations().unwrap();
-        l.set_conversations(&asked, Ok(talks(&project)), Vec::new(), 1000);
-        l.past.open = vec![(None, "c-queue".to_owned())];
-        seen.push(agrees(&mut l));
-        // The pick hidden by what is typed.
+        // That one open in a session.
         let mut l = fresh();
         answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Past(0);
+        l.past.open = vec![(None, "c-badge".to_owned())];
+        l.mark_row(Item::Past(1));
+        seen.push(agrees(&mut l));
+        // The one marked hidden by what is typed: shown again.
+        let mut l = fresh();
+        answer(&mut l, Ok(talks(&project)));
+        l.mark_row(Item::Past(1));
         l.text("menu");
+        l.focus = Item::Mode;
+        seen.push(agrees(&mut l));
+        assert_eq!((l.past.filter.as_str(), l.focus), ("", Item::Past(1)));
+        // On a tile of another folder.
+        let mut l = fresh();
+        answer(&mut l, Ok(talks(&project)));
+        l.mark_row(Item::Past(1));
+        l.focus = Item::Recent(1);
+        seen.push(agrees(&mut l));
+        assert_eq!(l.past.mark, Mark::New);
+        // And with the first row marked, it is started in.
+        l.focus = Item::Recent(0);
+        seen.push(agrees(&mut l));
+        // The last one.
+        let mut l = fresh();
+        answer(&mut l, Ok(talks(&project)));
+        l.mark_row(Item::Last);
         seen.push(agrees(&mut l));
         // Failed.
         let mut l = fresh();
         answer(&mut l, Err("no answer".into()));
-        seen.push(agrees(&mut l));
-        // A folder being typed.
-        let mut l = fresh();
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Dir;
-        l.key(&press(Key::U).with_ctrl());
-        l.text(&folder.path("billing-api"));
-        seen.push(agrees(&mut l));
-        // A tile of another folder.
-        let mut l = fresh();
-        answer(&mut l, Ok(talks(&project)));
-        l.focus = Item::Recent(1);
-        seen.push(agrees(&mut l));
-        // Empty here.
-        let mut l = fresh();
-        answer(&mut l, Ok(Vec::new()));
-        seen.push(agrees(&mut l));
-        // Empty on another machine: first said, then started.
-        let mut l = fresh();
-        l.activate(Item::Machine(1));
-        answer(&mut l, Ok(Vec::new()));
-        l.focus = Item::Conversation;
-        seen.push(agrees(&mut l));
         seen.push(agrees(&mut l));
         // No such folder.
         let mut l = fresh();
@@ -5681,11 +5932,9 @@ mod tests {
         assert_eq!(
             seen,
             [
-                "Show conversations",
+                "Start session",
                 "Resume session",
                 "Go to session",
-                "Show conversations",
-                "Show conversations",
                 "Show conversations",
                 "Show conversations",
                 "Start session",
@@ -5697,67 +5946,20 @@ mod tests {
     }
 
     #[test]
-    fn keys_on_the_row_above_the_list_edit_the_folder_until_something_is_typed_there() {
-        let (folder, project) = project("row-keys");
-        let mut l = picking(&folder, &project);
-        answer(&mut l, Ok(talks(&project)));
-        // Nothing typed: Backspace there edits the folder, as on any row.
-        l.focus = Item::Conversation;
-        l.key(&press(Key::Backspace));
-        assert_eq!(l.focus, Item::Dir);
-        assert_eq!(l.dir, project[..project.len() - 1]);
-        // Typed in the list, then come up to the row: it takes back what
-        // was typed, and stops there.
-        l.dir = project.clone();
-        l.settle();
-        l.focus = Item::Conversation;
-        l.key(&press(Key::ArrowDown));
-        l.text("set");
-        l.key(&press(Key::ArrowUp));
-        assert_eq!(l.focus, Item::Conversation);
-        for _ in 0..6 {
-            l.key(&press(Key::Backspace));
-        }
-        assert_eq!(
-            (l.past.filter.as_str(), l.dir.as_str()),
-            ("", project.as_str())
-        );
-        l.key(&press(Key::U).with_ctrl());
-        assert_eq!(
-            (l.dir.as_str(), l.focus),
-            (project.as_str(), Item::Conversation)
-        );
-        // Come to the row afresh from elsewhere: the folder's again.
-        l.focus = Item::Mode;
-        l.key(&press(Key::ArrowUp));
-        l.key(&press(Key::ArrowUp));
-        l.focus = Item::Conversation;
-        l.past.typed_here = false;
-        let mut wipe = press(Key::Backspace);
-        wipe.mods = Mods::SUPER;
-        l.key(&wipe);
-        assert_eq!((l.dir.as_str(), l.focus), ("", Item::Dir));
-    }
-
-    #[test]
-    fn continue_last_with_a_new_worktree_is_a_session_of_its_own() {
-        let last = Choices {
-            conversation: 1,
-            ..Default::default()
-        };
-        assert!(last.joins_last());
-        let tree = Choices {
-            worktree: true,
-            ..last.clone()
-        };
-        assert!(!tree.joins_last());
-        assert!(!Choices::default().joins_last());
+    fn open_a_shell_has_nothing_to_do_with_the_list() {
+        let (folder, project) = project("shell");
+        let mut l = listed(&folder, &project);
+        l.mark_row(Item::Past(0));
+        assert!(matches!(
+            l.activate(Item::Shell),
+            Action::Start(Launch::Shell { .. })
+        ));
     }
 
     #[test]
     fn a_wide_title_is_cut_to_fit_its_row() {
         let (folder, project) = project("wide");
-        let mut l = picking(&folder, &project);
+        let mut l = listing(&folder, &project);
         let wide = "冬".repeat(80);
         answer(
             &mut l,

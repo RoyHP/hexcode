@@ -4440,18 +4440,24 @@ impl Workspace {
                 self.ask_past();
             }
         }
+        let mut answered = false;
         while let Ok((request, found)) = self.past.1.try_recv() {
+            answered = true;
             let open = self.open_conversations();
             if let Some(panel) = &mut self.launcher
                 && panel.set_conversations(&request, found, open, now_seconds())
             {
                 self.launcher_dirty = true;
                 changed = true;
-                // The panel has grown, or says something else, under the
-                // pointer.
+                // The panel says something else under the pointer.
                 let at = self.launcher_cell(self.mouse);
                 self.panel_hover(at);
             }
+        }
+        // One list is asked for at a time: the folder may have moved on
+        // while that one was out.
+        if answered {
+            self.ask_past();
         }
         if let Some(updater) = &mut self.updater {
             changed |= updater.pump();
@@ -7400,6 +7406,9 @@ impl Workspace {
         heed_sleigh(self.tend_perch(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_runners(now), &mut animating, &mut sooner);
         heed_sleigh(self.settle_turns(now), &mut animating, &mut sooner);
+        if let Some(at) = self.tend_launcher(now) {
+            sooner(at);
+        }
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -11299,11 +11308,50 @@ impl Workspace {
         if let (Some(problem), Some(panel)) = (problem, &mut self.launcher) {
             panel.set_note(problem, true);
         }
+        let room = self.launcher_room();
+        if let Some(panel) = &mut self.launcher {
+            panel.set_room(room);
+        }
         self.launcher_dirty = true;
         self.hover = Hover::None;
         self.mouse_captured = false;
         self.mouse_held = None;
         self.selecting = false;
+        // The folder offered has its conversations listed at once.
+        self.ask_past();
+    }
+
+    /// How many rows of cells the window has room for in the panel at its
+    /// full size (at the width it is drawn at: one shrunk to fit a narrow
+    /// window has the more rows for it).
+    fn launcher_room(&self) -> u16 {
+        let cell = self.term.cell_metrics();
+        let pad = (10.0 * self.scale).round();
+        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        let wide = (u32::from(launcher::COLS) * cell.width) as f32 + 2.0 * pad;
+        let fit = (view.x * 0.94 / wide).min(1.0);
+        let tall = view.y * 0.94 / fit.max(0.01) - 2.0 * pad;
+        (tall / cell.height.max(1) as f32).floor().clamp(0.0, 400.0) as u16
+    }
+
+    /// Keep the new-session panel's list of conversations up with the
+    /// folder typed, and with the room the window has. Returns when it
+    /// next wants a look: once typing has paused long enough to list
+    /// what is typed. Nothing otherwise, and nothing with no panel open.
+    fn tend_launcher(&mut self, now: Instant) -> Option<Instant> {
+        self.launcher.as_ref()?;
+        let room = self.launcher_room();
+        let panel = self.launcher.as_mut()?;
+        self.launcher_dirty |= panel.set_room(room);
+        let (settled, next) = panel.tick(now);
+        if settled {
+            self.launcher_dirty = true;
+            self.ask_past();
+            // Other rows are under the pointer now.
+            let at = self.launcher_cell(self.mouse);
+            self.panel_hover(at);
+        }
+        next
     }
 
     /// Say so in the panel if a change to the machines could not be saved.
@@ -11412,10 +11460,7 @@ impl Workspace {
                 self.machine_saved(saved);
             }
             launcher::Action::Start(launch) => {
-                let continuing = self
-                    .launcher
-                    .as_ref()
-                    .is_some_and(|panel| panel.choices.joins_last());
+                let continuing = self.launcher.as_ref().is_some_and(Launcher::joins_last);
                 if let (Some(file), Some(panel)) = (self.choices_file(), &self.launcher) {
                     panel.choices.save(&file);
                 }

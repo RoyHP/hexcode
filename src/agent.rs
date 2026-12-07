@@ -1053,6 +1053,10 @@ fn build_command(id: &str, state: &Path, spec: &RemoteSpec) -> io::Result<Comman
     command.cwd(&dir);
     // The agent's own notes to itself are not the program's business.
     command.env_remove(NO_DESKTOP);
+    // Nor is a remote control connection of whatever started the agent:
+    // the session's hooks take the name of one for their own (see
+    // `protocol::remote_control`), as the app's sessions do.
+    command.env_remove(protocol::BRIDGE_VAR);
     if spec.shell {
         command.arg("-l");
     } else {

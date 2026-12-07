@@ -378,18 +378,25 @@ pub const HOOK_EVENTS: &[&str] = &[
 /// called only when the answer kept from an earlier run has grown old.
 /// `files` is Claude Code's settings as they bear on the session, and
 /// `told` reads what the session's auto-compact window is set to (see
-/// `window`), given the report as Claude Code made it.
+/// `window`), given the report as Claude Code made it. `here` is whether
+/// Claude Code named a remote control connection in the helper's
+/// environment (see [`bridge_named`]).
 pub fn slim_status(
     payload: &[u8],
     files: &Files,
     ask: impl FnOnce() -> Option<&'static str>,
     told: impl FnOnce(&Value) -> Option<Word>,
+    here: bool,
 ) -> Option<String> {
     let full = serde_json::from_slice::<Value>(payload).ok()?;
     let transcript = full.get("transcript_path").and_then(Value::as_str);
     let plan_seen = transcript.map(|t| notes_file("plan", t));
+    let version = full.get("version").and_then(Value::as_str);
     let known = Known {
-        rc: transcript.and_then(|t| remote_control(Path::new(t), &rc_notes(t))),
+        rc: match transcript {
+            Some(t) => remote_control(Path::new(t), &rc_notes(t), here, version),
+            None => here.then_some(true),
+        },
         ttl_pinned: ttl_pinned(files),
         subscribed: plan_seen.as_ref().is_some_and(|seen| seen.exists()),
         auth: transcript.and_then(|t| signed_in(&notes_file("auth", t), epoch_now(), ask)),
@@ -410,7 +417,8 @@ pub fn slim_status(
 /// What the status helper knows beyond the report in hand.
 #[derive(Clone, Copy, Debug, Default)]
 struct Known {
-    /// Whether remote control is on, if the transcript has said.
+    /// Whether remote control is on, if this run of Claude Code has let it
+    /// be known (see `remote_control`).
     rc: Option<bool>,
     /// The cache lifetime was chosen by the user, so it says nothing about
     /// who is paying.
@@ -458,13 +466,42 @@ fn epoch_now() -> u64 {
 
 // ---- remote control -------------------------------------------------------
 //
-// Claude Code does not report whether remote control is on, but it writes a
-// line into the conversation's transcript each time it connects or is
-// disconnected, whether that was the `--remote-control` flag at the start or
-// `/remote-control` typed later. The status-line helper reads the transcript
-// for those lines: only what has been added since it last looked, and only
-// lines written by the run of Claude Code that is going now (a resumed
+// Claude Code does not tell the status line whether remote control is on.
+// It lets it be known in two other ways, neither of them whole:
+//
+// - From version 2.1.199 it names the connection in a variable of the
+//   environment it gives its hooks (and the commands it runs) while one is
+//   open, and takes the variable away when it closes. The hook helper notes,
+//   with every event, whether it was given it. The status line may be given
+//   it too, though nothing promises that: if it is, that settles it, but its
+//   absence there says nothing.
+// - It writes a line into the conversation's transcript when it connects
+//   with the `--remote-control` flag, and when it is disconnected. Not when
+//   `/remote-control` is typed later, nor when it connects again by itself,
+//   which is why the transcript alone so often said nothing, or said "off"
+//   when it was on again.
+//
+// The status-line helper puts them together: the variable in its own
+// environment means on; otherwise whichever of a hook and the transcript
+// spoke last. A hook that was not given the variable says "off" only for a
+// Claude Code that would have given it. The transcript is read only for
+// what has been added since it was last looked at, and only for lines
+// written by the run of Claude Code that is going now (a resumed
 // conversation's transcript still holds the lines of earlier runs).
+
+/// The variable Claude Code names a session's remote control connection in.
+pub const BRIDGE_VAR: &str = "CLAUDE_CODE_BRIDGE_SESSION_ID";
+
+/// The first version of Claude Code to name it.
+const BRIDGE_SINCE: (u64, u64, u64) = (2, 1, 199);
+
+/// The longest version of Claude Code that is kept as a hook said it.
+const VERSION_MAX: usize = 32;
+
+/// How far back from its end a new run's transcript is read: a notice
+/// written a moment before the run's first hook is the run's own. Older
+/// lines in that stretch are kept out by when they were written.
+const RC_LOOK_BACK: u64 = 256 * 1024;
 
 /// Where the helper keeps its place in a transcript between runs.
 fn rc_notes(transcript: &str) -> PathBuf {
@@ -520,15 +557,181 @@ fn iso_time(epoch: u64) -> String {
     )
 }
 
-fn write_rc_notes(notes: &Path, offset: u64, since: Option<&str>, rc: Option<bool>) {
-    let tmp = notes.with_extension(format!("{}.tmp", std::process::id()));
-    let text = json!({ "offset": offset, "since": since, "rc": rc }).to_string();
-    if std::fs::write(&tmp, text)
-        .and_then(|()| std::fs::rename(&tmp, notes))
-        .is_err()
-    {
-        let _ = std::fs::remove_file(&tmp);
+/// A time to the millisecond, written just as Claude Code writes the times
+/// of its transcript's lines, so that the two sort together as text.
+fn iso_time_ms(epoch_ms: u64) -> String {
+    format!("{}.{:03}Z", iso_time(epoch_ms / 1000), epoch_ms % 1000)
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whether Claude Code has named a remote control connection in this
+/// process's environment.
+fn bridge_named() -> bool {
+    std::env::var_os(BRIDGE_VAR).is_some_and(|v| !v.is_empty())
+}
+
+/// Whether a version of Claude Code is one that names its remote control
+/// connection to its hooks. One that cannot be read is taken not to.
+fn names_bridge(version: Option<&str>) -> bool {
+    let number = |part: Option<&str>| -> Option<u64> {
+        let digits: String = part?.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().ok()
+    };
+    let Some(version) = version else {
+        return false;
+    };
+    let mut parts = version.trim().trim_start_matches('v').split('.');
+    let Some(major) = number(parts.next()) else {
+        return false;
+    };
+    let minor = number(parts.next()).unwrap_or(0);
+    let patch = number(parts.next()).unwrap_or(0);
+    (major, minor, patch) >= BRIDGE_SINCE
+}
+
+/// What a hook was given of remote control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HookSaw {
+    /// The connection was named in its environment.
+    on: bool,
+    /// When it ran, as [`iso_time_ms`] writes it.
+    at: String,
+    /// The version of Claude Code that ran it, if the hook was told.
+    version: Option<String>,
+}
+
+/// What the helpers remember of remote control between runs, for one
+/// transcript.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct RcNotes {
+    /// How far into the transcript has been read.
+    offset: u64,
+    /// When this run of Claude Code began: notices from before are not its.
+    since: Option<String>,
+    /// What the transcript last said, and when, as it gives the time.
+    said: Option<bool>,
+    said_at: Option<String>,
+    /// What the last hook to run was given.
+    hook: Option<HookSaw>,
+    /// A hook of this run has been given the connection's name. Until one
+    /// has, a hook not given it is not believed: it may be that this
+    /// Claude Code does not hand it on at all, whatever its version says,
+    /// and the transcript knows more.
+    hook_named: bool,
+}
+
+impl RcNotes {
+    fn read(notes: &Path) -> Self {
+        let saved: Value = std::fs::read(notes)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(Value::Null);
+        let text = |name: &str| saved.get(name).and_then(Value::as_str).map(str::to_owned);
+        let hook = saved
+            .get("hook_rc")
+            .and_then(Value::as_bool)
+            .zip(text("hook_at"))
+            .map(|(on, at)| HookSaw {
+                on,
+                at,
+                version: text("hook_version"),
+            });
+        Self {
+            offset: saved.get("offset").and_then(Value::as_u64).unwrap_or(0),
+            since: text("since"),
+            said: saved.get("rc").and_then(Value::as_bool),
+            said_at: text("rc_at"),
+            hook,
+            hook_named: saved.get("hook_named").and_then(Value::as_bool) == Some(true),
+        }
     }
+
+    fn write(&self, notes: &Path) {
+        let tmp = notes.with_extension(format!("{}.tmp", std::process::id()));
+        let hook = self.hook.as_ref();
+        let text = json!({
+            "offset": self.offset,
+            "since": self.since,
+            "rc": self.said,
+            "rc_at": self.said_at,
+            "hook_rc": hook.map(|hook| hook.on),
+            "hook_at": hook.map(|hook| &hook.at),
+            "hook_version": hook.and_then(|hook| hook.version.as_ref()),
+            "hook_named": self.hook_named,
+        })
+        .to_string();
+        if std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, notes))
+            .is_err()
+        {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    /// Whether remote control is on, by what has been noted, for a
+    /// session whose status line says it runs `version` of Claude Code:
+    /// `None` until this run has said either way.
+    fn verdict(&self, version: Option<&str>) -> Option<bool> {
+        // A hook that was not given the variable knows nothing if its
+        // Claude Code would not have given it anyway, nor if no hook of
+        // this run has ever been given it.
+        let hook = self.hook.as_ref().filter(|hook| {
+            hook.on || (self.hook_named && names_bridge(hook.version.as_deref().or(version)))
+        });
+        match (hook, self.said) {
+            // The transcript spoke after the hook: a connection that was
+            // ended or made since.
+            (Some(hook), Some(said)) if self.said_at.as_ref().is_some_and(|at| *at > hook.at) => {
+                Some(said)
+            }
+            (Some(hook), _) => Some(hook.on),
+            (None, said) => said,
+        }
+    }
+}
+
+/// Note what a hook was given of remote control (see [`bridge_named`]),
+/// for the status line to go by. Every event of every kind is noted: a
+/// connection made or lost goes with no event of its own.
+fn hook_saw(full: &serde_json::Map<String, Value>) {
+    hook_saw_in(&std::env::temp_dir(), full, bridge_named(), epoch_ms());
+}
+
+/// The same, were the helper's files kept in `dir`, for a hook that ran at
+/// `now` (in milliseconds) and was given a connection's name or not.
+///
+/// The hook is taken to have run a little earlier than it says: Claude
+/// Code made its environment before the helper got going, and a notice in
+/// the transcript written in between is the later word. Hooks come often
+/// and put themselves right; a notice comes once.
+fn hook_saw_in(dir: &Path, full: &serde_json::Map<String, Value>, on: bool, now: u64) {
+    /// How much earlier, in milliseconds.
+    const SLACK: u64 = 500;
+    let Some(transcript) = full.get("transcript_path").and_then(Value::as_str) else {
+        return;
+    };
+    let notes = notes_in(dir, "rc", transcript);
+    let _held = lock_notes(&notes);
+    let mut saved = RcNotes::read(&notes);
+    let version = full
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.chars().take(VERSION_MAX).collect());
+    let at = iso_time_ms(now.saturating_sub(SLACK));
+    // Of hooks run side by side, the one that ran later is kept, whichever
+    // got here last.
+    if saved.hook.as_ref().is_some_and(|hook| hook.at > at) {
+        return;
+    }
+    saved.hook = Some(HookSaw { on, at, version });
+    saved.hook_named |= on;
+    saved.write(&notes);
 }
 
 /// A run of Claude Code is starting (a SessionStart hook): whatever its
@@ -550,41 +753,94 @@ fn session_started_in(dir: &Path, full: &serde_json::Map<String, Value>) {
     };
     let notes = notes_in(dir, "rc", transcript);
     let _held = lock_notes(&notes);
-    let size = std::fs::metadata(transcript).map_or(0, |m| m.len());
-    // A moment's slack: the hook runs a little after the run began.
+    // A moment's slack: the hook runs a little after the run began, and a
+    // notice of connecting may have been written in between. From a
+    // little before the end, then, and by time, not only by place.
     let since = iso_time(epoch_now().saturating_sub(5));
-    write_rc_notes(&notes, size, Some(&since), None);
+    let fresh = RcNotes {
+        offset: line_before_end(Path::new(transcript), RC_LOOK_BACK),
+        since: Some(since),
+        ..RcNotes::default()
+    };
+    fresh.write(&notes);
     // Nor is it known yet who pays for this run, or how it is signed in.
     let _ = std::fs::remove_file(notes_in(dir, "plan", transcript));
     let _ = std::fs::remove_file(notes_in(dir, "auth", transcript));
 }
 
-/// Whether remote control is on, going by the transcript: `None` until
-/// this run of Claude Code has said either way.
-fn remote_control(transcript: &Path, notes: &Path) -> Option<bool> {
+/// Where the first whole line begins among a file's last `back` bytes: its
+/// start if it is no longer than that, its end if there is none.
+fn line_before_end(file: &Path, back: u64) -> u64 {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(file) else {
+        return 0;
+    };
+    let size = file.metadata().map_or(0, |m| m.len());
+    let Some(from) = size.checked_sub(back).filter(|&from| from > 0) else {
+        return 0;
+    };
+    // From the byte before, so that a line beginning just there counts.
+    let mut tail = Vec::new();
+    if file.seek(SeekFrom::Start(from - 1)).is_err()
+        || file.take(back + 1).read_to_end(&mut tail).is_err()
+    {
+        return size;
+    }
+    tail.iter()
+        .position(|&b| b == b'\n')
+        .map_or(size, |i| from + i as u64)
+}
+
+/// Whether remote control is on, for a status line given the connection's
+/// name or not (`here`), from a session that says it runs `version` of
+/// Claude Code: `None` until this run of it has said either way.
+fn remote_control(
+    transcript: &Path,
+    notes: &Path,
+    here: bool,
+    version: Option<&str>,
+) -> Option<bool> {
+    let _held = lock_notes(notes);
+    let mut saved = RcNotes::read(notes);
+    let before = saved.clone();
+    // Read even when the answer is known, so that there is never much to
+    // catch up on while the hooks wait for the notes.
+    read_transcript(transcript, &mut saved);
+    if saved != before {
+        saved.write(notes);
+    }
+    // Given the name, it is on. Not given it says nothing: Claude Code may
+    // not hand it to a status line at all.
+    if here {
+        return Some(true);
+    }
+    saved.verdict(version)
+}
+
+/// Read what has been added to the transcript since it was last read, for
+/// Claude Code's notices of connecting and being disconnected.
+fn read_transcript(transcript: &Path, saved: &mut RcNotes) {
     use std::io::{Seek, SeekFrom};
     /// The most read in one go; a longer transcript is caught up over
     /// several runs.
     const CHUNK: u64 = 64 * 1024 * 1024;
-    let _held = lock_notes(notes);
-    let saved: Value = std::fs::read(notes)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or(Value::Null);
-    let mut offset = saved.get("offset").and_then(Value::as_u64).unwrap_or(0);
-    let since = saved.get("since").and_then(Value::as_str);
-    let mut rc = saved.get("rc").and_then(Value::as_bool);
-    let before = (offset, rc);
-
-    let mut file = std::fs::File::open(transcript).ok()?;
-    let size = file.metadata().ok()?.len();
+    let Ok(mut file) = std::fs::File::open(transcript) else {
+        return;
+    };
+    let Ok(size) = file.metadata().map(|m| m.len()) else {
+        return;
+    };
+    let mut offset = saved.offset;
     if size < offset {
         // Rewritten from the start: read it all again.
         offset = 0;
     }
-    file.seek(SeekFrom::Start(offset)).ok()?;
     let mut added = Vec::new();
-    file.take(CHUNK).read_to_end(&mut added).ok()?;
+    if file.seek(SeekFrom::Start(offset)).is_err()
+        || file.take(CHUNK).read_to_end(&mut added).is_err()
+    {
+        return;
+    }
     // Whole lines only: the last may still be being written. Unless it is
     // a line longer than is ever read at once: that one is passed over
     // (it is no notice of Claude Code's), or reading would stop here for
@@ -608,26 +864,29 @@ fn remote_control(transcript: &Path, notes: &Path) -> Option<bool> {
         if field("type") != Some("system") {
             continue;
         }
-        if let (Some(since), Some(at)) = (since, field("timestamp"))
+        if let (Some(since), Some(at)) = (saved.since.as_deref(), field("timestamp"))
             && at < since
         {
             continue;
         }
         let content = field("content").unwrap_or("");
-        if content.contains("Remote Control disconnected") {
+        let said = if content.contains("Remote Control disconnected") {
             // However it ended: the command, a lost connection, a move to
             // another conversation. Claude Code words them all this way.
-            rc = Some(false);
+            false
         } else if field("subtype") == Some("bridge_status") {
             // Connected, or else some other state of the connection.
-            rc = Some(content.starts_with("/remote-control is active"));
-        }
+            content.starts_with("/remote-control is active")
+        } else {
+            continue;
+        };
+        saved.said = Some(said);
+        // A notice that does not say when is taken to be from when it was
+        // read, which is no earlier than it was written.
+        saved.said_at =
+            Some(field("timestamp").map_or_else(|| iso_time_ms(epoch_ms()), str::to_owned));
     }
-    offset += whole as u64;
-    if (offset, rc) != before {
-        write_rc_notes(notes, offset, since, rc);
-    }
-    rc
+    saved.offset = offset + whole as u64;
 }
 
 // ---- how the session is signed in ------------------------------------------
@@ -1307,7 +1566,7 @@ pub fn run_status_line(args: &[String], send: impl FnOnce(&str)) {
         .map(|full| Files::of(&full))
         .unwrap_or_default();
     let told = |full: &Value| crate::window::read(full, &files, args);
-    if let Some(slim) = slim_status(&payload, &files, ask_claude, told) {
+    if let Some(slim) = slim_status(&payload, &files, ask_claude, told, bridge_named()) {
         send(&slim);
     }
     let Some(command) = user_status_command(&files) else {
@@ -1384,6 +1643,7 @@ pub fn slim_hook_payload(payload: &[u8]) -> Option<String> {
         return None;
     };
     session_started(&full);
+    hook_saw(&full);
     let mut slim: serde_json::Map<String, Value> = HOOK_FIELDS
         .iter()
         .filter_map(|name| full.get(*name).map(|v| ((*name).to_owned(), v.clone())))
@@ -2411,7 +2671,14 @@ mod status_tests {
         let billed = |extra: &str| -> Value {
             let payload = format!(r#"{{"session_id":"abc"{extra}}}"#);
             let slim: Value = serde_json::from_str(
-                &slim_status(payload.as_bytes(), &Files::default(), unasked, unread).unwrap(),
+                &slim_status(
+                    payload.as_bytes(),
+                    &Files::default(),
+                    unasked,
+                    unread,
+                    false,
+                )
+                .unwrap(),
             )
             .unwrap();
             slim["billing"].clone()
@@ -2453,29 +2720,32 @@ mod status_tests {
         // A worktree session is where its worktree is.
         let tree =
             br#"{"workspace":{"project_dir":"/w"},"worktree":{"path":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value =
-            serde_json::from_str(&slim_status(tree, &Files::default(), unasked, unread).unwrap())
-                .unwrap();
+        let slim: Value = serde_json::from_str(
+            &slim_status(tree, &Files::default(), unasked, unread, false).unwrap(),
+        )
+        .unwrap();
         assert_eq!(slim["dir"], "/w/.claude/worktrees/x");
         assert_eq!(slim["project"], "/w");
         // Started again inside the worktree, it still belongs to the
         // project the worktree was made in.
         let inside = br#"{"workspace":{"project_dir":"/w/.claude/worktrees/x"}}"#;
-        let slim: Value =
-            serde_json::from_str(&slim_status(inside, &Files::default(), unasked, unread).unwrap())
-                .unwrap();
+        let slim: Value = serde_json::from_str(
+            &slim_status(inside, &Files::default(), unasked, unread, false).unwrap(),
+        )
+        .unwrap();
         assert_eq!(slim["project"], "/w");
         // Early in a session most of it is missing or null.
         let early = br#"{"session_id":"abc","model":{"display_name":"Fable 5.2"},
             "context_window":{"used_percentage":null},"prompt_cache":null}"#;
-        let slim: Value =
-            serde_json::from_str(&slim_status(early, &Files::default(), unasked, unread).unwrap())
-                .unwrap();
+        let slim: Value = serde_json::from_str(
+            &slim_status(early, &Files::default(), unasked, unread, false).unwrap(),
+        )
+        .unwrap();
         assert_eq!(
             slim,
             json!({ "hook_event_name": "StatusLine", "session_id": "abc", "model": "Fable 5.2" })
         );
-        assert!(slim_status(b"not json", &Files::default(), unasked, unread).is_none());
+        assert!(slim_status(b"not json", &Files::default(), unasked, unread, false).is_none());
     }
 
     #[test]
@@ -2577,7 +2847,7 @@ mod status_tests {
             handed.set(full["model"]["id"] == "claude-opus-5-5");
             Some(Told::Tuned(None).into())
         };
-        let read = slim_status(report, &Files::default(), unasked, told).unwrap();
+        let read = slim_status(report, &Files::default(), unasked, told, false).unwrap();
         let slim: Value = serde_json::from_str(&read).unwrap();
         assert!(handed.get());
         assert_eq!(slim[WINDOW_SET], json!({ "is": "tuned" }));
@@ -2607,8 +2877,7 @@ mod status_tests {
 
     #[test]
     fn remote_control_is_read_from_the_transcript() {
-        let dir = std::env::temp_dir().join(format!("hexcode-rc-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = scratch("rc");
         let (transcript, notes) = (dir.join("t.jsonl"), dir.join("notes"));
         let add = |text: &str| {
             let mut file = std::fs::OpenOptions::new()
@@ -2630,34 +2899,46 @@ mod status_tests {
         };
         // Nothing said yet.
         add("{\"type\":\"user\",\"message\":\"hello\"}\n");
-        assert_eq!(remote_control(&transcript, &notes), None);
+        assert_eq!(remote_control(&transcript, &notes, false, None), None);
         add(&active("2026-12-02T14:35:42.067Z"));
-        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
         // Nothing new: still on, without reading it all again.
-        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
         add(&off("2026-12-02T14:35:53.565Z"));
-        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, None),
+            Some(false)
+        );
         // Someone talking about it is not it happening; nor is a line that
         // is still being written.
         add("{\"type\":\"user\",\"message\":\"bridge_status /remote-control is active\"}\n");
         add(active("2026-12-02T14:36:00.000Z").trim_end());
-        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, None),
+            Some(false)
+        );
         add("\n");
-        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
         // A connection that was lost, or given up for another conversation,
         // is not on: Claude Code says so in a notice of another kind.
         add(
             r#"{"type":"system","subtype":"informational","content":"Remote Control disconnected — sign-in expired — run /remote-control to reconnect","timestamp":"2026-12-02T14:37:00.000Z"}"#,
         );
         add("\n");
-        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, None),
+            Some(false)
+        );
         add(&active("2026-12-02T14:37:30.000Z"));
-        assert_eq!(remote_control(&transcript, &notes), Some(true));
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
         add(
             r#"{"type":"system","subtype":"local_command","content":"<local-command-stdout>Starting ultraplan\nRemote Control disconnected. Starting a cloud session</local-command-stdout>","timestamp":"2026-12-02T14:38:00.000Z"}"#,
         );
         add("\n");
-        assert_eq!(remote_control(&transcript, &notes), Some(false));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, None),
+            Some(false)
+        );
 
         // A new run of Claude Code on the same conversation: what earlier
         // runs said does not count, by position or by time.
@@ -2665,14 +2946,350 @@ mod status_tests {
             "hook_event_name": "SessionStart", "source": "resume",
             "transcript_path": transcript.to_str().unwrap(),
         });
-        session_started(start.as_object().unwrap());
-        let own = rc_notes(transcript.to_str().unwrap());
-        assert_eq!(remote_control(&transcript, &own), None);
+        session_started_in(&dir, start.as_object().unwrap());
+        let own = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        assert_eq!(remote_control(&transcript, &own, false, None), None);
         add(&active("2020-01-01T00:00:00.000Z"));
-        assert_eq!(remote_control(&transcript, &own), None);
+        assert_eq!(remote_control(&transcript, &own, false, None), None);
         add(&active("2999-01-01T00:00:00.000Z"));
-        assert_eq!(remote_control(&transcript, &own), Some(true));
-        let _ = std::fs::remove_file(&own);
+        assert_eq!(remote_control(&transcript, &own, false, None), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A transcript of a test's own, and what to add to it.
+    fn transcript_in(dir: &Path) -> (PathBuf, impl Fn(&str) + '_) {
+        let transcript = dir.join("t.jsonl");
+        let add = move |text: &str| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("t.jsonl"))
+                .unwrap();
+            file.write_all(text.as_bytes()).unwrap();
+        };
+        (transcript, add)
+    }
+
+    /// Claude Code's notices of connecting and of being disconnected,
+    /// written at `at` (milliseconds).
+    fn connected(at: u64) -> String {
+        format!(
+            r#"{{"type":"system","subtype":"bridge_status","content":"/remote-control is active · Continue here","timestamp":"{}"}}"#,
+            iso_time_ms(at)
+        ) + "\n"
+    }
+
+    fn disconnected(at: u64) -> String {
+        format!(
+            r#"{{"type":"system","subtype":"local_command","content":"<local-command-stdout>Remote Control disconnected.</local-command-stdout>","timestamp":"{}"}}"#,
+            iso_time_ms(at)
+        ) + "\n"
+    }
+
+    /// A hook's payload about `transcript`.
+    fn hook_about(transcript: &Path) -> serde_json::Map<String, Value> {
+        let full =
+            json!({ "hook_event_name": "Stop", "transcript_path": transcript.to_str().unwrap() });
+        full.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_versions_of_claude_code_that_name_the_connection_are_told_apart() {
+        for named in [
+            "2.1.199",
+            "2.1.200",
+            "2.1.1999",
+            "2.2",
+            "3",
+            "v2.1.199",
+            "2.1.199-beta.1",
+        ] {
+            assert!(names_bridge(Some(named)), "{named}");
+        }
+        for unnamed in ["2.1.198", "2.0.999", "1.9", "", "next", "2.x.300"] {
+            assert!(!names_bridge(Some(unnamed)), "{unnamed}");
+        }
+        assert!(!names_bridge(None));
+    }
+
+    #[test]
+    fn a_status_line_given_the_connection_s_name_says_remote_control_is_on() {
+        let dir = scratch("rc-here");
+        let (transcript, add) = transcript_in(&dir);
+        let notes = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        let at = 1_796_000_000_000;
+        // Whatever else was said before.
+        add(&disconnected(at));
+        hook_saw_in(&dir, &hook_about(&transcript), false, at + 1000);
+        assert_eq!(
+            remote_control(&transcript, &notes, true, Some("2.1.199")),
+            Some(true)
+        );
+        assert_eq!(remote_control(&transcript, &notes, true, None), Some(true));
+        // And not given it, the others are gone by.
+        assert_eq!(
+            remote_control(&transcript, &notes, false, Some("2.1.199")),
+            Some(false)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        // A report that names no transcript is still sent it, and one not
+        // given it says nothing of remote control.
+        let rc = |here| {
+            let slim = slim_status(
+                br#"{"session_id":"abc"}"#,
+                &Files::default(),
+                unasked,
+                unread,
+                here,
+            );
+            serde_json::from_str::<Value>(&slim.unwrap()).unwrap()["rc"].clone()
+        };
+        assert_eq!(rc(true), json!(true));
+        assert_eq!(rc(false), Value::Null);
+    }
+
+    #[test]
+    fn what_a_hook_was_given_stands_when_the_status_line_is_given_nothing() {
+        let dir = scratch("rc-hook");
+        let (transcript, add) = transcript_in(&dir);
+        let notes = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        let at = 1_796_000_000_000;
+        let new = Some("2.1.199");
+        add("{\"type\":\"user\",\"message\":\"hello\"}\n");
+        // Nothing heard yet from anyone.
+        assert_eq!(remote_control(&transcript, &notes, false, new), None);
+        // `/remote-control` typed: no notice in the transcript, but the
+        // next hook is given the connection's name.
+        hook_saw_in(&dir, &hook_about(&transcript), true, at);
+        assert_eq!(remote_control(&transcript, &notes, false, new), Some(true));
+        // Whatever the status line's Claude Code: one that names it at all
+        // has named it.
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
+        // Ended: the next hook is not given it.
+        hook_saw_in(&dir, &hook_about(&transcript), false, at + 1000);
+        assert_eq!(remote_control(&transcript, &notes, false, new), Some(false));
+        // Of the hook and the transcript, the one that spoke last is
+        // believed: connected with a notice after that hook ...
+        add(&connected(at + 2000));
+        assert_eq!(remote_control(&transcript, &notes, false, new), Some(true));
+        // ... disconnected with a notice after a hook given the name ...
+        hook_saw_in(&dir, &hook_about(&transcript), true, at + 3000);
+        add(&disconnected(at + 4000));
+        assert_eq!(remote_control(&transcript, &notes, false, new), Some(false));
+        // ... and connected again by itself, which writes no notice: the
+        // next hook is given the name, and that is newer than the notice.
+        hook_saw_in(&dir, &hook_about(&transcript), true, at + 5000);
+        assert_eq!(remote_control(&transcript, &notes, false, new), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hook_not_given_the_name_means_off_only_from_a_claude_code_that_gives_it() {
+        let dir = scratch("rc-old");
+        let (transcript, add) = transcript_in(&dir);
+        let notes = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        let at = 1_796_000_000_000;
+        let (new, old) = (Some("2.1.199"), Some("2.1.198"));
+        let rc = |version| remote_control(&transcript, &notes, false, version);
+        add(&connected(at));
+        // Until a hook of this run has been given the name, one not given
+        // it is not believed: the transcript knows more.
+        hook_saw_in(&dir, &hook_about(&transcript), false, at + 1000);
+        assert_eq!(rc(new), Some(true));
+        hook_saw_in(&dir, &hook_about(&transcript), true, at + 2000);
+        hook_saw_in(&dir, &hook_about(&transcript), false, at + 3000);
+        // From 2.1.199 on, a hook not given it after one that was: off.
+        assert_eq!(rc(new), Some(false));
+        assert_eq!(rc(Some("2.3.0")), Some(false));
+        // Before then, or not known, it knows nothing, and the transcript
+        // is gone by as it always was.
+        assert_eq!(rc(old), Some(true));
+        assert_eq!(rc(None), Some(true));
+        add(&disconnected(at + 4000));
+        assert_eq!(rc(old), Some(false));
+        add(&connected(at + 5000));
+        assert_eq!(rc(old), Some(true));
+        // A hook that says which Claude Code ran it is taken at its word.
+        let mut told = hook_about(&transcript);
+        told.insert("version".into(), json!("2.1.200"));
+        hook_saw_in(&dir, &told, false, at + 6000);
+        assert_eq!(rc(None), Some(false));
+        told.insert("version".into(), json!("2.1.100"));
+        hook_saw_in(&dir, &told, false, at + 7000);
+        assert_eq!(rc(new), Some(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hook_that_ran_earlier_does_not_overwrite_one_that_ran_later() {
+        let dir = scratch("rc-order");
+        let (transcript, add) = transcript_in(&dir);
+        let notes = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        let at = 1_796_000_000_000;
+        add("{\"type\":\"user\",\"message\":\"hello\"}\n");
+        hook_saw_in(&dir, &hook_about(&transcript), true, at);
+        hook_saw_in(&dir, &hook_about(&transcript), false, at + 2000);
+        // Two hooks side by side, the earlier getting here last.
+        hook_saw_in(&dir, &hook_about(&transcript), true, at + 1000);
+        assert_eq!(
+            remote_control(&transcript, &notes, false, Some("2.1.199")),
+            Some(false)
+        );
+        // A notice written as a hook was starting is the later word.
+        hook_saw_in(&dir, &hook_about(&transcript), true, at + 3000);
+        add(&disconnected(at + 2800));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, Some("2.1.199")),
+            Some(false)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_keeps_what_the_hooks_have_said_and_a_new_run_forgets_it() {
+        let dir = scratch("rc-compact");
+        let (transcript, add) = transcript_in(&dir);
+        let path = transcript.to_str().unwrap();
+        let notes = notes_in(&dir, "rc", path);
+        add("{\"type\":\"user\",\"message\":\"hello\"}\n");
+        hook_saw_in(&dir, &hook_about(&transcript), true, epoch_ms());
+        let start = |source: &str| {
+            let full = json!({ "hook_event_name": "SessionStart", "source": source, "transcript_path": path });
+            session_started_in(&dir, full.as_object().unwrap());
+        };
+        start("compact");
+        assert_eq!(
+            remote_control(&transcript, &notes, false, Some("2.1.199")),
+            Some(true)
+        );
+        start("resume");
+        let saved = RcNotes::read(&notes);
+        assert_eq!((&saved.hook, saved.hook_named), (&None, false));
+        assert_eq!(
+            remote_control(&transcript, &notes, false, Some("2.1.199")),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notes_from_a_helper_of_before_are_read_as_far_as_they_go() {
+        let dir = scratch("rc-older-notes");
+        let notes = dir.join("notes");
+        std::fs::write(&notes, r#"{"offset":12,"since":null,"rc":true}"#).unwrap();
+        let saved = RcNotes::read(&notes);
+        assert_eq!(
+            (saved.offset, saved.said, &saved.hook),
+            (12, Some(true), &None)
+        );
+        assert_eq!(saved.verdict(Some("2.1.199")), Some(true));
+        // And a hook's word is kept with the rest.
+        let hook = HookSaw {
+            on: true,
+            at: iso_time_ms(1_796_000_000_000),
+            version: Some("2.1.199".into()),
+        };
+        let both = RcNotes {
+            hook: Some(hook),
+            ..saved
+        };
+        both.write(&notes);
+        assert_eq!(RcNotes::read(&notes), both);
+        // A notice of an older helper's says not when it came: the hook,
+        // which does, is the later word.
+        assert_eq!(both.verdict(Some("2.1.199")), Some(true));
+        let off = RcNotes {
+            said: Some(true),
+            hook: Some(HookSaw {
+                on: false,
+                ..both.hook.clone().unwrap()
+            }),
+            hook_named: true,
+            ..both.clone()
+        };
+        assert_eq!(off.verdict(Some("2.1.199")), Some(false));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hooks_and_status_lines_side_by_side_lose_none_of_each_other_s_notes() {
+        let dir = scratch("rc-side-by-side");
+        let (transcript, add) = transcript_in(&dir);
+        let notes = notes_in(&dir, "rc", transcript.to_str().unwrap());
+        let at = 1_796_000_000_000;
+        let rounds = 200;
+        add("{\"type\":\"user\",\"message\":\"hello\"}\n");
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for round in 0..rounds {
+                    hook_saw_in(&dir, &hook_about(&transcript), round % 2 == 0, at + round);
+                }
+            });
+            scope.spawn(|| {
+                for _ in 0..rounds {
+                    add("{\"type\":\"assistant\",\"message\":\"working\"}\n");
+                    remote_control(&transcript, &notes, false, Some("2.1.199"));
+                }
+            });
+        });
+        // The last hook's word, and the status line's place at the end of
+        // the transcript, are both still there.
+        let saved = RcNotes::read(&notes);
+        let last = saved.hook.clone().unwrap();
+        assert_eq!(
+            (last.on, last.at),
+            (false, iso_time_ms(at + rounds - 1 - 500))
+        );
+        let size = std::fs::metadata(&transcript).unwrap().len();
+        assert_eq!(saved.offset, size);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_notice_written_just_before_the_run_s_first_hook_counts() {
+        let dir = scratch("rc-race");
+        let (transcript, add) = transcript_in(&dir);
+        let path = transcript.to_str().unwrap();
+        let notes = notes_in(&dir, "rc", path);
+        // An earlier run's conversation, long, and its notice of being
+        // connected, long ago.
+        let filler = format!(
+            "{{\"type\":\"user\",\"message\":\"{}\"}}\n",
+            "x".repeat(1000)
+        );
+        add(&connected(1_700_000_000_000));
+        for _ in 0..400 {
+            add(&filler);
+        }
+        // The new run connects, and only then does its first hook run.
+        add(&connected(epoch_ms()));
+        let start = json!({ "hook_event_name": "SessionStart", "source": "resume", "transcript_path": path });
+        session_started_in(&dir, start.as_object().unwrap());
+        let saved = RcNotes::read(&notes);
+        let size = std::fs::metadata(&transcript).unwrap().len();
+        assert!(saved.offset < size && size - saved.offset <= RC_LOOK_BACK);
+        assert_eq!(saved.hook, None);
+        assert_eq!(remote_control(&transcript, &notes, false, None), Some(true));
+        // Read again from where a line begins.
+        let bytes = std::fs::read(&transcript).unwrap();
+        assert_eq!(bytes[saved.offset as usize - 1], b'\n');
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_run_reads_back_from_where_a_line_begins() {
+        let dir = scratch("rc-lines");
+        let file = dir.join("lines");
+        std::fs::write(&file, "aaa\nbbb\nccc\n").unwrap();
+        assert_eq!(line_before_end(&file, 5), 8);
+        // A line that begins just there counts.
+        assert_eq!(line_before_end(&file, 4), 8);
+        assert_eq!(line_before_end(&file, 12), 0);
+        assert_eq!(line_before_end(&file, 100), 0);
+        // One long line and nothing else: none of it.
+        std::fs::write(&file, "aaaaaaaaaa").unwrap();
+        assert_eq!(line_before_end(&file, 3), 10);
+        assert_eq!(line_before_end(&dir.join("none"), 3), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

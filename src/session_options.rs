@@ -1282,9 +1282,8 @@ mod tests {
         let remembered = Choices {
             remote_control: true,
             model: 2,
-            // The two that are a decision about a session yet to be made.
+            // A decision about a session yet to be made.
             worktree: true,
-            conversation: 1,
             ..Default::default()
         };
         let before = remembered.clone();
