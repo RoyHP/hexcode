@@ -45,7 +45,7 @@ pub use art::{HEIGHT, WIDTH};
 /// sight on the right: it is in no hurry.
 pub const CROSSING: Duration = Duration::from_secs(18);
 /// How long after a storm has ended it sets out, in seconds of fall.
-const AFTER: f64 = 10.0;
+pub const AFTER: f64 = 10.0;
 /// How late it may fall due, in seconds of fall. The snow is looked at
 /// several times a second while it falls; a moment the weather was put
 /// past is missed.
@@ -527,6 +527,11 @@ impl Plow {
     /// out of the window.
     pub fn driving(&self) -> bool {
         self.crossing.is_some()
+    }
+
+    /// Whether one waits for its turn to set out.
+    pub fn waits(&self) -> bool {
+        self.waits.is_some()
     }
 
     /// Since when the snow along the bottom has lain: since the plow last

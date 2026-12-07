@@ -412,19 +412,86 @@ fn remote_sh(ssh: &Path, host: &str, script: &str) -> Command {
 /// The agent program to install on other machines: this program itself,
 /// which acts as the agent when run under the agent's name.
 pub struct Agent {
-    /// The program, exactly as it was when read. What is uploaded is this
-    /// and nothing else, so the tag below always describes it, whatever
-    /// happens to the file on disk while the app runs.
-    bytes: Vec<u8>,
+    /// The program, kept open as it was when read. What is uploaded is
+    /// what was read then and nothing else, so the tag below always
+    /// describes it, whatever happens to the file on disk while the app
+    /// runs: replaced, or removed, the file kept open is still the one
+    /// read; written over where it is, it no longer passes for it (see
+    /// `send`). (Kept in memory instead, it was as large as the app.)
+    file: std::fs::File,
+    /// How long it was.
+    size: usize,
+    /// What its bytes came to (see `fnv`).
+    hash: u64,
     /// A tag for this build.
     version: String,
 }
 
+/// How much of the program is read at a time.
+const AGENT_PIECE: usize = 256 * 1024;
+
+/// FNV-1a, carried on over `bytes` from `hash`: only to tell one build of
+/// the agent from another. A whole file's starts from `FNV_START`.
+fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+    bytes.iter().fold(hash, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+
+impl Agent {
+    /// Take in the program in `file`, reading it through once.
+    fn read(mut file: std::fs::File) -> std::io::Result<Self> {
+        let (mut hash, mut size) = (FNV_START, 0);
+        let mut piece = vec![0; AGENT_PIECE];
+        loop {
+            let read = file.read(&mut piece)?;
+            if read == 0 {
+                break;
+            }
+            hash = fnv(hash, &piece[..read]);
+            size += read;
+        }
+        Ok(Self {
+            file,
+            size,
+            hash,
+            version: format!("{hash:016x}"),
+        })
+    }
+
+    /// Write the program to `out` exactly as it was when it was first
+    /// read, or not all of it. Its last piece goes only once all of it
+    /// has been read again and found the same: one written over since
+    /// arrives short, and is turned away for that (see `install_script`).
+    fn send(&self, out: &mut impl Write) -> std::io::Result<()> {
+        use std::os::unix::fs::FileExt;
+        let (mut hash, mut at) = (FNV_START, 0);
+        let (mut piece, mut held) = (vec![0; AGENT_PIECE], Vec::with_capacity(AGENT_PIECE));
+        while at < self.size {
+            let wanted = (self.size - at).min(AGENT_PIECE);
+            self.file.read_exact_at(&mut piece[..wanted], at as u64)?;
+            hash = fnv(hash, &piece[..wanted]);
+            at += wanted;
+            out.write_all(&held)?;
+            held.clear();
+            held.extend_from_slice(&piece[..wanted]);
+        }
+        if hash != self.hash {
+            return Err(std::io::Error::other(
+                "this program has changed since it was read",
+            ));
+        }
+        out.write_all(&held)
+    }
+}
+
 static AGENT: Mutex<Option<std::sync::Arc<Agent>>> = Mutex::new(None);
 
-/// Read this program into memory, to install on other machines later. Done
-/// as the app starts, before the file can be replaced by a newer build, and
-/// off the main thread: it is a few megabytes.
+/// Read this program, to install on other machines later. Done as the app
+/// starts, before the file can be replaced by a newer build, and off the
+/// main thread: it is a few megabytes.
 pub fn prepare_agent() {
     thread::spawn(|| {
         let _ = local_agent();
@@ -449,16 +516,10 @@ fn local_agent() -> Result<std::sync::Arc<Agent>> {
     } else {
         path
     };
-    let bytes = std::fs::read(&path)
+    let agent = std::fs::File::open(&path)
+        .and_then(Agent::read)
         .with_context(|| format!("read this program ({}) to install it", path.display()))?;
-    // FNV-1a: only to tell one build of the agent from another.
-    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
-    });
-    let agent = std::sync::Arc::new(Agent {
-        bytes,
-        version: format!("{hash:016x}"),
-    });
+    let agent = std::sync::Arc::new(agent);
     *slot = Some(agent.clone());
     Ok(agent)
 }
@@ -551,7 +612,7 @@ fn install_agent(ssh: &Path, host: &str, cancel: Option<&AtomicBool>) -> Result<
         // Another session installed it while this one waited its turn.
         return Ok(());
     }
-    let size = agent.bytes.len();
+    let size = agent.size;
     let name = remote_agent()?;
     let script = install_script(size, &name);
     let mut child = remote_sh(ssh, host, &script)
@@ -560,12 +621,16 @@ fn install_agent(ssh: &Path, host: &str, cancel: Option<&AtomicBool>) -> Result<
         .stderr(Stdio::piped())
         .spawn()
         .context("run ssh")?;
-    // Feed it the program from memory; a stalled connection blocks this
+    // Feed it the program as it was read; a stalled connection blocks this
     // thread, not the wait below.
     let feeder = child.stdin.take().map(|mut stdin| {
-        let agent = agent.clone();
+        let (agent, host) = (agent.clone(), host.to_owned());
         thread::spawn(move || {
-            let _ = stdin.write_all(&agent.bytes);
+            // (The machine then says the upload was cut short; why is
+            // said here.)
+            if let Err(e) = agent.send(&mut stdin) {
+                log::warn!("the agent was not sent to {host} whole: {e}");
+            }
         })
     });
     let stderr = child.stderr.take().map(|mut stderr| {
@@ -759,7 +824,7 @@ impl Probe {
 /// Ask a machine whether it can be reached and which agent it has.
 pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
     let agent = local_agent()?;
-    let (version, size) = (&agent.version, agent.bytes.len());
+    let (version, size) = (&agent.version, agent.size);
     let script = format!(
         "d=\"$HOME/.local/share/hexcode\"; f=\"$d/hexcode-agent-{version}\"; echo hexcode-probe; \
          v=$(sw_vers -productVersion 2>/dev/null); \
@@ -2366,6 +2431,52 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn the_agent_sent_is_the_program_as_it_was_read_or_arrives_short() {
+        let home = Home::new("agent-file");
+        let program = home.0.join("program");
+        // Several pieces' worth, and not a whole number of them.
+        let bytes: Vec<u8> = (0..AGENT_PIECE * 2 + 1234)
+            .map(|i| (i * 7 + i / 300) as u8)
+            .collect();
+        std::fs::write(&program, &bytes).unwrap();
+        let agent = Agent::read(std::fs::File::open(&program).unwrap()).unwrap();
+        assert_eq!(agent.size, bytes.len());
+        // The tag is the one the whole program in memory came to.
+        assert_eq!(agent.version, format!("{:016x}", fnv(FNV_START, &bytes)));
+        let sent = |agent: &Agent| {
+            let mut out = Vec::new();
+            let result = agent.send(&mut out);
+            (result.is_ok(), out)
+        };
+        assert!(sent(&agent) == (true, bytes.clone()));
+        // A newer build put in its place, or the file removed: what was
+        // read is what is sent, all the same.
+        let newer = home.0.join("newer");
+        std::fs::write(&newer, b"a newer build").unwrap();
+        std::fs::rename(&newer, &program).unwrap();
+        assert!(sent(&agent) == (true, bytes.clone()));
+        std::fs::remove_file(&program).unwrap();
+        assert!(sent(&agent) == (true, bytes.clone()));
+        // Written over where it is, it is not sent whole, and the machine
+        // turns the upload away.
+        std::fs::write(&program, &bytes).unwrap();
+        let agent = Agent::read(std::fs::File::open(&program).unwrap()).unwrap();
+        let mut changed = bytes.clone();
+        changed[AGENT_PIECE + 5] ^= 1;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .and_then(|mut file| file.write_all(&changed))
+            .unwrap();
+        let (whole, out) = sent(&agent);
+        assert!(!whole && out.len() < bytes.len());
+        let name = format!("\"$HOME/.local/share/hexcode/hexcode-agent-{OURS}\"");
+        let done = home.run(&install_script(agent.size, &name), &out);
+        assert!(!done.status.success());
+        assert!(String::from_utf8_lossy(&done.stderr).contains("cut short"));
     }
 
     #[test]

@@ -1,63 +1,5 @@
 use super::*;
 
-/// A weather with no storm in it, so heavy a fall.
-fn fall(amount: f64) -> Weather {
-    Weather {
-        amount,
-        speed: 1.0,
-        lean: 0.0,
-        storm: None,
-    }
-}
-
-/// A storm at its height.
-fn storm() -> Weather {
-    Weather {
-        amount: 4.0,
-        speed: 2.5,
-        lean: 0.3,
-        storm: Some(Stage::Height),
-    }
-}
-
-/// Let a weather last so many seconds of fall, and say how the snowman
-/// looked at each step of it: as luck has it, of every chance in its
-/// time the middling one.
-fn through(life: &mut Life, weather: Weather, seconds: f64) -> Vec<Option<Look>> {
-    lucky(life, weather, seconds, 0.5)
-}
-
-/// The same, with every chance in its time so: 0 the least, 1 the most.
-fn lucky(life: &mut Life, weather: Weather, seconds: f64, luck: f64) -> Vec<Option<Look>> {
-    let steps = (seconds / drift::STEP) as usize;
-    (0..steps)
-        .map(|_| {
-            life.step(weather, drift::STEP, luck);
-            life.look()
-        })
-        .collect()
-}
-
-/// The looks one after another, each once.
-fn in_turn(looks: &[Option<Look>]) -> Vec<Option<Look>> {
-    let mut each = looks.to_vec();
-    each.dedup();
-    each
-}
-
-fn named(name: &str) -> Option<Look> {
-    Some(Look::named(name, false).unwrap())
-}
-
-fn with_hat(name: &str) -> Option<Look> {
-    Some(Look::named(name, true).unwrap())
-}
-
-/// The snowman of a seed at a moment, summed from where the snow began.
-fn at(seed: u64, fallen: f64) -> Life {
-    Snowman::default().when(seed, fallen)
-}
-
 #[test]
 fn every_picture_is_drawn_whole_and_in_colours_there_are() {
     let known = |c: char| c == '.' || art::PALETTE.iter().any(|(key, _)| *key == c);
@@ -152,13 +94,47 @@ fn each_stage_looks_unlike_every_other() {
     }
 }
 
-#[test]
-fn it_is_built_stage_by_stage_as_the_snow_falls_and_not_in_minutes() {
-    // An ordinary fall, with no storm: each stage in its turn, none left
-    // out and none gone back on, and no hat.
-    let mut life = Life::default();
-    let looks = through(&mut life, fall(1.0), 1.5 * 3600.0);
-    let order = [
+/// The snowman of each of a seed's first storms.
+fn plans(seed: u64, count: i64) -> Vec<Plan> {
+    (0..count)
+        .map(|spell| Plan::of(seed, spell, Storm::of(seed, spell)).unwrap())
+        .collect()
+}
+
+/// A plan's snowman at a moment, every plow on time.
+fn life(plan: &Plan, fallen: f64) -> Life {
+    Life {
+        seed: plan.seed,
+        fallen,
+        plan: Some(*plan),
+        melts: Some(plan.melts),
+        coming: Coming::Not,
+    }
+}
+
+/// How long a stretch of a plan's storm takes by the clock on the wall.
+fn took(plan: &Plan, from: f64, to: f64) -> f64 {
+    wall(&plan.storm, from, to)
+}
+
+/// The looks one after another, each once.
+fn in_turn(looks: &[Option<Look>]) -> Vec<Option<Look>> {
+    let mut each = looks.to_vec();
+    each.dedup();
+    each
+}
+
+fn named(name: &str) -> Option<Look> {
+    Some(Look::named(name, false).unwrap())
+}
+
+fn with_hat(name: &str) -> Option<Look> {
+    Some(Look::named(name, true).unwrap())
+}
+
+/// Every look of a snowman's life, in turn.
+fn whole_life() -> Vec<Option<Look>> {
+    vec![
         None,
         named("mound"),
         named("ball"),
@@ -168,298 +144,408 @@ fn it_is_built_stage_by_stage_as_the_snow_falls_and_not_in_minutes() {
         named("carrot"),
         named("arms"),
         named("scarf"),
-    ];
-    assert_eq!(in_turn(&looks), order);
-    // Nothing for the first few minutes (until enough lies), a head
-    // after some twenty-five, and all but the hat in some three quarters
-    // of an hour: from the mound to the scarf, half an hour to three
-    // quarters.
-    let first = |look: Option<Look>| {
-        let step = looks.iter().position(|at| *at == look).unwrap();
-        (step + 1) as f64 * drift::STEP / 60.0
-    };
-    assert!((4.0..9.0).contains(&first(named("mound"))));
-    assert!((20.0..30.0).contains(&first(named("head"))));
-    let building = first(named("scarf")) - first(named("mound"));
-    assert!((30.0..45.0).contains(&building), "{building}");
-    assert_eq!(life.phase(), Phase::Finished);
-    // A heavier fall builds it sooner, by as much as it is heavier.
-    let mut heavy = Life::default();
-    let looks = through(&mut heavy, fall(1.5), 2.0 * 3600.0);
-    let sooner = looks.iter().position(|at| *at == named("scarf")).unwrap();
-    let scarf = first(named("scarf")) * 60.0 / drift::STEP;
-    assert!((sooner as f64) < scarf * 0.8 && (sooner as f64) > scarf * 0.55);
-    // And a storm, with four times the snow, much sooner: it is finished
-    // in a quarter of an hour by the clock on the wall.
-    let mut stormy = Life {
-        lying: 4.0,
-        ..Life::default()
-    };
-    let looks = through(&mut stormy, storm(), 3600.0);
-    let wall = looks
-        .iter()
-        .position(|at| *at == with_hat("scarf"))
-        .unwrap() as f64
-        * drift::STEP
-        / storm().speed;
-    assert!((8.0 * 60.0..15.0 * 60.0).contains(&wall), "{wall}");
-}
-
-#[test]
-fn a_storm_leaves_it_a_hat_once_it_has_a_head_to_wear_it() {
-    // A storm that finds a ball leaves no hat on it.
-    let mut life = Life::default();
-    through(&mut life, fall(1.0), 700.0);
-    assert_eq!(life.look(), named("ball"));
-    let looks = through(&mut life, storm(), 300.0);
-    assert!(looks.iter().flatten().all(|look| !look.wears.hat));
-    assert!(!life.hat);
-    // It builds on through the storm, and faster for it.
-    assert_eq!(life.look(), named("two"));
-    // No hat comes of an ordinary fall.
-    through(&mut life, fall(1.0), 400.0);
-    assert_eq!(life.look(), named("head"));
-    // The next storm finds it with a head: the hat is on at its first
-    // step, and stays when the storm is over.
-    let looks = through(&mut life, storm(), 40.0);
-    assert!(looks.iter().flatten().all(|look| look.wears.hat));
-    through(&mut life, fall(1.0), 1200.0);
-    assert_eq!(life.look(), with_hat("scarf"));
-    // A storm that comes when it is finished leaves one too.
-    let mut finished = Life::default();
-    through(&mut finished, fall(1.0), 3000.0);
-    assert_eq!(finished.look(), named("scarf"));
-    through(&mut finished, storm(), 40.0);
-    assert_eq!(finished.look(), with_hat("scarf"));
-    // A storm whose wind is only rising or dropping is not one yet.
-    let mut early = Life::default();
-    through(&mut early, fall(1.0), 1800.0);
-    for stage in [Stage::Building, Stage::Easing] {
-        let weather = Weather {
-            storm: Some(stage),
-            ..storm()
-        };
-        through(&mut early, weather, 60.0);
-        assert!(!early.hat, "{stage:?}");
-    }
-}
-
-/// A snowman built in an ordinary fall, with the hat a storm left it.
-fn finished() -> Life {
-    let mut life = Life::default();
-    through(&mut life, fall(1.0), 3000.0);
-    through(&mut life, storm(), 40.0);
-    through(&mut life, fall(1.0), 600.0);
-    assert_eq!(life.look(), with_hat("scarf"));
-    life
-}
-
-#[test]
-fn a_finished_one_stands_its_time_then_melts_and_the_next_waits_an_hour_or_two() {
-    for luck in [0.0, 0.5, 1.0] {
-        // From when it is finished, it stands three quarters of an hour to
-        // an hour and a half, as its chance has it, however it snows: here
-        // a heavy fall.
-        let mut life = Life::default();
-        let built = lucky(&mut life, fall(1.0), 3000.0, luck);
-        let finished = built.iter().position(|at| *at == named("scarf")).unwrap();
-        let stands = STANDS.0 + (STANDS.1 - STANDS.0) * luck;
-        assert_eq!(life.stands, stands);
-        assert_eq!(life.phase(), Phase::Finished);
-        let mut looks = built[finished..].to_vec();
-        looks.extend(lucky(&mut life, fall(1.7), 4.0 * 3600.0, luck));
-        let first = |look: Option<Look>| looks.iter().position(|at| *at == look).unwrap();
-        let took = |from: usize, to: usize| (to - from) as f64 * drift::STEP;
-        let melts = first(named("slumped"));
-        assert!(
-            (took(0, melts) - stands).abs() <= 2.0 * drift::STEP,
-            "{luck}"
-        );
-        // Then it melts in ten minutes, whatever the weather: a heavy
-        // fall mends nothing now. Slumped, tilted, a heap, a third of the
-        // time each, and gone.
-        let ended = [
-            named("scarf"),
-            named("slumped"),
-            named("tilted"),
-            named("heap"),
-            None,
-            named("mound"),
-        ];
-        assert_eq!(in_turn(&looks)[..6], ended, "{luck}");
-        let gone = melts + looks[melts..].iter().position(Option::is_none).unwrap();
-        assert!(
-            (took(melts, gone) - ENDS).abs() <= 2.0 * drift::STEP,
-            "{luck}"
-        );
-        let tilts = first(named("tilted"));
-        assert!((took(melts, tilts) - ENDS / 3.0).abs() <= 2.0 * drift::STEP);
-        // And the next is begun an hour or two later, as its chance has
-        // it, though it snows heavily all the while.
-        let rests = RESTS.0 + (RESTS.1 - RESTS.0) * luck;
-        let begun = first(named("mound"));
-        let waited = took(gone, begun);
-        assert!(
-            waited >= rests && waited <= rests + 60.0,
-            "{luck}: {waited}"
-        );
-    }
-    // In a storm, all of that is by the clock on the wall: the snow's own
-    // clock goes two and a half times as fast.
-    let mut life = finished();
-    life.stood = life.stands;
-    let looks = through(&mut life, storm(), 2.0 * ENDS * storm().speed);
-    let gone = looks.iter().position(Option::is_none).unwrap() as f64 * drift::STEP;
-    assert!(
-        (gone / storm().speed - ENDS).abs() <= 2.0 * drift::STEP,
-        "{gone}"
-    );
-    assert_eq!(life.phase(), Phase::Resting);
-    // Nothing is given a hat or built while it rests.
-    through(&mut life, storm(), 600.0);
-    assert_eq!((life.look(), life.packed, life.hat), (None, 0.0, false));
-}
-
-#[test]
-fn when_little_lies_it_melts_away_and_begins_again_with_the_snow() {
-    let mut life = finished();
-    // A fall that is light for a moment does nothing: what lies is still
-    // more than it melts under.
-    through(&mut life, fall(0.5), 60.0);
-    through(&mut life, fall(1.0), 600.0);
-    assert_eq!((life.look(), life.thawed), (with_hat("scarf"), 0.0));
-    // One that stays light melts it, after a few minutes: slumped, then
-    // its head tilting, then a heap with what it wore on it, then
-    // nothing. Once it has begun it goes on in an ordinary fall: here
-    // the snow is back half way through, and the new one is begun as
-    // soon as the old has gone and enough lies.
-    let mut looks = through(&mut life, fall(0.5), 500.0);
-    let light = looks
-        .iter()
-        .position(|at| *at != with_hat("scarf"))
-        .unwrap();
-    let minutes = light as f64 * drift::STEP / 60.0;
-    assert!((2.0..4.0).contains(&minutes), "{minutes}");
-    assert!(life.thawed > 0.0 && life.lying < THAWS_BELOW && !life.ending);
-    looks.extend(through(&mut life, fall(1.1), 900.0));
-    let melted = [
         with_hat("scarf"),
         with_hat("slumped"),
         with_hat("tilted"),
         with_hat("heap"),
         None,
-        named("mound"),
-        named("ball"),
-        named("two"),
-    ];
-    assert_eq!(in_turn(&looks), melted);
-    // It takes seven minutes, a third of them for each, and then there is
-    // nothing for a little while.
-    let first = |look: Option<Look>| looks.iter().position(|at| *at == look).unwrap();
-    let took = |from: usize, to: usize| (to - from) as f64 * drift::STEP;
-    let (slumped, tilted) = (first(with_hat("slumped")), first(with_hat("tilted")));
-    let (heap, gone) = (first(with_hat("heap")), first(None));
-    assert!((MELTS - 8.0..=MELTS + 4.0).contains(&took(slumped, gone)));
-    assert!((136.0..=144.0).contains(&took(slumped, tilted)));
-    assert!((136.0..=144.0).contains(&took(tilted, heap)));
-    assert!(took(gone, first(named("mound"))) > 30.0);
-    // The new one has no hat: that went with the old.
-    assert!(!life.hat && life.thawed == 0.0);
+    ]
+}
 
-    // A fall that turns heavy while it melts so mends it, once enough
-    // lies again: back the way it went, as fast, and it stands as it
-    // stood, hat and all.
-    let mut mended = finished();
-    let mut looks = through(&mut mended, fall(0.5), 260.0);
-    assert_eq!(mended.look(), with_hat("slumped"));
-    looks.extend(through(&mut mended, fall(1.7), 1200.0));
-    let back = [
-        with_hat("scarf"),
-        with_hat("slumped"),
-        with_hat("tilted"),
-        with_hat("slumped"),
-        with_hat("scarf"),
-    ];
-    assert_eq!(in_turn(&looks), back);
-    assert_eq!((mended.thawed, mended.packed), (0.0, SCARF));
-    assert_eq!(mended.phase(), Phase::Finished);
-    // So does a storm, however far gone it is.
-    through(&mut mended, fall(0.5), 720.0);
-    assert_eq!(mended.look(), with_hat("heap"));
-    let looks = through(&mut mended, storm(), 1500.0);
-    assert_eq!(looks.last(), Some(&with_hat("scarf")));
-    assert!(looks.iter().all(Option::is_some));
+#[test]
+fn only_a_storm_builds_one_and_each_storm_one() {
+    for seed in 1..=6 {
+        let mut snowman = Snowman::default();
+        let mut looks = Vec::new();
+        let mut spells = Vec::new();
+        let mut fallen = 0.0;
+        while fallen < 2.0 * 86_400.0 {
+            let clock = Clock::at(seed, fallen);
+            let look = snowman.at(&clock, Coming::Not).look();
+            // Something of it only from its storm's start until a minute
+            // after the plow has crossed: in a storm, or in the minute or
+            // two after one, never in the long ordinary fall between.
+            let (spell, storm) = spell_of(seed, fallen);
+            if look.is_some() {
+                let storm = storm.unwrap();
+                let melts = storm.ends() + plow::AFTER + crossing();
+                assert!(fallen >= storm.begins && fallen < melts + MELTS, "{seed}");
+            }
+            if let Some(storm) = storm
+                && fallen >= storm.ends() + 200.0
+            {
+                assert_eq!(look, None, "{seed} at {fallen}");
+            }
+            looks.push(look);
+            spells.push(spell);
+            fallen += 2.0;
+        }
+        // Each storm's snowman goes through all of its life once, and
+        // nothing comes before the first storm.
+        let storms = *spells.last().unwrap();
+        assert!(storms > 40, "{storms}");
+        for spell in -1..storms {
+            let of: Vec<_> = (looks.iter().zip(&spells))
+                .filter(|(_, at)| **at == spell)
+                .map(|(look, _)| *look)
+                .collect();
+            if spell == -1 {
+                assert_eq!(in_turn(&of), [None], "{seed}");
+            } else {
+                assert_eq!(in_turn(&of), whole_life(), "{seed} {spell}");
+            }
+        }
+        // A plan for each storm, and only once.
+        assert_eq!(snowman.worked(), (storms + 1) as u64);
+    }
+}
 
-    // One that had no head yet goes back the way it came.
-    let mut small = Life::default();
-    through(&mut small, fall(1.0), 1100.0);
-    assert_eq!(small.look(), named("two"));
-    let looks = through(&mut small, fall(0.45), 1500.0);
-    let back = [named("two"), named("ball"), named("mound"), None];
-    assert_eq!(in_turn(&looks), back);
-    // While so little lies, nothing is begun.
-    assert_eq!(small.packed, 0.0);
-    let looks = through(&mut small, fall(0.45), 3600.0);
-    assert_eq!(in_turn(&looks), [None]);
-    // And nothing melts that is not there.
-    assert_eq!(small.thawed, 0.0);
+#[test]
+fn it_is_built_part_by_part_and_finished_three_quarters_through_the_storm() {
+    for seed in [1, 2, 7, 0xfeed] {
+        for plan in plans(seed, 12) {
+            let storm = plan.storm;
+            let lasts = took(&plan, storm.begins, storm.ends());
+            assert!((239.0..361.0).contains(&lasts), "{lasts}");
+            // The mound is there some ten to fifteen seconds after the
+            // storm begins, and each part after it a twelfth of the storm
+            // later (twenty to thirty seconds), the hat three quarters of
+            // the way through.
+            let first = took(&plan, storm.begins, plan.parts[0]);
+            let share = lasts * FINISHED / (PARTS as f64 - 0.5);
+            assert!((first - share / 2.0).abs() < 0.5, "{first} {share}");
+            assert!((9.0..17.0).contains(&first), "{first}");
+            for pair in plan.parts.windows(2) {
+                let apart = took(&plan, pair[0], pair[1]);
+                assert!((apart - share).abs() < 0.5, "{apart} {share}");
+                assert!((20.0..32.0).contains(&apart), "{apart}");
+            }
+            let finished = took(&plan, storm.begins, plan.finished()) / lasts;
+            assert!((finished - FINISHED).abs() < 0.005, "{finished}");
+            // It is seen so: step by step through the storm, each part in
+            // its turn, none left out and none gone back on.
+            let mut looks = Vec::new();
+            let mut at = storm.begins;
+            while at < plan.melts {
+                looks.push(life(&plan, at).look());
+                at += 0.5;
+            }
+            assert_eq!(in_turn(&looks), whole_life()[..10], "{seed}");
+            // Finished, it stands for the rest of the storm, the plow's
+            // ten seconds and its crossing: a minute and a half to two.
+            let stands = took(&plan, plan.finished(), plan.melts);
+            assert!((85.0..125.0).contains(&stands), "{stands}");
+        }
+    }
+}
+
+#[test]
+fn by_the_weather_alone_it_melts_in_a_minute_from_when_a_plow_on_time_has_crossed() {
+    for plan in plans(3, 6) {
+        let melts = plan.storm.ends() + plow::AFTER + crossing();
+        assert_eq!(plan.melts, melts);
+        let look = |at: f64| Snowman::when(3, at).look();
+        let phase = |at: f64| Snowman::when(3, at).phase();
+        assert_eq!(look(melts - 0.01), with_hat("scarf"));
+        assert_eq!(phase(melts - 0.01), Phase::Finished);
+        // Slumped as it begins, its head tilting a third of the way on,
+        // a heap two thirds, and gone at the minute.
+        assert_eq!(look(melts), with_hat("slumped"));
+        assert_eq!(look(melts + 19.9), with_hat("slumped"));
+        assert_eq!(look(melts + 20.1), with_hat("tilted"));
+        assert_eq!(look(melts + 39.9), with_hat("tilted"));
+        assert_eq!(look(melts + 40.1), with_hat("heap"));
+        assert_eq!(look(melts + 59.9), with_hat("heap"));
+        assert_eq!(phase(melts + 59.9), Phase::Thawing);
+        assert_eq!(look(melts + MELTS), None);
+        assert_eq!(phase(melts + MELTS), Phase::Gone);
+        // (After a storm a second of fall is one of the wall's.)
+        assert_eq!(took(&plan, melts, melts + MELTS), MELTS);
+        // So too in the window, where the plow crosses until then.
+        let mut snowman = Snowman::default();
+        let window =
+            |snowman: &mut Snowman, at: f64, coming| snowman.at(&Clock::at(3, at), coming).look();
+        assert_eq!(
+            window(&mut snowman, melts - 9.0, Coming::Crossing),
+            with_hat("scarf")
+        );
+        assert_eq!(
+            window(&mut snowman, melts, Coming::Not),
+            with_hat("slumped")
+        );
+        assert_eq!(
+            window(&mut snowman, melts + 41.0, Coming::Not),
+            with_hat("heap")
+        );
+        // And nothing until the next storm.
+        let next = Storm::of(3, plan.spell + 1).unwrap().begins;
+        assert_eq!(phase(next - 0.01), Phase::Gone);
+        assert_eq!(phase(next), Phase::Building);
+    }
+}
+
+#[test]
+fn a_late_plow_is_waited_for_and_one_that_does_not_come_is_not() {
+    let plans = plans(5, 2);
+    let (plan, other) = (&plans[0], &plans[1]);
+    let own = plan.melts;
+    // Before its moment nothing is decided, whatever is on its way.
+    let mut hold = Hold::default();
+    for coming in [Coming::Not, Coming::Waits, Coming::Crossing] {
+        assert_eq!(hold.heed(plan, own - 5.0, coming), Some(own));
+        assert_eq!(hold, Hold::default());
+    }
+    // No plow on its way at its moment (it has passed, or it does not
+    // come): it melts from then, and a plow after that changes nothing.
+    assert_eq!(hold.heed(plan, own, Coming::Not), Some(own));
+    assert_eq!(hold.heed(plan, own + 5.0, Coming::Waits), Some(own));
+    assert_eq!(hold.heed(plan, own + 9.0, Coming::Crossing), Some(own));
+    // One that waits for its turn, or is still crossing, is waited for
+    // until it has passed.
+    for coming in [Coming::Waits, Coming::Crossing] {
+        let mut hold = Hold::default();
+        assert_eq!(hold.heed(plan, own + 0.1, coming), None);
+        assert_eq!(hold.heed(plan, own + 30.0, Coming::Waits), None);
+        assert_eq!(hold.heed(plan, own + 40.0, Coming::Crossing), None);
+        assert_eq!(hold.melts(plan, own + 41.0), None);
+        assert_eq!(hold.heed(plan, own + 58.0, Coming::Not), Some(own + 58.0));
+        assert_eq!(hold.heed(plan, own + 70.0, Coming::Waits), Some(own + 58.0));
+        assert_eq!(hold.melts(plan, own + 70.0), Some(own + 58.0));
+    }
+    // But not for ever: for as long as a plow waits at the most, and as
+    // long as a crossing takes more for one crossing then.
+    let mut hold = Hold::default();
+    assert_eq!(hold.heed(plan, own, Coming::Waits), None);
+    assert_eq!(hold.heed(plan, own + HOLDS - 0.1, Coming::Waits), None);
+    assert_eq!(
+        hold.heed(plan, own + HOLDS + 3.0, Coming::Waits),
+        Some(own + HOLDS)
+    );
+    let mut hold = Hold::default();
+    assert_eq!(hold.heed(plan, own, Coming::Waits), None);
+    assert_eq!(hold.heed(plan, own + HOLDS + 3.0, Coming::Crossing), None);
+    let latest = own + HOLDS + crossing();
+    assert_eq!(
+        hold.heed(plan, latest + 9.0, Coming::Crossing),
+        Some(latest)
+    );
+    // First seen long after its moment (the snow put there), with a plow
+    // still on its way: no later than that either.
+    let mut hold = Hold::default();
+    assert_eq!(
+        hold.heed(plan, own + 900.0, Coming::Waits),
+        Some(own + HOLDS)
+    );
+    // The snow put back before its moment, or on to the next storm:
+    // nothing that was seen holds.
+    let mut hold = Hold::default();
+    assert_eq!(hold.heed(plan, own + 1.0, Coming::Waits), None);
+    assert_eq!(hold.melts(other, other.melts + 1.0), Some(other.melts));
+    assert_eq!(
+        hold.heed(other, other.melts + 1.0, Coming::Not),
+        Some(other.melts)
+    );
+    let mut hold = Hold::default();
+    assert_eq!(hold.heed(plan, own + 1.0, Coming::Waits), None);
+    assert_eq!(hold.heed(plan, own - 1.0, Coming::Waits), Some(own));
+    assert_eq!(hold.heed(plan, own, Coming::Not), Some(own));
+
+    // As the window has it: it stands finished while the plow waits and
+    // crosses, and melts in a minute once it has passed.
+    let mut snowman = Snowman::default();
+    let at = |fallen: f64| Clock::at(5, fallen);
+    let life = snowman.at(&at(own + 1.0), Coming::Waits);
+    assert_eq!(
+        (life.phase(), life.look()),
+        (Phase::Finished, with_hat("scarf"))
+    );
+    assert_eq!(snowman.seen(&at(own + 1.0)), life);
+    let life = snowman.at(&at(own + 50.0), Coming::Crossing);
+    assert_eq!(life.phase(), Phase::Finished);
+    assert!(
+        life.describe().contains("the plow is crossing"),
+        "{}",
+        life.describe()
+    );
+    let life = snowman.at(&at(own + 70.0), Coming::Not);
+    assert_eq!(life.look(), with_hat("slumped"));
+    let life = snowman.at(&at(own + 70.0 + MELTS), Coming::Not);
+    assert_eq!(life.phase(), Phase::Gone);
+    // So, whatever happens to the plow, it never stands finished for
+    // more than about five minutes.
+    for seed in [1, 2, 7, 0xfeed] {
+        for plan in self::plans(seed, 12) {
+            let most = took(&plan, plan.finished(), plan.melts) + HOLDS + crossing();
+            assert!(most < 5.0 * 60.0 + 10.0, "{most}");
+        }
+    }
+}
+
+/// The band under the sessions' windows of a window of 1300 by 800
+/// points at two pixels to a point: room for the plow.
+const BAND: plow::Band = plow::Band {
+    viewport: (2600, 1600),
+    room: 62.0,
+    scale: 2.0,
+};
+
+/// The end of a seed's first storm, a frame every tenth of a second as
+/// the window has it: the queue, a real plow taking its turn, and the
+/// snowman, with something else (a reindeer) on for `busy` seconds from
+/// the plow's moment. Returns, from that moment, when the plow set out,
+/// when it had crossed and when the snowman began to melt; and checks at
+/// every frame that it never melts while the plow is crossing.
+fn past_the_plow(seed: u64, busy: f64) -> (f64, f64, f64) {
+    use crate::turns::{Act, Facts, Turns};
+    let plan = plans(seed, 1)[0];
+    let moment = plan.storm.ends() + plow::AFTER;
+    let start = std::time::Instant::now();
+    let mut turns = Turns::default();
+    let mut plow = plow::Plow::default();
+    let mut snowman = Snowman::default();
+    let (mut set_out, mut crossed, mut melts) = (None, None, None);
+    for frame in 0..6000u64 {
+        let since = frame as f64 / 10.0 - 2.0;
+        let now = start + std::time::Duration::from_millis(frame * 100);
+        let clock = Clock::at(seed, moment + since);
+        let facts = |plow: &plow::Plow| {
+            let mut facts = Facts::default();
+            facts.on[Act::Reindeer.index()] = since < busy;
+            facts.on[Act::Plow.index()] = plow.driving();
+            facts
+        };
+        turns.tend(now, &facts(&plow));
+        plow.tend_in_turn(now, None, &clock, Some(BAND), &mut turns);
+        turns.settle(now, &facts(&plow));
+        let coming = if plow.driving() {
+            Coming::Crossing
+        } else if plow.waits() {
+            Coming::Waits
+        } else {
+            Coming::Not
+        };
+        let life = snowman.at(&clock, coming);
+        if plow.driving() {
+            set_out.get_or_insert(since);
+            assert_eq!(life.phase(), Phase::Finished, "{since}");
+        } else if set_out.is_some() {
+            crossed.get_or_insert(since);
+        } else {
+            assert_eq!(life.phase(), Phase::Finished, "{since}");
+        }
+        if life.phase() == Phase::Thawing {
+            melts.get_or_insert(since);
+        }
+        if life.phase() == Phase::Gone {
+            assert!(since >= melts.unwrap() + MELTS - 0.15, "{since}");
+            return (set_out.unwrap(), crossed.unwrap(), melts.unwrap());
+        }
+    }
+    panic!("it never went");
+}
+
+#[test]
+fn with_a_real_plow_it_melts_as_soon_as_the_plow_has_crossed_on_time_or_late() {
+    for seed in [1, 2, 7] {
+        // On time: the plow sets out at its moment, and it melts as the
+        // plow is out of sight, which is its own moment.
+        let (set_out, crossed, melts) = past_the_plow(seed, -10.0);
+        assert!(set_out.abs() <= 0.15, "{set_out}");
+        assert!((crossed - set_out - crossing()).abs() <= 0.15, "{crossed}");
+        assert!(melts >= crossed && melts - crossed <= 0.15, "{melts}");
+        // Held back behind a reindeer and the pause after it: it stands
+        // until the late plow has crossed, and melts then.
+        let (set_out, crossed, melts) = past_the_plow(seed, 20.0);
+        let least = 20.0 + crate::turns::PAUSE.0;
+        assert!(set_out >= least && set_out <= HOLDS, "{set_out}");
+        assert!(melts >= crossed && melts - crossed <= 0.15, "{melts}");
+    }
 }
 
 #[test]
 fn where_it_is_in_its_time_is_said_with_what_comes_next() {
-    let mut life = Life::default();
-    assert_eq!(life.phase(), Phase::Waiting);
-    assert!(life.describe(1.0).starts_with("waiting; 0 of 2250"));
-    through(&mut life, fall(1.0), 1200.0);
-    assert_eq!(life.phase(), Phase::Building);
+    let plan = plans(1, 1)[0];
+    let said = |at: f64| Snowman::when(1, at).describe();
+    let before = said(plan.storm.begins - 120.0);
     assert!(
-        life.describe(1.0).contains("; the next part in "),
-        "{}",
-        life.describe(1.0)
+        before.starts_with("waiting; the next storm builds the next, in 2.0 min"),
+        "{before}"
     );
-    let mut life = finished();
-    let said = life.describe(1.0);
-    assert!(said.starts_with("finished; it melts in "), "{said}");
-    life.stood = life.stands;
-    through(&mut life, fall(1.0), 60.0);
-    assert_eq!(life.phase(), Phase::Ending);
+    let building = said(plan.parts[2] + 1.0);
     assert!(
-        life.describe(1.0).starts_with("ending; gone in 9."),
-        "{}",
-        life.describe(1.0)
+        building.starts_with("building; the head in ") && building.ends_with("; 3 of 9 parts"),
+        "{building}"
     );
-    through(&mut life, fall(1.0), ENDS);
-    assert_eq!(life.phase(), Phase::Resting);
+    let finished = said(plan.melts - 30.0);
+    assert_eq!(
+        finished,
+        "finished; it melts in 30s, when the plow has been by"
+    );
+    // With a plow on its way, it says so, and when it melts at the latest.
+    let mut snowman = Snowman::default();
+    let clock = Clock::at(1, plan.melts - 30.0);
+    let waits = snowman.at(&clock, Coming::Waits).describe();
+    let latest = HOLDS + 30.0;
+    assert_eq!(
+        waits,
+        format!(
+            "finished; the plow is waiting for its turn, and it melts once that has passed, in {latest:.0}s at the latest"
+        )
+    );
+    assert_eq!(snowman.seen(&clock).describe(), waits);
+    let clock = Clock::at(1, plan.melts + 10.0);
+    let crossing = snowman.at(&clock, Coming::Crossing).describe();
+    let latest = HOLDS + super::crossing() - 10.0;
+    assert_eq!(
+        crossing,
+        format!(
+            "finished; the plow is crossing, and it melts once that has passed, in {latest:.0}s at the latest"
+        )
+    );
+    let thawing = said(plan.melts + 25.0);
     assert!(
-        life.describe(1.0)
-            .starts_with("resting; the next is begun in ")
+        thawing.starts_with("thawing; it is a heap in 15s, gone in 35s"),
+        "{thawing}"
     );
-    let mut thawing = finished();
-    through(&mut thawing, fall(0.5), 260.0);
-    assert_eq!(thawing.phase(), Phase::Thawing);
-    for name in [
-        "waiting", "building", "finished", "thawing", "ending", "resting",
-    ] {
+    let heap = said(plan.melts + 50.0);
+    assert_eq!(heap, "thawing; it is gone in 10s");
+    let gone = said(plan.melts + MELTS);
+    assert!(gone.starts_with("gone; the next storm builds the next, in "));
+    for name in ["waiting", "building", "finished", "thawing", "gone"] {
         assert_eq!(Phase::named(name).map(Phase::name), Some(name));
     }
-    assert_eq!(Phase::named("melting"), None);
+    for old in ["ending", "resting", "melting"] {
+        assert_eq!(Phase::named(old), None);
+    }
 }
 
 #[test]
 fn the_next_moment_of_each_phase_can_be_found_to_be_shown() {
     for seed in [1, 2, 7] {
+        // Before the first storm it waits, and never again.
+        assert_eq!(Snowman::next(seed, 0.0, Phase::Waiting), Some(0.0));
+        let first = plans(seed, 1)[0].storm.begins;
+        assert_eq!(Snowman::next(seed, first, Phase::Waiting), None);
+        // Asked for in the storm's first moments, it is the mound's.
+        let found = Snowman::next(seed, first, Phase::Building).unwrap();
+        assert_eq!(found, plans(seed, 1)[0].parts[0]);
         let mut from = 0.0;
-        for phase in [
-            Phase::Building,
-            Phase::Finished,
-            Phase::Ending,
-            Phase::Resting,
-            Phase::Building,
+        for (phase, look) in [
+            (Phase::Building, named("mound")),
+            (Phase::Finished, with_hat("scarf")),
+            (Phase::Thawing, with_hat("slumped")),
+            (Phase::Gone, None),
+            (Phase::Building, named("mound")),
         ] {
             let found = Snowman::next(seed, from, phase).unwrap();
             assert!(found >= from);
-            assert_eq!(at(seed, found).phase(), phase, "{seed} {phase:?}");
-            from = found;
+            let life = Snowman::when(seed, found);
+            assert_eq!(
+                (life.phase(), life.look()),
+                (phase, look),
+                "{seed} {phase:?}"
+            );
+            from = found + 0.5;
         }
     }
 }
@@ -467,143 +553,87 @@ fn the_next_moment_of_each_phase_can_be_found_to_be_shown() {
 #[test]
 fn it_is_the_same_whenever_it_is_asked_for() {
     for seed in [1, 2, 7, 0xfeed] {
-        // Carried on from frame to frame, a few steps at a time, as the
-        // window does.
+        // Carried on from frame to frame, as the window does, and asked
+        // about earlier moments and another seed: each is what it is.
         let mut carried = Snowman::default();
-        let (mut fallen, mut last) = (0.0, 0.0);
+        let mut fallen = 0.0;
         let mut asked = 0;
         while fallen < 5.0 * 3600.0 {
-            let life = carried.when(seed, fallen);
-            // Asked again, it has nothing to sum.
-            let summed = carried.summed();
-            assert_eq!(carried.when(seed, fallen), life);
-            assert_eq!(carried.summed(), summed);
-            if asked % 97 == 0 {
-                assert_eq!(life, at(seed, fallen), "{seed} at {fallen}");
-            }
-            last = fallen;
+            let clock = Clock::at(seed, fallen);
+            assert_eq!(carried.at(&clock, Coming::Not), Snowman::when(seed, fallen));
+            assert_eq!(carried.seen(&clock), Snowman::when(seed, fallen));
             fallen += 0.1 + f64::from(asked % 13) * 1.7;
             asked += 1;
         }
-        // All of it was summed once, and no step twice.
-        assert_eq!(carried.summed(), (last / drift::STEP).floor() as u64);
-        // Asked about an earlier moment, about another seed, and about
-        // this one again: each is what it is from the start.
-        let now = carried.when(seed, last);
-        assert_eq!(carried.when(seed, 1234.0), at(seed, 1234.0));
-        assert_eq!(carried.when(seed + 1, last), at(seed + 1, last));
-        assert_eq!(carried.when(seed, last), now);
-        // It goes by whole steps, as the drift does.
-        assert_eq!(at(seed, 4000.0), at(seed, 4003.9));
+        let back = Clock::at(seed, 1234.0);
+        assert_eq!(carried.at(&back, Coming::Not), Snowman::when(seed, 1234.0));
+        let other = Clock::at(seed + 1, fallen);
+        assert_eq!(
+            carried.at(&other, Coming::Not),
+            Snowman::when(seed + 1, fallen)
+        );
         // No moment is too odd to ask about.
         for odd in [-5.0, f64::NAN, 0.0, f64::NEG_INFINITY] {
-            assert_eq!(Snowman::default().when(seed, odd), Life::default());
+            assert_eq!(Snowman::when(seed, odd).phase(), Phase::Waiting);
+            assert_eq!(Snowman::when(seed, odd).look(), None);
+        }
+        for far in [1e12, 1e300, f64::INFINITY] {
+            let life = Snowman::when(seed, far);
+            assert!(life.look().is_none() || life.phase() != Phase::Waiting);
+            let _ = life.describe();
+            let _ = Snowman::next(seed, far, Phase::Building);
         }
     }
-    // One absurdly far on is as far on as the sum goes, and no further.
-    let mut far = Snowman::default();
-    let furthest = far.when(1, FURTHEST * drift::STEP);
-    assert_eq!(far.summed(), FURTHEST as u64);
-    for further in [FURTHEST * drift::STEP * 2.0, 1e300, f64::INFINITY] {
-        assert_eq!(far.when(1, further), furthest);
-    }
-    assert_eq!(far.summed(), FURTHEST as u64);
     // A clock says the same as its seed and its moment do.
     let clock = Clock::at(1, 3836.0);
-    assert_eq!(Snowman::default().at(&clock), at(1, 3836.0));
-}
-
-#[test]
-fn it_goes_by_the_snow_that_lies_as_the_drift_does() {
-    // How much lies is the drift's own figure, all the way.
-    for seed in [1, 2, 3] {
-        let mut snowman = Snowman::default();
-        for minute in (0..600).step_by(7) {
-            let clock = Clock::at(seed, f64::from(minute) * 60.0);
-            let (ours, theirs) = (snowman.at(&clock).lying, drift::lying(&clock, 0.0));
-            assert!(
-                (ours - theirs).abs() < 0.02,
-                "{seed} at {minute}: {ours} {theirs}"
-            );
-        }
-    }
-    // Over two days of a seed's weather it never begins to melt early but
-    // when less lies than it melts under, and whenever so little lies
-    // under one that stands, it melts (or has just melted away).
-    let (mut melts, mut mended) = (0, 0);
-    for seed in 1..=12 {
-        let mut snowman = Snowman::default();
-        let mut was = Life::default();
-        for step in 1..(48 * 900) {
-            let life = snowman.when(seed, f64::from(step) * drift::STEP);
-            if life.thawed > 0.0 && was.thawed == 0.0 && !life.ending {
-                assert!(life.lying < THAWS_BELOW, "{seed} at {step}");
-                assert!(was.look().is_some(), "{seed} at {step}");
-                melts += 1;
-            }
-            if life.lying < THAWS_BELOW && was.look().is_some() {
-                assert!(life.thawed > 0.0 || life.packed == 0.0, "{seed} at {step}");
-            }
-            // And it is mended only when much lies.
-            if life.thawed < was.thawed && life.packed > 0.0 {
-                assert!(life.lying >= MENDS, "{seed} at {step}");
-                mended += 1;
-            }
-            // It is only ever added to while enough lies.
-            if life.packed > was.packed {
-                assert!(life.lying >= THAWS_BELOW && life.thawed == 0.0);
-            }
-            was = life;
-        }
-    }
-    assert!(melts > 12 && mended > 0, "{melts} {mended}");
-}
-
-#[test]
-fn through_a_season_one_stands_an_hour_or_so_and_after_a_while_another() {
-    let (mut steps, mut there, mut finished, mut resting) = (0u32, 0u32, 0u32, 0u32);
-    let (mut ends, mut early, mut hats, mut changes) = (0u32, 0u32, 0u32, 0u32);
-    for seed in 1..=20 {
-        let mut snowman = Snowman::default();
-        let mut was = Life::default();
-        for step in 1..(48 * 900) {
-            let life = snowman.when(seed, f64::from(step) * drift::STEP);
-            let look = life.look();
-            steps += 1;
-            there += u32::from(look.is_some());
-            let built = look.filter(|look| look.form == Form::Whole);
-            finished += u32::from(built.is_some_and(|look| look.wears.scarf));
-            resting += u32::from(life.phase() == Phase::Resting);
-            ends += u32::from(life.ending && !was.ending);
-            early += u32::from(life.thawed > 0.0 && was.thawed == 0.0 && !life.ending);
-            hats += u32::from(life.hat && !was.hat);
-            changes += u32::from(look != was.look());
-            was = life;
-        }
-    }
-    let part = |count: u32| f64::from(count) / f64::from(steps);
-    // Something of it for most of the time, finished for a good part of
-    // it, and nothing between one and the next for a third or so.
-    assert!(part(there) > 0.5, "{}", part(there));
-    assert!(part(finished) > 0.25, "{}", part(finished));
-    assert!((0.2..0.5).contains(&part(resting)), "{}", part(resting));
-    // In forty days of snow, some five snowmen a day stand their time
-    // and melt; and a few times a day one melts early, as the fall turns
-    // light for a few minutes.
-    let days = 20.0 * 2.0;
-    let a_day = f64::from(ends) / days;
-    assert!((3.0..9.0).contains(&a_day), "{a_day}");
-    let a_day = f64::from(early) / days;
-    assert!((2.0..12.0).contains(&a_day), "{a_day}");
-    // Nearly every one got its hat.
-    assert!(
-        hats >= ends / 2 && hats <= ends + early + 20,
-        "{hats} {ends}"
+    assert_eq!(
+        Snowman::default().at(&clock, Coming::Not),
+        Snowman::when(1, 3836.0)
     );
-    // And its picture is made again some dozens of times a day: it
-    // stands still.
-    let a_day = f64::from(changes) / days;
-    assert!((20.0..200.0).contains(&a_day), "{a_day}");
+}
+
+#[test]
+fn through_a_season_it_is_there_only_now_and_then_and_its_picture_changes_little() {
+    // (By the clock on the wall: a storm gets through its seconds of
+    // fall faster.)
+    let (mut seconds, mut there, mut finished, mut changes) = (0.0, 0.0, 0.0, 0u64);
+    let mut storms = 0;
+    for seed in 1..=10 {
+        let mut snowman = Snowman::default();
+        let mut was = None;
+        let mut fallen = 0.0;
+        while fallen < 86_400.0 {
+            let life = snowman.at(&Clock::at(seed, fallen), Coming::Not);
+            let wall = 2.0 / crate::snow::weather(seed, fallen).speed;
+            let look = life.look();
+            seconds += wall;
+            there += if look.is_some() { wall } else { 0.0 };
+            finished += if life.phase() == Phase::Finished {
+                wall
+            } else {
+                0.0
+            };
+            changes += u64::from(look != was);
+            was = look;
+            fallen += 2.0;
+        }
+        storms += snowman.worked();
+    }
+    // A storm every forty minutes or so, and something of it for some
+    // six minutes of each, finished for one and a half to two of them.
+    let part = |count: f64| count / seconds;
+    assert!((0.1..0.2).contains(&part(there)), "{}", part(there));
+    assert!(
+        (0.025..0.06).contains(&part(finished)),
+        "{}",
+        part(finished)
+    );
+    // Its picture is made again thirteen times a storm: nine parts, three
+    // forms of melting, and gone. (A day's last storm may not be over.)
+    assert!(
+        changes <= 13 * storms && changes > 13 * (storms - 10),
+        "{changes} {storms}"
+    );
 }
 
 #[test]

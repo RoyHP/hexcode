@@ -1,10 +1,10 @@
 //! The snowman (see `snow::snowman`), as the window keeps and draws it:
-//! how far the sum that gives it has got, one picture, and where the last
-//! frame had it stand. It stands in the bottom right corner, on the bottom
-//! edge, in front of the bank along it and of the corner of the session's
-//! window there: a little of the bank's snow, as the last frame drew
-//! that, is drawn again over its foot (as for those who cross the bottom,
-//! see `runners`), a pixel of it in an ordinary fall where so much lies
+//! its storm's plan and what it saw of a late plow, one picture, and
+//! where the last frame had it stand. It stands in the bottom right
+//! corner, on the bottom edge, in front of the bank along it and of the
+//! corner of the session's window there: a little of the bank's snow, as
+//! the last frame drew that, is drawn again over its foot (as for those
+//! who cross the bottom, see `runners`), a pixel of it in an ordinary fall where so much lies
 //! there (where the layer is thinner, or the plow has been, it stands on
 //! the bare edge) and more in a storm's bank, so that it stands in the
 //! snow and is never under it. It is
@@ -19,13 +19,15 @@
 //! `Workspace::present_survey`). It is in no hit test.
 //!
 //! Nothing here asks for a frame. It is looked at on the frames the
-//! falling snow draws, the sum goes on a step every few seconds of those,
-//! and the pictures are made again only when they are to look otherwise.
+//! falling snow draws, its storm's plan is worked out once a storm, and
+//! the pictures are made again only when they are to look otherwise. The
+//! plow is looked at too, at the moment the snowman would melt: one that
+//! is late is waited for (see `snow::snowman`).
 
 use std::cell::Cell;
 
 use super::*;
-use crate::snow::snowman::{self, Corner, Look, NoRoom, Phase, Place, WADES};
+use crate::snow::snowman::{self, Coming, Corner, Look, NoRoom, Phase, Place, WADES};
 
 /// What a `snowman:` step of a test asks for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,7 +46,7 @@ enum Order {
 fn order(command: &str) -> Result<Order> {
     let usage = || {
         anyhow::anyhow!(
-            "snowman:none|mound|ball|two|head[:hat]|coal[:hat]|carrot[:hat]|arms[:hat]|scarf[:hat]|finished|slumped[:hat]|tilted[:hat]|heap[:hat]|auto|next:waiting|building|finished|thawing|ending|resting"
+            "snowman:none|mound|ball|two|head[:hat]|coal[:hat]|carrot[:hat]|arms[:hat]|scarf[:hat]|finished|slumped[:hat]|tilted[:hat]|heap[:hat]|auto|next:waiting|building|finished|thawing|gone"
         )
     };
     let mut parts = command.split(':');
@@ -180,12 +182,13 @@ impl Workspace {
         Some(santa::present::Block { from, to })
     }
 
-    /// See what the snow has made of the snowman by now, where it stands
-    /// on the bank as the last frame drew that, and have its pictures
-    /// ready if they are to look otherwise. While it does not snow (it is
-    /// not the season, the snow is off, the window cannot be seen) there
-    /// is nothing of it and nothing is worked out. This asks for no
-    /// frame: it is done on the frames there are.
+    /// See what the snow has made of the snowman by now, and whether a
+    /// plow it is to wait for is on its way (the plow is tended first),
+    /// where it stands on the bank as the last frame drew that, and have
+    /// its pictures ready if they are to look otherwise. While it does
+    /// not snow (it is not the season, the snow is off, the window cannot
+    /// be seen) there is nothing of it and nothing is worked out. This
+    /// asks for no frame: it is done on the frames there are.
     pub(super) fn tend_snowman(&mut self) {
         let clock = self.snow.clock();
         if !snow::drift::falling(clock) {
@@ -193,7 +196,15 @@ impl Workspace {
             self.snowman.shown = None;
             return;
         }
-        let life = self.snowman.snowman.at(clock);
+        let plow = self.settling.plow();
+        let coming = if plow.driving() {
+            Coming::Crossing
+        } else if plow.waits() {
+            Coming::Waits
+        } else {
+            Coming::Not
+        };
+        let life = self.snowman.snowman.at(clock, coming);
         let look = self.snowman.forced.unwrap_or_else(|| life.look());
         let place = self.snowman_corner().place().ok();
         // (Nothing of it yet, or no room for it just now: the pictures are
@@ -318,11 +329,13 @@ impl Workspace {
     /// a head, with the hat; `finished`, the scarf and the hat; `none`,
     /// nothing of it), or `auto`, as the weather has made it again;
     /// `next:PHASE` puts the snow at the next moment the weather has it in
-    /// that phase of its time (`waiting`, `building`, `finished`,
-    /// `thawing`, `ending`, `resting`), as `snow:` steps put it. Where
-    /// there can be none (it is not the season, the snow is off, the
-    /// window cannot be seen, the strip under the windows has no room for
-    /// it) a look asked for says so: a test that asks for a snowman and
+    /// that phase of its time (`waiting`, before the first storm;
+    /// `building`, with the mound there; `finished`; `thawing`, the
+    /// moment a plow on time has crossed, past the moment the plow sets
+    /// out, so that none comes (but one crossing as the step is taken is
+    /// waited for); `gone`), as `snow:` steps put it. Where there can be none (it is not the season, the snow is
+    /// off, the window cannot be seen, the strip under the windows has no
+    /// room for it) a look asked for says so: a test that asks for a snowman and
     /// gets none must not pass for it. (A frame may still leave it out,
     /// for something of the window that is in its place: `dump` says
     /// what the last frame drew.)
@@ -336,7 +349,12 @@ impl Workspace {
                 let clock = self.snow.clock();
                 let seed = clock.seed();
                 let at = snowman::Snowman::next(seed, clock.fallen(), phase).ok_or_else(|| {
-                    anyhow::anyhow!("snowman:{command}: not within two days of snow")
+                    match phase {
+                        Phase::Waiting => anyhow::anyhow!(
+                            "snowman:{command}: it waits only before the first storm, and the snow is past that"
+                        ),
+                        _ => anyhow::anyhow!("snowman:{command}: not within two days of snow"),
+                    }
                 })?;
                 self.snow.put(snow::Clock::at(seed, at));
                 self.snowman.forced = None;
@@ -364,14 +382,15 @@ impl Workspace {
 
     /// What the snowman is, where it stands or why it is not shown, and
     /// what it has cost, in a line, for diagnostics. What it is, is as
-    /// the snow has it now; what the last frame drew is said too (a frame
-    /// drawn before the snow was put elsewhere drew what it was then).
+    /// the snow has it now and as the last frame saw the plow; what the
+    /// last frame drew is said too (a frame drawn before the snow was put
+    /// elsewhere drew what it was then).
     pub(super) fn describe_snowman(&self) -> String {
         if let Some(grounded) = self.snowman_grounded() {
             return format!("snowman: none: {}", grounded.why());
         }
         let clock = self.snow.clock();
-        let life = snowman::Snowman::default().at(clock);
+        let life = self.snowman.snowman.seen(clock);
         let said = |look: Option<Look>| look.map_or("nothing".to_owned(), |look| look.describe());
         let is = match self.snowman.forced {
             Some(forced) => format!(
@@ -407,10 +426,10 @@ impl Workspace {
             None => "none".to_owned(),
         };
         format!(
-            "snowman: {is}; {place}; {}; the last frame drew: {drew}; picture made {} times, {} steps summed",
-            life.describe(snow::weather(clock.seed(), clock.fallen()).amount),
+            "snowman: {is}; {place}; {}; the last frame drew: {drew}; picture made {} times, {} storms worked out",
+            life.describe(),
             self.snowman.made,
-            self.snowman.snowman.summed(),
+            self.snowman.snowman.worked(),
         )
     }
 }
@@ -565,7 +584,14 @@ mod tests {
             order("heap:hat").unwrap(),
             Order::Stand(Look::named("heap", true))
         );
+        assert_eq!(order("next:gone").unwrap(), Order::Next(Phase::Gone));
+        assert_eq!(order("next:waiting").unwrap(), Order::Next(Phase::Waiting));
         for wrong in [
+            "next",
+            "next:",
+            "next:ending",
+            "next:resting",
+            "next:gone:1",
             "",
             "snowman",
             "hat",

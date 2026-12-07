@@ -30,7 +30,9 @@ struct Tile {
     // colour, unless the edge says something else.
     accent_color: vec4<f32>,
     icon: f32,
-    _pad0: f32,
+    // Snow only: how many of the frame's cuts it is drawn clear of, the
+    // first so many (none for any other tile).
+    cuts: u32,
     // How much of the texture is shown, from its top-left corner: all of
     // it at (1, 1).
     crop: vec2<f32>,
@@ -39,6 +41,11 @@ struct Tile {
 // Every tile of a frame, in the order drawn: a run of tiles showing the
 // same picture is drawn at once, each instance being one of them.
 @group(0) @binding(0) var<storage, read> tiles: array<Tile>;
+// The labels the snow passes behind this frame, on whole pixels: left,
+// top, right, bottom. A flake is cut at them, a pixel at a time, so that
+// nothing of it is drawn on a label and the rest of it is. (As many as
+// `CUTS` in scene.rs.)
+@group(0) @binding(1) var<uniform> cuts: array<vec4<f32>, 64>;
 @group(1) @binding(0) var content_tex: texture_2d<f32>;
 @group(1) @binding(1) var content_sampler: sampler;
 
@@ -270,5 +277,16 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let halo = vec4<f32>(tile.glow_color.rgb * glow, halo_alpha);
     out = out + halo * outside;
 
-    return out * tile.opacity;
+    // A pixel of a flake in one of its cuts is not drawn. (Nothing drawn
+    // there leaves what is behind as it was, the colours being
+    // premultiplied.)
+    var kept = 1.0;
+    for (var i = 0u; i < tile.cuts; i++) {
+        let cut = cuts[i];
+        if all(in.position.xy >= cut.xy) && all(in.position.xy < cut.zw) {
+            kept = 0.0;
+            break;
+        }
+    }
+    return out * (tile.opacity * kept);
 }

@@ -132,14 +132,9 @@ const FAR_SPEED: (f64, f64) = (7.0, 14.0);
 const SLOWEST: f64 = FAR_SPEED.0;
 /// A storm's wind comes in gusts: it blows this much harder (and as much
 /// less hard) at the most, as three swells of so many seconds of fall,
-/// each this much of it, come and go together. The strongest gusts raise
-/// a faint veil of blown snow (see `Clock::veil`).
+/// each this much of it, come and go together.
 const GUST: f64 = 0.5;
 const GUSTS: [(f64, f64); 3] = [(29.0, 0.5), (12.0, 0.3), (6.5, 0.2)];
-/// How thick that veil is at the most: behind the windows, and over them,
-/// where it is only at the bottom and so faint that what is read is never
-/// hidden.
-pub const VEIL: (f32, f32) = (0.2, 0.09);
 
 /// How many kinds of flake there are, the rows of each, `#` being a
 /// pixel that is drawn, and how many of a flake's steps each pixel is: the
@@ -441,13 +436,6 @@ impl Storm {
             .sum()
     }
 
-    /// How hard the gusts blow at a moment, from -1 to 1.
-    fn gust(&self, at: f64) -> f64 {
-        self.swell(at)
-            .map(|(_, share, angle)| share * angle.sin())
-            .sum()
-    }
-
     fn stage(&self, at: f64) -> Option<Stage> {
         if at < self.begins || at >= self.ends() {
             None
@@ -731,18 +719,6 @@ impl Clock {
             .any(|storm| storm.begins < to && storm.ends() > from)
     }
 
-    /// How thick a veil of blown snow there is now, from none (0) to the
-    /// most (1): only in a storm's strongest gusts, rising and falling
-    /// with them over a second or two of the clock on the wall.
-    pub fn veil(&self) -> f32 {
-        let Some(storm) = self.storm(self.near.0) else {
-            return 0.0;
-        };
-        let wind = storm.wind(self.fallen);
-        let gust = storm.gust(self.fallen);
-        (wind * wind * ease((gust - 0.5) / 0.4)) as f32
-    }
-
     /// How long until the flakes move again once they have.
     pub fn tick(&self) -> Duration {
         if self.weather.speed > 1.0 {
@@ -802,16 +778,67 @@ pub struct Patch {
     pub to: (f32, f32),
 }
 
+impl Patch {
+    /// The whole pixels it is on, any of it: its edges taken out to the
+    /// nearest whole pixel.
+    pub fn whole(self) -> Self {
+        Self {
+            from: (self.from.0.floor(), self.from.1.floor()),
+            to: (self.to.0.ceil(), self.to.1.ceil()),
+        }
+    }
+}
+
 /// What is in front of the snow, where a flake is not to be drawn.
 #[derive(Default)]
 pub struct Front {
-    /// Labels and buttons, which can be seen through: a flake that meets
-    /// one is left out, so that nothing to be read has specks in it.
+    /// Labels and buttons, which can be seen through, each on whole
+    /// pixels: a flake passes behind one, none of it drawn there, so that
+    /// nothing to be read has specks in it and no flake comes or goes all
+    /// at once at its edge. One wholly behind it is left out.
     pub clear: Vec<Patch>,
     /// What cannot be seen through (a session's window): a flake wholly
     /// behind it is left out, since none of it would be seen and every
     /// flake drawn costs.
     pub covered: Vec<Patch>,
+}
+
+impl Front {
+    /// The same, with labels that are closer together than the pixels
+    /// of the largest flakes taken up to each other: a flake passing
+    /// behind both is not to show as a sliver between them. (One is taken
+    /// as far as the other all along its side, where the two are side by
+    /// side or not: what more that covers is narrower than such a pixel.)
+    pub fn joined(mut self, scale: f32) -> Self {
+        let gap = stride(KINDS - 1, scale) as f32;
+        let near = |from: f32, to: f32| from > to && from - to < gap;
+        for one in 0..self.clear.len() {
+            for other in 0..self.clear.len() {
+                let (a, b) = (self.clear[one], self.clear[other]);
+                let across = a.from.1 < b.to.1 && b.from.1 < a.to.1;
+                let down = a.from.0 < b.to.0 && b.from.0 < a.to.0;
+                if across && near(b.from.0, a.to.0) {
+                    self.clear[one].to.0 = b.from.0;
+                }
+                if down && near(b.from.1, a.to.1) {
+                    self.clear[one].to.1 = b.from.1;
+                }
+            }
+        }
+        self
+    }
+
+    /// Whether a pixel of a flake drawn clear of the first `cuts` labels
+    /// is drawn, the pixel being the one whose top-left corner is at `at`:
+    /// not if it is in any of them. (As the drawing has it.)
+    #[cfg(test)]
+    fn shows(&self, cuts: usize, at: (f32, f32)) -> bool {
+        let centre = (at.0 + 0.5, at.1 + 0.5);
+        !self.clear[..cuts].iter().any(|patch| {
+            (patch.from.0..patch.to.0).contains(&centre.0)
+                && (patch.from.1..patch.to.1).contains(&centre.1)
+        })
+    }
 }
 
 impl Flake {
@@ -823,22 +850,44 @@ impl Flake {
             && self.y < sky.height
     }
 
-    /// Whether it is to be drawn behind what is in front of the snow.
-    pub fn drawn(&self, front: &Front) -> bool {
-        let (right, bottom) = (self.x + self.size, self.y + self.size);
-        let meets = |patch: &Patch| {
-            self.x < patch.to.0
-                && right > patch.from.0
-                && self.y < patch.to.1
-                && bottom > patch.from.1
-        };
-        let behind = |patch: &Patch| {
-            self.x >= patch.from.0
-                && right <= patch.to.0
-                && self.y >= patch.from.1
-                && bottom <= patch.to.1
-        };
-        !front.clear.iter().any(meets) && !front.covered.iter().any(behind)
+    /// Whether any of it is in a patch.
+    fn meets(&self, patch: &Patch) -> bool {
+        self.x < patch.to.0
+            && self.x + self.size > patch.from.0
+            && self.y < patch.to.1
+            && self.y + self.size > patch.from.1
+    }
+
+    /// Whether all of it is in a patch.
+    fn behind(&self, patch: &Patch) -> bool {
+        self.x >= patch.from.0
+            && self.x + self.size <= patch.to.0
+            && self.y >= patch.from.1
+            && self.y + self.size <= patch.to.1
+    }
+
+    /// Whether it is to be drawn behind what is in front of the snow, and
+    /// how: None if not at all, else how many of the labels, from the
+    /// first, it is drawn clear of (enough for all it meets; none if it
+    /// meets none). The drawing has room for only the first `room` of
+    /// them: a flake meeting one after those is left out, as a flake that
+    /// met a label once always was. (They come in the same order frame
+    /// after frame, so it is always the same ones.)
+    pub fn drawn(&self, front: &Front, room: usize) -> Option<usize> {
+        if front.covered.iter().any(|patch| self.behind(patch)) {
+            return None;
+        }
+        let mut cuts = 0;
+        for (which, patch) in front.clear.iter().enumerate() {
+            if !self.meets(patch) {
+                continue;
+            }
+            if which >= room || self.behind(patch) {
+                return None;
+            }
+            cuts = which + 1;
+        }
+        Some(cuts)
     }
 }
 
@@ -1383,12 +1432,21 @@ impl Fall {
     }
 
     /// The flakes to draw behind what is in front of the snow, kind by
-    /// kind.
-    pub fn drawn<'a>(&'a self, front: &'a Front) -> impl Iterator<Item = Flake> + 'a {
+    /// kind, each with how many of its labels it is drawn clear of (see
+    /// `Flake::drawn`).
+    pub fn drawn<'a>(
+        &'a self,
+        front: &'a Front,
+        room: usize,
+    ) -> impl Iterator<Item = (Flake, usize)> + 'a {
         self.seen
             .iter()
-            .map(|(_, flake)| *flake)
-            .filter(|flake| flake.drawn(front))
+            .filter_map(move |(_, flake)| Some((*flake, flake.drawn(front, room)?)))
+    }
+
+    /// Whether there are any flakes in sight.
+    pub fn in_sight(&self) -> bool {
+        !self.seen.is_empty()
     }
 }
 
@@ -1405,14 +1463,13 @@ pub fn describe(clock: &Clock, sky: Sky) -> String {
         .filter(|index| flake(*index, clock, sky).is_some())
         .count();
     format!(
-        "snow: amount={:.2} storm={storm} speed={:.2} lean={:.2} flakes={falling} in_view={} usual={} veil={:.2} tick={}ms seed={} at={:.1}",
+        "snow: amount={:.2} storm={storm} speed={:.2} lean={:.2} flakes={falling} in_view={} usual={} tick={}ms seed={} at={:.1}",
         weather.amount,
         weather.speed,
         // (No wind is no lean, not a lean of less than nothing.)
         weather.lean + 0.0,
         flakes(clock, sky).count(),
         sky.usual(),
-        clock.veil(),
         clock.tick().as_millis(),
         clock.seed,
         clock.fallen,
@@ -1803,7 +1860,7 @@ mod tests {
         for none in [None, Some(super::tests::sky(0.0, 0.0, None))] {
             assert_eq!(fall.tend(at(4010), none, true), None);
             assert!(fall.seen.is_empty());
-            assert_eq!(fall.drawn(&Front::default()).count(), 0);
+            assert_eq!(fall.drawn(&Front::default(), 64).count(), 0);
         }
         // Turned on again, it has not snowed meanwhile.
         fall.tend(at(4020), Some(sky), true);
@@ -1907,29 +1964,37 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_flake_behind_a_window_or_meeting_a_label_is_not_drawn() {
-        let flake = Flake {
-            x: 100.0,
-            y: 200.0,
+    /// A flake 12 pixels across, its top-left corner at `x`, `y`.
+    fn flake_at(x: f32, y: f32) -> Flake {
+        Flake {
+            x,
+            y,
             size: 12.0,
             opacity: 0.3,
             kind: 2,
-        };
-        let patch = |from: (f32, f32), to: (f32, f32)| Patch { from, to };
+        }
+    }
+
+    fn patch(from: (f32, f32), to: (f32, f32)) -> Patch {
+        Patch { from, to }
+    }
+
+    #[test]
+    fn a_flake_wholly_behind_a_window_is_not_drawn_and_one_showing_at_an_edge_is() {
+        let flake = flake_at(100.0, 200.0);
         let covered = |patch: Patch| Front {
             covered: vec![patch],
             ..Front::default()
         };
-        let clear = |patch: Patch| Front {
-            clear: vec![patch],
-            ..Front::default()
-        };
-        assert!(flake.drawn(&Front::default()));
-        // Wholly behind a window it is not drawn; with any of it showing
-        // at an edge, it is.
-        assert!(!flake.drawn(&covered(patch((100.0, 200.0), (112.0, 212.0)))));
-        assert!(!flake.drawn(&covered(patch((0.0, 0.0), (500.0, 500.0)))));
+        assert_eq!(flake.drawn(&Front::default(), 64), Some(0));
+        for behind in [
+            patch((100.0, 200.0), (112.0, 212.0)),
+            patch((0.0, 0.0), (500.0, 500.0)),
+        ] {
+            assert_eq!(flake.drawn(&covered(behind), 64), None);
+        }
+        // With any of it showing it is drawn whole: a window is in front
+        // of all of it, and hides what it hides itself.
         for showing in [
             patch((101.0, 0.0), (500.0, 500.0)),
             patch((0.0, 201.0), (500.0, 500.0)),
@@ -1937,27 +2002,167 @@ mod tests {
             patch((0.0, 0.0), (500.0, 211.0)),
             patch((300.0, 300.0), (500.0, 500.0)),
         ] {
-            assert!(flake.drawn(&covered(showing)), "{showing:?}");
+            assert_eq!(flake.drawn(&covered(showing), 64), Some(0));
         }
-        // Meeting a label at all it is not drawn; beside it, touching or
-        // not, it is.
-        assert!(!flake.drawn(&clear(patch((111.0, 211.0), (300.0, 230.0)))));
-        assert!(!flake.drawn(&clear(patch((0.0, 0.0), (101.0, 201.0)))));
-        assert!(!flake.drawn(&clear(patch((104.0, 204.0), (106.0, 206.0)))));
+        // Behind a window and meeting a label, it is still left out.
+        let both = Front {
+            clear: vec![patch((0.0, 0.0), (101.0, 201.0))],
+            covered: vec![patch((0.0, 0.0), (500.0, 500.0))],
+        };
+        assert_eq!(flake.drawn(&both, 64), None);
+    }
+
+    #[test]
+    fn a_flake_half_over_a_label_is_drawn_with_that_half_cut_away() {
+        let flake = flake_at(100.0, 200.0);
+        let (other, label) = (
+            patch((600.0, 190.0), (700.0, 230.0)),
+            patch((106.0, 190.0), (300.0, 230.0)),
+        );
+        let front = Front {
+            clear: vec![other, label],
+            ..Front::default()
+        };
+        // It is drawn clear of the labels as far as the one it meets.
+        assert_eq!(flake.drawn(&front, 64), Some(2));
+        // Its left half is drawn, and none of its right.
+        for y in 200..212 {
+            for x in 100..112 {
+                let at = (x as f32, y as f32);
+                assert_eq!(front.shows(2, at), x < 106, "{at:?}");
+            }
+        }
+        // One that meets none is drawn whole.
+        assert_eq!(flake_at(400.0, 225.0).drawn(&front, 64), Some(0));
+        // Beside a label, touching it or not, nothing of it is cut.
         for beside in [
             patch((112.0, 0.0), (300.0, 500.0)),
             patch((0.0, 212.0), (500.0, 300.0)),
             patch((0.0, 0.0), (100.0, 500.0)),
             patch((0.0, 0.0), (500.0, 200.0)),
         ] {
-            assert!(flake.drawn(&clear(beside)), "{beside:?}");
+            let front = Front {
+                clear: vec![beside],
+                ..Front::default()
+            };
+            assert_eq!(flake.drawn(&front, 64), Some(0), "{beside:?}");
         }
-        // Either is enough to leave it out.
-        let both = Front {
-            clear: vec![patch((0.0, 0.0), (10.0, 10.0))],
-            covered: vec![patch((0.0, 0.0), (500.0, 500.0))],
+    }
+
+    #[test]
+    fn a_flake_wholly_behind_a_label_is_not_drawn() {
+        let flake = flake_at(100.0, 200.0);
+        for label in [
+            patch((100.0, 200.0), (112.0, 212.0)),
+            patch((40.0, 196.0), (300.0, 220.0)),
+        ] {
+            let front = Front {
+                clear: vec![label],
+                ..Front::default()
+            };
+            assert_eq!(flake.drawn(&front, 64), None, "{label:?}");
+        }
+    }
+
+    #[test]
+    fn no_pixel_of_a_flake_is_drawn_on_a_label_and_every_other_one_is_as_it_falls_past() {
+        // A heading, and two buttons side by side under it with no room
+        // between them; the heading is not on whole pixels until it is
+        // taken out to them, as the labels are.
+        let labels = [
+            patch((80.5, 300.25), (260.75, 330.5)),
+            patch((96.0, 340.0), (110.0, 360.0)),
+            patch((110.0, 340.0), (124.0, 360.0)),
+        ]
+        .map(Patch::whole);
+        assert_eq!(labels[0], patch((80.0, 300.0), (261.0, 331.0)));
+        let front = Front {
+            clear: labels.to_vec(),
+            ..Front::default()
         };
-        assert!(!flake.drawn(&both));
+        let on_a_label = |(x, y): (f32, f32)| {
+            labels.iter().any(|label| {
+                (label.from.0..label.to.0).contains(&x) && (label.from.1..label.to.1).contains(&y)
+            })
+        };
+        // Flakes falling past every edge of them, a pixel at a time.
+        for x in (60..280).step_by(7) {
+            for y in 270..380 {
+                let drawn = flake_at(x as f32, y as f32).drawn(&front, 64);
+                let mut shown = 0;
+                for (px, py) in (0..12).flat_map(|py| (0..12).map(move |px| (px, py))) {
+                    let at = ((x + px) as f32, (y + py) as f32);
+                    // Each of its pixels is drawn just when it is on no
+                    // label.
+                    let shows = drawn.is_some_and(|cuts| front.shows(cuts, at));
+                    assert_eq!(shows, !on_a_label(at), "{x},{y} {at:?}");
+                    shown += usize::from(shows);
+                }
+                // So it never comes or goes all at once at an edge: left
+                // out, it is all behind labels.
+                if drawn.is_none() {
+                    assert_eq!(shown, 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn labels_closer_than_a_flakes_pixel_are_one_and_no_sliver_shows_between() {
+        // A star and the name beside it, a pixel apart; a button well
+        // off to the right; and a label under the name, a pixel below.
+        let (star, name, button, under) = (
+            patch((68.0, 149.0), (100.0, 181.0)),
+            patch((101.0, 149.0), (371.0, 181.0)),
+            patch((380.0, 149.0), (410.0, 181.0)),
+            patch((101.0, 182.0), (371.0, 200.0)),
+        );
+        let front = Front {
+            clear: vec![star, name, button, under],
+            ..Front::default()
+        }
+        .joined(2.0);
+        // (The largest flakes' pixels are eight pixels at this scale.)
+        assert_eq!(
+            front.clear,
+            [
+                patch((68.0, 149.0), (101.0, 181.0)),
+                patch((101.0, 149.0), (371.0, 182.0)),
+                button,
+                under,
+            ]
+        );
+        // A flake over the gap there was is cut at both, nothing of it
+        // between them.
+        let cuts = flake_at(94.0, 140.0).drawn(&front, 64).unwrap();
+        for y in 149..152 {
+            assert!(!front.shows(cuts, (100.0, y as f32)), "{y}");
+        }
+        // As far apart as such a pixel, or more, they are left be.
+        let wider = patch((108.0, 149.0), (371.0, 181.0));
+        let apart = Front {
+            clear: vec![star, wider],
+            ..Front::default()
+        };
+        assert_eq!(apart.joined(2.0).clear, [star, wider]);
+    }
+
+    #[test]
+    fn with_no_room_for_a_label_a_flake_meeting_it_is_left_out_as_before() {
+        let front = Front {
+            clear: vec![
+                patch((0.0, 0.0), (106.0, 206.0)),
+                patch((500.0, 500.0), (606.0, 606.0)),
+            ],
+            ..Front::default()
+        };
+        // Room for the first label only: the second is always the one
+        // left to the old way, whatever flakes come first.
+        for _ in 0..2 {
+            assert_eq!(flake_at(600.0, 600.0).drawn(&front, 1), None);
+            assert_eq!(flake_at(100.0, 200.0).drawn(&front, 1), Some(1));
+            assert_eq!(flake_at(800.0, 800.0).drawn(&front, 1), Some(0));
+        }
     }
 
     #[test]
@@ -1982,7 +2187,14 @@ mod tests {
         ];
         let mut counts = Vec::new();
         for front in &fronts {
-            let drawn: Vec<_> = fall.drawn(front).collect();
+            let drawn: Vec<_> = fall
+                .drawn(front, 64)
+                .map(|(flake, cuts)| {
+                    // (No label is in front: none of them is cut.)
+                    assert_eq!(cuts, 0);
+                    flake
+                })
+                .collect();
             // Kind by kind, so that each kind is drawn at once; in a storm
             // every kind is there, the near ones too.
             assert!(drawn.windows(2).all(|pair| pair[0].kind <= pair[1].kind));
@@ -1993,7 +2205,7 @@ mod tests {
                 );
             }
             for flake in &drawn {
-                assert!(flake.drawn(front) && flake.seen(sky));
+                assert!(flake.drawn(front, 64).is_some() && flake.seen(sky));
                 // As large as the picture of its kind.
                 assert_eq!(flake.size, picture(flake.kind, sky.scale).0 as f32);
             }
@@ -2974,43 +3186,5 @@ mod tests {
                 at += 1.0;
             }
         }
-    }
-
-    #[test]
-    fn the_strongest_gusts_raise_a_faint_veil_for_a_moment() {
-        for seed in [CALM, 2, 3, 4] {
-            let storm = storms(seed, 40)[0];
-            // None outside a storm.
-            for at in [storm.begins - 60.0, storm.ends() + 1.0, 100.0] {
-                assert_eq!(Clock::at(seed, at.max(0.0)).veil(), 0.0);
-            }
-            // Through the storm, tick by tick: now and then, never for
-            // long by the clock on the wall, rising and falling.
-            let mut clock = Clock::at(seed, storm.begins);
-            let (mut ticks, mut veiled, mut longest, mut lasted) = (0, 0, 0.0f64, 0.0);
-            let mut was = clock.veil();
-            while clock.fallen < storm.ends() {
-                let tick = clock.tick().as_secs_f64();
-                clock.step();
-                let veil = clock.veil();
-                assert!((0.0..=1.0).contains(&veil));
-                assert!((veil - was).abs() < 0.2, "{was} {veil}");
-                ticks += 1;
-                if veil > 0.05 {
-                    veiled += 1;
-                    lasted += tick;
-                    longest = longest.max(lasted);
-                } else {
-                    lasted = 0.0;
-                }
-                was = veil;
-            }
-            let part = f64::from(veiled) / f64::from(ticks);
-            assert!((0.03..0.3).contains(&part), "{seed}: {part}");
-            assert!((1.0..8.0).contains(&longest), "{seed}: {longest}");
-        }
-        // Over the windows it is faint, and only at the bottom: what is
-        // read is never more than faintly behind it.
-        assert!(VEIL.1 <= 0.1 && VEIL.0 <= 0.25);
     }
 }

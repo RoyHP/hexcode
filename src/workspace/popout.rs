@@ -1849,7 +1849,16 @@ impl PopOut {
 
         let tiles = self.tiles(slot, bar, ctx.guard_on, now);
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
-        scene.draw(gpu, &mut encoder, target, self.viewport, clear, &tiles);
+        scene.draw(
+            gpu,
+            &mut encoder,
+            target,
+            self.viewport,
+            clear,
+            &tiles,
+            crate::gpu::WindowKind::Own,
+            &[],
+        );
         drop(tiles);
         gpu.queue.submit([encoder.finish()]);
         if !self.surface.has_content() {
@@ -1858,6 +1867,7 @@ impl PopOut {
         let info = FrameInfo {
             animating,
             deadline,
+            drawn: true,
         };
         self.last = Some((info, now));
         Ok(info)
@@ -2450,6 +2460,7 @@ impl Workspace {
         let nothing = FrameInfo {
             animating: false,
             deadline: None,
+            drawn: false,
         };
         let Some(pop) = pops.list.iter_mut().find(|pop| pop.session == id) else {
             return Ok(nothing);

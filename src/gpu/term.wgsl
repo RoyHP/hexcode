@@ -3,12 +3,20 @@
 
 struct Globals {
     size: vec2<f32>,
-    atlas_size: vec2<f32>,
+    _pad: vec2<f32>,
+};
+
+// The glyph atlas is the same for every terminal: it is bound apart, and
+// changed once for them all when it grows.
+struct AtlasSize {
+    size: vec2<f32>,
+    _pad: vec2<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
-@group(0) @binding(1) var atlas: texture_2d<f32>;
-@group(0) @binding(2) var atlas_sampler: sampler;
+@group(1) @binding(0) var<uniform> atlas_size: AtlasSize;
+@group(1) @binding(1) var atlas: texture_2d<f32>;
+@group(1) @binding(2) var atlas_sampler: sampler;
 
 struct VsOut {
     @builtin(position) position: vec4<f32>,
@@ -35,7 +43,7 @@ fn vs(
         0.0,
         1.0,
     );
-    out.uv = (uv.xy + corner * uv.zw) / globals.atlas_size;
+    out.uv = (uv.xy + corner * uv.zw) / atlas_size.size;
     out.color = color;
     out.kind = kind;
     return out;

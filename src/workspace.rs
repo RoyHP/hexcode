@@ -371,6 +371,9 @@ pub struct FrameInfo {
     pub animating: bool,
     /// Otherwise render again no later than this.
     pub deadline: Option<Instant>,
+    /// Something was drawn. Not when the frame would have been exactly
+    /// the one the window shows already: then there is nothing to show.
+    pub drawn: bool,
 }
 
 struct Slot {
@@ -2110,8 +2113,7 @@ pub struct Workspace {
     window_visible: bool,
     /// The snow (how far it has snowed, and the flakes in sight this
     /// frame), and tiles to draw them with: one for each kind of flake,
-    /// which draws every flake of it, and after those one for a storm's
-    /// veil of blown snow (none while it is turned off).
+    /// which draws every flake of it (none while it is turned off).
     snow: snow::Fall,
     snow_tiles: Vec<TileGpu>,
     /// The sleigh that flies across once an hour while it snows, and its
@@ -2737,7 +2739,9 @@ fn pane_radius(scale: f32, size: f32) -> f32 {
 /// The part of the window a label or a button is drawn in, which the snow
 /// keeps clear of: such a tile is lower than `low`. Of one that is cut off
 /// at the edge of a scrolled stack, only the part that is drawn counts:
-/// there is nothing to keep clear of where it is not.
+/// there is nothing to keep clear of where it is not. It is taken out to
+/// whole pixels, so that a flake is cut at whole pixels and no pixel the
+/// label is on at all has any of a flake.
 fn snow_kept_clear(p: &TileParams, low: f32) -> Option<snow::Patch> {
     if p.size.y >= low {
         return None;
@@ -2748,9 +2752,12 @@ fn snow_kept_clear(p: &TileParams, low: f32) -> Option<snow::Patch> {
         (p.center.y - half.y).max(from),
         (p.center.y + half.y).min(to),
     );
-    (bottom > top).then_some(snow::Patch {
-        from: (p.center.x - half.x, top),
-        to: (p.center.x + half.x, bottom),
+    (bottom > top).then(|| {
+        snow::Patch {
+            from: (p.center.x - half.x, top),
+            to: (p.center.x + half.x, bottom),
+        }
+        .whole()
     })
 }
 
@@ -3482,6 +3489,12 @@ impl Workspace {
 
     pub fn gpu(&self) -> &Gpu {
         &self.gpu
+    }
+
+    /// The main window's surface was made again, or the window comes back
+    /// into sight: its next frame is drawn whatever it shows already.
+    pub fn forget_shown(&self) {
+        self.scene.forget_shown();
     }
 
     /// Whether there is nothing left to show, and the app should quit:
@@ -5009,6 +5022,7 @@ impl Workspace {
             fill: [0.0; 4],
             clip: None,
             crop: self.popped_crop(slot),
+            cuts: 0,
         }
     }
 
@@ -6658,7 +6672,6 @@ impl Workspace {
             self.snow_tiles = (0..snow::KINDS)
                 .map(|kind| snow::picture(kind, self.scale))
                 .map(|(size, rgba)| scene.create_picture(gpu, size, &rgba))
-                .chain([scene.create_button(gpu)])
                 .collect();
         }
         next
@@ -7179,15 +7192,21 @@ impl Workspace {
         Ok(())
     }
 
-    /// The flakes to draw behind the tiles there are. Labels and buttons
-    /// can be seen through, so a flake that meets one is left out: nothing
-    /// to be read has specks in it. A flake wholly behind a session's
-    /// window is left out too: none of it would be seen, and every flake
-    /// drawn costs, in a storm most of all.
+    /// The flakes to draw behind the tiles there are, and the labels they
+    /// are cut at. Labels and buttons can be seen through, so a flake
+    /// passes behind one with none of it drawn there: nothing to be read
+    /// has specks in it, and no flake comes or goes all at once at the
+    /// edge of one. A flake wholly behind a label or a session's window
+    /// is left out: none of it would be seen, and every flake drawn
+    /// costs, in a storm most of all.
     fn snow_behind<'a>(
         &'a self,
         tiles: &[(&'a TileGpu, TileParams)],
-    ) -> Vec<(&'a TileGpu, TileParams)> {
+    ) -> (Vec<(&'a TileGpu, TileParams)>, Vec<[f32; 4]>) {
+        // (Nothing to work out while no flake is in sight.)
+        if !self.snow.in_sight() {
+            return Default::default();
+        }
         // A large font makes labels taller.
         let l = &self.layout;
         let low = [l.heading_h, l.label_h, l.stack_label_h, l.button_h]
@@ -7208,47 +7227,30 @@ impl Workspace {
                 .filter(|(tile, _)| window(tile))
                 .filter_map(|(_, p)| snow_covered(self.viewport, p))
                 .collect(),
-        };
-        self.snow
-            .drawn(&front)
-            .filter_map(|flake| {
+        }
+        .joined(self.scale);
+        let flakes: Vec<_> = self
+            .snow
+            .drawn(&front, crate::gpu::scene::CUTS)
+            .filter_map(|(flake, cuts)| {
                 let tile = self.snow_tiles.get(flake.kind)?;
                 let size = Vec2::splat(flake.size);
                 let center = Vec2::new(flake.x, flake.y) + size / 2.0;
                 let params = TileParams {
                     opacity: flake.opacity,
+                    cuts,
                     ..TileParams::plain(center.extend(0.0), size)
                 };
                 Some((tile, params))
             })
-            .chain(self.snow_veil(false))
-            .collect()
-    }
-
-    /// A storm's veil of blown snow, while a gust raises one: over the
-    /// sky behind the windows, and (`front`) much fainter over the
-    /// windows too, thickest at the bottom and gone at the top, so what
-    /// is read is never more than faintly and briefly behind it.
-    fn snow_veil(&self, front: bool) -> Option<(&TileGpu, TileParams)> {
-        let tile = self.snow_tiles.get(snow::KINDS)?;
-        let veil = self.snow.clock().veil();
-        if veil < 0.01 || !self.snowing() {
-            return None;
-        }
-        let (most, icon) = if front {
-            (snow::VEIL.1, Icon::FadeUp)
-        } else {
-            (snow::VEIL.0, Icon::Blank)
-        };
-        let size = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
-        Some((
-            tile,
-            TileParams {
-                icon,
-                fill: [0.86, 0.91, 1.0, most * veil],
-                ..TileParams::plain((size / 2.0).extend(0.0), size)
-            },
-        ))
+            .collect();
+        // The labels as far as any flake is cut at them.
+        let most = flakes.iter().map(|(_, p)| p.cuts).max().unwrap_or(0);
+        let cuts = front.clear[..most]
+            .iter()
+            .map(|patch| [patch.from.0, patch.from.1, patch.to.0, patch.to.1])
+            .collect();
+        (flakes, cuts)
     }
 
     /// Draw everything into `target`.
@@ -7873,17 +7875,14 @@ impl Workspace {
         let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
         let settled = self.snowman_among(settled, &tiles);
         let settled = [settled, self.runner_tiles(now)].concat();
-        let settled = settled
-            .into_iter()
-            .chain(self.snow_veil(true))
-            .collect::<Vec<_>>();
         // (Presents at rest are in their own layer, over what has settled:
         // the first is that layer, and any more come straight after it.)
         let mut resting = resting.into_iter();
         let first = resting.next();
+        let (snow, flake_cuts) = self.snow_behind(&tiles);
         let tiles = frame_layers(
             elf.into_iter()
-                .chain(self.snow_behind(&tiles))
+                .chain(snow)
                 .chain(self.strung_lights(now, &tiles, &mut sooner))
                 .collect(),
             cuts.of(tiles),
@@ -7900,16 +7899,23 @@ impl Workspace {
             self.santa_tile(now),
         );
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
-        self.scene.draw(
+        let drawn = self.scene.draw(
             &self.gpu,
             &mut encoder,
             target,
             self.viewport,
             clear,
             &tiles,
+            crate::gpu::WindowKind::Main { moving: animating },
+            &flake_cuts,
         );
         drop(tiles);
-        self.gpu.queue.submit([encoder.finish()]);
+        // (A frame the same as the one shown has nothing in its commands:
+        // whatever would have been drawn into a picture counts as a
+        // change.)
+        if drawn {
+            self.gpu.queue.submit([encoder.finish()]);
+        }
         (self.gift.ground, self.gift.look) = (ground, present);
         self.gift.survey = false;
         self.perch_saw(perched);
@@ -7942,6 +7948,7 @@ impl Workspace {
         let info = FrameInfo {
             animating,
             deadline,
+            drawn,
         };
         self.last_info = Some(info);
         Ok(info)
@@ -13583,6 +13590,10 @@ mod snow_tests {
         let label = tile((300.0, 100.0), (200.0, 40.0));
         let patch = snow_kept_clear(&label, 80.0).unwrap();
         assert_eq!((patch.from, patch.to), ((200.0, 80.0), (400.0, 120.0)));
+        // One between pixels is taken out to the whole pixels it is on.
+        let between = tile((300.5, 100.25), (200.0, 40.0));
+        let patch = snow_kept_clear(&between, 80.0).unwrap();
+        assert_eq!((patch.from, patch.to), ((200.0, 80.0), (401.0, 121.0)));
         // A window, or a preview of one, is not a label.
         assert_eq!(
             snow_kept_clear(&tile((300.0, 300.0), (200.0, 80.0)), 80.0),
@@ -13633,10 +13644,11 @@ mod snow_tests {
             covered: vec![patch],
             ..Default::default()
         };
-        assert!(!flake(420.0, 600.0).drawn(&front));
-        assert!(flake(412.0, 600.0).drawn(&front));
-        assert!(flake(404.0, 104.0).drawn(&front));
-        assert!(flake(2380.0, 600.0).drawn(&front));
+        let drawn = |x: f32, y: f32| flake(x, y).drawn(&front, 64).is_some();
+        assert!(!drawn(420.0, 600.0));
+        assert!(drawn(412.0, 600.0));
+        assert!(drawn(404.0, 104.0));
+        assert!(drawn(2380.0, 600.0));
         // While it can be seen through (coming or going), or is cut off,
         // it hides nothing.
         let faint = TileParams {

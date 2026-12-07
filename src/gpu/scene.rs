@@ -14,6 +14,12 @@ use super::{
 
 const FOV_Y: f32 = 0.6;
 
+/// How many labels the snow can be cut at in a frame (see
+/// [`TileParams::cuts`]): more than a window shows, as a rule; a flake
+/// meeting one past them is left out whole. (The shader has room for as
+/// many.)
+pub const CUTS: usize = 64;
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TileUniform {
@@ -33,7 +39,7 @@ struct TileUniform {
     fill: [f32; 4],
     accent_color: [f32; 4],
     icon: f32,
-    _pad: f32,
+    cuts: u32,
     crop: [f32; 2],
 }
 
@@ -95,6 +101,9 @@ pub struct TileParams {
     /// How much of the picture is shown, from its top-left corner, across
     /// and down: all of it at (1, 1).
     pub crop: Vec2,
+    /// Snow only: how many of the frame's cuts it is drawn clear of, the
+    /// first so many. None of its pixels in one of those is drawn.
+    pub cuts: usize,
 }
 
 impl TileParams {
@@ -118,6 +127,7 @@ impl TileParams {
             fill: [0.0; 4],
             clip: None,
             crop: Vec2::ONE,
+            cuts: 0,
         }
     }
 
@@ -138,15 +148,120 @@ impl TileParams {
 /// than once in a frame (every flake of a kind is the one tile).
 pub struct TileGpu {
     bind_group: wgpu::BindGroup,
+    /// Which tile this is, of all made: never one that another had. (Not
+    /// where it is kept: a tile gone may leave its place to another.)
+    id: u64,
 }
+
+/// The number the next tile made is known by.
+static NEXT_TILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Where a frame's tiles are put for the shader, all at once: one write
 /// a frame, where a write for each tile cost a buffer of its own made and
-/// thrown away. It grows when a frame has more tiles than it holds.
+/// thrown away. It grows when a frame has more tiles than it holds. (It
+/// is bound with the frame's cuts, which are always the one buffer.)
 struct Frame {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     holds: usize,
+}
+
+/// Which window a frame is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    /// The main window, and whether something in it is moving. A frame
+    /// the same as the one it shows is not drawn, unless something moves:
+    /// then the wait for the screen to take each frame is what paces the
+    /// next, and a frame not shown would not wait. (Nor is a frame then
+    /// looked at: one after another they are not the same.)
+    Main { moving: bool },
+    /// A session's own window: every frame is drawn.
+    Own,
+}
+
+/// A tile as the frame drew it besides what the shader has of it: the
+/// picture it showed, by the tile's number, and the rows it was kept to
+/// (`TileParams::clip`, as bits: the same bits, the same rows).
+type Place = (u64, Option<(u32, u32)>);
+
+/// What the main window was last drawn from: each tile as the shader had
+/// it and as `Place` has it, the window's size and colour, and the count
+/// of changes to pictures then (`Gpu::pictures`). Drawn from the same
+/// again, it would come out the same, pixel for pixel. Not `known` when
+/// the frame shown was not looked at, or may have been lost.
+#[derive(Default)]
+struct Shown {
+    known: bool,
+    uniforms: Vec<TileUniform>,
+    places: Vec<Place>,
+    viewport: (u32, u32),
+    clear: [f64; 3],
+    pictures: u64,
+}
+
+impl Shown {
+    /// Whether a frame of these tiles is the one drawn from this, with
+    /// pictures changed `pictures` times by now.
+    fn is(
+        &self,
+        viewport: (u32, u32),
+        clear: [f64; 3],
+        pictures: u64,
+        uniforms: &[TileUniform],
+        places: &[Place],
+    ) -> bool {
+        // (The tiles from the first: when nothing moves but a tick of the
+        // snow, which is behind everything, that is where frames part.)
+        self.known
+            && self.viewport == viewport
+            && self.clear == clear
+            && self.pictures == pictures
+            && bytemuck::cast_slice::<_, u8>(&self.uniforms)
+                == bytemuck::cast_slice::<_, u8>(uniforms)
+            && self.places == places
+    }
+}
+
+/// What tells a tile from every other there is.
+fn place(tile: &TileGpu) -> u64 {
+    tile.id
+}
+
+/// A tile as the shader has it, seen through the camera `vp`.
+fn uniform(vp: Mat4, p: &TileParams, cuts: usize) -> TileUniform {
+    let model = Scene::model(p);
+    let margin = p.glow_radius.max(0.0);
+    TileUniform {
+        mvp: (vp * model).to_cols_array(),
+        quad: [p.size.x + 2.0 * margin, p.size.y + 2.0 * margin],
+        content: p.size.to_array(),
+        border_color: p.border_color,
+        glow_color: p.glow_color,
+        radius: p.radius,
+        border_width: p.border_width,
+        glow_radius: margin.max(1.0),
+        opacity: p.opacity,
+        dim: p.dim,
+        shadow: p.shadow,
+        progress: p.progress,
+        accent: p.accent,
+        fill: p.fill,
+        accent_color: [p.accent_color[0], p.accent_color[1], p.accent_color[2], 0.0],
+        icon: match p.icon {
+            Icon::None => 0.0,
+            Icon::Plus => 1.0,
+            Icon::Cross => 2.0,
+            Icon::Blank => 3.0,
+            Icon::Star => 4.0,
+            Icon::StarFilled => 5.0,
+            Icon::FadeDown => 6.0,
+            Icon::FadeUp => 7.0,
+            Icon::Unlinked => 8.0,
+            Icon::PopOut => 9.0,
+        },
+        cuts: p.cuts.min(cuts) as u32,
+        crop: p.crop.into(),
+    }
 }
 
 pub struct Scene {
@@ -154,14 +269,25 @@ pub struct Scene {
     layout: wgpu::BindGroupLayout,
     frame_layout: wgpu::BindGroupLayout,
     frame: std::cell::RefCell<Option<Frame>>,
+    /// The labels the snow is cut at this frame, as many as any flake
+    /// is drawn clear of: each a rectangle on whole pixels, its left,
+    /// top, right and bottom.
+    cuts: wgpu::Buffer,
+    /// What is in it: the labels stay where they are, frame after frame,
+    /// and are written again only when they are not.
+    held: std::cell::RefCell<Vec<[f32; 4]>>,
     /// The frame's tiles as the shader has them, kept so as not to be
     /// made anew each frame.
     uniforms: std::cell::RefCell<Vec<TileUniform>>,
+    /// The same for the rest of what tells a frame from another.
+    places: std::cell::RefCell<Vec<Place>>,
     sampler: wgpu::Sampler,
     /// For pixel art: each texel a hard-edged square, however enlarged.
     nearest: wgpu::Sampler,
     /// Stand-in texture for button tiles, which draw no content.
     blank: wgpu::TextureView,
+    /// What the main window shows now, as it was drawn (see `draw`).
+    shown: std::cell::RefCell<Shown>,
 }
 
 impl Scene {
@@ -174,17 +300,35 @@ impl Scene {
             .device
             .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("scene tiles"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                }],
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ],
             });
+        let cuts = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("snow cuts"),
+            size: (CUTS * size_of::<[f32; 4]>()) as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let pipeline = quad_pipeline(
             gpu,
             "scene",
@@ -230,11 +374,22 @@ impl Scene {
             layout,
             frame_layout,
             frame: Default::default(),
+            cuts,
+            held: Default::default(),
             uniforms: Default::default(),
+            places: Default::default(),
             sampler,
             nearest,
             blank,
+            shown: Default::default(),
         }
+    }
+
+    /// Forget what the main window shows: its next frame is drawn, even
+    /// one the same as the last. For when its surface is made again, and
+    /// what it shows may be lost.
+    pub fn forget_shown(&self) {
+        self.shown.borrow_mut().known = false;
     }
 
     /// A tile for a button, which is drawn entirely by the shader.
@@ -266,7 +421,10 @@ impl Scene {
                 },
             ],
         });
-        TileGpu { bind_group }
+        TileGpu {
+            bind_group,
+            id: NEXT_TILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
     }
 
     /// Room for a frame of `tiles` tiles, made larger if there is not.
@@ -284,10 +442,16 @@ impl Scene {
             let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("scene tiles"),
                 layout: &self.frame_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buffer.as_entire_binding(),
-                }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.cuts.as_entire_binding(),
+                    },
+                ],
             });
             *frame = Some(Frame {
                 buffer,
@@ -316,7 +480,7 @@ impl Scene {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        gpu.queue.write_texture(
+        gpu.write_texture(
             texture.as_image_copy(),
             rgba,
             wgpu::TexelCopyBufferLayout {
@@ -358,7 +522,7 @@ impl Scene {
     /// Put a picture (RGBA, see-through or solid) into a pixel art tile's
     /// texture, the same size as the texture.
     pub fn write_pixels(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
-        gpu.queue.write_texture(
+        gpu.write_texture(
             texture.as_image_copy(),
             rgba,
             wgpu::TexelCopyBufferLayout {
@@ -406,7 +570,13 @@ impl Scene {
         })
     }
 
-    /// Draw tiles back to front in the order given.
+    /// Draw tiles back to front in the order given, the snow cut at
+    /// `cuts` (left, top, right, bottom, on whole pixels; no more than
+    /// [`CUTS`] of them) as its tiles ask. Nothing is drawn for the main
+    /// window if the frame would be exactly the one it shows already,
+    /// while nothing moves (see `WindowKind`): the same tiles drawn the
+    /// same way, and no picture changed since. Says whether it drew.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         gpu: &Gpu,
@@ -415,52 +585,69 @@ impl Scene {
         viewport: (u32, u32),
         clear: [f64; 3],
         tiles: &[(&TileGpu, TileParams)],
-    ) {
+        window: WindowKind,
+        cuts: &[[f32; 4]],
+    ) -> bool {
         let vp = Self::view_projection(viewport.0 as f32, viewport.1 as f32);
+        let cuts = &cuts[..cuts.len().min(CUTS)];
+        // (Snow is cut only while flakes are in sight, and so falling: such
+        // a frame is never the one shown.)
+        let window = match window {
+            WindowKind::Main { .. } if !cuts.is_empty() => WindowKind::Main { moving: true },
+            window => window,
+        };
         let mut uniforms = self.uniforms.borrow_mut();
+        let mut places = self.places.borrow_mut();
         uniforms.clear();
-        for (_, p) in tiles {
-            let model = Self::model(p);
-            let margin = p.glow_radius.max(0.0);
-            let uniform = TileUniform {
-                mvp: (vp * model).to_cols_array(),
-                quad: [p.size.x + 2.0 * margin, p.size.y + 2.0 * margin],
-                content: p.size.to_array(),
-                border_color: p.border_color,
-                glow_color: p.glow_color,
-                radius: p.radius,
-                border_width: p.border_width,
-                glow_radius: margin.max(1.0),
-                opacity: p.opacity,
-                dim: p.dim,
-                shadow: p.shadow,
-                progress: p.progress,
-                accent: p.accent,
-                fill: p.fill,
-                accent_color: [p.accent_color[0], p.accent_color[1], p.accent_color[2], 0.0],
-                icon: match p.icon {
-                    Icon::None => 0.0,
-                    Icon::Plus => 1.0,
-                    Icon::Cross => 2.0,
-                    Icon::Blank => 3.0,
-                    Icon::Star => 4.0,
-                    Icon::StarFilled => 5.0,
-                    Icon::FadeDown => 6.0,
-                    Icon::FadeUp => 7.0,
-                    Icon::Unlinked => 8.0,
-                    Icon::PopOut => 9.0,
-                },
-                _pad: 0.0,
-                crop: p.crop.into(),
-            };
-            uniforms.push(uniform);
+        places.clear();
+        let mut shown = self.shown.borrow_mut();
+        // A frame of the main window while nothing moves is looked at, to
+        // be drawn only if it is not the one shown; and kept, to look at
+        // the next by.
+        let still = window == WindowKind::Main { moving: false };
+        for (tile, p) in tiles {
+            uniforms.push(uniform(vp, p, cuts.len()));
+            if still {
+                let clip = p
+                    .clip
+                    .map(|(top, bottom)| (top.to_bits(), bottom.to_bits()));
+                places.push((place(tile), clip));
+            }
+        }
+        let mut keep = None;
+        match window {
+            WindowKind::Main { moving: true } => shown.known = false,
+            WindowKind::Main { moving: false } => {
+                let pictures = gpu.pictures();
+                if shown.is(viewport, clear, pictures, &uniforms, &places) {
+                    return false;
+                }
+                keep = Some(pictures);
+            }
+            WindowKind::Own => {}
         }
         let frame = (!tiles.is_empty()).then(|| {
             let frame = self.frame_for(gpu, tiles.len());
             gpu.queue
                 .write_buffer(&frame.buffer, 0, bytemuck::cast_slice(&uniforms));
+            // (What is there past those given is not looked at.)
+            let mut held = self.held.borrow_mut();
+            if !held.starts_with(cuts) {
+                gpu.queue
+                    .write_buffer(&self.cuts, 0, bytemuck::cast_slice(cuts));
+                *held = cuts.to_vec();
+            }
             frame
         });
+        if let Some(pictures) = keep {
+            // (Changed places with, not copied: last time's are what is
+            // made anew next time.)
+            shown.known = true;
+            std::mem::swap(&mut shown.uniforms, &mut *uniforms);
+            std::mem::swap(&mut shown.places, &mut *places);
+            (shown.viewport, shown.clear, shown.pictures) = (viewport, clear, pictures);
+        }
+        drop((uniforms, places, shown));
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("scene"),
@@ -481,7 +668,7 @@ impl Scene {
             ..Default::default()
         });
         let Some(frame) = frame else {
-            return;
+            return true;
         };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &frame.bind_group, &[]);
@@ -504,6 +691,7 @@ impl Scene {
             }
             pass.draw(0..4, first as u32..(first + run) as u32);
         }
+        true
     }
 }
 
@@ -555,5 +743,88 @@ mod tests {
         // Every tile is drawn once, in the order given.
         assert_eq!(runs.iter().map(|(_, run)| run).sum::<usize>(), tiles.len());
         assert_eq!(super::runs::<u8>(100, &[]).count(), 0);
+        // (How far a flake is cut is no reason to draw it apart.)
+        let cut = TileParams { cuts: 3, ..plain };
+        let flakes = [(&flake, plain), (&flake, cut), (&flake, plain)];
+        assert_eq!(super::runs(100, &flakes).collect::<Vec<_>>(), [(0, 3)]);
+    }
+
+    #[test]
+    fn the_shader_has_room_for_as_many_cuts_as_are_given() {
+        let shader = include_str!("scene.wgsl");
+        let room = format!("var<uniform> cuts: array<vec4<f32>, {CUTS}>;");
+        assert!(shader.contains(&room), "{room}");
+    }
+
+    #[test]
+    fn a_frame_is_the_one_shown_only_if_nothing_about_it_has_changed() {
+        // (Tiles by their numbers, as `place` has them.)
+        let (window, flake, other) = (0u64, 1u64, 2u64);
+        let (viewport, clear) = ((100, 80), [0.1, 0.2, 0.3]);
+        let vp = Scene::view_projection(100.0, 80.0);
+        let plain = TileParams::plain(Vec3::ZERO, Vec2::ONE);
+        // What a frame of these tiles is, as `Scene::draw` sees it.
+        let frame = |tiles: &[(&u64, TileParams)]| -> (Vec<TileUniform>, Vec<Place>) {
+            let uniforms = tiles.iter().map(|(_, p)| uniform(vp, p, 0)).collect();
+            let places = (tiles.iter())
+                .map(|(t, p)| (**t, p.clip.map(|(a, b)| (a.to_bits(), b.to_bits()))))
+                .collect();
+            (uniforms, places)
+        };
+        let tiles = [(&window, plain), (&flake, plain)];
+        let (uniforms, places) = frame(&tiles);
+        let shown = Shown {
+            known: true,
+            uniforms: uniforms.clone(),
+            places: places.clone(),
+            viewport,
+            clear,
+            pictures: 7,
+        };
+        let is = |tiles: &[(&u64, TileParams)]| {
+            let (uniforms, places) = frame(tiles);
+            shown.is(viewport, clear, 7, &uniforms, &places)
+        };
+        assert!(is(&tiles));
+        // Nothing is the same as a frame that was not looked at, or lost.
+        let unknown = Shown {
+            known: false,
+            uniforms: uniforms.clone(),
+            places: places.clone(),
+            ..shown
+        };
+        assert!(!unknown.is(viewport, clear, 7, &uniforms, &places));
+        // Any picture changed, or a new one made, and it is drawn again.
+        assert!(!shown.is(viewport, clear, 8, &uniforms, &places));
+        // So it is if the window has another size or colour behind.
+        assert!(!shown.is((100, 81), clear, 7, &uniforms, &places));
+        assert!(!shown.is(viewport, [0.1, 0.2, 0.4], 7, &uniforms, &places));
+        // Or a tile moved, by however little, or is drawn otherwise, or is
+        // kept to other rows.
+        let moved = TileParams {
+            center: Vec3::new(0.0, 0.001, 0.0),
+            ..plain
+        };
+        let faded = TileParams {
+            opacity: 0.99,
+            ..plain
+        };
+        let starred = TileParams {
+            icon: Icon::Star,
+            ..plain
+        };
+        let kept = TileParams {
+            clip: Some((0.0, 40.0)),
+            ..plain
+        };
+        for changed in [moved, faded, starred, kept] {
+            assert!(!is(&[(&window, plain), (&flake, changed)]));
+        }
+        // Or another picture is in its place, or the order is not the same,
+        // or there is a tile more or less.
+        assert!(!is(&[(&window, plain), (&other, plain)]));
+        assert!(!is(&[(&flake, plain), (&window, plain)]));
+        assert!(!is(&tiles[..1]));
+        assert!(!is(&[tiles[0], tiles[1], tiles[1]]));
     }
 }

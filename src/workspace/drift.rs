@@ -229,7 +229,7 @@ impl Stretch {
             };
             let mut into = self.pixels.as_image_copy();
             into.origin.x = columns.start as u32;
-            gpu.queue.write_texture(
+            gpu.write_texture(
                 into,
                 &rgba,
                 wgpu::TexelCopyBufferLayout {

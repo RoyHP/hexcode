@@ -10,7 +10,14 @@ use crate::{
 
 use super::Gpu;
 
+/// How wide the atlas is, and how tall it may grow. It starts a few rows
+/// of glyphs tall (`FIRST_HEIGHT`): most sessions never need more than a
+/// few hundred. Each time it is full it doubles in height, keeping what it
+/// has where it is, and only once it is square is it wiped. (Its width
+/// stays as it is, so the glyphs are placed just where they would be in
+/// one that was square from the first.)
 const ATLAS_SIZE: u32 = 2048;
+const FIRST_HEIGHT: u32 = 256;
 const PADDING: u32 = 1;
 
 /// Where a glyph lives in the atlas and how to place it in a cell.
@@ -28,9 +35,14 @@ pub struct AtlasGlyph {
 pub struct Atlas {
     pub view: wgpu::TextureView,
     texture: wgpu::Texture,
+    /// How tall it is now.
+    height: u32,
     /// Bumped whenever the atlas is wiped; cached glyph positions from an
     /// older generation are invalid.
     pub generation: u64,
+    /// Bumped whenever the atlas grows: glyphs are where they were, but
+    /// in a new texture, which whatever draws with it must be given.
+    pub grown: u64,
     shelf_x: u32,
     shelf_y: u32,
     shelf_h: u32,
@@ -39,27 +51,35 @@ pub struct Atlas {
     clusters: HashMap<(Box<str>, u8), (u32, u32)>,
 }
 
+fn texture(gpu: &Gpu, height: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("glyph atlas"),
+        size: wgpu::Extent3d {
+            width: ATLAS_SIZE,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
 impl Atlas {
     pub fn new(gpu: &Gpu) -> Self {
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyph atlas"),
-            size: wgpu::Extent3d {
-                width: ATLAS_SIZE,
-                height: ATLAS_SIZE,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let texture = texture(gpu, FIRST_HEIGHT);
         let view = texture.create_view(&Default::default());
         Self {
             view,
             texture,
+            height: FIRST_HEIGHT,
             generation: 0,
+            grown: 0,
             shelf_x: PADDING,
             shelf_y: PADDING,
             shelf_h: 0,
@@ -69,8 +89,31 @@ impl Atlas {
         }
     }
 
-    pub fn size(&self) -> f32 {
-        ATLAS_SIZE as f32
+    /// Its width and height, in pixels.
+    pub fn size(&self) -> [f32; 2] {
+        [ATLAS_SIZE as f32, self.height as f32]
+    }
+
+    /// Twice as tall, with every glyph where it was. Glyphs are placed in
+    /// whole pixels and both heights are powers of two, so each is sampled
+    /// from the very same texels as before.
+    fn grow(&mut self, gpu: &Gpu) {
+        let height = self.height * 2;
+        let texture = texture(gpu, height);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_texture(
+            self.texture.as_image_copy(),
+            texture.as_image_copy(),
+            self.texture.size(),
+        );
+        // (Glyphs written so far go to the GPU before this copy, with it:
+        // the queue's own writes come first.)
+        gpu.queue.submit([encoder.finish()]);
+        self.view = texture.create_view(&Default::default());
+        self.texture = texture;
+        self.height = height;
+        self.grown += 1;
+        gpu.picture_changed();
     }
 
     fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
@@ -82,7 +125,7 @@ impl Atlas {
             self.shelf_y += self.shelf_h + PADDING;
             self.shelf_h = 0;
         }
-        if self.shelf_y + h + PADDING > ATLAS_SIZE {
+        if self.shelf_y + h + PADDING > self.height {
             return None;
         }
         let pos = (self.shelf_x, self.shelf_y);
@@ -161,6 +204,12 @@ impl Atlas {
             (a.shelf_x, a.shelf_y, a.shelf_h) = (x, y, h);
             ok
         };
+        // (A glyph too large for the atlas at its largest is no reason to
+        // grow it: it would not fit then either.)
+        let placeable = (glyphs.iter()).all(|g| g.width.max(g.height) + 2 * PADDING <= ATLAS_SIZE);
+        while placeable && !fits(self) && self.height < ATLAS_SIZE {
+            self.grow(gpu);
+        }
         if !fits(self) {
             self.reset();
         }
@@ -170,7 +219,7 @@ impl Atlas {
             let Some((x, y)) = self.alloc(g.width, g.height) else {
                 continue;
             };
-            gpu.queue.write_texture(
+            gpu.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
                     mip_level: 0,

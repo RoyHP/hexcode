@@ -10,7 +10,7 @@ mod term;
 
 use anyhow::{Context, Result};
 
-pub use scene::{Icon, Scene, TileParams};
+pub use scene::{Icon, Scene, TileParams, WindowKind};
 pub use term::{TermRenderer, TermSurface};
 
 /// Format of terminal textures and offscreen targets. Colours are kept as
@@ -21,6 +21,11 @@ pub struct Gpu {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// Counts every change to a picture a tile may show: a terminal or a
+    /// label drawn, pixels written, the glyph atlas grown. A window whose tiles are
+    /// as they were, with this count as it was, would be drawn exactly as
+    /// it is shown already (see `Scene::draw`).
+    pictures: std::sync::atomic::AtomicU64,
 }
 
 pub fn instance() -> wgpu::Instance {
@@ -49,7 +54,33 @@ impl Gpu {
             adapter,
             device,
             queue,
+            pictures: Default::default(),
         })
+    }
+
+    /// Note that a picture some tile may show has changed, or that there
+    /// is a new one.
+    pub fn picture_changed(&self) {
+        self.pictures
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// How many times pictures have changed (see `picture_changed`).
+    pub fn pictures(&self) -> u64 {
+        self.pictures.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Put pixels into a texture. Every write to a texture goes through
+    /// here, so that it is seen to change what is shown.
+    pub fn write_texture(
+        &self,
+        texture: wgpu::TexelCopyTextureInfo<'_>,
+        data: &[u8],
+        layout: wgpu::TexelCopyBufferLayout,
+        size: wgpu::Extent3d,
+    ) {
+        self.picture_changed();
+        self.queue.write_texture(texture, data, layout, size);
     }
 }
 
@@ -116,4 +147,100 @@ pub fn read_texture(gpu: &Gpu, texture: &wgpu::Texture) -> Result<Vec<u8>> {
         out.extend_from_slice(&row[..row_bytes as usize]);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// Every source file under `dir`, with its text.
+    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in std::fs::read_dir(dir).expect("read the source folder") {
+            let path = entry.expect("a source entry").path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).expect("read a source file");
+                out.push((path.display().to_string(), text));
+            }
+        }
+    }
+
+    #[test]
+    fn every_change_to_a_picture_is_counted() {
+        // A frame is not drawn again when its tiles are as they were and
+        // no picture has changed (`Scene::draw`). A write to a texture, or
+        // a pass or a copy into one, that went around the count would
+        // leave the window showing the picture as it was before.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&root, &mut files);
+        assert!(files.len() > 50);
+        let squeezed = |text: &str| text.split_whitespace().collect::<String>();
+        // How many times each file may do each: the one write to a texture
+        // there is, which counts; the passes `TermRenderer::draw` draws
+        // into a terminal's picture, after counting, and the one
+        // `Scene::draw` draws into the window, which is what decides; and
+        // the copy into the atlas when it grows, which counts. A new one
+        // anywhere must be counted, and this list changed with it.
+        let allowed = |path: &Path, what: &str| match (what, path.file_name()) {
+            ("queue.write_texture", Some(name)) if name == "mod.rs" => 1,
+            ("begin_render_pass", Some(name)) if name == "term.rs" => 2,
+            ("begin_render_pass", Some(name)) if name == "scene.rs" => 1,
+            ("copy_texture_to_texture", Some(name)) if name == "atlas.rs" => 1,
+            _ => 0,
+        };
+        for (path, text) in &files {
+            let path = Path::new(path);
+            let in_gpu = path.parent().is_some_and(|dir| dir.ends_with("gpu"));
+            let text = squeezed(text);
+            for what in [
+                "queue.write_texture",
+                "Queue::write_texture",
+                "begin_render_pass",
+                "begin_compute_pass",
+                "copy_buffer_to_texture",
+                "copy_texture_to_texture",
+                "clear_texture",
+            ] {
+                let found = text.matches(&format!("{what}(")).count();
+                let allowed = if in_gpu { allowed(path, what) } else { 0 };
+                assert_eq!(
+                    found,
+                    allowed,
+                    "{} changes a picture with {what} where it is not counted",
+                    path.display()
+                );
+            }
+        }
+        // And the terminal's passes are drawn by `TermRenderer::draw`
+        // after it counts, not before it, nor anywhere else.
+        let (_, term) = (files.iter())
+            .find(|(path, _)| path.ends_with(&format!("gpu{}term.rs", std::path::MAIN_SEPARATOR)))
+            .expect("the terminal renderer");
+        let after = |from: usize, what: &str| term[from..].find(what).map(|at| from + at);
+        let draw = after(0, "\n    pub fn draw(").expect("TermRenderer::draw");
+        let counted = after(draw, "gpu.picture_changed();").expect("draw counts");
+        // (Spelled so that this file does not draw a pass of its own.)
+        let pass = format!("{}(", "begin_render_pass");
+        let passes: Vec<usize> = term.match_indices(&pass).map(|(at, _)| at).collect();
+        assert!(!passes.is_empty());
+        let next_fn = [
+            "\n    fn ",
+            "\n    pub fn ",
+            "\nfn ",
+            "\npub fn ",
+            "\nimpl ",
+        ]
+        .iter()
+        .filter_map(|what| after(counted, what))
+        .min()
+        .unwrap_or(term.len());
+        for pass in passes {
+            assert!(
+                counted < pass && pass < next_fn,
+                "a terminal pass is drawn outside TermRenderer::draw, or before it counts"
+            );
+        }
+    }
 }

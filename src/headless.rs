@@ -650,6 +650,8 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     );
                     let (target, view) = offscreen_target(workspace.gpu(), viewport);
                     windows.main = (target, view, viewport);
+                    // (A new picture to draw in, with nothing in it yet.)
+                    workspace.forget_shown();
                     let inset = (windows.top_inset * main_scale).round();
                     workspace.set_viewport(viewport, main_scale, inset)?;
                 } else if let (Win::Pop(session), Some((w, rest))) = (win, size) {
@@ -856,7 +858,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // melted that far; snowman:none has nothing of it, and
             // snowman:auto leaves it to the weather again; snowman:next:PHASE
             // puts the snow where its own life next comes to that phase
-            // (waiting, building, finished, thawing, ending or resting).
+            // (waiting, building, finished, thawing or gone).
             // Where there can be none, a look asked for is an error.
             "snowman" => workspace.snowman_command(arg)?,
             // turn:due:KIND[:SEED] has one of the winter's visitors fall
@@ -1055,6 +1057,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // the session changes, and when its own frame is due.
                 let end = Instant::now() + Duration::from_millis(arg.parse()?);
                 let mut frames = 0u32;
+                // (Those that came out the same as the one before, and so
+                // were not drawn again.)
+                let mut same = 0u32;
                 let mut due = Some(Instant::now());
                 // (One that cannot be seen is not drawn to begin with
                 // either: nothing asks for it.)
@@ -1074,6 +1079,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     if arrived || stale.contains(&Win::Main) || due.is_some_and(|at| at <= now) {
                         let info = workspace.render(&windows.main.1)?;
                         frames += 1;
+                        same += u32::from(!info.drawn);
                         due = if info.animating {
                             Some(now + Duration::from_millis(16))
                         } else {
@@ -1098,6 +1104,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     thread::sleep(Duration::from_millis(4));
                 }
                 println!("frames: {frames} in {arg} ms");
+                if same > 0 {
+                    println!("frames the same as the one before, not drawn again: {same}");
+                }
                 for (session, drawn, _) in pops {
                     println!("frames: {drawn} in {arg} ms (session {session}'s own window)");
                 }

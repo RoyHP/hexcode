@@ -203,8 +203,22 @@ fn one_line(text: &str) -> Option<String> {
     (!flat.is_empty()).then_some(flat)
 }
 
-fn contains(line: &[u8], needle: &[u8]) -> bool {
-    line.windows(needle.len()).any(|w| w == needle)
+/// A line, to look in for words. As text where it is text, which is
+/// looked through many times faster than bytes one place at a time; as
+/// bytes where it is not (a line cut short in the middle of a character).
+struct Line<'a>(Result<&'a str, &'a [u8]>);
+
+impl<'a> Line<'a> {
+    fn of(bytes: &'a [u8]) -> Self {
+        Self(std::str::from_utf8(bytes).map_err(|_| bytes))
+    }
+
+    fn contains(&self, needle: &str) -> bool {
+        match self.0 {
+            Ok(text) => text.contains(needle),
+            Err(bytes) => (bytes.windows(needle.len())).any(|w| w == needle.as_bytes()),
+        }
+    }
 }
 
 /// Take what is wanted from a run of whole lines.
@@ -213,13 +227,14 @@ fn scan_lines(bytes: &[u8], want_cwd: bool, found: &mut Scanned) {
         if line.len() > NOTE {
             continue;
         }
-        let about_cwd = want_cwd && found.cwd.is_none() && contains(line, b"\"cwd\"");
-        let about_first = want_cwd && found.first.is_none() && contains(line, b"\"user\"");
+        let words = Line::of(line);
+        let about_cwd = want_cwd && found.cwd.is_none() && words.contains("\"cwd\"");
+        let about_first = want_cwd && found.first.is_none() && words.contains("\"user\"");
         // The notes are short lines of their own; look before parsing, as
         // most lines are neither.
-        let about_name = contains(line, b"-title\"")
-            || contains(line, b"\"last-prompt\"")
-            || contains(line, b"\"summary\"");
+        let about_name = words.contains("-title\"")
+            || words.contains("\"last-prompt\"")
+            || words.contains("\"summary\"");
         if !about_cwd && !about_name && !about_first {
             continue;
         }
@@ -662,6 +677,38 @@ mod tests {
         let file = fs::File::options().write(true).open(path).unwrap();
         file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs))
             .unwrap();
+    }
+
+    #[test]
+    fn a_line_has_a_word_whether_it_is_read_as_text_or_as_bytes() {
+        let bytes =
+            |line: &[u8], needle: &str| line.windows(needle.len()).any(|w| w == needle.as_bytes());
+        let lines: [&[u8]; 7] = [
+            br#"{"type":"ai-title","aiTitle":"Fix the storefront cart"}"#,
+            br#"{"type":"user","cwd":"/work/billing-api","message":"caf\u00e9"}"#,
+            "{\"summary\":\"caf\u{e9} \u{1f600}\"}".as_bytes(),
+            br#"{"type":"last-prompt"}"#,
+            b"",
+            b"\"cwd",
+            // Cut short in the middle of a character: not text.
+            b"\xa9\"cwd\" and \"user\" \xe2\x82",
+        ];
+        for line in lines {
+            for needle in [
+                "\"cwd\"",
+                "\"user\"",
+                "-title\"",
+                "\"last-prompt\"",
+                "\"summary\"",
+            ] {
+                assert_eq!(
+                    Line::of(line).contains(needle),
+                    bytes(line, needle),
+                    "{needle} in {line:?}"
+                );
+            }
+        }
+        assert!(Line::of(lines[6]).contains("\"user\""));
     }
 
     #[test]

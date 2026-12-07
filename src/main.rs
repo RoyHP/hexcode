@@ -213,7 +213,8 @@ Testing (no window):
                        corner, built or melted that far whatever the
                        weather; auto leaves it to the weather again) |
                        snowman:next:waiting|building|finished|thawing|
-                       ending|resting (the snow put where it next is so) |
+                       gone (the snow put where it next is so: a storm
+                       builds it, and it melts after the plow) |
                        turn:due:sleigh|plow|bird|elf|owl|reindeer|penguins|
                        chase|carols|fox|snowball[:SEED] (one falls due now and comes when it
                        is its turn:
@@ -239,7 +240,9 @@ Testing (no window):
                        window:pop:ID:WxH[:SCALE] (it is dragged to that
                        size, or to a display of that scale) |
                        shot:pop:[ID:]FILE (frames: counts each window's
-                       frames apart, and dump has a line for each)
+                       frames apart, and dump has a line for each;
+                       it says too how many of the main window's came
+                       out the same as the one before and were not drawn)
 ";
 
 /// The folder in `~/.config` holding the settings and the list of open

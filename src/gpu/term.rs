@@ -14,6 +14,9 @@ use super::{Gpu, PREMULTIPLIED, TEXTURE_FORMAT, atlas::Atlas};
 /// fraction of full size and sample the smaller levels.
 const MAX_MIPS: u32 = 5;
 
+/// The fewest instances a surface has room for.
+const LEAST_CAPACITY: usize = 64;
+
 const KIND_SOLID: u32 = 0;
 const KIND_MASK: u32 = 1;
 const KIND_COLOR: u32 = 2;
@@ -44,7 +47,15 @@ impl Instance {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Globals {
     size: [f32; 2],
-    atlas_size: [f32; 2],
+    _pad: [f32; 2],
+}
+
+/// The glyph atlas's size, for the shader to find a glyph's texels in it.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct AtlasSize {
+    size: [f32; 2],
+    _pad: [f32; 2],
 }
 
 #[derive(Default)]
@@ -63,7 +74,10 @@ pub struct TermSurface {
     mip_binds: Vec<wgpu::BindGroup>,
     grid: Grid,
     bind_group: wgpu::BindGroup,
-    instances: wgpu::Buffer,
+    /// Where its instances go, made when it first draws, as large as it
+    /// needs then. (Made with room for thousands, each label of a few
+    /// words had 160 KB that nothing used.)
+    instances: Option<wgpu::Buffer>,
     capacity: usize,
     rows: Vec<RowCache>,
     cursor: Option<Cursor>,
@@ -159,6 +173,11 @@ pub struct TermRenderer {
     atlas: Atlas,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    atlas_layout: wgpu::BindGroupLayout,
+    /// What every surface draws its glyphs from: the atlas as it was
+    /// after it grew that many times (`Atlas::grown`). One for them all,
+    /// so that when it grows the smaller one is let go.
+    atlas_bind: (u64, wgpu::BindGroup),
     nearest: wgpu::Sampler,
     mip_pipeline: wgpu::RenderPipeline,
     mip_layout: wgpu::BindGroupLayout,
@@ -265,12 +284,56 @@ pub(super) fn texture_sampler_layout(
         })
 }
 
+/// The glyph atlas as the shader draws from it: its size, its texture,
+/// and texels taken as they are.
+fn atlas_bind(
+    gpu: &Gpu,
+    layout: &wgpu::BindGroupLayout,
+    atlas: &Atlas,
+    nearest: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    let size = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("term atlas size"),
+            contents: bytemuck::bytes_of(&AtlasSize {
+                size: atlas.size(),
+                _pad: [0.0; 2],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("term atlas"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: size.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&atlas.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(nearest),
+            },
+        ],
+    })
+}
+
 impl TermRenderer {
     pub fn new(gpu: &Gpu, fonts: Fonts) -> Self {
         let shader = gpu
             .device
             .create_shader_module(wgpu::include_wgsl!("term.wgsl"));
-        let layout = texture_sampler_layout(gpu, "term", true);
+        let layout = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("term"),
+                entries: &[uniform_entry(0)],
+            });
+        let atlas_layout = texture_sampler_layout(gpu, "term atlas", true);
         let attributes = wgpu::vertex_attr_array![
             0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Unorm8x4, 4 => Uint32
         ];
@@ -278,7 +341,7 @@ impl TermRenderer {
             gpu,
             "term",
             &shader,
-            &[Some(&layout)],
+            &[Some(&layout), Some(&atlas_layout)],
             &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Instance>() as u64,
                 step_mode: wgpu::VertexStepMode::Instance,
@@ -313,11 +376,18 @@ impl TermRenderer {
             ..Default::default()
         });
 
+        let atlas = Atlas::new(gpu);
+        let atlas_bind = (
+            atlas.grown,
+            atlas_bind(gpu, &atlas_layout, &atlas, &nearest),
+        );
         Self {
             fonts,
-            atlas: Atlas::new(gpu),
+            atlas,
             pipeline,
             layout,
+            atlas_layout,
+            atlas_bind,
             nearest,
             mip_pipeline,
             mip_layout,
@@ -386,35 +456,7 @@ impl TermRenderer {
             })
             .collect();
 
-        let globals = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("term globals"),
-                contents: bytemuck::bytes_of(&Globals {
-                    size: [width as f32, height as f32],
-                    atlas_size: [self.atlas.size(); 2],
-                }),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("term"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: globals.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&self.atlas.view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.nearest),
-                },
-            ],
-        });
-        let capacity = 4096;
+        let bind_group = self.bind(gpu, (width, height));
         TermSurface {
             texture,
             view,
@@ -422,8 +464,8 @@ impl TermRenderer {
             mip_binds,
             grid,
             bind_group,
-            instances: Self::instance_buffer(gpu, capacity),
-            capacity,
+            instances: None,
+            capacity: 0,
             rows: Vec::new(),
             cursor: None,
             background: [0; 3],
@@ -431,6 +473,28 @@ impl TermRenderer {
             atlas_generation: self.atlas.generation,
             drawn: false,
         }
+    }
+
+    /// What a surface `size` pixels large draws with: its size.
+    fn bind(&self, gpu: &Gpu, (width, height): (u32, u32)) -> wgpu::BindGroup {
+        let globals = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("term globals"),
+                contents: bytemuck::bytes_of(&Globals {
+                    size: [width as f32, height as f32],
+                    _pad: [0.0; 2],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("term"),
+            layout: &self.layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: globals.as_entire_binding(),
+            }],
+        })
     }
 
     fn instance_buffer(gpu: &Gpu, capacity: usize) -> wgpu::Buffer {
@@ -589,6 +653,7 @@ impl TermRenderer {
         surface: &mut TermSurface,
         frame: Frame,
     ) {
+        gpu.picture_changed();
         let generation = self.atlas.generation;
         self.apply(gpu, surface, frame);
         if self.atlas.generation != generation {
@@ -652,12 +717,22 @@ impl TermRenderer {
             self.glyph_instances(gpu, &cell, x, y, color, &mut instances);
         }
 
-        if instances.len() > surface.capacity {
-            surface.capacity = instances.len().next_power_of_two();
-            surface.instances = Self::instance_buffer(gpu, surface.capacity);
+        // The atlas may have grown while the glyphs were found: the pass
+        // draws from it as it is now.
+        if self.atlas_bind.0 != self.atlas.grown {
+            let bind = atlas_bind(gpu, &self.atlas_layout, &self.atlas, &self.nearest);
+            self.atlas_bind = (self.atlas.grown, bind);
         }
+        let buffer = match surface.instances.take() {
+            Some(buffer) if instances.len() <= surface.capacity => buffer,
+            _ => {
+                surface.capacity = instances.len().next_power_of_two().max(LEAST_CAPACITY);
+                Self::instance_buffer(gpu, surface.capacity)
+            }
+        };
         gpu.queue
-            .write_buffer(&surface.instances, 0, bytemuck::cast_slice(&instances));
+            .write_buffer(&buffer, 0, bytemuck::cast_slice(&instances));
+        let buffer = surface.instances.insert(buffer);
 
         let bg = surface.background;
         let clear = if surface.transparent {
@@ -686,7 +761,8 @@ impl TermRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &surface.bind_group, &[]);
-            pass.set_vertex_buffer(0, surface.instances.slice(..));
+            pass.set_bind_group(1, &self.atlas_bind.1, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
             pass.draw(0..4, 0..instances.len() as u32);
         }
 

@@ -609,6 +609,7 @@ impl State {
         self.config.height = size.height;
         self.surface
             .configure(&self.workspace.gpu().device, &self.config);
+        self.workspace.forget_shown();
         let scale = self.window.scale_factor() as f32;
         self.workspace.set_viewport(
             (size.width, size.height),
@@ -626,6 +627,7 @@ impl State {
             T::Outdated | T::Lost => {
                 self.surface
                     .configure(&self.workspace.gpu().device, &self.config);
+                self.workspace.forget_shown();
                 self.window.request_redraw();
                 return Ok(());
             }
@@ -635,7 +637,12 @@ impl State {
         };
         let view = frame.texture.create_view(&Default::default());
         let info = self.workspace.render(&view)?;
-        self.workspace.gpu().queue.present(frame);
+        // A frame the same as the one shown is not shown again: the window
+        // keeps the one it has, and what comes next (the echo of a key
+        // just pressed, say) is not held back behind it.
+        if info.drawn {
+            self.workspace.gpu().queue.present(frame);
+        }
         // The Dock icon wears a hat while it snows, as the frame found.
         crate::dock::wear(self.workspace.dock_hat());
         self.deadline = info.deadline;
@@ -994,7 +1001,11 @@ impl PopWindow {
         };
         let view = frame.texture.create_view(&Default::default());
         let info = workspace.render_in(win, &view)?;
-        workspace.gpu().queue.present(frame);
+        // (Nothing drawn when the session it shows has just gone: the
+        // window keeps what it has until it closes.)
+        if info.drawn {
+            workspace.gpu().queue.present(frame);
+        }
         self.deadline = info.deadline;
         if info.animating {
             self.window.request_redraw();
@@ -1140,6 +1151,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Occluded(covered) => {
                 state.workspace.set_window_visible(!covered);
                 if !covered {
+                    state.workspace.forget_shown();
                     state.window.request_redraw();
                 }
             }

@@ -1,37 +1,39 @@
-//! A snowman builds itself in the bottom right corner of the window as
-//! the snow falls: first a small mound, then a ball rolled for its bottom,
-//! the middle on that, the head; then coal for eyes, a mouth and buttons,
-//! a carrot for a nose, two sticks for arms and a scarf. A storm that
-//! finds it with a head leaves it a hat. Finished, it stands for three
-//! quarters of an hour to an hour and a half, as chance has it for each
-//! snowman, and then it melts: it slumps, its head tilts, and then what it
-//! wore lies on a small heap, and then there is nothing. An hour or two
-//! later, if it still snows, the next one is begun.
+//! A storm builds a snowman in the bottom right corner of the window,
+//! and only a storm: an ordinary fall, light or heavy, builds nothing. As
+//! the storm begins a small mound is there, then a ball rolled for its
+//! bottom, the middle on that, the head; then coal for eyes, a mouth and
+//! buttons, a carrot for a nose, two sticks for arms, a scarf, and the
+//! hat the storm leaves it. It is finished three quarters of the way
+//! through the storm, so that it is seen finished while the storm blows
+//! itself out, and it stands until the plow has been along the bottom
+//! after the storm. Then it melts in a minute: it slumps, its head tilts,
+//! what it wore lies on a small heap, and then there is nothing until the
+//! next storm.
 //!
-//! It melts before its time too, when the fall turns light for long
-//! enough that little lies; and then it begins again as soon as the snow
-//! does. (If the fall turns heavy while it is melting so, the snow mends
-//! it instead. Nothing mends one melting at the end of its time.)
+//! All of that is worked out, like the weather it comes of, from the seed
+//! and from how far it has snowed, and nothing else: the storm says when
+//! each part of it is there (they come evenly by the clock on the wall,
+//! from the storm's first moments to three quarters of its length, each
+//! for some twenty to thirty seconds), and the plow's own moment says
+//! when it melts: when the plow, setting out then, has crossed. Only a
+//! plow that is late (it waited for its turn, see `turns`) is waited for:
+//! the window says so, and the snowman stands until it has passed, but
+//! never for longer than the longest a plow waits (`HOLDS`). One that does
+//! not come at all (no room under the windows, the window covered while
+//! it crossed) is not waited for. So it stands finished for a minute and
+//! a half to two minutes, and five at the very most.
 //!
-//! All of that is worked out, like the weather it comes of and the drift:
-//! from the seed and from how far it has snowed, and nothing else. It is
-//! made of what has fallen since it began, a storm's snow counting for as
-//! much more as there is of it, so it is half an hour to three quarters
-//! in the building in an ordinary fall, and less in a storm; and what
-//! makes it melt early is how much lies, which is what the drift goes by.
 //! How long things take is counted by the clock on the wall while the
-//! snow falls in a window that can be seen: a second of an ordinary fall
-//! is a second of it, and a storm, which gets through its seconds of fall
-//! two to three times as fast, counts for the time it takes. There is
-//! nothing to keep: it is what it was after the window was covered (the
-//! snow stood still, and so did the snowman), and a window that had no
-//! room for it has it back, when there is room, as far on as it would
-//! have been. (What is kept is only how far the sum has got, so that it
-//! is carried on and not begun again every time.)
+//! snow falls in a window that can be seen: a storm gets through its
+//! seconds of fall two to three times as fast, and counts for the time it
+//! takes. There is nothing to keep but whether the plow was waited for: it
+//! is what it was after the window was covered (the snow stood still, and
+//! so did the snowman), and a window that had no room for it has it back,
+//! when there is room, as far on as it would have been.
 //!
 //! It stands still. Nothing here asks for a frame: it is looked at on the
 //! frames the falling snow draws, and its picture is made again only when
-//! it has changed, which is some dozens of times in a day. It stands on
+//! it has changed, which is twelve times a storm. It stands on
 //! the bottom edge, in front of the bank along it and a little way in it:
 //! a pixel of the bank's snow is before its foot in an ordinary fall
 //! (where the layer is so deep there), and in a storm's bank it is snowed
@@ -43,53 +45,38 @@
 
 pub mod art;
 
-use super::{Clock, Stage, Storm, Weather, chance, drift, pixel, spell_of, wander, weather_of};
+use super::{Clock, Storm, pixel, plow, spell_of, weather_of};
 
 pub const WIDTH: usize = art::WIDTH;
 pub const HEIGHT: usize = art::HEIGHT;
 pub const FOOT: (usize, usize) = art::FOOT;
 
-/// How much snow it takes to come so far, in seconds of an ordinary fall
-/// (a storm's snow is four times that, for as long as it lasts): the
-/// mound, the bottom ball, the middle, the head, and then each thing it
-/// is given.
-const MOUND: f64 = 60.0;
-const BALL: f64 = 330.0;
-const TWO: f64 = 730.0;
-const HEAD: f64 = 1130.0;
-const COAL: f64 = 1400.0;
-const CARROT: f64 = 1670.0;
-const ARMS: f64 = 1940.0;
-const SCARF: f64 = 2250.0;
-/// How long a finished one stands before it melts, at the least and at
-/// the most, in seconds by the clock on the wall (while the snow falls in
-/// a window that can be seen): each snowman's own chance.
-const STANDS: (f64, f64) = (2700.0, 5400.0);
-/// How long it takes to melt at the end of its time, whatever the
-/// weather, in seconds by the same clock.
-const ENDS: f64 = 600.0;
-/// How long after that the next is begun, if it snows, at the least and
-/// the most: chance again.
-const RESTS: (f64, f64) = (3600.0, 7200.0);
-/// It begins to melt before its time when less than this lies (an
-/// ordinary fall that has gone on for long leaving 1, see
-/// `drift::lying`): a fall that has been light for a few minutes. And
-/// nothing is added to it while so little lies.
-const THAWS_BELOW: f64 = 0.76;
-/// Once it has begun to melt it goes on melting for as long as less than
-/// this lies, which is all the while in an ordinary fall; when more lies
-/// (the fall has turned heavy, or a storm has come), the snow mends it
-/// again, as fast as it was melting.
-const MENDS: f64 = 1.2;
-/// How long it takes to melt before its time, in seconds by the clock on
-/// the wall: a third of that slumped, a third with its head tilting, and a
-/// third a heap (and so at the end of its time). Then it is gone.
-const MELTS: f64 = 420.0;
+/// How many parts it is built of: the mound, the bottom ball, the middle,
+/// the head, and then each thing it is given, the hat last.
+const PARTS: usize = 9;
+/// How far through its storm it is finished, by the clock on the wall.
+const FINISHED: f64 = 0.75;
+/// How long it takes to melt once the plow has passed, in seconds (after
+/// a storm a second of fall is one of the wall's): a third of that
+/// slumped, a third with its head tilting, and a third a heap. Then it is
+/// gone.
+pub const MELTS: f64 = 60.0;
 const TILTS: f64 = 1.0 / 3.0;
 const HEAPS: f64 = 2.0 / 3.0;
-/// The most steps of the sum (see `Snowman::when`): more than a year of
-/// snow without a break, where a winter has three months of it.
-const FURTHEST: f64 = 1e7;
+/// How long it waits at the most, past the moment it would melt by the
+/// weather alone, for a plow that is late, in seconds: two of the longest
+/// acts and the longest pause after each, which is as long as a plow
+/// waits for its turn in a whole winter through the queue (see
+/// `turns::season`; one in five waits at all, most of those for less than
+/// forty seconds). A plow later still, which that has never seen, finds
+/// it melting. And, for one that is already crossing then, as long as
+/// that takes more.
+pub const HOLDS: f64 = 2.0 * (crate::turns::LONGEST + crate::turns::PAUSE.1);
+/// How finely a storm is cut to tell how long its seconds of fall take by
+/// the clock on the wall, in seconds of fall, and into how many slices at
+/// the most (a storm is a thousand seconds of fall or so).
+const SLICE: f64 = 0.5;
+const SLICES: f64 = 10_000.0;
 
 /// What there is of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,42 +252,33 @@ pub fn picture(look: Look) -> Vec<u8> {
     rgba
 }
 
-/// The snowman at one moment, as the sum has it: how much lies, what it
-/// is made of, whether a storm has left it a hat, how far it has melted,
-/// and where it is in its time.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Life {
-    /// How much snow lies: as `drift::lying` has it since the snow began.
-    pub lying: f64,
-    /// How much snow has gone into it, in seconds of an ordinary fall.
-    pub packed: f64,
-    pub hat: bool,
-    /// How far it has melted, from not at all (0) to gone (1).
-    pub thawed: f64,
-    /// How long it is to stand once finished (none until it is), and how
-    /// long it has: in seconds by the clock on the wall.
-    pub stands: f64,
-    pub stood: f64,
-    /// Whether it is melting at the end of its time, which nothing mends.
-    pub ending: bool,
-    /// How long it is, once one has melted at the end of its time, until
-    /// the next is begun.
-    pub resting: f64,
-}
+/// Each part as it comes, in a few words: what is next, for diagnostics.
+const NAMES: [&str; PARTS] = [
+    "a mound",
+    "the bottom ball",
+    "the middle",
+    "the head",
+    "coal",
+    "a carrot",
+    "arms",
+    "a scarf",
+    "a hat",
+];
 
 /// Where a snowman is in its time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// There is none, nor any resting: it waits for enough to lie.
+    /// No storm has come since the snow began, and so no snowman.
     Waiting,
+    /// A storm is building it. (In the storm's first moments there is
+    /// nothing of it yet.)
     Building,
+    /// All of it is there, and it stands until the plow has passed.
     Finished,
-    /// Melting before its time, as the fall turned light.
+    /// It melts, in the minute after the plow has passed.
     Thawing,
-    /// Melting at the end of its time.
-    Ending,
-    /// Gone at the end of its time: the next is begun after a while.
-    Resting,
+    /// It has melted: the next storm builds the next.
+    Gone,
 }
 
 impl Phase {
@@ -310,8 +288,7 @@ impl Phase {
             "building" => Phase::Building,
             "finished" => Phase::Finished,
             "thawing" => Phase::Thawing,
-            "ending" => Phase::Ending,
-            "resting" => Phase::Resting,
+            "gone" => Phase::Gone,
             _ => return None,
         })
     }
@@ -322,268 +299,415 @@ impl Phase {
             Phase::Building => "building",
             Phase::Finished => "finished",
             Phase::Thawing => "thawing",
-            Phase::Ending => "ending",
-            Phase::Resting => "resting",
+            Phase::Gone => "gone",
         }
     }
 }
 
+/// Whether a plow is on its way, as the window knows it: none is (it has
+/// been, or it does not come), one waits for its turn, or one is crossing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Coming {
+    #[default]
+    Not,
+    Waits,
+    Crossing,
+}
+
+/// How long the plow takes to cross, in seconds: of fall too, after a
+/// storm.
+fn crossing() -> f64 {
+    plow::CROSSING.as_secs_f64()
+}
+
+/// How fast a storm's snow falls at a moment: how many seconds of fall go
+/// by in one of the wall's.
+fn speed(storm: &Storm, at: f64) -> f64 {
+    weather_of(1.0, Some(*storm), at).speed.max(1.0)
+}
+
+/// A stretch of fall cut into slices: how many, and how wide each is.
+/// None of a stretch that is not one.
+fn slices(from: f64, to: f64) -> (usize, f64) {
+    let span = to - from;
+    if !(span > 0.0 && span.is_finite()) {
+        return (0, 0.0);
+    }
+    let count = (span / SLICE).ceil().clamp(1.0, SLICES);
+    (count as usize, span / count)
+}
+
+/// How long the snow takes to fall from one moment to another by the
+/// clock on the wall, in seconds: a second for each of its own, but where
+/// a storm's wind hurries it.
+fn wall(storm: &Storm, from: f64, to: f64) -> f64 {
+    if to.is_nan() || from.is_nan() || to <= from {
+        return 0.0;
+    }
+    let (inside, out) = (from.max(storm.begins), to.min(storm.ends()));
+    let (count, width) = slices(inside, out);
+    let hurried: f64 = (0..count)
+        .map(|slice| width / speed(storm, inside + (slice as f64 + 0.5) * width))
+        .sum();
+    (to - from) - (out - inside).max(0.0) + hurried
+}
+
+/// A storm's snowman, in seconds of fall: the storm, when each part of it
+/// is there, and when it melts if the plow is not late (when the plow has
+/// crossed, having set out at its own moment).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plan {
+    /// Whose weather, and which spell's storm.
+    seed: u64,
+    spell: i64,
+    storm: Storm,
+    parts: [f64; PARTS],
+    melts: f64,
+}
+
+impl Plan {
+    /// The snowman of a spell's storm, if the spell has one. Each part
+    /// comes at its share of three quarters of the storm by the clock on
+    /// the wall: the first half a share in, the last three quarters of
+    /// the way through.
+    fn of(seed: u64, spell: i64, storm: Option<Storm>) -> Option<Plan> {
+        let storm = storm?;
+        let lasts = wall(&storm, storm.begins, storm.ends());
+        let due = |part: usize| lasts * FINISHED * (part as f64 + 0.5) / (PARTS as f64 - 0.5);
+        let mut parts = [storm.ends(); PARTS];
+        let (count, width) = slices(storm.begins, storm.ends());
+        let (mut part, mut taken) = (0, 0.0);
+        for slice in 0..count {
+            if part == PARTS {
+                break;
+            }
+            let from = storm.begins + slice as f64 * width;
+            let took = width / speed(&storm, from + width / 2.0);
+            while part < PARTS && taken + took >= due(part) {
+                parts[part] = from + width * (due(part) - taken) / took;
+                part += 1;
+            }
+            taken += took;
+        }
+        Some(Plan {
+            seed,
+            spell,
+            storm,
+            parts,
+            melts: storm.ends() + plow::AFTER + crossing(),
+        })
+    }
+
+    /// When it is finished.
+    fn finished(&self) -> f64 {
+        self.parts[PARTS - 1]
+    }
+}
+
+/// What the window has seen of the plow at the moment a snowman would
+/// melt by the weather alone: whose that moment was (the weather's seed,
+/// and the moment), and when it is to melt: then, if no plow was on its
+/// way; once the plow has passed, if one was; none while that is still to
+/// come.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Hold {
+    of: Option<(u64, f64)>,
+    melts: Option<f64>,
+}
+
+impl Hold {
+    /// When a plan's snowman is to melt, as far as has been seen: none
+    /// while it waits for a plow that is late.
+    fn melts(&self, plan: &Plan, fallen: f64) -> Option<f64> {
+        let own = plan.melts;
+        if fallen < own || self.of != Some((plan.seed, own)) {
+            return Some(own);
+        }
+        self.melts
+    }
+
+    /// See whether a plow is on its way, now that it has snowed so far,
+    /// and say when the snowman is to melt. At its moment (or the first
+    /// frame after it), a plow that waits for its turn or is crossing is
+    /// waited for, until it has passed, or for `HOLDS` at the most (and
+    /// as long as a crossing takes more, for one crossing then); with no
+    /// plow on its way it melts from that moment. Put back before it, or
+    /// on to another storm, nothing has been seen.
+    fn heed(&mut self, plan: &Plan, fallen: f64, coming: Coming) -> Option<f64> {
+        let own = plan.melts;
+        let of = Some((plan.seed, own));
+        if fallen < own {
+            *self = Hold::default();
+            return Some(own);
+        }
+        if self.of != of {
+            let melts = (coming == Coming::Not).then_some(own);
+            *self = Hold { of, melts };
+        }
+        if self.melts.is_none() {
+            let more = if coming == Coming::Waits {
+                0.0
+            } else {
+                crossing()
+            };
+            let latest = own + HOLDS + more;
+            if coming == Coming::Not || fallen >= latest {
+                self.melts = Some(fallen.min(latest));
+            }
+        }
+        self.melts
+    }
+}
+
+/// The snowman at one moment: whose weather it is of, how far it has
+/// snowed, the storm's plan if the moment is in a storm's spell, when it
+/// melts (none while it waits for a plow that is late), and whether a
+/// plow was on its way as the window last saw.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Life {
+    seed: u64,
+    fallen: f64,
+    plan: Option<Plan>,
+    melts: Option<f64>,
+    coming: Coming,
+}
+
 impl Life {
-    /// Let `fall` seconds of fall pass in a weather; `luck` is a chance
-    /// number (from 0 to 1) of this step's own, which says how long a
-    /// snowman finished at it stands, or how long the rest is after one
-    /// gone at it.
-    fn step(&mut self, weather: Weather, fall: f64, luck: f64) {
-        let kept = (-fall / drift::MELT).exp();
-        self.lying = self.lying * kept + weather.amount * (1.0 - kept);
-        // (A storm gets through its seconds of fall faster than the clock
-        // on the wall: what falls is so much for each second by that.)
-        let wall = fall / weather.speed;
-        let between = |(least, most): (f64, f64)| least + (most - least) * luck;
-        if self.resting > 0.0 {
-            self.resting = (self.resting - wall).max(0.0);
-        } else if self.ending {
-            self.thawed += wall / ENDS;
-            if self.thawed >= 1.0 {
-                *self = Life {
-                    lying: self.lying,
-                    resting: between(RESTS),
-                    ..Life::default()
-                };
-            }
-        } else if self.thawed > 0.0 {
-            if self.lying < MENDS {
-                self.thawed += wall / MELTS;
-            } else {
-                self.thawed = (self.thawed - wall / MELTS).max(0.0);
-            }
-            // Gone: all there is of it now is the snow that lies.
-            if self.thawed >= 1.0 {
-                *self = Life {
-                    lying: self.lying,
-                    ..Life::default()
-                };
-            }
-        } else if self.stands > 0.0 && self.lying >= THAWS_BELOW {
-            // Finished: it stands its time (a storm still leaves it a
-            // hat), and then melts.
-            self.stood += wall;
-            self.hat |= weather.storm == Some(Stage::Height);
-            if self.stood >= self.stands {
-                self.ending = true;
-                self.thawed = f64::MIN_POSITIVE;
-            }
-        } else if self.lying < THAWS_BELOW {
-            // (What is not there yet cannot melt: it waits for the snow.)
-            if self.packed >= MOUND {
-                self.thawed = wall / MELTS;
-            } else {
-                self.packed = 0.0;
-            }
+    /// How many of its parts are there.
+    fn parts(&self) -> usize {
+        self.plan.map_or(0, |plan| {
+            plan.parts.iter().filter(|at| **at <= self.fallen).count()
+        })
+    }
+
+    /// How far it has melted, from not at all (0) to all but gone (just
+    /// short of 1), if it is melting; and whether it is gone.
+    fn thawed(&self) -> (Option<f64>, bool) {
+        let Some(melts) = self.melts.filter(|_| self.parts() == PARTS) else {
+            return (None, false);
+        };
+        if self.fallen >= melts + MELTS {
+            (None, true)
+        } else if self.fallen >= melts {
+            (Some((self.fallen - melts) / MELTS), false)
         } else {
-            self.packed = (self.packed + weather.amount * wall).min(SCARF);
-            self.hat |= weather.storm == Some(Stage::Height) && self.packed >= HEAD;
-            if self.packed >= SCARF {
-                self.stands = between(STANDS);
-            }
+            (None, false)
         }
     }
 
     /// Where it is in its time.
     pub fn phase(&self) -> Phase {
-        if self.resting > 0.0 {
-            Phase::Resting
-        } else if self.ending {
-            Phase::Ending
-        } else if self.thawed > 0.0 {
-            Phase::Thawing
-        } else if self.stands > 0.0 {
-            Phase::Finished
-        } else if self.packed > 0.0 {
-            Phase::Building
-        } else {
-            Phase::Waiting
+        if self.plan.is_none() {
+            return Phase::Waiting;
+        }
+        match self.thawed() {
+            (_, true) => Phase::Gone,
+            (Some(_), _) => Phase::Thawing,
+            _ if self.parts() < PARTS => Phase::Building,
+            _ => Phase::Finished,
         }
     }
 
-    /// When it is next to change, if the weather holds, in seconds by the
-    /// clock on the wall (while the snow falls): what comes next, and how
-    /// long until then. Building, so much more is to fall as it falls now
-    /// (an ordinary fall being `amount` 1).
-    fn next(&self, amount: f64) -> Option<(&'static str, f64)> {
-        match self.phase() {
-            Phase::Waiting => None,
-            Phase::Resting => Some(("the next is begun", self.resting)),
-            Phase::Ending => Some(("gone", (1.0 - self.thawed) * ENDS)),
-            Phase::Thawing => Some(("gone", (1.0 - self.thawed) * MELTS)),
-            Phase::Finished => Some(("it melts", self.stands - self.stood)),
-            Phase::Building => {
-                let next = [MOUND, BALL, TWO, HEAD, COAL, CARROT, ARMS, SCARF]
-                    .into_iter()
-                    .find(|at| *at > self.packed)?;
-                Some(("the next part", (next - self.packed) / amount.max(0.01)))
-            }
-        }
-    }
-
-    /// What it wears, having come so far.
-    fn wears(&self) -> Wears {
-        Wears {
-            coal: self.packed >= COAL,
-            carrot: self.packed >= CARROT,
-            arms: self.packed >= ARMS,
-            scarf: self.packed >= SCARF,
-            hat: self.hat,
-        }
-    }
-
-    /// How it looks: nothing before the mound. One that had no head yet
-    /// melts back the way it came.
+    /// How it looks: nothing before the mound, nor once it has melted.
     pub fn look(&self) -> Option<Look> {
-        if self.packed < MOUND {
-            return None;
-        }
-        let built = [(HEAD, Form::Whole), (TWO, Form::Two), (BALL, Form::Ball)]
-            .into_iter()
-            .find(|(least, _)| self.packed >= *least)
-            .map_or(Form::Mound, |(_, form)| form);
-        let melting = [(HEAPS, 3), (TILTS, 2), (0.0, 1)]
-            .into_iter()
-            .find(|(least, _)| self.thawed > *least)
-            .map_or(0, |(_, stage)| stage);
-        let form = match (built, melting) {
-            (built, 0) => built,
-            (Form::Whole, 1) => Form::Slumped,
-            (Form::Whole, 2) => Form::Tilted,
-            (Form::Whole, _) => Form::Heap,
-            (Form::Two, 1) => Form::Ball,
-            _ => Form::Mound,
+        let parts = self.parts();
+        let form = match (parts, self.thawed()) {
+            (0, _) | (_, (_, true)) => return None,
+            (_, (Some(thawed), _)) if thawed >= HEAPS => Form::Heap,
+            (_, (Some(thawed), _)) if thawed >= TILTS => Form::Tilted,
+            (_, (Some(_), _)) => Form::Slumped,
+            (1, _) => Form::Mound,
+            (2, _) => Form::Ball,
+            (3, _) => Form::Two,
+            _ => Form::Whole,
         };
-        Some(Look {
-            form,
-            wears: self.wears(),
-        })
+        let given = parts.saturating_sub(4);
+        let wears = Wears {
+            coal: given >= 1,
+            carrot: given >= 2,
+            arms: given >= 3,
+            scarf: given >= 4,
+            hat: given >= 5,
+        };
+        Some(Look { form, wears })
     }
 
-    /// How it is, in a few words, for diagnostics: `amount` is how heavily
-    /// it snows now.
-    pub fn describe(&self, amount: f64) -> String {
-        let melting = if self.thawed > 0.0 {
-            format!(", {:.0}% melted", self.thawed * 100.0)
-        } else {
-            String::new()
+    /// When the next storm begins, by the clock on the wall from now (the
+    /// snow's clock goes as the wall's between storms).
+    fn next_storm(&self) -> Option<f64> {
+        let spell = self.plan.map_or(-1, |plan| plan.spell);
+        let next = Storm::of(self.seed, spell + 1)?;
+        Some(next.begins - self.fallen)
+    }
+
+    /// How it is, in a few words, for diagnostics: where it is in its
+    /// time, and what comes next and how long until then by the clock on
+    /// the wall (while the snow falls in a window that can be seen).
+    pub fn describe(&self) -> String {
+        let phase = self.phase();
+        let in_secs = |secs: f64| format!("{secs:.0}s");
+        let storm = || match self.next_storm() {
+            Some(secs) => format!("the next storm builds the next, in {:.1} min", secs / 60.0),
+            None => "no storm is to come".to_owned(),
         };
-        let stands = if self.stands > 0.0 {
-            format!(
-                ", stands {:.0} of {:.0} min",
-                self.stood / 60.0,
-                self.stands / 60.0
-            )
-        } else {
-            String::new()
+        let Some(plan) = self.plan else {
+            return format!("{}; {}", phase.name(), storm());
         };
-        let next = match self.next(amount) {
-            Some((what, wall)) => {
-                format!("; {what} in {:.1} min if the weather holds", wall / 60.0)
+        let wall = |to: f64| wall(&plan.storm, self.fallen, to);
+        let next = match phase {
+            Phase::Waiting | Phase::Gone => storm(),
+            Phase::Building => {
+                let part = self.parts();
+                format!(
+                    "{} in {}, finished in {}",
+                    NAMES[part],
+                    in_secs(wall(plan.parts[part])),
+                    in_secs(wall(plan.finished())),
+                )
             }
-            None => String::new(),
+            Phase::Finished => match (self.coming, self.melts) {
+                (Coming::Not, Some(melts)) => {
+                    format!(
+                        "it melts in {}, when the plow has been by",
+                        in_secs(wall(melts))
+                    )
+                }
+                (coming, _) => {
+                    let (how, more) = match coming {
+                        Coming::Crossing => ("crossing", crossing()),
+                        _ => ("waiting for its turn", 0.0),
+                    };
+                    format!(
+                        "the plow is {how}, and it melts once that has passed, in {} at the latest",
+                        in_secs(wall(plan.melts + HOLDS + more)),
+                    )
+                }
+            },
+            Phase::Thawing => {
+                let melts = self.melts.unwrap_or(plan.melts);
+                let thawed = (self.fallen - melts) / MELTS;
+                let gone = format!("gone in {}", in_secs(melts + MELTS - self.fallen));
+                let (form, at) = match thawed {
+                    _ if thawed < TILTS => ("its head tilts", TILTS),
+                    _ if thawed < HEAPS => ("it is a heap", HEAPS),
+                    _ => return format!("thawing; it is {gone}"),
+                };
+                let then = in_secs(melts + at * MELTS - self.fallen);
+                format!("{form} in {then}, {gone}")
+            }
         };
-        format!(
-            "{}{next}; {:.0} of {SCARF:.0} of snow in it{melting}{stands}; {:.2} lies (it melts under {THAWS_BELOW}, and is mended over {MENDS})",
-            self.phase().name(),
-            self.packed,
-            self.lying
-        )
-    }
-}
-
-/// The storm of the spell a moment is in, kept from one step of the sum
-/// to the next: it is asked for by every step, and changes with few.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Spell {
-    storm: Option<Storm>,
-    /// From when this is no longer the spell, and whether it ever was.
-    until: f64,
-    known: bool,
-}
-
-impl Spell {
-    fn weather(&mut self, seed: u64, at: f64) -> Weather {
-        if !self.known || at >= self.until {
-            let (spell, storm) = spell_of(seed, at);
-            let next = Storm::of(seed, spell + 1);
-            *self = Spell {
-                storm,
-                until: next.map_or(f64::INFINITY, |next| next.begins),
-                known: true,
-            };
+        match phase {
+            Phase::Building => format!("building; {next}; {} of {PARTS} parts", self.parts()),
+            _ => format!("{}; {next}", phase.name()),
         }
-        weather_of(wander(seed, at), self.storm, at)
     }
 }
 
-/// The snowman of a seed's weather, and how far the sum that gives it has
-/// got: it goes step by step from where the snow began, the same steps
-/// every time, so wherever it is carried on from it comes to the same.
+/// The snowman of a seed's weather, as the window has it: the plan of the
+/// storm it is of, worked out once a storm, and what the window has seen
+/// of a plow that was late.
 #[derive(Default)]
 pub struct Snowman {
-    /// Whose weather it is, and how many steps of it are summed.
-    of: Option<(u64, u64)>,
-    life: Life,
-    spell: Spell,
-    /// How many steps have been summed since the app began.
-    summed: u64,
+    /// Whose weather and which spell the plan is of, and the plan, if
+    /// the spell has a storm.
+    of: Option<(u64, i64)>,
+    plan: Option<Plan>,
+    hold: Hold,
+    /// Whether a plow was on its way, as the last frame saw.
+    coming: Coming,
+    /// How many plans have been worked out since the app began.
+    worked: u64,
 }
 
 impl Snowman {
-    /// The snowman when it has snowed as far as a clock says. It is the
-    /// same whenever it is asked for.
-    pub fn at(&mut self, clock: &Clock) -> Life {
-        self.when(clock.seed, clock.fallen)
-    }
-
-    /// The snowman of a seed when it has snowed so far.
-    pub fn when(&mut self, seed: u64, fallen: f64) -> Life {
-        // (In whole steps, as the drift is: it changes too slowly to
-        // need more. And never more than a year of them, so that a
-        // clock put absurdly far on is summed in a moment and not in an
-        // hour: past that it is as it was then.)
-        let steps = (fallen / drift::STEP).floor().clamp(0.0, FURTHEST) as u64;
-        let from = match self.of {
-            Some((of, done)) if of == seed && done <= steps => done,
-            _ => {
-                (self.life, self.spell) = Default::default();
-                0
-            }
-        };
-        for step in from..steps {
-            let at = (step as f64 + 0.5) * drift::STEP;
-            let weather = self.spell.weather(seed, at);
-            self.life.step(
-                weather,
-                drift::STEP,
-                chance(step as usize, seed.rotate_left(7) ^ 0x5a1d),
-            );
+    /// The snowman when it has snowed as far as a clock says, a plow being
+    /// on its way or not: what the window sees each frame.
+    pub fn at(&mut self, clock: &Clock, coming: Coming) -> Life {
+        let (seed, fallen) = (clock.seed, clock.fallen);
+        let spell = clock.spell(fallen);
+        if self.of != Some((seed, spell)) {
+            self.of = Some((seed, spell));
+            self.plan = Plan::of(seed, spell, clock.storm(spell));
+            self.worked += u64::from(self.plan.is_some());
         }
-        self.summed += steps - from;
-        self.of = Some((seed, steps));
-        self.life
+        let plan = self.plan;
+        let melts = plan.and_then(|plan| self.hold.heed(&plan, fallen, coming));
+        self.coming = coming;
+        Life {
+            seed,
+            fallen,
+            plan,
+            melts,
+            coming,
+        }
     }
 
-    /// How many steps have had to be summed.
-    pub fn summed(&self) -> u64 {
-        self.summed
+    /// The same, as the last frame left what it saw of the plow: for
+    /// diagnostics, which change nothing.
+    pub fn seen(&self, clock: &Clock) -> Life {
+        let (seed, fallen) = (clock.seed, clock.fallen);
+        let spell = clock.spell(fallen);
+        let plan = match self.of {
+            Some(of) if of == (seed, spell) => self.plan,
+            _ => Plan::of(seed, spell, clock.storm(spell)),
+        };
+        Life {
+            seed,
+            fallen,
+            plan,
+            melts: plan.and_then(|plan| self.hold.melts(&plan, fallen)),
+            coming: self.coming,
+        }
+    }
+
+    /// The snowman of a seed when it has snowed so far, by the weather
+    /// alone: every plow on time. It is the same whenever it is asked for.
+    pub fn when(seed: u64, fallen: f64) -> Life {
+        let (spell, storm) = spell_of(seed, fallen);
+        let plan = Plan::of(seed, spell, storm);
+        Life {
+            seed,
+            fallen,
+            plan,
+            melts: plan.map(|plan| plan.melts),
+            coming: Coming::Not,
+        }
+    }
+
+    /// How many storms' plans have had to be worked out.
+    pub fn worked(&self) -> u64 {
+        self.worked
     }
 
     /// The next moment from `from` on (in seconds of fall) that the
-    /// snowman of a seed is in a phase, if it is within two days of snow:
-    /// to show it, or to test it.
+    /// snowman of a seed is in a phase, by the weather alone, if it is
+    /// within two days of snow: to show it, or to test it. Building, it
+    /// is the moment the mound is there.
     pub fn next(seed: u64, from: f64, phase: Phase) -> Option<f64> {
-        let mut snowman = Snowman::default();
-        let first = (from.max(0.0) / drift::STEP).ceil();
-        (0..48 * 900)
-            .map(|step| (first + f64::from(step)) * drift::STEP)
-            .find(|at| snowman.when(seed, *at).phase() == phase)
+        let from = if from.is_nan() { 0.0 } else { from.max(0.0) };
+        let now = Snowman::when(seed, from);
+        if now.phase() == phase {
+            // (In a storm's first moments it is building, and nothing of
+            // it is there yet: the mound is.)
+            return Some(match (phase, now.plan) {
+                (Phase::Building, Some(plan)) => from.max(plan.parts[0]),
+                _ => from,
+            });
+        }
+        let first = spell_of(seed, from).0.max(0);
+        (first..first + 200)
+            .filter_map(|spell| Plan::of(seed, spell, Storm::of(seed, spell)))
+            .take_while(|plan| plan.storm.begins < from + 2.0 * 86_400.0)
+            .flat_map(|plan| {
+                [
+                    plan.parts[0],
+                    plan.finished(),
+                    plan.melts,
+                    plan.melts + MELTS,
+                ]
+            })
+            .filter(|at| *at >= from)
+            .find(|at| Snowman::when(seed, *at).phase() == phase)
     }
 }
 
