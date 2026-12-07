@@ -4,6 +4,15 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.2 (2026-12-06)
+  - New: themes of your own, from 0.12.1, which was not published on its own (see there).
+  - Changed: a quick double click on a session's close button closes it; the second press no longer has to wait half a second. A flurry of clicks still closes only one session.
+  - Changed, in the winter theme: a storm looks like one: denser, the flakes bigger near you and smaller far off, driven sideways by the wind in gusts, and in the strongest gusts a faint white veil rising from the bottom for a moment. It costs less than the old storm did, and ordinary snow less than before too.
+  - Changed, in the winter theme: the snowman is big and properly round, about three times as tall, standing in the bottom right corner in front of the window's corner. It is built in half an hour or so, stands for three quarters of an hour to an hour and a half, melts over ten minutes, and the next begins an hour or two later; it still melts sooner when the snow eases.
+  - Changed, in the winter theme: a present lying in wait glows faintly and now and then gives a little wiggle, with a sparkle by its bow, so that it is not missed. Not while you type in that session.
+  - Changed, in the winter theme: the "flying disc" a present can hold is called the Frisbee.
+  - Changed, in the winter theme: where the snowball has rolled through a storm's bank, the snow fills its track again in a few minutes.
+
 0.12.1 (2026-12-06)
   - New: themes of your own. In the settings' list of terminal themes, Cmd+E on any theme (or the ✎ at the end of its row) opens an editor that starts from that theme's colours: all 22 of them, each with its hex code, every change showing on your sessions at once. Type a hex code, nudge a colour's hue, lightness and vividness with the arrows and [ ] { }, or press Enter for the macOS colour panel. Cmd+S saves it under the name you give it and makes it the theme in use. Your own themes come first in the list, marked "yours", and can be edited again, copied (Cmd+D) and deleted. They may be light. (This version was not published on its own: it first comes with 0.12.2.)
 
