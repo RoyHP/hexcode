@@ -2214,6 +2214,7 @@ impl Launcher {
             y: (c.rows.len() - 1) as u16,
             shape: CursorShape::Bar,
             color: ACCENT,
+            text: None,
         })
     }
 
@@ -3289,6 +3290,7 @@ impl Launcher {
                             y: (c.rows.len() - 1) as u16,
                             shape: CursorShape::Bar,
                             color: ACCENT,
+                            text: None,
                         });
                     }
                     x += 3;

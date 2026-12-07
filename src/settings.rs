@@ -20,6 +20,7 @@ use crate::{
 };
 
 mod achievements;
+mod themes;
 
 use achievements::Page;
 pub use achievements::{
@@ -33,6 +34,10 @@ const SHOWN: usize = 8;
 /// A click this soon after the one that asked for a removal is the second
 /// half of a double click, not an answer.
 const CONFIRM_AFTER: Duration = Duration::from_millis(500);
+/// A click this soon after the page of themes opened or closed is the
+/// second half of the double click that did it: it lands on a page that
+/// was not there when it began, and is not taken as one on that page.
+const TURN_GUARD: Duration = Duration::from_millis(450);
 
 const BG: [u8; 3] = [0x1b, 0x1e, 0x25];
 const FG: [u8; 3] = [0xe6, 0xe8, 0xec];
@@ -165,6 +170,12 @@ enum Item {
     Page(Page),
     /// A gift's place on the page of things had.
     Gift(usize),
+    /// The terminals' theme: it opens the page of them.
+    Theme,
+    /// A theme on that page (by its place in `theme::all()`), to keep it.
+    ThemeRow(usize),
+    /// Back from that page to the settings.
+    ThemesBack,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -222,6 +233,10 @@ pub struct Settings {
     /// Whether the keys moved the focus since the pointer last moved: then
     /// what is shown larger is where the focus is, not the pointer.
     keyed: bool,
+    /// The page of themes, while it is open in place of the settings.
+    themes: Option<themes::ThemePicker>,
+    /// When that page last opened or closed (see `TURN_GUARD`).
+    turned: Option<Instant>,
 }
 
 /// Text on one line: a prompt may hold several.
@@ -384,6 +399,8 @@ impl Settings {
             pose: (0, false),
             page: Page::Settings,
             keyed: false,
+            themes: None,
+            turned: None,
         }
     }
 
@@ -394,7 +411,8 @@ impl Settings {
         let since = *self.shown.get_or_insert(now);
         let (frame, left) = pet::shown_off(now.saturating_duration_since(since));
         // (Not shown on the other page, they ask nothing of it.)
-        let changed = self.pose != (frame, hat) && self.page == Page::Settings;
+        let changed =
+            self.pose != (frame, hat) && self.page == Page::Settings && self.themes.is_none();
         self.pose = (frame, hat);
         (changed, now + left)
     }
@@ -432,6 +450,12 @@ impl Settings {
             | Change::Shepherd(_)
             | Change::Opened { .. }
             | Change::Plan { .. } => {
+                self.settle();
+                return;
+            }
+            // A theme kept: back to the settings, at its row.
+            Change::Theme(_) => {
+                self.close_themes();
                 self.settle();
                 return;
             }
@@ -548,6 +572,10 @@ impl Settings {
     }
 
     pub fn text(&mut self, text: &str) {
+        if self.themes.is_some() {
+            self.themes_text(text);
+            return;
+        }
         let clean: String = text
             .chars()
             .map(|c| if c.is_control() { ' ' } else { c })
@@ -784,6 +812,15 @@ impl Settings {
                 self.focus = item;
                 Action::None
             }
+            Item::Theme => {
+                self.open_themes();
+                Action::None
+            }
+            Item::ThemeRow(index) => self.keep_theme(index),
+            Item::ThemesBack => {
+                self.close_themes();
+                Action::None
+            }
         }
     }
 
@@ -814,6 +851,7 @@ impl Settings {
             order.push(Item::Add(section));
         }
         order.extend([
+            Item::Theme,
             Item::BillingGuard,
             Item::Notify,
             Item::RemoteClipboard,
@@ -898,6 +936,9 @@ impl Settings {
     }
 
     fn pressed(&mut self, input: &KeyInput) -> Action {
+        if self.themes.is_some() {
+            return self.themes_key(input);
+        }
         let ctrl = input.mods.contains(Mods::CTRL);
         let in_field = self.in_field();
         let answers = matches!(input.key, Key::Enter | Key::NumpadEnter)
@@ -962,6 +1003,9 @@ impl Settings {
     }
 
     pub fn click(&mut self, col: u16, row: u16) -> Action {
+        if self.turned.is_some_and(|at| at.elapsed() < TURN_GUARD) {
+            return Action::None;
+        }
         let action = match self.item_at(col, row) {
             // The second click of a double click is not an answer to what
             // the first one asked.
@@ -1143,6 +1187,7 @@ impl Settings {
             y: (c.rows.len() - 1) as u16,
             shape: CursorShape::Bar,
             color: ACCENT,
+            text: None,
         })
     }
 
@@ -1207,6 +1252,9 @@ impl Settings {
         let mut cursor = None;
         let right = COLS - 2;
 
+        if self.themes.is_some() {
+            return self.themes_page();
+        }
         if self.page == Page::Achievements {
             return (self.achievements(), None);
         }
@@ -1357,6 +1405,8 @@ impl Settings {
             DIM,
             cell_flags::ITALIC,
         );
+        c.row();
+        self.theme_row_of_settings(&mut c, right);
         c.row();
         let open = self.form.is_none();
         let switches = [

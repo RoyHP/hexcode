@@ -688,6 +688,7 @@ impl Browser {
             y: rows.len() as u16,
             shape: CursorShape::Bar,
             color: ACCENT,
+            text: None,
         });
         hits.push(Hit {
             row: rows.len() as u16,

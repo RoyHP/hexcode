@@ -1,0 +1,353 @@
+# HexCode's built-in terminal themes. Made by scripts/themes.py: do not edit.
+# From https://github.com/mbadolato/iTerm2-Color-Schemes at commit efd3818af3baaee8c9faa8e867abfeea2e6a445c,
+# as given: the copy it was made from was not a git checkout, so this was
+# not checked.
+# its ghostty/ folder: dark themes whose licence was confirmed at their source
+# (see THIRD-PARTY-NOTICES.md).
+# A line: the name, a tab, then 22 colours as hex, space apart: background,
+# foreground, palette 0-15, cursor, cursor text, selection background and
+# selection foreground; "-" for one the theme does not give.
+0x96f	262427 fcfcfa 262427 ff666d b3e03a ffc739 00cde8 a392e8 9deaf6 fcfcfa 545452 ff7e83 bee55e ffd05e 1bd5eb b0a3eb acedf8 fcfcfa fcfcfa 000000 fcfcfa 262427
+1K Confetti	13131d eae7f0 282735 f28e99 91d4a0 f2d66d 8daffc dd9bed 68d4d0 ccc8dc 9390aa ffb2b7 b4f0bb ffeb9e b9ceff f2c0fa 9af0e4 fff5fc f2d66d 13131d 483458 fff5fc
+Agent Smith	202b22 dedcd3 929b9c d89991 a8cb99 d1cc91 a0b9c4 bca9ba 93c7b1 c5c9c0 acb3b4 e1b1ab bdd7b1 dcd8ab b7cad2 ccbecb add4c4 d3d6cf a8cb99 202b22 464e45 dedcd3
+Ainu Kaparamip (Dark)	141a2d b0b4c0 545b74 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 9aa0b6 959bb0 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 b0b4c0 ee705e 141a2d 2e3a5e b0b4c0
+Aizome Kachi (Dark)	0b1421 a3bed6 445160 e66e68 73bb83 dcba5c 73a9e1 cc8bc5 60bfc4 788fa7 7d8fa2 e66e68 73bb83 dcba5c 73a9e1 cc8bc5 60bfc4 a3bed6 e9f2f7 0b1421 1f344e a3bed6
+All-Nighter	1e1c24 cbc7bd 302d38 cc9293 a2b693 c8ad82 9daaca b6a0c5 94b8b2 bab8b2 918a9a e0acab b9caa9 ddc49b b6c1df ccb8d8 afcfc8 e4dfd3 94b8b2 1e1c24 46404f e4dfd3
+AlxPro Dark	000000 ededed 1f1f1f ff6166 62c073 f2a20d 52a8ff bf7af0 0bc6b4 d4d4d4 8f8f8f ff8a8e 8bd99a ffc53d 8cc8ff d6a6f7 4edbcb ffffff ffffff 000000 19334d ededed
+Analog Heartbeat	211f1c e6ddcb 302c27 c96f64 94b26a d9ac63 839eb2 b28da1 7eafa5 d6cbb8 62594d e57b73 b7d36b f2c87b a8c4d6 d0a9bd a1d4c5 fff0d6 f2b35d 211f1c 454034 6e6b68
+Analog Heartbeat: Phosphor	101c14 c5e6ac 263128 a96757 79b95d b8a35b 7b9c86 a28b78 73a79b bfcdb2 536454 d88c73 9ce878 e9ba69 a0c4ab c5ac92 95d1bb e7f4d5 f0bb6d 101c14 344637 69756d
+Andromeda	262a33 e5e5e5 000000 cd3131 05bc79 e5e512 2472c8 bc3fbc 0fa8cd e5e5e5 666666 cd3131 05bc79 e5e512 2472c8 bc3fbc 0fa8cd e5e5e5 f8f8f0 b5b5a8 5a5c62 ece7e7
+Apoc	252b1b dedcd3 151b1b d59b88 a5c18a d7bf80 a0bac9 bea4c0 8fc4ad c5c9c0 909393 dfb3a5 bbd0a6 e1ce9e b7cbd6 cebacf aad2c1 d3d6cf a5c18a 252b1b 4a4e40 dedcd3
+Atelier Sulphurpool	202746 979db4 202746 c94922 ac9739 c08b30 3d8fd1 6679cc 22a2c9 979db4 6b7394 c76b29 4f587c 5e6687 898ea4 dfe2f1 9c637a f5f7ff 979db4 202746 5e6687 979db4
+Atom Ant	a52b31 fff3d9 1f2027 f8c6c9 bede8b f3ce7f bed4f7 ecc7ef a1ded3 ded3c6 d2d2d4 fad5d8 d0e7aa f6dba2 d0e0f9 f1d6f3 bae7df e7dfd5 ecc7ef a52b31 f3ce7f a52b31
+Atom One Dark	21252b abb2bf 21252b e06c75 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf 767676 e06c75 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf 528bff 21252b 323844 abb2bf
+Aura	15141b edecee 110f18 ff6767 61ffca ffca85 a277ff a277ff 61ffca edecee 4d4d4d ffca85 a277ff ffca85 a277ff a277ff 61ffca edecee a277ff edecee a277ff edecee
+Aurora Pause	24334f dedcd3 a4acad d7a19d b2c8ae dcc58f a4c5e1 c5b2dc a3d0ca c5c9c0 bac0c1 e1b8b5 c4d5c1 e4d3aa bad3e8 d3c4e4 b9dbd7 d3d6cf dcc58f 24334f 495569 dedcd3
+Autumn Quilt	352a45 f8ead5 b2a699 d79e8b 9cd380 d0b779 90a9d8 d17cbc 7fd2be dcd4c7 c9c1b8 e3bbae bae0a6 decda1 b1c3e4 dfa3d0 a5e0d2 e7e1d8 d0b779 352a45 90a9d8 352a45
+Ayu Mirage	1f2430 cccac2 171b24 ed8274 87d96c facc6e 6dcbfa dabafa 90e1c6 c7c7c7 686868 f28779 d5ff80 ffd173 73d0ff dfbfff 95e6cb ffffff ffcc66 1f2430 409fff 1f2430
+Banana Buggies	245b70 fff3d9 1f2027 f7bec1 b9db82 f3cc7b b5cef6 e9bfec 94d9cc ded3c6 cccccd f9d0d2 cce5a4 f6da9f c9dbf8 efd0f1 b1e3da e7dfd5 e9bfec 245b70 f3cc7b 245b70
+Banana Vac	164979 fff3d9 1f2027 f4a2a7 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 b8b8ba f7bbbf cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 164979 f3cc7b 164979
+Barbenheimer Bunker	14140b f2c0d7 14140b f672ac a0e0c0 f0e0b0 a0c0f0 d4a8f9 a0e0d0 e0e0e0 af9f94 f672ac a0e0c0 f0e0b0 a0c0f0 d4a8f9 a0e0d0 e0e0e0 f672ac 14140b f2c0d7 14140b
+Barbenheimer Nuclear Sunrise	0f0f0a ffffff 0f0f0a ff69b4 80c0a0 c0c080 80a0c0 c080c0 80c0c0 d0d0d0 eeeeee ff69b4 80c0a0 c0c080 80a0c0 c080c0 80c0c0 e0e0e0 ff69b4 0f0f0a ffffff 0f0f0a
+Bauhaus Dark	2b2119 f2f2f2 574d43 ff3e42 79932d b18201 6689cf c661cf 099997 9a9a9a 9a9a9a ff8d84 9cb855 dea301 88adf6 ed86f6 38bfbc f2f2f2 f60529 2b2119 2e354a f2f2f2
+Bengal Baluchari (Dark)	2a1220 f2e8e0 695262 ff6b5e a6d17e f2c94c 7ea6ff e58ad0 5ccfbe b8aeb2 9d8d98 ff6b5e a6d17e f2c94c 7ea6ff e58ad0 5ccfbe f2e8e0 ff9a3c 2a1220 4a2a42 f2e8e0
+Black Friday	090b0d f8ead5 a79a8a d5868d 86c964 c9b064 7a9ed1 d27fcb 64c9b0 dcd4c7 c1b8ad e2aaaf aad993 d9c893 a2bbdf e0a5db 93d9c8 e7e1d8 c9b064 090b0d 7a9ed1 090b0d
+Black Metal	000000 c1c1c1 000000 486e6f dd9999 a06666 888888 999999 aaaaaa c1c1c1 404040 486e6f dd9999 a06666 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Bathory)	000000 c1c1c1 000000 5f8787 fbcb97 e78a53 888888 999999 aaaaaa c1c1c1 404040 5f8787 fbcb97 e78a53 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Burzum)	000000 c1c1c1 000000 5f8787 ddeecc 99bbaa 888888 999999 aaaaaa c1c1c1 404040 5f8787 ddeecc 99bbaa 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Dark Funeral)	000000 c1c1c1 000000 5f8787 d0dfee 5f81a5 888888 999999 aaaaaa c1c1c1 404040 5f8787 d0dfee 5f81a5 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Gorgoroth)	000000 c1c1c1 000000 5f8787 9b8d7f 8c7f70 888888 999999 aaaaaa c1c1c1 404040 5f8787 9b8d7f 8c7f70 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Immortal)	000000 c1c1c1 000000 5f8787 7799bb 556677 888888 999999 aaaaaa c1c1c1 404040 5f8787 7799bb 556677 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Khold)	000000 c1c1c1 000000 5f8787 eceee3 974b46 888888 999999 aaaaaa c1c1c1 404040 5f8787 eceee3 974b46 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Marduk)	000000 c1c1c1 000000 5f8787 a5aaa7 626b67 888888 999999 aaaaaa c1c1c1 404040 5f8787 a5aaa7 626b67 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Mayhem)	000000 c1c1c1 000000 5f8787 f3ecd4 eecc6c 888888 999999 aaaaaa c1c1c1 404040 5f8787 f3ecd4 eecc6c 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Nile)	000000 c1c1c1 000000 5f8787 aa9988 777755 888888 999999 aaaaaa c1c1c1 404040 5f8787 aa9988 777755 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Black Metal (Venom)	000000 c1c1c1 000000 5f8787 f8f7f2 79241f 888888 999999 aaaaaa c1c1c1 404040 5f8787 f8f7f2 79241f 888888 999999 aaaaaa c1c1c1 c1c1c1 8e8e8e c1c1c1 000000
+Blade Runner	141a28 e8eef5 3b4658 f2245c 34ba9a f0b040 3878d0 ff2870 20c8d0 e8eef5 606d80 ff6488 72e7cc f8d080 80a8d0 ff88b4 8ce6f5 ffffff ff2870 141a28 1858a8 e8eef5
+Blue Dolphin	006984 c5f2ff 292d3e ff8288 b4e88d f4d69f 82aaff e9c1ff 89ebff d0d0d0 9094a4 ff8b92 ddffa7 ffe585 9cc4ff ddb0f6 a3f7ff ffffff ffcc00 292d3e 2baeca eceff1
+Blue Hour Desk	344858 e2e1d9 b0b7b8 e0a8a8 b4cba0 e2c892 aac7e5 cbb4dc 9dcec8 c5c9c0 c3c8c9 e7bdbd c6d7b7 e9d5ac bed4eb d7c6e4 b5dad5 d3d6cf e2c892 344858 576772 e2e1d9
+Blue Pill	062b69 dedcd3 afb6b7 f1a1ab afd1b0 e4d18c 8dc5f6 cab1e6 98d7d9 c5c9c0 c2c8c8 f4b8bf c2dcc3 eadca8 a8d3f8 d7c4ec b1e1e2 d3d6cf afd1b0 062b69 314e7e dedcd3
+Blue Ribbon Turkey	172c46 f8ead5 afa396 d99e80 abd571 d5b371 779ed6 d571bc 62d0b5 dcd4c7 c7bfb6 e4bba6 c4e29c e2ca9c a0bbe2 e29cd0 91decb e7e1d8 d5b371 172c46 779ed6 172c46
+Bobby B	202d38 dedcd3 929b9c d3a09b afbea3 d8bf8c a7bed3 c0adc8 9cc4be c5c9c0 acb3b4 deb7b3 c2ceb9 e1cea8 bccede cfc1d5 b4d2ce d3d6cf d8bf8c 202d38 465057 dedcd3
+CGA	000000 aaaaaa 000000 aa0000 00aa00 aa5500 0d0db7 aa00aa 00aaaa aaaaaa 555555 ff5555 55ff55 ffff55 5555ff ff55ff 55ffff ffffff b8b8b8 ffffff c1deff 000000
+Calamity	2f2833 d5ced9 2f2833 fc644d a5f69c e9d7a5 3b79c7 f92672 74d3de d5ced9 7e6c88 fc644d a5f69c e9d7a5 3b79c7 f92672 74d3de ffffff d5ced9 2f2833 7e6c88 d5ced9
+Campfire	0b0000 efeadd 24160e e49376 b6c292 edb96a 9eb4d0 c7b1b2 a8c9c7 d8c9ae 7e7671 ebb09b cad2af f2cc92 b8c8dd d6c6c7 bfd8d6 e3d8c4 edb96a 0b0000 392f2c efeadd
+Candle in the Window	21243b dedcd3 151b1b dda19a b7cca4 f0d08a a8c7ef c5b3df a2d4da c5c9c0 8c8f8f e5b8b2 c8d8ba f4dba6 bdd4f3 d3c5e7 b8dee3 d3d6cf f0d08a 21243b 474959 dedcd3
+Candlelit Table	251522 f8ead5 b1a597 e39096 9bd558 d5ab58 7caade e28ac4 58d5b6 dcd4c7 c8c0b6 ebb1b6 b9e28a e2c48a a3c4e8 ebadd6 8ae2cc e7e1d8 d5ab58 251522 7caade 251522
+Carbonfox	161616 f2f4f8 282828 ee5396 25be6a 08bdba 78a9ff be95ff 33b1ff dfdfe0 484848 f16da6 46c880 2dc7c4 8cb6ff c8a5ff 52bdff e4e4e5 f2f4f8 161616 2a2a2a f2f4f8
+Catppuccin Frappe	303446 c6d0f5 51576d e78284 a6d189 e5c890 8caaee f4b8e4 81c8be b5bfe2 626880 eda0a2 b9dba2 ecd7ae adc2f3 f38ed8 98d2ca a5adce f2d5cf 303446 f2d5cf 303446
+Catppuccin Macchiato	24273a cad3f5 494d64 ed8796 a6da95 eed49f 8aadf4 f5bde6 8bd5ca b8c0e0 5b6078 f2a7b2 bde3b0 f4e3c1 adc5f7 f493da a5ded6 a5adcb f4dbd6 24273a f4dbd6 24273a
+Catppuccin Mocha	1e1e2e cdd6f4 45475a f38ba8 a6e3a1 f9e2af 89b4fa f5c2e7 94e2d5 bac2de 585b70 f7aec2 c2ecbf fcd682 aeccfc f398da b1eae1 a6adc8 f5e0dc 1e1e2e f5e0dc 1e1e2e
+Challenger Deep	1e1c31 cbe1e7 141228 ff5458 62d196 ffb378 65b2ff 906cff 63f2f1 a6b3cc 565575 ff8080 95ffa4 ffe9aa 91ddff c991e1 aaffe4 cbe3e7 fbfcfc ff271d cbe1e7 1e1c31
+Cider Press	3c2b16 f8ead5 a69889 d88765 a1d558 d5a758 90b2e3 dc74b9 7edfbe dcd4c7 c1b7ac e4ab93 bde28a e2c18a b1c9eb e79ece a5e9d2 e7e1d8 d5a758 3c2b16 90b2e3 3c2b16
+Citruszest	121212 bfbfbf 404040 ff5454 00cc7a ffd400 00bfff ff90fe 48d1cc bfbfbf 808080 ff1a75 1affa3 ffff00 33cfff ffb2fe 00fff2 f9f9f9 666666 f9f9f9 ff8c00 f4f4f4
+Clearsight	11151b dae0e7 262c33 ff8a75 75ddb9 ffc77c 7cc5ff ac93ff 4bb6b2 a3acb6 727c86 ffaa9a 89f1cc ffe1ba a6d7ff bdacff 60c9c5 dae0e7 5aa3ec 11151b 24364c dae0e7
+Clearsight Soft	1c2025 ced3d9 2f3339 f38163 97d6a5 f0c495 70c6f6 ae96ff 70b5b5 9ea6ae 79818a ff9a7f aaeab8 ffd9b1 95d8ff bfafff 83c8c8 ced3d9 6da3da 1c2025 2f3d4e ced3d9
+Coal in the Console	18191b dedcd3 9fa7a8 e89194 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 b6bcbd eeabae bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 18191b 404040 dedcd3
+Cobalt Next	162c35 d7deea 000000 ff527b 8cc98f ffc64c 409dd4 cba3c7 37b5b4 d7deea 62747f e47e8b baddbb ffdc91 7ac0eb f3ccef 84e4e3 ffffff ffc64c 8a919d 4c5b67 ffffff
+Cobalt Next Dark	0b1c24 d7deea 262f37 f94967 8cc98f ffc64c 409dd4 cba3c7 37b5b4 d7deea 62747f e47e8b baddbb ffdc91 7ac0eb f3ccef 84e4e3 ffffff ffc64c 999999 37b5b4 ffffff
+Cobalt Next Minimal	0b1c24 d7deea 323d47 ff657a 8cc98f ffc64c 409dd4 cba3c7 37b5b4 d7deea 62747f e47e8b baddbb ffdc91 7ac0eb f3ccef 84e4e3 ffffff 37b5b4 ffffff 37b5b4 ffffff
+Comma Club	101b30 ece4d2 202d43 df9692 86c5a3 e6c58b 9cb5df c3a3cf 8ecac6 cecbbf 8b97ac f4b4aa abe0bb f9deaa bfd3f5 dec0e6 b6e8dd fff6e5 e6c58b 101b30 354764 fff6e5
+Confetti Countdown	352546 dedcd3 9ba3a4 f1a0ae b9d19c efd28a a4bff0 d8aced 9ddcd7 c5c9c0 b3b9ba f4b7c1 cadcb4 f3dda6 bacef4 e1c0f1 b5e4e1 d3d6cf efd28a 352546 574a62 dedcd3
+Cornucopia	281809 f8ead5 b1a698 dc9688 96cf5e cfaf5e 8ba9dd dc8bdc 5ecfa9 dcd4c7 c8c1b7 e7b6ac b6dd8e ddc78e aec3e7 e7aee7 8eddc3 e7e1d8 cfaf5e 281809 8ba9dd 281809
+Cranberry Sauce	50112f f8ead5 632b46 d17a88 8ec964 c99f64 7493cf cf74b8 64c9b0 dcd4c7 aa8b9a dfa2ac b0d993 d9bc93 9eb3dd dd9ecd 93d9c8 e7e1d8 c99f64 50112f 7493cf 50112f
+Cypher	3b1c1f dedcd3 151b1b eb9789 b2ca8b dec08a 9bbacc caa0b2 8bc5b0 c5c9c0 8c8f8f f0b0a5 c4d7a7 e6cfa6 b3cbd8 d7b7c4 a7d3c3 d3d6cf b2ca8b 3b1c1f 5c4243 dedcd3
+Danger Island	183e32 fff3d9 1f2027 f39ba1 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 a2a3a6 f6b6ba cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 183e32 f3cc7b 183e32
+Danqing Ink (Dark)	1b1d1b dcd6c8 575c57 f0643f a3b47e e9b949 4fb3c9 cfa3c0 7fc4b6 a8a699 91958b f0643f a3b47e e9b949 4fb3c9 cfa3c0 7fc4b6 dcd6c8 f0643f 1b1d1b 2e3f45 dcd6c8
+Dark Modern	1f1f1f cccccc 000000 cd3131 0dbc79 e5e510 2472c8 bc3fbc 11a8cd e5e5e5 666666 f14c4c 23d18b f5f543 3b8eea d670d6 29b8db e5e5e5 ffffff 000000 3a3d41 e0e0e0
+Dark+	1e1e1e cccccc 000000 cd3131 0dbc79 e5e510 2472c8 bc3fbc 11a8cd e5e5e5 666666 f14c4c 23d18b f5f543 3b8eea d670d6 29b8db e5e5e5 ffffff 000000 3a3d41 e0e0e0
+Deep In Purple	241650 ebdff0 392968 ef819b a9cb8d e6ba6f a5a5f4 d88de4 88ccc5 d1badb a295c6 ffa8b9 c6e4aa ffdb91 c6c1ff f3b0f6 abe7df fff4ec 88ccc5 241650 514080 fff4ec
+Deep Orchard	14271d dedcd3 aab1b1 dea28f b5cfa2 e0c48d a5bed3 c8abc5 a0cdc0 c5c9c0 bec4c4 e6b8aa c7dbb8 e7d2a8 bbcede d5bfd3 b7d9cf d3d6cf e0c48d 14271d 3c4b41 dedcd3
+Dimidium	141414 bab7b6 000000 cf494c 60b442 db9c11 0575d8 af5ed2 1db6bb bab7b6 817e7e ff643b 37e57b fccd1a 688dfd ed6fe9 32e0fb dee3e4 37e57b 141414 8db8e5 141414
+Disco Diff	253b45 dedcd3 9da5a6 f1a0ae b9d19c efd28a a4bff0 d8aced 9ddcd7 c5c9c0 b5bbbb f4b7c1 cadcb4 f3dda6 bacef4 e1c0f1 b5e4e1 d3d6cf efd28a 253b45 4a5b61 dedcd3
+Dogbody	13251c efeadd 101b15 d58b7c 9cb58c dbb573 8ca7b0 b09aab 8cb6a2 c8c5ad 868c88 e0aa9f b7c9ab e5c999 abbfc5 c5b5c2 abcabb d7d5c3 dbb573 13251c 3f4c43 efeadd
+Don't Panic	0d1930 d2e7c7 23314b f18d87 add867 eacb64 83adf0 df95ce 72ccc0 becfc6 8293ab ffb1a1 cdf68c ffe598 b0ccff f6b8e5 a0eadb f1f5db 72ccc0 0d1930 34506a f1f5db
+Doom One	282c34 bbc2cf 000000 ff6c6b 98be65 ecbe7b a9a1e1 c678dd 51afef bbc2cf 595959 ff6655 99bb66 ecbe7b a9a1e1 c678dd 51afef bfbfbf 51afef 1b1b1b 42444b bbc2cf
+Doom Peacock	2b2a27 ede0ce 1c1f24 cb4b16 26a6a6 bcd42a 2a6cc6 a9a1e1 5699af ede0ce 51504d ff5d38 98be65 e6f972 51afef c678dd 46d9ff dfdfdf 9c9c9d 36312b a60033 ffffff
+Dot Gov	262c35 ebebeb 191919 bf091d 3d9751 f6bb34 17b2e0 7830b0 8bd2ed ffffff 595959 bf091d 3d9751 f6bb34 17b2e0 7830b0 8bd2ed ffffff d9002f ffffff 1a4080 ffffff
+Dozer	29303a dedcd3 929b9c dfa39c adc4a5 d4bd8b a2bfe0 c6accf 95c6c8 c5c9c0 acb3b4 e7b9b4 c1d2bb decda7 b8cee7 d4c0db aed4d5 d3d6cf adc4a5 29303a 4d5259 dedcd3
+Dreidel Spin	29487b dedcd3 d5d8d9 efd3cf d8e3cd f7e4bd b0ccf1 d3c6e7 b5dde1 d8dbd5 dfe1e2 f3dedb e1ead9 f9eacd c3d8f4 ded4ed c7e5e8 e1e4df f7e4bd 29487b 4d668d dedcd3
+Duckbones	0e101a ebefc0 0e101a e03600 5dcd97 e39500 00a3cb 795ccc 00a3cb ebefc0 444860 ff4821 58db9e f6a100 00b4e0 b3a1e6 00b4e0 b3b692 edf2c2 0e101a 37382d ebefc0
+Duotone Dark	1f1d27 b7a1ff 1f1d27 d9393e 2dcd73 d9b76e ffc284 de8d40 2488ff b7a1ff 4e4a60 d9393e 2dcd73 d9b76e ffc284 de8d40 2488ff eae5ff ff9839 1f1d27 353147 b7a2ff
+Duskfox	232136 e0def4 393552 eb6f92 a3be8c f6c177 569fba c4a7e7 9ccfd8 e0def4 544d8a f083a2 b1d196 f9cb8c 65b1cd ccb1ed a6dae3 e2e0f7 e0def4 232136 433c59 e0def4
+Duskwater	1d393e dedcd3 9ba3a4 dca593 b7ca9f e0c393 a6bcd9 caafd0 99cec4 c5c9c0 b3b9ba e4bbad c8d7b6 e7d1ad bbcce2 d7c2db b1dad2 d3d6cf e0c393 1d393e 445a5c dedcd3
+Edo Cha (Dark)	191410 c2bdb5 57514c e66e68 7aba7c dcba5c 73abda c88ec3 6cbec2 97918a 938d86 e66e68 7aba7c dcba5c 73abda c88ec3 6cbec2 c2bdb5 e8605b 191410 2a3741 c2bdb5
+Eight Bright Nights	152b56 dedcd3 b5bcbc e2aea7 b7cca4 f0d08a a8c7ef c5b3df a2d4da c5c9c0 c7cccc e9c1bc c8d8ba f4dba6 bdd4f3 d3c5e7 b8dee3 d3d6cf f0d08a 152b56 3d4e6f dedcd3
+Electron Highlighter	23283d a5b6d4 15161f ff6c8d 00ffc3 ffebb1 77abff daa4f4 00e5ff 7187b7 4b5b8c ff6c8d 00ffc3 ffebb1 77abff daa4f4 00e5ff c3cde2 a5b6d4 171b29 293257 a5b6d4
+Embark	1e1c31 eeffff 1e1c31 f0719b a1efd3 ffe9aa 57c7ff c792ea 87dfeb f8f8f2 585273 f02e6e 2ce592 ffb378 1da0e2 a742ea 63f2f1 a6b3cc a1efd3 1e1c31 fbfcfc 1e1c31
+Everblush	141b1e dadada 232a2d e57474 8ccf7e e5c76b 67b0e8 c47fd5 6cbfbf b3b9b8 464e50 ef7e7e 96d988 f4d67a 71baf2 ce89df 67cbe7 bdc3c2 dadada 141b1e - -
+Everforest Dark Hard	1e2326 d3c6aa 7a8478 e67e80 a7c080 dbbc7f 7fbbb3 d699b6 83c092 f2efdf a6b0a0 f85552 8da101 dfa000 3a94c5 df69ba 35a77c fffbef e69875 4c3743 4c3743 d3c6aa
+Evergreen Escape	234d3c dedcd3 b0b7b8 eca2a4 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 c3c8c9 f1b8ba bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 234d3c 486a5a dedcd3
+Festival of Bytes	315c78 dedcd3 cdd1d2 ebc9c5 c5d6b5 f0d08a bad3f2 d8cbe9 acd9de ced2ca d9dcdd f0d6d3 d3e0c7 f4dba6 cbdef5 e1d7ee c0e2e6 daddd7 f0d08a 315c78 54768a dedcd3
+Fireside Feast	2d1210 f8ead5 b1a597 d69888 9fc964 c9a464 81aad3 d890c0 64c9b0 dcd4c7 c8c0b6 e2b7ac bcd993 d9bf93 a7c4e0 e4b1d3 93d9c8 e7e1d8 c9a464 2d1210 81aad3 2d1210
+Flexoki Dark	100f0f cecdc3 100f0f d14d41 879a39 d0a215 4385be ce5d97 3aa99f 878580 575653 af3029 66800b ad8301 205ea6 a02f6f 24837b cecdc3 cecdc3 100f0f 403e3c cecdc3
+Galaxy	1d2837 ffffff 000000 f9555f 21b089 fef02a 589df6 944d95 1f9ee7 bbbbbb 555555 fa8c8f 35bb9a ffff55 589df6 e75699 3979bc ffffff bbbbbb ffffff b5d5ff 000000
+Galizur	071317 ddeeff 223344 aa1122 33aa11 ccaa22 2255cc 7755aa 22bbdd 8899aa 556677 ff1133 33ff11 ffdd33 3377ff aa77ff 33ddff bbccdd ddeeff 071317 - -
+Ghostty Default Style Dark	282c34 ffffff 1d1f21 cc6566 b6bd68 f0c674 82a2be b294bb 8abeb7 c4c8c6 666666 d54e53 b9ca4b e7c547 7aa6da c397d8 70c0b1 eaeaea ffffff 353a44 ffffff 282c34
+Gift Wrap Party	542b68 dedcd3 a3abac ef929a b1d49f f0cf83 a6c9eb dbaae1 98d5ca c5c9c0 b9bfc0 f3acb2 c4deb6 f4dba1 bbd6f0 e4bee8 b1dfd7 d3d6cf f0cf83 542b68 704e7d dedcd3
+Gingerbread Debugger	4a3026 dedcd3 151b1b e89194 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 9fa2a2 eeabae bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 4a3026 685249 dedcd3
+GitHub Dark	101216 8b949e 000000 f78166 56d364 e3b341 6ca4f8 db61a2 2b7489 ffffff 4d4d4d f78166 56d364 e3b341 6ca4f8 db61a2 2b7489 ffffff c9d1d9 101216 3b5070 ffffff
+GitHub Dark Colorblind	0d1117 f0f6fc 2f3742 f0883e 58a6ff d29922 58a6ff be8fff 39c5cf f0f6fc 656c76 ffa657 79c0ff e3b341 79c0ff d2a8ff 56d4dd ffffff 58a6ff 98e6ff f0f6fc 0d1117
+GitHub Dark Default	0d1117 f0f6fc 2f3742 ff7b72 3fb950 d29922 58a6ff be8fff 39c5cf f0f6fc 656c76 ffa198 56d364 e3b341 79c0ff d2a8ff 56d4dd ffffff 2f81f7 6fc1ff f0f6fc 0d1117
+GitHub Dark Dimmed	212830 d1d7e0 2f3742 f47067 57ab5a c69026 539bf5 b083f0 39c5cf f0f6fc 656c76 ff938a 6bc46d daaa3f 6cb6ff dcbdfb 56d4dd cdd9e5 539bf5 93dbff d1d7e0 212830
+GitHub Dark High Contrast	010409 ffffff 7a828e ff9492 28d751 f0b72f 71b7ff cb9eff 39c5cf f0f6fc 9ea7b3 ffb1af 4ae168 f7c843 91cbff dbb7ff 56d4dd ffffff 71b7ff b1f7ff ffffff 010409
+GitLab Dark	28262b ffffff 000000 f57f6c 52b87a d99530 7fb6ed f88aaf 32c5d2 ffffff 666666 fcb5aa 91d4a8 e9be74 498dd1 fcacc5 5edee3 ffffff ffffff bfbfbf ad95e9 28262b
+GitLab Dark Grey	222222 ffffff 000000 f57f6c 52b87a d99530 7fb6ed f88aaf 32c5d2 ffffff 666666 fcb5aa 91d4a8 e9be74 498dd1 fcacc5 5edee3 ffffff ffffff bfbfbf ad95e9 222222
+Gotham Noir - Arkham Slate	1d1f21 dad5c7 1d1f21 e37370 88c082 e6c15a 80b0dc bc9cd9 74bfbd dad5c7 929690 ec918f a0cfa0 eed27e 9dc3e6 ceb4e5 92d1cf ece7da e6c15a 16181a 373e47 ece7da
+Gotham Noir - Batcomputer	101215 dce0e5 101215 ee6b78 56cca0 f5d042 72b4f5 bc9bf0 5ecad6 dce0e5 828a96 f68e99 73dcb5 fae06c 94c8fa ceb4f5 7fdae3 eff2f6 f5d042 0e1013 2b3440 eff2f6
+Gotham Noir - Vengeance	151417 ddd8d5 151417 ef6c74 6ec798 e8be54 7baee6 be9ae6 6fc2ca ddd8d5 918994 f68e94 87d7ad f2ce74 9ac2ee cfb2ee 8ad2d9 f0ecea e5535c f8f4f5 3a2c33 f0ecea
+Gotham Noir - Year One	15171a d8d6cf 15171a e86a74 63c794 f0c946 74aeeb b695e8 68c5ce d8d6cf 878d96 f28b94 7ed8a9 f7d96d 93c2f2 c8aef0 84d6de eceae4 f0c946 111316 323a46 eceae4
+Grand Terminal	291d2d e9dfcf 3d2c40 d58d91 a6ba90 dcb67a 9eafcb c89dba 8dbdb6 cdbfaf a28e9f ecb0ac c6d5aa f1d19e bfcde5 e2bdd3 b0dbce fff0d9 dcb67a 291d2d 594454 fff0d9
+Gravy	35251c f8ead5 4b3d35 d27967 a0cf5e cfa65e 5e9acf d470aa 5ecfa9 dcd4c7 98908b e0a195 bddd8e ddc18e 8eb8dd e19bc4 8eddc3 e7e1d8 cfa65e 35251c 5e9acf 35251c
+Great Hall	39312f efeadd 211c19 d69b8c aec59a d6bd89 9fbbd2 c5a2b7 99c7be d1c8b8 9f9d9c e1b6ab c4d5b5 e1cfa9 b9cdde d5bbca b5d6d0 ddd7cb d6bd89 39312f 5d5652 efeadd
+Green Bean Casserole	193a32 f8ead5 ab9e90 d2937f 93cf74 cdad6e 7ea1d2 d484c6 6bcbb3 dcd4c7 c4bbb1 e0b3a5 b3dd9e dcc69a a5bde0 e1a9d7 97dbca e7e1d8 cdad6e 193a32 7ea1d2 193a32
+Gruvbox Material	1d2021 d4be98 141617 ea6926 c1d041 eecf75 6da3ec fd9bc1 fe9d6e ffffff 4c4c4c d3573b c1d041 eecf75 2c86ff fd9bc1 92a5df ffffff ffffff 000000 2b2c3f 7cfb70
+Gruvbox Material Dark	282828 d4be98 282828 ea6962 a9b665 d8a657 7daea3 d3869b 89b482 d4be98 7c6f64 ea6962 a9b665 d8a657 7daea3 d3869b 89b482 ddc7a1 d4be98 282828 d4be98 282828
+Gujarat Navratri (Dark)	18141f f2ece4 5e5768 ff7068 7fdc78 f5cf4a 6fb8f5 f28ac0 4fd1c9 b8b0bc 938b9c ff7068 7fdc78 f5cf4a 6fb8f5 f28ac0 4fd1c9 f2ece4 e8f0f5 18141f 382e4c f2ece4
+Hadal Bloom	091923 d6eaf0 142a35 d97494 65bfa7 c7b87c 6e9cd6 a995ed 4abfc6 bfd6df 42606d f3a0bc 87e3c2 e7d89d 94bef6 c9b5ff 76eaf0 f1fcff 59d9cb 091923 214454 62727c
+Happy New Year	161323 dedcd3 9ba4a5 f09eac bdd49b f3d58b a7c4f0 dda8eb 9adcd7 c5c9c0 b3babb f4b5c0 cddeb3 f6dfa7 bcd2f4 e5bdf0 b2e4e1 d3d6cf f3d58b 161323 3e3b46 dedcd3
+Harvest Time Moon	17142b f8ead5 aea294 d79477 a0cf5e cfad5e 86a5db db87d4 5ecfb8 dcd4c7 c6beb4 e3b4a0 bddd8e ddc68e aac0e6 e6abe1 8eddcd e7e1d8 cfad5e 17142b 86a5db 17142b
+Hearthside Pages	482e34 dedcd3 151b1b d7a19d b2c8ae dcc58f a4c5e1 c5b2dc a3d0ca c5c9c0 9ea1a1 e1b8b5 c4d5c1 e4d3aa bad3e8 d3c4e4 b9dbd7 d3d6cf dcc58f 482e34 665154 dedcd3
+Hivacruz	132638 ede4e4 202746 c94922 ac9739 c08b30 3d8fd1 6679cc 22a2c9 979db4 6b7394 c76b29 73ad43 5e6687 898ea4 dfe2f1 9c637a f5f7ff 979db4 202746 5e6687 979db4
+Hmong Batik (Dark)	111522 c6cad4 525a72 f07e80 98d47a f2d152 86aef5 e08ada 6dcfd8 9aa2b8 878fa6 f07e80 98d47a f2d152 86aef5 e08ada 6dcfd8 c6cad4 ff85c2 111522 283454 c6cad4
+Holi Night	1d1c1b ece4da 5f5a5e ff5468 93d38c f5c842 72aaf6 f2669c 4fd0c2 b6aeb7 98919c ff5468 93d38c f5c842 72aaf6 f2669c 4fd0c2 ece4da ff8a3d 1d1c1b 3b2d46 ece4da
+Horizon	1c1e26 d5d8da 000000 e95678 29d398 fab795 26bbd9 ee64ac 59e1e3 e5e5e5 666666 ec6a88 3fdaa4 fbc3a7 3fc4de f075b5 6be4e6 e5e5e5 6c6f93 9fa2c6 6c6f93 1c1e26
+Iceberg Dark	161821 c6c8d1 1e2132 e27878 b4be82 e2a478 84a0c6 a093c7 89b8c2 c6c8d1 6b7089 e98989 c0ca8e e9b189 91acd1 ada0d3 95c4ce d2d4de c6c8d1 161821 c6c8d1 161821
+Inkstone	12161d dedcd3 9da5a6 da9c98 a8c49d d7bd8d 9bb7da c2a7d5 91c4c0 c5c9c0 b5bbbb e3b4b1 bdd2b5 e1cda8 b3c8e3 d1bcdf abd2cf d3d6cf d7bd8d 12161d 3b3e41 dedcd3
+KIZZ	141412 eeebdd 292723 e9685b 91b85c c6aa75 8babc0 b59bbc 93b9ae d4d1c8 77736f ff8373 a9cf73 e2c490 a5c4da cfb2d4 b0d5c9 faf7ec e9685b 141412 45433e faf7ec
+Kalaallisuut Qernertoq (Dark)	13171c a3aab3 4c545e f07e7e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 959da7 8c939c f07e7e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 a3aab3 f2f3f5 13171c 2c3646 a3aab3
+Kalamkari Indigo (Dark)	141c34 ede3cf 565f7e ee7a63 a9c47f eac46a 93aaeb de8fb0 6ec6b6 adaaa6 8d93a8 ee7a63 a9c47f eac46a 93aaeb de8fb0 6ec6b6 ede3cf eab84a 141c34 2c3b5e ede3cf
+Kanagawa Dragon	181616 c5c9c5 0d0c0c c4746e 8a9a7b c4b28a 8ba4b0 a292a3 8ea4a2 c8c093 a6a69c e46876 87a987 e6c384 7fb4ca 938aa9 7aa89f c5c9c5 c8c093 181616 c5c9c5 181616
+Kanagawa Wave	1f1f28 dcd7ba 090618 c34043 76946a c0a36e 7e9cd8 957fb8 6a9589 c8c093 727169 e82424 98bb6c e6c384 7fb4ca 938aa9 7aa89f dcd7ba dcd7ba 1f1f28 dcd7ba 1f1f28
+Kanagawabones	1f1f28 ddd8bb 1f1f28 e46a78 98bc6d e5c283 7eb3c9 957fb8 7eb3c9 ddd8bb 49495e ec818c 9ec967 f1c982 7bc2df a98fd2 7bc2df a8a48d e6e0c2 1f1f28 49473e ddd8bb
+Karazuri Umi	1a1a22 e2dcc5 14141b e8707e a3c97a d6b77a 82a8e8 c4a8f5 7fc4b4 c8c093 abaaa4 f2616e 8fb573 e8c88a 6fb5d6 b8b4d0 9ed6d8 e2dcc5 e2dcc5 1a1a22 2d3f5c e2dcc5
+Karazuri Yoru	161514 d2cdbf 0f0f0e d9787f a3b58a c4ae84 8ba4c7 b8a3d6 8fb8aa b5b0a3 a09a8f e0616a 94ad7e d9be8c 79a8c6 bdb3c6 9ec3c2 d2cdbf d2cdbf 161514 2b3240 d2cdbf
+Kashubia Zemia (Dark)	1c1814 eee8dc 625a50 f07e70 95d27e e6c35c 7fb0f5 d795d8 6dcfd8 b8b0a4 9a9184 f07e70 95d27e e6c35c 7fb0f5 d795d8 6dcfd8 eee8dc 959fff 1c1814 263a52 eee8dc
+Kente Cadence	58314f dedcd3 151b1b e69a8b a9d29f e5c275 9cbedd cea2cb 91cbc1 c5c9c0 a9acac ecb2a7 beddb6 ebd196 b4cee5 dab8d7 abd7d0 d3d6cf e5c275 58314f 735369 dedcd3
+Kerala Backwaters (Dark)	0f2219 f0eadb 55655b f27560 a8d67a edcb5e 6cb8f5 ec8eba 4fd1cc b0b6ae 8b988c f27560 a8d67a edcb5e 6cb8f5 ec8eba 4fd1cc f0eadb e3b84a 0f2219 26443a f0eadb
+Kinara Glow	4b201f dedcd3 929b9c e69a8b a9d29f e5c275 9cbedd cea2cb 91cbc1 c5c9c0 acb3b4 ecb2a7 beddb6 ebd196 b4cee5 dab8d7 abd7d0 d3d6cf e5c275 4b201f 684643 dedcd3
+Kujichagulia	164e39 dedcd3 afb6b6 e8a496 a9d29f e5c275 9cbedd d1a8ce 91cbc1 c5c9c0 c2c8c8 eebaaf beddb6 ebd196 b4cee5 dcbdda abd7d0 d3d6cf e5c275 164e39 3e6a58 dedcd3
+Las Posadas Lanterns	63342a dedcd3 aab1b1 dea094 aec9a1 e9ca88 a6c3e1 cdaad3 9ccdc8 c5c9c0 bec4c4 e6b7ae c1d6b8 eed7a5 bbd1e8 d9bede b4d9d5 d3d6cf e9ca88 63342a 7c564c dedcd3
+Last Save of the Year	252525 dedcd3 151b1b f1a0ae b9d19c efd28a a4bff0 d8aced 9ddcd7 c5c9c0 8c8f8f f4b7c1 cadcb4 f3dda6 bacef4 e1c0f1 b5e4e1 d3d6cf efd28a 252525 4a4a48 dedcd3
+Laughing Loon	0b250b efeadd 142017 d89588 abc68b dcc58f a0bccb bea5c0 91c4bb cdd5c5 848b86 e3b2a8 c2d5aa e5d5ad baced9 d0bdd1 afd4cd dbe0d5 dcc58f 0b250b 394c35 efeadd
+Longest Night	101c29 dedcd3 a1a9aa d7a19d b2c8ae dcc58f a4c5e1 c5b2dc a3d0ca c5c9c0 b8bebe e1b8b5 c4d5c1 e4d3aa bad3e8 d3c4e4 b9dbd7 d3d6cf dcc58f 101c29 39424b dedcd3
+Lumina Aurora Dark	041212 d6e3e2 061717 d86f66 6cd79d e9d487 c5d8ed e7ade1 84d2db b6c3c2 789091 e59289 a7eac2 ffe791 d7eaff ffc9f9 9decf6 d6e3e2 d6e3e2 041212 1a3e32 d6e3e2
+Lumina Canopy Dark	0c1b10 d8e3d6 0f2014 d57068 99d0a4 d1cca8 9acaf1 e2acdd 86cfd7 b8c3b6 7c917e e1928b b2ebbd f4e792 c0e3ff fdc5f8 9fe9f1 d8e3d6 d8e3d6 0c1b10 403e24 d8e3d6
+Lumina Cherenkov Dark	021129 d7e7f5 031530 db6c64 9ad8a6 ead293 4ca1ff ecafe6 8fe7fd b7c6d4 738fad e79088 b2f3bf ffe6a4 90bbee ffcefa bff2ff d7e7f5 d7e7f5 021129 10325a d7e7f5
+Lumina Dusk Dark	1a1825 e0dcea 1f1c2b d0746c a0d1a9 efcb7b 9bbef2 e1b0dc 90cfd7 c0bcc9 8a8499 de958d b9ecc2 ffe5ad bdd8ff fcc9f7 a9e9f2 e0dcea e0dcea 1a1825 4c373f e0dcea
+Lumina Ember Dark	171511 e4ddd0 1c1a15 cb7870 a9cc97 e5cc88 94bedc d7a2c6 91c7cd c4bdb0 8e8577 da9890 c5e5b5 ffe6a2 b0d7f4 f0bcdf aae1e7 e4ddd0 e4ddd0 171511 46342a e4ddd0
+Lumina Espresso Dark	1e150e e5dfd6 231911 cd766e 95d3b1 efca86 96bfe9 dbadd6 90cad1 c5bfb6 938a81 db968f b5ebcd ffe4b4 b5d8fd f6c6f1 a9e4ec e5dfd6 e5dfd6 1e150e 45383f e5dfd6
+Lumina Harbor Dark	0d111d dde1eb 111523 d0756c 9bd8b4 eace8c 91c5ea d3a9dd 91cfd6 bdc1ca 808599 de968e b9f1d0 ffe5a9 b1deff ebc4f5 aae9f0 dde1eb dde1eb 0d111d 423139 dde1eb
+Lumina Lagoon Dark	042930 d7e6e7 042e36 d3726a 9fd4a9 e7cf94 8ec3f9 e5b0df 5ad3d6 b7c5c6 7d9ba2 e0938c b8efc2 ffe6a7 badcff ffcaf9 9fe6e8 d7e6e7 d7e6e7 042930 0e535a d7e6e7
+Lumina Nebula Dark	161826 dde1ec 1a1c2c d57068 8fdcba f3c085 c6d6e8 e5aedf 88d2da bdc1cb 838ba5 e2928a b0f5d5 ffdfba d8eaff ffc8f9 a1ecf5 dde1ec dde1ec 161826 393856 dde1ec
+Lumina Olive Dark	1a1b0c e1dfce 1f200f d3726a b5d5c6 ebc27c a2c4f0 d5a2d0 8bcfd7 c1bfae 8c8c76 e0938c b5f7da ffdea7 c4ddff f0bbeb a3e9f2 e1dfce e1dfce 1a1b0c 3d4224 e1dfce
+Lumina Oxblood Dark	200f16 e8d6dc 26131b db6c63 7dc797 f9c875 9ac3f8 ddb7ed 6fcad4 c7b6bc a6838f e78f86 9ce0b2 ffe4b8 c2dcff f2d5ff 8de4ed e8d6dc e8d6dc 200f16 522c3d e8d6dc
+Lumina Parchment Dark	2a2116 efe5d0 302619 d47169 92d3b9 e0ba6a 97bdf4 d4a3dc 85cbd3 cec4b0 9f9180 e1938b aaeed2 fad484 bbd7ff ecbef3 9ee5ee efe5d0 efe5d0 2a2116 54452a efe5d0
+Lumina Polaire Dark	0f1a21 d7e1e8 121f27 cd776f a9d6b1 e2c682 aeccf2 e6b8e1 8cd9f4 b7c1c7 8395a2 dc978f c2f1ca fde099 d1e5ff ffd3fa c2efff d7e1e8 d7e1e8 0f1a21 2c4551 d7e1e8
+Lumina Quartz Dark	161719 ccd0d3 1a1c1e c57c74 9dd7b7 dfcfb0 b6ceed e4bddf a8d5db acb0b3 868b90 d59a93 c2edd5 ffe5b1 d6e8ff ffd7fa c1eff6 ccd0d3 ccd0d3 161719 44474a ccd0d3
+Lumina Rayleigh Dark	091d30 d4dfeb 0b2237 d96d65 96d2a2 f1cc79 6fc3ff eea3c9 afdee6 b4bfca 849bb4 e59088 aeedbb ffe5ad aadaff ffc3e0 b6f4ff d4dfeb d4dfeb 091d30 204360 d4dfeb
+Lumina Vitrail Dark	070912 f1eee6 0a0d17 ff763b 76d983 fbca3f 7299ff d19cdf 4de0f7 d0cdc5 959fac ffa37f 93f39f ffe6a7 97b6ff efb2ff abf2ff f1eee6 f1eee6 070912 1f2946 f1eee6
+Maple Glaze	38221b f8ead5 a09181 d88164 96d558 d5a758 85b2e0 d968b3 73dcc2 dcd4c7 bdb2a7 e4a793 b6e28a e2c18a aac9e9 e495ca 9de7d4 e7e1d8 d5a758 38221b 85b2e0 38221b
+Maramureș Zadie (Dark)	141312 c2bcb0 56524c f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 9f988e 958f85 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 c2bcb0 ebaa4c 141312 38322c c2bcb0
+Material Design Colors	1d262a e7ebed 435b67 fc3841 5cf19e fed032 37b6ff fc226e 59ffd1 ffffff a1b0b8 fc746d adf7be fee16c 70cfff fc669b 9affe6 ffffff eaeaea 000000 4e6a78 e7ebed
+Material Ocean	0f111a 8f93a2 546e7a ff5370 c3e88d ffcb6b 82aaff c792ea 89ddff ffffff 546e7a ff5370 c3e88d ffcb6b 82aaff c792ea 89ddff ffffff ffcc00 0f111a 1f2233 8f93a2
+Matrix	0f191c 426644 0f191c 23755a 82d967 ffd700 3f5242 409931 50b45a 507350 688060 2fc079 90d762 faff00 4f7e7e 11ff25 c1ff8a 678c61 384545 00ff00 18282e 00ff87
+Maya Corte (Dark)	13162a c8cada 535973 f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 9a9fb8 888eaa f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 c8cada f0cf5c 13162a 2c3760 c8cada
+Mayflower	173344 f8ead5 314959 d98468 8cd558 d5ab58 58a1d5 dd77ba 58d5c0 dcd4c7 8f9ca4 e4a995 afe28a e2c48a 8abde2 e7a0cf 8ae2d3 e7e1d8 d5ab58 173344 58a1d5 173344
+Melange Dark	292522 ece1d7 34302c bd8183 78997a e49b5d 7f91b2 b380b0 7b9695 c1a78e 867462 d47766 85b695 ebc06d a3a9ce cf9bc2 89b3b6 ece1d7 ece1d7 292522 ece1d7 403a36
+Mellifluous	1a1a1a dadada 1a1a1a d29393 b3b393 cbaa89 a8a1be b39fb0 c0af8c dadada 5b5b5b c95954 828040 a6794c 5a6599 9c6995 74a39e ffffff bfad9e 1a1a1a 2d2d2d c0af8c
+Mellow	161617 c9c7cd 27272a f5a191 90b99f e6b99d aca1cf e29eca ea83a5 c1c0d4 424246 ffae9f 9dc6ac f0c5a9 b9aeda ecaad6 f591b2 cac9dd cac9dd 161617 2a2a2d c1c0d4
+Miasma	222222 c2c2b0 000000 685742 5f875f b36d43 78824b bb7744 c9a554 d7c483 666666 685742 5f875f b36d43 78824b bb7744 c9a554 d7c483 c7c7c7 959595 e5c47b 000000
+Micro Ventures	46613d fff3d9 1f2027 f9c9cc c0df8e f4d084 c1d5f7 edc9ef a6dfd5 ded3c6 d3d4d5 fbd8da d1e8ad f7dda5 d2e0f9 f2d8f3 bee8e0 e7dfd5 edc9ef 46613d f4d084 46613d
+Midnight Commit	141322 dedcd3 9ba4a5 f1a0ae b9d19c efd28a a4bff0 d8aced 9ddcd7 c5c9c0 b3babb f4b7c1 cadcb4 f3dda6 bacef4 e1c0f1 b5e4e1 d3d6cf efd28a 141322 3c3b45 dedcd3
+Midwinter Moss	364d3d dedcd3 b3baba dcaeaa b2c8ae dcc58f a4c5e1 c5b2dc a3d0ca c5c9c0 c5cbcb e4c1be c4d5c1 e4d3aa bad3e8 d3c4e4 b9dbd7 d3d6cf dcc58f 364d3d 586a5b dedcd3
+Molokai	121212 bbbbbb 121212 fa2573 98e123 dfd460 1080d0 8700ff 43a8d0 bbbbbb 555555 f6669d b1e05f fff26d 00afff af87ff 51ceff ffffff bbbbbb ffffff b5d5ff 000000
+Moonfly	080808 bdbdbd 323437 ff5454 8cc85f e3c78a 80a0ff cf87e8 79dac8 c6c6c6 949494 ff5189 36c692 c6c684 74b2ff ae81ff 85dc85 e4e4e4 9e9e9e 080808 b2ceee 080808
+Morocco Majorelle (Dark)	161f66 f4eedd 6471bc ff7a8a 86e0a0 f6c945 8fb0ff ff8fbf 4fe0d4 bfc6ee 9aa4e0 ff7a8a 86e0a0 f6c945 8fb0ff ff8fbf 4fe0d4 f4eedd f6c945 161f66 2c3b92 f4eedd
+Morocco Marrakech (Dark)	4f1d14 f7edde 9a6c5a ffa0a0 a6e6a0 ffd84d 8fc6ff f5a3c0 5fddd2 d8bfb0 d0a593 ffa0a0 a6e6a0 ffd84d 8fc6ff f5a3c0 5fddd2 f7edde ffd84d 4f1d14 374a50 f7edde
+Morocco Zellige (Dark)	0a4036 f1f0e3 5e9a89 ffa48c 9eeba8 ffe27a 93b8ff f5a3d0 6ee3da b5d8cd 97cdbe ffa48c 9eeba8 ffe27a 93b8ff f5a3d0 6ee3da f1f0e3 ffe27a 0a4036 35466e f1f0e3
+Morpheus	211b21 dedcd3 929b9c d99289 b6c493 d8b675 9fbed1 c09ccb 91cab9 c5c9c0 acb3b4 e2aca5 c8d2ad e1c896 b6cedc cfb4d7 abd7ca d3d6cf b6c493 211b21 474245 dedcd3
+Moss & Ember	18231f e9ddc6 26342c c5755e 829d69 c6a667 799ca0 ad8a9b 72a69b d8ceb9 586a59 e69a75 a9bd79 e4c481 9ebcc0 c8a4b6 92cec0 fff0d6 d98a59 18231f 36483a 646f6b
+Moss Rose	000000 cbc8bc 303030 c26e6d 5da07a b59f6f 5b8cb6 9d8db4 82b4bf cbc8bc 6d7d6d eb817f 7bbfa1 f6c177 82acd1 c4a7e7 9ccfd8 dbd7ca 4d9375 000000 172c23 cbc8bc
+Mouse	343025 dedcd3 939c9d dea093 b8c997 e2c17f 9fbed6 c8a7d0 94cec1 c5c9c0 adb4b5 e6b7ad c9d6b0 e9d09e b6cee0 d5bcdb aedad0 d3d6cf b8c997 343025 565248 dedcd3
+Mudhif Qir (Dark)	17140e c2b596 554d3e f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 a09478 978c72 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 c2b596 e2b44a 17140e 3a3220 c2b596
+Mughal Night	1d1a16 ede4d0 5e584d f2785c 7ccba6 e8c25e 8e9cfa e592b4 7cc6e6 b3ab9c 999182 f2785c 7ccba6 e8c25e 8e9cfa e592b4 7cc6e6 ede4d0 e8c25e 1d1a16 2e3352 ede4d0
+Ndebele Nzima (Dark)	161615 bdbbb3 565550 f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 a19f97 908e86 f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 bdbbb3 f07a68 161615 2c3a4a bdbbb3
+Nebuchadnezzar	122630 dedcd3 aab1b1 dda298 a4c5ac d7c391 9ac6e4 b9add2 8fcfcf c5c9c0 bec4c4 e5b8b1 bad3c0 e1d1ab b2d4ea cac1dd aadbdb d3d6cf a4c5ac 122630 3b4a51 dedcd3
+Neo	0a100e dedcd3 929b9c ed9290 76e596 d9d88a 8dbfd5 bea5cf 77d6bf c5c9c0 acb3b4 f1acab 97ebaf e2e1a6 a8cedf cebbdb 98e0ce d3d6cf 76e596 0a100e 343935 dedcd3
+Neobones Dark	0f191f c6d5cf 0f191f de6e7c 90ff6b b77e64 8190d4 b279a7 66a5ad c6d5cf 334652 e8838f a0ff85 d68c67 92a0e2 cf86c1 65b8c1 98a39e ceddd7 0f191f 3a3e3d c6d5cf
+Neon Raincheck	101522 dce6f5 1c2435 e36b8d 70c6ad e2c179 789de8 b58deb 51b9cd c8d4e6 4c5871 ff86a5 91e9c9 f6d894 9cb8ff d2a9ff 77e7f3 f5f8ff 51d9e8 101522 293452 5c626e
+Neon Raincheck: After Hours	0b1019 b8c9d9 18202d b95c7b 609d8c b8a46b 6586c0 9679c5 4c9faf a4b5c5 3d4c63 d77c99 7abba5 d5c183 86a6dc b69adb 6bc4d1 dceaf2 79c9d8 0b1019 202c42 575c66
+Nephrite Forest	0d1c14 e0ebe5 25342c ffa09c 4dbf74 d9bb5c 89c3fe d0aafc 43d5dc b4c1ba 76847c ffa09c 5ed7b5 d9bb5c 89c3fe f99dc6 43d5dc e0ebe5 4dbf74 0d1c14 324139 e0ebe5
+Nephrite Jade	132e20 e7f2eb 2e4639 ffaaa7 4dbf74 e0c262 96c9fe d5b2ff 4cdbe3 bdccc3 7f9187 ffaaa7 65ddbb e0c262 96c9fe fea4cc 4cdbe3 e7f2eb 4dbf74 132e20 3c5346 e7f2eb
+Nia by Night	1d2520 dedcd3 aab1b1 e79d8e a9d29f e5c275 9cbedd cea2cb 91cbc1 c5c9c0 bec4c4 edb5a9 beddb6 ebd196 b4cee5 dab8d7 abd7d0 d3d6cf e5c275 1d2520 444a44 dedcd3
+Nightfox	192330 cdcecf 393b44 c94f6d 81b29a dbc074 719cd6 9d79d6 63cdcf dfdfe0 575860 d16983 8ebaa4 e0c989 86abdc baa1e2 7ad5d6 e4e4e5 cdcecf 192330 2b3b51 cdcecf
+Nightjar	221d35 dedcd3 a7aeaf dea1aa b7cba6 dfc58f a5bde0 ccaddc 9fcec9 c5c9c0 bcc1c2 e6b8be c8d7bb e7d3aa bbcde7 d8c1e4 b6dad6 d3d6cf dfc58f 221d35 484355 dedcd3
+Nord	2e3440 d8dee9 3b4252 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 596377 bf616a a3be8c ebcb8b 81a1c1 b48ead 8fbcbb eceff4 eceff4 282828 eceff4 4c566a
+Nordfox	2e3440 cdcecf 3b4252 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 53648d d06f79 b1d196 f0d399 8cafd2 c895bf 93ccdc e7ecf4 cdcecf 2e3440 3e4a5b cdcecf
+November Night	101c32 f8ead5 b3a79a da9983 96cf5e cfa95e 81add9 dd8ed0 5ecfb3 dcd4c7 cac1b8 e5b8a8 b6dd8e ddc38e a7c6e4 e7b0de 8eddca e7e1d8 cfa95e 101c32 81add9 101c32
+Oceanic Material	1c262b c2c8d7 000000 ee2b2a 40a33f ffea2e 1e80f0 8800a0 16afca a4a4a4 777777 dc5c60 70be71 fff163 54a4f3 aa4dbc 42c7da ffffff b3b8c3 ffffff 6dc2b8 e8eefd
+One Dark Classic - Cool	242b38 a5b0c5 151820 ef5f6b 97ca72 ebc275 5ab0f6 ca72e4 4dbdcb a5b0c5 546178 ef5f6b 97ca72 ebc275 5ab0f6 ca72e4 4dbdcb a5b0c5 a5b0c5 242b38 363c51 a5b0c5
+One Dark Classic - Dark	282c34 abb2bf 181a1f e86671 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf 5c6370 e86671 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf abb2bf 282c34 3b3f4c abb2bf
+One Dark Classic - Darker	1f2329 a0a8b7 0e1013 e55561 8ebd6b e2b86b 4fa6ed bf68d9 48b0bd a0a8b7 535965 e55561 8ebd6b e2b86b 4fa6ed bf68d9 48b0bd a0a8b7 a0a8b7 1f2329 323641 a0a8b7
+One Dark Classic - Deep	1a212e 93a4c3 0c0e15 f65866 8bcd5b efbd5d 41a7fc c75ae8 34bfd0 93a4c3 455574 f65866 8bcd5b efbd5d 41a7fc c75ae8 34bfd0 93a4c3 93a4c3 1a212e 2a324a 93a4c3
+One Dark Classic - Warm	2c2d30 b1b4b9 191a1c e16d77 99bc80 dfbe81 68aee8 c27fd7 5fafb9 b1b4b9 646568 e16d77 99bc80 dfbe81 68aee8 c27fd7 5fafb9 b1b4b9 b1b4b9 2c2d30 404247 b1b4b9
+One Dark Classic - Warmer	232326 a7aab0 101012 de5d68 8fb573 dbb671 57a5e5 bb70d2 51a8b3 a7aab0 5a5b5e de5d68 8fb573 dbb671 57a5e5 bb70d2 51a8b3 a7aab0 a7aab0 232326 37383d a7aab0
+One Half Dark	282c34 dcdfe4 282c34 e06c75 98c379 e5c07b 61afef c678dd 56b6c2 dcdfe4 5d677a e06c75 98c379 e5c07b 61afef c678dd 56b6c2 dcdfe4 a3b3cc e9ecf1 474e5d dcdfe4
+OpenCode Dark	0a0a0a eeeeee 1e1e1e e06c75 7fd88f f5a742 5c9cf5 9d7cd8 56b6c2 eeeeee 808080 fd7e87 96f7a7 fab283 82b4fb b38ff4 68d0dd ffffff fab283 0a0a0a 3d1d06 eeeeee
+Operator Mono Dark	191919 c3cac2 5a5a5a ca372d 4d7b3a d4d697 4387cf b86cb4 72d5c6 ced4cd 9a9b99 c37d62 83d0a2 fdfdc5 89d3f6 ff2c7a 82eada fdfdf6 fcdc08 161616 19273b dde5dc
+Overnight Slumber	0e1729 ced2d6 0a1222 ffa7c4 85cc95 ffcb8b 8dabe1 c792eb 78ccf0 ffffff 575656 ffa7c4 85cc95 ffcb8b 8dabe1 c792eb ffa7c4 ffffff ffa7c4 ffffff 1f2b41 ced2d6
+Oxocarbon	161616 f2f4f8 161616 00dfdb 00b4ff ff4297 00c15a c693ff ff74b8 f2f4f8 585858 00dfdb 00b4ff ff4297 00c15a c693ff ff74b8 f2f4f8 ffffff 000000 393939 626262
+Paper Crane: Midnight Ink	20272a e6e2d6 303a3c b9685c 7d9e85 c1a06b 819cbd aa88a7 79a9a5 d4d3c9 607073 dc8977 a2c2a4 dfc08b a5bbdb c7a9c4 a1d0c8 fff8e8 d9826b 20272a 3c4b49 6c7376
+Pecan Pie	21170e f8ead5 b0a496 df927f 92d558 d5a158 6bacda e28abd 58d5ab dcd4c7 c8bfb6 e9b3a5 b3e28a e2bd8a 97c5e5 ebadd1 8ae2c4 e7e1d8 d5a158 21170e 6bacda 21170e
+Penumbra Dark	2c2e31 8b8b8b 202225 ba5b78 759122 b47632 007fba 836fae 008b7c efe8dd 5e6063 ba5b78 759122 b47632 007fba 836fae 008b7c fff6e9 efe8dd 2c2e31 383a3d 8b8b8b
+Penumbra Dark (Semantic 6)	2c2e31 8b8b8b 202225 ba616a 4f9158 948a1d 0081b4 9c67a1 008986 efe8dd 5e6063 ba616a 4f9158 948a1d 0081b4 9c67a1 008986 fff6e9 efe8dd 2c2e31 383a3d 8b8b8b
+Penumbra Dark+	1d2024 999999 131418 cd6584 81a026 c68237 008ccd 917bbf 009989 efe8dd 5b5d62 cd6584 81a026 c68237 008ccd 917bbf 009989 fff6e9 efe8dd 1d2024 292b30 999999
+Penumbra Dark+ (Semantic 6)	1d2024 999999 131418 cd6b76 58a061 a39720 008fc6 ac72b2 009894 efe8dd 5b5d62 cd6b76 58a061 a39720 008fc6 ac72b2 009894 fff6e9 efe8dd 1d2024 292b30 999999
+Penumbra Dark++	101317 a9a9a9 07080b e27092 8eb02a da8f3e 009be2 a088d3 00aa98 eee8dd 575b62 e27092 8eb02a da8f3e 009be2 a088d3 00aa98 fff6e9 eee8dd 101317 1b1e23 a9a9a9
+Penumbra Dark++ (Semantic 6)	101317 a9a9a9 07080b e17782 62b06c b4a724 009edb be7fc4 00a8a4 eee8dd 575b62 e17782 62b06c b4a724 009edb be7fc4 00a8a4 fff6e9 eee8dd 101317 1b1e23 a9a9a9
+Peru Kulli (Dark)	480f50 f8ece0 916a97 ff7e76 93e195 f4d660 80bdfb f19fd6 73dfdf d7c8da caabcf ff7e76 93e195 f4d660 80bdfb f19fd6 73dfdf f8ece0 f4d660 480f50 374573 f8ece0
+Peru Puka (Dark)	720041 f8ece0 a0667d ff9e96 97ed9a f4e382 92c9ff e8b6f3 7ae6e5 e9d0d8 d8a8b9 ff9e96 97ed9a f4e382 92c9ff e8b6f3 7ae6e5 f8ece0 97ed9a 720041 414f7f f8ece0
+Phosglow	050a05 29e050 0a140a e8512f 1fa83a d9a32b 1b7a52 5fb88a 3fd6a0 9fe8a8 44805a f77a5a 33ff66 f2c14e 3fa37a 8fe0b0 7cffc8 d8ffd8 33ff66 050a05 14401c d8ffd8
+Pilgrim Hat	171920 f8ead5 313239 d06161 7acf5e cfad5e 6182d0 cf5ebc 5ecfb3 dcd4c7 838487 de9090 a2dd8e ddc68e 90a8de dd8ed0 8eddca e7e1d8 cfad5e 171920 6182d0 171920
+Podhale Kłobuk (Dark)	161413 ece5d8 5c5650 f07e70 95d27e e2b95e 7fb0f5 d795d8 6dcfd8 b2aaa0 968e82 f07e70 95d27e e2b95e 7fb0f5 d795d8 6dcfd8 ece5d8 f05c74 161413 3e2228 ece5d8
+Poimandres	1a1e28 a6accd 1a1e28 d0679d 5de4c7 fffac2 89ddff fcc5e9 add7ff ffffff a6accd d0679d 5de4c7 fffac2 add7ff fae4fc 89ddff ffffff ffffff 1a1e29 a6accd ffffff
+Poimandres Darker	16161e a6accd 16161e d0679d 5de4c7 fffac2 89ddff fcc5e9 add7ff ffffff a6accd d0679d 5de4c7 fffac2 add7ff fae4fc 89ddff ffffff ffffff 16161e a6accd ffffff
+Poimandres Storm	252b37 a6accd 252b37 d0679d 5de4c7 fffac2 89ddff f087bd 89ddff ffffff a6accd d0679d 5de4c7 fffac2 add7ff f087bd add7ff ffffff ffffff 252b37 a6accd ffffff
+Popping And Locking	181921 ebdbb2 1d2021 cc241d 98971a d79921 458588 b16286 689d6a a89984 928374 f42c3e b8bb26 fabd2f 99c6ca d3869b 7ec16e ebdbb2 c7c7c7 8c8c8c ebdbb2 928374
+Presents Tense	174b3c dedcd3 acb3b3 f09aa1 b1d49f f0cf83 a6c9eb dbaae1 98d5ca c5c9c0 c0c5c5 f4b2b8 c4deb6 f4dba1 bbd6f0 e4bee8 b1dfd7 d3d6cf f0cf83 174b3c 3f685a dedcd3
+Pumpkin Pie	48281f f8ead5 5c4038 d28868 9acf5e cfa65e 6a9ed3 d87cb2 5ecfb3 dcd4c7 a69793 e0ac95 b8dd8e ddc18e 97bbe0 e4a3c9 8eddca e7e1d8 cfa65e 48281f 6a9ed3 48281f
+Punjab Phulkari (Dark)	241612 f4ebdd 64554e ff7a72 9ed46a f7c548 7fa8f5 f08ac8 4fd0c8 bbb0a8 9d8e86 ff7a72 9ed46a f7c548 7fa8f5 f08ac8 4fd0c8 f4ebdd f7c548 241612 4a3324 f4ebdd
+Quiet Momentum	172230 dedcd3 929b9c d99496 acc29b dcc08d 9dbce0 bfa8d8 8ecbc4 c5c9c0 acb3b4 e2aeaf c0d1b3 e4cfa8 b5cce7 cebde1 a9d7d2 d3d6cf dcc08d 172230 3f4751 dedcd3
+Rainbows and Unicorns	0e0e13 e6e3d8 23232d e0453f 62bb47 fcb827 1d9be3 bb62c0 35c9be c9c6bc 6f6e7d f5821f 8ad46b ffd35c 5db9f0 d68adb 6fddd3 fffdf5 fcb827 0e0e13 963d97 fffdf5
+Rainbows and Unicorns Arcade	000000 ededed 1a1a1a ff2a4d 39ff14 fff01f 1f8bff ff2cf0 00f0ff c8c8c8 6e6e6e ff8a1f 8cff75 fff777 6fb4ff ff7df5 7af7ff ffffff 39ff14 000000 39ff14 000000
+Rainbows and Unicorns Den	1e150d ebd9b8 2e2115 d9583b 9db85c e0a030 6f9fb8 b87a9a 7fb0a0 cdbb98 7d6a50 d98036 bbd47e f0be5c 95bdd2 d29cb8 a2cdbf fff3da e0a030 1e150d e0a030 1e150d
+Rainbows and Unicorns EGA 85	050507 aaaaaa 1a1a1f cc3b3b 2fb84a c2782e 4a6cf0 c24bc2 2bb8b8 aaaaaa 6a6a72 ff5555 55ff55 ffff55 7b7bff ff55ff 55ffff ffffff aaaaaa 050507 aaaaaa 050507
+Rainbows and Unicorns Mane	14131a e9e7f2 24222e eb413a 68c44a fede3c 3092e2 b866d6 45c8c0 c8cae4 6e6a82 fa821e 8fdb74 ffe978 62b0f0 f0a0be 7fe0d8 ffffff ffd65a 14131a 9230aa ffffff
+Rainbows and Unicorns Miami	1b1433 f9ecf5 2a2148 ff5c8a 7cf0a8 ffe27a 6fb7ff ff6fd8 3fe0d0 d9cbe8 7a6c9c ff9e64 a8f7c6 ffefae a3d2ff ffa3e8 8af0e4 ffffff ff6fd8 1b1433 ff6fd8 1b1433
+Rainbows and Unicorns Sorbet	241b2f f3e8f5 3a2d48 ff9eb5 a8e6c3 ffe8a3 a7c7ff d7b3ff 9fe8e6 e4d6ec 8a789e ffbe98 c6f3d9 fff2c7 c7dbff e8d1ff c5f4f2 ffffff ff9eb5 241b2f d7b3ff 241b2f
+Rainbows and Unicorns VHS	101b45 f2ebdd 0a1230 ff6b6b 8fe3a0 f7d774 7fb2ff d59cff 7fe3e0 d6d0c2 6f7ba8 ffa862 b5f0c1 fbe6a3 abcdff e5c2ff aef0ee ffffff f2ebdd 101b45 f2ebdd 101b45
+Rainbows and Unicorns Workbench	00408f ffffff 000022 ffa79b a6ee8e ffd978 9ad2ff f0b0f2 8cece2 dce6f2 7fa3cf ffb066 c8f7b6 ffe9a6 c2e4ff f7cff8 bcf5ee ffffff ff8800 00204a ffffff 00408f
+Rajasthan Blue City (Dark)	13273c f2eadf 5a6f85 f2707a 8fd47a f2c75c 6cc0ff e486d9 4fd6c8 b7b9b6 939ea7 f2707a 8fd47a f2c75c 6cc0ff e486d9 4fd6c8 f2eadf ff9f45 13273c 2a4458 f2eadf
+Rapture	111e2a c0c9e5 000000 fc644d 7afde1 fff09b 6c9bf5 ff4fa1 64e0ff c0c9e5 304b66 fc644d 7afde1 fff09b 6c9bf5 ff4fa1 64e0ff ffffff ffffff 111e2a 304b66 ffffff
+Rebecca	292a44 e8e6ed 12131e dd7755 04dbb5 f2e7b7 7aa5ff bf9cf9 56d3c2 e4e3e9 666699 ff92cd 01eac0 fffca8 69c0fa c17ff8 8bfde1 f4f2f9 b89bf9 292a44 663399 f4f2f9
+Red Pill	851f2b dedcd3 b1b8b8 f4b0a3 bfd6a4 f2d08e afd0e8 ddbade a3ddd1 c5c9c0 c4c9c9 f7c3b9 cee0ba f5dba9 c2dbee e5cbe6 b9e5dc d3d6cf bfd6a4 851f2b 97454d dedcd3
+Relaxed	353a44 d9d9d9 151515 bc5653 909d63 ebc17a 6a8799 b06698 c9dfff d9d9d9 636363 bc5653 a0ac77 ebc17a 7eaac7 b06698 acbbd0 f7f7f7 d9d9d9 1b1b1b 6a7985 d9d9d9
+Ribbon & Return	8b2635 dedcd3 babfc0 eeaeb0 a8cea6 eac17f a0c2e3 d9b2d6 9cd4cb c5c9c0 cbcecf f2c1c3 bddabb efd09e b7d1ea e2c4e0 b4ded7 d3d6cf eac17f 8b2635 9c4a55 dedcd3
+Roast Turkey	2d211b f8ead5 443934 c97864 a7c964 c9a764 649fc9 cc6da4 64c9b0 dcd4c7 928b88 d9a193 c1d993 d9c193 93bcd9 db99bf 93d9c8 e7e1d8 c9a764 2d211b 649fc9 2d211b
+Rose Pine	191724 e0def4 26233a eb6f92 31748f f6c177 9ccfd8 c4a7e7 ebbcba e0def4 6e6a86 eb6f92 31748f f6c177 9ccfd8 c4a7e7 ebbcba e0def4 e0def4 191724 403d52 e0def4
+Rose Pine Moon	232136 e0def4 393552 eb6f92 3e8fb0 f6c177 9ccfd8 c4a7e7 ea9a97 e0def4 6e6a86 eb6f92 3e8fb0 f6c177 9ccfd8 c4a7e7 ea9a97 e0def4 e0def4 232136 44415a e0def4
+Rosewood Ink	38282c dedcd3 151b1b dc9692 b2c098 dcc18f 9fb9cb caa2bb 91c2b7 c5c9c0 939696 e4afac c4cfb1 e4d0aa b6cad7 d7b8cb abd1c8 d3d6cf dcc18f 38282c 594c4d dedcd3
+Rouge 2	17182b a2a3aa 5d5d6b c6797e 969e92 dbcdab 6e94b9 4c4e78 8ab6c1 e8e8ea 616274 c6797e e6dcc4 e6dcc4 98b3cd 8283a1 abcbd3 e8e8ea 969e92 ffffff 5d5d6b dfe5ee
+Rudolph the Red-Nosed Renderer	553425 dedcd3 151b1b ef929a b1d49f f0cf83 a6c9eb dbaae1 98d5ca c5c9c0 a6a9a9 f3acb2 c4deb6 f4dba1 bbd6f0 e4bee8 b1dfd7 d3d6cf ff8484 553425 705648 dedcd3
+Ryuuko	2c3941 ececec 2c3941 865f5b 66907d b1a990 6a8e95 b18a73 88b2ac ececec 5d7079 865f5b 66907d b1a990 6a8e95 b18a73 88b2ac ececec ececec 002831 002831 819090
+Sage Stuffing	24322a f8ead5 a69989 da906b 91d760 d5ab58 7fa7df dc74c2 69d9bd dcd4c7 c1b8ac e5b197 b2e390 e2c48a a5c1e9 e79ed4 96e4d1 e7e1d8 d5ab58 24322a 7fa7df 24322a
+Santa Syntax	b51f2a dfddd4 d6dada f8cfd3 c8e1bb f2d796 c5dcf2 ebd1ef b7e2da d7dad3 e0e3e3 fadbde d5e8cb f5e1af d3e4f5 f0dcf3 c8e9e3 e1e3de f2d796 b51f2a bd454c dfddd4
+Sardinia Orbace (Dark)	1a1817 d3ccc1 5e5852 f07e70 95d27e f0b23e 7fb0f5 d795d8 6dcfd8 ada69b 988f83 f07e70 95d27e f0b23e 7fb0f5 d795d8 6dcfd8 d3ccc1 f0b23e 1a1817 2c3854 d3ccc1
+Secret Squirrel	26232b fff3d9 1f2027 f39ba1 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 8c8d90 f6b6ba cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 26232b f3cc7b 26232b
+Selenized Dark	103c48 adbcbc 184956 fa5750 75b938 dbb32d 4695f7 f275be 41c7b9 adbcbc 72898f ff665c 84c747 ebc13d 58a3ff ff84cd 53d6c7 cad8d9 adbcbc 103c48 184956 53d6c7
+Seoulbones Dark	4b4b4b dddddd 4b4b4b e388a3 98bd99 ffdf9b 97bdde a5a6c5 6fbdbe dddddd 797172 eb99b1 8fcd92 ffe5b3 a2c8e9 b2b3da 6bcacb a8a8a8 e2e2e2 4b4b4b 777777 dddddd
+Seti	111213 cacecd 323232 c22832 8ec43d e0c64f 43a5d5 8b57b5 8ec43d eeeeee 3f3f3f c22832 8ec43d e0c64f 43a5d5 8b57b5 8ec43d ffffff e3bf21 ad8b00 303233 cacecd
+Shaker Prussian (Dark)	0f1c28 b8bec2 4e5c68 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 98a2aa 909aa2 f07e6e 8cc878 eecc5a 82aef0 de8ad0 6cccd0 b8bec2 eeeae0 0f1c28 2a4258 b8bec2
+Shuimo Night	171716 c8c6c0 55544f d75e51 8aa886 c9a24e 8faac2 b491b0 71abaa 8e8c86 918f89 d75e51 8aa886 c9a24e 8faac2 b491b0 71abaa c8c6c0 d75e51 171716 2c333a c8c6c0
+Silent Night Shift	101d38 dedcd3 a3abac e89295 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 b9bfc0 eeacae bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 101d38 394357 dedcd3
+Sleigh Ride	142f48 dedcd3 b7bdbd f2a8ae b1d49f f0cf83 a6c9eb dcabe1 98d5ca c5c9c0 c8cdcd f5bdc1 c4deb6 f4dba1 bbd6f0 e4bfe8 b1dfd7 d3d6cf f0cf83 142f48 3c5264 dedcd3
+Smyck	1b1b1b f7f7f7 000000 b84131 7da900 c4a500 62a3c4 ba8acc 207383 a1a1a1 7a7a7a d6837c c4f137 fee14d 8dcff0 f79aff 6ad9cf f7f7f7 bbbbbb ffffff 207483 f7f7f7
+Snazzy	1e1f29 ebece6 000000 fc4346 50fb7c f0fb8c 49baff fc4cb4 8be9fe ededec 555555 fc4346 50fb7c f0fb8c 49baff fc4cb4 8be9fe ededec e4e4e4 a9a9a9 81aec6 000000
+Snipe	1c2945 efeadd 121c2c e49da0 aac797 e7c475 9ebeeb c7aedb 8bcbd0 d0d8d8 8e939b ebb7ba c1d6b3 edd49a b8d0f0 d6c4e5 aad9dd dde3e3 e7c475 1c2945 465063 efeadd
+Sonokai	2c2e34 e2e2e3 181819 fc5d7c 9ed072 e7c664 76cce0 b39df3 f39660 e2e2e3 7f8490 fc5d7c 9ed072 e7c664 76cce0 b39df3 f39660 e2e2e3 e2e2e3 2c2e34 414550 e2e2e3
+Sonoran Afterglow	201a2b ede1d9 30283a d66d73 83ad89 d9ae69 819cd3 b78ec5 67b8b0 d8ccc7 67586d f47c65 a5d0a3 f2cb82 a5baf1 d7ace0 86e0d3 fff1e3 e9b872 201a2b 49364c 6c6677
+Sonoran Blue Hour	171d35 e9dcd8 252b48 cb777d 83adab d4ae85 799bd6 a894cb 72bfc6 d5cfd6 555c82 ef9b91 a6d2c7 f2cc9e a9bcf3 d2b7ed 9be4e5 fff1e8 f0af94 171d35 353a61 636a82
+Sour Grapes	35203f fff3d9 1f2027 f39ba1 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 909194 f6b6ba cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 35203f f3cc7b 35203f
+Spacedust	0a1e24 ecf0c1 6e5346 e35b00 5cab96 e3cd7b 0f548b e35b00 06afc7 f0f1ce 684c31 ff8a3a aecab8 ffc878 67a0ce ff8a3a 83a7b4 fefff1 708284 002831 0a385c ffffff
+Spacegray	20242d b3b8c3 000000 b04b57 87b379 e5c179 7d8fa4 a47996 85a7a5 b3b8c3 4c4c4c b04b57 87b379 e5c179 7d8fa4 a47996 85a7a5 ffffff b3b8c3 1d1f21 16181e b3b8c3
+Spacegray Eighties	222222 bdbaae 15171c ec5f67 81a764 fec254 5486c0 bf83c1 57c2c1 efece7 555555 ff6973 93d493 ffd256 4d84d1 ff55ff 83e9e4 ffffff bbbbbb ffffff 272e35 ffffff
+Splits Clubhouse	48235c fff3d9 1f2027 f39ba1 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 9d9ea1 f6b6ba cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 48235c f3cc7b 48235c
+Srcery	1c1b19 fce8c3 1c1b19 ef2f27 519f50 fbb829 2c78bf e02c6d 0aaeb3 baa67f 918175 f75341 98bc37 fed06e 68a8e4 ff5c8f 2be4d0 fce8c3 fbb829 1c1b19 fce8c3 1c1b19
+Starlight	242424 ffffff 242424 f62b5a 47b413 e3c401 24acd4 f2affd 13c299 e6e6e6 616161 ff4d51 35d450 e9e836 5dc5f8 feabf2 24dfc4 ffffff ffffff 242424 ffffff 242424
+Stranger Theme Dimension X	1e1a1a e8d5d5 464242 ff6b6b 8fae7e d19a66 c678dd ff55aa 7fb5b0 e8d5d5 9a7c7c ff8989 adcc9c efb884 e496fb ff73c8 9dd3ce ffffff e8d5d5 1e1a1a 523535 e8d5d5
+Stranger Theme Hawkins	2c2218 e8dcc8 544a40 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e8dcc8 9e8766 dd7f88 c1dcaa ffe9a9 9fbfdf d2accb a6deee ffffff e8dcc8 2c2218 4d4339 e8dcc8
+Stranger Theme Starcourt	1a1a2e eaeaea 424256 ff6b6b 00fa9a ffd700 ba55d3 ff1493 00ced1 eaeaea 8c77c3 ff8989 1effb8 fff51e d873f1 ff32b1 1eecef ffffff eaeaea 1a1a2e 3d3d66 eaeaea
+Stranger Theme The Lab	1a1d26 e0e5ec 42454e ff4136 2ecc40 ffdc00 7fdbff b10dc9 39cccc e0e5ec 73879c ff5f54 4cea5e fffa1e 9df9ff cf2be7 57eaea ffffff e0e5ec 1a1d26 3c3f48 e0e5ec
+Stranger Theme Tigers	181e18 f5f5f5 404640 cc6666 b5bd68 f0c674 81a2be b294bb 8abeb7 f5f5f5 758975 ea8484 d3db86 ffe492 9fc0dc d0b2d9 a8dcd5 ffffff f5f5f5 181e18 38463a f5f5f5
+Stranger Theme Upside Down	0d1117 f8f8f2 35393f e06c75 98c379 e5c07b 61afef c678dd 56b6c2 f8f8f2 7a8495 fe8a93 b6e197 ffde99 7fcdff e496fb 74d4e0 ffffff f8f8f2 0d1117 2a3c4a f8f8f2
+Sublette	202535 ccced0 253045 ee5577 55ee77 ffdd88 5588ff ff77cc 44eeee f5f5da 405570 ee6655 99ee77 ffff77 77bbff aa88ff 55ffbb ffffee ccced0 202535 ccced0 202535
+Subliminal	282c35 d4d4d4 7f7f7f e15a60 a9cfa4 ffe2a9 6699cc f1a5ab 5fb3b3 d4d4d4 7f7f7f e15a60 a9cfa4 ffe2a9 6699cc f1a5ab 5fb3b3 d4d4d4 c7c7c7 8c8c8c 484e5b ffffff
+Sugarplum Syntax	422946 dedcd3 959e9f e89194 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 aeb5b6 eeabae bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 422946 614d62 dedcd3
+Sumi Ink	1e1b18 e6dcc6 3a342e c0503f 7f9a6a c9a45c 6f86a8 a66b86 6fa39a d8ccb4 7a7166 d8705e 9cb585 dcbd7a 8ea2c0 c08aa2 8fbdb3 efe5d1 a3362a efe5d1 a3362a efe5d1
+Sweet Potato Casserole	4b2634 f8ead5 5f3e4a cc8d6d 96c964 c9a764 759fcf d482ab 64c9b0 dcd4c7 a8979d dbaf99 b6d993 d9c193 9ebcdd e1a8c4 93d9c8 e7e1d8 c9a764 4b2634 759fcf 4b2634
+Synthwave Everything	2a2139 f0eff1 fefefe f97e72 72f1b8 fede5d 6d77b3 c792ea f772e0 fefefe fefefe f88414 72f1b8 fff951 36f9f6 e1acff f92aad fefefe 72f1b8 1a1a1a 181521 f0eff1
+Tamil Kolam (Dark)	181c1c f2efe6 59615f ee6e80 9cd86a ebc35a 7aa8f5 d98ae0 45c6d6 b4b8b4 8d9592 ee6e80 9cd86a ebc35a 7aa8f5 d98ae0 45c6d6 f2efe6 ebc35a 181c1c 2a3e44 f2efe6
+Tank	172c30 dedcd3 929b9c dfa38e a7c69a dbc18a 98c2d6 c4b0c7 91cebd c5c9c0 acb3b4 e7b9a9 bcd4b2 e4d0a6 b1d1e0 d2c3d4 abdacd d3d6cf a7c69a 172c30 3f4f51 dedcd3
+Tearout	34392d f4d2ae 685742 cc967b 97976d 6c9861 b5955e c9a554 d7c483 b5955e 75644f cc967b 97976d 6c9861 b5955e c9a554 d7c483 b5955e d7c483 141415 e4c47a 000000
+Terafox	152528 e6eaea 2f3239 e85c51 7aa4a1 fda47f 5a93aa ad5c7c a1cdd8 ebebeb 4e5157 eb746b 8eb2af fdb292 73a3b7 b97490 afd4de eeeeee e6eaea 152528 293e40 e6eaea
+Thankful Twilight	35233f f8ead5 ada193 de987a 9bda6e d9b367 89aee1 da6db6 74dcc2 dcd4c7 c6bdb3 e8b7a2 b9e59a e4ca95 acc6ea e599cc 9ee7d4 e7e1d8 d9b367 35233f 89aee1 35233f
+The Adventures of Gulliver	165568 fff3d9 1f2027 f6b0b5 b9db82 f3cc7b a8c5f4 e5b1e8 8bd6c8 ded3c6 c1c2c4 f8c5c9 cce5a4 f6da9f bfd5f7 ecc6ee aae1d7 e7dfd5 e5b1e8 165568 f3cc7b 165568
+The Hillbilly Bears	315573 fff3d9 1f2027 f6b8bc b9db82 f3cc7b aec9f5 e7b9eb 8bd6c8 ded3c6 c8c8ca f8cbce cce5a4 f6da9f c4d8f8 edccf0 aae1d7 e7dfd5 e7b9eb 315573 f3cc7b 315573
+The Matrix	030b06 6fea91 151b1b ef8d80 39eb79 c9e975 80c5ba b2be91 55ddb2 c5c9c0 777b7b f3a89e 69f099 d6ee96 9ed3cb c4ceab 7ee5c4 d3d6cf b7ffd0 030b06 193822 6fea91
+The Three Musketeers	632335 fff3d9 1f2027 f39ba1 b9db82 f3cc7b a8c5f4 e1a6e5 8bd6c8 ded3c6 a4a5a8 f6b6ba cce5a4 f6da9f bfd5f7 e9beec aae1d7 e7dfd5 e1a6e5 632335 f3cc7b 632335
+The Waterfront	26363e efeadd 16232a d79b8b afc48d d4bb82 a4c2d5 c1a9c8 8dbfba d0d4cc 9a9fa3 e2b6aa c5d4ac e0cda4 bdd2e0 d2c0d7 acd0cd dde0da d4bb82 26363e 4e5a5e efeadd
+This One Goes to 11	10100f f0e6ce 292722 d96a58 89b67c d6aa4a 82a8c8 b49ac7 78b8b0 d9cfb9 827b6d ff9580 b8e3a5 ffd36b b4d7f2 dfc0ef a6e7de fff5df e6b74e 10100f 55431f fff6e5
+Tideglass	101e26 dce8e6 23343d e58e8e 91c6a2 d9bd83 91a9e8 c4a1d9 7bc5c3 c5d4d5 7e969d f5adaa b1ddb8 f0d6a1 b0c3ff dcc0ed a0dfd8 f0f6f2 7bc5c3 101e26 304d5a f0f6f2
+Tinsel Town	123d32 dedcd3 c4c8c9 f0babb add1ab eac180 afcbe7 debedc 9cd4cb c5c9c0 d2d5d6 f4cbcb c1dcbf efd09e c2d7ed e6cee4 b4ded7 d3d6cf eac180 123d32 3b5d52 dedcd3
+Tomorrow Night	1d1f21 c5c8c6 000000 cc6666 b5bd68 f0c674 81a2be b294bb 8abeb7 ffffff 4c4c4c cc6666 b5bd68 f0c674 81a2be b294bb 8abeb7 ffffff c5c8c6 1d1f21 373b41 c5c8c6
+Tomorrow Night Blue	002451 ffffff 000000 ff9da4 d1f1a9 ffeead bbdaff ebbbff 99ffff ffffff 4c4c4c ff9da4 d1f1a9 ffeead bbdaff ebbbff 99ffff ffffff ffffff 003f8e 003f8e ffffff
+Tomorrow Night Bright	000000 eaeaea 000000 d54e53 b9ca4a e7c547 7aa6da c397d8 70c0b1 ffffff 404040 d54e53 b9ca4a e7c547 7aa6da c397d8 70c0b1 ffffff eaeaea 000000 424242 eaeaea
+Tomorrow Night Eighties	2d2d2d cccccc 000000 f2777a 99cc99 ffcc66 6699cc cc99cc 66cccc ffffff 595959 f2777a 99cc99 ffcc66 6699cc cc99cc 66cccc ffffff cccccc 2d2d2d 515151 cccccc
+Towering Pines	0c553e efeadd 112b23 e5b1a1 c1d59b e8d2a5 b4cddd d4b8ce a8dad0 e3e9db b7bfbc ecc6ba d2e0b6 eedebd c8dbe6 e0cbdb bfe4dd ebefe5 e8d2a5 0c553e 39735e efeadd
+Trinity	0b1116 dedcd3 98a1a2 e899a6 9cd5be d0dba2 9abee4 b8add8 85ddd1 c5c9c0 b1b8b8 eeb1bb b4dfce dbe4b8 b2ceea c9c1e1 a2e5dc d3d6cf 9cd5be 0b1116 353a3c dedcd3
+Turkey Trot	0e2922 f8ead5 b9afa3 dda29d 9fc964 ceac71 91b4d9 dd9dcd 64c9a7 dcd4c7 cec7bf e7beba bcd993 ddc59c b2cbe4 e7badc 93d9c1 e7e1d8 ceac71 0e2922 91b4d9 0e2922
+Ujima Workshop	a84b31 eeede8 e8eaea f9e5e1 deeeda f5e8cb e0ebf4 f2e6f1 daedea e8eae6 eeefef faebe8 e6f2e3 f7eed7 e7f0f7 f5ecf4 e3f1ef eeefec f5e8cb a84b31 b66b56 eeede8
+Umoja Afterglow	172b24 dedcd3 aeb5b6 e8a395 a9d29f e5c275 9cbedd d0a7ce 91cbc1 c5c9c0 c1c7c8 eeb9ae beddb6 ebd196 b4cee5 dbbcda abd7d0 d3d6cf e5c275 172b24 3f4e47 dedcd3
+Vague	141415 cdcdcd 252530 d8647e 7fa563 f3be7c 6e94b2 bb9dbd aeaed1 cdcdcd 606079 e08398 99b782 f5cb96 8ba9c1 c9b1ca bebeda d7d7d7 cdcdcd 141415 252530 cdcdcd
+Vaughn	25234f dcdccc 25234f 705050 60b48a dfaf8f 5555ff f08cc3 8cd0d3 709080 709080 dca3a3 60b48a f0dfaf 5555ff ec93d3 93e0e3 ffffff ff5555 ffffff b5d5ff 000000
+Velvet Noel	561d2b dedcd3 151b1b e89194 a8cea6 eac17f 9bbee1 d6add3 9cd4cb c5c9c0 989b9b eeabae bddabb efd09e b3cee8 e0c1de b4ded7 d3d6cf eac17f 561d2b 71434d dedcd3
+Velvet Slate	252a34 dedcd3 151b1b d89391 9ab89e d4b886 98aed1 bfa1ce 86bdbb c5c9c0 919494 e1adab b2c9b5 dec9a3 b1c1dc ceb8da a3cdcb d3d6cf d4b886 252a34 4a4e54 dedcd3
+Vesper	101010 ffffff 101010 f5a191 90b99f e6b99d aca1cf e29eca ea83a5 a0a0a0 7e7e7e ff8080 99ffe4 ffc799 b9aeda ecaad6 f591b2 ffffff acb1ab ffffff 988049 b9beb8
+Wasteland Terminal	050b05 18ff62 050b05 26b34f 18ff62 a1d64b 3e9b67 64b879 60e899 b5ffc5 2c6b3f 3fd068 5cff8f c4ee70 56bd84 84d69a 8cf5b8 e0ffe6 39ff72 050b05 1a4d27 e0ffe6
+Whimsy	29283b b3b0d6 535178 ef6487 5eca89 fdd877 65aef7 aa7ff0 43c1be ffffff 535178 ef6487 5eca89 fdd877 65aef7 aa7ff0 43c1be ffffff b3b0d6 535178 3d3c58 ffffff
+Wixárika Haramara (Dark)	121113 c4c2c8 56545a f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 a09ea8 8c8a92 f07e70 8cd47e f2cf5a 7cb4f2 e08ada 6dcfd8 c4c2c8 f7d23e 121113 263650 c4c2c8
+Wuxing Night	171b26 e6dcc8 5c5f6b e8705f 8cc88e e8be52 7ea8f2 c59be3 45bfc8 b9b09e 979284 e8705f 8cc88e e8be52 7ea8f2 c59be3 45bfc8 e6dcc8 d9a93f 171b26 2d3754 e6dcc8
+Xcode Dark	292a30 dfdfe0 414453 ff8170 78c2b3 d9c97c 4eb0cc ff7ab2 b281eb dfdfe0 7f8c98 ff8170 acf2e4 ffa14f 6bdfff ff7ab2 dabaff dfdfe0 dfdfe0 292a30 414453 dfdfe0
+Xcode Dark hc	1f1f24 ffffff 43454b ff8a7a 83c9bc d9c668 4ec4e6 ff85b8 cda1ff ffffff 838991 ff8a7a b1faeb ffa14f 6bdfff ff85b8 e5cfff ffffff ffffff 1f1f24 43454b ffffff
+Xcode WWDC	292c36 e7e8eb 494d5c bb383a 94c66e d28e5d 8884c5 b73999 00aba4 e7e8eb 7f869e bb383a 94c66e d28e5d 8884c5 b73999 00aba4 e7e8eb e7e8eb 292c36 494d5c e7e8eb
+Yolŋu Galawu (Dark)	1f1712 ac9f90 5e5348 f07e6e 8cc878 f0cc5a 82aef0 de8ad0 6cccd0 a89c8e 9b8e7e f07e6e 8cc878 f0cc5a 82aef0 de8ad0 6cccd0 ac9f90 ead072 1f1712 493326 ac9f90
+Yule Log On	36251f dedcd3 151b1b d7a19d b2c8ae dcc58f a4c5e1 c5b2dc a3d0ca c5c9c0 909393 e1b8b5 c4d5c1 e4d3aa bad3e8 d3c4e4 b9dbd7 d3d6cf dcc58f 36251f 584a43 dedcd3
+Zacess Dark	121212 f5f5f5 a3a3a3 ffa79b 1bdb41 f0b40b 90c1ff f7a0f1 37d2cf e6e6e6 c8c8c8 ffd5ce 34ff57 ffda8a c9e0ff ffd0fa 23f6f8 ffffff ffd400 121212 4fbdff 121212
+Zacess Deep Contrast Dark	000000 ffffff 000000 ff5f5f 00cd00 cdcd00 8888ff ff2aff 00cdcd e5e5e5 b8b8b8 ff9e9e 00ff00 ffff00 b0b0ff ff8fff 00ffff ffffff ffff00 000000 ff70ff 000000
+Zacess High Contrast Dark	000000 ffffff b3b3b3 ff9e94 26f444 f5c400 8fd0ff f2a6ff 00f4e0 e0e0e0 cccccc ffc4bd 95ff98 ffe08a c8e6ff ffcdf7 56fff3 ffffff f5c400 000000 bf96ff 000000
+Zacess Warm Dark	211b17 e5d5b6 ada398 fc9a8d a2be6f e4b35b 88b9e3 dfa1ca 73c2b8 cbc1b1 b9b1a9 fee4e0 d9f2b0 ffe9b6 d7ecff ffe1f4 b1f7ed fbf1dc fec9a7 211b17 7abad3 211b17
+Zacess Yellow on Black	000000 ffeb3b a3a3a3 ffa79b 01dc3f edb618 90c1ff fd9cf8 1fd3d3 d9d9d9 c8c8c8 ffd5ce 3cff5d ffda8a c9e0ff ffd0fa 00f7f5 ffffff ffeb3b 000000 09bcc4 000000
+Zalipie Sadza (Dark)	1c1b1a e6e2da 5e5a54 f07e70 95d27e ead06c 7fb0f5 d795d8 6dcfd8 b3aea6 979188 f07e70 95d27e ead06c 7fb0f5 d795d8 6dcfd8 e6e2da e6e2da 1c1b1a 2d3954 e6e2da
+Zenbones Dark	1c1917 b4bdc3 1c1917 de6e7c 819b69 b77e64 6099c0 b279a7 66a5ad b4bdc3 4d4540 e8838f 8bae68 d68c67 61abda cf86c1 65b8c1 888f94 c4cacf 1c1917 3d4042 b4bdc3
+Zenburned	404040 f0e4cf 404040 e3716e 819b69 b77e64 6099c0 b279a7 66a5ad f0e4cf 6f6768 ec8685 8bae68 d68c67 61abda cf86c1 65b8c1 c0ab86 f3eadb 404040 746956 f0e4cf
+Zenwritten Dark	191919 bbbbbb 191919 de6e7c 819b69 b77e64 6099c0 b279a7 66a5ad bbbbbb 4a4546 e8838f 8bae68 d68c67 61abda cf86c1 65b8c1 8e8e8e c9c9c9 191919 404040 bbbbbb
+Złotnica Aksamit (Dark)	10201a c6cbc4 52625a f08080 8fd496 e8c35e 8db4f0 da9ad8 74d0d0 98a49d 89978f f08080 8fd496 e8c35e 8db4f0 da9ad8 74d0d0 c6cbc4 e8c35e 10201a 24403a c6cbc4
+mistpine	0b1f27 c4c9d0 0f272e be7356 8a9a5b c2a55b 6f8fa8 9a88a8 5f9a96 a7b0bb 546b76 d08a6e a9b97a dcc27e 93afc4 b8a8c6 86bcb6 d0d1d6 c4c9d0 0b1f27 26414a d0d1d6
+Łowicz Wycinanka (Dark)	171616 eeebe4 5e5a55 f07e70 95d27e edd660 7fb0f5 d795d8 6dcfd8 b5b0a8 9a958c f07e70 95d27e edd660 7fb0f5 d795d8 6dcfd8 eeebe4 f49a48 171616 3a3128 eeebe4
+Ōmisoka Quiet	252f39 dedcd3 b8bebe e4b0a6 aec9a1 e9ca88 a6c3e1 d2b2d7 9ccdc8 c5c9c0 c9cece eac3bb c1d6b8 eed7a5 bbd1e8 ddc4e1 b4d9d5 d3d6cf e9ca88 252f39 4a5258 dedcd3
+U.S. Air Force	00308f eef4fd 0a1a3d f1a5af bcdaac f0d18e a8c8f2 d0b7ec a3dad9 d9e1eb a1b7d8 ffc6cf dbefc9 ffe6af cde3ff eddcff c9f1ee ffffff a3dad9 00308f ffffff 00308f
+U.S. Army	4b5320 efe8d3 1d251d e7b9b1 baca95 e3c06f afc6d9 d5bccf a3ccbb d1cdbb c2c5b7 f0b6a7 d0dda9 f9db94 bcd5ea e0c0d4 bce2cd fff5dc 9bc8b5 4b5320 fff5dc 4b5320
+U.S. Marine Corps	990000 fff0d8 300b0d f5aca1 bddaa3 f5d16d b6c9ef e7b1d6 b7ddda ead6c5 d1b5b2 ffd0bc dfedc8 ffe8a1 d5e0ff f9d6ef d6f3ec fffaef b7ddda 990000 fffaef 990000
+U.S. Navy	03285c e5eced 081c26 eb9c91 a6ccad e6c475 9cbce8 c9acd6 85ccd0 c7d9dc 94acb4 ffbcae cbe5c7 ffe2a1 c5dcfa e6c9ed b5e8e6 fff7e4 85ccd0 03285c fff7e4 03285c
+U.S. Space Force	080a10 d5dce5 1e2330 d98f9e a4c6ad c9bb8c 8fade0 bea4da 80c8d0 bcc7d5 8291a9 f2b0bd c5e3cd e8dbae b6cefa ddc1f1 a7e5e7 f4f7fa 80c8d0 080a10 f4f7fa 080a10

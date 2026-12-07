@@ -93,10 +93,25 @@ impl Workspace {
 
     /// For tests: `settings:achievements` opens the settings at the page
     /// of things had; `settings:point:N` points at the Nth place of its
-    /// grid (from one, in the order of `GIFTS`).
+    /// grid (from one, in the order of `GIFTS`). `settings:themes` opens
+    /// them at the page of themes, and there `settings:point:N` points at
+    /// the Nth row in sight.
     pub fn settings_command(&mut self, arg: &str) -> Result<()> {
-        let usage = || anyhow::anyhow!("settings:achievements|point:N");
+        let usage = || anyhow::anyhow!("settings:achievements|themes|point:N");
         match arg.split_once(':').unwrap_or((arg, "")) {
+            ("themes", "") => {
+                self.open_themes();
+                Ok(())
+            }
+            ("point", number)
+                if self
+                    .settings
+                    .as_ref()
+                    .is_some_and(|panel| panel.describe_themes().is_some()) =>
+            {
+                let number = number.parse::<usize>().map_err(|_| usage())?;
+                self.point_at_theme(number)
+            }
             ("achievements", "") => {
                 self.open_settings();
                 if let Some(panel) = &mut self.settings {

@@ -40,6 +40,7 @@ use crate::{
     pty::{Pty, SpawnSpec, Waker},
     remote::{Chunk, LinkState, RemoteLink},
     search::{self, Match, Needle, ViewRow},
+    theme::{self, Theme},
 };
 
 /// Where a session's program runs.
@@ -120,17 +121,6 @@ const SEARCH_SETTLE: Duration = Duration::from_millis(100);
 /// find where the line starts, and below it, to find where a match ends.
 const SEARCH_ROWS_ABOVE: usize = 256;
 const SEARCH_ROWS_BELOW: usize = 64;
-
-const DEFAULT_BG: RgbColor = RgbColor {
-    r: 0x28,
-    g: 0x2c,
-    b: 0x34,
-};
-const DEFAULT_FG: RgbColor = RgbColor {
-    r: 0xff,
-    g: 0xff,
-    b: 0xff,
-};
 
 pub type SessionId = u64;
 
@@ -338,6 +328,9 @@ pub struct Cursor {
     pub y: u16,
     pub shape: CursorShape,
     pub color: [u8; 3],
+    /// The colour of the text under a block of it; None for that of what
+    /// is behind the text.
+    pub text: Option<[u8; 3]>,
 }
 
 /// What changed on screen since the previous frame.
@@ -432,6 +425,9 @@ pub struct Session {
     /// The program was asked to stop so that the session can be started
     /// again: its end is expected, and is not written up as one to read.
     stopping: bool,
+    /// The colours it is drawn in. The terminal holds most of them; a
+    /// selection's and the text under the cursor are put on here.
+    theme: &'static Theme,
 }
 
 /// How a session ended.
@@ -448,6 +444,53 @@ fn rgb(c: RgbColor) -> [u8; 3] {
 fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let f = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
     [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2])]
+}
+
+/// Give a terminal a theme's colours, as its own: what a program sets
+/// for itself (OSC 4, 10, 11, 12) still goes over them.
+fn paint(term: &mut Terminal<'static, 'static>, theme: &Theme) -> Result<()> {
+    term.set_default_bg_color(Some(theme::color(theme.background)))
+        .and_then(|t| t.set_default_fg_color(Some(theme::color(theme.foreground))))
+        .and_then(|t| t.set_default_cursor_color(theme.cursor.map(theme::color)))
+        .and_then(|t| t.set_default_color_palette(theme.palette_256()))
+        .map_err(|e| anyhow!("colour terminal: {e}"))?;
+    Ok(())
+}
+
+/// Whether each of the background, the text and the cursor is shown in
+/// the terminal's own colour, not one a program gave it.
+fn own_colours(term: &Terminal<'static, 'static>) -> [bool; 3] {
+    let same = |shown: std::result::Result<Option<RgbColor>, libghostty_vt::Error>,
+                own: std::result::Result<Option<RgbColor>, libghostty_vt::Error>| {
+        matches!((shown, own), (Ok(a), Ok(b)) if a == b)
+    };
+    [
+        same(term.bg_color(), term.default_bg_color()),
+        same(term.fg_color(), term.default_fg_color()),
+        same(term.cursor_color(), term.default_cursor_color()),
+    ]
+}
+
+/// Give a terminal another theme, as `paint` does, minding one thing. A
+/// program that puts a colour back to the terminal's own (OSC 110, 111,
+/// 112, as many do on leaving) is given a copy of what the terminal's own
+/// was then, as if it had set that colour itself: under a new theme it
+/// would stay the old one. So a colour that was the terminal's own before
+/// and is not after is put back once more, to the new theme's. One a
+/// program really set stays as it set it.
+fn repaint(term: &mut Terminal<'static, 'static>, theme: &Theme) -> Result<()> {
+    let was = own_colours(term);
+    paint(term, theme)?;
+    let now = own_colours(term);
+    // (Read by the terminal as if the program had said it: nothing goes to
+    // the program.)
+    let resets: [&[u8]; 3] = [b"\x1b]111\x1b\\", b"\x1b]110\x1b\\", b"\x1b]112\x1b\\"];
+    for ((was, now), reset) in was.into_iter().zip(now).zip(resets) {
+        if was && !now {
+            term.vt_write(reset);
+        }
+    }
+    Ok(())
 }
 
 fn size_report(grid: Grid) -> SizeReportSize {
@@ -514,10 +557,11 @@ impl Session {
         spec: &SpawnSpec,
         grid: Grid,
         option_as_alt: bool,
+        theme: &'static Theme,
         waker: Waker,
     ) -> Result<Self> {
         let backend = Backend::Local(Pty::spawn(spec, grid.pty_size(), waker)?);
-        Self::new(id, backend, grid, option_as_alt)
+        Self::new(id, backend, grid, option_as_alt, theme)
     }
 
     /// A session whose program runs on another machine.
@@ -526,11 +570,18 @@ impl Session {
         link: RemoteLink,
         grid: Grid,
         option_as_alt: bool,
+        theme: &'static Theme,
     ) -> Result<Self> {
-        Self::new(id, Backend::Remote(link), grid, option_as_alt)
+        Self::new(id, Backend::Remote(link), grid, option_as_alt, theme)
     }
 
-    fn new(id: SessionId, backend: Backend, grid: Grid, option_as_alt: bool) -> Result<Self> {
+    fn new(
+        id: SessionId,
+        backend: Backend,
+        grid: Grid,
+        option_as_alt: bool,
+        theme: &'static Theme,
+    ) -> Result<Self> {
         let shared = Rc::new(Shared {
             replies: RefCell::new(Vec::new()),
             title_changed: StdCell::new(false),
@@ -547,12 +598,10 @@ impl Session {
         .map_err(|e| anyhow!("create terminal: {e}"))?;
         term.resize(grid.cols, grid.rows, grid.cell_w, grid.cell_h)
             .map_err(|e| anyhow!("size terminal: {e}"))?;
-        // Ghostty's defaults, so sessions look the way they do there.
-        term.set_default_bg_color(Some(DEFAULT_BG))
-            .and_then(|t| t.set_default_fg_color(Some(DEFAULT_FG)))
-            // Treat multi-codepoint emoji (flags, skin tones) as one cell
-            // cluster, as Ghostty does by default.
-            .and_then(|t| t.set_mode(Mode::GRAPHEME_CLUSTER, true))
+        paint(&mut term, theme)?;
+        // Treat multi-codepoint emoji (flags, skin tones) as one cell
+        // cluster, as Ghostty does by default.
+        term.set_mode(Mode::GRAPHEME_CLUSTER, true)
             .map_err(|e| anyhow!("configure terminal: {e}"))?;
 
         // Without these effects, programs that probe the terminal at startup
@@ -634,7 +683,33 @@ impl Session {
             started: Instant::now(),
             exit: None,
             stopping: false,
+            theme,
         })
+    }
+
+    /// Draw the terminal in another theme's colours from the next frame
+    /// on, all of it.
+    pub fn set_theme(&mut self, theme: &'static Theme) {
+        if std::ptr::eq(self.theme, theme) {
+            return;
+        }
+        self.theme = theme;
+        if let Err(e) = repaint(&mut self.term, theme) {
+            log::warn!("{e:#}");
+        }
+        self.invalidate();
+    }
+
+    /// Whether what the terminal shows behind its text, and its text, are
+    /// in its theme's colours: not when its program set its own.
+    pub fn in_theme_colours(&self) -> bool {
+        let theme = self.theme;
+        self.term.bg_color().ok().flatten() == Some(theme::color(theme.background))
+            && self.term.fg_color().ok().flatten() == Some(theme::color(theme.foreground))
+    }
+
+    pub fn theme(&self) -> &'static Theme {
+        self.theme
     }
 
     pub fn grid(&self) -> Grid {
@@ -961,6 +1036,13 @@ impl Session {
                 y: vp.y,
                 shape,
                 color: colors.cursor.map_or(default_fg, rgb),
+                // The theme's colour for the text under it goes with its
+                // own cursor colour: not with one a program set (OSC 12),
+                // which it may not show on.
+                text: self
+                    .theme
+                    .cursor_text
+                    .filter(|_| colors.cursor.map(rgb) == self.theme.cursor),
             });
         }
 
@@ -1039,10 +1121,20 @@ impl Session {
                                     visible = false;
                                 }
                             }
+                            // A theme may say how a selection looks; without
+                            // one it turns the cell's colours about.
                             if selected {
-                                let old_bg = bg.unwrap_or(default_bg);
-                                bg = Some(fg);
-                                fg = old_bg;
+                                match self.theme.selection {
+                                    Some(behind) => {
+                                        bg = Some(behind);
+                                        fg = self.theme.selection_text.unwrap_or(fg);
+                                    }
+                                    None => {
+                                        let old_bg = bg.unwrap_or(default_bg);
+                                        bg = Some(fg);
+                                        fg = old_bg;
+                                    }
+                                }
                             }
                         }
 
@@ -1403,7 +1495,9 @@ impl Session {
         at.style().is_ok_and(|style| {
             let same = match (style.fg_color, style.bg_color) {
                 (StyleColor::None, _) => false,
-                (StyleColor::Rgb(fg), StyleColor::None) => fg == DEFAULT_BG,
+                (StyleColor::Rgb(fg), StyleColor::None) => {
+                    self.term.bg_color().ok().flatten() == Some(fg)
+                }
                 (fg, bg) => fg == bg,
             };
             style.invisible || same
@@ -2226,7 +2320,7 @@ impl Session {
             rows: self.grid.rows,
             full: true,
             changed: search.marks.clone(),
-            bg: rgb(DEFAULT_BG),
+            bg: self.theme.background,
             cursor: None,
         })
     }
@@ -2852,5 +2946,254 @@ mod tests {
         }
         assert!(search.matches.is_empty());
         assert_eq!(search.current_number(), None);
+    }
+
+    /// What a terminal answers its program with, gathered.
+    fn answers(term: &mut Terminal<'static, 'static>) -> Rc<RefCell<Vec<u8>>> {
+        let said = Rc::new(RefCell::new(Vec::new()));
+        let s = said.clone();
+        term.on_pty_write(move |_t, data| s.borrow_mut().extend_from_slice(data))
+            .unwrap();
+        said
+    }
+
+    #[test]
+    fn a_theme_reaches_the_terminal_and_hexcode_leaves_it_as_it_always_was() {
+        let nord = theme::find("Nord").unwrap();
+        let mut term = terminal(20, 4);
+        let core = term.default_color_palette().unwrap();
+        paint(&mut term, nord).unwrap();
+        assert_eq!(
+            term.default_bg_color().unwrap(),
+            Some(theme::color(nord.background))
+        );
+        assert_eq!(
+            term.default_fg_color().unwrap(),
+            Some(theme::color(nord.foreground))
+        );
+        assert_eq!(
+            term.default_cursor_color().unwrap(),
+            nord.cursor.map(theme::color)
+        );
+        let palette = term.color_palette().unwrap();
+        for i in 0..16 {
+            assert_eq!(palette.0[i], theme::color(nord.palette[i]), "{i}");
+        }
+        // The rest of the 256 are the usual ones.
+        assert_eq!(palette.0[16..], core.0[16..]);
+
+        // A program asking for the colours hears the theme's.
+        let said = answers(&mut term);
+        term.vt_write(b"\x1b]11;?\x1b\\\x1b]10;?\x1b\\\x1b]4;1;?\x1b\\");
+        let said = String::from_utf8(said.borrow().clone()).unwrap();
+        let [r, g, b] = nord.background;
+        assert!(
+            said.contains(&format!(
+                "11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}"
+            )),
+            "{said:?}"
+        );
+        let [r, g, b] = nord.foreground;
+        assert!(
+            said.contains(&format!(
+                "10;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}"
+            )),
+            "{said:?}"
+        );
+        let [r, g, b] = nord.palette[1];
+        assert!(
+            said.contains(&format!(
+                "4;1;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}"
+            )),
+            "{said:?}"
+        );
+
+        // What a program set for itself stays when the theme changes.
+        term.vt_write(b"\x1b]4;2;rgb:12/34/56\x1b\\");
+        let hexcode = theme::named(None);
+        paint(&mut term, hexcode).unwrap();
+        let palette = term.color_palette().unwrap();
+        assert_eq!(
+            palette.0[2],
+            RgbColor {
+                r: 0x12,
+                g: 0x34,
+                b: 0x56
+            }
+        );
+        // And HexCode is the colours there always were: Ghostty's
+        // background, white, the core's own sixteen, no cursor colour.
+        assert_eq!(palette.0[1], core.0[1]);
+        assert_eq!(
+            term.default_bg_color().unwrap(),
+            Some(RgbColor {
+                r: 0x28,
+                g: 0x2c,
+                b: 0x34
+            })
+        );
+        assert_eq!(
+            term.default_fg_color().unwrap(),
+            Some(RgbColor {
+                r: 0xff,
+                g: 0xff,
+                b: 0xff
+            })
+        );
+        assert_eq!(term.default_cursor_color().unwrap(), None);
+        assert_eq!(term.default_color_palette().unwrap().0, core.0);
+    }
+
+    #[test]
+    fn colours_a_program_put_back_follow_the_next_theme_and_ones_it_set_do_not() {
+        let nord = theme::find("Nord").unwrap();
+        let mocha = theme::find("Catppuccin Mocha").unwrap();
+        let shown = |term: &Terminal<'static, 'static>| {
+            [term.bg_color(), term.fg_color(), term.cursor_color()].map(|c| c.unwrap())
+        };
+        let colours = |theme: &Theme| {
+            [
+                Some(theme::color(theme.background)),
+                Some(theme::color(theme.foreground)),
+                theme.cursor.map(theme::color),
+            ]
+        };
+        // Each of the three put back on its own, under HexCode (which has
+        // no cursor colour) and under a theme (which has).
+        let resets: [&[u8]; 3] = [b"\x1b]111\x1b\\", b"\x1b]110\x1b\\", b"\x1b]112\x1b\\"];
+        for (which, reset) in resets.iter().enumerate() {
+            for first in [theme::named(None), mocha] {
+                let mut term = terminal(20, 4);
+                repaint(&mut term, first).unwrap();
+                term.vt_write(reset);
+                repaint(&mut term, nord).unwrap();
+                assert_eq!(shown(&term), colours(nord), "{which} after {}", first.name);
+                repaint(&mut term, mocha).unwrap();
+                assert_eq!(shown(&term), colours(mocha), "{which}");
+            }
+        }
+        // All three at once, as a program leaving does, and the
+        // terminal's own colours are its own again.
+        let mut term = terminal(20, 4);
+        repaint(&mut term, nord).unwrap();
+        term.vt_write(b"\x1b]110\x1b\\\x1b]111\x1b\\\x1b]112\x1b\\");
+        repaint(&mut term, theme::named(None)).unwrap();
+        assert_eq!(shown(&term), colours(theme::named(None)));
+        assert_eq!(own_colours(&term), [true; 3]);
+
+        // What a program set stays, through any number of themes; what it
+        // did not set follows them.
+        let mut term = terminal(20, 4);
+        repaint(&mut term, nord).unwrap();
+        term.vt_write(b"\x1b]11;rgb:12/34/56\x1b\\\x1b]12;rgb:65/43/21\x1b\\");
+        for theme in [mocha, theme::named(None), nord] {
+            repaint(&mut term, theme).unwrap();
+            let [bg, fg, cursor] = shown(&term);
+            assert_eq!(
+                bg,
+                Some(RgbColor {
+                    r: 0x12,
+                    g: 0x34,
+                    b: 0x56
+                })
+            );
+            assert_eq!(
+                cursor,
+                Some(RgbColor {
+                    r: 0x65,
+                    g: 0x43,
+                    b: 0x21
+                })
+            );
+            assert_eq!(fg, Some(theme::color(theme.foreground)));
+        }
+        // Until it puts them back.
+        term.vt_write(b"\x1b]111\x1b\\\x1b]112\x1b\\");
+        repaint(&mut term, mocha).unwrap();
+        assert_eq!(shown(&term), colours(mocha));
+    }
+
+    /// A session whose program does nothing, for its terminal to be
+    /// written to directly.
+    fn quiet_session(theme: &'static Theme) -> Session {
+        let spec = SpawnSpec {
+            argv: vec!["/bin/sleep".into(), "30".into()],
+            cwd: None,
+            env: Vec::new(),
+        };
+        let grid = Grid::fit(8 * 40 + 12, 16 * 6 + 12, 8, 16, 6);
+        Session::spawn(1, &spec, grid, false, theme, std::sync::Arc::new(|| {})).unwrap()
+    }
+
+    fn cell_of(frame: &Frame, x: u16, y: u16) -> Option<&Cell> {
+        frame
+            .changed
+            .iter()
+            .find(|(row, _)| *row == y)
+            .and_then(|(_, cells)| cells.iter().find(|cell| cell.x == x))
+    }
+
+    #[test]
+    fn a_session_is_drawn_in_its_theme_and_in_another_from_the_next_frame() {
+        let mut session = quiet_session(theme::named(None));
+        session.term.vt_write(b"plain \x1b[31mred\x1b[0m");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert_eq!(frame.bg, [0x28, 0x2c, 0x34]);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0xff; 3]);
+        let core_red = theme::named(None).palette[1];
+        assert_eq!(cell_of(&frame, 6, 0).unwrap().fg, core_red);
+        let cursor = frame.cursor.unwrap();
+        assert_eq!((cursor.color, cursor.text), ([0xff; 3], None));
+
+        // Another theme: the whole picture again, in its colours.
+        let nord = theme::find("Nord").unwrap();
+        session.set_theme(nord);
+        assert!(session.needs_frame());
+        assert_eq!(session.theme().name, "Nord");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(frame.bg, nord.background);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, nord.foreground);
+        assert_eq!(cell_of(&frame, 6, 0).unwrap().fg, nord.palette[1]);
+        let cursor = frame.cursor.unwrap();
+        assert_eq!(cursor.color, nord.cursor.unwrap());
+        assert_eq!(cursor.text, nord.cursor_text);
+        // The same again asks for nothing.
+        session.set_theme(nord);
+        assert!(!session.needs_frame());
+
+        // A cursor colour a program sets takes the theme's text colour
+        // under it away: on another cursor it might not show.
+        session.term.vt_write(b"\x1b]12;rgb:00/00/00\x1b\\");
+        session.invalidate();
+        let frame = session.take_frame().unwrap().unwrap();
+        let cursor = frame.cursor.unwrap();
+        assert_eq!((cursor.color, cursor.text), ([0; 3], None));
+        session.term.vt_write(b"\x1b]112\x1b\\");
+        session.invalidate();
+        let cursor = session.take_frame().unwrap().unwrap().cursor.unwrap();
+        assert_eq!(cursor.text, nord.cursor_text);
+
+        // A selection is in the theme's colours for it.
+        let (x, y) = (6.0 + 8.0 * 0.5, 6.0 + 8.0);
+        // (To the right half of the fifth cell.)
+        let end = 6.0 + 8.0 * 4.0 + 6.0;
+        session.select_press(x, y);
+        session.select_drag(end, y);
+        session.select_release(end, y);
+        assert_eq!(session.selection_text().as_deref(), Some("plain"));
+        let frame = session.take_frame().unwrap().unwrap();
+        let picked = cell_of(&frame, 1, 0).unwrap();
+        assert_eq!(picked.bg, nord.selection);
+        assert_eq!(Some(picked.fg), nord.selection_text);
+
+        // HexCode turns a selection's colours about, as ever.
+        session.set_theme(theme::named(None));
+        let frame = session.take_frame().unwrap().unwrap();
+        let picked = cell_of(&frame, 1, 0).unwrap();
+        assert_eq!(
+            (picked.bg, picked.fg),
+            (Some([0xff; 3]), [0x28, 0x2c, 0x34])
+        );
     }
 }

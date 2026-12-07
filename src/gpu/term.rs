@@ -614,7 +614,7 @@ impl TermRenderer {
         }
 
         // The cell under a block cursor is redrawn in the background colour
-        // so it stays readable.
+        // so it stays readable, or in the colour a theme gives it.
         let mut under_cursor = None;
         if let Some(cursor) = surface.cursor {
             let x = grid.pad as f32 + f32::from(cursor.x) * cw;
@@ -630,7 +630,7 @@ impl TermRenderer {
             match cursor.shape {
                 CursorShape::Block => {
                     instances.push(Instance::solid(x, y, w, ch, cursor.color));
-                    under_cursor = cell.cloned().map(|cell| (cell, x, y));
+                    under_cursor = cell.cloned().map(|cell| (cell, x, y, cursor.text));
                 }
                 CursorShape::Bar => instances.push(Instance::solid(x, y, s, ch, cursor.color)),
                 CursorShape::Underline => {
@@ -647,8 +647,8 @@ impl TermRenderer {
         for row in &surface.rows {
             instances.extend_from_slice(&row.foreground);
         }
-        if let Some((cell, x, y)) = under_cursor {
-            let color = cell.bg.unwrap_or(surface.background);
+        if let Some((cell, x, y, text)) = under_cursor {
+            let color = text.unwrap_or(cell.bg.unwrap_or(surface.background));
             self.glyph_instances(gpu, &cell, x, y, color, &mut instances);
         }
 

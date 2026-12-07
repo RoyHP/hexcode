@@ -78,6 +78,10 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
         "down" => (Key::ArrowDown, None),
         "left" => (Key::ArrowLeft, None),
         "right" => (Key::ArrowRight, None),
+        "pageup" => (Key::PageUp, None),
+        "pagedown" => (Key::PageDown, None),
+        "home" => (Key::Home, None),
+        "end" => (Key::End, None),
         one if one.chars().count() == 1 => {
             let c = one.chars().next().unwrap_or(' ').to_ascii_lowercase();
             let key = match c {
@@ -772,7 +776,12 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "drift" => workspace.drift_command(arg)?,
             // settings:achievements opens the settings at the page of
             // things had; settings:point:N points at its Nth place.
+            // settings:themes opens them at the page of themes, where
+            // settings:point:N points at the Nth row in sight.
             "settings" => workspace.settings_command(arg)?,
+            // theme:NAME writes the theme into the settings as choosing
+            // it does: the terminals take it at the next frame.
+            "theme" => workspace.theme_command(arg)?,
             // menu:settings is Settings… chosen from the app's menu, from
             // where the app hears of it: the main window comes forward
             // with the settings open (open already, they stay so).

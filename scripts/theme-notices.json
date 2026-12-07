@@ -1,0 +1,3515 @@
+{
+ "about": "Made by scripts/themes.py --gather: each theme's licence as found at its source, for THIRD-PARTY-NOTICES.md. Reviewed by hand.",
+ "commit": "efd3818af3baaee8c9faa8e867abfeea2e6a445c",
+ "licences": {
+  "MIT": "MIT License\n\nCopyright (c) <year> <copyright holders>\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and\nassociated documentation files (the \"Software\"), to deal in the Software without restriction, including\nwithout limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the\nfollowing conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial\nportions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT\nLIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO\nEVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER\nIN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE\nUSE OR OTHER DEALINGS IN THE SOFTWARE.",
+  "ISC": "ISC License\n\nCopyright <year> <owner> \n\nPermission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.",
+  "Zlib": "zlib License\n\nThis software is provided 'as-is', without any express or implied warranty.  In no event will the authors be held liable for any damages arising from the use of this software.\n\nPermission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it freely, subject to the following restrictions:\n\n     1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not required.\n\n     2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.\n\n     3. This notice may not be removed or altered from any source distribution.",
+  "0BSD": "Copyright (C) YEAR by AUTHOR EMAIL\n\nPermission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.",
+  "Unlicense": "This is free and unencumbered software released into the public domain.\n\nAnyone is free to copy, modify, publish, use, compile, sell, or distribute this software, either in source code form or as a compiled binary, for any purpose, commercial or non-commercial, and by any means.\n\nIn jurisdictions that recognize copyright laws, the author or authors of this software dedicate any and all copyright interest in the software to the public domain. We make this dedication for the benefit of the public at large and to the detriment of our heirs and\nsuccessors. We intend this dedication to be an overt act of relinquishment in perpetuity of all present and future rights to this software under copyright law.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\nFor more information, please refer to <http://unlicense.org/>",
+  "CC0-1.0": "Creative Commons Legal Code\n\nCC0 1.0 Universal\n\n    CREATIVE COMMONS CORPORATION IS NOT A LAW FIRM AND DOES NOT PROVIDE\n    LEGAL SERVICES. DISTRIBUTION OF THIS DOCUMENT DOES NOT CREATE AN\n    ATTORNEY-CLIENT RELATIONSHIP. CREATIVE COMMONS PROVIDES THIS\n    INFORMATION ON AN \"AS-IS\" BASIS. CREATIVE COMMONS MAKES NO WARRANTIES\n    REGARDING THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS\n    PROVIDED HEREUNDER, AND DISCLAIMS LIABILITY FOR DAMAGES RESULTING FROM\n    THE USE OF THIS DOCUMENT OR THE INFORMATION OR WORKS PROVIDED\n    HEREUNDER.\n\nStatement of Purpose\n\nThe laws of most jurisdictions throughout the world automatically confer\nexclusive Copyright and Related Rights (defined below) upon the creator\nand subsequent owner(s) (each and all, an \"owner\") of an original work of\nauthorship and/or a database (each, a \"Work\").\n\nCertain owners wish to permanently relinquish those rights to a Work for\nthe purpose of contributing to a commons of creative, cultural and\nscientific works (\"Commons\") that the public can reliably and without fear\nof later claims of infringement build upon, modify, incorporate in other\nworks, reuse and redistribute as freely as possible in any form whatsoever\nand for any purposes, including without limitation commercial purposes.\nThese owners may contribute to the Commons to promote the ideal of a free\nculture and the further production of creative, cultural and scientific\nworks, or to gain reputation or greater distribution for their Work in\npart through the use and efforts of others.\n\nFor these and/or other purposes and motivations, and without any\nexpectation of additional consideration or compensation, the person\nassociating CC0 with a Work (the \"Affirmer\"), to the extent that he or she\nis an owner of Copyright and Related Rights in the Work, voluntarily\nelects to apply CC0 to the Work and publicly distribute the Work under its\nterms, with knowledge of his or her Copyright and Related Rights in the\nWork and the meaning and intended legal effect of CC0 on those rights.\n\n1. Copyright and Related Rights. A Work made available under CC0 may be\nprotected by copyright and related or neighboring rights (\"Copyright and\nRelated Rights\"). Copyright and Related Rights include, but are not\nlimited to, the following:\n\n  i. the right to reproduce, adapt, distribute, perform, display,\n     communicate, and translate a Work;\n ii. moral rights retained by the original author(s) and/or performer(s);\niii. publicity and privacy rights pertaining to a person's image or\n     likeness depicted in a Work;\n iv. rights protecting against unfair competition in regards to a Work,\n     subject to the limitations in paragraph 4(a), below;\n  v. rights protecting the extraction, dissemination, use and reuse of data\n     in a Work;\n vi. database rights (such as those arising under Directive 96/9/EC of the\n     European Parliament and of the Council of 11 March 1996 on the legal\n     protection of databases, and under any national implementation\n     thereof, including any amended or successor version of such\n     directive); and\nvii. other similar, equivalent or corresponding rights throughout the\n     world based on applicable law or treaty, and any national\n     implementations thereof.\n\n2. Waiver. To the greatest extent permitted by, but not in contravention\nof, applicable law, Affirmer hereby overtly, fully, permanently,\nirrevocably and unconditionally waives, abandons, and surrenders all of\nAffirmer's Copyright and Related Rights and associated claims and causes\nof action, whether now known or unknown (including existing as well as\nfuture claims and causes of action), in the Work (i) in all territories\nworldwide, (ii) for the maximum duration provided by applicable law or\ntreaty (including future time extensions), (iii) in any current or future\nmedium and for any number of copies, and (iv) for any purpose whatsoever,\nincluding without limitation commercial, advertising or promotional\npurposes (the \"Waiver\"). Affirmer makes the Waiver for the benefit of each\nmember of the public at large and to the detriment of Affirmer's heirs and\nsuccessors, fully intending that such Waiver shall not be subject to\nrevocation, rescission, cancellation, termination, or any other legal or\nequitable action to disrupt the quiet enjoyment of the Work by the public\nas contemplated by Affirmer's express Statement of Purpose.\n\n3. Public License Fallback. Should any part of the Waiver for any reason\nbe judged legally invalid or ineffective under applicable law, then the\nWaiver shall be preserved to the maximum extent permitted taking into\naccount Affirmer's express Statement of Purpose. In addition, to the\nextent the Waiver is so judged Affirmer hereby grants to each affected\nperson a royalty-free, non transferable, non sublicensable, non exclusive,\nirrevocable and unconditional license to exercise Affirmer's Copyright and\nRelated Rights in the Work (i) in all territories worldwide, (ii) for the\nmaximum duration provided by applicable law or treaty (including future\ntime extensions), (iii) in any current or future medium and for any number\nof copies, and (iv) for any purpose whatsoever, including without\nlimitation commercial, advertising or promotional purposes (the\n\"License\"). The License shall be deemed effective as of the date CC0 was\napplied by Affirmer to the Work. Should any part of the License for any\nreason be judged legally invalid or ineffective under applicable law, such\npartial invalidity or ineffectiveness shall not invalidate the remainder\nof the License, and in such case Affirmer hereby affirms that he or she\nwill not (i) exercise any of his or her remaining Copyright and Related\nRights in the Work or (ii) assert any associated claims and causes of\naction with respect to the Work, in either case contrary to Affirmer's\nexpress Statement of Purpose.\n\n4. Limitations and Disclaimers.\n\n a. No trademark or patent rights held by Affirmer are waived, abandoned,\n    surrendered, licensed or otherwise affected by this document.\n b. Affirmer offers the Work as-is and makes no representations or\n    warranties of any kind concerning the Work, express, implied,\n    statutory or otherwise, including without limitation warranties of\n    title, merchantability, fitness for a particular purpose, non\n    infringement, or the absence of latent or other defects, accuracy, or\n    the present or absence of errors, whether or not discoverable, all to\n    the greatest extent permissible under applicable law.\n c. Affirmer disclaims responsibility for clearing rights of other persons\n    that may apply to the Work or any use thereof, including without\n    limitation any person's Copyright and Related Rights in the Work.\n    Further, Affirmer disclaims responsibility for obtaining any necessary\n    consents, permissions or other rights required for any use of the\n    Work.\n d. Affirmer understands and acknowledges that Creative Commons is not a\n    party to this document and has no duty or obligation with respect to\n    this CC0 or use of the Work.",
+  "Apache-2.0": "Apache License\nVersion 2.0, January 2004\nhttp://www.apache.org/licenses/\n\nTERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n1. Definitions.\n\n\"License\" shall mean the terms and conditions for use, reproduction, and distribution as defined by Sections 1 through 9 of this document.\n\n\"Licensor\" shall mean the copyright owner or entity authorized by the copyright owner that is granting the License.\n\n\"Legal Entity\" shall mean the union of the acting entity and all other entities that control, are controlled by, or are under common control with that entity. For the purposes of this definition, \"control\" means (i) the power, direct or indirect, to cause the direction or management of such entity, whether by contract or otherwise, or (ii) ownership of fifty percent (50%) or more of the outstanding shares, or (iii) beneficial ownership of such entity.\n\n\"You\" (or \"Your\") shall mean an individual or Legal Entity exercising permissions granted by this License.\n\n\"Source\" form shall mean the preferred form for making modifications, including but not limited to software source code, documentation source, and configuration files.\n\n\"Object\" form shall mean any form resulting from mechanical transformation or translation of a Source form, including but not limited to compiled object code, generated documentation, and conversions to other media types.\n\n\"Work\" shall mean the work of authorship, whether in Source or Object form, made available under the License, as indicated by a copyright notice that is included in or attached to the work (an example is provided in the Appendix below).\n\n\"Derivative Works\" shall mean any work, whether in Source or Object form, that is based on (or derived from) the Work and for which the editorial revisions, annotations, elaborations, or other modifications represent, as a whole, an original work of authorship. For the purposes of this License, Derivative Works shall not include works that remain separable from, or merely link (or bind by name) to the interfaces of, the Work and Derivative Works thereof.\n\n\"Contribution\" shall mean any work of authorship, including the original version of the Work and any modifications or additions to that Work or Derivative Works thereof, that is intentionally submitted to Licensor for inclusion in the Work by the copyright owner or by an individual or Legal Entity authorized to submit on behalf of the copyright owner. For the purposes of this definition, \"submitted\" means any form of electronic, verbal, or written communication sent to the Licensor or its representatives, including but not limited to communication on electronic mailing lists, source code control systems, and issue tracking systems that are managed by, or on behalf of, the Licensor for the purpose of discussing and improving the Work, but excluding communication that is conspicuously marked or otherwise designated in writing by the copyright owner as \"Not a Contribution.\"\n\n\"Contributor\" shall mean Licensor and any individual or Legal Entity on behalf of whom a Contribution has been received by Licensor and subsequently incorporated within the Work.\n\n2. Grant of Copyright License. Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, publicly display, publicly perform, sublicense, and distribute the Work and such Derivative Works in Source or Object form.\n\n3. Grant of Patent License. Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable (except as stated in this section) patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer the Work, where such license applies only to those patent claims licensable by such Contributor that are necessarily infringed by their Contribution(s) alone or by combination of their Contribution(s) with the Work to which such Contribution(s) was submitted. If You institute patent litigation against any entity (including a cross-claim or counterclaim in a lawsuit) alleging that the Work or a Contribution incorporated within the Work constitutes direct or contributory patent infringement, then any patent licenses granted to You under this License for that Work shall terminate as of the date such litigation is filed.\n\n4. Redistribution. You may reproduce and distribute copies of the Work or Derivative Works thereof in any medium, with or without modifications, and in Source or Object form, provided that You meet the following conditions:\n\n     (a) You must give any other recipients of the Work or Derivative Works a copy of this License; and\n\n     (b) You must cause any modified files to carry prominent notices stating that You changed the files; and\n\n     (c) You must retain, in the Source form of any Derivative Works that You distribute, all copyright, patent, trademark, and attribution notices from the Source form of the Work, excluding those notices that do not pertain to any part of the Derivative Works; and\n\n     (d) If the Work includes a \"NOTICE\" text file as part of its distribution, then any Derivative Works that You distribute must include a readable copy of the attribution notices contained within such NOTICE file, excluding those notices that do not pertain to any part of the Derivative Works, in at least one of the following places: within a NOTICE text file distributed as part of the Derivative Works; within the Source form or documentation, if provided along with the Derivative Works; or, within a display generated by the Derivative Works, if and wherever such third-party notices normally appear. The contents of the NOTICE file are for informational purposes only and do not modify the License. You may add Your own attribution notices within Derivative Works that You distribute, alongside or as an addendum to the NOTICE text from the Work, provided that such additional attribution notices cannot be construed as modifying the License.\n\n     You may add Your own copyright statement to Your modifications and may provide additional or different license terms and conditions for use, reproduction, or distribution of Your modifications, or for any such Derivative Works as a whole, provided Your use, reproduction, and distribution of the Work otherwise complies with the conditions stated in this License.\n\n5. Submission of Contributions. Unless You explicitly state otherwise, any Contribution intentionally submitted for inclusion in the Work by You to the Licensor shall be under the terms and conditions of this License, without any additional terms or conditions. Notwithstanding the above, nothing herein shall supersede or modify the terms of any separate license agreement you may have executed with Licensor regarding such Contributions.\n\n6. Trademarks. This License does not grant permission to use the trade names, trademarks, service marks, or product names of the Licensor, except as required for reasonable and customary use in describing the origin of the Work and reproducing the content of the NOTICE file.\n\n7. Disclaimer of Warranty. Unless required by applicable law or agreed to in writing, Licensor provides the Work (and each Contributor provides its Contributions) on an \"AS IS\" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied, including, without limitation, any warranties or conditions of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A PARTICULAR PURPOSE. You are solely responsible for determining the appropriateness of using or redistributing the Work and assume any risks associated with Your exercise of permissions under this License.\n\n8. Limitation of Liability. In no event and under no legal theory, whether in tort (including negligence), contract, or otherwise, unless required by applicable law (such as deliberate and grossly negligent acts) or agreed to in writing, shall any Contributor be liable to You for damages, including any direct, indirect, special, incidental, or consequential damages of any character arising as a result of this License or out of the use or inability to use the Work (including but not limited to damages for loss of goodwill, work stoppage, computer failure or malfunction, or any and all other commercial damages or losses), even if such Contributor has been advised of the possibility of such damages.\n\n9. Accepting Warranty or Additional Liability. While redistributing the Work or Derivative Works thereof, You may choose to offer, and charge a fee for, acceptance of support, warranty, indemnity, or other liability obligations and/or rights consistent with this License. However, in accepting such obligations, You may act only on Your own behalf and on Your sole responsibility, not on behalf of any other Contributor, and only if You agree to indemnify, defend, and hold each Contributor harmless for any liability incurred by, or claims asserted against, such Contributor by reason of your accepting any such warranty or additional liability.\n\nEND OF TERMS AND CONDITIONS\n\nAPPENDIX: How to apply the Apache License to your work.\n\nTo apply the Apache License to your work, attach the following boilerplate notice, with the fields enclosed by brackets \"[]\" replaced with your own identifying information. (Don't include the brackets!)  The text should be enclosed in the appropriate comment syntax for the file format. We also recommend that a file or class name and description of purpose be included on the same \"printed page\" as the copyright notice for easier identification within third-party archives.\n\nCopyright [yyyy] [name of copyright owner]\n\nLicensed under the Apache License, Version 2.0 (the \"License\");\nyou may not use this file except in compliance with the License.\nYou may obtain a copy of the License at\n\nhttp://www.apache.org/licenses/LICENSE-2.0\n\nUnless required by applicable law or agreed to in writing, software\ndistributed under the License is distributed on an \"AS IS\" BASIS,\nWITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\nSee the License for the specific language governing permissions and\nlimitations under the License."
+ },
+ "themes": {
+  "0x96f": {
+   "license": "MIT",
+   "source": "https://github.com/filipjanevski/0x96f-term-theme",
+   "licence_file": "https://raw.githubusercontent.com/filipjanevski/0x96f-term-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Filip Janevski"
+   ]
+  },
+  "12-bit Rainbow": {
+   "license": "CC0-1.0",
+   "source": "https://iamkate.com/data/12-bit-rainbow/",
+   "left_out": "no licence file of the licence claimed: https://iamkate.com/data/12-bit-rainbow/ (no licence known here)"
+  },
+  "1K Confetti": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/1k-confetti",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Agent Smith": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/agent-smith",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Ainu Kaparamip (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Aizome Kachi (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "All-Nighter": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/all-nighter",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "AlxPro Dark": {
+   "license": "MIT",
+   "source": "https://github.com/al-xpro/alxpro-theme",
+   "licence_file": "https://raw.githubusercontent.com/al-xpro/alxpro-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Alex Prostamo"
+   ]
+  },
+  "Analog Heartbeat": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/analog-heartbeat",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Analog Heartbeat: Phosphor": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/analog-heartbeat-phosphor",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Andromeda": {
+   "license": "MIT",
+   "source": "https://github.com/EliverLara/Andromeda",
+   "licence_file": "https://raw.githubusercontent.com/EliverLara/Andromeda/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 <eliverlara@gmail.com>"
+   ]
+  },
+  "Apoc": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/apoc",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Atelier Sulphurpool": {
+   "license": "MIT",
+   "source": "https://atelierbram.mit-license.org/",
+   "licence_file": "https://atelierbram.mit-license.org/",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright © 2026 Bram de Haan, http://atelierbramdehaan.nl"
+   ],
+   "text": "MIT License\nThe MIT License (MIT)\nCopyright © 2026 Bram de Haan, http://atelierbramdehaan.nl\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the “Software”), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\nThe above copyright notice and this permission notice shall be included in\nall copies or substantial portions of the Software.\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN\nTHE SOFTWARE.\nFork this project to create your own\nMIT license that you can always link to."
+  },
+  "Atom Ant": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/atom-ant",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Atom One Dark": {
+   "license": "MIT",
+   "source": "https://github.com/atom/atom/tree/master/packages/one-dark-ui",
+   "licence_file": "https://raw.githubusercontent.com/atom/atom/master/packages/one-dark-ui/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2014 GitHub Inc."
+   ]
+  },
+  "Aura": {
+   "license": "MIT",
+   "source": "https://github.com/daltonmenezes/aura-theme",
+   "licence_file": "https://raw.githubusercontent.com/daltonmenezes/aura-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 - * Dalton Menezes"
+   ]
+  },
+  "Aurora Pause": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/aurora-pause",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Autumn Quilt": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/autumn-quilt",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Ayu Mirage": {
+   "license": "MIT",
+   "source": "https://github.com/ayu-theme/vscode-ayu",
+   "licence_file": "https://raw.githubusercontent.com/ayu-theme/vscode-ayu/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2016 Ike Kurghinyan"
+   ]
+  },
+  "Banana Buggies": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/banana-buggies",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Banana Vac": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/banana-vac",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Barbenheimer Bunker": {
+   "license": "MIT",
+   "source": "https://github.com/jayvicsanantonio/barbenheimer-zed-theme",
+   "licence_file": "https://raw.githubusercontent.com/jayvicsanantonio/barbenheimer-zed-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Jayvic San Antonio"
+   ]
+  },
+  "Barbenheimer Nuclear Sunrise": {
+   "license": "MIT",
+   "source": "https://github.com/jayvicsanantonio/barbenheimer-zed-theme",
+   "licence_file": "https://raw.githubusercontent.com/jayvicsanantonio/barbenheimer-zed-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Jayvic San Antonio"
+   ]
+  },
+  "Bauhaus Dark": {
+   "license": "MIT",
+   "source": "https://github.com/dmnsgn/vscode-bauhaus-theme",
+   "licence_file": "https://raw.githubusercontent.com/dmnsgn/vscode-bauhaus-theme/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (C) 2026 Damien Seguin"
+   ]
+  },
+  "Bengal Baluchari (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Black Friday": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/black-friday",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Black Metal": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Bathory)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Burzum)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Dark Funeral)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Gorgoroth)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Immortal)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Khold)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Marduk)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Mayhem)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Nile)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Black Metal (Venom)": {
+   "license": "MIT",
+   "source": "https://github.com/metalelf0/base16-black-metal-scheme",
+   "licence_file": "https://raw.githubusercontent.com/metalelf0/base16-black-metal-scheme/HEAD/MIT-LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright 2020 Andrea Schiavini"
+   ]
+  },
+  "Blade Runner": {
+   "license": "MIT",
+   "source": "https://github.com/alibi85/blade-runner.nvim",
+   "licence_file": "https://raw.githubusercontent.com/alibi85/blade-runner.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Jonah Purinton"
+   ]
+  },
+  "Blue Dolphin": {
+   "license": "MIT",
+   "source": "https://github.com/vimiomori/BlueDolphin",
+   "licence_file": "https://raw.githubusercontent.com/vimiomori/BlueDolphin/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Vi Mio"
+   ]
+  },
+  "Blue Hour Desk": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/blue-hour-desk",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Blue Pill": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/blue-pill",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Blue Ribbon Turkey": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/blue-ribbon-turkey",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Bobby B": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/bobby-b",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Calamity": {
+   "license": "MIT",
+   "source": "https://github.com/Pustur/calamity-vscode",
+   "licence_file": "https://raw.githubusercontent.com/Pustur/calamity-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 <loris.bettazza@gmail.com>"
+   ]
+  },
+  "Campfire": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/campfire",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Candle in the Window": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/candle-in-the-window",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Candlelit Table": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/candlelit-table",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Carbonfox": {
+   "license": "MIT",
+   "source": "https://github.com/EdenEast/nightfox.nvim/tree/main/extra",
+   "licence_file": "https://raw.githubusercontent.com/EdenEast/nightfox.nvim/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 James Simpson"
+   ]
+  },
+  "Catppuccin Frappe": {
+   "license": "MIT",
+   "source": "https://github.com/catppuccin/palette",
+   "licence_file": "https://raw.githubusercontent.com/catppuccin/palette/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Catppuccin"
+   ]
+  },
+  "Catppuccin Macchiato": {
+   "license": "MIT",
+   "source": "https://github.com/catppuccin/palette",
+   "licence_file": "https://raw.githubusercontent.com/catppuccin/palette/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Catppuccin"
+   ]
+  },
+  "Catppuccin Mocha": {
+   "license": "MIT",
+   "source": "https://github.com/catppuccin/palette",
+   "licence_file": "https://raw.githubusercontent.com/catppuccin/palette/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Catppuccin"
+   ]
+  },
+  "CGA": {
+   "license": "MIT",
+   "source": "https://github.com/jdhmtl/cga-theme",
+   "licence_file": "https://raw.githubusercontent.com/jdhmtl/cga-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 John Hodges"
+   ]
+  },
+  "Challenger Deep": {
+   "license": "MIT",
+   "source": "https://github.com/challenger-deep-theme/vim",
+   "licence_file": "https://raw.githubusercontent.com/challenger-deep-theme/vim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2014 MaxSt"
+   ]
+  },
+  "Cider Press": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/cider-press",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Citruszest": {
+   "license": "MIT",
+   "source": "https://github.com/zootedb0t/citruszest.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zootedb0t/citruszest.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 zootedb0t"
+   ]
+  },
+  "Clearsight": {
+   "license": "MIT",
+   "source": "https://github.com/tms-outsource/clearsight-vscode",
+   "licence_file": "https://raw.githubusercontent.com/tms-outsource/clearsight-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 TMS Outsource"
+   ]
+  },
+  "Clearsight Soft": {
+   "license": "MIT",
+   "source": "https://github.com/tms-outsource/clearsight-vscode",
+   "licence_file": "https://raw.githubusercontent.com/tms-outsource/clearsight-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 TMS Outsource"
+   ]
+  },
+  "Coal in the Console": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/coal-in-the-console",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Cobalt Next": {
+   "license": "MIT",
+   "source": "https://github.com/davidleininger/cobaltnext-vscode",
+   "licence_file": "https://raw.githubusercontent.com/davidleininger/cobaltnext-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 David Leininger"
+   ]
+  },
+  "Cobalt Next Dark": {
+   "license": "MIT",
+   "source": "https://github.com/davidleininger/cobaltnext-vscode",
+   "licence_file": "https://raw.githubusercontent.com/davidleininger/cobaltnext-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 David Leininger"
+   ]
+  },
+  "Cobalt Next Minimal": {
+   "license": "MIT",
+   "source": "https://github.com/davidleininger/cobaltnext-vscode",
+   "licence_file": "https://raw.githubusercontent.com/davidleininger/cobaltnext-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 David Leininger"
+   ]
+  },
+  "Comma Club": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/comma-club",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Confetti Countdown": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/confetti-countdown",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Cornucopia": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/cornucopia",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Cranberry Sauce": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/cranberry-sauce",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Cypher": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/cypher",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Danger Island": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/danger-island",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Danqing Ink (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Dark Modern": {
+   "license": "MIT",
+   "source": "https://github.com/microsoft/vscode",
+   "licence_file": "https://raw.githubusercontent.com/microsoft/vscode/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 - present Microsoft Corporation"
+   ]
+  },
+  "Dark+": {
+   "license": "MIT",
+   "source": "https://github.com/microsoft/vscode",
+   "licence_file": "https://raw.githubusercontent.com/microsoft/vscode/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 - present Microsoft Corporation"
+   ]
+  },
+  "Deep In Purple": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/deep-in-purple",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Deep Orchard": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/deep-orchard",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Dimidium": {
+   "license": "Zlib",
+   "source": "https://github.com/dofuuz/dimidium",
+   "licence_file": "https://raw.githubusercontent.com/dofuuz/dimidium/HEAD/LICENSE",
+   "chosen": "Zlib",
+   "copyright": [
+    "Copyright (c) 2024 Myungchul Keum"
+   ]
+  },
+  "Disco Diff": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/disco-diff",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Dogbody": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/dogbody",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Don't Panic": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/don-t-panic",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Doom One": {
+   "license": "MIT",
+   "source": "https://github.com/doomemacs/themes",
+   "licence_file": "https://raw.githubusercontent.com/doomemacs/themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2016-2026 Henrik Lissner."
+   ]
+  },
+  "Doom Peacock": {
+   "license": "MIT",
+   "source": "https://github.com/doomemacs/themes",
+   "licence_file": "https://raw.githubusercontent.com/doomemacs/themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2016-2026 Henrik Lissner."
+   ]
+  },
+  "Dot Gov": {
+   "license": "CC0-1.0",
+   "source": "https://v1.designsystem.digital.gov/components/colors/",
+   "licence_file": "https://raw.githubusercontent.com/uswds/uswds/v1.6.14/LICENSE.md",
+   "chosen": "CC0-1.0",
+   "copyright": [],
+   "author": "uswds/uswds",
+   "by": "no copyright line in the source licence",
+   "text": "## A few parts of this project are not in the public domain\n\n### Files licensed under the SIL Open Font License\n\nThe Source Sans Pro font files in `src/fonts` are a customized subset of [Source Sans Pro](https://github.com/adobe-fonts/source-sans-pro), licensed under the [SIL Open Font License](http://scripts.sil.org/cms/scripts/page.php?item_id=OFL), and copyright [Adobe Systems Incorporated](http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe Systems Incorporated in the United States and/or other countries.\n\nThe Merriweather font files in `src/fonts` are from [Google Web Fonts](https://www.google.com/fonts#UsePlace:use/Collection:Merriweather:400,300,400italic,700,700italic), licensed under the [SIL Open Font License](http://scripts.sil.org/cms/scripts/page.php?item_id=OFL), and copyright [Sorkin Type Co](www.sorkintype.com) with Reserved Font Name 'Merriweather'.\n\nThe files in `src/img` are from [Font Awesome](http://fontawesome.io/) by Dave Gandy under the [SIL Open Font License 1.1](http://scripts.sil.org/OFL).\n\n### Files licensed under the MIT license\n\nThe files in `src/stylesheets/lib` are from:\n\n* [Bourbon](http://bourbon.io/), copyright [thoughtbot](https://thoughtbot.com/), inc., under the [MIT license](https://github.com/thoughtbot/neat/blob/master/LICENSE.md).\n* [Neat](http://neat.bourbon.io/), copyright [thoughtbot](https://thoughtbot.com/), inc., also under the [MIT license](https://github.com/thoughtbot/neat/blob/master/LICENSE.md).\n* [Normalize.css](https://github.com/necolas/normalize.css), copyright Nicolas Gallagher and Jonathan Neal, under the [MIT license](https://github.com/necolas/normalize.css/blob/master/LICENSE.md).\n\n#### Full license text for the MIT licensed files:\n\n```\nThe MIT License (MIT)\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n```\n\n## The rest of this project is in the worldwide public domain\n\nAs a work of the United States government, this project is in the public domain within the United States.\n\nAdditionally, we waive copyright and related rights in the work worldwide through the [CC0 1.0 Universal public domain dedication](https://creativecommons.org/publicdomain/zero/1.0/).\n\n### CC0 1.0 Universal Summary\n\nThis is a human-readable summary of the [Legal Code (read the full text)](https://creativecommons.org/publicdomain/zero/1.0/legalcode).\n\n#### No Copyright\n\nThe person who associated a work with this deed has dedicated the work to the public domain by waiving all of his or her rights to the work worldwide under copyright law, including all related and neighboring rights, to the extent allowed by law.\n\nYou can copy, modify, distribute and perform the work, even for commercial purposes, all without asking permission.\n\n#### Other Information\n\nIn no way are the patent or trademark rights of any person affected by CC0, nor are the rights that other persons may have in the work or in how the work is used, such as publicity or privacy rights.\n\nUnless expressly stated otherwise, the person who associated a work with this deed makes no warranties about the work, and disclaims liability for all uses of the work, to the fullest extent permitted by applicable law. When using or citing the work, you should not imply endorsement by the author or the affirmer.\n\n### Contributions to this project\n\nAs stated in [CONTRIBUTING](CONTRIBUTING.md), all contributions to this project will be released under the CC0 dedication. By submitting a pull request, you are agreeing to comply with this waiver of copyright interest."
+  },
+  "Dozer": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/dozer",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Dreidel Spin": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/dreidel-spin",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Duckbones": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Duotone Dark": {
+   "license": "MIT",
+   "source": "https://github.com/simurai/duotone-dark-syntax",
+   "licence_file": "https://raw.githubusercontent.com/simurai/duotone-dark-syntax/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 simurai"
+   ]
+  },
+  "Duskfox": {
+   "license": "MIT",
+   "source": "https://github.com/EdenEast/nightfox.nvim/tree/main/extra",
+   "licence_file": "https://raw.githubusercontent.com/EdenEast/nightfox.nvim/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 James Simpson"
+   ]
+  },
+  "Duskwater": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/duskwater",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Edo Cha (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Eight Bright Nights": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/eight-bright-nights",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Electron Highlighter": {
+   "license": "MIT",
+   "source": "https://github.com/electron-highlighter/ghostty",
+   "licence_file": "https://raw.githubusercontent.com/electron-highlighter/ghostty/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 Electron Highlighter"
+   ]
+  },
+  "Embark": {
+   "license": "MIT",
+   "source": "https://github.com/embark-theme/vim",
+   "licence_file": "https://raw.githubusercontent.com/embark-theme/vim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 embark-theme"
+   ]
+  },
+  "Everblush": {
+   "license": "MIT",
+   "source": "https://github.com/Everblush/everblush",
+   "licence_file": "https://raw.githubusercontent.com/Everblush/everblush/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Everblush"
+   ]
+  },
+  "Everforest Dark Hard": {
+   "license": "MIT",
+   "source": "https://github.com/icewind/everforest.iterm2",
+   "licence_file": "https://raw.githubusercontent.com/icewind/everforest.iterm2/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Nikolai Osaulenko"
+   ]
+  },
+  "Evergreen Escape": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/evergreen-escape",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "everslate": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/everslate",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/everslate (a catalogue page naming zeroskull, licence MIT · redistributable; no licence file)"
+  },
+  "Fairyfloss": {
+   "license": "MIT",
+   "source": "https://github.com/sailorhg/fairyfloss",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Farmhouse Dark": {
+   "license": "MIT",
+   "source": "https://github.com/mattly/iterm-colors-farmhouse",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Festival of Bytes": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/festival-of-bytes",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Fireside Feast": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/fireside-feast",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Flexoki Dark": {
+   "license": "MIT",
+   "source": "https://github.com/kepano/flexoki",
+   "licence_file": "https://raw.githubusercontent.com/kepano/flexoki/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 Steph Ango"
+   ]
+  },
+  "Galaxy": {
+   "license": "MIT",
+   "source": "https://github.com/jglovier/galaxy-theme-iterm",
+   "licence_file": "https://raw.githubusercontent.com/jglovier/galaxy-theme-iterm/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 Joel Glovier"
+   ]
+  },
+  "Galizur": {
+   "license": "MIT",
+   "source": "https://github.com/razielanarki/vscode-galizur-theme",
+   "licence_file": "https://raw.githubusercontent.com/razielanarki/vscode-galizur-theme/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright &copy; 2022 - 2024 **Raziel Anarki"
+   ],
+   "text": "**_Galizur_** is licensed under the **_MIT License_**\n=============================================================================\n### Copyright &copy; 2022 - 2024 **Raziel Anarki**\n\nPermission is hereby granted, free of charge,  to any person obtaining a copy\nof this software and associated documentation files (the “Software”), to deal\nin the Software without restriction,  including without limitation the rights\nto use, copy, modify, merge,  publish,  distribute,  sublicense,  and/or sell\ncopies  of the  Software,  and to  permit  persons  to whom  the  Software is\nfurnished to do so, subject to the following conditions:\n\n_The above  copyright notice and  this permission notice shall be included in\nall copies or substantial portions of the Software._\n\n**THE SOFTWARE IS PROVIDED \"AS IS\",  WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED,  INCLUDING  BUT  NOT LIMITED TO  THE WARRANTIES OF  MERCHANTABILITY,\nFITNESS FOR A  PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE\nAUTHORS  OR  COPYRIGHT HOLDERS  BE  LIABLE FOR  ANY  CLAIM,  DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.**"
+  },
+  "Ghostty Default Style Dark": {
+   "license": "MIT",
+   "source": "https://github.com/ghostty-org/ghostty",
+   "licence_file": "https://raw.githubusercontent.com/ghostty-org/ghostty/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors"
+   ]
+  },
+  "Gift Wrap Party": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/gift-wrap-party",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Gingerbread Debugger": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/gingerbread-debugger",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "GitHub Dark": {
+   "license": "MIT",
+   "source": "https://github.com/primer/github-vscode-theme",
+   "licence_file": "https://raw.githubusercontent.com/primer/github-vscode-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 Primer"
+   ]
+  },
+  "GitHub Dark Colorblind": {
+   "license": "MIT",
+   "source": "https://github.com/primer/github-vscode-theme",
+   "licence_file": "https://raw.githubusercontent.com/primer/github-vscode-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 Primer"
+   ]
+  },
+  "GitHub Dark Default": {
+   "license": "MIT",
+   "source": "https://github.com/primer/github-vscode-theme",
+   "licence_file": "https://raw.githubusercontent.com/primer/github-vscode-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 Primer"
+   ]
+  },
+  "GitHub Dark Dimmed": {
+   "license": "MIT",
+   "source": "https://github.com/primer/github-vscode-theme",
+   "licence_file": "https://raw.githubusercontent.com/primer/github-vscode-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 Primer"
+   ]
+  },
+  "GitHub Dark High Contrast": {
+   "license": "MIT",
+   "source": "https://github.com/primer/github-vscode-theme",
+   "licence_file": "https://raw.githubusercontent.com/primer/github-vscode-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 Primer"
+   ]
+  },
+  "GitLab Dark": {
+   "license": "MIT",
+   "source": "https://github.com/albertorestifo/gitlab-webide-theme",
+   "licence_file": "https://raw.githubusercontent.com/albertorestifo/gitlab-webide-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022-present GitLab B.V."
+   ]
+  },
+  "GitLab Dark Grey": {
+   "license": "MIT",
+   "source": "https://github.com/albertorestifo/gitlab-webide-theme",
+   "licence_file": "https://raw.githubusercontent.com/albertorestifo/gitlab-webide-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022-present GitLab B.V."
+   ]
+  },
+  "Gotham Noir - Arkham Slate": {
+   "license": "MIT",
+   "source": "https://github.com/thezaynahmed/gotham-noir",
+   "licence_file": "https://raw.githubusercontent.com/thezaynahmed/gotham-noir/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zain Ahmed"
+   ]
+  },
+  "Gotham Noir - Batcomputer": {
+   "license": "MIT",
+   "source": "https://github.com/thezaynahmed/gotham-noir",
+   "licence_file": "https://raw.githubusercontent.com/thezaynahmed/gotham-noir/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zain Ahmed"
+   ]
+  },
+  "Gotham Noir - Vengeance": {
+   "license": "MIT",
+   "source": "https://github.com/thezaynahmed/gotham-noir",
+   "licence_file": "https://raw.githubusercontent.com/thezaynahmed/gotham-noir/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zain Ahmed"
+   ]
+  },
+  "Gotham Noir - Year One": {
+   "license": "MIT",
+   "source": "https://github.com/thezaynahmed/gotham-noir",
+   "licence_file": "https://raw.githubusercontent.com/thezaynahmed/gotham-noir/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zain Ahmed"
+   ]
+  },
+  "Grand Terminal": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/grand-terminal",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Gravy": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/gravy",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Great Hall": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/great-hall",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Green Bean Casserole": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/green-bean-casserole",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Gruber Darker": {
+   "license": "MIT",
+   "source": "https://github.com/rexim/gruber-darker-theme",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Gruber Darker Legacy": {
+   "license": "MIT",
+   "source": "https://github.com/rexim/gruber-darker-theme",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Gruvbox Dark": {
+   "license": "MIT",
+   "source": "https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Gruvbox Dark Hard": {
+   "license": "MIT",
+   "source": "https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Gruvbox Material": {
+   "license": "MIT",
+   "source": "https://github.com/sainnhe/gruvbox-material",
+   "licence_file": "https://raw.githubusercontent.com/sainnhe/gruvbox-material/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 sainnhe"
+   ]
+  },
+  "Gruvbox Material Dark": {
+   "license": "MIT",
+   "source": "https://github.com/sainnhe/gruvbox-material",
+   "licence_file": "https://raw.githubusercontent.com/sainnhe/gruvbox-material/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 sainnhe"
+   ]
+  },
+  "Gujarat Navratri (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Hadal Bloom": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/hadal-bloom",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Happy New Year": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/happy-new-year",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Harvest Time Moon": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/harvest-time-moon",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Hearthside Pages": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/hearthside-pages",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Hivacruz": {
+   "license": "MIT",
+   "source": "https://github.com/kinoute/hivacruz-itermcolors",
+   "licence_file": "https://raw.githubusercontent.com/kinoute/hivacruz-itermcolors/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2019 Yann Defretin"
+   ]
+  },
+  "Hmong Batik (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Holi Night": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Hopscotch": {
+   "license": "CC0-1.0",
+   "source": "https://github.com/idleberg/Hopscotch",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Hopscotch.256": {
+   "license": "CC0-1.0",
+   "source": "https://github.com/idleberg/Hopscotch",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Horizon": {
+   "license": "MIT",
+   "source": "https://github.com/jolaleye/horizon-theme-vscode",
+   "licence_file": "https://raw.githubusercontent.com/jolaleye/horizon-theme-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2018 Jonathan Olaleye"
+   ]
+  },
+  "Hybrid": {
+   "license": "MIT",
+   "source": "https://github.com/w0ng/vim-hybrid",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Iceberg Dark": {
+   "license": "MIT",
+   "source": "https://github.com/cocopon/iceberg.vim",
+   "licence_file": "https://raw.githubusercontent.com/cocopon/iceberg.vim/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2014 cocopon <cocopon@me.com>"
+   ]
+  },
+  "Inkstone": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/inkstone",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Japanesque": {
+   "license": "MIT",
+   "source": "https://github.com/aereal/vim-colors-japanesque",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Kalaallisuut Qernertoq (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Kalamkari Indigo (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Kanagawa Dragon": {
+   "license": "MIT",
+   "source": "https://github.com/rebelot/kanagawa.nvim",
+   "licence_file": "https://raw.githubusercontent.com/rebelot/kanagawa.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Tommaso Laurenzi"
+   ]
+  },
+  "Kanagawa Wave": {
+   "license": "MIT",
+   "source": "https://github.com/rebelot/kanagawa.nvim",
+   "licence_file": "https://raw.githubusercontent.com/rebelot/kanagawa.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Tommaso Laurenzi"
+   ]
+  },
+  "Kanagawabones": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Karazuri Umi": {
+   "license": "MIT",
+   "source": "https://github.com/karazuri/extras",
+   "licence_file": "https://raw.githubusercontent.com/karazuri/extras/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rishit"
+   ]
+  },
+  "Karazuri Yoru": {
+   "license": "MIT",
+   "source": "https://github.com/karazuri/extras",
+   "licence_file": "https://raw.githubusercontent.com/karazuri/extras/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rishit"
+   ]
+  },
+  "Kashubia Zemia (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Kente Cadence": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/kente-cadence",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Kerala Backwaters (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Kinara Glow": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/kinara-glow",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "KIZZ": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/kizz",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Kujichagulia": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/kujichagulia",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Las Posadas Lanterns": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/las-posadas-lanterns",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Last Save of the Year": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/last-save-of-the-year",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Laughing Loon": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/laughing-loon",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Longest Night": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/longest-night",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Lumina Aurora Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Canopy Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Cherenkov Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Dusk Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Ember Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Espresso Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Harbor Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Lagoon Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Nebula Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Olive Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Oxblood Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Parchment Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Polaire Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Quartz Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Rayleigh Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Lumina Vitrail Dark": {
+   "license": "MIT",
+   "source": "https://github.com/RazikSF/lumina-themes",
+   "licence_file": "https://raw.githubusercontent.com/RazikSF/lumina-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Razik Ikhlef"
+   ]
+  },
+  "Maple Glaze": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/maple-glaze",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Maramureș Zadie (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Material Darker": {
+   "license": "MIT",
+   "source": "https://github.com/mbadolato/iTerm2-Color-Schemes/pull/241",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Material Design Colors": {
+   "license": "MIT",
+   "source": "https://github.com/MartinSeeler/iterm2-material-design",
+   "licence_file": "https://raw.githubusercontent.com/MartinSeeler/iterm2-material-design/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 Martin Seeler"
+   ]
+  },
+  "Material Ocean": {
+   "license": "MIT",
+   "source": "https://github.com/kaicataldo/material.vim",
+   "licence_file": "https://raw.githubusercontent.com/kaicataldo/material.vim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 Kai Cataldo"
+   ]
+  },
+  "Matrix": {
+   "license": "MIT",
+   "source": "https://github.com/i3d/vim-jimbothemes/tree/2731e2279e627f64c52119ada3e13bbc2e99fabd",
+   "licence_file": "https://raw.githubusercontent.com/i3d/vim-jimbothemes/2731e2279e627f64c52119ada3e13bbc2e99fabd/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 i3d"
+   ]
+  },
+  "Maya Corte (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Mayflower": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/mayflower",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Melange Dark": {
+   "license": "MIT",
+   "source": "https://github.com/savq/melange-nvim",
+   "licence_file": "https://raw.githubusercontent.com/savq/melange-nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Sergio Alejandro Vargas"
+   ]
+  },
+  "Mellifluous": {
+   "license": "MIT",
+   "source": "https://github.com/ramojus/mellifluous.nvim",
+   "licence_file": "https://raw.githubusercontent.com/ramojus/mellifluous.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Ramojus Lapinskas"
+   ]
+  },
+  "Mellow": {
+   "license": "MIT",
+   "source": "https://github.com/mellow-theme/mellow.nvim",
+   "licence_file": "https://raw.githubusercontent.com/mellow-theme/mellow.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 Rohit K Viswanath"
+   ]
+  },
+  "Miasma": {
+   "license": "CC0-1.0",
+   "source": "https://github.com/xero/miasma.nvim",
+   "licence_file": "https://raw.githubusercontent.com/xero/miasma.nvim/HEAD/LICENSE",
+   "chosen": "CC0-1.0",
+   "copyright": [],
+   "author": "xero/miasma.nvim",
+   "by": "no copyright line in the source licence",
+   "text": "CC0 1.0 Universal\n\nStatement of Purpose\n\nThe laws of most jurisdictions throughout the world automatically confer\nexclusive Copyright and Related Rights (defined below) upon the creator and\nsubsequent owner(s) (each and all, an \"owner\") of an original work of\nauthorship and/or a database (each, a \"Work\").\n\nCertain owners wish to permanently relinquish those rights to a Work for the\npurpose of contributing to a commons of creative, cultural and scientific\nworks (\"Commons\") that the public can reliably and without fear of later\nclaims of infringement build upon, modify, incorporate in other works, reuse\nand redistribute as freely as possible in any form whatsoever and for any\npurposes, including without limitation commercial purposes. These owners may\ncontribute to the Commons to promote the ideal of a free culture and the\nfurther production of creative, cultural and scientific works, or to gain\nreputation or greater distribution for their Work in part through the use and\nefforts of others.\n\nFor these and/or other purposes and motivations, and without any expectation\nof additional consideration or compensation, the person associating CC0 with a\nWork (the \"Affirmer\"), to the extent that he or she is an owner of Copyright\nand Related Rights in the Work, voluntarily elects to apply CC0 to the Work\nand publicly distribute the Work under its terms, with knowledge of his or her\nCopyright and Related Rights in the Work and the meaning and intended legal\neffect of CC0 on those rights.\n\n1. Copyright and Related Rights. A Work made available under CC0 may be\nprotected by copyright and related or neighboring rights (\"Copyright and\nRelated Rights\"). Copyright and Related Rights include, but are not limited\nto, the following:\n\n  i. the right to reproduce, adapt, distribute, perform, display, communicate,\n  and translate a Work;\n\n  ii. moral rights retained by the original author(s) and/or performer(s);\n\n  iii. publicity and privacy rights pertaining to a person's image or likeness\n  depicted in a Work;\n\n  iv. rights protecting against unfair competition in regards to a Work,\n  subject to the limitations in paragraph 4(a), below;\n\n  v. rights protecting the extraction, dissemination, use and reuse of data in\n  a Work;\n\n  vi. database rights (such as those arising under Directive 96/9/EC of the\n  European Parliament and of the Council of 11 March 1996 on the legal\n  protection of databases, and under any national implementation thereof,\n  including any amended or successor version of such directive); and\n\n  vii. other similar, equivalent or corresponding rights throughout the world\n  based on applicable law or treaty, and any national implementations thereof.\n\n2. Waiver. To the greatest extent permitted by, but not in contravention of,\napplicable law, Affirmer hereby overtly, fully, permanently, irrevocably and\nunconditionally waives, abandons, and surrenders all of Affirmer's Copyright\nand Related Rights and associated claims and causes of action, whether now\nknown or unknown (including existing as well as future claims and causes of\naction), in the Work (i) in all territories worldwide, (ii) for the maximum\nduration provided by applicable law or treaty (including future time\nextensions), (iii) in any current or future medium and for any number of\ncopies, and (iv) for any purpose whatsoever, including without limitation\ncommercial, advertising or promotional purposes (the \"Waiver\"). Affirmer makes\nthe Waiver for the benefit of each member of the public at large and to the\ndetriment of Affirmer's heirs and successors, fully intending that such Waiver\nshall not be subject to revocation, rescission, cancellation, termination, or\nany other legal or equitable action to disrupt the quiet enjoyment of the Work\nby the public as contemplated by Affirmer's express Statement of Purpose.\n\n3. Public License Fallback. Should any part of the Waiver for any reason be\njudged legally invalid or ineffective under applicable law, then the Waiver\nshall be preserved to the maximum extent permitted taking into account\nAffirmer's express Statement of Purpose. In addition, to the extent the Waiver\nis so judged Affirmer hereby grants to each affected person a royalty-free,\nnon transferable, non sublicensable, non exclusive, irrevocable and\nunconditional license to exercise Affirmer's Copyright and Related Rights in\nthe Work (i) in all territories worldwide, (ii) for the maximum duration\nprovided by applicable law or treaty (including future time extensions), (iii)\nin any current or future medium and for any number of copies, and (iv) for any\npurpose whatsoever, including without limitation commercial, advertising or\npromotional purposes (the \"License\"). The License shall be deemed effective as\nof the date CC0 was applied by Affirmer to the Work. Should any part of the\nLicense for any reason be judged legally invalid or ineffective under\napplicable law, such partial invalidity or ineffectiveness shall not\ninvalidate the remainder of the License, and in such case Affirmer hereby\naffirms that he or she will not (i) exercise any of his or her remaining\nCopyright and Related Rights in the Work or (ii) assert any associated claims\nand causes of action with respect to the Work, in either case contrary to\nAffirmer's express Statement of Purpose.\n\n4. Limitations and Disclaimers.\n\n  a. No trademark or patent rights held by Affirmer are waived, abandoned,\n  surrendered, licensed or otherwise affected by this document.\n\n  b. Affirmer offers the Work as-is and makes no representations or warranties\n  of any kind concerning the Work, express, implied, statutory or otherwise,\n  including without limitation warranties of title, merchantability, fitness\n  for a particular purpose, non infringement, or the absence of latent or\n  other defects, accuracy, or the present or absence of errors, whether or not\n  discoverable, all to the greatest extent permissible under applicable law.\n\n  c. Affirmer disclaims responsibility for clearing rights of other persons\n  that may apply to the Work or any use thereof, including without limitation\n  any person's Copyright and Related Rights in the Work. Further, Affirmer\n  disclaims responsibility for obtaining any necessary consents, permissions\n  or other rights required for any use of the Work.\n\n  d. Affirmer understands and acknowledges that Creative Commons is not a\n  party to this document and has no duty or obligation with respect to this\n  CC0 or use of the Work.\n\nFor more information, please see\n<http://creativecommons.org/publicdomain/zero/1.0/>"
+  },
+  "Micro Ventures": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/micro-ventures",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Midnight Commit": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/midnight-commit",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Midwinter Moss": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/midwinter-moss",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "mistpine": {
+   "license": "MIT",
+   "source": "https://github.com/mistpine/mistpine",
+   "licence_file": "https://raw.githubusercontent.com/mistpine/mistpine/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Luan Utimura"
+   ]
+  },
+  "Molokai": {
+   "license": "MIT",
+   "source": "https://github.com/tomasr/molokai",
+   "licence_file": "https://raw.githubusercontent.com/tomasr/molokai/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 Tomas Restrepo"
+   ]
+  },
+  "Moonfly": {
+   "license": "MIT",
+   "source": "https://github.com/bluz71/vim-moonfly-colors",
+   "licence_file": "https://raw.githubusercontent.com/bluz71/vim-moonfly-colors/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017-present vim-moonfly-colors authors"
+   ]
+  },
+  "Morocco Majorelle (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Morocco Marrakech (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Morocco Zellige (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Morpheus": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/morpheus",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Moss & Ember": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/moss-ember",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Moss Rose": {
+   "license": "MIT",
+   "source": "https://github.com/nlebedevinc/moss-rose",
+   "licence_file": "https://raw.githubusercontent.com/nlebedevinc/moss-rose/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Nikolay Lebedev"
+   ]
+  },
+  "Mouse": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/mouse",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Mudhif Qir (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Mughal Night": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Ndebele Nzima (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Nebuchadnezzar": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/nebuchadnezzar",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Neo": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/neo",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Neobones Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Neon Raincheck": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/neon-raincheck",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Neon Raincheck: After Hours": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/neon-raincheck-after-hours",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Nephrite Forest": {
+   "license": "MIT",
+   "source": "https://github.com/Nephrite-theme/terminal",
+   "licence_file": "https://raw.githubusercontent.com/Nephrite-theme/terminal/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025-2026 Nephrite Theme"
+   ]
+  },
+  "Nephrite Jade": {
+   "license": "MIT",
+   "source": "https://github.com/Nephrite-theme/terminal",
+   "licence_file": "https://raw.githubusercontent.com/Nephrite-theme/terminal/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025-2026 Nephrite Theme"
+   ]
+  },
+  "Nia by Night": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/nia-by-night",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Nightfox": {
+   "license": "MIT",
+   "source": "https://github.com/edeneast/nightfox.nvim",
+   "licence_file": "https://raw.githubusercontent.com/edeneast/nightfox.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 James Simpson"
+   ]
+  },
+  "Nightjar": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/nightjar",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Nord": {
+   "license": "MIT",
+   "source": "https://github.com/nordtheme/iterm2",
+   "licence_file": "https://raw.githubusercontent.com/nordtheme/iterm2/HEAD/license",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2016-present Sven Greb <development@svengreb.de> (https://www.svengreb.de)"
+   ]
+  },
+  "Nordfox": {
+   "license": "MIT",
+   "source": "https://github.com/EdenEast/nightfox.nvim/tree/main/extra",
+   "licence_file": "https://raw.githubusercontent.com/EdenEast/nightfox.nvim/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 James Simpson"
+   ]
+  },
+  "November Night": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/november-night",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Numix Dark": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/numix-dark",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/numix-dark (a catalogue page naming Tom Hardy, licence MIT · redistributable; no licence file)"
+  },
+  "Oceanic Material": {
+   "license": "MIT",
+   "source": "https://github.com/rahulpatel/oceanic-material-iterm",
+   "licence_file": "https://raw.githubusercontent.com/rahulpatel/oceanic-material-iterm/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2015 Rahul Patel"
+   ]
+  },
+  "One Dark Classic - Cool": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Dark Classic - Dark": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Dark Classic - Darker": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Dark Classic - Deep": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Dark Classic - Warm": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Dark Classic - Warmer": {
+   "license": "MIT",
+   "source": "https://github.com/navarasu/onedark.nvim",
+   "licence_file": "https://raw.githubusercontent.com/navarasu/onedark.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Navarasu"
+   ]
+  },
+  "One Half Dark": {
+   "license": "MIT",
+   "source": "https://github.com/sonph/onehalf",
+   "licence_file": "https://raw.githubusercontent.com/sonph/onehalf/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2019 Son A. Pham <sp@sonpham.me>"
+   ]
+  },
+  "OpenCode Dark": {
+   "license": "MIT",
+   "source": "https://github.com/sst/opencode",
+   "licence_file": "https://raw.githubusercontent.com/sst/opencode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 opencode"
+   ]
+  },
+  "Operator Mono Dark": {
+   "license": "MIT",
+   "source": "https://github.com/vharadkou/OperatorMonoThemes",
+   "licence_file": "https://raw.githubusercontent.com/vharadkou/OperatorMonoThemes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 Valiantsin Haradkou"
+   ]
+  },
+  "Overnight Slumber": {
+   "license": "MIT",
+   "source": "https://github.com/cevr/overnight",
+   "licence_file": "https://raw.githubusercontent.com/sdras/night-owl-vscode-theme/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2018 Sarah Drasner"
+   ]
+  },
+  "Oxocarbon": {
+   "license": "MIT",
+   "source": "https://github.com/nyoom-engineering/oxocarbon.nvim",
+   "licence_file": "https://raw.githubusercontent.com/nyoom-engineering/oxocarbon.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Riccardo Mazzarini"
+   ]
+  },
+  "Oxocarbon Grey": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/oxocarbon-grey",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/oxocarbon-grey (a catalogue page naming Viraj, licence MIT · redistributable; no licence file)"
+  },
+  "Paper Crane: Midnight Ink": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/paper-crane-midnight-ink",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Paul Millr": {
+   "license": "MIT",
+   "source": "https://github.com/paulmillr/dotfiles/tree/master/terminal",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Pecan Pie": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/pecan-pie",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Penumbra Dark": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Penumbra Dark (Semantic 6)": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Penumbra Dark+": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Penumbra Dark+ (Semantic 6)": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Penumbra Dark++": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Penumbra Dark++ (Semantic 6)": {
+   "license": "MIT",
+   "source": "https://github.com/nealmckee/penumbra",
+   "licence_file": "https://raw.githubusercontent.com/nealmckee/penumbra/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021-2026 Neal McKee"
+   ],
+   "text": "Penumbra is distributed under a dual-licensing model:\n\n1. Color Palettes, Themes, Theme/Asset Generators, Swatches, and Documentation (MIT License)\n   All generated color palettes (including penumbra_base.tsv and penumbra_accents.tsv),\n   color specifications, swatch graphics, exported editor and terminal themes,\n   documentation, assets, the palette loader (src/palette_io.jl), and the\n   downstream theme, swatch, and example generator scripts in scripts/\n   (scripts/generate_vscode_themes.jl, scripts/generate_downstream_ports.jl,\n   scripts/generate_swatches.jl, and scripts/generate_example_snippets.jl)\n   are licensed under the MIT License:\n\n   Copyright (c) 2021-2026 Neal McKee\n\n   Permission is hereby granted, free of charge, to any person obtaining\n   a copy of this software and associated documentation files (the\n   \"Software\"), to deal in the Software without restriction, including\n   without limitation the rights to use, copy, modify, merge, publish,\n   distribute, sublicense, and/or sell copies of the Software, and to\n   permit persons to whom the Software is furnished to do so, subject to\n   the following conditions:\n\n   The above copyright notice and this permission notice shall be\n   included in all copies or substantial portions of the Software.\n\n   THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\n   EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\n   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND\n   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE\n   LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\n   OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION\n   WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.\n\n2. Color Appearance Solver Source Code (PolyForm Noncommercial License 1.0.0)\n   All algorithmic color appearance modeling (CAM) code, optimization solvers,\n   and solver/figure scripts located in src/ (excluding src/palette_io.jl) and\n   scripts/generate_public_palettes.jl and scripts/generate_geometry_figure.jl\n   are licensed under the PolyForm Noncommercial License 1.0.0.\n\n   See src/LICENSE-POLYFORM.txt for the full license terms.\n\n3. Bundled Fonts (SIL Open Font License 1.1)\n   The Fira Sans and Fira Code font files in fonts/ (used to render the swatch\n   and code example graphics) are licensed under the SIL Open Font License 1.1.\n\n   See fonts/OFL.txt for the full license terms."
+  },
+  "Peru Kulli (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Peru Puka (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Phosglow": {
+   "license": "MIT",
+   "source": "https://github.com/itigancov/phosglow",
+   "licence_file": "https://raw.githubusercontent.com/itigancov/phosglow/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Igor Tigancov"
+   ]
+  },
+  "Pilgrim Hat": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/pilgrim-hat",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Podhale Kłobuk (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Poimandres": {
+   "license": "MIT",
+   "source": "https://github.com/drcmda/poimandres-theme",
+   "licence_file": "https://raw.githubusercontent.com/drcmda/poimandres-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 drcmda"
+   ]
+  },
+  "Poimandres Darker": {
+   "license": "MIT",
+   "source": "https://github.com/drcmda/poimandres-theme",
+   "licence_file": "https://raw.githubusercontent.com/drcmda/poimandres-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 drcmda"
+   ]
+  },
+  "Poimandres Storm": {
+   "license": "MIT",
+   "source": "https://github.com/drcmda/poimandres-theme",
+   "licence_file": "https://raw.githubusercontent.com/drcmda/poimandres-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 drcmda"
+   ]
+  },
+  "Popping And Locking": {
+   "license": "MIT",
+   "source": "https://github.com/hedinne/popping-and-locking-vscode",
+   "licence_file": "https://raw.githubusercontent.com/hedinne/popping-and-locking-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [],
+   "author": "hedinne/popping-and-locking-vscode",
+   "by": "no copyright line in the source licence"
+  },
+  "Presents Tense": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/presents-tense",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Pumpkin Pie": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/pumpkin-pie",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Punjab Phulkari (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Quiet Momentum": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/quiet-momentum",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Rainbows and Unicorns": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Arcade": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Den": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns EGA 85": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Mane": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Miami": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Sorbet": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns VHS": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rainbows and Unicorns Workbench": {
+   "license": "MIT OR Apache-2.0",
+   "source": "https://github.com/reactivepixels/sparklebios",
+   "licence_file": "https://raw.githubusercontent.com/reactivepixels/sparklebios/HEAD/LICENSE-MIT",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Rod Leviton and SparkleBIOS contributors"
+   ]
+  },
+  "Rajasthan Blue City (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Rapture": {
+   "license": "MIT",
+   "source": "https://github.com/Pustur/rapture-vscode",
+   "licence_file": "https://raw.githubusercontent.com/Pustur/rapture-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 <loris.bettazza@gmail.com>"
+   ]
+  },
+  "Rebecca": {
+   "license": "MIT",
+   "source": "https://github.com/vic/rebecca-theme",
+   "licence_file": "https://raw.githubusercontent.com/vic/rebecca-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2016 Victor Hugo Borja"
+   ]
+  },
+  "Red Pill": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/red-pill",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Red Planet": {
+   "license": "MIT",
+   "source": "https://github.com/eliquious/Red-Planet-Theme",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Relaxed": {
+   "license": "MIT",
+   "source": "https://github.com/Relaxed-Theme/relaxed-terminal-themes",
+   "licence_file": "https://raw.githubusercontent.com/Relaxed-Theme/relaxed-terminal-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) Michael Kühnel <mail@michael-kuehnel.de>"
+   ]
+  },
+  "Ribbon & Return": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/ribbon-return",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Roast Turkey": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/roast-turkey",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Rose Pine": {
+   "license": "MIT",
+   "source": "https://github.com/rose-pine/build",
+   "licence_file": "https://raw.githubusercontent.com/rose-pine/build/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) mvllow"
+   ]
+  },
+  "Rose Pine Moon": {
+   "license": "MIT",
+   "source": "https://github.com/rose-pine/build",
+   "licence_file": "https://raw.githubusercontent.com/rose-pine/build/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) mvllow"
+   ]
+  },
+  "Rosewood Ink": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/rosewood-ink",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Rouge 2": {
+   "license": "MIT",
+   "source": "https://github.com/josefaidt/rouge-theme",
+   "licence_file": "https://raw.githubusercontent.com/josefaidt/rouge-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 josef"
+   ]
+  },
+  "Rudolph the Red-Nosed Renderer": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/rudolph-the-red-nosed-renderer",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Ryuuko": {
+   "license": "MIT",
+   "source": "https://github.com/dylanaraps/ryuuko",
+   "licence_file": "https://raw.githubusercontent.com/dylanaraps/ryuuko/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2017 Dylan Araps"
+   ]
+  },
+  "Sage Stuffing": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sage-stuffing",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Santa Syntax": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/santa-syntax",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sardinia Orbace (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Secret Squirrel": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/secret-squirrel",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Selenized Dark": {
+   "license": "MIT",
+   "source": "https://github.com/jan-warchol/selenized",
+   "licence_file": "https://raw.githubusercontent.com/jan-warchol/selenized/HEAD/LICENSE.txt",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Jan Warchoł"
+   ]
+  },
+  "Seoulbones Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Seti": {
+   "license": "MIT",
+   "source": "https://github.com/jesseweed/seti-syntax/",
+   "licence_file": "https://raw.githubusercontent.com/jesseweed/seti-syntax/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2014 Jesse Weed"
+   ]
+  },
+  "Shades Of Purple": {
+   "license": "MIT",
+   "source": "https://github.com/ahmadawais/shades-of-purple-iterm2",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Shaker Prussian (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Shuimo Night": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Silent Night Shift": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/silent-night-shift",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sleigh Ride": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sleigh-ride",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Smyck": {
+   "license": "MIT",
+   "source": "https://github.com/hukl/Smyck-Color-Scheme",
+   "licence_file": "https://raw.githubusercontent.com/hukl/Smyck-Color-Scheme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2012 John-Paul Bader"
+   ]
+  },
+  "Snazzy": {
+   "license": "MIT",
+   "source": "https://github.com/sindresorhus/iterm2-snazzy",
+   "licence_file": "https://raw.githubusercontent.com/sindresorhus/iterm2-snazzy/HEAD/license",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)"
+   ]
+  },
+  "Snazzy Soft": {
+   "license": "MIT",
+   "source": "https://github.com/mbadolato/iTerm2-Color-Schemes/pull/474",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Snipe": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/snipe",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sonokai": {
+   "license": "MIT",
+   "source": "https://github.com/sainnhe/sonokai",
+   "licence_file": "https://raw.githubusercontent.com/sainnhe/sonokai/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2020 sainnhe"
+   ]
+  },
+  "Sonoran Afterglow": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sonoran-afterglow",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sonoran Blue Hour": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sonoran-blue-hour",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sour Grapes": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sour-grapes",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Spacedust": {
+   "license": "MIT",
+   "source": "https://github.com/hallski/spacedust-theme",
+   "licence_file": "https://raw.githubusercontent.com/hallski/spacedust-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 Mikael Hallendal"
+   ]
+  },
+  "Spacegray": {
+   "license": "MIT",
+   "source": "https://github.com/SublimeText/Spacegray",
+   "licence_file": "https://raw.githubusercontent.com/SublimeText/Spacegray/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Sublime Text Packages"
+   ]
+  },
+  "Spacegray Bright": {
+   "license": "MIT",
+   "source": "https://github.com/mbadolato/iTerm2-Color-Schemes/pull/452",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Spacegray Eighties": {
+   "license": "MIT",
+   "source": "https://github.com/SublimeText/Spacegray",
+   "licence_file": "https://raw.githubusercontent.com/SublimeText/Spacegray/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Sublime Text Packages"
+   ]
+  },
+  "Spacegray Eighties Dull": {
+   "license": "MIT",
+   "source": "https://github.com/mbadolato/iTerm2-Color-Schemes/commit/843cf2bb81ae932df2a5288d4e3f34135408ce9a",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Splits Clubhouse": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/splits-clubhouse",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Squirrelsong Dark": {
+   "license": "MIT",
+   "source": "https://github.com/sapegin/squirrelsong",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Srcery": {
+   "license": "MIT",
+   "source": "https://github.com/srcery-colors/srcery-terminal",
+   "licence_file": "https://raw.githubusercontent.com/srcery-colors/srcery-terminal/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2018 Daniel Berg",
+    "Copyright (c) 2018 Srcery Contributers"
+   ]
+  },
+  "Starlight": {
+   "license": "Unlicense",
+   "source": "https://github.com/CosmicToast/starlight",
+   "licence_file": "https://raw.githubusercontent.com/CosmicToast/starlight/HEAD/UNLICENSE",
+   "chosen": "Unlicense",
+   "copyright": [],
+   "author": "CosmicToast/starlight",
+   "by": "no copyright line in the source licence",
+   "text": "This is free and unencumbered software released into the public domain.\n\nAnyone is free to copy, modify, publish, use, compile, sell, or\ndistribute this software, either in source code form or as a compiled\nbinary, for any purpose, commercial or non-commercial, and by any\nmeans.\n\nIn jurisdictions that recognize copyright laws, the author or authors\nof this software dedicate any and all copyright interest in the\nsoftware to the public domain. We make this dedication for the benefit\nof the public at large and to the detriment of our heirs and\nsuccessors. We intend this dedication to be an overt act of\nrelinquishment in perpetuity of all present and future rights to this\nsoftware under copyright law.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND,\nEXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF\nMERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.\nIN NO EVENT SHALL THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR\nOTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,\nARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR\nOTHER DEALINGS IN THE SOFTWARE.\n\nFor more information, please refer to <https://unlicense.org>"
+  },
+  "Stone": {
+   "license": "MIT",
+   "source": "https://github.com/kpurdon/iTerm2-Color-Schemes/blob/feat/stone-theme/yaml/Stone.yml",
+   "left_out": "no licence file of the licence claimed: https://raw.githubusercontent.com/kpurdon/iTerm2-Color-Schemes/feat/stone-theme/LICENSE (the collection's own LICENSE, which leaves each theme to its author)"
+  },
+  "Stranger Theme Dimension X": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Stranger Theme Hawkins": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Stranger Theme Starcourt": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Stranger Theme The Lab": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Stranger Theme Tigers": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Stranger Theme Upside Down": {
+   "license": "MIT",
+   "source": "https://github.com/stranger-theme/stranger-theme",
+   "licence_file": "https://raw.githubusercontent.com/stranger-theme/stranger-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Stranger Things Theme"
+   ]
+  },
+  "Sublette": {
+   "license": "MIT",
+   "source": "https://github.com/sublee/sublette",
+   "licence_file": "https://raw.githubusercontent.com/sublee/sublette/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2019 Heungsub Lee"
+   ]
+  },
+  "Subliminal": {
+   "license": "MIT",
+   "source": "https://github.com/gdsrosa/subliminal-itermcolors",
+   "licence_file": "https://raw.githubusercontent.com/gdsrosa/subliminal-itermcolors/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2019 Gabriel Rosa"
+   ]
+  },
+  "Sugarplum": {
+   "license": "MIT",
+   "source": "https://github.com/lemonlime0x3C33/iTerm2-Color-Schemes-Sugarplum",
+   "left_out": "no licence file of the licence claimed: https://raw.githubusercontent.com/lemonlime0x3C33/iTerm2-Color-Schemes-Sugarplum/HEAD/LICENSE (the collection's own LICENSE, which leaves each theme to its author)"
+  },
+  "Sugarplum Syntax": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sugarplum-syntax",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Sumi Ink": {
+   "license": "MIT",
+   "source": "https://github.com/EldinBegano/sumi-ink",
+   "licence_file": "https://raw.githubusercontent.com/EldinBegano/sumi-ink/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 EldinBegano"
+   ]
+  },
+  "Sweet Potato Casserole": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/sweet-potato-casserole",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Synthwave Everything": {
+   "license": "MIT",
+   "source": "https://github.com/robb0wen/synthwave-vscode",
+   "licence_file": "https://raw.githubusercontent.com/robb0wen/synthwave-vscode/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2019 Robb Owen"
+   ]
+  },
+  "Tamil Kolam (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Tank": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/tank",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Tearout": {
+   "license": "MIT",
+   "source": "https://github.com/leobeosab/tearout.nvim",
+   "licence_file": "https://raw.githubusercontent.com/leobeosab/tearout.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2025 Ryan Wise"
+   ]
+  },
+  "Terafox": {
+   "license": "MIT",
+   "source": "https://github.com/edeneast/nightfox.nvim",
+   "licence_file": "https://raw.githubusercontent.com/edeneast/nightfox.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2021 James Simpson"
+   ]
+  },
+  "Thankful Twilight": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/thankful-twilight",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "The Adventures of Gulliver": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/the-adventures-of-gulliver",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "The Hillbilly Bears": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/the-hillbilly-bears",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "The Matrix": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/the-matrix",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "The Three Musketeers": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/the-three-musketeers",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "The Waterfront": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/the-waterfront",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "This One Goes to 11": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/this-one-goes-to-11",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Tideglass": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/tideglass",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Tinsel Town": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/tinsel-town",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Tomorrow Night": {
+   "license": "MIT",
+   "source": "https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2",
+   "licence_file": "https://raw.githubusercontent.com/chriskempson/tomorrow-theme/master/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (C) 2011 [Chris Kempson](https://github.com/chriskempson)"
+   ]
+  },
+  "Tomorrow Night Blue": {
+   "license": "MIT",
+   "source": "https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2",
+   "licence_file": "https://raw.githubusercontent.com/chriskempson/tomorrow-theme/master/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (C) 2011 [Chris Kempson](https://github.com/chriskempson)"
+   ]
+  },
+  "Tomorrow Night Bright": {
+   "license": "MIT",
+   "source": "https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2",
+   "licence_file": "https://raw.githubusercontent.com/chriskempson/tomorrow-theme/master/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (C) 2011 [Chris Kempson](https://github.com/chriskempson)"
+   ]
+  },
+  "Tomorrow Night Burns": {
+   "license": "MIT",
+   "source": "https://github.com/mbadolato/iTerm2-Color-Schemes/pull/123",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Tomorrow Night Eighties": {
+   "license": "MIT",
+   "source": "https://github.com/chriskempson/tomorrow-theme/tree/master/iTerm2",
+   "licence_file": "https://raw.githubusercontent.com/chriskempson/tomorrow-theme/master/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (C) 2011 [Chris Kempson](https://github.com/chriskempson)"
+   ]
+  },
+  "Towering Pines": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/towering-pines",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Trinity": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/trinity",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Turkey Trot": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/turkey-trot",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Ujima Workshop": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/ujima-workshop",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Umoja Afterglow": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/umoja-afterglow",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Vague": {
+   "license": "MIT",
+   "source": "https://github.com/vague-theme/vague.nvim",
+   "licence_file": "https://raw.githubusercontent.com/vague-theme/vague.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2024 Alberto Hernandez"
+   ]
+  },
+  "Vaughn": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/vaughn",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Velvet Noel": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/velvet-noel",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Velvet Slate": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/velvet-slate",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Vesper": {
+   "license": "MIT",
+   "source": "https://github.com/raunofreiberg/vesper",
+   "licence_file": "https://raw.githubusercontent.com/raunofreiberg/vesper/HEAD/LICENSE.md",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2023 Rauno Freiberg"
+   ]
+  },
+  "Wasteland Terminal": {
+   "license": "MIT",
+   "source": "https://github.com/chlp/ghostty-fallout-theme",
+   "licence_file": "https://raw.githubusercontent.com/chlp/ghostty-fallout-theme/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Aleksei Rytikov"
+   ]
+  },
+  "Whimsy": {
+   "license": "MIT",
+   "source": "https://github.com/rod/iterm2-whimsy/tree/master",
+   "licence_file": "https://raw.githubusercontent.com/rod/iterm2-whimsy/master/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) Rodney Dennis"
+   ]
+  },
+  "Wild Cherry": {
+   "license": "MIT",
+   "source": "https://github.com/mashaal/wild-cherry",
+   "left_out": "no licence file of the licence claimed: nothing found"
+  },
+  "Wixárika Haramara (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Wuxing Night": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "X": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/x",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/x (a catalogue page naming Xscriptor, licence MIT · redistributable; no licence file)"
+  },
+  "X Berlin": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/x-berlin",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/x-berlin (a catalogue page naming Xscriptor, licence MIT · redistributable; no licence file)"
+  },
+  "X Bogota": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/x-bogota",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/x-bogota (a catalogue page naming Xscriptor, licence MIT · redistributable; no licence file)"
+  },
+  "X Lahabana": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/x-lahabana",
+   "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/x-lahabana (a catalogue page naming Xscriptor, licence MIT · redistributable; no licence file)"
+  },
+  "Xcode Dark": {
+   "license": "ISC",
+   "source": "https://github.com/lunacookies/vim-colors-xcode",
+   "licence_file": "https://raw.githubusercontent.com/lunacookies/vim-colors-xcode/HEAD/LICENSE",
+   "chosen": "ISC",
+   "copyright": [
+    "Copyright (c) 2020, Luna Razzaghipour"
+   ]
+  },
+  "Xcode Dark hc": {
+   "license": "ISC",
+   "source": "https://github.com/lunacookies/vim-colors-xcode",
+   "licence_file": "https://raw.githubusercontent.com/lunacookies/vim-colors-xcode/HEAD/LICENSE",
+   "chosen": "ISC",
+   "copyright": [
+    "Copyright (c) 2020, Luna Razzaghipour"
+   ]
+  },
+  "Xcode WWDC": {
+   "license": "ISC",
+   "source": "https://github.com/lunacookies/vim-colors-xcode",
+   "licence_file": "https://raw.githubusercontent.com/lunacookies/vim-colors-xcode/HEAD/LICENSE",
+   "chosen": "ISC",
+   "copyright": [
+    "Copyright (c) 2020, Luna Razzaghipour"
+   ]
+  },
+  "Yolŋu Galawu (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Yule Log On": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/yule-log-on",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "Zacess Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zacesshq/themes/blob/main/LICENSE",
+   "licence_file": "https://raw.githubusercontent.com/zacesshq/themes/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zacess <https://zacess.com>"
+   ]
+  },
+  "Zacess Deep Contrast Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zacesshq/themes/blob/main/LICENSE",
+   "licence_file": "https://raw.githubusercontent.com/zacesshq/themes/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zacess <https://zacess.com>"
+   ]
+  },
+  "Zacess High Contrast Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zacesshq/themes/blob/main/LICENSE",
+   "licence_file": "https://raw.githubusercontent.com/zacesshq/themes/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zacess <https://zacess.com>"
+   ]
+  },
+  "Zacess Warm Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zacesshq/themes/blob/main/LICENSE",
+   "licence_file": "https://raw.githubusercontent.com/zacesshq/themes/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zacess <https://zacess.com>"
+   ]
+  },
+  "Zacess Yellow on Black": {
+   "license": "MIT",
+   "source": "https://github.com/zacesshq/themes/blob/main/LICENSE",
+   "licence_file": "https://raw.githubusercontent.com/zacesshq/themes/main/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Zacess <https://zacess.com>"
+   ]
+  },
+  "Zalipie Sadza (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Zenbones Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Zenburned": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Zenwritten Dark": {
+   "license": "MIT",
+   "source": "https://github.com/zenbones-theme/zenbones.nvim",
+   "licence_file": "https://raw.githubusercontent.com/zenbones-theme/zenbones.nvim/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2022 Michael Chris Lopez"
+   ]
+  },
+  "Złotnica Aksamit (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Łowicz Wycinanka (Dark)": {
+   "license": "MIT",
+   "source": "https://github.com/heritage-themes/heritage-themes",
+   "licence_file": "https://raw.githubusercontent.com/heritage-themes/heritage-themes/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2026 Andrzej Piontek"
+   ]
+  },
+  "Ōmisoka Quiet": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/misoka-quiet",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "🇺🇸 U.S. Air Force": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/u-s-air-force",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "🇺🇸 U.S. Army": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/u-s-army",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "🇺🇸 U.S. Marine Corps": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/u-s-marine-corps",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "🇺🇸 U.S. Navy": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/u-s-navy",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  },
+  "🇺🇸 U.S. Space Force": {
+   "license": "MIT",
+   "source": "https://terminalthemes.com/themes/u-s-space-force",
+   "licence_file": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/HEAD/LICENSE",
+   "chosen": "MIT",
+   "copyright": [
+    "Copyright (c) 2011 to Present Mark Badolato"
+   ],
+   "author": "Mark Badolato",
+   "by": "the project's own maintainer, under its licence"
+  }
+ }
+}

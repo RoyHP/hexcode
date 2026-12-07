@@ -126,7 +126,8 @@ that.
   copying by programs (OSC 52), and synchronized output for flicker-free
   redraws. It runs an ordinary shell too (Cmd+T). If you use Ghostty, it
   is drawn in the font Ghostty is set to; or name one in the settings
-  file.
+  file. Hundreds of dark colour themes are built in, picked and previewed
+  in the settings.
 
 ## See it move
 

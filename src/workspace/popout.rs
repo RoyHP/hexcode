@@ -257,6 +257,15 @@ impl Pops {
         self.get(id).map(|pop| pop.visible)
     }
 
+    /// Every window is to be drawn again, the main one too: what is in
+    /// them all has changed (another theme).
+    pub(super) fn redraw_all(&mut self) {
+        self.main_stale = true;
+        for pop in &mut self.list {
+            pop.redraw = true;
+        }
+    }
+
     /// Whether a session's own window has the keyboard.
     pub(super) fn focused(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|pop| pop.focused)
@@ -2230,6 +2239,8 @@ impl Workspace {
     /// what the window says of it changed; the main one, because of
     /// something done in another. Asked after whatever happens.
     pub fn take_redraws(&mut self) -> Vec<Win> {
+        // (A theme tried or kept just now has every window drawn again.)
+        self.tend_theme();
         let mut due = Vec::new();
         if std::mem::take(&mut self.pops.main_stale) {
             due.push(Win::Main);

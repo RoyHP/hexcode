@@ -38,6 +38,7 @@ mod snow;
 mod sprite;
 mod stage;
 mod state;
+mod theme;
 mod turns;
 mod update;
 mod usage;
@@ -162,6 +163,10 @@ Testing (no window):
                        away) |
                        settings:achievements (the settings, at the gifts
                        had) | settings:point:N (at the Nth place there) |
+                       settings:themes (the settings, at the page of
+                       themes; settings:point:N there points at the Nth
+                       row in sight) | theme:NAME (the terminals' theme
+                       written into the settings, as choosing it does) |
                        menu:settings (Settings… chosen from the app's
                        menu: the main window forward, the settings open) |
                        drift:after:SECS |

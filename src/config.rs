@@ -313,6 +313,8 @@ pub enum Change {
     /// Something has been had once more (a gift has come out of a
     /// present), at a moment in seconds since 1970 (see `achievements`).
     Opened { number: u64, at: u64 },
+    /// The terminals' colours: a theme, by its name.
+    Theme(String),
 }
 
 /// Put `now` where the first entry `is_old` picks out is (`set` says how:
@@ -401,6 +403,11 @@ pub struct Config {
     /// What opens a file whose path is clicked in a terminal: an editor's
     /// name, or a command. Not given, it is the system's text editor.
     pub editor: Option<String>,
+    /// The theme the terminals are drawn in, by name, as the file says
+    /// it. Not given, or one there is no such theme as, they have
+    /// HexCode's own colours (see `theme::named`); the name stays in the
+    /// file as it was all the same.
+    pub theme: Option<String>,
     /// What has been had: for now, the gifts that have come out of
     /// presents (see `achievements`).
     pub achievements: achievements::Achievements,
@@ -495,6 +502,7 @@ impl Default for Config {
             font: None,
             font_size: None,
             editor: None,
+            theme: None,
             achievements: achievements::Achievements::default(),
         }
     }
@@ -596,6 +604,7 @@ impl Config {
             editor: text(value, "editor")
                 .map(|editor| editor.trim().to_owned())
                 .filter(|editor| !editor.is_empty()),
+            theme: text(value, "theme"),
             achievements: achievements::Achievements::from_json(value.get("achievements")),
         }
     }
@@ -735,6 +744,7 @@ impl Config {
             Change::Opened { number, at } => {
                 self.achievements.had(*number, *at);
             }
+            Change::Theme(name) => self.theme = Some(name.clone()),
         }
     }
 
@@ -869,6 +879,10 @@ impl Config {
             }),
             Change::Opened { number, at } => edit_document(path, |document, _| {
                 achievements::write(document, *number, *at)
+            }),
+            Change::Theme(name) => edit_document(path, |document, _| {
+                document["theme"] = json!(name);
+                Ok(())
             }),
         }
     }
@@ -1241,7 +1255,7 @@ mod tests {
         fs::write(
             &path,
             format!(
-                r#"{{"machines":[{{"name":"mini","host":"mini"}}],"theme":"dark",
+                r#"{{"machines":[{{"name":"mini","host":"mini"}}],"sidebar":"left",
                 "prompts":[{{"name":"Mine","text":"m"}},{{"name":"{}","text":"theirs"}}]}}"#,
                 SUGGESTED[2].1.to_uppercase()
             ),
@@ -1249,7 +1263,7 @@ mod tests {
         .unwrap();
         assert!(Config::suggest_prompts(&path).unwrap());
         let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(saved["theme"], "dark");
+        assert_eq!(saved["sidebar"], "left");
         assert_eq!(saved["machines"][0]["name"], "mini");
         let latest = SUGGESTED.iter().map(|(lot, ..)| *lot).max().unwrap();
         assert_eq!(saved[SUGGESTED_KEY], latest);
@@ -1443,7 +1457,7 @@ mod tests {
         // repositories are.
         fs::write(
             &path,
-            r#"{"theme":"dark","machines":[{"name":"mini","host":"a","port":22},{"name":"mini","host":"b"}]}"#,
+            r#"{"sidebar":"left","machines":[{"name":"mini","host":"a","port":22},{"name":"mini","host":"b"}]}"#,
         )
         .unwrap();
         let mut config = Config::load(&path).0;
@@ -1520,6 +1534,9 @@ mod tests {
             Change::RemoteClipboard(false),
             Change::RemoteClipboard(true),
             Change::RemoteClipboard(false),
+            Change::Theme("Nord".into()),
+            Change::Theme("HexCode".into()),
+            Change::Theme("Gruvbox Dark".into()),
             Change::Favorite {
                 was: None,
                 now: Some(Favorite::new(None, "~/code/app/")),
@@ -1582,8 +1599,13 @@ mod tests {
         assert!(!config.remote_clipboard && Config::from_json(&json!({})).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": "off" })).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": null })).remote_clipboard);
+        // The theme is the last one chosen; a file that names none has
+        // none, and the terminals have HexCode's colours.
+        assert_eq!(config.theme.as_deref(), Some("Gruvbox Dark"));
+        assert_eq!(Config::from_json(&json!({})).theme, None);
         let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(kept["theme"], "dark");
+        assert_eq!(kept["sidebar"], "left");
+        assert_eq!(kept["theme"], "Gruvbox Dark");
         assert_eq!(kept["shepherd"], true);
         assert_eq!(kept["notify"], false);
         assert_eq!(kept["billing_guard"], false);
@@ -1592,7 +1614,7 @@ mod tests {
         assert_eq!(kept["machines"][0]["port"], 22);
         // And the file's own order of things is kept.
         let text = fs::read_to_string(&path).unwrap();
-        assert!(text.find("\"theme\"").unwrap() < text.find("\"machines\"").unwrap());
+        assert!(text.find("\"sidebar\"").unwrap() < text.find("\"machines\"").unwrap());
         assert!(text.find("\"name\"").unwrap() < text.find("\"host\"").unwrap());
 
         // A file that cannot be read is left alone, and the reason leads.
@@ -1832,5 +1854,31 @@ mod tests {
             assert_eq!(Config::load(&path).0.lights, on);
         }
         fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_theme_there_is_no_such_one_as_is_left_in_the_file_as_it_was() {
+        let dir = std::env::temp_dir().join(format!("hexcode-config-theme-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        fs::write(&path, r#"{"theme":"Catppuccin Latte","sidebar":"left"}"#).unwrap();
+        let config = Config::load(&path).0;
+        // Read as it is written; the terminals take HexCode's colours.
+        assert_eq!(config.theme.as_deref(), Some("Catppuccin Latte"));
+        assert!(crate::theme::named(config.theme.as_deref()).is_hexcode());
+        // Another setting changed, it is still there, and so is the rest.
+        Config::save(&path, &Change::Snow(false)).unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["theme"], "Catppuccin Latte");
+        assert_eq!(kept["sidebar"], "left");
+        // One chosen takes its place, and only that changes.
+        Config::save(&path, &Change::Theme("Nord".into())).unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["theme"], "Nord");
+        assert_eq!(kept["sidebar"], "left");
+        assert_eq!(kept["snow"], false);
+        assert_eq!(Config::load(&path).0.theme.as_deref(), Some("Nord"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

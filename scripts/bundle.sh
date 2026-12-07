@@ -85,6 +85,8 @@ cp target/release/hexcode "$app/Contents/MacOS/hexcode"
 # goes in, signed to stand alone.
 cp target/release/hexcode "$app/Contents/MacOS/hexcode-agent"
 cp packaging/icon.icns "$app/Contents/Resources/icon.icns"
+# The licence of what is in the app that others made (the terminal themes).
+cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
 sed -e "s/@APP_NAME@/$APP_NAME/g" \
     -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" \
     -e "s/@VERSION@/$version/g" \

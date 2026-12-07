@@ -1097,6 +1097,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "shepherd": false,
   "font": "MesloLGS NF",
   "font_size": 13,
+  "theme": "Catppuccin Mocha",
   "editor": "code"
 }
 ```
@@ -1126,6 +1127,17 @@ change to either in the file is taken up the next time a panel is opened
 (Cmd+, will do); a change in Ghostty's settings, the next time HexCode
 starts.
 
+`theme` is the colours the terminals are drawn in: the name of one of the
+344 dark themes HexCode carries (the "Terminal theme" row in the settings
+lists them all). Left out, or a name it does not know, it is HexCode's
+own: a dark grey with white text. The themes are part of HexCode, so
+nothing else need be installed for them; they come from the
+[iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes)
+collection, those of them under licences that allow it, and each one's
+author and licence is in `THIRD-PARTY-NOTICES.md` (in the app, under
+`Contents/Resources`). Colours a program sets for itself still win over the
+theme's, as in any terminal.
+
 `same_plan` says a machine is signed in to this Mac's Claude plan (see
 [Plan usage](#plan-usage)). `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
 `user@host`). `repo_roots` are the folders whose subdirectories the panel
@@ -1136,6 +1148,12 @@ for one elsewhere.
 Cmd+, (or the "settings" tag, or HexCode → Settings… in the menu bar)
 opens the same file as a panel: the machines, repository folders,
 favorites and prompts in it, each with its own list.
+"Terminal theme", first under "The app", shows the theme in use with a strip
+of its colours; Enter on it, or a click, opens the list of themes. Type a
+few letters to narrow it. As you move through it with the arrows (or the
+mouse wheel) every terminal takes the theme you are on, so you see it on
+your own sessions, with a sample beside the list; Enter or a click keeps
+it, and Escape (or closing the settings) puts back the one you had.
 Enter on an entry changes it, "+ add" adds one, and "remove" (the right
 arrow, or a click) takes one away once you have asked twice. A change is
 written to the file at once, and whatever else the file holds is left as

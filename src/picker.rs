@@ -406,6 +406,7 @@ impl Picker {
                 y: y as u16,
                 shape: CursorShape::Bar,
                 color: ACCENT,
+                text: None,
             })
         };
 

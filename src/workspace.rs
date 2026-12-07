@@ -21,6 +21,7 @@ mod popout;
 mod runners;
 mod snowman;
 mod strand;
+mod themes;
 mod turns;
 mod unwrapping;
 mod visits;
@@ -55,6 +56,7 @@ use crate::{
     snow,
     stage::{AGENT_SILENCE, Glow, Layout, Motion, Pose, StackRows, Status, Tracker, UserKey},
     state::{self, Ownership, Saved, SavedState},
+    theme::{self, Theme},
     update::Updater,
     usage::{self, Usage},
 };
@@ -2148,6 +2150,9 @@ pub struct Workspace {
     prompts: Option<Picker>,
     /// The settings panel, when open.
     settings: Option<Settings>,
+    /// The theme the terminals are drawn in now: the one the settings
+    /// name, or one being tried in them (see `tend_theme`).
+    theme: &'static Theme,
     /// The pictures over its page of things had, while that is shown.
     shelf: achievements::ShelfView,
     /// The session-options panel, when open.
@@ -3329,6 +3334,7 @@ impl Workspace {
         options: Options,
     ) -> Result<Self> {
         let font = options.font();
+        let theme = theme::named(options.config.theme.as_deref());
         let term = TermRenderer::new(&gpu, font.load(scale)?);
         let scene = Scene::new(&gpu, target_format);
         let new_button = scene.create_button(&gpu);
@@ -3412,6 +3418,7 @@ impl Workspace {
             launcher: None,
             prompts: None,
             settings: None,
+            theme,
             shelf: Default::default(),
             session_options: None,
             state_dirty: false,
@@ -3668,11 +3675,18 @@ impl Workspace {
                             .and_then(|s| s.remote_id.as_ref())
                             .is_some_and(|id| self.moved.contains(id)),
                 );
-                Session::remote(id, link, grid, option_as_alt)?
+                Session::remote(id, link, grid, option_as_alt, self.theme)?
             }
             _ => {
                 let spec = self.spawn_spec(id, &launch)?;
-                Session::spawn(id, &spec, grid, option_as_alt, self.waker.clone())?
+                Session::spawn(
+                    id,
+                    &spec,
+                    grid,
+                    option_as_alt,
+                    self.theme,
+                    self.waker.clone(),
+                )?
             }
         };
         self.next_id += 1;
@@ -7192,6 +7206,7 @@ impl Workspace {
         // (Whatever had this window drawn may be for a session's own to
         // show as well.)
         self.pops.news();
+        self.tend_theme();
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -7342,7 +7357,11 @@ impl Workspace {
             if let Some(panel) = &mut self.settings {
                 let (changed, next) = panel.tick(now, hat);
                 self.launcher_dirty |= changed;
-                sooner(next);
+                // (Not while the page of themes covers them: nothing
+                // there moves.)
+                if !panel.choosing_theme() {
+                    sooner(next);
+                }
             }
         }
         let ease = 1.0 - (-dt * 9.0).exp();
@@ -9681,6 +9700,7 @@ impl Workspace {
                             y: 0,
                             shape: CursorShape::Bar,
                             color: LABEL_COLOR,
+                            text: None,
                         }),
                     };
                     // The picture is kept while it is the right size.
@@ -10806,6 +10826,10 @@ impl Workspace {
         let (config, problem) = Config::load(path);
         if problem.is_none() {
             let was = self.options.font();
+            // An open settings panel marks the theme the file says now.
+            if let Some(panel) = &mut self.settings {
+                panel.theme_reread(config.theme.clone());
+            }
             self.options.config = config;
             // Another font in the settings is in use at once. One that
             // cannot be loaded leaves the one there is.
@@ -11500,6 +11524,18 @@ impl Workspace {
             }
             return;
         }
+        if let Some(panel) = &mut self.settings {
+            // The list of themes scrolls, a row at a time, when it is open.
+            self.scroll_accum += pixels;
+            let rows = (self.scroll_accum / self.layout.grid.cell_h as f32).trunc();
+            self.scroll_accum -= rows * self.layout.grid.cell_h as f32;
+            if rows != 0.0 && panel.scroll(rows as i32) {
+                self.launcher_dirty = true;
+                let at = self.launcher_cell(self.mouse);
+                self.panel_hover(at);
+            }
+            return;
+        }
         if let Some(panel) = &mut self.launcher {
             // The past conversations listed in it scroll, a row at a time.
             self.scroll_accum += pixels;
@@ -11974,6 +12010,7 @@ impl Workspace {
             }))
             .chain(self.prompts.is_some().then(|| "prompt picker: open".to_owned()))
             .chain(self.settings.is_some().then(|| "settings: open".to_owned()))
+            .chain(self.describe_theme())
             .chain(self.browser.iter().flat_map(|panel| {
                 std::iter::once("conversation browser: open".to_owned()).chain(panel.describe())
             }))

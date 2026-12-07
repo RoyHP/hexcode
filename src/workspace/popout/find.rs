@@ -206,6 +206,7 @@ impl PopOut {
                     y: 0,
                     shape: CursorShape::Bar,
                     color: LABEL_COLOR,
+                    text: None,
                 }),
             };
             // The picture is kept while it is the right size.
