@@ -1160,16 +1160,6 @@
    "source": "https://github.com/rexim/gruber-darker-theme",
    "left_out": "no licence file of the licence claimed: nothing found"
   },
-  "Gruvbox Dark": {
-   "license": "MIT",
-   "source": "https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6",
-   "left_out": "no licence file of the licence claimed: nothing found"
-  },
-  "Gruvbox Dark Hard": {
-   "license": "MIT",
-   "source": "https://github.com/morhetz/gruvbox/blob/697c00291db857ca0af00ec154e5bd514a79191f/package.json#L6",
-   "left_out": "no licence file of the licence claimed: nothing found"
-  },
   "Gruvbox Material": {
    "license": "MIT",
    "source": "https://github.com/sainnhe/gruvbox-material",
@@ -2031,6 +2021,17 @@
    "source": "https://terminalthemes.com/themes/numix-dark",
    "left_out": "no licence file of the licence claimed: https://terminalthemes.com/themes/numix-dark (a catalogue page naming Tom Hardy, licence MIT · redistributable; no licence file)"
   },
+  "Nvim Dark": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/neovim/neovim/pull/26540",
+   "licence_file": "https://raw.githubusercontent.com/neovim/neovim/HEAD/LICENSE.txt",
+   "chosen": "Apache-2.0",
+   "copyright": [
+    "Copyright Neovim contributors. All rights reserved."
+   ],
+   "notice_file": null,
+   "text": "Copyright Neovim contributors. All rights reserved.\n\nNeovim is licensed under the terms of the Apache 2.0 license, except for\nparts of Neovim that were contributed under the Vim license (see below).\n\nNeovim's license follows:\n\n====\n                                 Apache License\n                           Version 2.0, January 2004\n                        https://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n====\n\nThe above license applies to all parts of Neovim except (1) parts that were\ncontributed under the Vim license and (2) externally maintained libraries.\n\nThe externally maintained libraries used by Neovim are:\n\n  - Klib: a Generic Library in C. MIT/X11 license.\n  - Lua: MIT license\n  - LuaJIT: a Just-In-Time Compiler for Lua. Copyright Mike Pall. MIT license.\n  - Luv: Apache 2.0 license\n  - gettext\n  - libiconv\n  - libmpack: MIT license\n  - libtermkey: MIT license\n  - libuv. Copyright Joyent, Inc. and other Node contributors. Node.js license.\n  - libvterm: MIT license\n  - lua-bitop: MIT license\n  - lua-cjson: MIT license\n  - lua-compat: MIT license\n  - lua-inspect: MIT license\n  - lua-lpeg: MIT license\n  - tree-sitter: MIT license\n  - xdiff: LGPL v2\n  - (Deprecated) unibilium: LGPL v3\n\n====\n\nAny parts of Neovim that were contributed under the Vim license are licensed\nunder the Vim license unless the copyright holder gave permission to license\nthose contributions under the Apache 2.0 license.\n\nThe Vim license follows:\n\nVIM LICENSE\n\nI)  There are no restrictions on distributing unmodified copies of Vim except\n    that they must include this license text.  You can also distribute\n    unmodified parts of Vim, likewise unrestricted except that they must\n    include this license text.  You are also allowed to include executables\n    that you made from the unmodified Vim sources, plus your own usage\n    examples and Vim scripts.\n\nII) It is allowed to distribute a modified (or extended) version of Vim,\n    including executables and/or source code, when the following four\n    conditions are met:\n    1) This license text must be included unmodified.\n    2) The modified Vim must be distributed in one of the following five ways:\n       a) If you make changes to Vim yourself, you must clearly describe in\n\t  the distribution how to contact you.  When the maintainer asks you\n\t  (in any way) for a copy of the modified Vim you distributed, you\n\t  must make your changes, including source code, available to the\n\t  maintainer without fee.  The maintainer reserves the right to\n\t  include your changes in the official version of Vim.  What the\n\t  maintainer will do with your changes and under what license they\n\t  will be distributed is negotiable.  If there has been no negotiation\n\t  then this license, or a later version, also applies to your changes.\n\t  The current maintainers are listed here: https://github.com/orgs/vim/people.\n\t  If this changes it will be announced in appropriate places (most likely\n\t  vim.sf.net, www.vim.org and/or comp.editors).  When it is completely\n\t  impossible to contact the maintainer, the obligation to send him\n\t  your changes ceases.  Once the maintainer has confirmed that he has\n\t  received your changes they will not have to be sent again.\n       b) If you have received a modified Vim that was distributed as\n\t  mentioned under a) you are allowed to further distribute it\n\t  unmodified, as mentioned at I).  If you make additional changes the\n\t  text under a) applies to those changes.\n       c) Provide all the changes, including source code, with every copy of\n\t  the modified Vim you distribute.  This may be done in the form of a\n\t  context diff.  You can choose what license to use for new code you\n\t  add.  The changes and their license must not restrict others from\n\t  making their own changes to the official version of Vim.\n       d) When you have a modified Vim which includes changes as mentioned\n\t  under c), you can distribute it without the source code for the\n\t  changes if the following three conditions are met:\n\t  - The license that applies to the changes permits you to distribute\n\t    the changes to the Vim maintainer without fee or restriction, and\n\t    permits the Vim maintainer to include the changes in the official\n\t    version of Vim without fee or restriction.\n\t  - You keep the changes for at least three years after last\n\t    distributing the corresponding modified Vim.  When the maintainer\n\t    or someone who you distributed the modified Vim to asks you (in\n\t    any way) for the changes within this period, you must make them\n\t    available to him.\n\t  - You clearly describe in the distribution how to contact you.  This\n\t    contact information must remain valid for at least three years\n\t    after last distributing the corresponding modified Vim, or as long\n\t    as possible.\n       e) When the GNU General Public License (GPL) applies to the changes,\n\t  you can distribute the modified Vim under the GNU GPL version 2 or\n\t  any later version.\n    3) A message must be added, at least in the output of the \":version\"\n       command and in the intro screen, such that the user of the modified Vim\n       is able to see that it was modified.  When distributing as mentioned\n       under 2)e) adding the message is only required for as far as this does\n       not conflict with the license used for the changes.\n    4) The contact information as required under 2)a) and 2)d) must not be\n       removed or changed, except that the person himself can make\n       corrections.\n\nIII) If you distribute a modified version of Vim, you are encouraged to use\n     the Vim license for your changes and make them available to the\n     maintainer, including the source code.  The preferred way to do this is\n     by e-mail or by uploading the files to a server and e-mailing the URL.\n     If the number of changes is small (e.g., a modified Makefile) e-mailing a\n     context diff will do.  The e-mail address to be used is\n     <maintainer@vim.org>\n\nIV)  It is not allowed to remove this license from the distribution of the Vim\n     sources, parts of it or from a modified version.  You may use this\n     license for previous Vim releases instead of the license that they came\n     with, at your option.\n\n====\n\nIn addition, different license conditions may apply to some runtime files\nincluded with Vim; these will be specified in the header of each respective\nfile."
+  },
   "Oceanic Material": {
    "license": "MIT",
    "source": "https://github.com/rahulpatel/oceanic-material-iterm",
@@ -2717,6 +2718,17 @@
    "author": "Mark Badolato",
    "by": "the project's own maintainer, under its licence"
   },
+  "Solarized Osaka Night": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/craftzdog/solarized-osaka.nvim",
+   "licence_file": "https://raw.githubusercontent.com/craftzdog/solarized-osaka.nvim/HEAD/LICENSE",
+   "chosen": "Apache-2.0",
+   "copyright": [
+    "Copyright 2024 Takuya Matsuyama"
+   ],
+   "notice_file": null,
+   "text": "Apache License\n                           Version 2.0, January 2004\n                        http://www.apache.org/licenses/\n\n   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION\n\n   1. Definitions.\n\n      \"License\" shall mean the terms and conditions for use, reproduction,\n      and distribution as defined by Sections 1 through 9 of this document.\n\n      \"Licensor\" shall mean the copyright owner or entity authorized by\n      the copyright owner that is granting the License.\n\n      \"Legal Entity\" shall mean the union of the acting entity and all\n      other entities that control, are controlled by, or are under common\n      control with that entity. For the purposes of this definition,\n      \"control\" means (i) the power, direct or indirect, to cause the\n      direction or management of such entity, whether by contract or\n      otherwise, or (ii) ownership of fifty percent (50%) or more of the\n      outstanding shares, or (iii) beneficial ownership of such entity.\n\n      \"You\" (or \"Your\") shall mean an individual or Legal Entity\n      exercising permissions granted by this License.\n\n      \"Source\" form shall mean the preferred form for making modifications,\n      including but not limited to software source code, documentation\n      source, and configuration files.\n\n      \"Object\" form shall mean any form resulting from mechanical\n      transformation or translation of a Source form, including but\n      not limited to compiled object code, generated documentation,\n      and conversions to other media types.\n\n      \"Work\" shall mean the work of authorship, whether in Source or\n      Object form, made available under the License, as indicated by a\n      copyright notice that is included in or attached to the work\n      (an example is provided in the Appendix below).\n\n      \"Derivative Works\" shall mean any work, whether in Source or Object\n      form, that is based on (or derived from) the Work and for which the\n      editorial revisions, annotations, elaborations, or other modifications\n      represent, as a whole, an original work of authorship. For the purposes\n      of this License, Derivative Works shall not include works that remain\n      separable from, or merely link (or bind by name) to the interfaces of,\n      the Work and Derivative Works thereof.\n\n      \"Contribution\" shall mean any work of authorship, including\n      the original version of the Work and any modifications or additions\n      to that Work or Derivative Works thereof, that is intentionally\n      submitted to Licensor for inclusion in the Work by the copyright owner\n      or by an individual or Legal Entity authorized to submit on behalf of\n      the copyright owner. For the purposes of this definition, \"submitted\"\n      means any form of electronic, verbal, or written communication sent\n      to the Licensor or its representatives, including but not limited to\n      communication on electronic mailing lists, source code control systems,\n      and issue tracking systems that are managed by, or on behalf of, the\n      Licensor for the purpose of discussing and improving the Work, but\n      excluding communication that is conspicuously marked or otherwise\n      designated in writing by the copyright owner as \"Not a Contribution.\"\n\n      \"Contributor\" shall mean Licensor and any individual or Legal Entity\n      on behalf of whom a Contribution has been received by Licensor and\n      subsequently incorporated within the Work.\n\n   2. Grant of Copyright License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      copyright license to reproduce, prepare Derivative Works of,\n      publicly display, publicly perform, sublicense, and distribute the\n      Work and such Derivative Works in Source or Object form.\n\n   3. Grant of Patent License. Subject to the terms and conditions of\n      this License, each Contributor hereby grants to You a perpetual,\n      worldwide, non-exclusive, no-charge, royalty-free, irrevocable\n      (except as stated in this section) patent license to make, have made,\n      use, offer to sell, sell, import, and otherwise transfer the Work,\n      where such license applies only to those patent claims licensable\n      by such Contributor that are necessarily infringed by their\n      Contribution(s) alone or by combination of their Contribution(s)\n      with the Work to which such Contribution(s) was submitted. If You\n      institute patent litigation against any entity (including a\n      cross-claim or counterclaim in a lawsuit) alleging that the Work\n      or a Contribution incorporated within the Work constitutes direct\n      or contributory patent infringement, then any patent licenses\n      granted to You under this License for that Work shall terminate\n      as of the date such litigation is filed.\n\n   4. Redistribution. You may reproduce and distribute copies of the\n      Work or Derivative Works thereof in any medium, with or without\n      modifications, and in Source or Object form, provided that You\n      meet the following conditions:\n\n      (a) You must give any other recipients of the Work or\n          Derivative Works a copy of this License; and\n\n      (b) You must cause any modified files to carry prominent notices\n          stating that You changed the files; and\n\n      (c) You must retain, in the Source form of any Derivative Works\n          that You distribute, all copyright, patent, trademark, and\n          attribution notices from the Source form of the Work,\n          excluding those notices that do not pertain to any part of\n          the Derivative Works; and\n\n      (d) If the Work includes a \"NOTICE\" text file as part of its\n          distribution, then any Derivative Works that You distribute must\n          include a readable copy of the attribution notices contained\n          within such NOTICE file, excluding those notices that do not\n          pertain to any part of the Derivative Works, in at least one\n          of the following places: within a NOTICE text file distributed\n          as part of the Derivative Works; within the Source form or\n          documentation, if provided along with the Derivative Works; or,\n          within a display generated by the Derivative Works, if and\n          wherever such third-party notices normally appear. The contents\n          of the NOTICE file are for informational purposes only and\n          do not modify the License. You may add Your own attribution\n          notices within Derivative Works that You distribute, alongside\n          or as an addendum to the NOTICE text from the Work, provided\n          that such additional attribution notices cannot be construed\n          as modifying the License.\n\n      You may add Your own copyright statement to Your modifications and\n      may provide additional or different license terms and conditions\n      for use, reproduction, or distribution of Your modifications, or\n      for any such Derivative Works as a whole, provided Your use,\n      reproduction, and distribution of the Work otherwise complies with\n      the conditions stated in this License.\n\n   5. Submission of Contributions. Unless You explicitly state otherwise,\n      any Contribution intentionally submitted for inclusion in the Work\n      by You to the Licensor shall be under the terms and conditions of\n      this License, without any additional terms or conditions.\n      Notwithstanding the above, nothing herein shall supersede or modify\n      the terms of any separate license agreement you may have executed\n      with Licensor regarding such Contributions.\n\n   6. Trademarks. This License does not grant permission to use the trade\n      names, trademarks, service marks, or product names of the Licensor,\n      except as required for reasonable and customary use in describing the\n      origin of the Work and reproducing the content of the NOTICE file.\n\n   7. Disclaimer of Warranty. Unless required by applicable law or\n      agreed to in writing, Licensor provides the Work (and each\n      Contributor provides its Contributions) on an \"AS IS\" BASIS,\n      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or\n      implied, including, without limitation, any warranties or conditions\n      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A\n      PARTICULAR PURPOSE. You are solely responsible for determining the\n      appropriateness of using or redistributing the Work and assume any\n      risks associated with Your exercise of permissions under this License.\n\n   8. Limitation of Liability. In no event and under no legal theory,\n      whether in tort (including negligence), contract, or otherwise,\n      unless required by applicable law (such as deliberate and grossly\n      negligent acts) or agreed to in writing, shall any Contributor be\n      liable to You for damages, including any direct, indirect, special,\n      incidental, or consequential damages of any character arising as a\n      result of this License or out of the use or inability to use the\n      Work (including but not limited to damages for loss of goodwill,\n      work stoppage, computer failure or malfunction, or any and all\n      other commercial damages or losses), even if such Contributor\n      has been advised of the possibility of such damages.\n\n   9. Accepting Warranty or Additional Liability. While redistributing\n      the Work or Derivative Works thereof, You may choose to offer,\n      and charge a fee for, acceptance of support, warranty, indemnity,\n      or other liability obligations and/or rights consistent with this\n      License. However, in accepting such obligations, You may act only\n      on Your own behalf and on Your sole responsibility, not on behalf\n      of any other Contributor, and only if You agree to indemnify,\n      defend, and hold each Contributor harmless for any liability\n      incurred by, or claims asserted against, such Contributor by reason\n      of your accepting any such warranty or additional liability.\n\n   END OF TERMS AND CONDITIONS\n\n   APPENDIX: How to apply the Apache License to your work.\n\n      To apply the Apache License to your work, attach the following\n      boilerplate notice, with the fields enclosed by brackets \"[]\"\n      replaced with your own identifying information. (Don't include\n      the brackets!)  The text should be enclosed in the appropriate\n      comment syntax for the file format. We also recommend that a\n      file or class name and description of purpose be included on the\n      same \"printed page\" as the copyright notice for easier\n      identification within third-party archives.\n\n   Copyright 2024 Takuya Matsuyama\n\n   Licensed under the Apache License, Version 2.0 (the \"License\");\n   you may not use this file except in compliance with the License.\n   You may obtain a copy of the License at\n\n       http://www.apache.org/licenses/LICENSE-2.0\n\n   Unless required by applicable law or agreed to in writing, software\n   distributed under the License is distributed on an \"AS IS\" BASIS,\n   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.\n   See the License for the specific language governing permissions and\n   limitations under the License."
+  },
   "Sonokai": {
    "license": "MIT",
    "source": "https://github.com/sainnhe/sonokai",
@@ -3090,6 +3102,46 @@
    ],
    "author": "Mark Badolato",
    "by": "the project's own maintainer, under its licence"
+  },
+  "TokyoNight": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/folke/tokyonight.nvim",
+   "licence_file": "https://raw.githubusercontent.com/folke/tokyonight.nvim/HEAD/LICENSE",
+   "chosen": "Apache-2.0",
+   "copyright": [],
+   "author": "folke/tokyonight.nvim",
+   "by": "no copyright line in the source licence",
+   "notice_file": null
+  },
+  "TokyoNight Moon": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/folke/tokyonight.nvim",
+   "licence_file": "https://raw.githubusercontent.com/folke/tokyonight.nvim/HEAD/LICENSE",
+   "chosen": "Apache-2.0",
+   "copyright": [],
+   "author": "folke/tokyonight.nvim",
+   "by": "no copyright line in the source licence",
+   "notice_file": null
+  },
+  "TokyoNight Night": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/folke/tokyonight.nvim",
+   "licence_file": "https://raw.githubusercontent.com/folke/tokyonight.nvim/HEAD/LICENSE",
+   "chosen": "Apache-2.0",
+   "copyright": [],
+   "author": "folke/tokyonight.nvim",
+   "by": "no copyright line in the source licence",
+   "notice_file": null
+  },
+  "TokyoNight Storm": {
+   "license": "Apache-2.0",
+   "source": "https://github.com/folke/tokyonight.nvim",
+   "licence_file": "https://raw.githubusercontent.com/folke/tokyonight.nvim/HEAD/LICENSE",
+   "chosen": "Apache-2.0",
+   "copyright": [],
+   "author": "folke/tokyonight.nvim",
+   "by": "no copyright line in the source licence",
+   "notice_file": null
   },
   "Tomorrow Night": {
    "license": "MIT",
@@ -3510,6 +3562,159 @@
    ],
    "author": "Mark Badolato",
    "by": "the project's own maintainer, under its licence"
+  }
+ },
+ "extras": {
+  "Dracula": {
+   "license": "MIT",
+   "chosen": "MIT",
+   "repo": "dracula/ghostty",
+   "commit": "b0e64590232331d9837c82cc1c5138e11ea39f76",
+   "source": "https://github.com/dracula/ghostty/tree/b0e64590232331d9837c82cc1c5138e11ea39f76",
+   "copyright": [
+    "Copyright (c) 2023 Dracula Theme"
+   ],
+   "licence_file": "https://raw.githubusercontent.com/dracula/ghostty/b0e64590232331d9837c82cc1c5138e11ea39f76/LICENSE",
+   "colours_from": "https://raw.githubusercontent.com/dracula/ghostty/b0e64590232331d9837c82cc1c5138e11ea39f76/dracula",
+   "colours": [
+    "282a36",
+    "f8f8f2",
+    "21222c",
+    "ff5555",
+    "50fa7b",
+    "f1fa8c",
+    "bd93f9",
+    "ff79c6",
+    "8be9fd",
+    "f8f8f2",
+    "6272a4",
+    "ff6e6e",
+    "69ff94",
+    "ffffa5",
+    "d6acff",
+    "ff92df",
+    "a4ffff",
+    "ffffff",
+    "f8f8f2",
+    "282a36",
+    "44475a",
+    "f8f8f2"
+   ]
+  },
+  "Solarized Dark": {
+   "license": "MIT",
+   "chosen": "MIT",
+   "repo": "altercation/solarized",
+   "commit": "62f656a02f93c5190a8753159e34b385588d5ff3",
+   "source": "https://github.com/altercation/solarized/tree/62f656a02f93c5190a8753159e34b385588d5ff3",
+   "copyright": [
+    "Copyright (c) 2011 Ethan Schoonover"
+   ],
+   "licence_file": "https://raw.githubusercontent.com/altercation/solarized/62f656a02f93c5190a8753159e34b385588d5ff3/LICENSE",
+   "note": "the colours as the README's table documents them in sRGB, each in the place its 16/8 column gives; base03 behind base0, and base1 on base02 for a selection, as the README pairs them",
+   "colours_from": "https://raw.githubusercontent.com/altercation/solarized/62f656a02f93c5190a8753159e34b385588d5ff3/README.md",
+   "colours": [
+    "002b36",
+    "839496",
+    "073642",
+    "dc322f",
+    "859900",
+    "b58900",
+    "268bd2",
+    "d33682",
+    "2aa198",
+    "eee8d5",
+    "002b36",
+    "cb4b16",
+    "586e75",
+    "657b83",
+    "839496",
+    "6c71c4",
+    "93a1a1",
+    "fdf6e3",
+    "-",
+    "-",
+    "073642",
+    "93a1a1"
+   ]
+  },
+  "Gruvbox Dark": {
+   "license": "MIT",
+   "chosen": "MIT",
+   "repo": "morhetz/gruvbox",
+   "commit": "697c00291db857ca0af00ec154e5bd514a79191f",
+   "source": "https://github.com/morhetz/gruvbox/tree/697c00291db857ca0af00ec154e5bd514a79191f",
+   "copyright": [
+    "Copyright (c) Pavel Pertsev"
+   ],
+   "licence_file": "https://raw.githubusercontent.com/morhetz/gruvbox/697c00291db857ca0af00ec154e5bd514a79191f/package.json",
+   "declared": true,
+   "note": "the repository has no licence file; the licence is MIT as its package.json declares it, naming its author; no copyright line is written there, so the one below is made from that name",
+   "colours_from": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/efd3818af3baaee8c9faa8e867abfeea2e6a445c/ghostty/Gruvbox%20Dark",
+   "checked_against": "https://raw.githubusercontent.com/morhetz/gruvbox/697c00291db857ca0af00ec154e5bd514a79191f/colors/gruvbox.vim",
+   "colours": [
+    "282828",
+    "ebdbb2",
+    "282828",
+    "cc241d",
+    "98971a",
+    "d79921",
+    "458588",
+    "b16286",
+    "689d6a",
+    "a89984",
+    "928374",
+    "fb4934",
+    "b8bb26",
+    "fabd2f",
+    "83a598",
+    "d3869b",
+    "8ec07c",
+    "ebdbb2",
+    "ebdbb2",
+    "282828",
+    "665c54",
+    "ebdbb2"
+   ]
+  },
+  "Gruvbox Dark Hard": {
+   "license": "MIT",
+   "chosen": "MIT",
+   "repo": "morhetz/gruvbox",
+   "commit": "697c00291db857ca0af00ec154e5bd514a79191f",
+   "source": "https://github.com/morhetz/gruvbox/tree/697c00291db857ca0af00ec154e5bd514a79191f",
+   "copyright": [
+    "Copyright (c) Pavel Pertsev"
+   ],
+   "licence_file": "https://raw.githubusercontent.com/morhetz/gruvbox/697c00291db857ca0af00ec154e5bd514a79191f/package.json",
+   "declared": true,
+   "note": "the repository has no licence file; the licence is MIT as its package.json declares it, naming its author; no copyright line is written there, so the one below is made from that name",
+   "colours_from": "https://github.com/mbadolato/iTerm2-Color-Schemes/blob/efd3818af3baaee8c9faa8e867abfeea2e6a445c/ghostty/Gruvbox%20Dark%20Hard",
+   "checked_against": "https://raw.githubusercontent.com/morhetz/gruvbox/697c00291db857ca0af00ec154e5bd514a79191f/colors/gruvbox.vim",
+   "colours": [
+    "1d2021",
+    "ebdbb2",
+    "1d2021",
+    "cc241d",
+    "98971a",
+    "d79921",
+    "458588",
+    "b16286",
+    "689d6a",
+    "a89984",
+    "928374",
+    "fb4934",
+    "b8bb26",
+    "fabd2f",
+    "83a598",
+    "d3869b",
+    "8ec07c",
+    "ebdbb2",
+    "ebdbb2",
+    "1d2021",
+    "665c54",
+    "ebdbb2"
+   ]
   }
  }
 }

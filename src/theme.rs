@@ -237,7 +237,7 @@ mod tests {
             .lines()
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .count();
-        assert_eq!(lines, 344);
+        assert_eq!(lines, 354);
         // All of them read, and HexCode besides.
         assert_eq!(all().len(), lines + 1);
         for theme in &all()[1..] {
@@ -319,6 +319,45 @@ mod tests {
         assert_eq!(palette.0[1], color([0xbf, 0x61, 0x6a]));
         assert_eq!(palette.0[16], Palette::default().0[16]);
         assert_eq!(palette.0[255], Palette::default().0[255]);
+    }
+
+    #[test]
+    fn the_popular_themes_are_there_in_their_own_colours() {
+        // Dracula as its authors keep it for Ghostty.
+        let dracula = find("Dracula").unwrap();
+        assert_eq!(dracula.background, [0x28, 0x2a, 0x36]);
+        assert_eq!(dracula.foreground, [0xf8, 0xf8, 0xf2]);
+        assert_eq!(dracula.palette[5], [0xff, 0x79, 0xc6]);
+        // Solarized exactly as its README documents it: base03 behind
+        // base0, its sixteen where the table's terminal column puts them,
+        // and base1 on base02 for a selection.
+        let solarized = find("Solarized Dark").unwrap();
+        assert_eq!(solarized.background, [0x00, 0x2b, 0x36]);
+        assert_eq!(solarized.foreground, [0x83, 0x94, 0x96]);
+        assert_eq!(solarized.palette[0], [0x07, 0x36, 0x42]);
+        assert_eq!(solarized.palette[1], [0xdc, 0x32, 0x2f]);
+        assert_eq!(solarized.palette[4], [0x26, 0x8b, 0xd2]);
+        assert_eq!(solarized.palette[8], [0x00, 0x2b, 0x36]);
+        assert_eq!(solarized.palette[13], [0x6c, 0x71, 0xc4]);
+        assert_eq!(solarized.palette[15], [0xfd, 0xf6, 0xe3]);
+        assert_eq!(solarized.selection, Some([0x07, 0x36, 0x42]));
+        assert_eq!(solarized.cursor, None);
+        // Gruvbox's dark0 and light1, and its harder dark0_hard.
+        let gruvbox = find("Gruvbox Dark").unwrap();
+        assert_eq!(gruvbox.background, [0x28, 0x28, 0x28]);
+        assert_eq!(gruvbox.foreground, [0xeb, 0xdb, 0xb2]);
+        assert_eq!(
+            find("Gruvbox Dark Hard").unwrap().background,
+            [0x1d, 0x20, 0x21]
+        );
+        // TokyoNight, under Apache 2.0, and its dark kin; its Day is light.
+        let tokyo = find("TokyoNight").unwrap();
+        assert_eq!(tokyo.background, [0x1a, 0x1b, 0x26]);
+        assert_eq!(tokyo.foreground, [0xc0, 0xca, 0xf5]);
+        for name in ["TokyoNight Moon", "TokyoNight Night", "TokyoNight Storm"] {
+            assert!(find(name).is_some(), "{name}");
+        }
+        assert!(find("TokyoNight Day").is_none());
     }
 
     #[test]

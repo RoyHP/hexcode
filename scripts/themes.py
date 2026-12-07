@@ -34,10 +34,13 @@ but Python 3.
 Which themes are kept:
 
   - Only those whose licence, as the project's licenses.yml records it, is
-    one of LICENCES, or lets one be chosen ("MIT OR Apache-2.0"): MIT and
-    the licences as free as it or freer. The project as a whole is MIT, but
-    each theme belongs to its author, and many are under other terms or
-    none that are known: those are left out.
+    one of LICENCES, or lets one be chosen ("MIT OR Apache-2.0"): MIT, the
+    licences as free as it or freer, and Apache 2.0. The project as a whole
+    is MIT, but each theme belongs to its author, and many are under other
+    terms or none that are known: those are left out. For a theme under
+    Apache 2.0, the NOTICE file at the top of its source, if there is one,
+    is passed on as it is, and the notices say the theme was changed: it
+    was converted into HexCode's own colour format.
   - Only those whose licence could be confirmed: a licence file at the
     theme's source (its repository, or its author's own site), of the
     licence licenses.yml says. Its copyright lines go into the notices as
@@ -55,6 +58,14 @@ Which themes are kept:
   - Only files that can be read fully: a background, a foreground and all of
     palette 0 to 15, every colour a six-digit hex. Any other is left out and
     named.
+
+Besides the collection's, a few themes come from their authors' own
+repositories (EXTRAS), where the collection has them under a licence that
+cannot be used or none that is known, but their authors publish them under
+MIT themselves. Each is pinned to a commit of its repository: the file its
+colours come from, and its licence. --gather fetches and checks them, and
+keeps their colours in theme-notices.json with the rest; each replaces any
+theme of the collection with the same name. The same dark-only rule holds.
 
 Names are shown on screen, so control characters are taken out of them.
 What is left out, and why, is printed.
@@ -82,15 +93,20 @@ REPO = "mbadolato/iTerm2-Color-Schemes"
 LIGHT_ABOVE = (1.05 * 0.05) ** 0.5 - 0.05
 # Licences a theme may be under to be kept: MIT, and those that ask no
 # more of whoever passes the theme on (ISC and Zlib ask the same: their
-# notice kept), or nothing at all (0BSD, the Unlicense, CC0). WTFPL, as free
-# in spirit, is not here: it is not a licence the open-source definitions
-# accept, and says nothing of warranty.
-LICENCES = ["MIT", "ISC", "Zlib", "0BSD", "Unlicense", "CC0-1.0"]
+# notice kept), or nothing at all (0BSD, the Unlicense, CC0). And Apache
+# 2.0, which asks two things more, both met in the notices: the source's
+# NOTICE file, where it has one, passed on, and a word that the theme was
+# changed. WTFPL, as free in spirit, is not here: it is not a licence the
+# open-source definitions accept, and says nothing of warranty. Where a
+# theme may be had under more than one, the first of these found is used.
+LICENCES = ["MIT", "ISC", "Zlib", "0BSD", "Unlicense", "CC0-1.0", "Apache-2.0"]
 ALLOWED = set(LICENCES)
-# The licence texts the notices give in full, as SPDX keeps them; Apache
-# 2.0 too, for the themes that may be had under either it or MIT.
+# The licence texts the notices give in full, as SPDX keeps them.
 SPDX_TEXT = "https://raw.githubusercontent.com/spdx/license-list-data/main/text/{}.txt"
-TEXTS = LICENCES + ["Apache-2.0"]
+TEXTS = LICENCES
+# Where Apache 2.0 has a source keep what must go with the work.
+NOTICE_FILES = ["NOTICE", "NOTICE.txt", "NOTICE.md"]
+CONVERTED = "converted from the source's files into HexCode's own colour format"
 NOTICES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "theme-notices.json")
 # The project's maintainer: his themes are under the project's licence.
 MAINTAINER = "Mark Badolato"
@@ -103,6 +119,44 @@ NONE = "-"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
+
+# Themes taken from their authors' own repositories rather than from the
+# collection, which has them under a licence that cannot be used or under
+# none that is known. Every one is MIT where its author keeps it, and is
+# pinned to a commit there: "colours" is the file its colours are read
+# from, "licence" its licence file. Gruvbox's repository has no licence
+# file; its package.json says "MIT" and names its author, and for these two
+# that is taken as the licence. Their colours are the collection's own
+# files, which are made from Gruvbox, checked colour by colour against the
+# palette Gruvbox itself sets out.
+GRUVBOX = {
+    "repo": "morhetz/gruvbox",
+    "commit": "697c00291db857ca0af00ec154e5bd514a79191f",
+    "declared": "package.json",
+    "author": "Pavel Pertsev",
+    "copyright": "Copyright (c) Pavel Pertsev",
+    "palette": "colors/gruvbox.vim",
+}
+EXTRAS = [
+    {
+        "name": "Dracula",
+        "repo": "dracula/ghostty",
+        "commit": "b0e64590232331d9837c82cc1c5138e11ea39f76",
+        "colours": "dracula",
+        "licence": "LICENSE",
+        "copyright": "Copyright (c) 2023 Dracula Theme",
+    },
+    {
+        "name": "Solarized Dark",
+        "repo": "altercation/solarized",
+        "commit": "62f656a02f93c5190a8753159e34b385588d5ff3",
+        "colours": "README.md",
+        "licence": "LICENSE",
+        "copyright": "Copyright (c) 2011 Ethan Schoonover",
+    },
+    {"name": "Gruvbox Dark", "collection": "Gruvbox Dark", **GRUVBOX},
+    {"name": "Gruvbox Dark Hard", "collection": "Gruvbox Dark Hard", **GRUVBOX},
+]
 
 
 def fetch(commit):
@@ -365,6 +419,10 @@ def copyright_lines(text):
             if not mark:
                 continue
             line = line[mark.start() :]
+        # A line that opens with "(c)" may be a lettered clause, as Apache
+        # 2.0's "(c) You must retain ..."; a copyright gives a year.
+        if re.match(r"\(c\)", line, re.IGNORECASE) and not re.search(r"\b(19|20)\d\d\b", line):
+            continue
         if not NOT_A_LINE.search(line) and line not in lines:
             lines.append(line)
     return lines
@@ -532,11 +590,106 @@ def standard_body(which, text):
     return t[at:] if at >= 0 else t
 
 
-def gather(cands, project_licence, cache, commit):
+def look_for_notice(web, record):
+    """For a theme under Apache 2.0, the NOTICE file at the top of the
+    repository its licence file is in, which must be passed on with it:
+    its URL and text, or None where there is none. A licence found anywhere
+    but in a repository leaves nowhere to look, and the theme out."""
+    parts = urllib.parse.urlsplit(record["licence_file"])
+    path = [p for p in parts.path.split("/") if p]
+    if parts.netloc != "raw.githubusercontent.com" or len(path) < 4:
+        return {"license": record["license"], "source": record["source"],
+                "left_out": "Apache-2.0 without a repository to look for its NOTICE file in"}
+    owner, repo, ref = path[:3]
+    record["notice_file"] = None
+    for name in NOTICE_FILES:
+        url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{name}"
+        text = web.get(url)
+        if text is not None:
+            record["notice_file"] = url
+            record["notice"] = text.strip()
+            break
+    return record
+
+
+def raw(repo, commit, path):
+    quoted = "/".join(urllib.parse.quote(part) for part in path.split("/"))
+    return f"https://raw.githubusercontent.com/{repo}/{commit}/{quoted}"
+
+
+def gather_extra(web, extra, files, commit_of_collection):
+    """One of EXTRAS, fetched at its commit and checked: its record for the
+    notices, its colours with it."""
+    name, repo, commit = extra["name"], extra["repo"], extra["commit"]
+    record = {
+        "license": "MIT",
+        "chosen": "MIT",
+        "repo": repo,
+        "commit": commit,
+        "source": f"https://github.com/{repo}/tree/{commit}",
+        "copyright": [extra["copyright"]],
+    }
+    if "declared" in extra:
+        url = raw(repo, commit, extra["declared"])
+        text = web.get(url)
+        try:
+            declared = json.loads(text) if text else {}
+        except ValueError:
+            declared = {}
+        if declared.get("license") != "MIT" or extra["author"] not in str(declared.get("author")):
+            raise SystemExit(f"{name}: {url} does not say MIT by {extra['author']}")
+        record["licence_file"] = url
+        record["declared"] = True
+        record["note"] = (f"the repository has no licence file; the licence is MIT as its "
+                          f"{extra['declared']} declares it, naming its author; no copyright line is written there, so the one below is made from that name")
+    else:
+        url = raw(repo, commit, extra["licence"])
+        text = web.get(url)
+        if text is None or kind(text, {"MIT"}) != "MIT":
+            raise SystemExit(f"{name}: {url} is not the MIT licence")
+        if extra["copyright"] not in copyright_lines(text):
+            raise SystemExit(f"{name}: {url} has no line {extra['copyright']!r}")
+        record["licence_file"] = url
+    if "collection" in extra:
+        path = "ghostty/" + extra["collection"]
+        if path not in files:
+            raise SystemExit(f"{name}: the collection has no {extra['collection']!r}")
+        colours, why = parse(files[path].decode("utf-8"))
+        url = raw(repo, commit, extra["palette"])
+        text = web.get(url) or ""
+        palette = set(h.lower() for h in re.findall(r"#([0-9A-Fa-f]{6})\b", text))
+        strays = [c for c in colours or [] if c != NONE and c not in palette]
+        if colours is None or strays:
+            raise SystemExit(f"{name}: {why or 'colours not in ' + url + ': ' + ' '.join(strays)}")
+        record["colours_from"] = (f"https://github.com/{REPO}/blob/{commit_of_collection}/ghostty/"
+                                  + urllib.parse.quote(extra["collection"]))
+        record["checked_against"] = url
+    else:
+        url = raw(repo, commit, extra["colours"])
+        text = web.get(url)
+        if text is None:
+            raise SystemExit(f"{name}: nothing at {url}")
+        if extra["name"] == "Solarized Dark":
+            text = solarized_as_ghostty(text)
+            record["note"] = ("the colours as the README's table documents them in sRGB, each in "
+                              "the place its 16/8 column gives; base03 behind base0, and base1 on "
+                              "base02 for a selection, as the README pairs them")
+        colours, why = parse(text)
+        if colours is None:
+            raise SystemExit(f"{name}: {url}: {why}")
+        record["colours_from"] = url
+    record["colours"] = colours
+    return record
+
+
+def gather(cands, project_licence, cache, commit, files):
     web = Web(cache)
     themes = {}
     for file_name, entry in cands:
         themes[file_name] = gather_one(web, file_name, entry, project_licence)
+        if themes[file_name].get("chosen") == "Apache-2.0":
+            themes[file_name] = look_for_notice(web, themes[file_name])
+    extras = {extra["name"]: gather_extra(web, extra, files, commit) for extra in EXTRAS}
     texts = {}
     for which in TEXTS:
         text = web.get(SPDX_TEXT.format(which))
@@ -559,6 +712,7 @@ def gather(cands, project_licence, cache, commit):
         "commit": commit,
         "licences": texts,
         "themes": dict(sorted(themes.items(), key=lambda kv: kv[0].casefold())),
+        "extras": extras,
     }
     with open(NOTICES, "w", encoding="utf-8") as file:
         json.dump(document, file, indent=1, ensure_ascii=False)
@@ -615,6 +769,33 @@ def parse(text):
     if colours[-2] == colours[0]:
         colours[-2] = colours[-1] = NONE
     return colours, None
+
+
+# Solarized's README sets out its colours in a table: each name, its sRGB
+# hex, and the terminal colour it is (the "16/8" column: its place among
+# sixteen, then among eight). Its dark scheme is base03 behind base0, the
+# README says, and text picked out is base1 on base02. It names no colour
+# for the cursor, so the app's own way stands: the colour of the text.
+SOLARIZED_ROW = re.compile(r"^\s*(base0[0-3]|base[0-3]|yellow|orange|red|magenta|violet|blue|cyan|green)"
+                           r"\s+#([0-9a-fA-F]{6})\s+(\d+)/(\d+)\s", re.MULTILINE)
+
+
+def solarized_as_ghostty(readme):
+    """Solarized Dark from the table in Solarized's README, written as a
+    ghostty theme file, to be read as the collection's are."""
+    rows = {name: (hex6.lower(), int(sixteen)) for name, hex6, sixteen, _ in SOLARIZED_ROW.findall(readme)}
+    by_index = {index: hex6 for hex6, index in rows.values()}
+    needed = ["base03", "base02", "base0", "base1"]
+    if sorted(by_index) != list(range(16)) or any(name not in rows for name in needed):
+        raise SystemExit("Solarized's README: its table of values cannot be read")
+    lines = [f"palette = {index}=#{by_index[index]}" for index in range(16)]
+    lines += [
+        f"background = #{rows['base03'][0]}",
+        f"foreground = #{rows['base0'][0]}",
+        f"selection-background = #{rows['base02'][0]}",
+        f"selection-foreground = #{rows['base1'][0]}",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def luminance(hex6):
@@ -692,9 +873,14 @@ def main():
             unreadable.append((file_name, "no name it can go by"))
             continue
         cands.append((file_name, name, colours, entry))
+    # A theme of the collection that one of EXTRAS is named for gives way to
+    # it.
+    instead = {extra["name"].casefold() for extra in EXTRAS}
+    replaced = [c[0] for c in cands if c[1].casefold() in instead]
+    cands = [c for c in cands if c[1].casefold() not in instead]
 
     if args.gather:
-        gather([(c[0], c[3]) for c in cands], project_licence, args.cache, commit)
+        gather([(c[0], c[3]) for c in cands], project_licence, args.cache, commit, files)
     try:
         with open(NOTICES, encoding="utf-8") as file:
             notices = json.load(file)
@@ -716,7 +902,23 @@ def main():
             why = f"no licence file of the licence claimed: {record['licence_file']} ({COLLECTION})"
             unconfirmed.append((file_name, entry.get("license"), why))
             continue
+        if record.get("chosen") == "Apache-2.0" and "notice_file" not in record:
+            raise SystemExit(f"{file_name!r}: no NOTICE file looked for: run with --gather")
         kept.append((name, colours, record))
+    for extra in EXTRAS:
+        record = notices.get("extras", {}).get(extra["name"])
+        if record is None or (record["repo"], record["commit"]) != (extra["repo"], extra["commit"]):
+            raise SystemExit(f"{extra['name']!r}: not gathered as it is listed: run with --gather")
+        colours = record["colours"]
+        if "collection" in extra:
+            mine, _ = parse(files["ghostty/" + extra["collection"]].decode("utf-8"))
+            if mine != colours:
+                raise SystemExit(f"{extra['name']!r}: the collection's colours have changed: "
+                                 "run with --gather")
+        if luminance(colours[0]) > LIGHT_ABOVE:
+            light.append(extra["name"])
+            continue
+        kept.append((extra["name"], colours, record))
 
     names = {}
     for name, _, _ in kept:
@@ -727,11 +929,11 @@ def main():
 
     lines = [
         "# HexCode's built-in terminal themes. Made by scripts/themes.py: do not edit.",
-        f"# From https://github.com/{REPO} at commit {commit},",
-        *(["# as given: the copy it was made from was not a git checkout, so this was",
-           "# not checked."] if as_given else []),
-        "# its ghostty/ folder: dark themes whose licence was confirmed at their source",
-        "# (see THIRD-PARTY-NOTICES.md).",
+        "# Dark themes whose licence was confirmed at their source, from the ghostty/",
+        f"# folder of https://github.com/{REPO} at commit {commit}",
+        *(["# (as given: the copy they were made from was not a git checkout, so this",
+           "# was not checked)"] if as_given else []),
+        "# and a few from their authors' own repositories (see THIRD-PARTY-NOTICES.md).",
         "# A line: the name, a tab, then 22 colours as hex, space apart: background,",
         "# foreground, palette 0-15, cursor, cursor text, selection background and",
         f"# selection foreground; \"{NONE}\" for one the theme does not give.",
@@ -744,6 +946,8 @@ def main():
 
     notice = write_notices(kept, notices, project_licence, commit, as_given)
 
+    for name in replaced:
+        print(f"left out, replaced by its author's own: {name}", file=sys.stderr)
     for name, why in unreadable:
         print(f"left out, cannot be read: {name} ({why})", file=sys.stderr)
     counts = {}
@@ -757,7 +961,8 @@ def main():
         print(f"left out, licence not confirmed: {name} ({licence}): {why}", file=sys.stderr)
     by_licence = {}
     for _, _, record in kept:
-        by_licence[record["license"]] = by_licence.get(record["license"], 0) + 1
+        which = record["license"] + (" (its author's own)" if "repo" in record else "")
+        by_licence[which] = by_licence.get(which, 0) + 1
     print(
         f"kept {len(kept)} ({', '.join(f'{k} {v}' for k, v in sorted(by_licence.items()))}); "
         f"left out {len(unreadable)} unreadable, {len(unlicensed)} under other licences, "
@@ -795,12 +1000,16 @@ def write_notices(kept, notices, project_licence, commit, as_given):
         "",
         *fenced(project_licence),
         "",
+        "A few themes come instead from their authors' own repositories, at the",
+        "commits given with them.",
+        "",
         "Each theme belongs to its author and is under its author's licence. Every",
         "theme included is listed here with that licence, where the theme comes from,",
         "the licence file it was found under, and the copyright lines in that file as",
         "they are written. The full text of each licence follows the list; where a",
         "theme's licence file says anything more or other than that text, it is",
-        "given with the theme.",
+        "given with the theme. For a theme under the Apache License 2.0, the NOTICE",
+        "file at the top of its source, where there is one, is given with it as it is.",
         "",
     ]
     for name, _, record in sorted(kept, key=lambda k: k[0].casefold()):
@@ -816,11 +1025,26 @@ def write_notices(kept, notices, project_licence, commit, as_given):
         if record.get("source"):
             links = " and ".join(f"<{link}>" for link in record["source"].split())
             out.append(f"- Source: {links}")
-        out.append(f"- Licence file: <{record['licence_file']}>")
+        if record.get("colours_from"):
+            out.append(f"- Colours from: <{record['colours_from']}>")
+        if record.get("checked_against"):
+            out.append(f"- Colours checked against: <{record['checked_against']}>")
+        label = "Licence declared in" if record.get("declared") else "Licence file"
+        out.append(f"- {label}: <{record['licence_file']}>")
+        if record.get("note"):
+            out.append(f"- Note: {record['note']}")
+        if chosen == "Apache-2.0":
+            out.append(f"- Changes: {CONVERTED}")
+            if record.get("notice_file"):
+                out.append(f"- NOTICE file: <{record['notice_file']}>, as it is:")
+            else:
+                out.append("- NOTICE file: none at the top of the source")
         if record.get("by"):
             out.append(f"- By: {record.get('author', '')} ({record['by']})")
         for line in record.get("copyright", []):
             out.append(f"- {line}")
+        if record.get("notice"):
+            out += ["", *fenced(record["notice"])]
         if record.get("text"):
             out += ["", "Its licence as written:", "", *fenced(record["text"])]
         out.append("")

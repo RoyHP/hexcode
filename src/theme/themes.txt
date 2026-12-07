@@ -1,9 +1,9 @@
 # HexCode's built-in terminal themes. Made by scripts/themes.py: do not edit.
-# From https://github.com/mbadolato/iTerm2-Color-Schemes at commit efd3818af3baaee8c9faa8e867abfeea2e6a445c,
-# as given: the copy it was made from was not a git checkout, so this was
-# not checked.
-# its ghostty/ folder: dark themes whose licence was confirmed at their source
-# (see THIRD-PARTY-NOTICES.md).
+# Dark themes whose licence was confirmed at their source, from the ghostty/
+# folder of https://github.com/mbadolato/iTerm2-Color-Schemes at commit efd3818af3baaee8c9faa8e867abfeea2e6a445c
+# (as given: the copy they were made from was not a git checkout, so this
+# was not checked)
+# and a few from their authors' own repositories (see THIRD-PARTY-NOTICES.md).
 # A line: the name, a tab, then 22 colours as hex, space apart: background,
 # foreground, palette 0-15, cursor, cursor text, selection background and
 # selection foreground; "-" for one the theme does not give.
@@ -206,6 +206,7 @@ Nightjar	221d35 dedcd3 a7aeaf dea1aa b7cba6 dfc58f a5bde0 ccaddc 9fcec9 c5c9c0 b
 Nord	2e3440 d8dee9 3b4252 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 596377 bf616a a3be8c ebcb8b 81a1c1 b48ead 8fbcbb eceff4 eceff4 282828 eceff4 4c566a
 Nordfox	2e3440 cdcecf 3b4252 bf616a a3be8c ebcb8b 81a1c1 b48ead 88c0d0 e5e9f0 53648d d06f79 b1d196 f0d399 8cafd2 c895bf 93ccdc e7ecf4 cdcecf 2e3440 3e4a5b cdcecf
 November Night	101c32 f8ead5 b3a79a da9983 96cf5e cfa95e 81add9 dd8ed0 5ecfb3 dcd4c7 cac1b8 e5b8a8 b6dd8e ddc38e a7c6e4 e7b0de 8eddca e7e1d8 cfa95e 101c32 81add9 101c32
+Nvim Dark	14161b e0e2ea 07080d ffc0b9 b3f6c0 fce094 a6dbff ffcaff 8cf8f7 eef1f8 4f5258 ffc0b9 b3f6c0 fce094 a6dbff ffcaff 8cf8f7 eef1f8 9b9ea4 e0e2ea 4f5258 e0e2ea
 Oceanic Material	1c262b c2c8d7 000000 ee2b2a 40a33f ffea2e 1e80f0 8800a0 16afca a4a4a4 777777 dc5c60 70be71 fff163 54a4f3 aa4dbc 42c7da ffffff b3b8c3 ffffff 6dc2b8 e8eefd
 One Dark Classic - Cool	242b38 a5b0c5 151820 ef5f6b 97ca72 ebc275 5ab0f6 ca72e4 4dbdcb a5b0c5 546178 ef5f6b 97ca72 ebc275 5ab0f6 ca72e4 4dbdcb a5b0c5 a5b0c5 242b38 363c51 a5b0c5
 One Dark Classic - Dark	282c34 abb2bf 181a1f e86671 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf 5c6370 e86671 98c379 e5c07b 61afef c678dd 56b6c2 abb2bf abb2bf 282c34 3b3f4c abb2bf
@@ -275,6 +276,7 @@ Sleigh Ride	142f48 dedcd3 b7bdbd f2a8ae b1d49f f0cf83 a6c9eb dcabe1 98d5ca c5c9c
 Smyck	1b1b1b f7f7f7 000000 b84131 7da900 c4a500 62a3c4 ba8acc 207383 a1a1a1 7a7a7a d6837c c4f137 fee14d 8dcff0 f79aff 6ad9cf f7f7f7 bbbbbb ffffff 207483 f7f7f7
 Snazzy	1e1f29 ebece6 000000 fc4346 50fb7c f0fb8c 49baff fc4cb4 8be9fe ededec 555555 fc4346 50fb7c f0fb8c 49baff fc4cb4 8be9fe ededec e4e4e4 a9a9a9 81aec6 000000
 Snipe	1c2945 efeadd 121c2c e49da0 aac797 e7c475 9ebeeb c7aedb 8bcbd0 d0d8d8 8e939b ebb7ba c1d6b3 edd49a b8d0f0 d6c4e5 aad9dd dde3e3 e7c475 1c2945 465063 efeadd
+Solarized Osaka Night	1a1b26 c0caf5 15161e f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6 414868 f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff c0caf5 c0caf5 1a1b26 283457 c0caf5
 Sonokai	2c2e34 e2e2e3 181819 fc5d7c 9ed072 e7c664 76cce0 b39df3 f39660 e2e2e3 7f8490 fc5d7c 9ed072 e7c664 76cce0 b39df3 f39660 e2e2e3 e2e2e3 2c2e34 414550 e2e2e3
 Sonoran Afterglow	201a2b ede1d9 30283a d66d73 83ad89 d9ae69 819cd3 b78ec5 67b8b0 d8ccc7 67586d f47c65 a5d0a3 f2cb82 a5baf1 d7ace0 86e0d3 fff1e3 e9b872 201a2b 49364c 6c6677
 Sonoran Blue Hour	171d35 e9dcd8 252b48 cb777d 83adab d4ae85 799bd6 a894cb 72bfc6 d5cfd6 555c82 ef9b91 a6d2c7 f2cc9e a9bcf3 d2b7ed 9be4e5 fff1e8 f0af94 171d35 353a61 636a82
@@ -310,6 +312,10 @@ The Waterfront	26363e efeadd 16232a d79b8b afc48d d4bb82 a4c2d5 c1a9c8 8dbfba d0
 This One Goes to 11	10100f f0e6ce 292722 d96a58 89b67c d6aa4a 82a8c8 b49ac7 78b8b0 d9cfb9 827b6d ff9580 b8e3a5 ffd36b b4d7f2 dfc0ef a6e7de fff5df e6b74e 10100f 55431f fff6e5
 Tideglass	101e26 dce8e6 23343d e58e8e 91c6a2 d9bd83 91a9e8 c4a1d9 7bc5c3 c5d4d5 7e969d f5adaa b1ddb8 f0d6a1 b0c3ff dcc0ed a0dfd8 f0f6f2 7bc5c3 101e26 304d5a f0f6f2
 Tinsel Town	123d32 dedcd3 c4c8c9 f0babb add1ab eac180 afcbe7 debedc 9cd4cb c5c9c0 d2d5d6 f4cbcb c1dcbf efd09e c2d7ed e6cee4 b4ded7 d3d6cf eac180 123d32 3b5d52 dedcd3
+TokyoNight	1a1b26 c0caf5 15161e f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6 414868 ff899d 9fe044 faba4a 8db0ff c7a9ff a4daff c0caf5 c0caf5 15161e 33467c c0caf5
+TokyoNight Moon	222436 c8d3f5 1b1d2b ff757f c3e88d ffc777 82aaff c099ff 86e1fc 828bb8 444a73 ff8d94 c7fb6d ffd8ab 9ab8ff caabff b2ebff c8d3f5 c8d3f5 222436 2d3f76 c8d3f5
+TokyoNight Night	1a1b26 c0caf5 15161e f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6 414868 ff899d 9fe044 faba4a 8db0ff c7a9ff a4daff c0caf5 c0caf5 1a1b26 283457 c0caf5
+TokyoNight Storm	24283b c0caf5 1d202f f7768e 9ece6a e0af68 7aa2f7 bb9af7 7dcfff a9b1d6 4e5575 ff899d 9fe044 faba4a 8db0ff c7a9ff a4daff c0caf5 c0caf5 1d202f 364a82 c0caf5
 Tomorrow Night	1d1f21 c5c8c6 000000 cc6666 b5bd68 f0c674 81a2be b294bb 8abeb7 ffffff 4c4c4c cc6666 b5bd68 f0c674 81a2be b294bb 8abeb7 ffffff c5c8c6 1d1f21 373b41 c5c8c6
 Tomorrow Night Blue	002451 ffffff 000000 ff9da4 d1f1a9 ffeead bbdaff ebbbff 99ffff ffffff 4c4c4c ff9da4 d1f1a9 ffeead bbdaff ebbbff 99ffff ffffff ffffff 003f8e 003f8e ffffff
 Tomorrow Night Bright	000000 eaeaea 000000 d54e53 b9ca4a e7c547 7aa6da c397d8 70c0b1 ffffff 404040 d54e53 b9ca4a e7c547 7aa6da c397d8 70c0b1 ffffff eaeaea 000000 424242 eaeaea
@@ -351,3 +357,7 @@ U.S. Army	4b5320 efe8d3 1d251d e7b9b1 baca95 e3c06f afc6d9 d5bccf a3ccbb d1cdbb 
 U.S. Marine Corps	990000 fff0d8 300b0d f5aca1 bddaa3 f5d16d b6c9ef e7b1d6 b7ddda ead6c5 d1b5b2 ffd0bc dfedc8 ffe8a1 d5e0ff f9d6ef d6f3ec fffaef b7ddda 990000 fffaef 990000
 U.S. Navy	03285c e5eced 081c26 eb9c91 a6ccad e6c475 9cbce8 c9acd6 85ccd0 c7d9dc 94acb4 ffbcae cbe5c7 ffe2a1 c5dcfa e6c9ed b5e8e6 fff7e4 85ccd0 03285c fff7e4 03285c
 U.S. Space Force	080a10 d5dce5 1e2330 d98f9e a4c6ad c9bb8c 8fade0 bea4da 80c8d0 bcc7d5 8291a9 f2b0bd c5e3cd e8dbae b6cefa ddc1f1 a7e5e7 f4f7fa 80c8d0 080a10 f4f7fa 080a10
+Dracula	282a36 f8f8f2 21222c ff5555 50fa7b f1fa8c bd93f9 ff79c6 8be9fd f8f8f2 6272a4 ff6e6e 69ff94 ffffa5 d6acff ff92df a4ffff ffffff f8f8f2 282a36 44475a f8f8f2
+Solarized Dark	002b36 839496 073642 dc322f 859900 b58900 268bd2 d33682 2aa198 eee8d5 002b36 cb4b16 586e75 657b83 839496 6c71c4 93a1a1 fdf6e3 - - 073642 93a1a1
+Gruvbox Dark	282828 ebdbb2 282828 cc241d 98971a d79921 458588 b16286 689d6a a89984 928374 fb4934 b8bb26 fabd2f 83a598 d3869b 8ec07c ebdbb2 ebdbb2 282828 665c54 ebdbb2
+Gruvbox Dark Hard	1d2021 ebdbb2 1d2021 cc241d 98971a d79921 458588 b16286 689d6a a89984 928374 fb4934 b8bb26 fabd2f 83a598 d3869b 8ec07c ebdbb2 ebdbb2 1d2021 665c54 ebdbb2

@@ -1128,12 +1128,13 @@ change to either in the file is taken up the next time a panel is opened
 starts.
 
 `theme` is the colours the terminals are drawn in: the name of one of the
-344 dark themes HexCode carries (the "Terminal theme" row in the settings
+354 dark themes HexCode carries (the "Terminal theme" row in the settings
 lists them all). Left out, or a name it does not know, it is HexCode's
 own: a dark grey with white text. The themes are part of HexCode, so
 nothing else need be installed for them; they come from the
 [iTerm2-Color-Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes)
-collection, those of them under licences that allow it, and each one's
+collection, those of them under licences that allow it (and a few, such
+as Dracula and Solarized Dark, from their authors' own releases), and each one's
 author and licence is in `THIRD-PARTY-NOTICES.md` (in the app, under
 `Contents/Resources`). Colours a program sets for itself still win over the
 theme's, as in any terminal.

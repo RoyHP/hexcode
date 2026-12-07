@@ -16,7 +16,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | T3 | Click a file path to open it | done, in 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here. |
 | T4 | Typing with an input method | planned | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is not shown yet. |
 | T5 | Clear the screen and the scrollback | planned | Cmd+K. |
-| T6 | Colour themes | done, in 0.11.1 | 344 dark themes built in, picked and previewed in the settings; nothing read from Ghostty. Light themes wait for the rest of the window to follow. |
+| T6 | Colour themes | done, in 0.11.1 | 354 dark themes since 0.11.2 built in, picked and previewed in the settings; nothing read from Ghostty. Light themes wait for the rest of the window to follow. |
 | T7 | Secure keyboard entry | planned | Keep other apps from reading the keys while a password is typed. |
 | T8 | Pictures pasted into sessions on remote Macs | planned | Pasting one into a session on this Mac works. Goes with T2. |
 | T9 | Stroke weight like Ghostty's | planned | The same font comes out a little lighter here: HexCode draws glyphs itself, Ghostty with the system's text renderer. |
