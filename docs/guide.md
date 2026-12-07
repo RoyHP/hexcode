@@ -1031,8 +1031,8 @@ the file: without it they are taken for not yet given, and come back.
 
 ## Updates
 
-An installed, distribution-signed copy keeps itself up to date. Ten
-seconds after starting, and every hour after that, it reads the feed of the
+An installed, distribution-signed copy keeps itself up to date. Seven
+seconds after starting, and every three hours after that, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
 version and where its `.zip` is). The version you have is shown at the right
 of the title bar; when a newer one is out, a green **update to …** tag
@@ -1188,21 +1188,18 @@ file; see [Copying from a session on another Mac](#copying-from-a-session-on-ano
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
-faster, bigger near you and smaller far off, driven sideways by the wind in gusts, and in the strongest
-gusts a faint white veil rises from the bottom for a moment (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
+faster, bigger near you and smaller far off, driven sideways by the wind in gusts (the first storm comes within the first hour). They never cover text, and they stop while the window is covered or minimized (a
 storm that was on then is still on when the window is seen again). Some of it settles: a thin layer, a pixel or two deep, along the tops
 of the full-size windows and along the bottom of the app's window, under the sessions. After a storm it is deep: along the bottom a bank
 that rises to the windows' edge, behind the "prompts" tag and the stack's "+" button, and on a full-size window a drift
 that piles up behind its title row, where each piece of text gets a dark plate under it for as long as snow is behind it. It melts over some minutes. It is never
 over a terminal, nor over anything that is read or clicked. After a storm a small plow drives slowly along the bottom, once,
-and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). In the bottom
-right corner a snowman builds itself as it snows, over half an hour or so (quicker in a storm), standing on the bottom edge
-and in front of the window's corner: a mound, a ball, a
-second on it, a head, then coal for eyes and buttons, a carrot, two sticks for arms and a scarf, and a hat from the first storm that
-finds it with a head. A storm's bank snows it in a little until the plow has been. Finished, it stands for three
-quarters of an hour to an hour and a half and then melts away over ten minutes; it melts sooner if the fall turns light
-for a while. The next begins an hour or two later, if it is still snowing (and where a tag or a button of the window is
-in its place, there is none). Where the snowball has rolled through a storm's bank, the snow fills its track again in a
+and clears the bank as it goes (one whose way is cut short, by the window being covered, leaves the rest to melt). Each storm builds a snowman
+in the bottom right corner, standing on the bottom edge and in front of the window's corner: as the storm goes on, a mound, a ball, a
+second on it, a head, then coal for eyes and buttons, a carrot, two sticks for arms, a scarf and a hat, finished about three
+quarters of the way through the storm. The storm's bank snows it in a little; once the plow has been by, it melts away
+within a minute, and there is none until the next storm (and where a tag or a button of the window is in its place, there
+is none at all). Ordinary snow builds none. Where the snowball has rolled through a storm's bank, the snow fills its track again in a
 few minutes. Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in

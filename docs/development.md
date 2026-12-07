@@ -548,9 +548,14 @@ after one with a head, with its hat; `snowman:finished` is all of it),
 `snowman:slumped`, `tilted` and `heap` have it melted that far,
 `snowman:none` has nothing of it and `snowman:auto` leaves it to the
 weather again; a look asked for where there can be none is an error.
+Only a storm builds one, finished three quarters of the way through it,
+and it melts over a minute once the plow after that storm has crossed (a
+plow waiting its turn is waited for, up to the queue's own bound; one that
+cannot come is not). `snowman:next:waiting`, `building`, `finished`,
+`thawing` and `gone` put the snow where its life next comes to that.
 `dump` has a `snowman:` line: what it is, its place or why it has none (the
-strip under the windows is too low for it), how much snow is in it and how
-much lies, and what the last frame drew (none, where something of the
+strip under the windows is too low for it), its stage, how many of its
+parts are built and when the next change comes, and what the last frame drew (none, where something of the
 window was in its place: such a frame is drawn without it).
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
