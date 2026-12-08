@@ -303,6 +303,69 @@ ended at once (with what it said), 6 where the answer is no (the most
 there may be are running; the conversation is open in a session). With
 `--json` the same is said as one line on standard output.
 
+## How dictation reaches a session
+
+The app's windows are winit's, and winit's view takes text from the
+system through `insertText:replacementRange:` (the `NSTextInputClient`
+method every input method, dictation and the Emoji & Symbols viewer
+use). It passes the text on only as the end of something an input
+method composed: with text marked as being composed, as `Ime::Commit`.
+Text inserted with nothing marked is dropped, on the grounds that it is
+a key's, which `KeyboardInput` carries already. That holds while a key
+is being pressed; but dictation and the viewer insert their text with
+nothing marked and no key down, and it went nowhere.
+
+`src/system_text.rs` replaces that method at run time, in winit's view
+class only (the class `src/menu.rs` learns from the main window's view),
+with one that calls winit's own first, exactly as before, and then hands
+on the text if nothing was marked when it came and no key was going
+down. To know the second for certain it wraps `keyDown:` too, with one
+that only counts the keys being dealt with while winit's runs: winit
+asks the system to interpret a key from inside `keyDown:`, and the text
+that comes of it arrives within that call. So a typed key arrives once,
+as `KeyboardInput`; an input method's text once, as `Ime::Commit`; and
+anything else once, through `UserEvent::Inserted`, to the window whose
+view it was put into, the same way as a commit (`Workspace::text_in`).
+Two kinds are kept back all the same, so that nothing comes twice: text
+that is to replace text there already (a terminal cannot take back what
+it has sent), and text that comes within a tenth of a second of a key
+going down, outside that key's `keyDown:` (an input method that commits
+a moment late). (The app's current event is the last one taken from the
+queue, which may be a key pressed long before: its time is looked at
+too, or dictation after typing would be lost.)
+
+The replacement also puts right one thing in winit: it commits what was
+marked without unmarking it and then swallows the next key, which is
+right only when a key did the committing. After a commit with no key (a
+candidate clicked, the keyboard lost while composing) the view is sent
+an empty `setMarkedText:`, as an input method would, and so the next
+Return or Backspace is not lost. (Not `unmarkText`, which would also
+have the input method throw away whatever it is still composing.) The
+Edit menu goes in only when the methods were replaced.
+Both methods are found by name in the class's own list and checked
+against the arguments they are expected to take; if either is not there
+as expected (another winit), neither is replaced and a warning is
+logged. A unit test replaces the same two methods in a stand-in class
+and drives it as the system would. Nothing of this can run offscreen:
+`text:` stands in for what it hands on.
+
+All text that arrives whole goes through `compose::typed` first: a line
+break or a tab becomes a space and every other control character goes,
+so that a dictated "new line" never sends a prompt and nothing typed
+this way can start an escape sequence.
+
+`Ime::Preedit` is what is being composed: `src/workspace/composing.rs`
+shows it in the session that has the keyboard in that window, drawn
+into the terminal's picture at the cursor (`Frame::composing`), and
+`set_ime_cursor_area` puts the system's own windows by that cell: told
+again only when it moves, at once while something is composed and
+otherwise at most every quarter of a second, the last place held back
+told when the app wakes for it, with nothing drawn. The Edit menu
+(`src/menu.rs`) has the system's
+Start Dictation… and Emoji & Symbols with no keys; AppKit is told, before
+the app finishes launching and only for that run, not to put in items of
+its own (`NSDisabledDictationMenuItem`, `NSDisabledCharacterPaletteMenuItem`).
+
 ## Layout of the code
 
 | Path | Role |
@@ -329,7 +392,9 @@ there may be are running; the conversation is open in a session). With
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
 | `src/workspace.rs` | Sessions, input routing, per-frame rendering |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
-| `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key |
+| `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… and Emoji & Symbols and no keys |
+| `src/system_text.rs` | Text the system puts into a window with no key pressed (dictation, an emoji chosen), caught in winit's view and handed to the app |
+| `src/compose.rs`, `src/workspace/composing.rs` | What is done with line breaks and control characters in text that arrives whole; what an input method is composing, laid out and shown at the cursor, and where the system's windows for typing go |
 | `src/headless.rs` | Offscreen mode for tests |
 
 ## Testing
@@ -385,6 +450,12 @@ connection and its reconnecting exactly as it does with a real one.
 `drop:X,Y:PATH` is a file dropped at that point of the window (several
 with `|` between them; `drop::PATH` when the pointer's place is not known,
 which goes to the focused session).
+`preedit:TEXT` is an input method composing TEXT in the window the steps
+are for (`preedit:` its letting it go, and `text:TEXT` its committing it,
+which is also how dictated text arrives); `dump` then has a `composing:`
+line with the text and the session it is shown in, and a `typing spot:`
+line for each window with where the system's windows for typing would go,
+in points.
 `window:unfocused` and `window:focused` are the window going out of use and
 coming back into it, and `window:hidden` and `window:shown` its being covered
 whole (or minimized) and seen again.

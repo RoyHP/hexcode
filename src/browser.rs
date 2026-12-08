@@ -553,6 +553,7 @@ impl Browser {
                 .collect(),
             bg: BG,
             cursor,
+            composing: None,
         }
     }
 

@@ -1081,6 +1081,7 @@ impl Settings {
                 .collect(),
             bg: BG,
             cursor,
+            composing: None,
         }
     }
 

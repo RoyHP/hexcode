@@ -355,6 +355,7 @@ impl MachinesPanel {
                 .collect(),
             bg: BG,
             cursor: None,
+            composing: None,
         }
     }
 

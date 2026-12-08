@@ -322,6 +322,7 @@ impl Picker {
                 .collect(),
             bg: BG,
             cursor,
+            composing: None,
         }
     }
 

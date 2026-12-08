@@ -271,6 +271,35 @@ impl Pops {
         self.get(id).is_some_and(|pop| pop.focused)
     }
 
+    /// Whether what is typed in a session's own window goes to its
+    /// session: the window has the keyboard, and no picker, options or
+    /// find bar there takes it.
+    pub(super) fn takes_typing(&self, id: SessionId) -> bool {
+        self.get(id).is_some_and(|pop| {
+            pop.focused && pop.prompts.is_none() && pop.options.is_none() && pop.find.is_none()
+        })
+    }
+
+    /// Where the terminal's picture is in a session's own window: its
+    /// top left corner, in the window's pixels.
+    pub(super) fn term_corner(&self, id: SessionId) -> Option<Vec2> {
+        let pop = self.get(id)?;
+        Some(pop.center() - pop.tile_size() / 2.0)
+    }
+
+    /// The scale of the display a session's own window is on.
+    pub(super) fn scale_of(&self, id: SessionId) -> Option<f32> {
+        self.get(id).map(|pop| pop.scale)
+    }
+
+    /// A session's own window, if it has one, is to be drawn again: what
+    /// its session shows has changed.
+    pub(super) fn touch(&mut self, id: SessionId) {
+        if let Some(pop) = self.get_mut(id) {
+            pop.redraw = true;
+        }
+    }
+
     /// A session has printed something (`changed`); `hidden` is whether
     /// its preview is out of sight in the main window. Its own window,
     /// if it has one, is to be drawn again. Returns whether the main
@@ -2443,6 +2472,7 @@ impl Workspace {
         id: SessionId,
         target: &wgpu::TextureView,
     ) -> Result<FrameInfo> {
+        self.tend_composing();
         let now = Instant::now();
         let clock = now.duration_since(self.epoch).as_secs_f32();
         let guard_on = self.options.config.billing_guard;
@@ -3071,12 +3101,19 @@ impl Workspace {
         }
     }
 
-    /// Committed input-method text.
+    /// Text that arrives whole, from an input method, dictation or the
+    /// like (see `text`).
     pub fn text_in(&mut self, win: Win, text: &str) {
         self.pops.news();
         match win {
             Win::Main => self.text(text),
-            Win::Pop(id) => self.pop_text(id, text, false),
+            Win::Pop(id) => {
+                self.end_composing(win);
+                let text = crate::compose::typed(text);
+                if !text.is_empty() {
+                    self.pop_text(id, &text, false);
+                }
+            }
         }
     }
 
@@ -3223,6 +3260,8 @@ impl Workspace {
                 if focused {
                     // What waited unseen is seen now.
                     self.desk.seen();
+                } else {
+                    self.end_composing(win);
                 }
             }
         }

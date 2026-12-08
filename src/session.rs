@@ -333,6 +333,20 @@ pub struct Cursor {
     pub text: Option<[u8; 3]>,
 }
 
+/// Text an input method is composing, drawn over the terminal at its
+/// cursor and not sent to the program (see `compose`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Composing {
+    /// The row it is in, and each character of it in its cells:
+    /// underlined, in the terminal's own colours, over what is there.
+    pub y: u16,
+    pub cells: Vec<Cell>,
+    /// The column of the input method's caret, drawn as a bar in the
+    /// cursor's colour, if it said where that is.
+    pub caret: Option<u16>,
+    pub caret_color: [u8; 3],
+}
+
 /// What changed on screen since the previous frame.
 #[derive(Clone, Debug)]
 pub struct Frame {
@@ -342,6 +356,8 @@ pub struct Frame {
     pub changed: Vec<(u16, Vec<Cell>)>,
     pub bg: [u8; 3],
     pub cursor: Option<Cursor>,
+    /// What an input method is composing, while it is.
+    pub composing: Option<Composing>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -431,6 +447,15 @@ pub struct Session {
     /// The colours it is drawn in. The terminal holds most of them; a
     /// selection's and the text under the cursor are put on here.
     theme: Theme,
+    /// What an input method is composing for this session, while it is,
+    /// and where its caret is in it (in bytes): drawn at the cursor, and
+    /// never sent.
+    composing: Option<(String, Option<usize>)>,
+    /// The cell the system's windows for typing (an input method's
+    /// candidates, dictation's microphone) are put by, as of the last
+    /// frame: where what is composed begins, or else the cursor, whether
+    /// it is shown or not.
+    ime_cell: Option<(u16, u16)>,
 }
 
 /// How a session ended.
@@ -698,6 +723,8 @@ impl Session {
             exit: None,
             stopping: false,
             theme: theme.clone(),
+            composing: None,
+            ime_cell: None,
         })
     }
 
@@ -892,6 +919,37 @@ impl Session {
         self.needs_frame
     }
 
+    /// Show what an input method is composing at the cursor, with its
+    /// caret `caret` bytes in (None for nothing being composed). Nothing
+    /// is sent to the program; the next frame shows it, if it changed.
+    pub fn set_composing(&mut self, text: Option<&str>, caret: Option<usize>) {
+        let same = match (&self.composing, text) {
+            (None, None) => true,
+            (Some((shown, at)), Some(text)) => shown == text && *at == caret,
+            _ => false,
+        };
+        if same {
+            return;
+        }
+        // Composing is typing: the terminal goes back to where the typing
+        // goes, as it does for a key, and the text is shown there.
+        if self.composing.is_none() && text.is_some() {
+            self.scroll_to_bottom();
+        }
+        self.composing = text.map(|text| (text.to_owned(), caret));
+        self.needs_frame = true;
+    }
+
+    /// What is being composed here, while something is.
+    pub fn composing(&self) -> Option<&str> {
+        self.composing.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    /// The cell the system's windows for typing go by: see `ime_cell`.
+    pub fn ime_cell(&self) -> Option<(u16, u16)> {
+        self.ime_cell
+    }
+
     /// Kitty keyboard flags the running program has enabled (0 = legacy).
     pub fn kitty_keyboard_flags(&self) -> u8 {
         self.term
@@ -1043,10 +1101,15 @@ impl Session {
             changed: Vec::new(),
             bg: default_bg,
             cursor: None,
+            composing: None,
         };
 
+        // Where the cursor is, shown or not: a program that draws a cursor
+        // of its own may hide the terminal's and still keep it where the
+        // typing goes, which is where what is composed is shown.
+        let viewport = snapshot.cursor_viewport().map_err(e)?;
         if snapshot.cursor_visible().map_err(e)?
-            && let Some(vp) = snapshot.cursor_viewport().map_err(e)?
+            && let Some(vp) = viewport
         {
             let shape = if !self.focused {
                 CursorShape::Hollow
@@ -1076,6 +1139,39 @@ impl Session {
                     .theme
                     .cursor_text
                     .filter(|_| colors.cursor.map(rgb) == self.theme.cursor),
+            });
+        }
+
+        self.ime_cell = viewport.map(|vp| (vp.x, vp.y));
+        if let (Some((text, caret)), Some(vp)) = (&self.composing, viewport)
+            && let Some(placed) = crate::compose::place(text, *caret, vp.x, self.grid.cols)
+        {
+            let cells = placed
+                .pieces
+                .iter()
+                .map(|piece| {
+                    let mut chars = piece.text.chars();
+                    let text = match (chars.next(), chars.next()) {
+                        (Some(c), None) => CellText::Char(c),
+                        _ => CellText::Cluster(piece.text.as_str().into()),
+                    };
+                    Cell {
+                        x: piece.x,
+                        text,
+                        fg: default_fg,
+                        bg: Some(default_bg),
+                        flags: if piece.cells > 1 { cell_flags::WIDE } else { 0 },
+                        underline: UnderlineStyle::Single,
+                        underline_color: default_fg,
+                    }
+                })
+                .collect();
+            self.ime_cell = placed.pieces.first().map(|piece| (piece.x, vp.y));
+            frame.composing = Some(Composing {
+                y: vp.y,
+                cells,
+                caret: placed.caret,
+                caret_color: colors.cursor.map_or(default_fg, rgb),
             });
         }
 
@@ -2355,6 +2451,7 @@ impl Session {
             changed: search.marks.clone(),
             bg: self.theme.background,
             cursor: None,
+            composing: None,
         })
     }
 

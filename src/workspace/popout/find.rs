@@ -208,6 +208,7 @@ impl PopOut {
                     color: LABEL_COLOR,
                     text: None,
                 }),
+                composing: None,
             };
             // The picture is kept while it is the right size.
             let (mut surface, tile) = match find.bar.take() {

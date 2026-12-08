@@ -974,6 +974,7 @@ mod tests {
             changed: vec![(*y, cells.clone())],
             bg: [0; 3],
             cursor: None,
+            composing: None,
         });
         assert!(text.contains("the terminals' colours"), "{text}");
         // The strip of colours is on cells of its own, clear of the words

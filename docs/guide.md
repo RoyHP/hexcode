@@ -631,6 +631,29 @@ folder it is in.
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
 
+### Dictation and input methods
+
+Dictation types into the focused session, in the main window and in a
+session's own window: press the microphone key (or whatever shortcut is set
+under Keyboard in System Settings), or choose Edit → Start Dictation… in the
+menu bar. Edit → Emoji & Symbols opens the system's viewer, and what you
+pick there is typed the same way. Neither item has a key of its own in the
+menu: every key with Cmd stays the window's.
+
+Nothing dictated is ever sent for you. Saying "new line" puts a space where
+the line break would be, as a tab does, and any other control character is
+left out: only you press Return. The same goes for text an input method
+commits.
+
+What an input method is composing (an accent from a long press, Japanese,
+Chinese or Korean before you choose, and dictation's words, where it shows
+them before it is done) is shown underlined at the session's cursor, in its
+colours, and is not sent until it is committed. Too long for the row, it
+moves left and shows its end. The system's candidate window and dictation's
+microphone appear by the cursor. Composed text is shown in sessions only:
+the panels (new session, settings, prompts and the rest) and the find bar
+take what is committed, but show nothing while it is composed.
+
 ### Search
 
 Cmd+F opens a find bar in the top right corner of the focused window. Type,
@@ -1259,5 +1282,5 @@ Planned, in rough order:
 - **Notifications when a session starts waiting**: a macOS notification and
   Dock badge while the app is in the background.
 
-Also missing: input-method preedit display, and image paste into sessions on
-other machines (dropping the picture's file on one does work).
+Also missing: image paste into sessions on other machines (dropping the
+picture's file on one does work).

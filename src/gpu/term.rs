@@ -5,7 +5,9 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     font::{CellMetrics, Fonts},
-    session::{Cell, CellText, Cursor, CursorShape, Frame, Grid, UnderlineStyle, cell_flags},
+    session::{
+        Cell, CellText, Composing, Cursor, CursorShape, Frame, Grid, UnderlineStyle, cell_flags,
+    },
 };
 
 use super::{Gpu, PREMULTIPLIED, TEXTURE_FORMAT, atlas::Atlas};
@@ -81,6 +83,8 @@ pub struct TermSurface {
     capacity: usize,
     rows: Vec<RowCache>,
     cursor: Option<Cursor>,
+    /// What an input method is composing, drawn over the rest.
+    composing: Option<Composing>,
     background: [u8; 3],
     /// Clear to transparent instead of the background colour (labels).
     transparent: bool,
@@ -468,6 +472,7 @@ impl TermRenderer {
             capacity: 0,
             rows: Vec::new(),
             cursor: None,
+            composing: None,
             background: [0; 3],
             transparent,
             atlas_generation: self.atlas.generation,
@@ -624,6 +629,7 @@ impl TermRenderer {
             }
         }
         surface.cursor = frame.cursor;
+        surface.composing = frame.composing;
         surface.background = frame.bg;
     }
 
@@ -641,6 +647,7 @@ impl TermRenderer {
             && !frame.full
             && frame.changed.is_empty()
             && frame.cursor == surface.cursor
+            && frame.composing == surface.composing
             && frame.bg == surface.background
     }
 
@@ -656,6 +663,15 @@ impl TermRenderer {
         gpu.picture_changed();
         let generation = self.atlas.generation;
         self.apply(gpu, surface, frame);
+        // The glyphs of what is being composed are found now, with the
+        // rows': many new ones (a line of Japanese) may fill the atlas
+        // and wipe it, and the rows are built again below if so.
+        if let Some(composing) = &surface.composing {
+            let mut found = Vec::new();
+            for cell in &composing.cells {
+                self.glyph_instances(gpu, cell, 0.0, 0.0, cell.fg, &mut found);
+            }
+        }
         if self.atlas.generation != generation {
             // The atlas was wiped while building: rows built before the wipe
             // point at stale glyphs, so rebuild them all from their cells.
@@ -715,6 +731,38 @@ impl TermRenderer {
         if let Some((cell, x, y, text)) = under_cursor {
             let color = text.unwrap_or(cell.bg.unwrap_or(surface.background));
             self.glyph_instances(gpu, &cell, x, y, color, &mut instances);
+        }
+        // What is being composed goes over everything, the cursor too:
+        // each character on its own background, underlined, and the input
+        // method's caret as a bar.
+        if let Some(composing) = &surface.composing {
+            let y = (grid.pad + grid.top) as f32 + f32::from(composing.y) * ch;
+            let left = |x: u16| grid.pad as f32 + f32::from(x) * cw;
+            for cell in &composing.cells {
+                let x = left(cell.x);
+                let span = if cell.flags & cell_flags::WIDE != 0 {
+                    2.0
+                } else {
+                    1.0
+                };
+                let bg = cell.bg.unwrap_or(surface.background);
+                instances.push(Instance::solid(x, y, cw * span, ch, bg));
+                self.glyph_instances(gpu, cell, x, y, cell.fg, &mut instances);
+                underline_instances(
+                    &mut instances,
+                    cell.underline,
+                    (x, y + m.underline_y),
+                    cw * span,
+                    m.stroke,
+                    y + ch,
+                    cell.underline_color,
+                );
+            }
+            if let Some(caret) = composing.caret {
+                let s = m.stroke.max(2.0);
+                let x = left(caret);
+                instances.push(Instance::solid(x, y, s, ch, composing.caret_color));
+            }
         }
 
         // The atlas may have grown while the glyphs were found: the pass

@@ -24,9 +24,20 @@
 //! the About panel is in front) does the key do what the menu does. And
 //! should the app's windows not be known by their view, the item shows no
 //! key at all, and the key stays the windows' as it was.
+//!
+//! An Edit menu goes in after the app's, with Start Dictation… and Emoji
+//! & Symbols in it: the system's own, which type into the window that
+//! has the keyboard (see `system_text` for how their text gets there; the
+//! menu goes in only when it can, `install_edit`).
+//! Nothing in it has a key: every key with Cmd stays the window's, as
+//! above, and the system's keys for the two (pressing Fn or the
+//! microphone key, Fn+E) are the system's, not the menu's. AppKit would
+//! put both items into a menu called Edit by itself, Emoji & Symbols
+//! with a key beside it, and so it is told not to (`prepare`): they are
+//! there once, as they are made here.
 
 use std::{
-    ffi::c_void,
+    ffi::{CStr, c_void},
     ptr::NonNull,
     sync::{
         OnceLock,
@@ -44,6 +55,19 @@ use objc2_foundation::NSString;
 
 /// What the item is called.
 const TITLE: &str = "Settings…";
+/// The Edit menu, and what is in it: each item's title and what it asks
+/// of the app (the system does both).
+const EDIT: &str = "Edit";
+const EDIT_ITEMS: [(&str, &CStr); 2] = [
+    ("Start Dictation…", c"startDictation:"),
+    ("Emoji & Symbols", c"orderFrontCharacterPalette:"),
+];
+/// What has AppKit leave the Edit menu alone: set to yes, it puts in
+/// neither item of its own.
+const NO_AUTOMATIC_ITEMS: [&str; 2] = [
+    "NSDisabledDictationMenuItem",
+    "NSDisabledCharacterPaletteMenuItem",
+];
 /// The key beside it, with Cmd: a menu item's own key is Cmd and this.
 const KEY: &str = ",";
 /// An NSEvent of a key going down (`NSEventTypeKeyDown`).
@@ -144,6 +168,45 @@ fn action() -> Sel {
     sel!(openSettings:)
 }
 
+/// The kind of view winit draws the app's windows in, once it is known
+/// (see `install`).
+pub fn views() -> Option<&'static AnyClass> {
+    VIEWS.get().copied()
+}
+
+/// Before the app has finished launching: tell AppKit not to put items
+/// of its own into the Edit menu (see the top of this file). Only for
+/// this run of the app: nothing is written down.
+pub fn prepare() {
+    let Some(class) = AnyClass::get(c"NSUserDefaults") else {
+        return;
+    };
+    let (Some(numbers), Some(dictionaries)) =
+        (AnyClass::get(c"NSNumber"), AnyClass::get(c"NSDictionary"))
+    else {
+        return;
+    };
+    // SAFETY: the app's defaults, a number, and a dictionary of one
+    // entry made of a string and that number, each an object or nil;
+    // `registerDefaults:` takes a dictionary, and keeps what it is given
+    // in memory, as the defaults of the defaults.
+    unsafe {
+        let defaults: Option<Retained<AnyObject>> = msg_send![class, standardUserDefaults];
+        let yes: Option<Retained<AnyObject>> = msg_send![numbers, numberWithBool: true];
+        let (Some(defaults), Some(yes)) = (defaults, yes) else {
+            return;
+        };
+        for key in NO_AUTOMATIC_ITEMS {
+            let key = NSString::from_str(key);
+            let one: Option<Retained<AnyObject>> =
+                msg_send![dictionaries, dictionaryWithObject: &*yes, forKey: &*key];
+            if let Some(one) = one {
+                let () = msg_send![&*defaults, registerDefaults: &*one];
+            }
+        }
+    }
+}
+
 /// The app's one application object. Only ever on the main thread.
 fn application(_: MainThreadMarker) -> Option<Retained<AnyObject>> {
     let class = AnyClass::get(c"NSApplication")?;
@@ -183,6 +246,62 @@ pub fn install(view: Option<NonNull<c_void>>, ask: impl Fn() + Send + Sync + 'st
     if let Err(why) = put_in(mtm) {
         log::warn!("no Settings… in the menu: {why}");
     }
+}
+
+/// Put the Edit menu into the menu bar, once: only when what its items
+/// type reaches the sessions (see `system_text`).
+pub fn install_edit() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    if DONE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Err(why) = put_in_edit(mtm) {
+        log::warn!("no Edit menu: {why}");
+    }
+}
+
+/// Put the Edit menu into the menu bar, after the app's menu.
+fn put_in_edit(mtm: MainThreadMarker) -> Result<(), &'static str> {
+    let app = application(mtm).ok_or("no application object")?;
+    let menus = AnyClass::get(c"NSMenu").ok_or("no NSMenu")?;
+    let items = AnyClass::get(c"NSMenuItem").ok_or("no NSMenuItem")?;
+    let title = NSString::from_str(EDIT);
+    let none = NSString::from_str("");
+    // SAFETY: the menu bar is an object or nil; a new NSMenu with a
+    // title, and new NSMenuItems with a title, an action or none, and no
+    // key, each made as AppKit makes them; the item in the bar holds the
+    // menu, and each menu keeps what is put in it. With no target, an
+    // item's action goes to whatever has the keyboard and on up to the
+    // app, which does both. The index is at most the count of items.
+    // Main thread.
+    unsafe {
+        let bar: Option<Retained<AnyObject>> = msg_send![&*app, mainMenu];
+        let bar = bar.ok_or("no menu bar")?;
+        let blank: Allocated<AnyObject> = msg_send![menus, alloc];
+        let menu: Retained<AnyObject> = msg_send![blank, initWithTitle: &*title];
+        for (title, action) in EDIT_ITEMS {
+            let title = NSString::from_str(title);
+            let action = Sel::register(action);
+            let blank: Allocated<AnyObject> = msg_send![items, alloc];
+            let item: Retained<AnyObject> =
+                msg_send![blank, initWithTitle: &*title, action: action, keyEquivalent: &*none];
+            let () = msg_send![&*menu, addItem: &*item];
+        }
+        let blank: Allocated<AnyObject> = msg_send![items, alloc];
+        let holder: Retained<AnyObject> = msg_send![
+            blank,
+            initWithTitle: &*title,
+            action: None::<Sel>,
+            keyEquivalent: &*none
+        ];
+        let () = msg_send![&*holder, setSubmenu: &*menu];
+        let count: isize = msg_send![&*bar, numberOfItems];
+        let () = msg_send![&*bar, insertItem: &*holder, atIndex: count.min(1)];
+    }
+    Ok(())
 }
 
 fn put_in(mtm: MainThreadMarker) -> Result<(), &'static str> {
@@ -407,6 +526,20 @@ mod tests {
                 line_after: false
             }
         );
+    }
+
+    #[test]
+    fn the_app_answers_what_the_edit_menu_asks_of_it() {
+        // An item with no target is enabled while something in the chain
+        // from the keyboard's view up answers it: the app does both.
+        // (The class only: nothing here starts AppKit. The items
+        // themselves, and that they have no keys, can only be seen in the
+        // menu bar: AppKit's menus are made on the main thread.)
+        let app = AnyClass::get(c"NSApplication").unwrap();
+        for (title, action) in EDIT_ITEMS {
+            let action = Sel::register(action);
+            assert!(app.instance_method(action).is_some(), "{title}");
+        }
     }
 
     #[test]

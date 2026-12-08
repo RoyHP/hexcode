@@ -14,7 +14,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | T1 | Text size from the keyboard | planned | Cmd+plus, Cmd+minus, and Cmd+0 to go back. The size can be set in the config file today. |
 | T2 | Drop a file or a screenshot on a session | done, in 0.5.1 | Types its path into the session, as other terminals do; Claude Code attaches a picture given that way. On a remote Mac the file is copied over first. |
 | T3 | Click a file path to open it | done, in 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here. |
-| T4 | Typing with an input method | planned | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is not shown yet. |
+| T4 | Typing with an input method | built | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is shown underlined at the cursor, in sessions (not yet in the panels), and the system's candidate window opens by it. Dictation and Emoji & Symbols type into the focused session, from the microphone key or the new Edit menu; a dictated new line is a space, never Return. |
 | T5 | Clear the screen and the scrollback | planned | Cmd+K. |
 | T6 | Colour themes | done, in 0.11.1 | 354 dark themes since 0.11.2 built in, picked and previewed in the settings; nothing read from Ghostty. Light themes wait for the rest of the window to follow. |
 | T7 | Secure keyboard entry | planned | Keep other apps from reading the keys while a password is typed. |

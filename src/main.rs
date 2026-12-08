@@ -6,6 +6,7 @@ mod billing;
 mod browser;
 mod cap;
 mod colour_panel;
+mod compose;
 mod config;
 mod days;
 mod dirs;
@@ -39,6 +40,7 @@ mod snow;
 mod sprite;
 mod stage;
 mod state;
+mod system_text;
 mod theme;
 mod turns;
 mod update;
@@ -123,6 +125,8 @@ Testing (no window):
   --recent DIR         Offer DIR in the new-session panel (repeatable)
   --claude-bin PATH    Run PATH instead of claude
   --do STEP            wait:MS | text:S | paste:S | find:S |
+                       preedit:S (an input method composing S; preedit:
+                       lets it go, text:S commits it) |
                        key:SPEC[:repeat|:release] | click:X,Y |
                        rclick:X,Y (the right button) |
                        move:X,Y | drag:X1,Y1,X2,Y2 | press[:X,Y] | release | mods:SPEC |

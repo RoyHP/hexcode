@@ -27,11 +27,13 @@ use winit::{
 
 use crate::{
     colour_panel,
+    compose::{self, Tell},
     gpu::{self, Gpu},
     keymap, links, menu, notify,
     popout::{self, Closing, Order, Win},
     session::{Mods, MouseButton, SessionId},
     state::{Screen, WindowPlace},
+    system_text,
     workspace::{KeyOutcome, Launch, Options, Workspace},
 };
 
@@ -52,6 +54,9 @@ enum UserEvent {
     Settings,
     /// The system's colour panel moved or closed (see `colour_panel`).
     ColourPanel(colour_panel::News),
+    /// The system put text into a window without a key: dictation, an
+    /// emoji chosen (see `system_text`).
+    Inserted,
 }
 
 /// The window of a session that was popped out of the main one, and
@@ -72,6 +77,8 @@ struct PopWindow {
     /// It fills its screen, where it has no title bar and no buttons of
     /// its own over the content.
     full: bool,
+    /// Where the system was last told its windows for typing go here.
+    typing: Typing,
 }
 
 struct State {
@@ -107,6 +114,9 @@ struct State {
     place_settled: bool,
     place_saved: Option<WindowPlace>,
     place_written: Instant,
+    /// Where the system was last told its windows for typing go in the
+    /// window (see `Typing`).
+    typing: Typing,
 }
 
 struct App {
@@ -133,6 +143,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool) -> Result<()>
         state: None,
         error: None,
     };
+    // Before the app finishes launching, when AppKit looks: no items of
+    // its own in the Edit menu (see `menu`).
+    menu::prepare();
     // Sessions on other machines that a previous run could not confirm
     // ended are ended now.
     if let Some(dir) = &app.options.state_dir {
@@ -404,6 +417,7 @@ impl App {
             place_settled: false,
             place_saved: remembered,
             place_written: Instant::now(),
+            typing: Typing::default(),
         })
     }
 
@@ -645,6 +659,9 @@ impl State {
         }
         // The Dock icon wears a hat while it snows, as the frame found.
         crate::dock::wear(self.workspace.dock_hat());
+        let spot = self.workspace.ime_spot_in(Win::Main);
+        let composing = self.workspace.composing_in(Win::Main);
+        self.typing.place(&self.window, spot, composing);
         self.deadline = info.deadline;
         if info.animating {
             self.window.request_redraw();
@@ -665,8 +682,14 @@ impl State {
     /// When the app is next to wake if nothing happens before: for the
     /// window that is due first.
     fn next_wake(&self) -> Option<Instant> {
+        // (And when a place held back for the system's windows for typing
+        // is to be told: see `Typing`.)
         popout::next_wake(
-            std::iter::once(self.deadline).chain(self.pops.iter().map(|(_, pop)| pop.deadline)),
+            [self.deadline, self.typing.due].into_iter().chain(
+                self.pops
+                    .iter()
+                    .flat_map(|(_, pop)| [pop.deadline, pop.typing.due]),
+            ),
         )
     }
 
@@ -762,6 +785,7 @@ impl State {
             dropped: Vec::new(),
             title,
             full: false,
+            typing: Typing::default(),
         };
         // Its first picture is drawn here and now if it can be, and then
         // it is shown, which brings it forward with the keyboard. A
@@ -830,6 +854,15 @@ impl State {
             }
             WindowEvent::Ime(Ime::Commit(text)) => {
                 self.workspace.text_in(win, &text);
+                pop.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Preedit(text, caret)) => {
+                self.workspace
+                    .compose_in(win, &text, caret.map(|(at, _)| at));
+                pop.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                self.workspace.compose_in(win, "", None);
                 pop.window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -943,6 +976,74 @@ impl State {
     }
 }
 
+/// A window's view, by its address: what the system puts text into.
+fn view_of(window: &Window) -> Option<usize> {
+    match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::AppKit(handle)) => Some(handle.ns_view.as_ptr() as usize),
+        _ => None,
+    }
+}
+
+/// Where the system's windows for typing (an input method's candidates,
+/// dictation's microphone) go in a window, by the cursor of the session
+/// with the keyboard, as the system was last told and is to be told.
+/// Asked after every picture; told only when the place has moved, and
+/// while nothing is composed at most every `compose::SPOT_GAP` (see
+/// `compose::tell_spot`). A place held back is told when the app wakes
+/// for it (`due`), with no picture drawn: once, after the last move.
+#[derive(Default)]
+struct Typing {
+    /// Where it was last told, and when.
+    told: Option<[f32; 4]>,
+    at: Option<Instant>,
+    /// A place held back, and when it is to be told.
+    waiting: Option<[f32; 4]>,
+    due: Option<Instant>,
+}
+
+impl Typing {
+    /// After a picture: the place is `spot` (None, no session has the
+    /// keyboard there), and something is being `composing` there.
+    fn place(&mut self, window: &Window, spot: Option<[f32; 4]>, composing: bool) {
+        let now = Instant::now();
+        let since = self.at.map(|at| now.duration_since(at));
+        match compose::tell_spot(spot != self.told, composing, since) {
+            Tell::Nothing => {
+                self.waiting = None;
+                self.due = None;
+            }
+            Tell::Now => self.tell(window, spot, now),
+            Tell::Later(wait) => {
+                self.waiting = spot;
+                self.due = Some(now + wait);
+            }
+        }
+    }
+
+    /// The app woke at `now`: a place held back till then is told.
+    fn catch_up(&mut self, window: &Window, now: Instant) {
+        if popout::wake_due(self.due, now) {
+            self.tell(window, self.waiting, now);
+        }
+    }
+
+    fn tell(&mut self, window: &Window, spot: Option<[f32; 4]>, now: Instant) {
+        self.told = spot;
+        self.at = Some(now);
+        self.waiting = None;
+        self.due = None;
+        // (In the window's pixels, from its top left corner, title bar
+        // and all, as the workspace draws: winit takes them so, and tells
+        // the system in points.)
+        if let Some([x, y, w, h]) = spot {
+            window.set_ime_cursor_area(
+                winit::dpi::PhysicalPosition::new(x, y),
+                winit::dpi::PhysicalSize::new(w, h),
+            );
+        }
+    }
+}
+
 /// Bring a window to the front and give it the keyboard; one put away in
 /// the Dock is brought back out.
 fn raise(window: &Window) {
@@ -1006,6 +1107,9 @@ impl PopWindow {
         if info.drawn {
             workspace.gpu().queue.present(frame);
         }
+        let spot = workspace.ime_spot_in(win);
+        self.typing
+            .place(&self.window, spot, workspace.composing_in(win));
         self.deadline = info.deadline;
         if info.animating {
             self.window.request_redraw();
@@ -1046,6 +1150,27 @@ impl ApplicationHandler<UserEvent> for App {
                 menu::install(view, move || {
                     let _ = proxy.send_event(UserEvent::Settings);
                 });
+                // Text the system puts into the windows with no key
+                // pressed (dictation, an emoji chosen) reaches them, by
+                // the same view (see `system_text`).
+                // The Edit menu goes in only if it does: its items would
+                // type nowhere.
+                match menu::views() {
+                    Some(views) => {
+                        let proxy = self.proxy.clone();
+                        // SAFETY: the main thread, as the app is resumed,
+                        // before any of the windows is sent a key or text.
+                        let caught = unsafe {
+                            system_text::install(views, move || {
+                                let _ = proxy.send_event(UserEvent::Inserted);
+                            })
+                        };
+                        if caught {
+                            menu::install_edit();
+                        }
+                    }
+                    None => log::warn!("the windows' view is not known: no dictation"),
+                }
                 let proxy = self.proxy.clone();
                 colour_panel::install(move |news| {
                     let _ = proxy.send_event(UserEvent::ColourPanel(news));
@@ -1062,16 +1187,29 @@ impl ApplicationHandler<UserEvent> for App {
         } = cause
             && let Some(state) = &mut self.state
         {
+            // A place for the system's windows for typing held back till
+            // now is told, and is no reason to draw anything.
+            let for_typing = popout::wake_due(state.typing.due, requested_resume)
+                || state
+                    .pops
+                    .iter()
+                    .any(|(_, pop)| popout::wake_due(pop.typing.due, requested_resume));
+            let for_main = popout::wake_due(state.deadline, requested_resume);
+            state.typing.catch_up(&state.window, requested_resume);
+            for (_, pop) in state.pops.iter_mut() {
+                pop.typing.catch_up(&pop.window, requested_resume);
+            }
             // The app woke for the window that was due first: that one is
             // drawn, and any other that is due by now. (With no session
-            // popped out there is only the main window to have woken for.)
+            // popped out there is only the main window to have woken for,
+            // but for a place to tell.)
             for (_, pop) in state.pops.iter_mut() {
                 if popout::wake_due(pop.deadline, requested_resume) {
                     pop.deadline = None;
                     pop.window.request_redraw();
                 }
             }
-            if state.pops.is_empty() || popout::wake_due(state.deadline, requested_resume) {
+            if (state.pops.is_empty() && !for_typing) || for_main {
                 state.deadline = None;
                 state.window.request_redraw();
             }
@@ -1088,6 +1226,30 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(state) = &mut self.state {
                 state.workspace.settings_from_menu();
                 state.window.request_redraw();
+            }
+            return;
+        }
+        if let UserEvent::Inserted = event {
+            // Each piece goes to the window it was put into, as text an
+            // input method commits does; one whose window has gone since
+            // goes nowhere.
+            let Some(state) = &mut self.state else { return };
+            for (view, text) in system_text::take() {
+                let win = if view_of(&state.window) == Some(view) {
+                    Some(Win::Main)
+                } else {
+                    state
+                        .pops
+                        .iter()
+                        .find(|(_, pop)| view_of(&pop.window) == Some(view))
+                        .map(|(win, _)| win)
+                };
+                let Some(win) = win else { continue };
+                state.workspace.text_in(win, &text);
+                match state.pops.get(win) {
+                    Some(pop) => pop.window.request_redraw(),
+                    None => state.window.request_redraw(),
+                }
             }
             return;
         }
@@ -1172,8 +1334,20 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 state.window.request_redraw();
             }
+            // (Text an input method commits, and what it is composing
+            // until then: see `workspace::composing`.)
             WindowEvent::Ime(Ime::Commit(text)) => {
-                state.workspace.text(&text);
+                state.workspace.text_in(Win::Main, &text);
+                state.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Preedit(text, caret)) => {
+                state
+                    .workspace
+                    .compose_in(Win::Main, &text, caret.map(|(at, _)| at));
+                state.window.request_redraw();
+            }
+            WindowEvent::Ime(Ime::Disabled) => {
+                state.workspace.compose_in(Win::Main, "", None);
                 state.window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {

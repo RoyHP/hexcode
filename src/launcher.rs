@@ -2186,6 +2186,7 @@ impl Launcher {
                 .collect(),
             bg: BG,
             cursor,
+            composing: None,
         }
     }
 

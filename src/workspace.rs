@@ -15,6 +15,7 @@ use glam::{Vec2, Vec3};
 mod achievements;
 mod adopt;
 mod badge;
+mod composing;
 mod drift;
 mod eve;
 mod popout;
@@ -2264,6 +2265,10 @@ pub struct Workspace {
     browser_changed: Option<Instant>,
     /// The sessions that have been popped out into windows of their own.
     pops: popout::Pops,
+    /// What an input method is composing, and the session it is shown
+    /// in now (see `composing`).
+    composition: Option<composing::Composition>,
+    composing_shown: Option<SessionId>,
 }
 
 /// A list of projects or conversations, read for the browser.
@@ -2453,6 +2458,7 @@ fn session_label(
             .collect(),
         bg: BACKGROUND,
         cursor: None,
+        composing: None,
     };
     term.draw(gpu, encoder, &mut surface, frame);
     let tile = scene.create_tile(gpu, &surface.view);
@@ -2496,6 +2502,7 @@ fn agents_mark_label(
         changed: vec![(0, cells)],
         bg: BACKGROUND,
         cursor: None,
+        composing: None,
     };
     term.draw(gpu, encoder, &mut surface, frame);
     let tile = scene.create_tile(gpu, &surface.view);
@@ -2703,6 +2710,7 @@ fn note_label(
         changed,
         bg: BACKGROUND,
         cursor: None,
+        composing: None,
     };
     term.draw(gpu, encoder, &mut surface, frame);
     let tile = scene.create_tile(gpu, &surface.view);
@@ -3484,6 +3492,8 @@ impl Workspace {
             loading: None,
             browser_changed: None,
             pops,
+            composition: None,
+            composing_shown: None,
         })
     }
 
@@ -6056,6 +6066,7 @@ impl Workspace {
                 changed: vec![(0, cells)],
                 bg: BACKGROUND,
                 cursor: None,
+                composing: None,
             };
             self.term.draw(&self.gpu, encoder, &mut surface, frame);
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -6332,6 +6343,7 @@ impl Workspace {
                 changed: vec![(0, heading_cells(&heading.text, usize::from(grid.cols)))],
                 bg: BACKGROUND,
                 cursor: None,
+                composing: None,
             };
             self.term.draw(&self.gpu, encoder, &mut surface, frame);
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -6395,6 +6407,7 @@ impl Workspace {
                 changed: vec![(0, cells)],
                 bg: BACKGROUND,
                 cursor: None,
+                composing: None,
             };
             self.term.draw(&self.gpu, encoder, &mut surface, frame);
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -6432,6 +6445,7 @@ impl Workspace {
                 changed: vec![(0, usage_cells(line))],
                 bg: BACKGROUND,
                 cursor: None,
+                composing: None,
             };
             self.term.draw(&self.gpu, encoder, &mut surface, frame);
             let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -6463,6 +6477,7 @@ impl Workspace {
             changed: vec![(0, cells)],
             bg: BACKGROUND,
             cursor: None,
+            composing: None,
         };
         self.term.draw(&self.gpu, encoder, &mut surface, frame);
         let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -7266,6 +7281,7 @@ impl Workspace {
         self.pops.news();
         self.tend_theme();
         self.tend_colour_panel();
+        self.tend_composing();
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -8335,6 +8351,7 @@ impl Workspace {
             changed,
             bg: BACKGROUND,
             cursor: None,
+            composing: None,
         };
         self.term.draw(&self.gpu, encoder, &mut surface, frame);
         let tile = self.scene.create_tile(&self.gpu, &surface.view);
@@ -8482,6 +8499,9 @@ impl Workspace {
             self.disarm();
         }
         self.window_focused = focused;
+        if !focused {
+            self.end_composing(crate::popout::Win::Main);
+        }
         if focused {
             // What waited unseen is seen now.
             self.desk.seen();
@@ -9149,7 +9169,16 @@ impl Workspace {
                 .is_some_and(|(until, most)| now < until && now < most)
     }
 
+    /// Text that arrives whole, from an input method, dictation or the
+    /// like: typed as it comes, but for its line breaks and control
+    /// characters (see `compose::typed`), so that nothing is sent on the
+    /// user's behalf.
     pub fn text(&mut self, text: &str) {
+        self.end_composing(crate::popout::Win::Main);
+        let text = &*crate::compose::typed(text);
+        if text.is_empty() {
+            return;
+        }
         // What is typed puts an armed close button back, as a key does:
         // text composed by an input method comes without one.
         self.disarm();
@@ -9783,6 +9812,7 @@ impl Workspace {
                             color: LABEL_COLOR,
                             text: None,
                         }),
+                        composing: None,
                     };
                     // The picture is kept while it is the right size.
                     let (mut surface, tile) = match find.bar.take() {

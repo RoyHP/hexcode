@@ -491,6 +491,7 @@ impl SessionOptions {
                 .collect(),
             bg: BG,
             cursor: None,
+            composing: None,
         }
     }
 

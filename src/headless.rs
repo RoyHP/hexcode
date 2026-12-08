@@ -431,6 +431,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 Duration::from_millis(arg.parse()?),
             )?,
             "text" => workspace.text_in(aim, arg),
+            // preedit:TEXT is what an input method is composing, its
+            // caret at the end, as most put it: shown at the cursor and
+            // not sent. preedit: is its being let go; text:TEXT commits.
+            "preedit" => workspace.compose_in(aim, arg, Some(arg.len())),
             "paste" => workspace.paste_in(aim, arg),
             "find" => workspace.find_in(aim, arg),
             "key" => {
@@ -1129,6 +1133,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     println!("{line}");
                 }
                 println!("waiting unseen: {}", workspace.unseen());
+                // What an input method is composing, and where the
+                // system's windows for typing would go.
+                for line in workspace.describe_composing() {
+                    println!("{line}");
+                }
                 if workspace.take_title_double_click() {
                     println!("title bar: double-clicked");
                 }
