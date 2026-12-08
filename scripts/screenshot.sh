@@ -5,9 +5,11 @@
 # Nothing here is a real session. The app is run offscreen (no window) on a
 # made-up workspace, with a stand-in for Claude Code that prints a session's
 # worth of text and reports a title, model and context use the way Claude
-# Code does. The three buttons a real window has at its top left are painted
-# on afterwards, and the star by one project is clicked to make it a
-# favorite. Needs a debug build (cargo build), python3 and ffmpeg.
+# Code does (with its auto-compact window, and for two of them remote
+# control, so that the badges on the previews say all they can). The three
+# buttons a real window has at its top left are painted on afterwards, and
+# the star by one project is clicked to make it a favorite. Needs a debug
+# build (cargo build), python3 and ffmpeg.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -75,14 +77,18 @@ name=$(basename "$PWD")
 # The status-line command ends with the session's number in the app.
 cmd=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["statusLine"]["command"])' "$settings")
 id=${cmd##* }
+# Each has an auto-compact window set (what its percentage is of, said
+# beside it: "38%·500k"), and two have remote control on ("RC").
+rc=""
 case "$name-$id" in
-  storefront-1) title="Fix cart total rounding"; ctx=38; model="Opus 5.5"; effort=high ;;
-  storefront-*) title="Add gift-card checkout"; ctx=74; model="Opus 5.5"; effort=high ;;
-  billing-api-*) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium ;;
-  docs-site-*) title="Update the API reference"; ctx=33; model="Sonnet 5.5"; effort=medium ;;
-  search-indexer-*) title="Rebuild the search index"; ctx=46; model="Opus 5.5"; effort=high ;;
-  *) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high ;;
+  storefront-1) title="Fix cart total rounding"; ctx=38; model="Opus 5.5"; effort=high; window=500000 ;;
+  storefront-*) title="Add gift-card checkout"; ctx=74; model="Opus 5.5"; effort=high; window=500000 ;;
+  billing-api-*) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium; window=200000; rc=on ;;
+  docs-site-*) title="Update the API reference"; ctx=33; model="Sonnet 5.5"; effort=medium; window=200000 ;;
+  search-indexer-*) title="Rebuild the search index"; ctx=46; model="Opus 5.5"; effort=high; window=1000000 ;;
+  *) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high; window=500000; rc=on ;;
 esac
+tokens=$((window * ctx / 100))
 # How much of the plan is used, and when the two windows reset: the same
 # for every session on one Mac. Each other Mac has an account of its own.
 case "$name" in
@@ -93,9 +99,14 @@ esac
 now=$(date +%s)
 five_at=$((now + 7800))
 week_at=$((now + 273600))
+# The status-line helper reads the window from the variable Claude Code
+# takes it from, and that remote control is on from the variable Claude
+# Code names its connection in, as in a real session.
 report() {
-  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"prompt_cache":{"ttl":"1h"}}' \
-    "$id" "$title" "$model" "$effort" "$ctx" "$PWD" "$five" "$five_at" "$week" "$week_at" | sh -c "$cmd" >/dev/null 2>&1 || true
+  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s,"context_window_size":1000000,"total_input_tokens":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"prompt_cache":{"ttl":"1h"}}' \
+    "$id" "$title" "$model" "$effort" "$ctx" "$tokens" "$PWD" "$five" "$five_at" "$week" "$week_at" |
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW=$window CLAUDE_CODE_BRIDGE_SESSION_ID=${rc:+demo-$id} \
+      sh -c "$cmd" >/dev/null 2>&1 || true
 }
 b=$(printf '\033[1m'); d=$(printf '\033[2m'); x=$(printf '\033[0m')
 g=$(printf '\033[38;5;114m'); o=$(printf '\033[38;5;215m')
@@ -208,6 +219,16 @@ CLAUDE
 chmod +x "$work/bin/claude"
 
 cd "$work/work"
+# The first session on another Mac puts the app's helper there, and says so
+# in its terminal. That is done first, in a run of its own whose sessions
+# are closed again, so that neither picture shows it.
+"$bin" --headless --size 1440x900 --scale 2 --top-inset 28 --state "$work/state-first" \
+  --claude-bin "$work/bin/claude" --ssh "$work/bin/ssh" \
+  --machine mini=mini --machine studio=studio \
+  --remote "mini:$work/mini/work/billing-api" \
+  --remote "studio:$work/studio/work/search-indexer" \
+  --do wait:5000 --do activate:2 --do key:cmd+w --do activate:1 --do key:cmd+w \
+  --do wait:2500 >/dev/null
 "$bin" --headless --size 1440x900 --scale 2 --top-inset 28 --state "$work/state" \
   --claude-bin "$work/bin/claude" --ssh "$work/bin/ssh" --machine mini=mini \
   storefront storefront ios-app --remote "mini:$work/mini/work/billing-api" \

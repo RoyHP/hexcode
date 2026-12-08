@@ -26,7 +26,7 @@ or on any Mac you reach over ssh, such as a Mac mini. Remote sessions sit
 in the same stack as local ones, keep working while your Mac sleeps or the
 app is shut, and are exactly where they were when you come back.
 
-![HexCode with four sessions in three projects, one of them running on a remote Mac mini](docs/screenshot.png)
+![HexCode with four sessions in three projects, one of them running on a remote Mac mini; a badge on each preview says how full its context is, and RC where remote control is on](docs/screenshot.png)
 
 <p align="center"><sub>Four sessions; the one marked <b>mini</b> is running on a remote Mac. (The sessions in this picture are made up.)</sub></p>
 
@@ -48,7 +48,8 @@ that.
   over ssh, such as a Mac mini. HexCode installs its own small agent there
   and keeps it up to date; the session keeps working while your Mac sleeps
   or the app is shut, and picks up exactly where it was when you come back.
-  If the connection drops, the session says so until it is back.
+  Each one's preview carries the name of the Mac it runs on, and if the
+  connection drops, the session says so until it is back.
   [Setting one up](#sessions-on-remote-macs) takes a few minutes.
 - **A session can start another.** Away from your Mac, ask a session you
   reach through Claude Remote to start one more, in any folder on any of
@@ -68,7 +69,7 @@ that.
   the same layout, each with its conversation, in a window where you left
   it and the size you left it.
 - **Finds past conversations.** Browse earlier conversations by project,
-  search them, and resume one with Enter.
+  search them, and resume one with Enter, on your Mac or a remote one.
 - **Changes a session's options without losing it.** Cmd+I restarts a
   session's Claude Code with another auto-compact window, model, effort,
   permission mode or remote control, in the same place and on the same
@@ -78,12 +79,16 @@ that.
   repositories, paths completed as you type, and Claude Code's options
   (model, effort, permission mode, worktree, remote control, how full a
   conversation may get before it is compacted), remembered for next time.
-  Click the star by a project to make it a favorite.
+  Under the folder you choose, its past conversations are listed, with
+  "New conversation" first: Enter starts a new one, or pick one to take up
+  again. Click the star by a project to make it a favorite.
 - **Labels that say something.** Each session shows its title, how full its
   context is and of how large a window ("37%·500k", read from where
-  Claude Code takes it), its model and effort, and its cost when it is not
-  covered by your plan. In the stack the figures sit in a corner of the
-  preview, so the line under it is all title.
+  Claude Code takes it), "RC" while remote control is on, its model and
+  effort, and its cost when it is not covered by your plan. In the stack
+  the figures sit in a badge in a corner of the preview, with the Mac's
+  name in the other corner for a session on another Mac, so the line under
+  it is all title.
 - **Says when a session is not on your plan.** A session that is not on
   your Claude plan says so where it cannot be missed, on its preview and
   above its terminal: one billed per token (an API key is in use, or the
@@ -95,9 +100,9 @@ that.
 - **Shows how much of your plan is used.** At the top right: the share of
   your Claude subscription's five-hour and weekly limits used so far, for
   your Mac and for each remote Mac (which may be on another account, or
-  share yours and be shown with it), without logging in to it. For subscriptions only, and as fresh as the
-  last reply a session on that Mac received; there is no figure for each
-  model, as Claude Code reports none.
+  share yours and be shown with it), without logging in to it. For
+  subscriptions only, and as fresh as the last reply a session on that Mac
+  received; there is no figure for each model, as Claude Code reports none.
   [More in the guide](docs/guide.md#plan-usage).
 - **A small pet.** Pixel, a pixel creature above the stack, breathes,
   naps when you are away, cheers when a session finishes, and now and then
@@ -126,8 +131,15 @@ that.
   copying by programs (OSC 52), and synchronized output for flicker-free
   redraws. It runs an ordinary shell too (Cmd+T). If you use Ghostty, it
   is drawn in the font Ghostty is set to; or name one in the settings
-  file. Hundreds of dark colour themes are built in, picked and previewed
-  in the settings.
+  file.
+- **Colour themes.** 354 dark themes are built in, among them Dracula,
+  Solarized, Gruvbox and TokyoNight. Pick one in the settings and every
+  session takes it as you move through the list. Or make your own from any
+  of them, a colour at a time, light ones too.
+- **Dictation and input methods.** macOS dictation and Emoji & Symbols
+  type into the session, and text an input method is still composing (an
+  accent from a long press, Chinese, Japanese, Korean) shows underlined at
+  the cursor. Nothing dictated presses Return for you.
 
 ## See it move
 
@@ -147,9 +159,10 @@ working or waiting, and search and its options as in the app's window.
 Close it and the session is back in the stack.
 
 **Start a session anywhere.** Cmd+N, type a path (Tab completes it) or pick
-a recent project.
+a recent project. The folder's past conversations are listed under it:
+Enter starts a new one, or go down the list to take one up again.
 
-![Starting a session from the new-session panel](docs/demo-new.gif)
+![Starting a session from the new-session panel: a path completed with Tab, and a past conversation in that folder picked from the list under it](docs/demo-new.gif)
 
 <p align="center"><sub>The sessions in these are made up too.</sub></p>
 
@@ -157,12 +170,12 @@ a recent project.
 
 A session can run on any other Apple silicon Mac, such as a Mac mini, and
 carry on there while your own Mac sleeps. Sessions on other Macs sit in
-the stack with the rest, each tagged with its machine. If the connection
-to one drops, its session stays where it is and says so, on its preview
-and on its window, until the connection is back; nothing running there is
-lost.
+the stack with the rest, each tagged with its machine, above it and on its
+preview. If the connection to one drops, its session stays where it is and
+says so, on its preview and on its window, until the connection is back;
+nothing running there is lost.
 
-![Sessions on two remote Macs side by side: one at work, the other with its connection lost and reconnecting](docs/remote.png)
+![Sessions on two remote Macs side by side: one at work, the other with its connection lost and reconnecting; each preview in the stack carries its Mac's name](docs/remote.png)
 
 Setting one up takes a few minutes, once.
 
@@ -248,11 +261,13 @@ it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)
 | Key | Action |
 | --- | --- |
 | Cmd+N | New session |
+| Cmd+Shift+N | New session in the same folder, with the remembered options |
 | Cmd+T | New shell |
 | Cmd+W | Close the session |
 | Cmd+J | Jump to the session that has waited longest |
 | Cmd+1 … Cmd+9 | Show that session at full size |
 | Cmd+D | One window, or two side by side |
+| Cmd+O | Go round the full-size sessions and those in windows of their own |
 | Cmd+Shift+O | Pop the session out into a window of its own, or back |
 | Cmd+F | Find in the terminal and its scrollback |
 | Cmd+R | Past conversations |
@@ -282,9 +297,18 @@ cargo run --release
 
 ## Not built yet
 
-- Notifications and a Dock badge when a session starts waiting.
-- Showing text an input method is still composing, and pasting images into
-  sessions on remote Macs (dropping the picture's file on one works).
+- Pasting pictures into sessions on remote Macs (dropping the picture's
+  file on one works).
+- Text size from the keyboard, and the font and its size in the settings
+  panel (both can be set in the settings file today).
+- Clearing the screen and the scrollback (Cmd+K), and secure keyboard
+  entry.
+- Reopening a closed session, a quick switcher, and the git branch on a
+  session's label.
+- More than two windows at once, and remote machines running Linux.
+- Pictures in the terminal, and ligatures.
+
+The [roadmap](docs/roadmap.md) has more on each.
 
 ## License
 

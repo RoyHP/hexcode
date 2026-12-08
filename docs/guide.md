@@ -1289,10 +1289,6 @@ other wrote.
 
 ## Not built yet
 
-Planned, in rough order:
-
-- **Notifications when a session starts waiting**: a macOS notification and
-  Dock badge while the app is in the background.
-
-Also missing: image paste into sessions on other machines (dropping the
-picture's file on one does work).
+Still missing: image paste into sessions on other machines (dropping the
+picture's file on one does work). The [roadmap](roadmap.md) lists what is
+planned.

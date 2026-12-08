@@ -4,10 +4,12 @@
 # Nothing here is a real session. The app is run offscreen (no window) with
 # a made-up home folder, and with a stand-in for Claude Code that prints a
 # session's worth of text, carries on "working", answers what is typed at
-# it, and reports a title, model and context use the way Claude Code does.
-# The app films itself (the offscreen `record` step) and ffmpeg turns the
-# film into a GIF, with the three buttons a real window has at its top left
-# painted on. Needs a debug build (cargo build), python3 and ffmpeg.
+# it, and reports a title, model and context use the way Claude Code does
+# (with its auto-compact window, and for two of them remote control); one
+# folder has past conversations to pick up. The app films itself (the
+# offscreen `record` step) and ffmpeg turns the film into a GIF, with the
+# three buttons a real window has at its top left painted on. Needs a debug
+# build (cargo build), python3 and ffmpeg.
 #
 #   scripts/demos.sh            all of them
 #   scripts/demos.sh switch     only docs/demo-switch.gif
@@ -37,33 +39,70 @@ mkdir -p "$work/bin"
 for name in storefront billing-api ios-app infra docs-site design-system; do
   mkdir -p "$repos/$name"
 done
+# Past conversations in one folder, kept as Claude Code keeps them (a file
+# for each, in a folder named after the directory, last written some while
+# ago): the new-session panel lists them under the directory.
+python3 - "$HOME/.claude/projects" "$repos/design-system" <<'PY'
+import json, os, sys, time
+folders, project = sys.argv[1], sys.argv[2]
+folder = os.path.join(folders, "".join(c if c.isascii() and c.isalnum() else "-" for c in project))
+os.makedirs(folder, exist_ok=True)
+now = time.time()
+for n, (title, asked, ago) in enumerate([
+    ("Dark mode colour tokens", "add dark mode colour tokens alongside the light ones", 2 * 3600),
+    ("Button focus ring contrast", "the focus ring is hard to see on the primary button", 26 * 3600),
+    ("Storybook build on CI", "storybook fails to build on CI but not locally", 3 * 86400),
+    ("Rename the spacing scale", "rename the spacing scale to t-shirt sizes", 8 * 86400),
+]):
+    cid = f"0d5c1e7a-0000-4000-8000-{n + 1:012d}"
+    path = os.path.join(folder, cid + ".jsonl")
+    with open(path, "w") as f:
+        f.write(json.dumps({"type": "user", "cwd": project, "sessionId": cid,
+                            "message": {"role": "user", "content": asked}}) + "\n")
+        f.write(json.dumps({"type": "ai-title", "aiTitle": title, "sessionId": cid}) + "\n")
+    os.utime(path, (now - ago, now - ago))
+PY
 
 cat > "$work/bin/claude" <<'CLAUDE'
 #!/bin/sh
 settings=""
+resumed=""
 while [ $# -gt 0 ]; do
   [ "$1" = "--settings" ] && settings="$2"
+  [ "$1" = "--resume" ] && resumed="$2"
   shift
 done
 name=$(basename "$PWD")
 # The status-line command ends with the session's number in the app.
 cmd=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["statusLine"]["command"])' "$settings")
 id=${cmd##* }
+# Each has an auto-compact window set (what its percentage is of, said
+# beside it: "38%·500k"), and two have remote control on ("RC").
+rc=""
+window=500000
 case "$name" in
   storefront)
     if [ "$id" = 1 ]; then title="Fix cart total rounding"; ctx=38; model="Opus 5.5"; effort=high
     else title="Add gift-card checkout"; ctx=74; model="Opus 5.5"; effort=high; fi ;;
-  billing-api) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium ;;
-  ios-app) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high ;;
+  billing-api) title="Migrate invoices to v2 schema"; ctx=21; model="Sonnet 5.5"; effort=medium; window=200000; rc=on ;;
+  ios-app) title="Flaky login UI test"; ctx=57; model="Opus 5.5"; effort=high; rc=on ;;
+  design-system) title="Dark mode colour tokens"; ctx=31; model="Opus 5.5"; effort=high ;;
   *) title=""; ctx=2; model="Opus 5.5"; effort=high ;;
 esac
+[ -n "$resumed" ] || [ "$name" != design-system ] || { title=""; ctx=2; }
+tokens=$((window * ctx / 100))
 # When the plan's two usage windows reset: some way off.
 now=$(date +%s)
 five_at=$((now + 7800))
 week_at=$((now + 273600))
+# The status-line helper reads the window from the variable Claude Code
+# takes it from, and that remote control is on from the variable Claude
+# Code names its connection in, as in a real session.
 report() {
-  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":20,"resets_at":%s},"seven_day":{"used_percentage":52,"resets_at":%s}},"prompt_cache":{"ttl":"1h"}}' \
-    "$id" "$title" "$model" "$effort" "$ctx" "$PWD" "$five_at" "$week_at" | sh -c "$cmd" >/dev/null 2>&1 || true
+  printf '{"session_id":"demo-%s","session_name":"%s","model":{"display_name":"%s"},"effort":{"level":"%s"},"context_window":{"used_percentage":%s,"context_window_size":1000000,"total_input_tokens":%s},"workspace":{"project_dir":"%s"},"rate_limits":{"five_hour":{"used_percentage":20,"resets_at":%s},"seven_day":{"used_percentage":52,"resets_at":%s}},"prompt_cache":{"ttl":"1h"}}' \
+    "$id" "$title" "$model" "$effort" "$ctx" "$tokens" "$PWD" "$five_at" "$week_at" |
+    CLAUDE_CODE_AUTO_COMPACT_WINDOW=$window CLAUDE_CODE_BRIDGE_SESSION_ID=${rc:+demo-$id} \
+      sh -c "$cmd" >/dev/null 2>&1 || true
 }
 b=$(printf '\033[1m'); d=$(printf '\033[2m'); x=$(printf '\033[0m')
 g=$(printf '\033[38;5;114m'); o=$(printf '\033[38;5;215m')
@@ -118,8 +157,8 @@ T
         "  order; the rest goes on the saved card." \
         "  Two things for you to decide:" "" \
         "  1. Should a gift card be usable on subscriptions?" \
-        "  2. Where does the balance go on a refund?" "" \
-        "${d}>${x} "
+        "  2. Where does the balance go on a refund?" ""
+    printf '%s>%s ' "$d" "$x"
     ;;
   billing-api-*)
     say "${d}>${x} migrate invoices to the v2 schema, with a backfill" "" \
@@ -152,6 +191,21 @@ ${g}●${x} ${b}Bash${x}(gh pr create --fill)
 
 ${o}✢${x} ${o}Waiting for checks…${x} ${d}(6s)${x}
 T
+    ;;
+  design-system-*)
+    if [ -n "$resumed" ]; then
+      say "${d}>${x} add dark mode colour tokens alongside the light ones" "" \
+          "${g}●${x} ${b}Write${x}(tokens/color.dark.json)" \
+          "  ${d}⎿  Wrote 64 lines${x}" "" \
+          "${g}●${x} ${b}Bash${x}(npm run check:contrast)" \
+          "  ${d}⎿  ${g}PASS${x}${d} 48 pairs, all at AA or better${x}" "" \
+          "${g}●${x} Every light token now has a dark one, and text" \
+          "  passes the contrast checks on every surface." \
+          "  Next: the charts' palette, or the focus ring?" ""
+      printf '%s>%s ' "$d" "$x"
+    else
+      say "${d}Ask Claude to do something, or type / for commands.${x}" "" "${d}>${x} "
+    fi
     ;;
   *)
     say "${d}Ask Claude to do something, or type / for commands.${x}" "" "${d}>${x} "
@@ -229,8 +283,9 @@ if [ "$want" = all ] || [ "$want" = split ]; then
   make demo-split storefront storefront billing-api ios-app
 fi
 
-# Starting a session: a favorite, the panel, and a path completed as it is
-# typed.
+# Starting a session: a favorite, the panel, a path completed as it is
+# typed, and a past conversation of that folder picked up from the list
+# under it.
 if [ "$want" = all ] || [ "$want" = new ]; then
   : > "$steps"
   step wait:1800 hook:1:UserPromptSubmit hook:2:Stop age:2:60 wait:500
@@ -239,7 +294,12 @@ if [ "$want" = all ] || [ "$want" = new ]; then
   step move:42,82 click:42,82 move:600,420; film 1100
   step key:cmd+n; film 1900
   typed "~/repos/de"; film 900
-  step key:tab; film 900
+  # Tab completes the folder, and its past conversations are listed, "New
+  # conversation" first and marked.
+  step key:tab; film 1800
+  step key:down; film 700
+  step key:down; film 700
+  step key:down; film 1300
   step key:enter; film 2600
   make demo-new --recent "$repos/ios-app" --recent "$repos/infra" --recent "$repos/docs-site" \
     storefront billing-api
