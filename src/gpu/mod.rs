@@ -212,6 +212,29 @@ mod tests {
                     path.display()
                 );
             }
+            // Nor is a texture written to by any other name for the queue
+            // (one kept aside, say): every write is a call on the `Gpu`,
+            // as a `gpu` or a `gpu()`, but the one in `Gpu::write_texture`
+            // itself, which counts. (This goes by the names; it is spelled
+            // so that this file does not write to one of its own.)
+            let write = format!(".{}(", "write_texture");
+            let around = (text.match_indices(&write))
+                .filter(|(at, _)| {
+                    let before = &text[..*at];
+                    !before.ends_with("gpu") && !before.ends_with("gpu()")
+                })
+                .count();
+            let allowed = if in_gpu {
+                allowed(path, "queue.write_texture")
+            } else {
+                0
+            };
+            assert_eq!(
+                around,
+                allowed,
+                "{} writes to a texture other than through Gpu::write_texture",
+                path.display()
+            );
         }
         // And the terminal's passes are drawn by `TermRenderer::draw`
         // after it counts, not before it, nor anywhere else.

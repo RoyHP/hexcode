@@ -377,6 +377,33 @@ pub struct FrameInfo {
     pub drawn: bool,
 }
 
+/// How long the main window may go on showing what it was last drawn
+/// with while frames come that are not drawn, as the same as it (see
+/// `Scene::draw`). Should one of them have been another after all, the
+/// window would show what it no longer should, for as long as nothing
+/// else drew it: it is drawn whatever it shows once it has shown the
+/// same this long.
+const SHOWN_AT_MOST: Duration = Duration::from_secs(1);
+
+/// Whether the main window's frame `now` is drawn whatever it shows: it
+/// was last drawn at `drawn`, long enough ago. (While something moves
+/// every frame is drawn anyway.)
+fn draw_anyway(now: Instant, drawn: Option<Instant>, animating: bool) -> bool {
+    !animating && drawn.is_some_and(|at| now >= at + SHOWN_AT_MOST)
+}
+
+/// When the main window is to be drawn whatever it shows, the window
+/// having last been drawn at `drawn`, after a frame that was not drawn
+/// (`skipped`: it was the same as the one shown). Only after such a
+/// frame: one that was drawn asks for nothing, so that after the window
+/// is drawn this once nothing at all comes of this until another frame
+/// is not drawn.
+fn drawn_anyway_at(drawn: Option<Instant>, skipped: bool, animating: bool) -> Option<Instant> {
+    drawn
+        .filter(|_| skipped && !animating)
+        .map(|at| at + SHOWN_AT_MOST)
+}
+
 struct Slot {
     session: Session,
     surface: TermSurface,
@@ -2085,6 +2112,9 @@ pub struct Workspace {
     next_id: SessionId,
     epoch: Instant,
     last_frame: Option<Instant>,
+    /// When the main window was last drawn: not when a frame came out the
+    /// same as the one it showed (see `SHOWN_AT_MOST`).
+    last_drawn: Option<Instant>,
     /// What the last frame said about the next one, for diagnostics.
     last_info: Option<FrameInfo>,
     mouse: Vec2,
@@ -3410,6 +3440,7 @@ impl Workspace {
             next_id: 1,
             epoch: Instant::now(),
             last_frame: None,
+            last_drawn: None,
             last_info: None,
             mouse: Vec2::ZERO,
             mods: Mods::empty(),
@@ -4230,12 +4261,21 @@ impl Workspace {
             .collect();
         let remote_clipboard = self.options.config.remote_clipboard;
         for (slot, hidden) in self.slots.iter_mut().zip(hidden) {
+            // (What its label shows of its title, for one in a window of its
+            // own: see below.)
+            let titled = self.pops.has(slot.session.id).then(|| slot.title());
             let result = slot.session.pump();
             // (Its connection going or coming back is such a report: the
             // markers at the stack's edges count it or leave it out.)
             // What a session in a window of its own prints is drawn
-            // there, wherever its preview is, and not here.
-            let drawn = self.pops.output(slot.session.id, result.changed, hidden);
+            // there, wherever its preview is, and not here; but its label
+            // is here, and may show something new of its title. Not a
+            // spinner turning in the title, which the label leaves out:
+            // that would draw this window ten times a second for nothing.
+            let retitled = result.title_changed && titled.is_some_and(|was| was != slot.title());
+            let drawn = self
+                .pops
+                .output(slot.session.id, result.changed, retitled, hidden);
             changed |= drawn || result.link_changed;
             more |= result.more;
             // What the session's program copied on another machine comes
@@ -4324,6 +4364,10 @@ impl Workspace {
                         slot.name.push_str(" (exited)");
                     }
                     self.state_dirty = true;
+                    // Its label says so, and it is counted as working no
+                    // more: in the main window, wherever the session is
+                    // drawn.
+                    changed = true;
                 }
             }
         }
@@ -7924,6 +7968,11 @@ impl Workspace {
             self.santa_tile(now),
         );
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
+        // A frame the same as the one shown is not drawn, unless the
+        // window has shown that long enough (see `SHOWN_AT_MOST`).
+        if draw_anyway(now, self.last_drawn, animating) {
+            self.scene.forget_shown();
+        }
         let drawn = self.scene.draw(
             &self.gpu,
             &mut encoder,
@@ -7940,6 +7989,11 @@ impl Workspace {
         // change.)
         if drawn {
             self.gpu.queue.submit([encoder.finish()]);
+            self.last_drawn = Some(now);
+        }
+        // (See `SHOWN_AT_MOST`.)
+        if let Some(at) = drawn_anyway_at(self.last_drawn, !drawn, animating) {
+            sooner(at);
         }
         (self.gift.ground, self.gift.look) = (ground, present);
         self.gift.survey = false;
@@ -12828,6 +12882,25 @@ impl Workspace {
 mod label_tests {
     use super::*;
 
+    #[test]
+    fn a_spinner_turning_in_a_title_is_nothing_new_for_the_label() {
+        // Claude Code turns a spinner in front of its title some ten
+        // times a second while it works: what the label shows of the
+        // title is the same at each turn, and a session in a window of
+        // its own does not have the main window drawn for it.
+        for mark in ['\u{280b}', '\u{2819}', '\u{2839}', '\u{2838}', '\u{2733}'] {
+            assert_eq!(
+                clean_title(&format!("{mark} A made-up title")),
+                "A made-up title"
+            );
+        }
+        // A title that says something else is new.
+        assert_ne!(
+            clean_title("\u{280b} A made-up title"),
+            clean_title("\u{280b} Another made-up title")
+        );
+    }
+
     /// The text of the cells of one row, blanks where there is no cell.
     fn row_text(row: &[Cell], cols: usize) -> String {
         (0..cols)
@@ -15215,5 +15288,94 @@ mod cap_label_tests {
             }
         }
         assert_eq!(hash, AS_IT_WAS, "{hash:#018x}");
+    }
+}
+
+#[cfg(test)]
+mod shown_tests {
+    use super::*;
+
+    /// The main window as frames come at these times (in milliseconds)
+    /// after it was first drawn, each the same as the one shown (`still`)
+    /// or not, as the app draws it: a frame at each, and one when the
+    /// last asked for one, if that is before the next (nothing has
+    /// changed then). When each frame that was drawn came; and the window
+    /// is left with nothing asked for after the last.
+    fn run(frames: &[(u64, bool)], animating: bool) -> Vec<u64> {
+        let start = Instant::now();
+        let mut drawn = Some(start);
+        let mut asked: Option<Instant> = None;
+        let mut out = Vec::new();
+        let mut frames = (frames.iter())
+            .map(|&(ms, still)| (start + Duration::from_millis(ms), still))
+            .peekable();
+        for _ in 0..1000 {
+            let (at, still) = match (frames.peek(), asked) {
+                (Some(&(at, _)), Some(due)) if due < at => (due, true),
+                (Some(_), _) => frames.next().unwrap(),
+                (None, Some(due)) => (due, true),
+                (None, None) => return out,
+            };
+            let draws = animating || !still || draw_anyway(at, drawn, animating);
+            if draws {
+                drawn = Some(at);
+                out.push(at.duration_since(start).as_millis() as u64);
+            }
+            // (Each frame says anew when the next is due.)
+            asked = drawn_anyway_at(drawn, !draws, animating);
+        }
+        panic!("frames asked for without end");
+    }
+
+    #[test]
+    fn a_frame_not_drawn_has_the_window_drawn_once_a_second_after_it_last_was() {
+        let start = Instant::now();
+        // A frame drawn asks for nothing.
+        assert_eq!(drawn_anyway_at(Some(start), false, false), None);
+        // One not drawn asks for the window to be drawn a second after it
+        // last was, whatever it shows then.
+        let due = drawn_anyway_at(Some(start), true, false).unwrap();
+        assert_eq!(due, start + SHOWN_AT_MOST);
+        assert!(!draw_anyway(
+            due - Duration::from_millis(1),
+            Some(start),
+            false
+        ));
+        assert!(draw_anyway(due, Some(start), false));
+        // A window never drawn has nothing shown to doubt.
+        assert_eq!(drawn_anyway_at(None, true, false), None);
+        assert!(!draw_anyway(due, None, false));
+
+        // A burst of frames the same as the one shown, and then nothing:
+        // the window is drawn once, a second after it last was, and then
+        // nothing more is asked for.
+        let burst: Vec<(u64, bool)> = (1..=6).map(|n| (n * 100, true)).collect();
+        assert_eq!(run(&burst, false), [1000]);
+        // Frames that differ are drawn as ever, and ask for nothing.
+        let busy: Vec<(u64, bool)> = (1..=6).map(|n| (n * 100, false)).collect();
+        assert_eq!(run(&busy, false), [100, 200, 300, 400, 500, 600]);
+        // A burst after a frame drawn waits on that one.
+        let mixed = [(300, false), (400, true), (500, true)];
+        assert_eq!(run(&mixed, false), [300, 1300]);
+        // Nothing happening: nothing drawn, nothing asked for.
+        assert!(run(&[], false).is_empty());
+        // However long the burst, the window is never left a second longer
+        // than that, and is drawn no more often.
+        let long: Vec<(u64, bool)> = (1..=35).map(|n| (n * 100, true)).collect();
+        assert_eq!(run(&long, false), [1000, 2000, 3000, 4000]);
+        // A frame the same as the one shown, long after the last drawn, is
+        // drawn there and then, and asks for nothing more.
+        assert_eq!(run(&[(5000, true)], false), [5000]);
+    }
+
+    #[test]
+    fn while_something_moves_nothing_comes_of_frames_being_the_same() {
+        let start = Instant::now();
+        let late = start + Duration::from_secs(5);
+        assert!(!draw_anyway(late, Some(start), true));
+        assert_eq!(drawn_anyway_at(Some(start), true, true), None);
+        // Every frame is drawn, as ever, and none more.
+        let frames: Vec<(u64, bool)> = (1..=4).map(|n| (n * 16, true)).collect();
+        assert_eq!(run(&frames, true), [16, 32, 48, 64]);
     }
 }

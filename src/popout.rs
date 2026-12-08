@@ -1006,14 +1006,17 @@ pub struct Draws {
     pub pop: bool,
 }
 
-/// What a session's output has drawn again. `hidden`: its preview is
-/// scrolled out of the stack and it is not at full size in the main
-/// window. `popped`: it is in a window of its own, which shows all it
-/// prints as it prints it, wherever its preview is; the preview, which
-/// keeps the picture it had, is no reason to draw the main window.
-pub fn output_draws(changed: bool, hidden: bool, popped: bool) -> Draws {
+/// What a session's output has drawn again. `retitled`: what its label
+/// in the stack shows of its terminal's title changed.
+/// `hidden`: its preview is scrolled out of the stack and it is not at
+/// full size in the main window. `popped`: it is in a window of its own,
+/// which shows all it prints as it prints it, wherever its preview is;
+/// the preview, which keeps the picture it had, is no reason to draw the
+/// main window. Its label is: that is in the main window wherever the
+/// session is.
+pub fn output_draws(changed: bool, retitled: bool, hidden: bool, popped: bool) -> Draws {
     Draws {
-        main: changed && !hidden && !popped,
+        main: !hidden && ((changed && !popped) || retitled),
         pop: changed && popped,
     }
 }
@@ -1084,6 +1087,24 @@ pub fn closing(win: Win) -> Closing {
 /// by: when the app is next to wake by itself.
 pub fn next_wake(deadlines: impl IntoIterator<Item = Option<Instant>>) -> Option<Instant> {
     deadlines.into_iter().flatten().min()
+}
+
+/// How long a window waits to try its frame again after the frame
+/// found no surface to draw on, the first time in a row; and the most it
+/// waits, however many times in a row that comes.
+pub const RETRY_FIRST: Duration = Duration::from_millis(250);
+pub const RETRY_MOST: Duration = Duration::from_secs(4);
+
+/// How long a window waits to try its frame again, the frame having
+/// found no surface to draw on. `last`: how long it waited before this
+/// try, which found none either; none when the frame before got one.
+/// Each wait in a row is twice the last, up to `RETRY_MOST`: what keeps a
+/// surface from being had may last, and the app is not woken four times
+/// a second all that while. (A frame that came of the window being due
+/// has had its deadline cleared on waking, and with none set again
+/// nothing would draw the window until something else happened.)
+pub fn retry_frame(last: Option<Duration>) -> Duration {
+    last.map_or(RETRY_FIRST, |last| (last * 2).min(RETRY_MOST))
 }
 
 /// Whether a window that asked to be drawn again by `deadline` is to be,
@@ -1564,11 +1585,16 @@ mod tests {
     fn a_popped_session_is_redrawn_at_full_rate_and_when_scrolled_out_of_the_stack() {
         // Its output draws its own window, wherever its preview is.
         for hidden in [false, true] {
-            let draws = output_draws(true, hidden, true);
+            let draws = output_draws(true, false, hidden, true);
             assert!(draws.pop);
             // Its preview keeps the picture it had: the main window is
             // not drawn for it.
             assert!(!draws.main);
+            // A new title is: its label in the stack may show it, and the
+            // label is in the main window, unless it is out of sight.
+            let draws = output_draws(true, true, hidden, true);
+            assert!(draws.pop);
+            assert_eq!(draws.main, !hidden);
         }
         // And as it prints, not at the rate of a preview.
         assert_eq!(pace(false, true), Pace::Full);
@@ -1576,7 +1602,7 @@ mod tests {
         assert_eq!(pace(false, false), Pace::Preview);
         // Nothing printed, nothing drawn.
         assert_eq!(
-            output_draws(false, false, true),
+            output_draws(false, false, false, true),
             Draws {
                 main: false,
                 pop: false
@@ -1603,9 +1629,14 @@ mod tests {
         // sight there.
         for changed in [false, true] {
             for hidden in [false, true] {
-                let draws = output_draws(changed, hidden, false);
+                let draws = output_draws(changed, false, hidden, false);
                 assert_eq!(draws.main, changed && !hidden);
                 assert!(!draws.pop);
+                // (A title comes with something printed: it changes
+                // nothing here.)
+                if changed {
+                    assert_eq!(output_draws(true, true, hidden, false), draws);
+                }
             }
         }
         // Only a window at full size is drawn as it changes.
@@ -1811,6 +1842,38 @@ mod tests {
         assert!(wake_due(Some(soon), soon));
         assert!(!wake_due(Some(later), soon));
         assert!(!wake_due(None, soon));
+    }
+
+    #[test]
+    fn a_frame_that_found_no_surface_is_tried_again_later_each_time_in_a_row() {
+        let ms = Duration::from_millis;
+        // A quarter of a second the first time, twice as long each time
+        // after, and never more than four seconds, however long it goes on.
+        let mut last = None;
+        let waits: Vec<Duration> = (0..7)
+            .map(|_| {
+                let wait = retry_frame(last);
+                last = Some(wait);
+                wait
+            })
+            .collect();
+        assert_eq!(
+            waits,
+            [
+                ms(250),
+                ms(500),
+                ms(1000),
+                ms(2000),
+                ms(4000),
+                ms(4000),
+                ms(4000)
+            ]
+        );
+        // A frame that gets a surface starts it over (the window forgets
+        // its last wait).
+        assert_eq!(retry_frame(None), ms(250));
+        // Never at once.
+        assert!(retry_frame(None) > Duration::ZERO);
     }
 
     #[test]

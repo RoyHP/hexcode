@@ -300,13 +300,19 @@ impl Pops {
         }
     }
 
-    /// A session has printed something (`changed`); `hidden` is whether
-    /// its preview is out of sight in the main window. Its own window,
-    /// if it has one, is to be drawn again. Returns whether the main
-    /// window is.
-    pub(super) fn output(&mut self, id: SessionId, changed: bool, hidden: bool) -> bool {
+    /// A session has printed something (`changed`), or changed what its
+    /// label shows of its title (`retitled`); `hidden` is whether its
+    /// preview is out of sight in the main window. Its own window, if it
+    /// has one, is to be drawn again. Returns whether the main window is.
+    pub(super) fn output(
+        &mut self,
+        id: SessionId,
+        changed: bool,
+        retitled: bool,
+        hidden: bool,
+    ) -> bool {
         let pop = self.get_mut(id);
-        let draws = popout::output_draws(changed, hidden, pop.is_some());
+        let draws = popout::output_draws(changed, retitled, hidden, pop.is_some());
         if let Some(pop) = pop.filter(|_| draws.pop) {
             pop.redraw = true;
         }

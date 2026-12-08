@@ -68,6 +68,9 @@ struct PopWindow {
     mods: Mods,
     /// When it is next to be drawn if nothing happens before.
     deadline: Option<Instant>,
+    /// How long it last waited to try a frame again that found no
+    /// surface to draw on, while that goes on (see `try_again`).
+    retry: Option<Duration>,
     /// The pointer in it is shown as a pointing hand.
     hand: bool,
     /// Files dropped on it and not yet handed on.
@@ -79,6 +82,15 @@ struct PopWindow {
     full: bool,
     /// Where the system was last told its windows for typing go here.
     typing: Typing,
+}
+
+/// A window's frame found no surface to draw on: it is tried again after
+/// a wait (`popout::retry_frame`), or sooner if the window is due sooner.
+fn try_again(deadline: &mut Option<Instant>, retry: &mut Option<Duration>) {
+    let wait = popout::retry_frame(*retry);
+    *retry = Some(wait);
+    let at = Instant::now() + wait;
+    *deadline = Some(deadline.map_or(at, |due| due.min(at)));
 }
 
 struct State {
@@ -93,6 +105,8 @@ struct State {
     workspace: Workspace,
     mods: Mods,
     deadline: Option<Instant>,
+    /// (As for a session's own window: see `PopWindow::retry`.)
+    retry: Option<Duration>,
     /// The pointer is shown as a pointing hand: it is on a link.
     hand: bool,
     /// The system has been asked for leave to show notifications.
@@ -408,6 +422,7 @@ impl App {
             workspace,
             mods: Mods::empty(),
             deadline: None,
+            retry: None,
             hand: false,
             notifying: false,
             wake: waker,
@@ -637,7 +652,10 @@ impl State {
     fn redraw(&mut self) -> Result<()> {
         use wgpu::CurrentSurfaceTexture as T;
         let frame = match self.surface.get_current_texture() {
-            T::Success(frame) | T::Suboptimal(frame) => frame,
+            T::Success(frame) | T::Suboptimal(frame) => {
+                self.retry = None;
+                frame
+            }
             T::Outdated | T::Lost => {
                 self.surface
                     .configure(&self.workspace.gpu().device, &self.config);
@@ -645,8 +663,19 @@ impl State {
                 self.window.request_redraw();
                 return Ok(());
             }
-            // Not visible right now; try again when something changes.
-            T::Timeout | T::Occluded => return Ok(()),
+            // No surface was to be had (Metal gave none: it is not asked
+            // to wait for one, so this comes at once, and may come for as
+            // long as what keeps the layer from giving one lasts). The
+            // frame is tried again after a wait, longer each time in a row
+            // (see `popout::retry_frame`), not at once: a refusal that
+            // comes at once would have the main thread spin, and one that
+            // waited would hold up the app.
+            T::Timeout => {
+                try_again(&mut self.deadline, &mut self.retry);
+                return Ok(());
+            }
+            // Not visible right now: being seen again asks for a frame.
+            T::Occluded => return Ok(()),
             T::Validation => return Err(anyhow!("surface validation error")),
         };
         let view = frame.texture.create_view(&Default::default());
@@ -781,6 +810,7 @@ impl State {
             config,
             mods: Mods::empty(),
             deadline: None,
+            retry: None,
             hand: false,
             dropped: Vec::new(),
             title,
@@ -1089,15 +1119,22 @@ impl PopWindow {
             return Ok(());
         }
         let frame = match self.surface.get_current_texture() {
-            T::Success(frame) | T::Suboptimal(frame) => frame,
+            T::Success(frame) | T::Suboptimal(frame) => {
+                self.retry = None;
+                frame
+            }
             T::Outdated | T::Lost => {
                 self.surface
                     .configure(&workspace.gpu().device, &self.config);
                 self.window.request_redraw();
                 return Ok(());
             }
-            // Not visible right now; try again when something changes.
-            T::Timeout | T::Occluded => return Ok(()),
+            // (As for the main window.)
+            T::Timeout => {
+                try_again(&mut self.deadline, &mut self.retry);
+                return Ok(());
+            }
+            T::Occluded => return Ok(()),
             T::Validation => return Err(anyhow!("surface validation error")),
         };
         let view = frame.texture.create_view(&Default::default());
