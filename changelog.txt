@@ -4,6 +4,14 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.8 (2026-12-08)
+  - New: each preview of a session on another machine shows that machine's name in its bottom-left corner where there is room, on the same coloured chip a full-size session has (amber while the connection is down), so you can tell where a session runs from the preview itself, not only from the heading above the group. On a narrow preview the context percentage can move to the line under it to make room for the name.
+  - Fixed: when a program changed the terminal's text or background colour (or reversed the whole screen), lines already on screen kept the old colours until they changed.
+  - Fixed: the label of a session in a window of its own did not follow a change of its title, or an exit that leaves it open, until something else redrew the main window.
+  - Fixed: a frame macOS had no surface ready for was never tried again, which could leave a window showing old content until the next change; it is now tried again shortly after.
+  - Changed: as a safeguard, when HexCode skips drawing a frame because nothing on it changed, it draws the window anyway within a second, so nothing can stay unshown for longer.
+  - Fixed: the machines list counted HexCode's own test copies of its helper as running sessions; it now counts only the sessions you have.
+
 0.12.7 (2026-12-07)
   - New: macOS dictation types into the focused session. Press the microphone key (or choose Edit > Start Dictation…) and speak; the words arrive as if typed. Dictation never presses Return for you: a spoken "new line" becomes a space, so nothing is sent before you press Return yourself.
   - New: Edit > Emoji & Symbols types the chosen character into the session.
