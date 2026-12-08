@@ -5111,9 +5111,10 @@ impl Workspace {
         2.0 * self.badge_radius() + 3.0 * self.scale
     }
 
-    /// Where that marker goes: inside the preview's bottom-left corner.
-    /// The close button is at the top right, and the bar of a session on
-    /// screen is outside the left edge.
+    /// Where that marker goes: inside the preview's bottom-left corner,
+    /// or beside the name of the machine where that is there. The close
+    /// button is at the top right, and the bar of a session on screen is
+    /// outside the left edge.
     fn agents_mark_params<'a>(
         &self,
         slot: &'a Slot,
@@ -5128,9 +5129,12 @@ impl Workspace {
         let settled = tile * l.stack_scale;
         let showing = self.preview_showing(slot.session.id);
         let corner = Vec2::new(pose.x, pose.y) + tile * pose.scale * Vec2::new(-0.5, 0.5);
+        // (Beside the name of the machine, where that is in the corner.)
+        let lead = self.marker_lead(slot);
         // Its size in a settled preview, to where and how large it is now.
         let place = |size: Vec2| {
-            let offset = AgentsMark::offset(settled, showing, size, s) * shrink;
+            let offset = AgentsMark::offset(settled, showing, size, s);
+            let offset = (offset + Vec2::new(lead, 0.0)) * shrink;
             let centre = corner + offset * Vec2::new(1.0, -1.0);
             TileParams::plain(centre.round().extend(pose.z), size * shrink)
         };
@@ -6160,7 +6164,8 @@ impl Workspace {
                 ));
             }
             // In its preview's bottom-right corner: remote control, and
-            // how full the context window is.
+            // how full the context window is; in the bottom-left, for a
+            // session on another machine, the machine's name.
             slot.badge
                 .draw(&mut self.term, &self.gpu, &self.scene, encoder, grid);
             // On its preview, while it has subagents running: how many.
@@ -7752,6 +7757,9 @@ impl Workspace {
             for (badge, params) in self.badge_params(slot, pose).into_iter().flatten() {
                 tiles.push((badge, clipped(params)));
             }
+            for (name, params) in self.name_params(slot, pose).into_iter().flatten() {
+                tiles.push((name, clipped(params)));
+            }
             if let Some((band, params)) = self.billing_mark_params(slot, pose) {
                 tiles.push((&band.tile, clipped(params)));
             }
@@ -7809,6 +7817,7 @@ impl Workspace {
                 tiles.push(marker);
             }
             tiles.extend(self.badge_params(slot, pose).into_iter().flatten());
+            tiles.extend(self.name_params(slot, pose).into_iter().flatten());
             if let Some((band, params)) = self.billing_mark_params(slot, pose) {
                 tiles.push((&band.tile, params));
             }

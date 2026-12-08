@@ -161,7 +161,10 @@ and effort. In the stack that is said on the preview itself, in a small
 badge in its bottom right corner, with "RC" before it while remote control
 is on, so that the line under the preview is the title's alone; a preview
 too small for a badge that would say all of it keeps them at the end of
-its line, as before. The percentage is of the session's auto-compact window, the
+its line, as before. The preview of a session on another machine can
+also have that machine's name in its bottom-left corner (see
+[Sessions on other machines](#sessions-on-other-machines)). The
+percentage is of the session's auto-compact window, the
 point at which Claude Code compacts the conversation by itself, and where
 that window is known it is said too: "37%·500k". It is known at once
 wherever a number is set for it, read from where Claude Code itself takes
@@ -716,7 +719,16 @@ search starts again in what is now there.
 ## Sessions on other machines
 
 A session can run on another Mac reached over SSH (key-based login). Its
-label carries the machine's name on a coloured chip. Otherwise it behaves
+label carries the machine's name on a coloured chip. In the stack the
+project's heading names the machine, and each preview under it names it
+too where there is room: on the same chip in the bottom-left corner
+(amber while the connection is down), with the subagents marker beside
+it and the badge in the other corner. On a narrow preview the badge makes
+way for the name and goes back to the line under the preview, but only
+where that line has room for the percentage; where it has not, or where
+the name would leave no room for the subagents marker, the name is left
+out. A name too long to fit whole is never shown on a preview (the
+heading may cut it short). Otherwise it behaves
 like a local one: same status auras, countdown and keys. What it looks like
 while its connection is down is said further on.
 

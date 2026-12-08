@@ -1,19 +1,36 @@
 //! What a preview in the stack says of its session along its own bottom
 //! edge, so that the line under it can be the title's alone.
 //!
-//! There are two things there. In the bottom-left corner, the marker of
-//! running subagents (`AgentsMark`: ` 3 agents `, ` 3 `, or a dot). In the
+//! There are up to three things there. In the bottom-left corner, for a
+//! session on another machine, the machine's name (`Named`), on the
+//! colour of the chip that names it above a full-size session: the
+//! heading over the previews names the machine too, but with two or more
+//! under it nothing else on the second says that it is there. Beside the
+//! name, or in the corner where there is none, the marker of running
+//! subagents (`AgentsMark`: ` 3 agents `, ` 3 `, or a dot). In the
 //! bottom-right corner, the badge: a green `RC` while remote control is
 //! on, how full the context window is, and what that is a percentage of
 //! (`RC 37%·500k`), in the colours they have above a full-size window.
-//! The two are written alike (the same size of text, the same dark plate
-//! with rounded ends, the same distance from the preview's edge) and are
-//! decided together, by one rule, so that they never touch.
+//! They are written alike (the same size of text, the same plate with
+//! rounded ends, the same distance from the preview's edge and from one
+//! another) and are decided together, by one rule, so that they never
+//! touch.
 //!
 //! As a preview gets narrower, things go in the order of `ORDER`: the
 //! marker's words, what the percentage is of, the marker's number, its
-//! dot, the mark of remote control, and the percentage last. Nothing is
-//! ever cut short: a thing is there whole or not at all.
+//! dot, the mark of remote control, the percentage, and the machine's name
+//! last. Everything on the badge can go back to the line under the
+//! preview, where it was said before there were badges; the name has
+//! nowhere else on the preview to go, and saying it is what it is there
+//! for. But it never puts the percentage out of sight: where the line
+//! under the preview has no room for the percentage, the name goes
+//! before the percentage does. Nor does it take a marker of subagents off
+//! a preview that had one: where the two do not fit, the name goes. Where
+//! the name has no room even by itself (a preview too narrow for it, or a
+//! name too long for any preview), it is not there at all, and the rest
+//! is shared as for a session on this Mac: the heading still names the
+//! machine, as far as it has room to. Nothing is ever cut short: a thing
+//! is there whole or not at all.
 //!
 //! Nothing is lost by any of it. Before there were badges, all of this
 //! was said at the right end of the line under the preview, and the marker
@@ -22,23 +39,26 @@
 //! - what the badge has no room for is still said under the preview,
 //!   wherever that line had room for it before;
 //! - the marker is never taken off a preview that had one, whatever the
-//!   order says of its dot;
-//! - and a preview with no room for a badge at all (one that is very
-//!   small, or has a sign in the middle of it that the badge would reach)
-//!   has none, and it and its line are exactly as they were: the
-//!   percentage at the right end of the line, the marker as it is alone.
+//!   order says of its dot: where the name leaves it no room, the name
+//!   goes first;
+//! - a preview with the name and no badge has its line exactly as it was,
+//!   and that line says the percentage, if there is one;
+//! - and a preview with no room for either (one that is very small, or
+//!   has a sign in the middle of it that they would reach) has neither,
+//!   and it and its line are exactly as they were: the percentage at the
+//!   right end of the line, the marker as it is alone.
 //!
-//! The badge keeps out of the way of what else is on a preview. A sign in
-//! the middle of one (a session in a window of its own, a connection that
-//! is down) is never touched, nor is the band across the top of a preview
-//! whose session is billed per token, which only a very low preview
-//! brings that near. And while the pointer is over a preview, buttons
-//! appear in its top-right corner: where one of them would reach the
-//! badge, the badge is not drawn until the pointer has gone (see
-//! `Room::makes_way`). The marker at an edge of a scrolled stack that says
-//! what is out of sight is another matter: it stays, so a preview it lies
-//! over has no badge, as if there were no room for one, and its line says
-//! all of it.
+//! The badge and the name keep out of the way of what else is on a
+//! preview. A sign in the middle of one (a session in a window of its
+//! own, a connection that is down) is never touched, nor is the band
+//! across the top of a preview whose session is billed per token, which
+//! only a very low preview brings that near. And while the pointer is
+//! over a preview, buttons appear in its top-right corner: where one of
+//! them would reach the badge or the name, that one is not drawn until
+//! the pointer has gone (see `Room::makes_way`). The marker at an edge of
+//! a scrolled stack that says what is out of sight is another matter: it
+//! stays, so a preview it lies over has no badge, or no name, as if there
+//! were no room for it, and its line says all of it.
 
 use super::*;
 
@@ -72,27 +92,51 @@ enum Says {
     Mark,
     /// The percentage alone.
     Meter,
+    /// Nothing: there is no badge, and the line under the preview says
+    /// all of it, as it did before there were badges.
+    Nothing,
 }
 
-/// One way of sharing the edge: what the badge says, and the most and
-/// the least the marker of subagents says beside it.
-struct Form(Says, u8, u8);
+/// One way of sharing the edge: what the badge says, the most and the
+/// least the marker of subagents says beside it, and whether the name of
+/// the machine the session is on is in the left corner.
+struct Form(Says, u8, u8, bool);
+
+/// The name of the machine is in the left corner, or not.
+const NAMED: bool = true;
+const UNNAMED: bool = false;
 
 /// What goes as a preview narrows, in the order it goes: the first of
 /// these that fits is how the edge is shared. (To change the order,
 /// change the lines.)
-const ORDER: [Form; 5] = [
-    // Everything; the marker's words are the first thing to go.
-    Form(Says::Whole, WORDS, NUMBER),
+const ORDER: [Form; 11] = [
+    // For a session on another machine, the name of the machine and
+    // everything else; the marker's words are the first thing to go.
+    Form(Says::Whole, WORDS, NUMBER, NAMED),
     // Then what the percentage is of, and the marker's number after it.
-    Form(Says::Mark, NUMBER, DOT),
+    Form(Says::Mark, NUMBER, DOT, NAMED),
     // Then the dot: the mark of remote control outlasts it.
-    Form(Says::Mark, NOTHING, NOTHING),
+    Form(Says::Mark, NOTHING, NOTHING, NAMED),
     // (A preview that had a marker before there were badges keeps its
     // dot, and gives up the mark instead: see `Row::fitting`.)
-    Form(Says::Meter, DOT, DOT),
+    Form(Says::Meter, DOT, DOT, NAMED),
+    Form(Says::Meter, NOTHING, NOTHING, NAMED),
+    // Then the percentage, and with it the badge: the line under the
+    // preview says all of that again, as it did before there were
+    // badges. The name is the last thing there, with the marker beside
+    // it as full as the room allows. (A preview that had a marker keeps
+    // it: where the two do not fit, the name goes. And where the line
+    // has no room for the percentage, the name goes before the
+    // percentage does: see `Row::fitting`.)
+    Form(Says::Nothing, WORDS, NOTHING, NAMED),
+    // With no room for the name, or no name, the edge is shared as it is
+    // for a session on this Mac, in the same order.
+    Form(Says::Whole, WORDS, NUMBER, UNNAMED),
+    Form(Says::Mark, NUMBER, DOT, UNNAMED),
+    Form(Says::Mark, NOTHING, NOTHING, UNNAMED),
+    Form(Says::Meter, DOT, DOT, UNNAMED),
     // The percentage is the last thing there.
-    Form(Says::Meter, NOTHING, NOTHING),
+    Form(Says::Meter, NOTHING, NOTHING, UNNAMED),
 ];
 
 /// How the state of a connection that is down is said on a line with no
@@ -112,9 +156,9 @@ fn titled(text: &LabelText) -> String {
 }
 
 /// What the line under a preview says: how much of the title, and of
-/// the things that can be said on the preview instead (the mark of
-/// remote control, what the percentage is of, the number of subagents in
-/// words), which.
+/// the things that can be said on the preview instead (the percentage,
+/// the mark of remote control, what the percentage is of, the number of
+/// subagents in words), which.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Line {
     /// How many characters of the title it shows, from the first.
@@ -122,6 +166,7 @@ struct Line {
     /// The state of a connection that is down is on its chip without the
     /// word for it: the line had no room for the word.
     short: bool,
+    meter: bool,
     rc: bool,
     cap: bool,
     agents: bool,
@@ -163,9 +208,31 @@ impl Line {
             title += 1;
             x += usize::from(char_cells(c));
         }
+        // The percentage is the last thing on the line, where it is on it
+        // at all, in its own colour, with a cell clear before it: the
+        // last but for what it is a percentage of, which follows it in a
+        // colour of its own.
+        let meter = text.meter().is_some_and(|(meter, color)| {
+            let cells = || rows.iter().flatten();
+            let of = |cell: &&Cell| cell.fg == CAP_COLOR;
+            let last = cells().filter(|cell| !of(cell)).map(|cell| cell.x).max();
+            let width = meter.chars().count();
+            last.is_some_and(|last| {
+                let last = usize::from(last);
+                let from = (last + 1).saturating_sub(width);
+                from > 0
+                    && cells().filter(of).all(|cell| usize::from(cell.x) > last)
+                    && at(from - 1).is_none()
+                    && meter.chars().enumerate().all(|(i, c)| {
+                        at(from + i)
+                            .is_some_and(|cell| cell.text == CellText::Char(c) && cell.fg == color)
+                    })
+            })
+        });
         Self {
             title,
             short: down && at(1).is_some_and(|cell| cell.text == CellText::Char('…')),
+            meter,
             rc: any(|cell| cell.fg == RC_COLOR),
             cap: any(|cell| cell.fg == CAP_COLOR),
             agents: any(|cell| {
@@ -257,6 +324,64 @@ impl Badge {
     }
 }
 
+/// The name of the machine a session on another machine is on, as its
+/// preview says it in the bottom-left corner: on the colour of the chip
+/// that names the machine above a full-size session (that of a machine
+/// that is reached, or of one whose connection is down), in the chip's
+/// own colour of text, so that it reads as the same thing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Named {
+    pub name: String,
+    pub color: [u8; 3],
+}
+
+impl Named {
+    /// The machine `text`'s chip names, if it has one: if its session is
+    /// on another machine.
+    fn of(text: &LabelText) -> Option<Self> {
+        let (name, _, color) = text.chip.as_ref()?;
+        (!name.is_empty()).then(|| Self {
+            name: name.clone(),
+            color: *color,
+        })
+    }
+
+    /// How many cells wide the name is. (Some characters take two.)
+    pub(super) fn cols(&self) -> usize {
+        let cells = self.name.chars().map(crate::session::char_cells);
+        cells.map(usize::from).sum()
+    }
+
+    /// Its cells: the name alone, in bold, with nothing behind it. The
+    /// plate it is read on is drawn under it (see `Room::plate`).
+    pub(super) fn cells(&self) -> Vec<Cell> {
+        let mut cells = Vec::new();
+        let mut x = 0;
+        for c in self.name.chars() {
+            let width = crate::session::char_cells(c);
+            if c != ' ' {
+                let wide = if width == 2 { cell_flags::WIDE } else { 0 };
+                cells.push(Cell {
+                    x,
+                    text: CellText::Char(c),
+                    fg: CHIP_TEXT,
+                    bg: None,
+                    flags: cell_flags::BOLD | wide,
+                    underline: UnderlineStyle::None,
+                    underline_color: CHIP_TEXT,
+                });
+            }
+            x += width;
+        }
+        cells
+    }
+
+    /// What it is drawn from, to tell when its picture is out of date.
+    pub(super) fn key(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
 /// A rectangle on a preview, in pixels from the preview's top-left
 /// corner.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -337,9 +462,16 @@ impl Room {
 
     /// Whether there is room for a badge of `cols` cells: inside the
     /// preview by the margin at both ends, in its lower half, and within
-    /// what shows of it.
+    /// what shows of it. (The same goes for the machine's name.)
     fn holds(&self, cols: usize) -> bool {
-        self.plate(cols) + 2.0 * self.margin() <= self.preview.x
+        self.holds_across(self.plate(cols))
+    }
+
+    /// Whether there is room along the bottom edge for things `width`
+    /// pixels across between them, by the same rule: the machine's name,
+    /// the badge and the margin they keep between them, say.
+    fn holds_across(&self, width: f32) -> bool {
+        width + 2.0 * self.margin() <= self.preview.x
             && self.cell.y <= self.preview.y * 0.5
             && self.cell.y + 2.0 * self.pad() <= self.showing
     }
@@ -353,12 +485,21 @@ impl Room {
     }
 
     /// Whether the close button, when it appears, is clear of a marker
-    /// of `size` pixels in the bottom-left corner: the marker is under
-    /// its reach or to the left of it (the marker's own rule).
-    fn off_button(&self, size: Vec2) -> bool {
+    /// of `size` pixels in the bottom-left corner, `lead` pixels to the
+    /// right of where it would be by itself (beside the machine's name):
+    /// the marker is under the button's reach or to the left of it (the
+    /// marker's own rule).
+    fn off_button(&self, lead: f32, size: Vec2) -> bool {
         let margin = self.margin();
         self.preview.y - margin - size.y >= self.button
-            || margin + size.x <= self.preview.x - self.button
+            || margin + lead + size.x <= self.preview.x - self.button
+    }
+
+    /// How far the machine's name, `cols` cells of it, puts the marker
+    /// of subagents to the right: the name's plate, and the margin the
+    /// two keep between them.
+    pub(super) fn lead(&self, cols: usize) -> f32 {
+        self.plate(cols) + self.margin()
     }
 
     /// The marker of `count` subagents with the edge to itself: what it
@@ -368,16 +509,17 @@ impl Room {
         AgentsMark::fitting(count, self.preview, self.showing, cell, self.button, scale)
     }
 
-    /// The marker there is room for beside a badge of `cols` cells, the
-    /// two as far apart as each is from its corner, and the marker no
-    /// fuller than `most`.
-    fn beside(&self, count: usize, cols: usize, most: u8) -> AgentsMark {
+    /// The marker there is room for beside a badge of `cols` cells (or
+    /// none, with none) and `lead` pixels to the right of its corner
+    /// (beside the machine's name), each of them as far from the next as
+    /// from its corner, and the marker no fuller than `most`.
+    fn beside(&self, count: usize, lead: f32, cols: Option<usize>, most: u8) -> AgentsMark {
         let (cell, scale) = (self.cell, self.scale);
-        // The fullest that goes into the width the badge leaves. (The
-        // close button is a matter of the whole preview's width, not of
-        // what is left of it: it is seen to below.)
-        let taken = self.plate(cols) + self.margin();
-        let left = Vec2::new(self.preview.x - taken, self.preview.y);
+        // The fullest that goes into the width the badge and the name
+        // leave. (The close button is a matter of the whole preview's
+        // width, not of what is left of it: it is seen to below.)
+        let taken = cols.map_or(0.0, |cols| self.plate(cols) + self.margin());
+        let left = Vec2::new(self.preview.x - taken - lead, self.preview.y);
         let fullest = AgentsMark::fitting(count, left, self.showing, cell, 0.0, scale);
         let number = format!(" {count} ");
         let dot = AgentsMark::dot(self.preview, self.showing, scale);
@@ -403,7 +545,7 @@ impl Room {
                     }
                     _ => return None,
                 };
-                self.off_button(size).then_some(mark)
+                self.off_button(lead, size).then_some(mark)
             })
             .unwrap_or(AgentsMark::None)
     }
@@ -419,14 +561,37 @@ impl Room {
         }
     }
 
+    /// Where the plate of the machine's name, `cols` cells of it, is on
+    /// the preview: in the bottom-left corner, as far in as the badge is
+    /// in the other.
+    pub(super) fn name_rect(&self, cols: usize) -> Rect {
+        let size = Vec2::new(self.plate(cols), self.cell.y);
+        let centre = AgentsMark::offset(self.preview, self.showing, size, self.scale);
+        let min = Vec2::new(centre.x, self.preview.y - centre.y) - size / 2.0;
+        Rect {
+            min,
+            max: min + size,
+        }
+    }
+
     /// Whether a badge of `cols` cells is not to be drawn while `buttons`
     /// are up on its preview: one of them would reach it, or come nearer
     /// to it than the badge lets anything.
     pub(super) fn makes_way(&self, cols: usize, buttons: &[Rect]) -> bool {
-        let badge = self.badge_rect(cols);
-        buttons
+        self.crowded(self.badge_rect(cols), buttons)
+    }
+
+    /// The same for the machine's name, `cols` cells of it.
+    pub(super) fn name_makes_way(&self, cols: usize, buttons: &[Rect]) -> bool {
+        self.crowded(self.name_rect(cols), buttons)
+    }
+
+    /// Whether any of `others` reaches `rect`, or comes nearer to it than
+    /// the badge and the name let anything.
+    fn crowded(&self, rect: Rect, others: &[Rect]) -> bool {
+        others
             .iter()
-            .any(|button| button.grown(self.pad()).meets(badge))
+            .any(|other| other.grown(self.pad()).meets(rect))
     }
 
     /// Whether a marker at an edge of the stack lies over a badge of
@@ -436,12 +601,20 @@ impl Room {
     fn hinted(&self, cols: usize) -> bool {
         self.hint.is_some_and(|hint| self.makes_way(cols, &[hint]))
     }
+
+    /// The same for the machine's name, `cols` cells of it.
+    fn name_hinted(&self, cols: usize) -> bool {
+        self.hint
+            .is_some_and(|hint| self.name_makes_way(cols, &[hint]))
+    }
 }
 
-/// What is along a preview's bottom edge: the marker of running subagents
-/// in the left corner and the badge in the right.
+/// What is along a preview's bottom edge: the name of the machine its
+/// session is on and the marker of running subagents in the left corner,
+/// in that order, and the badge in the right.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
+    pub machine: Option<Named>,
     pub agents: AgentsMark,
     pub badge: Badge,
     /// What the line under the preview is drawn from, where that is not
@@ -453,6 +626,7 @@ pub(super) struct Row {
 impl Default for Row {
     fn default() -> Self {
         Self {
+            machine: None,
             agents: AgentsMark::None,
             badge: Badge::default(),
             line: None,
@@ -464,48 +638,94 @@ impl Row {
     /// How the bottom edge of a preview with `room` is shared, for a
     /// session with `text` to say and a line of `cols` cells under its
     /// preview: the first form in `ORDER` that fits and loses nothing,
-    /// and failing them all no badge, and the marker as it is alone.
+    /// and failing them all no badge and no name, and the marker as it is
+    /// alone.
     pub(super) fn fitting(text: &LabelText, cols: usize, room: &Room) -> Self {
         let bare = Self {
             agents: room.alone(text.agents),
             ..Self::default()
         };
+        if room.signed_over() {
+            return bare;
+        }
+        // The name of the machine, where it has room by itself.
+        let named = Named::of(text)
+            .filter(|named| room.holds(named.cols()) && !room.name_hinted(named.cols()));
         let (meter, cap) = (text.meter(), text.cap_words());
-        if (!text.rc && meter.is_none()) || room.signed_over() {
+        if named.is_none() && !text.rc && meter.is_none() {
             return bare;
         }
         let was = fullness(&bare.agents);
-        // What the line said before there were badges.
-        let said = Line::of(text, cols);
-        for Form(says, most, least) in &ORDER {
-            let whole = *says == Says::Whole && meter.is_some();
-            let badge = Badge {
-                rc: text.rc && *says != Says::Meter,
-                meter: meter.clone(),
-                cap: cap.clone().filter(|_| whole),
+        // What the line said before there were badges (worked out when
+        // first asked).
+        let mut said = None;
+        for Form(says, most, least, name) in &ORDER {
+            let machine = match (name, &named) {
+                (&NAMED, None) => continue,
+                (&NAMED, Some(named)) => Some(named.clone()),
+                (_, _) => None,
             };
-            if badge.is_empty() || !room.holds(badge.cols()) || room.hinted(badge.cols()) {
+            let lead = machine
+                .as_ref()
+                .map_or(0.0, |named| room.lead(named.cols()));
+            let whole = *says == Says::Whole && meter.is_some();
+            let badge = match says {
+                Says::Nothing => Badge::default(),
+                _ => Badge {
+                    rc: text.rc && *says != Says::Meter,
+                    meter: meter.clone(),
+                    cap: cap.clone().filter(|_| whole),
+                },
+            };
+            let cols_of_badge = (*says != Says::Nothing).then(|| badge.cols());
+            if let Some(wide) = cols_of_badge
+                && (badge.is_empty()
+                    || !room.holds_across(lead + room.plate(wide))
+                    || room.hinted(wide))
+            {
                 continue;
             }
-            let agents = room.beside(text.agents, badge.cols(), (*most).min(was));
+            let agents = room.beside(text.agents, lead, cols_of_badge, (*most).min(was));
             // A preview that had a marker keeps one.
             let least = if was == NOTHING {
                 NOTHING
             } else {
                 (*least).max(DOT)
             };
+            if fullness(&agents) < least {
+                continue;
+            }
             let mut row = Self {
+                machine,
                 agents,
                 badge,
                 line: None,
             };
+            let said = *said.get_or_insert_with(|| Line::of(text, cols));
+            // With the name and no badge, the line is what it was. The
+            // name takes the badge's place only where that line says the
+            // percentage: it is never put out of sight for the name.
+            if cols_of_badge.is_none() {
+                if meter.is_some() && !said.meter {
+                    continue;
+                }
+                return row;
+            }
             let left = row.left(text, said.short);
-            if fullness(&row.agents) >= least && row.keeps(said, Line::of(&left, cols)) {
+            if row.keeps(said, Line::of(&left, cols)) {
                 row.line = Some(left);
                 return row;
             }
         }
         bare
+    }
+
+    /// How far the name of the machine, where there is one, puts the
+    /// marker of subagents to the right on a preview with `room`.
+    pub(super) fn lead(&self, room: &Room) -> f32 {
+        self.machine
+            .as_ref()
+            .map_or(0.0, |named| room.lead(named.cols()))
     }
 
     /// Whether nothing is lost with the edge shared like this, where the
@@ -561,11 +781,12 @@ impl Row {
 pub(super) struct Kept {
     from: Option<(LabelText, Room, u16)>,
     row: Row,
-    /// The badge's words and the plate under them, and the size of cell
-    /// the words were drawn in.
+    /// The badge's words and the plate under them, the same for the
+    /// machine's name, and the size of cell the words were drawn in.
     drawn: Option<(Label, TileGpu)>,
+    named: Option<(Label, TileGpu)>,
     cell: (u32, u32),
-    /// The badge may not be the one that is drawn.
+    /// The badge or the name may not be the one that is drawn.
     stale: bool,
 }
 
@@ -602,8 +823,14 @@ impl Kept {
         self.from.as_ref().map(|(_, room, _)| *room)
     }
 
-    /// Draw the badge's words, if they are not drawn as they are now, in
-    /// cells the size of `grid`'s.
+    /// How far the name of the machine, where there is one, puts the
+    /// marker of subagents to the right, in pixels of a settled preview.
+    pub(super) fn lead(&self) -> f32 {
+        self.room().map_or(0.0, |room| self.row.lead(&room))
+    }
+
+    /// Draw the badge's words and the machine's name, if they are not
+    /// drawn as they are now, in cells the size of `grid`'s.
     pub(super) fn draw(
         &mut self,
         term: &mut TermRenderer,
@@ -617,27 +844,37 @@ impl Kept {
             return;
         }
         (self.stale, self.cell) = (false, cell);
-        let badge = &self.row.badge;
-        if badge.is_empty() {
-            self.drawn = None;
-            return;
-        }
-        let grid = Grid {
-            cols: badge.cols() as u16,
-            ..grid
+        let mut draw = |drawn: &mut Option<(Label, TileGpu)>,
+                        said: Option<(Vec<Cell>, String, usize)>| {
+            let Some((cells, key, cols)) = said else {
+                *drawn = None;
+                return;
+            };
+            let grid = Grid {
+                cols: cols as u16,
+                ..grid
+            };
+            let current =
+                |(words, _): &(Label, TileGpu)| words.text == key && words.surface.grid() == grid;
+            if !drawn.as_ref().is_some_and(current) {
+                let words = note_label(term, gpu, scene, encoder, vec![cells], key, grid);
+                *drawn = Some((words, scene.create_button(gpu)));
+            }
         };
-        let key = badge.key();
-        let current =
-            |(words, _): &(Label, TileGpu)| words.text == key && words.surface.grid() == grid;
-        if !self.drawn.as_ref().is_some_and(current) {
-            let words = note_label(term, gpu, scene, encoder, vec![badge.cells()], key, grid);
-            self.drawn = Some((words, scene.create_button(gpu)));
-        }
+        let badge = &self.row.badge;
+        let said = (!badge.is_empty()).then(|| (badge.cells(), badge.key(), badge.cols()));
+        draw(&mut self.drawn, said);
+        let named = self.row.machine.as_ref();
+        draw(
+            &mut self.named,
+            named.map(|named| (named.cells(), named.key(), named.cols())),
+        );
     }
 
-    /// The badge's picture has to be drawn again.
+    /// The pictures of the badge and the name have to be drawn again.
     pub(super) fn redraw(&mut self) {
         self.drawn = None;
+        self.named = None;
         self.stale = true;
     }
 }
@@ -764,19 +1001,92 @@ impl Workspace {
         pose: Pose,
     ) -> Option<[(&'a TileGpu, TileParams); 2]> {
         let kept = &slot.badge;
-        let (words, plate) = kept.drawn.as_ref()?;
+        let drawn = kept.drawn.as_ref()?;
         let room = kept.room()?;
         let cols = kept.row.badge.cols();
-        let id = slot.session.id;
-        // (On the preview or on either of its buttons: the buttons show
-        // for all three.)
-        let pointed = matches!(
-            self.hover,
-            Hover::Stack(on) | Hover::StackClose(on) | Hover::StackPop(on) if on == id
-        );
-        if pointed && room.makes_way(cols, &self.preview_buttons(room.preview)) {
+        if self.pointed_at(slot) && room.makes_way(cols, &self.preview_buttons(room.preview)) {
             return None;
         }
+        let (face, edge) = (AGENTS_FACE, BADGE_EDGE);
+        Some(self.on_edge(slot, pose, &room, drawn, cols, false, face, edge))
+    }
+
+    /// Where the name of the machine a session is on goes, on its
+    /// preview: inside the bottom-left corner, as far in as the badge is
+    /// in the other, on the colour of the machine's chip (whose edge is
+    /// the same colour: the chip has none of its own), and set back as
+    /// the preview is. Nothing while the pointer is over a preview whose
+    /// buttons would reach it, as with the badge.
+    pub(super) fn name_params<'a>(
+        &self,
+        slot: &'a Slot,
+        pose: Pose,
+    ) -> Option<[(&'a TileGpu, TileParams); 2]> {
+        let kept = &slot.badge;
+        let drawn = kept.named.as_ref()?;
+        let room = kept.room()?;
+        let named = kept.row.machine.as_ref()?;
+        if self.name_makes_way(slot) {
+            return None;
+        }
+        let cols = named.cols();
+        let [r, g, b] = named.color.map(|c| f32::from(c) / 255.0);
+        let edge = [r, g, b, 1.0];
+        Some(self.on_edge(slot, pose, &room, drawn, cols, true, named.color, edge))
+    }
+
+    /// Whether the name of the machine on a session's preview is out of
+    /// sight for now: the pointer is over the preview, and one of the
+    /// buttons that brings up would reach the name.
+    fn name_makes_way(&self, slot: &Slot) -> bool {
+        let kept = &slot.badge;
+        let (Some(room), Some(named)) = (kept.room(), kept.row.machine.as_ref()) else {
+            return false;
+        };
+        self.pointed_at(slot)
+            && room.name_makes_way(named.cols(), &self.preview_buttons(room.preview))
+    }
+
+    /// How far the name of the machine puts the marker of subagents to the
+    /// right on a session's preview: nothing while the name is out of
+    /// sight for the buttons, so that the marker is not left beside a gap.
+    /// (In its corner it is clear of the close button wherever it was
+    /// beside the name: the button's rule is only of how far right it
+    /// reaches, and how high.)
+    pub(super) fn marker_lead(&self, slot: &Slot) -> f32 {
+        if self.name_makes_way(slot) {
+            0.0
+        } else {
+            slot.badge.lead()
+        }
+    }
+
+    /// Whether the pointer is over a session's preview, or over either of
+    /// its buttons: the buttons show for all three.
+    fn pointed_at(&self, slot: &Slot) -> bool {
+        let id = slot.session.id;
+        matches!(
+            self.hover,
+            Hover::Stack(on) | Hover::StackClose(on) | Hover::StackPop(on) if on == id
+        )
+    }
+
+    /// A plate with words on it, `cols` cells of them, in a bottom
+    /// corner of a session's preview at `pose` with `room` (the left
+    /// corner, or the right), on `face` with an edge of `edge`: the
+    /// plate, and over it the words.
+    #[allow(clippy::too_many_arguments)]
+    fn on_edge<'a>(
+        &self,
+        slot: &Slot,
+        pose: Pose,
+        room: &Room,
+        (words, plate): &'a (Label, TileGpu),
+        cols: usize,
+        left: bool,
+        face: [u8; 3],
+        edge: [f32; 4],
+    ) -> [(&'a TileGpu, TileParams); 2] {
         let l = &self.layout;
         // (Like the marker, it shrinks with a preview on its way to a
         // smaller size.)
@@ -784,17 +1094,22 @@ impl Workspace {
         let size = Vec2::new(room.plate(cols), room.cell.y);
         let text = Vec2::new(words.surface.width() as f32, words.surface.height() as f32)
             * AGENTS_MARK_SCALE;
-        let corner = Vec2::new(pose.x, pose.y) + Vec2::new(l.tile.0, l.tile.1) * pose.scale / 2.0;
+        let half = Vec2::new(l.tile.0, l.tile.1) * pose.scale / 2.0;
         let offset = AgentsMark::offset(room.preview, room.showing, size, self.scale) * shrink;
-        let centre = (corner - offset).round().extend(pose.z);
+        let centre = if left {
+            Vec2::new(pose.x - half.x + offset.x, pose.y + half.y - offset.y)
+        } else {
+            Vec2::new(pose.x, pose.y) + half - offset
+        };
+        let centre = centre.round().extend(pose.z);
         let dim = self.preview_dim(slot, pose);
-        let [r, g, b] = AGENTS_FACE.map(|c| f32::from(c) / 255.0);
-        Some([
+        let [r, g, b] = face.map(|c| f32::from(c) / 255.0);
+        [
             (
                 plate,
                 TileParams {
                     radius: size.y * shrink / 2.0,
-                    border_color: BADGE_EDGE,
+                    border_color: edge,
                     border_width: self.scale.max(1.0),
                     icon: Icon::Blank,
                     fill: [r, g, b, 1.0],
@@ -809,12 +1124,12 @@ impl Workspace {
                     ..TileParams::plain(centre, text * shrink)
                 },
             ),
-        ])
+        ]
     }
 
     /// For a test's dump: how large each preview is, where its middle is,
-    /// what it says along its bottom edge and what the line under it
-    /// says.
+    /// what it says along its bottom edge (the machine's name, the badge
+    /// and the marker) and what the line under it says.
     pub(super) fn describe_badges(&self) -> Vec<String> {
         self.stack
             .iter()
@@ -845,12 +1160,13 @@ impl Workspace {
                     });
                 let at = slot.motion.pose();
                 format!(
-                    "session {}: preview={:.0}x{:.0} at={:.0},{:.0} badge={:?} agents_mark={agents:?} under={under:?}",
+                    "session {}: preview={:.0}x{:.0} at={:.0},{:.0} name={:?} badge={:?} agents_mark={agents:?} under={under:?}",
                     slot.session.id,
                     preview.x,
                     preview.y,
                     at.x,
                     at.y,
+                    kept.row.machine.as_ref().map_or("", |named| named.name.as_str()),
                     kept.row.badge.said(),
                 )
             })
@@ -1454,6 +1770,27 @@ mod tests {
                         texts.push(down);
                     }
                 }
+                // On another machine that is reached: its name on the
+                // preview, where there is room, and nothing under it.
+                for agents in [0, 3] {
+                    texts.push(LabelText {
+                        chip: Some(("studio".to_owned(), None, CHIP_REMOTE)),
+                        agents,
+                        ..text.clone()
+                    });
+                }
+                // The same with a short title, which leaves the line room
+                // for the percentage and what it is of, and without the
+                // latter.
+                for cap in [Some(Cap::Exact(500_000)), None] {
+                    texts.push(LabelText {
+                        chip: Some(("renderbox".to_owned(), None, CHIP_REMOTE)),
+                        title: Some("Fix it".into()),
+                        cap,
+                        agents: 0,
+                        ..text.clone()
+                    });
+                }
                 texts.push(LabelText {
                     title: Some("Fix it".into()),
                     ..text.clone()
@@ -1483,6 +1820,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn the_name_is_kept_wherever_it_fits_by_itself_and_the_line_says_the_percentage() {
+        let (mut kept, mut with_cap) = (0, 0);
+        everywhere(7, |text, room, cols| {
+            let Some(named) = Named::of(text) else {
+                return;
+            };
+            // (With no marker to make room for, and no sign or band.)
+            if text.agents > 0 || !room.holds(named.cols()) {
+                return;
+            }
+            // Read off the line as it was: the percentage at its end, or
+            // followed by what it is of.
+            let said = line(text, cols);
+            let shows = |end: String| said.ends_with(&format!(" {end}"));
+            let meter = text.meter().map(|(meter, _)| meter);
+            let cap = meter
+                .clone()
+                .zip(text.cap_words())
+                .is_some_and(|(meter, cap)| shows(format!("{meter}{cap}")));
+            if !meter.is_none_or(|meter| cap || shows(meter)) {
+                return;
+            }
+            let row = Row::fitting(text, cols, room);
+            assert_eq!(
+                row.machine.as_ref(),
+                Some(&named),
+                "{} in {cols} cells: {said:?}",
+                room.preview
+            );
+            kept += 1;
+            with_cap += usize::from(cap);
+        });
+        assert!(kept > 10_000 && with_cap > 1_000, "{kept} {with_cap}");
     }
 
     #[test]
@@ -1528,7 +1901,7 @@ mod tests {
 
     #[test]
     fn with_no_badge_on_its_preview_a_session_is_drawn_as_it_always_was() {
-        let (mut seen, mut bare) = (0, 0);
+        let (mut seen, mut bare, mut named) = (0, 0, 0);
         everywhere(17, |text, room, cols| {
             let mut kept = Kept::default();
             kept.settle(text, *room, cols as u16);
@@ -1536,18 +1909,43 @@ mod tests {
             if !kept.row().badge.is_empty() {
                 return;
             }
-            bare += 1;
-            // The marker by the rule it had, and the line under the
-            // preview drawn from the session's own label, by the rule
-            // that had: cell for cell what they were.
-            assert_eq!(kept.row().agents, marker_as_it_was(text.agents, room));
+            // The line under the preview drawn from the session's own
+            // label, by the rule that had: cell for cell what it was.
             assert!(std::ptr::eq(kept.under(text), text));
             assert_eq!(
                 label_rows(kept.under(text), cols, true),
                 label_rows(text, cols, true)
             );
+            let alone = marker_as_it_was(text.agents, room);
+            if kept.row().machine.is_some() {
+                // Beside the name of the machine, the marker is no fuller
+                // than it was alone, and is there if it was.
+                named += 1;
+                let now = fullness(&kept.row().agents);
+                assert!(now <= fullness(&alone), "{room:?}");
+                assert!(alone == AgentsMark::None || now >= DOT, "{room:?}");
+                // And the line says the percentage, if there is one.
+                if let Some((meter, _)) = text.meter() {
+                    assert!(Line::of(text, cols).meter, "{room:?} {cols}");
+                    // (At its end, or followed by what it is of.)
+                    let said = line(text, cols);
+                    let of = text.cap_words().unwrap_or_default();
+                    assert!(
+                        said.ends_with(&format!(" {meter}"))
+                            || said.ends_with(&format!(" {meter}{of}")),
+                        "{said:?}"
+                    );
+                }
+                return;
+            }
+            // And with neither, the marker by the rule it had.
+            bare += 1;
+            assert_eq!(kept.row().agents, alone);
         });
-        assert!(seen > 500_000 && bare > 100_000, "{seen} {bare}");
+        assert!(
+            seen > 500_000 && bare > 100_000 && named > 10_000,
+            "{seen} {bare} {named}"
+        );
     }
 
     #[test]
@@ -2212,5 +2610,564 @@ mod tests {
         assert!(std::ptr::eq(kept.under(&text), &text));
         assert!(kept.settle(&more, small, 8));
         assert_ne!(kept.under(&more), &text);
+    }
+
+    /// The label of a session on the machine `name`, its connection up,
+    /// or down and being made again (`doing`).
+    fn on(name: &str, doing: Option<&'static str>, text: LabelText) -> LabelText {
+        let color = if doing.is_some() {
+            CHIP_OFFLINE
+        } else {
+            CHIP_REMOTE
+        };
+        LabelText {
+            chip: Some((name.to_owned(), doing, color)),
+            ..text
+        }
+    }
+
+    /// The name on the preview, as it reads: nothing, with none.
+    fn name(row: &Row) -> &str {
+        row.machine.as_ref().map_or("", |named| named.name.as_str())
+    }
+
+    /// What a preview `height` pixels high, with a line of `cols` cells
+    /// under it, says along its bottom edge as it narrows from 440 pixels
+    /// to one: the name, the marker and the badge, with the narrowest
+    /// preview that says them.
+    fn named_narrowing(
+        text: &LabelText,
+        height: f32,
+        cols: usize,
+    ) -> Vec<(String, String, String, u32)> {
+        let mut steps: Vec<(String, String, String, u32)> = Vec::new();
+        for width in (1..=440).rev() {
+            let row = Row::fitting(text, cols, &room(Vec2::new(width as f32, height)));
+            let now = (
+                name(&row).to_owned(),
+                mark(&row).to_owned(),
+                row.badge.said(),
+            );
+            match steps.last_mut() {
+                Some(step) if (&step.0, &step.1, &step.2) == (&now.0, &now.1, &now.2) => {
+                    step.3 = width;
+                }
+                _ => steps.push((now.0, now.1, now.2, width)),
+            }
+        }
+        steps
+    }
+
+    fn named_steps(expected: &[(&str, &str, &str, u32)]) -> Vec<(String, String, String, u32)> {
+        expected
+            .iter()
+            .map(|(name, mark, badge, width)| {
+                (
+                    (*name).to_owned(),
+                    (*mark).to_owned(),
+                    (*badge).to_owned(),
+                    *width,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_preview_names_the_machine_its_session_is_on_as_the_chip_above_a_window_does() {
+        let wide = room(Vec2::new(312.0, 208.0));
+        let row = fit(&on("studio", None, full(0)), &wide);
+        let named = row.machine.clone().expect("a name");
+        assert_eq!((named.name.as_str(), named.color), ("studio", CHIP_REMOTE));
+        assert_eq!(row.badge.said(), "RC 37%·500k");
+        // In the colour of text the chip has, in bold, on nothing: the
+        // plate under it is in the chip's colour.
+        let cells = named.cells();
+        assert_eq!(cells.len(), 6);
+        assert!(cells.iter().all(|cell| cell.fg == CHIP_TEXT
+            && cell.bg.is_none()
+            && cell.flags & cell_flags::BOLD != 0));
+        assert_eq!(named.cols(), 6);
+        // A character that takes two cells takes two on the preview too.
+        let wide_name = Named {
+            name: "工作室".into(),
+            color: CHIP_REMOTE,
+        };
+        assert_eq!(wide_name.cols(), 6);
+        let places: Vec<(u16, bool)> = wide_name
+            .cells()
+            .iter()
+            .map(|cell| (cell.x, cell.flags & cell_flags::WIDE != 0))
+            .collect();
+        assert_eq!(places, [(0, true), (2, true), (4, true)]);
+        // While the connection is down, in the colour of the chip that
+        // says so.
+        for doing in ["connecting", "reconnecting"] {
+            let row = fit(&on("studio", Some(doing), full(0)), &wide);
+            assert_eq!(row.machine.map(|named| named.color), Some(CHIP_OFFLINE));
+        }
+        // In the bottom-left corner, as far in as the badge is in the
+        // other, on a plate as high as the badge's and level with it.
+        let (name, badge) = (wide.name_rect(6), wide.badge_rect(11));
+        assert_eq!(name.min.x, wide.margin());
+        assert_eq!((name.min.y, name.max.y), (badge.min.y, badge.max.y));
+        assert_eq!(name.max.x - name.min.x, wide.plate(6));
+        // A session on this Mac has none, whatever room there is.
+        for width in 1..=440 {
+            let room = room(Vec2::new(width as f32, 150.0));
+            assert_eq!(fit(&full(3), &room).machine, None);
+            assert_eq!(fit(&label(false, None, None, 0), &room), Row::default());
+        }
+        // Nor does a machine with no name.
+        assert_eq!(fit(&on("", None, full(0)), &wide).machine, None);
+    }
+
+    #[test]
+    fn a_narrowing_preview_keeps_the_name_of_the_machine_last() {
+        // Everything else goes first, in the order it goes without the
+        // name; then the badge, which the line under the preview says
+        // instead; then the name, where it has no room beside the marker
+        // the preview has always had. Without the name, the rest is as it
+        // is for a session on this Mac (see the tests above).
+        assert_eq!(
+            named_narrowing(&on("studio", None, full(3)), 150.0, 8),
+            named_steps(&[
+                ("studio", " 3 agents ", "RC 37%·500k", 412),
+                ("studio", " 3 ", "RC 37%·500k", 322),
+                ("studio", " 3 ", "RC 37%", 258),
+                ("studio", "dot", "RC 37%", 236),
+                ("studio", "dot", "37%", 197),
+                ("studio", " 3 ", "", 158),
+                ("studio", "dot", "", 136),
+                ("", "dot", "37%", 98),
+                ("", " 3 ", "", 59),
+                ("", "dot", "", 36),
+                ("", "", "", 1),
+            ])
+        );
+        // Under a line with no room for the percentage, the name never
+        // puts it out of sight: there the name goes first.
+        assert_eq!(
+            named_narrowing(&on("studio", None, full(3)), 150.0, 1),
+            named_steps(&[
+                ("studio", " 3 agents ", "RC 37%·500k", 412),
+                ("studio", " 3 ", "RC 37%·500k", 322),
+                ("studio", " 3 ", "RC 37%", 258),
+                ("studio", "dot", "RC 37%", 236),
+                ("studio", "dot", "37%", 197),
+                ("", " 3 ", "RC 37%", 158),
+                ("", "dot", "RC 37%", 136),
+                ("", "dot", "37%", 98),
+                ("", " 3 ", "", 59),
+                ("", "dot", "", 36),
+                ("", "", "", 1),
+            ])
+        );
+        // With no subagents, the name by itself is the last thing there
+        // until it has no room by itself.
+        assert_eq!(
+            named_narrowing(&on("studio", None, full(0)), 150.0, 8),
+            named_steps(&[
+                ("studio", "", "RC 37%·500k", 274),
+                ("studio", "", "RC 37%", 210),
+                ("studio", "", "37%", 171),
+                ("studio", "", "", 110),
+                ("", "", "37%", 72),
+                ("", "", "", 1),
+            ])
+        );
+        // A shorter name stays longer.
+        assert_eq!(
+            named_narrowing(&on("mini", None, label(true, Some(37), None, 3)), 150.0, 8),
+            named_steps(&[
+                ("mini", " 3 agents ", "RC 37%", 322),
+                ("mini", " 3 ", "RC 37%", 233),
+                ("mini", "dot", "RC 37%", 210),
+                ("mini", "dot", "37%", 172),
+                ("mini", " 3 ", "", 133),
+                ("mini", "dot", "", 110),
+                ("", "dot", "37%", 98),
+                ("", " 3 ", "", 59),
+                ("", "dot", "", 36),
+                ("", "", "", 1),
+            ])
+        );
+        // With nothing for a badge to say (before the first report), the
+        // name and the marker beside it.
+        assert_eq!(
+            named_narrowing(&on("studio", None, label(false, None, None, 3)), 150.0, 1),
+            named_steps(&[
+                ("studio", " 3 agents ", "", 248),
+                ("studio", " 3 ", "", 158),
+                ("studio", "dot", "", 136),
+                ("", " 3 ", "", 59),
+                ("", "dot", "", 36),
+                ("", "", "", 1),
+            ])
+        );
+        // In the table: every form with the name comes before every form
+        // without it, the last with it has no badge, and those without it
+        // are the order a session on this Mac has.
+        let named: Vec<bool> = ORDER.iter().map(|form| form.3).collect();
+        let last_named = named.iter().rposition(|n| *n).unwrap();
+        assert!(named[..=last_named].iter().all(|n| *n));
+        assert!(named[last_named + 1..].iter().all(|n| !*n));
+        assert_eq!(ORDER[last_named].0, Says::Nothing);
+        let unnamed: Vec<(Says, u8, u8)> = ORDER[last_named + 1..]
+            .iter()
+            .map(|Form(says, most, least, _)| (*says, *most, *least))
+            .collect();
+        assert_eq!(
+            unnamed,
+            [
+                (Says::Whole, WORDS, NUMBER),
+                (Says::Mark, NUMBER, DOT),
+                (Says::Mark, NOTHING, NOTHING),
+                (Says::Meter, DOT, DOT),
+                (Says::Meter, NOTHING, NOTHING),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_with_no_room_by_itself_is_not_there_and_the_rest_is_as_on_this_mac() {
+        // Too long for any preview here: never there, and never cut short.
+        let long = "build-server-in-the-basement-rack";
+        for (rc, context, cap, agents) in [
+            (true, Some(37), Some(Cap::Exact(500_000)), 3),
+            (false, Some(90), None, 0),
+            (true, None, None, 12),
+            (false, None, None, 0),
+        ] {
+            let here = label(rc, context, cap, agents);
+            for doing in [None, Some("reconnecting")] {
+                let there = on(long, doing, here.clone());
+                for (width, height) in (1..=440).flat_map(|w| [(w, 150), (w, 95)]) {
+                    let room = room(Vec2::new(width as f32, height as f32));
+                    for cols in [1, 8, 19, 40] {
+                        let (a, b) = (
+                            Row::fitting(&there, cols, &room),
+                            Row::fitting(&here, cols, &room),
+                        );
+                        assert_eq!(a.machine, None);
+                        // Connected, the chip says nothing under the
+                        // preview, and all of it is as for a session here.
+                        // (With the connection down, the line says so, and
+                        // has that much less room: it is not the same.)
+                        if doing.is_none() {
+                            assert_eq!((&a.agents, &a.badge), (&b.agents, &b.badge), "{room:?}");
+                            assert_eq!(
+                                a.line.map(|under| line(&under, cols)),
+                                b.line.map(|under| line(&under, cols))
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // A short name on a preview too narrow for it, likewise.
+        let room = room(Vec2::new(100.0, 150.0));
+        let there = Row::fitting(&on("studio", None, full(3)), 8, &room);
+        let here = Row::fitting(&full(3), 8, &room);
+        assert_eq!(
+            (there.machine, there.agents, there.badge),
+            (None, here.agents, here.badge)
+        );
+    }
+
+    #[test]
+    fn the_name_is_whole_and_touches_neither_the_marker_nor_the_badge() {
+        let mut seen = 0;
+        let mut named = 0;
+        for scale in [2.0f32, 1.0] {
+            for machine in ["mini", "studio", "工作室", "render-farm-02"] {
+                for doing in [None, Some("connecting")] {
+                    for (rc, context, cap) in [
+                        (true, Some(37), Some(Cap::Exact(500_000))),
+                        (true, Some(5), None),
+                        (false, Some(100), Some(Cap::About(970_000))),
+                        (true, None, None),
+                        (false, None, None),
+                    ] {
+                        for agents in [0, 3, 12] {
+                            let text = on(machine, doing, label(rc, context, cap, agents));
+                            let k = scale / 2.0;
+                            for (aspect, height) in [
+                                (0.0, 150.0),
+                                (0.0, 95.0),
+                                (0.0, 60.0),
+                                (0.66, 0.0),
+                                (1.34, 0.0),
+                            ] {
+                                let mut gone = false;
+                                for width in (1..=440).rev() {
+                                    let width = width as f32 * k;
+                                    let high = if aspect > 0.0 {
+                                        width * aspect
+                                    } else {
+                                        height * k
+                                    };
+                                    let room = scaled(Vec2::new(width, high), scale);
+                                    let row = fit(&text, &room);
+                                    seen += 1;
+                                    let what = format!(
+                                        "{} at {scale}: {:?} {:?} {:?}",
+                                        room.preview,
+                                        name(&row),
+                                        mark(&row),
+                                        row.badge.said()
+                                    );
+                                    // Once gone as the preview narrows, it
+                                    // does not come back. (As it shrinks
+                                    // with its shape kept, the margin is
+                                    // rounded to whole pixels as it goes,
+                                    // and may be one less a pixel later.)
+                                    assert!(
+                                        !(gone && aspect == 0.0 && row.machine.is_some()),
+                                        "{what}"
+                                    );
+                                    let Some(on_it) = &row.machine else {
+                                        gone = true;
+                                        continue;
+                                    };
+                                    named += 1;
+                                    // Whole, in the chip's colour.
+                                    assert_eq!(Some(on_it), Named::of(&text).as_ref(), "{what}");
+                                    let margin = room.margin();
+                                    let rect = room.name_rect(on_it.cols());
+                                    // Inside the preview by the margin, in
+                                    // its lower half.
+                                    assert_eq!(rect.min.x, margin, "{what}");
+                                    assert!(rect.max.x + margin <= room.preview.x + 0.01, "{what}");
+                                    assert!(rect.max.y <= room.preview.y - margin + 0.01, "{what}");
+                                    assert!(rect.min.y >= room.preview.y / 2.0 - margin, "{what}");
+                                    // The marker beside it, the margin
+                                    // between them, and clear of the close
+                                    // button by the marker's own rule.
+                                    let marker = mark_size(&row, &room);
+                                    let lead = row.lead(&room);
+                                    assert_eq!(lead, rect.max.x - rect.min.x + margin, "{what}");
+                                    let marker_right = margin + lead + marker.x;
+                                    if marker.x > 0.0 {
+                                        assert!(margin + lead - rect.max.x >= margin - 0.01);
+                                        let below =
+                                            room.preview.y - margin - marker.y >= room.button;
+                                        let beside = marker_right <= room.preview.x - room.button;
+                                        assert!(below || beside, "{what}");
+                                        assert!(
+                                            marker_right + margin <= room.preview.x + 0.01,
+                                            "{what}"
+                                        );
+                                    }
+                                    // The badge as far from whatever is
+                                    // nearest it on the left.
+                                    if !row.badge.is_empty() {
+                                        let badge = room.badge_rect(row.badge.cols());
+                                        let nearest = if marker.x > 0.0 {
+                                            marker_right
+                                        } else {
+                                            rect.max.x
+                                        };
+                                        assert!(badge.min.x - nearest >= margin - 0.01, "{what}");
+                                    }
+                                    // A marker the preview had is kept,
+                                    // and is no fuller than it was.
+                                    let alone = marker_as_it_was(text.agents, &room);
+                                    assert!(fullness(&row.agents) <= fullness(&alone), "{what}");
+                                    assert!(
+                                        alone == AgentsMark::None || row.agents != AgentsMark::None,
+                                        "{what}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 100_000 && named > 30_000, "{seen} {named}");
+    }
+
+    #[test]
+    fn the_name_keeps_out_of_signs_buttons_and_the_edge_marker_as_the_badge_does() {
+        let text = on("studio", None, full(3));
+        // A sign in the middle of a preview too small for both: no name,
+        // and no badge; the marker as it is alone.
+        let small = Room {
+            middle: 48.0,
+            ..room(Vec2::new(142.0, 95.0))
+        };
+        let row = Row::fitting(&text, 8, &small);
+        assert_eq!(
+            (
+                row.machine.clone(),
+                row.badge.is_empty(),
+                row.line.is_none()
+            ),
+            (None, true, true)
+        );
+        assert_eq!(row.agents, AgentsMark::Count(" 3 ".into()));
+        // One with room for both keeps both.
+        let large = Room {
+            middle: 52.0,
+            ..room(Vec2::new(312.0, 208.0))
+        };
+        assert_eq!(name(&Row::fitting(&text, 8, &large)), "studio");
+        // Nor the band across the top of a very low preview.
+        let open = room(Vec2::new(300.0, 66.0));
+        let banded = Room {
+            band: open.margin() + open.cell.y,
+            ..open
+        };
+        assert_eq!(name(&Row::fitting(&text, 8, &open)), "studio");
+        assert_eq!(Row::fitting(&text, 8, &banded).machine, None);
+        // The marker at an edge of a scrolled stack, over the bottom-left
+        // corner: no name, as for a lack of room, and the badge is what it
+        // would be without one.
+        let wide = room(Vec2::new(312.0, 208.0));
+        let corner = Room {
+            hint: Some(Rect {
+                min: Vec2::new(0.0, 150.0),
+                max: Vec2::new(60.0, 208.0),
+            }),
+            ..wide
+        };
+        let row = Row::fitting(&text, 19, &corner);
+        assert_eq!(row.machine, None);
+        let without = Row::fitting(&full(3), 19, &corner);
+        assert_eq!((row.agents, row.badge), (without.agents, without.badge));
+        // One that ends four pixels short of it leaves it.
+        let name_rect = wide.name_rect(6);
+        let clear = Room {
+            hint: Some(Rect {
+                min: Vec2::new(name_rect.max.x + 4.0, 150.0),
+                max: Vec2::new(name_rect.max.x + 40.0, 208.0),
+            }),
+            ..wide
+        };
+        assert!(!clear.name_hinted(6));
+        // The buttons on a preview while the pointer is over it: only one
+        // that would reach the name puts it out of sight for a while.
+        let x = Rect {
+            min: Vec2::new(262.0, 6.0),
+            max: Vec2::new(306.0, 50.0),
+        };
+        assert!(!wide.name_makes_way(6, &[x]));
+        // On a low, narrow preview the close button comes down beside the
+        // name and reaches it; one that ends higher up does not.
+        let low = room(Vec2::new(142.0, 60.0));
+        let close = Rect {
+            min: Vec2::new(92.0, 6.0),
+            max: Vec2::new(136.0, 50.0),
+        };
+        assert!(low.name_makes_way(6, &[close]));
+        let higher = Rect {
+            min: Vec2::new(100.0, 6.0),
+            max: Vec2::new(136.0, 20.0),
+        };
+        assert!(!low.name_makes_way(6, &[higher]));
+        // While the name is out of sight, the marker goes back into the
+        // corner (see `Workspace::marker_lead`): wherever it was clear of
+        // the close button beside the name, it is clear of it there.
+        for width in 1..=440 {
+            for height in [60.0, 95.0, 150.0] {
+                let room = room(Vec2::new(width as f32, height));
+                let row = Row::fitting(&text, 8, &room);
+                let size = mark_size(&row, &room);
+                if row.machine.is_some() && size.x > 0.0 {
+                    assert!(room.off_button(row.lead(&room), size));
+                    assert!(room.off_button(0.0, size), "{room:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_name_is_worked_out_again_when_the_machine_or_its_connection_changes() {
+        let room = room(Vec2::new(312.0, 208.0));
+        let up = on("studio", None, full(3));
+        let mut kept = Kept::default();
+        assert!(kept.settle(&up, room, 19));
+        assert!(!kept.settle(&up, room, 19));
+        assert_eq!(
+            kept.row().machine.as_ref().map(|n| n.color),
+            Some(CHIP_REMOTE)
+        );
+        let lead = kept.lead();
+        assert_eq!(lead, room.plate(6) + room.margin());
+        // The connection goes: the name is on the colour that says so.
+        let down = on("studio", Some("reconnecting"), full(3));
+        assert!(kept.settle(&down, room, 19));
+        assert_eq!(
+            kept.row().machine.as_ref().map(|n| n.color),
+            Some(CHIP_OFFLINE)
+        );
+        assert!(!kept.settle(&down, room, 19));
+        // The machine is renamed.
+        let renamed = on("atelier", None, full(3));
+        assert!(kept.settle(&renamed, room, 19));
+        assert_eq!(name(kept.row()), "atelier");
+        assert_eq!(kept.lead(), room.plate(7) + room.margin());
+        // And a session here has none, and nothing to move its marker.
+        assert!(kept.settle(&full(3), room, 19));
+        assert_eq!((kept.row().machine.clone(), kept.lead()), (None, 0.0));
+    }
+
+    #[test]
+    fn the_previews_of_a_real_window_name_the_machine_where_they_have_room() {
+        let metrics = CellMetrics {
+            width: 16,
+            height: 30,
+            baseline: 23.0,
+            underline_y: 26.0,
+            strike_y: 16.0,
+            stroke: 2.0,
+        };
+        let says = |points: (u32, u32), windows: usize, sessions: usize| {
+            let l = Layout::new((points.0 * 2, points.1 * 2), 2.0, 56.0, metrics, windows);
+            let rows = l.stack_rows(&[sessions]);
+            let cell_w = metrics.width as f32 * l.label_scale;
+            let least = if rows.columns > 1 { 1.0 } else { 4.0 };
+            let cols = (rows.cell_w / cell_w).floor().clamp(least, 200.0) as usize;
+            let room = room(Vec2::new(l.tile.0, l.tile.1) * rows.scale);
+            let text = on(
+                "studio",
+                None,
+                label(true, Some(93), Some(Cap::Exact(500_000)), 3),
+            );
+            let row = Row::fitting(&text, cols, &room);
+            let under = row.line.clone();
+            format!(
+                "{:.0}x{:.0}: {}|{}|{}|{}",
+                room.preview.x,
+                room.preview.y,
+                name(&row),
+                mark(&row),
+                row.badge.said(),
+                line(under.as_ref().unwrap_or(&text), cols)
+            )
+        };
+        // One window up, with three sessions and with ten or twelve.
+        assert_eq!(
+            says((1300, 800), 1, 3),
+            "312x205: studio| 3 |RC 93%|Fix cart total roun…"
+        );
+        assert_eq!(says((1300, 800), 1, 10), "142x94: studio|dot||Fix … 93%");
+        assert_eq!(
+            says((1728, 1000), 1, 3),
+            "449x287: studio| 3 agents |RC 93%·500k|Fix cart total rounding"
+        );
+        assert_eq!(
+            says((1728, 1000), 1, 12),
+            "210x134: studio|dot|93%|Fix cart … RC"
+        );
+        // The narrowest previews there are have no room for it.
+        assert_eq!(says((1000, 700), 1, 10), "99x75: |dot|93%|Fix c…");
+        // Beside two windows, tall and narrow: the name and the marker,
+        // and the line says the rest, as it always did.
+        assert_eq!(
+            says((1300, 800), 2, 3),
+            "168x225: studio| 3 ||Fix cart tot… RC 93%"
+        );
+        assert_eq!(says((1300, 800), 2, 10), "76x102: | 3 ||Fix … 93%");
     }
 }
