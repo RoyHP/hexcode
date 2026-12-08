@@ -822,6 +822,8 @@ impl Probe {
 }
 
 /// Ask a machine whether it can be reached and which agent it has.
+/// (The sessions counted are those of the agent kept in its place there:
+/// a copy run from somewhere else, as a test runs one, is not one of them.)
 pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
     let agent = local_agent()?;
     let (version, size) = (&agent.version, agent.size);
@@ -830,7 +832,7 @@ pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
          v=$(sw_vers -productVersion 2>/dev/null); \
          if [ -n \"$v\" ]; then echo \"os macOS $v\"; else echo \"os $(uname -sr)\"; fi; \
          echo \"arch $(uname -m)\"; \
-         echo \"sessions $(pgrep -f 'hexcode-agent(-[0-9a-f]+)? serve' 2>/dev/null | wc -l | tr -d ' ')\"; \
+         echo \"sessions $(pgrep -f \"^$d/hexcode-agent(-[0-9a-f]+)? serve\" 2>/dev/null | wc -l | tr -d ' ')\"; \
          echo \"kind $(uname -sm)\"; \
          [ -x \"$f\" ] && [ \"$(wc -c < \"$f\" | tr -d ' ')\" = {size} ] \
          && \"$f\" version >/dev/null 2>&1 && echo current; \
