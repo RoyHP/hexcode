@@ -366,6 +366,56 @@ Start Dictation… and Emoji & Symbols with no keys; AppKit is told, before
 the app finishes launching and only for that run, not to put in items of
 its own (`NSDisabledDictationMenuItem`, `NSDisabledCharacterPaletteMenuItem`).
 
+## When a window is drawn
+
+A window is drawn when something arrives for it, while something in it
+moves, and when a frame asked to be drawn again by a time
+(`FrameInfo::deadline`); not otherwise. A frame of the main window that
+would come out the same as the one it shows (the same tiles drawn the
+same way, the same size and colour, and no picture changed since:
+`Gpu::pictures`) is neither drawn nor shown (`Scene::draw`). Every write
+to a texture goes through `Gpu::write_texture`, which counts it, and a
+test reads the source for any write, pass or copy into a texture that
+goes around the count: a pass or a copy anywhere but where it is counted,
+and a `.write_texture(` called on anything but a name that ends in `gpu`
+(or `gpu()`), save the one in `Gpu::write_texture` itself. (It goes by
+the names, so a queue kept under a name ending in `gpu` would pass.)
+Should a frame
+ever be taken for the same wrongly all the same, the window is not left
+that way for long: once it has shown the same for a second while frames
+came, it is drawn whatever it shows (`SHOWN_AT_MOST`). A frame not drawn
+asks for one a second after the window was last drawn, and a frame drawn
+asks for nothing, so this costs one frame after a run of frames not
+drawn and nothing while nothing happens.
+
+A session's picture is built from its terminal's rows, each built again
+when the terminal marks it changed. The colours of text and of what is
+behind it, where a cell gives none of its own, are in every row as it was
+built, and a program may change them (OSC 10 and 11, and 110 and 111),
+or turn the screen about (CSI ?5h and ?5l, which swaps the two), without
+a row being marked: when they are not those the last picture was built
+with, every row is built again (`Session::take_frame`). The palette
+(OSC 4) needs nothing of the kind: the terminal marks every row changed
+with it.
+
+What a session in a window of its own prints draws that window, and not
+the main one, where its preview keeps the picture it had. Its label is in
+the main window all the same, so a change in what the label shows of its
+title (while the label is in sight) and its program ending and leaving it
+on screen draw the main window (`popout::output_draws`). A spinner turning
+in the title, as Claude Code's does ten times a second while it works, is
+no such change: the label leaves it out.
+
+A frame that finds no surface to draw on (`Timeout`: Metal gave none,
+and it is not asked to wait for one) is tried again after a quarter of a
+second, then after twice as long each time in a row, up to four seconds,
+until a frame gets one (`popout::retry_frame`, kept for each window). Not
+at once: a refusal that comes at once, as this does, would have the main
+thread spin, and one that waited would hold up the app. A frame that was
+due by a time has had that time cleared by then, and without this
+nothing would draw the window until something else happened. A window
+that cannot be seen is not drawn, and is drawn when it is seen again.
+
 ## Layout of the code
 
 | Path | Role |
@@ -461,7 +511,11 @@ coming back into it, and `window:hidden` and `window:shown` its being covered
 whole (or minimized) and seen again.
 `frames:MS` runs for that long as the window does (a frame when something
 arrives, moves or is due, and none in between) and says how many frames
-were drawn, which is what a state costs to show.
+were drawn, which is what a state costs to show. It is the only step
+that draws a frame only when one is asked for, and so the only one that
+shows a frame that should have been asked for and was not: `shot:` and
+`texture:` draw one frame whether or not one was, `wait:` one every few
+milliseconds, and `record:` thirty a second.
 
 The snow falls offscreen too, in its months (a development build takes the
 month from `HEXCODE_MONTH`, 1 to 12, when that is set), and its weather is

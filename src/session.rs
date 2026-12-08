@@ -434,6 +434,12 @@ pub struct Session {
     focused: bool,
     needs_frame: bool,
     force_full: bool,
+    /// The colours of text and of what is behind it, where a cell gives
+    /// none of its own, that the last frame was built with. They are in
+    /// every row as it was built, and a program may change them (OSC 10
+    /// and 11, and 110 and 111), or turn the screen about (CSI ?5h), with
+    /// no row marked as changed: then every row is built again.
+    frame_colours: Option<([u8; 3], [u8; 3])>,
     sync_since: Option<Instant>,
     buttons_down: u8,
     option_as_alt: bool,
@@ -716,6 +722,7 @@ impl Session {
             focused: false,
             needs_frame: true,
             force_full: true,
+            frame_colours: None,
             sync_since: None,
             buttons_down: 0,
             option_as_alt,
@@ -1088,12 +1095,17 @@ impl Session {
         let e = |e| anyhow!("read render state: {e}");
         let snapshot = self.render_state.update(&self.term).map_err(e)?;
         let dirty = snapshot.dirty().map_err(e)?;
-        let full = self.force_full || dirty == Dirty::Full;
-        self.force_full = false;
-
         let colors = snapshot.colors().map_err(e)?;
         let default_fg = rgb(colors.foreground);
         let default_bg = rgb(colors.background);
+        // (The palette needs no such care: the terminal marks every row
+        // changed when it changes. The screen turned about, CSI ?5h and
+        // ?5l, is seen here: the terminal marks no row for it, and gives
+        // these two the other way round.)
+        let colours = Some((default_fg, default_bg));
+        let full = self.force_full || dirty == Dirty::Full || self.frame_colours != colours;
+        self.force_full = false;
+        self.frame_colours = colours;
 
         let mut frame = Frame {
             rows: snapshot.rows().map_err(e)?,
@@ -3262,6 +3274,59 @@ mod tests {
             .iter()
             .find(|(row, _)| *row == y)
             .and_then(|(_, cells)| cells.iter().find(|cell| cell.x == x))
+    }
+
+    #[test]
+    fn rows_already_shown_take_the_colours_a_program_sets_for_text_and_behind_it() {
+        let mut session = quiet_session(theme::named(None));
+        session.term.vt_write(b"plain\r\n\x1b[7mturned\x1b[0m\r\n");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0xff; 3]);
+        // Nothing new: nothing built again.
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(!frame.full && frame.changed.is_empty());
+
+        // The program's own colour for text (OSC 10) is in every row at
+        // once, not only in what it prints next.
+        session.term.vt_write(b"\x1b]10;rgb:ff/40/40\x1b\\");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0xff, 0x40, 0x40]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().bg, Some([0xff, 0x40, 0x40]));
+        // And then once only.
+        assert!(!session.take_frame().unwrap().unwrap().full);
+
+        // So is its colour behind the text (OSC 11), which turned text
+        // shows in.
+        session.term.vt_write(b"\x1b]11;rgb:10/20/40\x1b\\");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(frame.bg, [0x10, 0x20, 0x40]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().fg, [0x10, 0x20, 0x40]);
+
+        // And both put back (OSC 110 and 111).
+        session.term.vt_write(b"\x1b]110\x1b\\\x1b]111\x1b\\");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0xff; 3]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().fg, [0x28, 0x2c, 0x34]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().bg, Some([0xff; 3]));
+
+        // The screen turned about (CSI ?5h) has the two change places in
+        // every row, and turned back (?5l) puts them back.
+        session.term.vt_write(b"\x1b[?5h");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(frame.bg, [0xff; 3]);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0x28, 0x2c, 0x34]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().fg, [0xff; 3]);
+        assert_eq!(cell_of(&frame, 0, 1).unwrap().bg, Some([0x28, 0x2c, 0x34]));
+        assert!(!session.take_frame().unwrap().unwrap().full);
+        session.term.vt_write(b"\x1b[?5l");
+        let frame = session.take_frame().unwrap().unwrap();
+        assert!(frame.full);
+        assert_eq!(frame.bg, [0x28, 0x2c, 0x34]);
+        assert_eq!(cell_of(&frame, 0, 0).unwrap().fg, [0xff; 3]);
     }
 
     #[test]
