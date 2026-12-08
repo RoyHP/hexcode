@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.7 (2026-12-07)
+  - New: macOS dictation types into the focused session. Press the microphone key (or choose Edit > Start Dictation…) and speak; the words arrive as if typed. Dictation never presses Return for you: a spoken "new line" becomes a space, so nothing is sent before you press Return yourself.
+  - New: Edit > Emoji & Symbols types the chosen character into the session.
+  - New: text being composed with an input method (an accent from a long press, Chinese, Japanese, Korean) shows underlined at the cursor until it is done, and the input method's window sits by the cursor instead of the window's corner.
+  - Fixed: after an input method finished composing without a key press (a candidate picked with the pointer, say), the next Return or Backspace no longer goes missing.
+
 0.12.6 (2026-12-07)
   - Changed: the new-session panel always lists the folder's past conversations under the directory, following it as you type, with "New conversation" first and marked, so Enter starts a new one; "Continue the last one" is second. The Conversation option (new, continue last, pick one) is gone: pick a row instead.
   - Fixed: the RC badge now shows when remote control is turned on during a session with /remote-control or /rc, or by Claude Code itself, and no longer goes off when it reconnects. It reads what Claude Code (2.1.199 and later) tells its helpers while remote control is connected. On another machine, update its agent from the machines view (Cmd+M).
