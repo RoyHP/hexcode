@@ -22,6 +22,12 @@
 #
 # What the app is called, its identifier and where it looks for updates are
 # in packaging/app.env.
+#
+# The dictation helper (hexcode-dictate) is built with the app, by build.rs,
+# where there is a Swift compiler and a macOS SDK of 26 or later; where the
+# usual Xcode is older, HEXCODE_SWIFT_DEVELOPER_DIR names one to build it
+# with. A bundle without it is refused, unless NO_DICTATION=1 says that one
+# is wanted.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -84,6 +90,20 @@ cp target/release/hexcode "$app/Contents/MacOS/hexcode"
 # signed as part of the bundle and will not run outside it, so a second copy
 # goes in, signed to stand alone.
 cp target/release/hexcode "$app/Contents/MacOS/hexcode-agent"
+# The dictation helper goes beside the app's program, where the app looks
+# for it. It is there only if the build could make it.
+dictate=target/release/hexcode-dictate
+if [ -x "$dictate" ]; then
+    cp "$dictate" "$app/Contents/MacOS/hexcode-dictate"
+elif [ -n "${NO_DICTATION:-}" ]; then
+    echo "== no dictation helper was built: this bundle has no dictation"
+    dictate=
+else
+    echo "the dictation helper was not built (see the warnings above: it needs a Swift" >&2
+    echo "compiler and a macOS SDK of 26 or later; HEXCODE_SWIFT_DEVELOPER_DIR names an" >&2
+    echo "Xcode to build it with). NO_DICTATION=1 makes a bundle without dictation." >&2
+    exit 1
+fi
 cp packaging/icon.icns "$app/Contents/Resources/icon.icns"
 # The licence of what is in the app that others made (the terminal themes).
 cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
@@ -98,12 +118,25 @@ echo "== signing as: $identity"
 if [ "$identity" = "-" ]; then
     # For this Mac only: no hardened runtime, no timestamp.
     codesign --force --identifier "$BUNDLE_ID.agent" --sign - "$app/Contents/MacOS/hexcode-agent"
+    if [ -n "$dictate" ]; then
+        codesign --force --identifier "$BUNDLE_ID.dictate" --sign - \
+            "$app/Contents/MacOS/hexcode-dictate"
+    fi
     codesign --force --sign - "$app"
 else
     # Inside first: the bundle's signature seals what is in it.
     codesign --force --options runtime --timestamp \
         --identifier "$BUNDLE_ID.agent" \
         --sign "$identity" "$app/Contents/MacOS/hexcode-agent"
+    # The helper is the program that opens the microphone: under the
+    # hardened runtime it needs leave of its own to. (macOS keeps the
+    # language models it has fetched by this identifier: it stays.)
+    if [ -n "$dictate" ]; then
+        codesign --force --options runtime --timestamp \
+            --identifier "$BUNDLE_ID.dictate" \
+            --entitlements packaging/dictate-entitlements.plist \
+            --sign "$identity" "$app/Contents/MacOS/hexcode-dictate"
+    fi
     codesign --force --options runtime --timestamp \
         --entitlements packaging/entitlements.plist \
         --sign "$identity" "$app"

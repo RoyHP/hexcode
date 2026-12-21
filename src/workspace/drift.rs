@@ -1659,9 +1659,12 @@ impl Workspace {
         // tag under a window; anything else in its way, and it is left
         // out of the frame.
         if let Some((view, look)) = settling.plow_view.as_ref().zip(settling.plow_look) {
-            let low = (self.tags[PROMPTS_TAG].as_ref()).and_then(|tag| which(&tag.tile));
+            // (Both of them: the one for the prompts and the one for
+            // dictation beside it.)
+            let low = [PROMPTS_TAG, DICTATE_TAG]
+                .map(|tag| (self.tags[tag].as_ref()).and_then(|tag| which(&tag.tile)));
             let fixed: Vec<snow::Patch> = (stood.iter().enumerate())
-                .filter(|(index, _)| Some(*index) != low)
+                .filter(|(index, _)| !low.contains(&Some(*index)))
                 .filter_map(|(_, patch)| *patch)
                 .collect();
             if !in_the_way(&look, &fixed) {

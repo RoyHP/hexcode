@@ -16,6 +16,13 @@ cargo run --release -- [DIR]...
 `hexcode --help` lists the options. A development build keeps its settings
 apart from the installed app's (see [Configuration](guide.md#configuration)).
 
+The app's dictation is a small Swift program built along with it (see
+[The app's own dictation](#the-apps-own-dictation)). That needs a Swift
+compiler and a macOS SDK of 26 or later: Xcode 26, or its command line
+tools. Without them the build still works and says, in a warning, that
+dictation is not built in; the app then says the same where dictation
+would be.
+
 ## The app bundle, and releases
 
 `scripts/bundle.sh` builds `target/bundle/<Name>.app` (with its icon), a
@@ -27,6 +34,21 @@ own the script signs the app for the Mac it is built on only; with
 the hardened runtime), and with `NOTARY_PROFILE=<name>` as well it has Apple
 notarize the app and the disk image, using credentials saved once with
 `xcrun notarytool store-credentials <name>`.
+
+The bundle holds the dictation helper too
+(`Contents/MacOS/hexcode-dictate`), signed with an identifier of its own
+(`<bundle id>.dictate`) and, for distribution, with the one entitlement it
+needs, the microphone (`packaging/dictate-entitlements.plist`; the app's
+own are in `packaging/entitlements.plist`, and both are given to
+`codesign` by `scripts/bundle.sh`, nowhere else). A bundle is refused if
+the helper was not built, unless `NO_DICTATION=1` says one without
+dictation is wanted. On GitHub the image the release is built on has
+Xcode 16 as its usual Xcode, which has no macOS 26 SDK, and Xcode 26
+beside it: the workflow names that one in `HEXCODE_SWIFT_DEVELOPER_DIR`,
+which `build.rs` uses for the helper alone. The app itself is built and
+linked with the usual Xcode as before, so nothing else about it changes
+(an app linked with a newer SDK is treated differently by macOS in ways
+that have nothing to do with dictation).
 
 `scripts/release.sh` does all of that and publishes the result as a GitHub
 release: the disk image (also as `<Name>.dmg`, so that
@@ -186,6 +208,232 @@ replayed. A copy that is made is said on the session's label for a few
 seconds (`copied_note`), and `dump` has it as `note=` on the session's
 line.
 
+## How a picture on another machine gets here
+
+A picture's path in a session's terminal is a link (`Session::picture_link`
+in `src/session.rs`, by `pictures::find`): in a session on this Mac one
+that names a file there is, as any path is, and in one on another machine
+every path named as a picture, since nothing there can be looked at from
+here without asking. The link's target is `picture:` and the path, which
+no program can declare (`links::valid_target` takes web and mail
+addresses only). A click on one, once it is seen not to be the first of
+two, opens the viewer (`src/workspace/viewer.rs`), and the pointer resting
+on one for 350 ms asks for its preview. Nothing is read, here or there,
+before one of the two.
+
+On this Mac the file is read by a thread of its own
+(`pictures::read_checked`). On another machine it is asked for over the
+connection the session has. Three frames were added to the wire format
+for that:
+
+- `C` (`Frame::Can`), agent to app, JSON: what the connection can be
+  asked besides the session itself, now `{"pictures":true}`. It is the
+  first frame of a connection, before the daemon's welcome.
+- `F` (`Frame::Fetch`), app to agent, JSON: a number of the app's
+  choosing, the path as written, the folders the session works in there
+  (where Claude Code reports, then where it was started), the most bytes
+  wanted, under `unless` the size and time of change of a copy the app
+  holds already, and under `preview` the longest side in pixels of the
+  small copy wanted in the file's place (nothing for the file itself);
+  or the number and `"cancel":true`; or the number and under `got` how
+  many of the picture's bytes have arrived so far.
+- `P` (`Frame::Picture`), agent to app: the number as eight bytes, one
+  byte for the part, and the part. `b` begins (JSON: how many bytes
+  follow, where the file was found, when it was last changed, in
+  milliseconds since 1970, and under `whole` how long the file is where
+  what follows is a small copy of it), `d` is bytes (32 KiB at most,
+  `pictures::PIECE`), `e` ends, `s` says the file is still the one the
+  app holds and nothing follows, `x` refuses (a word and what goes with
+  it: `pictures::Refusal::code`).
+
+They are answered by `attach`, the process ssh runs, and not by the
+session's daemon (`src/agent/relay.rs`). `attach` was a pipe of bytes
+between ssh and the daemon's socket; it now passes whole frames on, both
+ways and untouched, and keeps `F` for itself. Each way it reads as much
+as there is to read at once and passes on all the whole frames in that
+in one write (`Frames`: a run of 64 KiB, so a flood of small frames costs
+what the pipe of bytes did), and there is one writer to the app, taken
+in turn (`Turns`: whoever asked first writes next, so a picture's piece
+waits for at most one run of the session's output and the session's
+output for at most one piece). Neither is ever cut by the other. Since
+the app runs its own build's `attach` on every connection, a session
+started by any earlier build can be asked for pictures, and its daemon
+never hears of it. `relay::pipe` is the whole of it over any four ends,
+which is how the tests run it between real pipes and a socket pair.
+
+Taking turns at `attach`'s writer is not enough over a link that is not
+fast: what `attach` has written is not yet with the app, and sshd reads
+up to two megabytes ahead of the link, so a picture written as fast as
+the pipe takes it stood in front of every echo for as long as those two
+megabytes took to cross (1.3 s at 20 Mbit/s). So the app says what has
+arrived, with an `F` carrying `got` for every piece of bytes
+(`fetch::Fetches::piece`), and the agent never has more than
+`pictures::WINDOW` (128 KiB) sent and not yet said to have arrived
+(`serve::Flow::room`): an echo then waits for that much and a piece at
+the most, some 70 ms at 20 Mbit/s. A picture nothing is heard of for thirty seconds is given
+up. A cancel stops it at once (`Flow::stop`): no piece is written after
+it. And for a preview the agent sends no more than a small copy
+(`decode::preview`: 900 pixels on the longer side, a JPEG, or a PNG
+where the picture is see-through anywhere; the file itself where that is
+no larger), so that pointing at a path costs some tens of kilobytes
+whatever the picture is.
+
+Both ways round stay as they were. A build from before skips a kind of
+frame it does not know if its payload is no more than 64 KiB
+(`Frame::Unknown`), and every new frame is that small: an older app that
+met a newer `attach` would skip its `C` and never ask. An older `attach`
+says no `C`, and the app then sends it no `F` and says at once that the
+agent is older (`fetch::Line::Old`); the session itself is untouched. A
+test holds the new frames to those two rules
+(`what_is_new_for_pictures_is_skipped_by_a_build_from_before_it`).
+
+What the agent will send (`pictures::serve`, by `pictures::open_checked`,
+which the app uses for its own disk too): a path whose name ends as a
+picture's does; resolved from the home folder if it starts with `~`, as
+it stands if it is a full path, and otherwise in each folder the app
+named (those named in full or from `~`; a diff's `a/` and `b/` are tried
+without); opened without waiting (a pipe is not sat at); a regular file,
+whatever links lead to it; no more than 25 MB (`pictures::MAX_BYTES`, and
+no more than the app asked for); whose first bytes are a PNG's, JPEG's,
+GIF's, TIFF's, WebP's, BMP's or HEIF's (`pictures::begins_as_picture`). It
+sends no more bytes than the file had when it was opened, and says so if
+it had fewer by the end. What a path names is looked at before it is
+opened and again after (`fs::metadata`, then the opened file's own): a
+device or a pipe under a picture's name is refused without being opened,
+and what was swapped in between the two is refused by the second. For a
+preview a file that is in iCloud and not on the disk is refused too
+(`Refusal::Away`: reading it would fetch it, and pointing at a path is
+not asking for that). At most four are read at once for a connection;
+refusals are said by one thread of their own, which holds eight at the
+most and lets the rest go unsaid (the app gives those up itself), and
+never by the thread that passes on what the app types. The place one has
+among the four is given back however its thread ends (`serve::Place`),
+and one whose decoding panicked is refused. Nothing is ever done with the
+file but that.
+
+What the app accepts (`src/remote/fetch.rs`): bytes only after a
+beginning, no more than the beginning said, and no more than 25 MB
+whatever it said; anything else is given up and the agent told to stop.
+Two are fetched at a time over a link and the latest asked for goes
+next. One of which no more bytes come for twenty seconds is given up (a
+piece with nothing in it is not bytes), and so is one that takes more
+than ten minutes in all. One that whoever asked no longer wants is given
+up too (`fetch::Ask::stop`, looked at with every frame that arrives and
+at least once a second), and the agent told to send no more of it. When
+a connection goes, or the link does, whoever asked is told (a reply that
+is dropped unanswered says the picture was lost).
+
+The viewer reads two pictures at a time at the most, from the disk or
+from other machines, and keeps six more waiting, the latest wanted
+first; one that is no longer shown anywhere when its turn comes is not
+read (`Reads` in `src/workspace/viewer.rs`), so holding an arrow key
+down reads only where it stops. The bytes are checked again for how they
+begin and decoded off the main thread (`pictures::decode`: ImageIO and
+Accelerate, by a handful of functions declared in that file, so no crate
+was added). What the system itself takes the bytes for is asked first
+(`CGImageSourceGetType`), and only the kinds that are shown are decoded
+(`pictures::DECODED`): a file begins as a TIFF does and is a camera's
+raw picture to the system, and those are not decoded, whatever they are
+called. A picture is decoded to at most 4096 pixels on its longer side
+(900 for a preview), the right way up, in sRGB, over a chequered ground
+where it is see-through; one that states more than 120 million pixels is
+refused before it is decoded.
+
+The pixels are taken straight from the system's decoder into memory of
+the app's own (`decode::straight`: `vImageBuffer_InitWithCGImage`, then
+scaled and turned here), and the picture is not drawn to get them. What
+CoreGraphics draws it keeps a decoded copy of, in memory it marks as
+free to be taken back but gives up only when the system runs short: two
+blocks of 64 MB for each large picture, up to two gigabytes, which `ps`
+counts against the app. A test holds the two ways to the same pixels,
+whichever of the eight ways up the picture lies
+(`the_pixels_taken_straight_are_the_picture_as_it_is_drawn_whichever_way_up`);
+drawing remains for a picture the first way makes nothing of, such as a
+HEIC of ten bits to the colour: the system scales it
+(`CGImageSourceCreateThumbnailAtIndex`) and that is drawn. The system
+makes nothing of one so thin that its shorter side would come to less than
+two pixels (5000 by 8, at 900), so that one is drawn as large as it is and
+scaled here (`decode::too_thin`, `drawn_whole`). Any of the system's
+functions may give nothing for a file it does not like, and to let go of
+nothing (`CFRelease` of null) ends the process: `decode::Held::of` is the
+one place what they give is taken, and holds nothing where there is
+nothing. The tests of that run themselves again in a process of their own
+(`alone`), so that a trap is a test that failed and not the end of the
+run. The pixels
+are held in memory mapped for them and unmapped when they are let go
+(`pictures::Pixels`), not in the allocator's, which keeps what is freed
+to it.
+
+Halved copies are made for drawing it small (`Scene::create_image`). The
+last sixteen pictures are kept (`pictures::Kept`), or 192 MB of them
+counting what is drawn (a picture drawn is held once more, by the GPU),
+each with its file's size and time of change: one that is asked for
+again more than a second and a half after its file was last seen to be
+the same is shown at once and asked after (`read_checked` with what is
+held, or `unless`), and replaced if the file is another now. Whatever
+stays on screen is asked after again (`After`, a deadline of the frame's
+and no timer): a second and a half after it was read or its file last
+seen, and with nothing new coming of that, 3, 6 and 12 seconds after each
+time before, and then no more; a file that has changed begins that anew,
+so one still being written ends up whole. The same goes for one that could
+not be shown, where a moment may change that (`may_pass`), and a file
+that was read and made nothing of is known by its size and time and not
+read again while it is the same. Where there is no asking (the connection
+is down, the session has ended), the one shown stays, and it is asked
+after when the connection is back (`After::next`). Word that the file is
+still the one held, come after that one was let go, has it read
+(`Came::Unread`). A preview's small picture is kept apart from the picture itself
+(`Named::small`); the picture itself does for a preview where it is
+kept, and the small one is shown in the viewer while the picture itself
+is on its way. Ten seconds after the last viewer and preview closed,
+everything kept is let go (`Viewer::forget_when_idle`, a deadline too).
+
+A preview is asked for only when the pointer has moved onto a path
+(`Viewer::stirred`, from the windows' pointer moves) and then rested
+there. A path that comes to be under a pointer lying still, because a
+program printed it there or the text scrolled, is a link like any other
+but starts nothing: what is on screen is not the user's doing, and
+nothing is read or decoded on its word alone.
+
+`attach` reads the file, so it is read as a process started over Remote
+Login: macOS keeps the Desktop, Documents and Downloads folders and other
+disks from those unless "Allow full disk access for remote users" is on,
+whatever leave the session's own process (`hexcode-agent`) has been
+given. The refusal says so.
+
+Where a path is in a terminal's text is `pictures::find`'s to say: all
+there is between `[image]` and the size on a line Claude Code writes of
+a picture, over the rows the terminal wrapped it onto and over the rows
+the program broke it onto itself (`marked_over`: the mark and what begins
+as a path, with a slash before any space, but no whole path on one row,
+the size at the end of one of the next two); elsewhere, and after an
+`[image]` with no size and more than one word after it,
+a run of a path's characters, and of a run with colons in it
+(`src/app.rs:12:shots/a.png`, `label:shots/a.png`) the first part named
+as a picture, with nothing taken from an address (`//`). A web address
+is found before any of this (`Session::find_link`).
+
+Return in the viewer hands the file to what opens any clicked file
+(`links::open_command`: Preview, by name). For a fetched picture that is
+a copy, written then to `hexcode-pictures-<pid>` under the system's
+temporary folder (mode 700), in a folder for the machine and folder it
+came from, under its own name with nothing in it that could lead out;
+`Workspace::shutdown` and the viewer's own end remove the folder, and
+the folders of runs that are no more are cleared away when the app
+starts. Cmd+C puts the file itself on the clipboard, under the system's
+name for its kind, if it is a PNG, JPEG, GIF or TIFF
+(`pictures::kind_of`); for the other kinds, and beside a JPEG, an
+uncompressed TIFF of the picture as it is kept (`pictures::pasteboard`).
+The bytes copied are the fetched ones where the picture was fetched; a
+picture on this Mac is read again for it, off the main thread, by the
+same checked read and only if the file is still the one shown (its size
+and time of change), and failing that the TIFF alone is copied.
+
+The viewer asks for a frame when a click has waited long enough, when the
+pointer has rested long enough, and when a picture arrives
+(`Workspace::viewer_pump`, by the app's ordinary wake-up); it asks for
+none while it is open and nothing changes.
+
 ## How a session started on the machine reaches the app
 
 `hexcode-agent start` (`src/agent/lateral.rs`) is run on a machine by a
@@ -303,7 +551,177 @@ ended at once (with what it said), 6 where the answer is no (the most
 there may be are running; the conversation is open in a session). With
 `--json` the same is said as one line on standard output.
 
-## How dictation reaches a session
+## The app's own dictation
+
+What is said is typed into a session: a button or a key starts it, the
+words show at the session's cursor as they are heard, and stopping types
+them. The guide says how it behaves ([Dictation](guide.md#dictation));
+this is how it is made.
+
+**The engine** is the speech framework that came with macOS 26
+(`SpeechAnalyzer` with a `SpeechTranscriber`), which runs its model on
+the Mac. It is Swift's alone, so the listening is done by a Swift program
+of its own, `hexcode-dictate` (`src/dictation/helper.swift`, one file),
+which the app starts for each dictation and ends with
+it. A program apart, rather than Swift linked into the app, because: a
+line of text at a time is the plainest seam between the two languages;
+what it does (opening the microphone, loading a speech model) happens
+outside the app's process, where it can neither hold up a frame nor take
+the sessions down with it, and stopping it for good is ending it; the
+app's program is also the agent that runs on other machines, which then
+needs nothing of Swift's; and it can be run by itself on a sound file,
+which is how all of it is tested without a microphone.
+
+The helper says what it does on standard output, tab-separated, a line
+each (`state listening en-GB`, `level 0.42`, `interim …`, `final …`,
+`done`, `error KIND text`; the list is at the top of the file), and takes
+`stop` on standard input. Anything else there, or the pipe closing, ends
+it at once. It also watches the process that started it (`NOTE_EXIT`) and
+leaves when that goes: another program the app started at the same moment
+may have been given the pipe's other end by accident, and would keep the
+helper, and the microphone, for as long as it ran. So it cannot outlive
+the app. `interim` lines are words that
+may still change and replace one another; `final` lines are settled and
+add up. With the options it asks for (`volatileResults` and
+`fastResults`), interim words come about once a second, in a burst, and
+a stretch is settled at a pause or when listening stops; without
+`fastResults` they came every four seconds or so and read no better on
+the sentences tried. Asked to stop, it settles what is left within a
+tenth of a second. It is built for the oldest macOS the app runs on
+(`MIN_MACOS` in `packaging/app.env`), with everything of the new
+framework behind a check for macOS 26 and so weakly linked: on an older
+Mac it says `error old` and leaves. `check` and `locales` say what can be
+known without asking the user anything (whether the microphone is
+allowed, which language would be listened for, whether its model is on
+the Mac).
+
+Of a microphone with several channels (an audio interface has one for each
+of its inputs) the helper listens to the loudest, and stays with it until
+another is clearly louder (`Loudest`). They are not mixed: that would make
+a voice on one of eight much quieter, and could cancel one that is on two.
+
+The microphone may change under it, and the system then stops the audio
+engine: headphones put on or taken off, and with Bluetooth ones often the
+mere starting to listen. The helper (`Ear`, over a `Sound`) then makes a
+new engine, with a new tap in the microphone's new form, and goes on
+feeding the same transcription. It does so at most five times in ten
+seconds, trying again after 0.4 s where the microphone will not start.
+After that it settles and says what it heard, and says `error device` in
+place of `done`. A sound file can stand in for all of it but
+`AVAudioEngine` itself: `--changes 1.5:2` breaks the file's sound off after
+each second and a half, twice, and goes on in another form, and `--lost`
+has it not start again.
+
+What was found out about the framework, on macOS 27.2: recognition needs
+no leave for speech recognition (it worked with that never asked for),
+only the microphone's; it knows some forty-five languages (`locales`
+lists them; English, French, German, Spanish, Italian, Portuguese,
+Japanese, Korean, the Chinese ones and many of India's), and macOS keeps
+the models a program has asked for, by the program's code-signing
+identifier and five languages at the most, which is why the helper's
+identifier in the bundle must stay what it is, and why the helper lets go
+of the others when a sixth is wanted. A model that is not on the Mac is
+downloaded through the framework (German took fifteen seconds and some
+225 MB), with its progress said as `state downloading 0.42`.
+
+**`build.rs`** compiles the helper with `xcrun swiftc` (`-O`, Swift 5
+language mode, for the target's architecture) and puts it beside the
+app's program, `target/<profile>/hexcode-dictate`, which is the one place
+the app looks for it (`dictation::engine::helper`: beside its own
+program, wherever that really is, and never by `PATH`). It never fails
+the build: without a Swift compiler, or with an SDK older than macOS 26,
+it warns and leaves no helper, and the app says dictation was not built
+in. `HEXCODE_SWIFT_DEVELOPER_DIR` has it use another Xcode for that one
+compilation. (A build that cannot make the helper keeps one made since
+the source last changed, so a build in a shell without that variable
+does not take away what a build with it made.)
+
+**In the app**, `src/dictation.rs` is everything that needs no window and
+no helper: the key (`Chord`: how the settings name it, which keys it may
+be) and what holding it means (`key_up`, and `let_go` for one let go
+before it listened), the helper's lines (`Line`),
+what has been heard (`Heard`, whose `typed` is what goes to the session,
+through `compose::typed` like any text that arrives whole), the meter
+(`Meter`, which changes by a cell and at most fifteen times a second),
+the panel as cells (`panel`), where it goes by the cursor (`place`), and
+what becomes of a dictation when things change around it (`tend`). Two
+things in that go by whether the session has had the keyboard since they
+came, not by how long the dictation has been in its phase: the answer to
+macOS's question, after which it has a second and a half to come back
+(`SETTLE`), whatever the helper says meanwhile; and a fault, which is kept
+until it has been seen, and then for eight seconds at the most.
+`Heard` puts a space between two stretches and after the last, but not in
+a language written without spaces (`unspaced`).
+`src/dictation/engine.rs` runs the helper: a thread reads its lines into
+a channel and wakes the app for each as it is woken for what a session
+prints (`UserEvent::Wake`), and the app takes them in `Workspace::pump`.
+Nothing of it is on the main thread but taking what has arrived, and
+ending the helper, which is killed and reaped at once.
+`src/workspace/dictating.rs` is what the windows do with it: the
+dictation that is on and the session it belongs to, the key and Esc and
+Return while one is on, typing what was heard (`dictated`, straight into
+that session through its `Leave`, never into a panel), the words kept for
+a session that took no typing just then (`Held`), what else is put into
+the session whole while the last words are settled (every way of doing so
+goes through `put_in`, which has it wait), the panel's
+picture (drawn with the fonts of the window it is in, at the place
+`ime_spot_in` gives for the session's cursor, or in the terminal's corner
+where that is out of sight), the tags, and what `dump`
+says. The main window's tags are two more of its `tags` (`DICTATE_TAG`
+under the window, `MIC_TAG` on the title line); a session's own window
+has one after its other two. No timer runs for it: a window is drawn
+again when what it shows of the dictation changes, and the two things
+only time brings about (a helper that does not answer `stop`, a fault
+that has been said long enough) ride on the frame's deadline, with one
+wake-up of the engine's own for the first, so that it is not missed in a
+window nobody draws.
+
+Leave to use the microphone is asked by the helper the first time it
+listens (`AVCaptureDevice.requestAccess`), never before. macOS asks in
+the name of the app that started the helper, with the words of
+`NSMicrophoneUsageDescription` in `packaging/Info.plist.in`, and
+remembers the answer for the app; under the hardened runtime both the app
+and the helper carry the `com.apple.security.device.audio-input`
+entitlement. (`NSSpeechRecognitionUsageDescription` is there too, should
+a later macOS ask for that after all.)
+
+Whether a dictation is shown in a window is one question with one answer
+(`panel_session`: its session has the keyboard there and the window is in
+sight). The panel is drawn by it, dictation's keys are taken by it, a
+fault's time runs by it, and one that listens stops when it says no: so
+nothing listens, and no key does anything, without a panel that says so.
+
+An update does not go in by itself while a dictation is on, however far it
+has got, or words are kept (`dictation_pending`, asked by
+`Workspace::update_due`). Quitting is not held up (from the menu or the
+Dock it could not be: the app is told as it ends): `Workspace::shutdown`
+types what has been heard, and gives a session on another machine a moment
+to be sent it.
+
+**Testing it** needs no microphone and no window. The helper is run on
+sound files made with `say`:
+
+```sh
+say -o /tmp/spoken.aiff "Run the tests and tell me what fails."
+sleep 30 | target/debug/hexcode-dictate listen --file /tmp/spoken.aiff --realtime --trace
+```
+
+(Something must hold its standard input open, or it leaves at once, as it
+should. `--realtime` feeds the file no faster than it was spoken, and
+`--trace` says on standard error when each line came and how far into the
+sound it reaches.) `cargo test` covers the pure parts, drives the engine
+with stand-in helpers (shell scripts that say given lines), and runs the
+real helper on a file made with `say`, where this build has one, the Mac
+is on macOS 26 or later and the English model is on it; nothing is
+downloaded by a test. Offscreen, the `dictate:` steps stand in for the
+helper (see [Testing](#testing)): the app never starts the helper with
+the microphone there. The tests in `src/workspace/dictating.rs` drive
+a whole `Workspace` with no window in the same way (skipped where there is
+no GPU). What cannot be tested without a person is the microphone itself:
+the question macOS asks, and listening through `AVAudioEngine`, with its
+changes.
+
+## How the system's text reaches a session
 
 The app's windows are winit's, and winit's view takes text from the
 system through `insertText:replacementRange:` (the `NSTextInputClient`
@@ -340,8 +758,8 @@ right only when a key did the committing. After a commit with no key (a
 candidate clicked, the keyboard lost while composing) the view is sent
 an empty `setMarkedText:`, as an input method would, and so the next
 Return or Backspace is not lost. (Not `unmarkText`, which would also
-have the input method throw away whatever it is still composing.) The
-Edit menu goes in only when the methods were replaced.
+have the input method throw away whatever it is still composing.) Emoji
+& Symbols goes into the Edit menu only when the methods were replaced.
 Both methods are found by name in the class's own list and checked
 against the arguments they are expected to take; if either is not there
 as expected (another winit), neither is replaced and a warning is
@@ -361,8 +779,11 @@ into the terminal's picture at the cursor (`Frame::composing`), and
 again only when it moves, at once while something is composed and
 otherwise at most every quarter of a second, the last place held back
 told when the app wakes for it, with nothing drawn. The Edit menu
-(`src/menu.rs`) has the system's
-Start Dictation… and Emoji & Symbols with no keys; AppKit is told, before
+(`src/menu.rs`) has Start Dictation…, which is the app's own dictation
+(it asks the app through the event loop, `UserEvent::Dictate`; the app
+says each time it is about to wait whether one is on, and the item is
+named Stop Dictation for that when AppKit validates it), and the
+system's Emoji & Symbols, with no keys; AppKit is told, before
 the app finishes launching and only for that run, not to put in items of
 its own (`NSDisabledDictationMenuItem`, `NSDisabledCharacterPaletteMenuItem`).
 
@@ -435,15 +856,22 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `packaging/`, `scripts/` | The app bundle: name and identifier, icon, Info.plist, entitlements; building, signing, notarizing and publishing it |
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
 | `src/remote.rs`, `src/protocol.rs` | The reconnecting link to other machines and its wire format |
+| `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
+| `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
+| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
+| `src/workspace/sections.rs` | The machines' sections of the stack: which section a session is in, what its machine is called and where a remembered one is looked for once the list of machines has changed, how far a preview is dragged |
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
 | `src/workspace.rs` | Sessions, input routing, per-frame rendering |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
-| `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… and Emoji & Symbols and no keys |
-| `src/system_text.rs` | Text the system puts into a window with no key pressed (dictation, an emoji chosen), caught in winit's view and handed to the app |
+| `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
+| `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |
+| `src/workspace/dictating.rs` | What the windows do with a dictation: the one that is on and its session, its keys, typing what was heard, its panel and tags |
+| `src/system_text.rs` | Text the system puts into a window with no key pressed (the system's dictation, an emoji chosen), caught in winit's view and handed to the app |
 | `src/compose.rs`, `src/workspace/composing.rs` | What is done with line breaks and control characters in text that arrives whole; what an input method is composing, laid out and shown at the cursor, and where the system's windows for typing go |
 | `src/headless.rs` | Offscreen mode for tests |
 
@@ -506,6 +934,29 @@ which is also how dictated text arrives); `dump` then has a `composing:`
 line with the text and the session it is shown in, and a `typing spot:`
 line for each window with where the system's windows for typing would go,
 in points.
+`dictate:` steps are the app's own dictation with no microphone, in the
+window the steps are for. `dictate:start` begins one with no helper
+behind it (as do `key:cmd+l`, `dictate:press`, which is one of its
+buttons, and `dictate:menu`, which is the menu's item; `key:f1` to
+`key:f20` are the function keys), and the rest say
+what the helper would: `dictate:asking`, `dictate:model`,
+`dictate:downloading:0.4`, `dictate:listening[:LANGUAGE]`,
+`dictate:level:0.6`, `dictate:hear:TEXT` (words that may still change),
+`dictate:settle:TEXT` (words that will not), `dictate:done` and
+`dictate:error:KIND:TEXT` (`permission`, `device`, `old`, `locale`,
+`model`, `failed`). `dictate:stop` and `dictate:cancel` are stopping and
+giving up; one that is stopped waits for `dictate:done`, or two and a
+half seconds. `dictate:file:PATH` runs the real helper on a sound file.
+`dump` has a `dictation:` line (whether there is any, the key, how far
+the one that is on has got, in which session, what was heard, the
+meter), a `dictation panel:` line with what the panel says and where it
+is, `dictation button:` and `dictation mark:` lines with the tags' places
+in points (for `click:`), a `dictation kept:` line for words that could
+not be typed, and a `dictated:` line for what was typed since the last
+`dump`. All of it is as things are at the `dump`; what no frame has drawn
+like that yet is marked `(not drawn yet)`. A development build can be told
+it is on an older Mac with `HEXCODE_DARWIN=24.6.0` (the kernel's release:
+macOS 26 is Darwin 25).
 `window:unfocused` and `window:focused` are the window going out of use and
 coming back into it, and `window:hidden` and `window:shown` its being covered
 whole (or minimized) and seen again.
@@ -683,6 +1134,31 @@ cannot come is not). `snowman:next:waiting`, `building`, `finished`,
 strip under the windows is too low for it), its stage, how many of its
 parts are built and when the next change comes, and what the last frame drew (none, where something of the
 window was in its place: such a frame is drawn without it).
+
+`view:PATH` is a click on a picture's path where it is written in the
+terminal that has the keyboard in the window the steps are for, and
+`hover:PATH` the pointer coming to rest on it: the text is found on
+screen and pointed at, so both go the whole way a real pointer does (an
+error if it is not written there). The viewer opens a third of a second
+after the click and the preview comes 350 ms after the pointer, so give
+either a `wait:`. `view:next`, `view:prev`, `view:open`, `view:copy` and
+`view:close` are the viewer's keys (Right, Left, Return, Cmd+C, Esc).
+`dump` has a `viewer:` line (closed; or the window and session it is open
+in, the path, which of how many, `from=` the machine or `here`, and
+`ready` with the picture's size, the file's length, the size it is kept
+at and where it was found, `loading got/of`, or `failed:` and what is
+said; then `drawn=` its size and place in points), a `viewer caption:`
+line with what is written under it, a `preview:` line of the same kind
+while the pointer is on a picture's path, and `pictures kept:` with how
+many are in memory and being read. A picture copied is a `clipboard
+picture:` line and one opened in Preview an `opened file:` line; nothing
+is put on the clipboard or opened offscreen. (A `move:` away and back, or
+a `hover:`, is the pointer coming to a path; a path printed under a
+pointer that has not moved brings no preview.) With the stand-in for `ssh`,
+a picture comes from the stand-in machine's folder through its agent,
+exactly as from a real one. To try an agent from before pictures, put an
+old build of the program on the stand-in machine under the name the new
+one looks for (`hexcode-agent-<build>` in its `.local/share/hexcode`).
 
 `find:TEXT` looks for TEXT in the focused window as if it had been typed
 into the find bar (`find:` alone closes the bar), and `key:` steps drive

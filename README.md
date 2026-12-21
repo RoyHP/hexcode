@@ -119,6 +119,9 @@ that.
   (a web address written the short way, `www.example.org`, counts), and
   a click on a file's path (`src/main.rs:42`) opens the file in your
   editor at that line.
+- **Pictures, in the app.** Click the path of a picture a session names
+  and it opens over the window, from a remote Mac as well; rest the
+  pointer on the path for a small preview.
 - **Drop files in.** Drag a file or a screenshot onto a session and its
   path is typed there, which is how Claude Code is handed a picture. On a
   remote Mac the file is copied over first.
@@ -136,10 +139,16 @@ that.
   Solarized, Gruvbox and TokyoNight. Pick one in the settings and every
   session takes it as you move through the list. Or make your own from any
   of them, a colour at a time, light ones too.
-- **Dictation and input methods.** macOS dictation and Emoji & Symbols
-  type into the session, and text an input method is still composing (an
-  accent from a long press, Chinese, Japanese, Korean) shows underlined at
-  the cursor. Nothing dictated presses Return for you.
+- **Dictation.** Say it instead of typing it: press the microphone tag
+  or Cmd+L (tap, or hold it and talk) and the words appear at the
+  session's cursor as you speak, then are typed in when you stop. It is
+  HexCode's own, with the on-device speech model that came with macOS 26,
+  which it needs: nothing you say leaves your Mac, sessions on other
+  machines are dictated into the same way, and nothing dictated presses
+  Return for you.
+- **Input methods.** Emoji & Symbols types into the session, and text an
+  input method is still composing (an accent from a long press, Chinese,
+  Japanese, Korean) shows underlined at the cursor.
 
 ## See it move
 

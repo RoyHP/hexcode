@@ -56,6 +56,8 @@ enum PopHover {
     /// after it that opens the session's options.
     Tag,
     OptionsTag,
+    /// The tag after those, which starts and stops dictation.
+    DictateTag,
     /// What holds typing back, and the button in it.
     Guard,
     GuardButton,
@@ -120,6 +122,11 @@ pub(super) struct PopOut {
     /// in the picker's picture: only one of the two is ever open.
     options: Option<SessionOptions>,
     options_tag: Option<Label>,
+    /// The tag that starts and stops dictation, and whether it was drawn
+    /// lit; and the panel of a dictation that is on here (see
+    /// `dictating`).
+    dictate_tag: Option<(Label, bool)>,
+    dictation: dictating::Picture,
     /// The find bar, while it is open here, and the keys that went down
     /// in it.
     find: Option<PopFind>,
@@ -287,9 +294,79 @@ impl Pops {
         Some(pop.center() - pop.tile_size() / 2.0)
     }
 
+    /// A session's own window as the picture viewer draws over it.
+    pub(super) fn canvas(&self, id: SessionId) -> Option<viewer::Canvas> {
+        let pop = self.get(id)?;
+        Some(viewer::Canvas {
+            win: Win::Pop(id),
+            viewport: pop.viewport,
+            scale: pop.scale,
+            top_inset: pop.top_inset,
+        })
+    }
+
+    /// Where the pointer is in a session's own window, in its pixels.
+    pub(super) fn pointer(&self, id: SessionId) -> Option<Vec2> {
+        self.get(id).map(|pop| pop.mouse)
+    }
+
+    /// What is left of a key's press in a session's own window is
+    /// nobody's: the press closed something there.
+    pub(super) fn swallow(&mut self, id: SessionId, key: Key) {
+        if let Some(pop) = self.get_mut(id) {
+            pop.swallow = Some(key);
+        }
+    }
+
     /// The scale of the display a session's own window is on.
     pub(super) fn scale_of(&self, id: SessionId) -> Option<f32> {
         self.get(id).map(|pop| pop.scale)
+    }
+
+    /// How large the terminal's picture is in a session's own window.
+    pub(super) fn term_size(&self, id: SessionId) -> Option<Vec2> {
+        self.get(id).map(PopOut::tile_size)
+    }
+
+    /// What `dump` says of dictation in a session's own window: where its
+    /// tag for it is (`live`: whether that is lit as things are now), and
+    /// the panel of one that is on there.
+    pub(super) fn describe_dictation(
+        &self,
+        id: SessionId,
+        live: bool,
+        shown: Option<&dictating::Shown>,
+    ) -> Vec<String> {
+        let mut lines = Vec::new();
+        let Some(pop) = self.get(id) else {
+            return lines;
+        };
+        let s = pop.scale;
+        if let Some((tag, params)) = pop.dictate_tag_params() {
+            let said = match &tag.text {
+                LabelKey::Tag(text) => text.as_str(),
+                _ => "",
+            };
+            let drawn = pop
+                .dictate_tag
+                .as_ref()
+                .is_some_and(|(_, lit)| *lit == live);
+            lines.push(format!(
+                "dictation button: {said:?} at={:.0},{:.0} size={:.0}x{:.0} in session {id}'s own window{}",
+                (params.center.x - params.size.x / 2.0) / s,
+                (params.center.y - params.size.y / 2.0) / s,
+                params.size.x / s,
+                params.size.y / s,
+                if drawn { "" } else { " (as last drawn)" }
+            ));
+        }
+        if let Some(shown) = shown {
+            let said = pop.dictation.describe(shown, pop.term.cell_metrics());
+            lines.push(format!(
+                "dictation panel: {said} in session {id}'s own window"
+            ));
+        }
+        lines
     }
 
     /// A session's own window, if it has one, is to be drawn again: what
@@ -628,6 +705,13 @@ struct FrameCtx<'a> {
     waiting: usize,
     waiting_until: Option<Instant>,
     files_out: &'a mut Vec<links::FileTarget>,
+    /// The picture viewer, which may be open over this window.
+    viewer: &'a mut viewer::Viewer,
+    /// What the tag for dictation says here, the panel of a dictation
+    /// that is on here, and when that next needs seeing to.
+    dictate: dictating::TagWords,
+    dictation: Option<dictating::Shown>,
+    dictation_due: Option<Instant>,
 }
 
 impl PopOut {
@@ -674,6 +758,8 @@ impl PopOut {
             prompts: None,
             options: None,
             options_tag: None,
+            dictate_tag: None,
+            dictation: dictating::Picture::default(),
             find: None,
             find_held: Vec::new(),
             panel: None,
@@ -714,6 +800,8 @@ impl PopOut {
         self.billing_note = None;
         self.guard_note = None;
         self.options_tag = None;
+        self.dictate_tag = None;
+        self.dictation.forget();
         self.panel = None;
         if let Some(find) = &mut self.find {
             find.forget();
@@ -1022,6 +1110,36 @@ impl PopOut {
         ))
     }
 
+    /// Where the tag for dictation goes: after the other two.
+    fn dictate_tag_params(&self) -> Option<(&Label, TileParams)> {
+        let (tag, _) = self.dictate_tag.as_ref()?;
+        let p = &self.place;
+        let size =
+            Vec2::new(tag.surface.width() as f32, tag.surface.height() as f32) * p.label_scale;
+        let (left, top) = p.origin();
+        let gap = 6.0 * self.scale;
+        let end = |(_, tag): (&Label, TileParams)| tag.center.x + tag.size.x / 2.0 + gap;
+        let from = (self.options_tag_params().map(end))
+            .or_else(|| self.tag_params().map(end))
+            .unwrap_or(left + gap);
+        let center = Vec2::new(
+            from + size.x / 2.0,
+            top + p.tile.1 + p.label_gap + size.y / 2.0,
+        );
+        Some((
+            tag,
+            TileParams {
+                radius: 4.0 * self.scale,
+                dim: if self.hover == PopHover::DictateTag {
+                    0.0
+                } else {
+                    0.3
+                },
+                ..TileParams::plain(center.round().extend(0.0), size)
+            },
+        ))
+    }
+
     /// What the tag says, in the room there is under the terminal.
     fn tag_text(&self) -> &'static str {
         match self
@@ -1049,6 +1167,11 @@ impl PopOut {
             && on_tile(point, &params)
         {
             return PopHover::OptionsTag;
+        }
+        if let Some((_, params)) = self.dictate_tag_params()
+            && on_tile(point, &params)
+        {
+            return PopHover::DictateTag;
         }
         if let Some((face, button, ..)) = self.guard_params(slot, guard_on, Instant::now()) {
             if on_tile(point, &button) {
@@ -1457,6 +1580,29 @@ impl PopOut {
                 Some(TAG_FACE),
             ));
         }
+        // And the tag for dictation after that: in full where all three
+        // fit in full, lit while a dictation is on here. (None for what
+        // is left of a session that has ended.)
+        let cols = p.label_cols(p.tile.0, cell);
+        let said = if slot.exited {
+            String::new()
+        } else {
+            let full = 30 + ctx.dictate.full.chars().count() + 2;
+            ctx.dictate.fit(cols, full, 28).to_owned()
+        };
+        let live = ctx.dictate.live;
+        if said.is_empty() {
+            self.dictate_tag = None;
+        } else if (self.dictate_tag.as_ref()).is_none_or(|(l, lit)| l.text != said || *lit != live)
+        {
+            let (fg, face) = if live {
+                (dictating::LIVE_TEXT, dictating::LIVE_FACE)
+            } else {
+                (LABEL_COLOR, TAG_FACE)
+            };
+            let tag = chip_label(&mut self.term, gpu, scene, encoder, &said, fg, Some(face));
+            self.dictate_tag = Some((tag, live));
+        }
         // Over the terminal while the connection is down: what is
         // happening, in no more cells than fit across with room to spare.
         let across = p
@@ -1753,7 +1899,12 @@ impl PopOut {
         if let Some((tag, params)) = self.options_tag_params() {
             tiles.push((&tag.tile, params));
         }
+        if let Some((tag, params)) = self.dictate_tag_params() {
+            tiles.push((&tag.tile, params));
+        }
         tiles.extend(self.find_params());
+        // What a dictation has heard, at the session's cursor.
+        tiles.extend(self.dictation.tile(self.scale));
         tiles.extend(self.panel_tiles().into_iter().flatten());
         tiles
     }
@@ -1805,6 +1956,9 @@ impl PopOut {
         if let Some(until) = ctx.waiting_until {
             sooner(until);
         }
+        if let Some(at) = ctx.dictation_due {
+            sooner(at);
+        }
         self.shown = bar;
         // A file whose path was clicked is opened once it is plain that
         // the click was not the first of two.
@@ -1824,6 +1978,18 @@ impl PopOut {
             PopHover::None
         };
         self.point_link(slot, false);
+        // A picture's path that was clicked, or that the pointer rests
+        // on: the viewer's, and its preview's.
+        let canvas = viewer::Canvas {
+            win: Win::Pop(self.session),
+            viewport: self.viewport,
+            scale: self.scale,
+            top_inset: self.top_inset,
+        };
+        let corner = self.center() - self.tile_size() / 2.0;
+        if let Some(at) = ctx.viewer.tend(canvas.win, Some(&*slot), corner, now) {
+            sooner(at);
+        }
 
         // What is being looked for is looked for again in what has been
         // printed since, now or in a moment.
@@ -1860,11 +2026,17 @@ impl PopOut {
         }
         self.draw_find(slot, gpu, scene, &mut encoder);
         self.draw_labels(slot, gpu, scene, &mut encoder, &ctx);
+        let dictation = ctx.dictation.as_ref();
+        self.dictation
+            .draw(&mut self.term, gpu, scene, &mut encoder, dictation);
         self.draw_panel(gpu, scene, &mut encoder);
+        ctx.viewer
+            .draw(canvas, &mut self.term, gpu, scene, &mut encoder);
         if self.term.atlas_generation() != atlas_before {
             // Glyph positions moved: the terminal and every label must
             // be drawn again.
             self.forget_labels();
+            ctx.viewer.forget_labels();
             self.panel_dirty = true;
             slot.session.invalidate();
             animating = true;
@@ -1875,14 +2047,21 @@ impl PopOut {
             let moved = self.term.atlas_generation();
             self.draw_find(slot, gpu, scene, &mut encoder);
             self.draw_labels(slot, gpu, scene, &mut encoder, &ctx);
+            self.dictation
+                .draw(&mut self.term, gpu, scene, &mut encoder, dictation);
             self.draw_panel(gpu, scene, &mut encoder);
+            ctx.viewer
+                .draw(canvas, &mut self.term, gpu, scene, &mut encoder);
             if self.term.atlas_generation() != moved {
                 self.forget_labels();
+                ctx.viewer.forget_labels();
                 self.panel_dirty = true;
             }
         }
 
-        let tiles = self.tiles(slot, bar, ctx.guard_on, now);
+        let mut tiles = self.tiles(slot, bar, ctx.guard_on, now);
+        // (An open picture, or the preview of one, over all of it.)
+        tiles.extend(ctx.viewer.tiles(canvas));
         let clear = BACKGROUND.map(|c| f64::from(c) / 255.0);
         scene.draw(
             gpu,
@@ -2480,6 +2659,11 @@ impl Workspace {
     ) -> Result<FrameInfo> {
         self.tend_composing();
         let now = Instant::now();
+        // A dictation that is on is seen to, and what this window is to
+        // show of it worked out.
+        let dictation_due = self.tend_dictating(now);
+        let dictate = self.dictation_tag(Win::Pop(id));
+        let dictation = self.dictation_shown(Win::Pop(id));
         let clock = now.duration_since(self.epoch).as_secs_f32();
         let guard_on = self.options.config.billing_guard;
         let (waiting, waiting_until) = self.waiting_elsewhere(id, now);
@@ -2491,6 +2675,7 @@ impl Workspace {
             gpu,
             scene,
             files_out,
+            viewer,
             ..
         } = self;
         let nothing = FrameInfo {
@@ -2530,6 +2715,10 @@ impl Workspace {
                 waiting,
                 waiting_until,
                 files_out,
+                viewer,
+                dictate,
+                dictation,
+                dictation_due,
             },
         )?;
         // A window that cannot be seen asks for no frame to come: the app
@@ -2559,7 +2748,6 @@ impl Workspace {
 
     /// What the picker in a session's own window came to.
     fn apply_prompts_in(&mut self, id: SessionId, action: picker::Action) {
-        let guard_on = self.options.config.billing_guard;
         match action {
             picker::Action::None => {}
             picker::Action::Close => {
@@ -2570,11 +2758,9 @@ impl Workspace {
             picker::Action::Insert(text) => {
                 // Into this window's session, and no other. Enter stays
                 // with the user: nothing in the prompt may submit it.
-                if let Some((pop, slot)) = self.pop_parts(id) {
+                if let Some(pop) = self.pops.get_mut(id) {
                     pop.prompts = None;
-                    if let Some(leave) = slot.leave(guard_on, Sent::Typed) {
-                        slot.session.insert(&text, leave);
-                    }
+                    self.put_in(id, Piece::Prompt(text));
                 }
             }
             picker::Action::Add(prompt) => {
@@ -2620,6 +2806,13 @@ impl Workspace {
                 _ => return KeyOutcome::Handled,
             }
         }
+        // A picture open over the window has its keys.
+        if let Some(outcome) = self.viewer_key(Win::Pop(id), input) {
+            return outcome;
+        }
+        let Some(pop) = self.pops.get_mut(id) else {
+            return KeyOutcome::Handled;
+        };
         // A key that went down in the find bar: letting it go is no news
         // to anyone, and held on after the bar has closed (Escape, which
         // interrupts Claude; Enter) it types nothing.
@@ -2680,6 +2873,11 @@ impl Workspace {
                 }
             }
             popout::Front::Picker | popout::Front::Session => {}
+        }
+        // Dictation's own key, and what stops or gives up a dictation
+        // that is on here, before anything else (see `dictating`).
+        if self.dictation_key(Win::Pop(id), input) {
+            return KeyOutcome::Handled;
         }
         match popout::key_route(input) {
             KeyRoute::Session => self.pop_session_key(id, input),
@@ -2833,11 +3031,17 @@ impl Workspace {
     /// window is to be drawn again.
     fn pop_mouse_move(&mut self, id: SessionId, x: f32, y: f32) -> bool {
         let guard_on = self.options.config.billing_guard;
+        // (Under an open picture the pointer is on nothing.)
+        let covered = self.viewer_over(Win::Pop(id));
         let Some((pop, slot)) = self.pop_parts(id) else {
             return false;
         };
         pop.mouse = Vec2::new(x, y);
-        pop.mouse_inside = true;
+        pop.mouse_inside = !covered;
+        if covered {
+            // (What it was on when the picture opened is let go, once.)
+            return pop.hover != PopHover::None || slot.session.pointer_link().is_some();
+        }
         let at = pop.panel_cell(pop.mouse);
         if let Some(picker) = &mut pop.prompts {
             let changed = picker.hover(at);
@@ -2899,12 +3103,18 @@ impl Workspace {
         let changed = hover != pop.hover;
         pop.hover = hover;
         let linked = pop.point_link(slot, false);
-        changed || linked || relinked
+        // (The pointer coming to a picture's path is what its preview
+        // comes of.)
+        let stirred = self.viewer_stirred(Win::Pop(id));
+        changed || linked || relinked || stirred
     }
 
     /// A mouse button went down or came up in a session's own window.
     fn pop_mouse_button(&mut self, id: SessionId, button: MouseButton, pressed: bool) {
         let guard_on = self.options.config.billing_guard;
+        if self.viewer_button(Win::Pop(id), button, pressed) {
+            return;
+        }
         let Self {
             pops,
             slots,
@@ -2925,6 +3135,8 @@ impl Workspace {
             && pop.clicks.holding()
             && pop.release_link(slot, guard_on, links_out)
         {
+            // (A click on a picture's path is the viewer's.)
+            self.viewer_clicks(Win::Pop(id));
             return;
         }
         if pop.prompts.is_some() {
@@ -2963,6 +3175,10 @@ impl Workspace {
                     }
                     PopHover::OptionsTag => {
                         self.open_options_in(id);
+                        return;
+                    }
+                    PopHover::DictateTag => {
+                        self.dictation_pressed(Win::Pop(id));
                         return;
                     }
                     PopHover::GuardButton => {
@@ -3017,6 +3233,9 @@ impl Workspace {
     /// Scroll a session's own window by a distance in physical pixels.
     fn pop_scroll(&mut self, id: SessionId, pixels: f32) {
         let guard_on = self.options.config.billing_guard;
+        if self.viewer_over(Win::Pop(id)) {
+            return;
+        }
         let Some((pop, slot)) = self.pop_parts(id) else {
             return;
         };
@@ -3052,7 +3271,6 @@ impl Workspace {
             return;
         }
         self.last_key = Some(now);
-        let guard_on = self.options.config.billing_guard;
         let Some((pop, slot)) = self.pop_parts(id) else {
             return;
         };
@@ -3075,13 +3293,13 @@ impl Workspace {
         if slot.exited {
             return;
         }
-        if let Some(leave) = slot.leave(guard_on, Sent::Typed) {
-            if pasted {
-                slot.session.paste(text, leave);
-            } else {
-                slot.session.text(text, leave);
-            }
-        }
+        let text = text.to_owned();
+        let piece = if pasted {
+            Piece::Pasted(text)
+        } else {
+            Piece::Text(text)
+        };
+        self.put_in(id, piece);
     }
 
     // ---- by window -----------------------------------------------------
@@ -3111,6 +3329,10 @@ impl Workspace {
     /// like (see `text`).
     pub fn text_in(&mut self, win: Win, text: &str) {
         self.pops.news();
+        // (Under an open picture nothing is typed into the session.)
+        if self.viewer_over(win) {
+            return;
+        }
         match win {
             Win::Main => self.text(text),
             Win::Pop(id) => {
@@ -3125,6 +3347,10 @@ impl Workspace {
 
     pub fn paste_in(&mut self, win: Win, text: &str) {
         self.pops.news();
+        // (Nothing is typed into a session under an open picture.)
+        if self.viewer_over(win) {
+            return;
+        }
         match win {
             Win::Main => self.paste(text),
             Win::Pop(id) => self.pop_text(id, text, true),
@@ -3215,6 +3441,10 @@ impl Workspace {
     /// picker open there, for nobody.
     pub fn drop_files_in(&mut self, win: Win, at: Option<(f32, f32)>, paths: Vec<PathBuf>) {
         self.pops.news();
+        // (Nothing is typed into a session under an open picture.)
+        if self.viewer_over(win) {
+            return;
+        }
         match win {
             Win::Main => self.drop_files(at, paths),
             Win::Pop(id) => {
@@ -3246,6 +3476,7 @@ impl Workspace {
                 pop.visible |= focused;
                 pop.focused = focused;
                 pop.redraw = true;
+                let lost = !focused;
                 if !focused {
                     // Whatever was held is let go where it is.
                     pop.clicks.cancel();
@@ -3269,6 +3500,10 @@ impl Workspace {
                 } else {
                     self.end_composing(win);
                 }
+                if lost {
+                    // A dictation here stops with the keyboard's going.
+                    self.dictation_unseen();
+                }
             }
         }
     }
@@ -3282,6 +3517,9 @@ impl Workspace {
                 if let Some(pop) = self.pops.get_mut(id) {
                     pop.visible = visible;
                     pop.redraw |= visible;
+                }
+                if !visible {
+                    self.dictation_unseen();
                 }
             }
         }

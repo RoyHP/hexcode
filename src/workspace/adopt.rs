@@ -34,7 +34,7 @@
 //! few seconds, however much of it comes.
 
 use super::*;
-use crate::remote::Adopted;
+use crate::remote::{Adopted, same_host};
 
 /// What a machine said when asked.
 type Looked = (Machine, Result<Vec<Adopted>, String>);
@@ -169,7 +169,7 @@ fn pruned(kept: &[(String, String)], held: &[(String, String)]) -> Option<Vec<(S
 fn room(host: &str, held: &[(String, String)], kept: &[(String, String)]) -> usize {
     let has = held
         .iter()
-        .filter(|session| session.0 == host && kept.contains(session))
+        .filter(|session| same_host(&session.0, host) && kept.contains(session))
         .count();
     Adopted::MOST.saturating_sub(has)
 }
@@ -201,7 +201,7 @@ impl Workspace {
         let mut machines = self.options.config.machines.clone();
         for slot in &self.slots {
             if let Some(machine) = slot.machine()
-                && !machines.iter().any(|known| known.host == machine.host)
+                && !machines.iter().any(|known| known.same_place(machine))
             {
                 machines.push(machine.clone());
             }
@@ -217,7 +217,7 @@ impl Workspace {
         if self.sessions_file().is_none() {
             return;
         }
-        let known = |list: &[Machine]| list.iter().any(|m| m.host == machine.host);
+        let known = |list: &[Machine]| list.iter().any(|m| m.same_place(&machine));
         if known(&self.adopting.asking) {
             // The answer on its way may have been made before whatever
             // prompted this.
@@ -276,7 +276,7 @@ impl Workspace {
                 self.adopting.heard.remove(0);
             }
             self.adopting.heard.push(named);
-            if !self.adopting.waiting.iter().any(|m| m.host == machine.host) {
+            if !self.adopting.waiting.iter().any(|m| m.same_place(&machine)) {
                 self.adopting.waiting.push(machine);
             }
         }
@@ -287,20 +287,27 @@ impl Workspace {
                 .adopting
                 .looked
                 .iter()
-                .find(|(host, _)| *host == machine.host)
+                .find(|(host, _)| same_host(host, &machine.host))
                 .map(|(_, at)| *at);
             let wait = wait_for(last, now);
             if wait.is_zero() {
-                self.adopting.woken.retain(|host| *host != machine.host);
+                self.adopting
+                    .woken
+                    .retain(|host| !same_host(host, &machine.host));
                 self.adopting
                     .looked
-                    .retain(|(host, _)| *host != machine.host);
+                    .retain(|(host, _)| !same_host(host, &machine.host));
                 self.adopting.looked.push((machine.host.clone(), now));
                 self.look_at(machine);
             } else {
                 // Woken for it when that is: nothing else may happen
                 // meanwhile to bring the app round here.
-                if !self.adopting.woken.contains(&machine.host) {
+                if !self
+                    .adopting
+                    .woken
+                    .iter()
+                    .any(|host| same_host(host, &machine.host))
+                {
                     self.adopting.woken.push(machine.host.clone());
                     let waker = self.waker.clone();
                     thread::spawn(move || {
@@ -312,7 +319,7 @@ impl Workspace {
             }
         }
         while let Ok((machine, found)) = self.adopting.replies.1.try_recv() {
-            self.adopting.asking.retain(|m| m.host != machine.host);
+            self.adopting.asking.retain(|m| !m.same_place(&machine));
             match found {
                 // An answer from a machine that has been taken out of the
                 // settings meanwhile, with nothing of it open, is not
@@ -331,7 +338,7 @@ impl Workspace {
                 .adopting
                 .again
                 .iter()
-                .position(|m| m.host == machine.host)
+                .position(|m| m.same_place(&machine))
             {
                 let machine = self.adopting.again.remove(at);
                 self.look_at(machine);
@@ -377,7 +384,7 @@ impl Workspace {
     /// Whether a machine is one the app has to do with: in the settings,
     /// or with a session of it open.
     fn knows(&self, machine: &Machine) -> bool {
-        let same = |known: &Machine| known.host == machine.host;
+        let same = |known: &Machine| known.same_place(machine);
         self.options.config.machines.iter().any(same)
             || self.slots.iter().filter_map(Slot::machine).any(same)
     }
@@ -554,6 +561,8 @@ mod tests {
         // machine's, nor ones taken in and since closed.
         assert_eq!(room("mini", &on("mini", 40), &[]), Adopted::MOST);
         assert_eq!(room("studio", &held, &held), Adopted::MOST);
+        // (A machine's address is that in any letters.)
+        assert_eq!(room("MINI", &held, &held), 0);
         assert_eq!(room("mini", &[], &held), Adopted::MOST);
     }
 

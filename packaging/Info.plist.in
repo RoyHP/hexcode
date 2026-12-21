@@ -33,7 +33,9 @@
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program running in one of your terminal sessions wants to control another app.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>A program running in one of your terminal sessions wants to use the microphone.</string>
+	<string>HexCode listens through the microphone while you dictate into a session, and turns what you say into text on this Mac. A program running in one of your terminal sessions may also ask to use it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>HexCode turns what you dictate into text, on this Mac.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>A program running in one of your terminal sessions wants to use files on your Desktop.</string>
 	<key>NSDocumentsFolderUsageDescription</key>

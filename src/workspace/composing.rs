@@ -12,8 +12,8 @@
 //!
 //! It goes when it is committed or the input method lets it go, when
 //! its window loses the keyboard, and when what has the keyboard there
-//! changes (another session is focused, a panel or the find bar opens,
-//! the session goes): it is not shown somewhere else from then on,
+//! changes (another session is focused, a panel or the find bar opens, a
+//! picture is opened over the window, the session goes): it is not shown somewhere else from then on,
 //! though the input method may still have it, and shows it again with
 //! its next word.
 
@@ -33,9 +33,13 @@ pub(super) struct Composition {
 
 impl Workspace {
     /// The session that what is typed in a window goes to: none where it
-    /// goes to a panel or a find bar, or the window does not have the
-    /// keyboard.
-    fn typing_target(&self, win: Win) -> Option<SessionId> {
+    /// goes to a panel, a find bar or a picture open over the window, or
+    /// the window does not have the keyboard.
+    pub(super) fn typing_target(&self, win: Win) -> Option<SessionId> {
+        // (An open picture has the keys, and lets nothing be typed.)
+        if self.viewer_over(win) {
+            return None;
+        }
         let id = match win {
             Win::Main => {
                 if !self.window_focused || self.panel_open() || self.find.is_some() {
@@ -63,7 +67,9 @@ impl Workspace {
     /// What an input method is composing in a window: `text`, with its
     /// caret `caret` bytes in. Empty, nothing is being composed there.
     pub fn compose_in(&mut self, win: Win, text: &str, caret: Option<usize>) {
-        if text.is_empty() {
+        // (Under an open picture nothing is composed at all, not even to
+        // be shown nowhere.)
+        if text.is_empty() || self.viewer_over(win) {
             self.end_composing(win);
             return;
         }

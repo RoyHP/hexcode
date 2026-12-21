@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 use crate::{
     hooks::Limit,
     protocol,
-    remote::Machine,
+    remote::{Machine, same_host, same_machine},
     session::{SessionId, char_cells, text_cells},
 };
 
@@ -146,7 +146,8 @@ pub struct Reading {
     /// The machine's name; none for this Mac.
     pub machine: Option<String>,
     /// The other machines these are the figures of as well: those sharing
-    /// the plan, and lately heard from.
+    /// the plan, and lately heard from (or another name of the same one,
+    /// if it is listed twice).
     pub also: Vec<String>,
     /// Nothing has been heard from it for a while.
     pub stale: bool,
@@ -171,10 +172,11 @@ impl Usage {
     /// figures of machines it makes no difference to are kept: one of
     /// them may be out of reach, with nothing to say them again.
     pub fn share(&mut self, shared: &[String]) -> bool {
+        let among = |list: &[String], host: &str| list.iter().any(|h| same_host(h, host));
         let moved: Vec<&String> = shared
             .iter()
-            .filter(|host| !self.shared.contains(host))
-            .chain(self.shared.iter().filter(|host| !shared.contains(host)))
+            .filter(|host| !among(&self.shared, host))
+            .chain(self.shared.iter().filter(|host| !among(shared, host)))
             .collect();
         let changed = !moved.is_empty();
         if changed {
@@ -182,7 +184,7 @@ impl Usage {
                 account
                     .machine
                     .as_ref()
-                    .is_some_and(|m| !moved.contains(&&m.host))
+                    .is_some_and(|m| !moved.iter().any(|host| same_host(host, &m.host)))
             });
             self.shared = shared.to_vec();
         }
@@ -193,9 +195,9 @@ impl Usage {
     /// this Mac's plan if that machine shares it: it goes by another name
     /// now, and is heard again under that one.
     pub fn forget(&mut self, host: &str) {
-        let shared = self.shared.iter().any(|h| h == host);
+        let shared = self.shared.iter().any(|h| same_host(h, host));
         self.accounts.retain(|account| match &account.machine {
-            Some(machine) => machine.host != host,
+            Some(machine) => !same_host(&machine.host, host),
             None => !shared,
         });
     }
@@ -231,13 +233,15 @@ impl Usage {
         }
         let shown = self.figures(now);
         let from = machine.map(|m| m.name.clone());
-        // One plan is one account, wherever it is heard from.
-        let machine = machine.filter(|m| !self.shared.contains(&m.host));
+        // One plan is one account, wherever it is heard from; and one
+        // machine is, whatever it is called and however the place it is
+        // reached at is written.
+        let machine = machine.filter(|m| !self.shared.iter().any(|h| same_host(h, &m.host)));
         let key = |machine: Option<&Machine>| machine.map(|m| (m.name.clone(), m.host.clone()));
         let place = self
             .accounts
             .iter()
-            .position(|account| account.machine.as_ref() == machine)
+            .position(|account| same_machine(account.machine.as_ref(), machine))
             .unwrap_or_else(|| {
                 let place = self
                     .accounts
@@ -929,6 +933,54 @@ mod tests {
             "this Mac / buildserver-01 +2"
         );
         assert_eq!(machine_name(&reading, true).0, "this Mac+");
+    }
+
+    #[test]
+    fn a_machine_is_one_reading_however_its_place_is_written() {
+        let now = SystemTime::now();
+        let machine = |name: &str, host: &str| Machine {
+            name: name.into(),
+            host: host.into(),
+        };
+        // Heard from sessions that have its place in different letters.
+        let mut usage = Usage::default();
+        usage.take(Some(&mini()), 1, None, &pair(3, 71), now, now);
+        let other = machine("mini", "MINI.local");
+        usage.take(Some(&other), 2, None, &pair(4, 71), now, now);
+        assert_eq!(shown(&usage, now), "mini 5h 4% · week 71%");
+        // Listed twice under two names, it is one all the same, and is
+        // called by both.
+        let twice = machine("mini-b", "mini.local");
+        usage.take(Some(&twice), 3, None, &pair(4, 71), now, now);
+        assert_eq!(shown(&usage, now), "mini / mini-b 5h 4% · week 71%");
+        // Another user there has a plan of their own, whatever the
+        // letters.
+        let mut users = Usage::default();
+        users.take(
+            Some(&machine("a", "me@mini")),
+            1,
+            None,
+            &pair(3, 71),
+            now,
+            now,
+        );
+        users.take(
+            Some(&machine("b", "Me@mini")),
+            2,
+            None,
+            &pair(9, 20),
+            now,
+            now,
+        );
+        assert_eq!(users.readings(now).len(), 2);
+        // It is forgotten, and shares this Mac's plan, by its place too.
+        usage.forget("Mini.Local");
+        assert_eq!(usage.readings(now), []);
+        assert!(usage.share(&["MINI.LOCAL".into()]));
+        assert!(!usage.share(&["mini.local".into()]));
+        usage.take(None, 1, None, &pair(20, 52), now, now);
+        usage.take(Some(&mini()), 2, None, &pair(20, 52), now, now);
+        assert_eq!(shown(&usage, now), "this Mac / mini 5h 20% · week 52%");
     }
 
     #[test]

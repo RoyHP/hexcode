@@ -21,20 +21,35 @@ to move its whole project.
 Projects on this Mac come first. After them each other Mac that has
 sessions open has a section of its own, in the order the machines are
 listed in the machines view (Cmd+M). A section starts with a line for the
-machine: its name on a chip (blue, and amber while a connection to it is
-down), a thin rule, how many sessions it has (`3 sessions`, or just `3`
-on every such line where the stack is too narrow for the words on one of
-them) and a **+** that opens the new-session panel
-with that machine already chosen. Under it are that machine's projects,
-each with its heading as on this Mac. A new session goes into its
-machine's section: under its project's heading if the project is open, and
-otherwise as a new project at the end of the section (at the end of this
-Mac's projects, for one here). A project is dragged within its own section,
-or among this Mac's projects, and never into another machine's: let go
-outside its section, it settles at the nearest place in it. The sections
-themselves are not dragged; a machine's goes when its last session is
-closed. A stack saved by an earlier version is sorted into sections when
-it is opened, each project keeping its place among those of its machine.
+machine: its name on a chip, a thin rule, how many sessions it has
+(`3 sessions`, or just `3` on every such line where the stack is too
+narrow for the words on one of them) and a **+** that opens the
+new-session panel with that machine already chosen. The chip is blue, and
+amber while a connection to the machine is down: while one of its previews
+carries the sign for no connection, that is, and not while a new session
+there is only being connected to. Where the stack is narrower still, or
+the text very large, the name is cut short with an ellipsis, then the
+count goes, and last the **+**: something of the name is always there.
+Under the line are that machine's projects, each with its heading as on
+this Mac. A machine that has been given another name in the settings is
+the same machine, and its open sessions are called by the new name: what
+tells one machine from another is where it is reached (its `host`), so if
+two machines swap names, or an old name is given to another Mac, each
+session stays with the Mac it runs on. A machine that is no longer in the
+settings at all keeps its section while it has sessions open, after the
+sections of the machines that are; its line has no **+**, and its projects
+no star, since there is no saved machine for either to mean.
+
+A new session goes into its machine's section: under its project's heading
+if the project is open, and otherwise as a new project at the end of the
+section (at the end of this Mac's projects, for one here). A project is
+dragged within its own section, or among this Mac's projects, and never
+into another machine's: the preview you hold goes no further than its
+section does (and waits at the edge of the stack if you scroll its section
+out of sight). The sections themselves are not dragged; a machine's goes
+when its last session is closed. A stack saved by an earlier version is
+sorted into sections when it is opened, each project keeping its place
+among those of its machine.
 
 A bar beside a preview marks a session that is on
 screen (brightest for the window that has the keyboard), and each preview
@@ -101,7 +116,9 @@ stack has room for, it makes room in three steps:
 
 A scrolled stack follows you: whichever session becomes active, by a click
 or a shortcut, is brought into view, and a preview dragged to the top or
-bottom edge takes the stack along. Sessions that are waiting for you or
+bottom edge takes the stack along, as far as the first and the last place
+it can go (those of its own section) and no further; let go, it is
+brought into view where it has come to rest. Sessions that are waiting for you or
 working are never lost out of sight: a small marker at that edge counts them
 (`↓ 2 waiting · 1 working`, or just the numbers in green and orange where
 the stack is narrow), and a click on it scrolls to the nearest, the waiting
@@ -399,9 +416,10 @@ the session's title and its label, as in the app's window, and how many
 other sessions are waiting. At the bottom is "prompts ⌘P", which works
 there and lays itself out to the window however narrow it is. Typing,
 pasting, selecting, links and dropped files all go to that session, and
-search (Cmd+F, Cmd+G, Cmd+E) and the session's options (Cmd+I, or the
-"options ⌘I" tag beside the prompts) work there as in the app's window,
-each window with a find bar of its own. There is no snow there, and no
+search (Cmd+F, Cmd+G, Cmd+E), the session's options (Cmd+I, or the
+"options ⌘I" tag beside the prompts) and dictation (Cmd+L, or the
+"dictate ⌘L" tag after those; see [Dictation](#dictation)) work there as
+in the app's window, each window with a find bar of its own. There is no snow there, and no
 pet.
 
 While a session is out it keeps its place in the stack, greyed, with its
@@ -493,7 +511,10 @@ first session is open.
 
 Sessions survive the app: quit and start it again and the same sessions are
 back, in the same layout. A session on another machine never stopped (its
-agent kept it running) and is rejoined with its screen as it was; a local
+agent kept it running) and is rejoined with its screen as it was (on a
+machine given another `host` in the settings since, under the same name, it
+is looked for at the new one; if both its name and its `host` were changed,
+or it was removed, the session is looked for where it was started); a local
 Claude session resumes its conversation (`claude --resume`); a shell reopens
 in its directory. The list is kept in `~/.config/hexcode/sessions.json` and
 is rewritten as sessions come and go, so a crash loses nothing either.
@@ -624,11 +645,123 @@ editor, or in the one you name as `editor` in the
 [settings file](#configuration), at that line if the editor can be told
 one. It opens a moment after the click, not at once: a double click
 selects the word as it does anywhere, and opens nothing. A folder is shown
-in the Finder, a picture or a PDF in Preview, and a film or a sound in
-QuickTime Player. A file is never run by a click, whatever kind it is and
-whatever it says of itself. Paths are links only in sessions on this Mac,
-and not while `ssh` has the terminal: a path printed on another Mac names
-a file there.
+in the Finder, a PDF in Preview, and a film or a sound in QuickTime
+Player; a picture opens in the app itself (see
+[Looking at pictures](#looking-at-pictures)). A file is never run by a
+click, whatever kind it is and whatever it says of itself. Paths are links
+only in sessions on this Mac, and not while `ssh` has the terminal: a path
+printed on another Mac names a file there. The one exception is the path
+of a picture, which is a link in a session on another Mac too.
+
+### Looking at pictures
+
+Click the path of a picture and the picture opens over the window, inside
+the app: fitted to the window, with the rest dimmed behind it, and under
+it its name, its size in pixels and how long the file is. Esc closes it,
+and so do Cmd+W (the picture, not the session under it) and a click beside
+it. As with any path, it opens a moment after the click, and a double
+click selects the word and opens nothing.
+
+A picture is a file whose name ends in `.png`, `.jpg`, `.jpeg`, `.gif`
+(its first frame is shown), `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic` or
+`.heif`. The line Claude Code writes of a picture it was sent or has made,
+`[image] /tmp/shots/before.png (478.1KB)`, is read whole, so a path there
+may have spaces in it: it ends where the size begins. Anywhere else, and
+after `[image]` with no size at the end, a path ends at a space, as it
+does for any file, and in something like
+`src/app.rs:12:shots/after.png` it is the part named as a picture. A path
+the terminal wrapped onto the next row is followed, and so is one in an
+`[image]` line that Claude Code itself broke over two or three rows (if it
+broke it at a space the space is lost, and the path with it). A web
+address that ends in `.png` stays a web address.
+
+Left and Right step through the other pictures named near that one in the
+session: whatever is on screen and within 200 rows above and below it,
+each once, in the order they are written (`2 of 5` under the picture says
+which it is). In a session on this Mac a file written in several ways
+(`shots/a.png`, and the whole path of it) is one picture. Return opens the picture in Preview, and Cmd+C copies it, to
+be pasted elsewhere: the file itself if it is a PNG, a JPEG, a GIF or a
+TIFF, and otherwise the picture as it is shown. While a picture is open
+the keys are its own: nothing is typed, pasted or dropped into the session
+under it.
+
+Rest the pointer on a picture's path and a small preview of it comes up
+under the path, a line clear of it (or over it, near the bottom of the
+window), after a moment, and goes when the pointer leaves. It comes of
+the pointer coming to a path, never of a path being printed under a
+pointer that lies still.
+
+A picture written again under the same name is shown as it is now: each
+time one is opened, stepped to or pointed at, the file is asked after,
+and read again only if it has changed. One that stays open is asked after
+again a moment later, and a few times more over the twenty seconds or so
+after that, and from the beginning each time it has changed: a picture
+that was still being written when you opened it ends up whole. Once
+nothing has changed for that long it is left alone, and opening it again
+is what asks.
+
+**In a session on another Mac** the picture is fetched over the connection
+the session already has, when its path is clicked or the pointer rests on
+it and not before, and `on mini` under it says where it came from. A path
+that does not start at the top is looked for where Claude Code says the
+session is working there and in the folder it was started in, and `~` is
+the home folder there. It works for sessions already running, whichever
+version started them, as soon as this version of the app has reached that
+Mac once. A picture that is no longer wanted (the pointer has left, the
+viewer has moved on) stops coming.
+
+Over a slow connection a picture takes its time, and the session is not
+held up by it: what you type and what the session prints go on as before
+while it comes (the picture is sent a little at a time, and no more of it
+than the app has said it has room for). For the preview the other Mac
+sends a small copy it makes there, not the file, so pointing at a path
+costs little however large the picture is; the file itself comes when the
+path is clicked, the caption says how much of it has come, and the small
+copy is shown meanwhile if the path was pointed at first.
+
+Nothing fetched is written to this Mac's disk: the last few pictures
+looked at are kept in memory (sixteen at most, and no more than 192 MB
+with what is being drawn) and are let go ten seconds after the last of
+them was closed. The
+one exception is Return, since Preview needs a file: a copy is then
+written to a folder of the app's own under the system's temporary folder,
+which only you can read and which goes when the app quits (or, if the app
+was ended and did not quit, when it next starts).
+
+A file is shown only if it is named as a picture, is a regular file, and
+begins the way a picture does; it is then decoded by the system's own
+decoders, and only if the system too takes it for one of those kinds (a
+camera's raw picture under a picture's name is not decoded). It is never
+opened or run. What cannot be shown says why under its name:
+
+- `no such file on mini`, or `not a picture, whatever it is called` for a
+  file that is something else under a picture's name.
+- `too large to show`: a file over 25 MB is not read, here or there. Nor
+  is one of more than 120 million pixels decoded.
+- `could not be decoded: broken, or not a picture`.
+- `no connection to mini`, while the session's connection is down, or
+  `no answer from mini` when nothing comes for twenty seconds. (A picture
+  looked at before is still shown then, as it was.) When the connection is
+  back while the picture is still open, it is asked for again.
+- `mini would not let it be read`: macOS keeps some folders (Desktop,
+  Documents, Downloads, iCloud Drive, other disks) from programs started
+  over Remote Login, and the picture is read by one. On that Mac, System
+  Settings > General > Sharing > Remote Login (the ⓘ) > "Allow full disk
+  access for remote users" lifts that. Pictures in a project's folder or
+  under `/tmp` need nothing.
+- `the agent on mini is older than this: update its agent from the
+  machines view`, should the agent there be from before pictures could be
+  asked of it (the app puts its own there when it connects, so this is
+  not expected).
+
+A picture more than 4096 pixels along its longer side is scaled down to
+that as it is decoded, so a very large one is less sharp here than in
+Preview; one smaller than the window is shown at its own size, not blown
+up. Where a picture is see-through, a chequered ground shows. In a session
+on this Mac a picture's path is a link only if the file is there, as with
+any file; on another Mac every path named as a picture is one, since what
+is there cannot be seen from here. All of this works in the focused
+full-size window, in either of two, and in a session's own window.
 
 ### Dropping files
 
@@ -657,28 +790,136 @@ folder it is in.
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
 
-### Dictation and input methods
+### Dictation
 
-Dictation types into the focused session, in the main window and in a
-session's own window: press the microphone key (or whatever shortcut is set
-under Keyboard in System Settings), or choose Edit → Start Dictation… in the
-menu bar. Edit → Emoji & Symbols opens the system's viewer, and what you
-pick there is typed the same way. Neither item has a key of its own in the
-menu: every key with Cmd stays the window's.
+HexCode has dictation of its own: say what you want typed into a session.
+It needs macOS 26 or later, and nothing depends on the Mac's microphone
+key or on dictation being turned on in System Settings.
 
-Nothing dictated is ever sent for you. Saying "new line" puts a space where
-the line break would be, as a tab does, and any other control character is
-left out: only you press Return. The same goes for text an input method
-commits.
+Start it in any of four ways, for the session that has the keyboard:
+
+- the **🎙 dictate ⌘L** tag under the focused window, beside "prompts ⌘P"
+  (in a session's own window it is there too, after the other tags);
+- the small **🎙** tag on the focused window's title line;
+- **Cmd+L**. Tap it to start and tap it again to stop; or hold it down,
+  talk, and let go (held for a third of a second or longer, letting go
+  stops it);
+- **Edit → Start Dictation…** in the menu bar (while one is on, it is
+  **Stop Dictation**).
+
+While it listens, a small panel sits at the session's cursor: a red dot,
+the language, a meter that moves with your voice, and the words as they
+come, the ones that may still change dimmer than the ones that are
+settled. (With the terminal scrolled up, so that the cursor is out of
+sight, the panel is in the terminal's bottom left corner.) The tags turn red and say "● listening". Press the tag, the key
+or **Return** to stop: the last words are settled (a tenth of a second or
+so) and everything is typed into the session, with a space after it
+(none in Japanese, Chinese and other languages written without them).
+**Esc** gives it up, and nothing is typed. Neither that Return nor that
+Esc reaches the session's program (Return before it has begun to listen
+gives it up too, and is not passed on either), and in the moment the last
+words are being settled nothing you type gets in ahead of them; nor does
+Esc take them back then: you have asked for them to be typed. A paste, an
+emoji, text from an input method, a prompt or a dropped file that comes in
+that moment goes in after them.
+
+If you hold the key to talk, wait until the panel says "listening". Let go
+before that, nothing can have been heard, and the dictation ends and says
+so, rather than listen on to whatever is said next. (While a speech model
+is being downloaded, letting go does not break that off; it ends when the
+model is there.)
+
+Nothing dictated is ever sent for you. What is typed never holds a line
+break (a dictated "new line" is a space) or any other control character:
+only you press Return. Read it over, change it, dictate some more, and
+send it when it says what you mean. Words are written as they are said, so
+`routes.py` comes out better as a name Claude can find than spelt aloud.
+
+A dictation belongs to the session it was begun in. If the keyboard goes
+somewhere else while it listens (you focus another session, open a panel,
+the find bar or a picture, switch to another window or another app, or
+hide HexCode or cover its window whole), it stops there and then, and what it had heard is typed into the
+session it belongs to, not into whatever has the keyboard now, and never
+into a panel. If that session is closed or its program ends, what was
+heard is dropped. While a panel, the find bar or a picture is open over a
+window no dictation can be begun there: the key is theirs, and the item in
+the Edit menu does nothing until you close them.
+
+A session that typing is held back from (see [Billing](#billing)) is not
+dictated into until you let typing through, and neither is one that is
+being restarted, or one on another machine while its connection is down.
+If one of those comes about while you are talking, what was heard is not
+lost: the panel at that session's cursor says "not typed" and why, with
+the words, and stays (whenever that session has the keyboard) until you
+have dealt with them. **Cmd+L**, or the tag, types them, once the session
+can be typed into again; **Cmd+C** copies them, and keeps them (with
+something selected in the terminal it copies that, as ever); **Esc** drops
+them. They go with the session if it is closed, and are written nowhere.
+
+A new version of HexCode that is ready waits while you dictate, and while
+there are such words. Quitting (Cmd+Q, or closing the window) and pressing
+"restart to update" do not: what has been heard so far is typed into its
+session first, which is of use to one on another machine, since that goes
+on without HexCode; words that could not be typed are gone.
+
+Everything happens on this Mac. The sound is heard by a small helper
+inside the app and turned into text by the speech model macOS itself
+keeps; no sound and no text is sent to Apple, to Anthropic or anywhere
+else, and HexCode stores neither. Only the finished text goes to the
+session, the way your typing does, so a session on another machine is
+dictated into exactly like one here: the microphone is always this Mac's.
+
+The first time, macOS asks whether HexCode may use the microphone; it asks
+once. (That leave is the app's, so a program in one of your sessions that
+wants the microphone has it too, as before.) If the language's speech
+model is not on the Mac yet, it is downloaded first, with its progress in
+the panel: a couple of hundred megabytes, some seconds on a fast line.
+If something is in the way, the panel says what, for a few seconds from
+when you can see it: the microphone is not allowed (System Settings,
+Privacy & Security, Microphone), the Mac has none, or the language is not
+one macOS can dictate. If the microphone changes while you talk
+(headphones put on or taken off), HexCode listens on with the one there is
+then, after a moment in which nothing is heard; if it cannot, what was
+heard is typed and the panel says why it stopped.
+
+On a Mac older than macOS 26 there are no tags. The settings say that
+dictation needs macOS 26, and so does the panel if you press the key or
+choose the item in the menu.
+
+In the settings (Cmd+,), under "Dictation": a switch that puts all of it
+away (`dictation` in the file), the language it listens for, and its key.
+The language is the Mac's own unless you choose another (Enter or the left
+and right arrows go through them; `dictation_language` in the file, such
+as `"en-GB"` or `"fr-FR"`). To change the key, press Enter on it and then
+the key you want: a function key, or a key held with Cmd or Option (Ctrl
+too, but not Ctrl alone, which is how the programs in a terminal are told
+things); but not Cmd with a key HexCode or macOS uses for something else
+(such as Cmd+Space), nor Option alone with E, U, I, N or the backquote,
+which begin an accent (`dictation_key` in the file, written like
+`"cmd+l"`, `"ctrl+alt+space"` or `"f5"`; one named there that cannot be
+the key is not used, and its row in the settings says why).
+
+### Input methods, and the system's own dictation
+
+Edit → Emoji & Symbols opens the system's viewer, and what you pick there
+is typed into the focused session, in the main window and in a session's
+own window. So is what macOS's own dictation hears, if you use that (the
+microphone key, or whatever shortcut is set under Keyboard in System
+Settings). No item of the Edit menu has a key of its own in the menu:
+every key with Cmd stays the window's.
+
+Text that arrives this way is never sent for you either: a line break
+becomes a space, as a tab does, and any other control character is left
+out. The same goes for text an input method commits.
 
 What an input method is composing (an accent from a long press, Japanese,
-Chinese or Korean before you choose, and dictation's words, where it shows
-them before it is done) is shown underlined at the session's cursor, in its
-colours, and is not sent until it is committed. Too long for the row, it
-moves left and shows its end. The system's candidate window and dictation's
-microphone appear by the cursor. Composed text is shown in sessions only:
-the panels (new session, settings, prompts and the rest) and the find bar
-take what is committed, but show nothing while it is composed.
+Chinese or Korean before you choose, and the system's dictation's words,
+where it shows them before it is done) is shown underlined at the
+session's cursor, in its colours, and is not sent until it is committed.
+Too long for the row, it moves left and shows its end. The system's
+candidate window appears by the cursor. Composed text is shown in sessions
+only: the panels (new session, settings, prompts and the rest) and the
+find bar take what is committed, but show nothing while it is composed.
 
 ### Search
 
@@ -1080,11 +1321,15 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+O | With two windows, move focus to the other; and on round any sessions in windows of their own |
 | Cmd+Shift+O | Take the focused session out into a window of its own (see [A session in a window of its own](#a-session-in-a-window-of-its-own)); in that window, bring it back |
 | Cmd+P | Canned prompts |
+| Cmd+L | Dictation: tap to start and to stop, or hold it and talk (see [Dictation](#dictation)); the key can be changed in the settings |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+R | Past conversations by project, to resume one |
 | Cmd+I | The focused session's options, to restart it with others (see [Session options](#session-options)) |
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
-| Cmd+C / Cmd+V | Copy the selection / paste |
+| Cmd+C / Cmd+V | Copy the selection (with a picture open, the picture) / paste |
+| Left / Right | With a picture open: the picture named before / after it (see [Looking at pictures](#looking-at-pictures)) |
+| Return | With a picture open: open it in Preview |
+| Esc / Cmd+W | With a picture open: close it |
 | Cmd+F | Find in the terminal (see [Search](#search)) |
 | Cmd+G / Cmd+Shift+G | Go to the match before / after |
 | Cmd+E | Find the selected text |
@@ -1151,6 +1396,9 @@ the installed app has open; its window is titled "HexCode (dev)".
   "billing_guard": true,
   "notify": true,
   "remote_clipboard": true,
+  "dictation": true,
+  "dictation_language": "en-GB",
+  "dictation_key": "cmd+l",
   "snow": true,
   "lights": true,
   "dock_hat": true,
@@ -1245,7 +1493,9 @@ into a session billed per token (`billing_guard` in the file; see
 for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Remote clipboard" turns on and off whether what a session on
 another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
-file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
+file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Dictation" has a part of its own: a switch for all of it, the language it
+listens for and its key (`dictation`, `dictation_language` and
+`dictation_key` in the file; see [Dictation](#dictation)). The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
@@ -1266,9 +1516,9 @@ the snow is on, something flies across the window, over everything, and is gone 
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
 may lie on the "prompts" tag). It glows faintly, and every so often gives a little wiggle so that it is noticed (not while you type in that session).
-Click it to open it; left alone, it is gone after ten minutes. Up to three can be
+Click it to open it; left alone, it is gone after ten minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
-way only when a fourth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
+way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
 things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given

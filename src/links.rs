@@ -67,7 +67,9 @@ impl Link {
     /// Whether the text shown is something other than the target, so that
     /// the target has to be shown as well.
     pub fn masked(&self) -> bool {
-        self.file().is_none() && self.shown.trim() != self.target
+        self.file().is_none()
+            && crate::pictures::from_target(&self.target).is_none()
+            && self.shown.trim() != self.target
     }
 
     /// The file this is a link to, if it is one to a file and not to a
@@ -704,7 +706,7 @@ pub struct PathText {
 /// and digits of any script, and the punctuation file names commonly have;
 /// not spaces, quotes or brackets, which are what usually stands around a
 /// path. The colon is for the place that may follow (`:42`).
-fn path_char(c: char) -> bool {
+pub(crate) fn path_char(c: char) -> bool {
     c.is_alphanumeric() || "/._-~+@:#%$".contains(c)
 }
 
@@ -892,8 +894,8 @@ pub fn path_candidates(path: &str, home: Option<&Path>, bases: &[PathBuf]) -> Ve
 /// as a picture could have itself run that way.
 fn viewer(kind: &str) -> Option<&'static str> {
     match kind.to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "tiff" | "tif" | "bmp" | "ico"
-        | "pdf" => Some("com.apple.Preview"),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "tiff" | "tif" | "bmp"
+        | "ico" | "pdf" => Some("com.apple.Preview"),
         "mov" | "mp4" | "m4v" | "mp3" | "m4a" | "wav" | "aiff" => {
             Some("com.apple.QuickTimePlayerX")
         }

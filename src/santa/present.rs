@@ -36,11 +36,15 @@ pub use wiggle::Pose;
 /// How many flights in each one let a present go.
 const SHARE: f64 = 0.5;
 /// How many presents may be in the window at once: in the air, at rest
-/// or opening. One let go while so many are there is not taken. (On
-/// Christmas Eve, when the sleigh comes every five minutes and one flight
-/// in two lets one go, a present that lies its ten minutes seldom has
-/// more than one or two beside it.)
-pub const MOST: usize = 3;
+/// or opening. One let go while so many are there is not taken. (The
+/// flights alone do not bring so many: one in two lets a present go, and
+/// a present lies ten minutes. On the twenty-first and twenty-second of
+/// December, when the sleigh comes every twenty and fifteen minutes (see
+/// `eve`), one is gone before the next can come; on the twenty-third,
+/// when it comes every ten, one may have another beside it; and on
+/// Christmas Eve, when it comes every five, two. The rest is room to
+/// spare.)
+pub const MOST: usize = 5;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
 const LETS_GO: (f32, f32) = (0.4, 0.8);
@@ -1305,7 +1309,19 @@ mod tests {
 
     /// One let go in the middle of a flight, over the window.
     fn let_go(present: &mut Present, ground: &Ground, design: usize, at: Instant) -> bool {
-        let leaving = leaving((900.0, 640.0), design, at);
+        let_go_over(present, ground, 900.0, design, at)
+    }
+
+    /// One let go by a sleigh whose left side is so far across the window:
+    /// flights let go at one place or another over its middle half.
+    fn let_go_over(
+        present: &mut Present,
+        ground: &Ground,
+        sleigh: f32,
+        design: usize,
+        at: Instant,
+    ) -> bool {
+        let leaving = leaving((sleigh, 640.0), design, at);
         present.let_go(leaving, clock(at), ground, PIXEL, None)
     }
 
@@ -1845,34 +1861,9 @@ mod tests {
         assert!(!present.lies());
     }
 
-    #[test]
-    fn up_to_three_are_there_at_once_clear_of_each_other_and_one_out_of_sight_gives_way() {
-        let now = Instant::now();
-        let ground = one_window();
-        let mut present = Present::default();
-        assert!(!present.lies());
-        // Let go one after another, all from the same place: each is
-        // taken while fewer than three are there.
-        for (index, design) in [1, 2, 3].into_iter().enumerate() {
-            let at = now + secs(index as f64 * 0.5);
-            assert!(let_go(&mut present, &ground, design, at), "{design}");
-        }
-        assert_eq!(MOST, 3);
-        // In the air, three are as many as there may be: another flight's
-        // is not taken.
-        assert!(!let_go(&mut present, &ground, 4, now + secs(1.5)));
-        // Nor while they lie there to be seen. Each lies clear of the
-        // others and of all else, the first where it came down.
-        let later = now + secs(5.0);
-        let next = tended(&mut present, &ground, later);
-        assert!(matches!(next, Next::At(_)), "{next:?}");
-        assert!(!let_go(&mut present, &ground, 4, later));
-        let looks = present.looks(later, clock(later), &ground, Some(PIXEL), 2.0);
-        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
-        assert_eq!(designs, [1, 2, 3]);
-        let from = 900.0 + PILE.0 * PIXEL as f32;
-        let alone = comes_down(&ground, from).unwrap().1;
-        assert_eq!((looks[0].x, looks[0].y), alone);
+    /// Each of the presents drawn stands clear of the others and of all
+    /// that is to be kept clear of.
+    fn all_clear(ground: &Ground, looks: &[Look]) {
         for (index, look) in looks.iter().enumerate() {
             assert!(!look.over);
             let stands = stands_in((look.x, look.y));
@@ -1884,27 +1875,85 @@ mod tests {
                 assert!(!meet(&stands, &theirs), "{look:?} {other:?}");
             }
         }
+    }
+
+    #[test]
+    fn up_to_five_are_there_at_once_clear_of_each_other_and_one_out_of_sight_gives_way() {
+        let now = Instant::now();
+        let ground = one_window();
+        let mut present = Present::default();
+        assert!(!present.lies());
+        let designs = |present: &Present, ground: &Ground, at: Instant| -> Vec<usize> {
+            let looks = present.looks(at, clock(at), ground, Some(PIXEL), 2.0);
+            looks.iter().map(|look| look.design).collect()
+        };
+        // Let go one after another, as five flights would, three over one
+        // place and two over another: each is taken while fewer than five
+        // are there.
+        let over = [900.0, 900.0, 900.0, 1500.0, 1500.0];
+        for (index, sleigh) in over.into_iter().enumerate() {
+            let at = now + secs(index as f64 * 0.4);
+            let taken = let_go_over(&mut present, &ground, sleigh, index + 1, at);
+            assert!(taken, "{index}");
+            assert_eq!(present.each().count(), index + 1);
+        }
+        assert_eq!(MOST, 5);
+        // In the air, five are as many as there may be: another flight's
+        // is not taken, though it is let go where there is room for it
+        // (it is taken there further down, once one of the five is gone).
+        const ELSEWHERE: f32 = 400.0;
+        let another = |present: &mut Present, design: usize, at: Instant| {
+            let_go_over(present, &ground, ELSEWHERE, design, at)
+        };
+        assert!(!another(&mut present, 0, now + secs(2.0)));
+        // Nor while they lie there to be seen. Each lies clear of the
+        // others and of all else, the first where it came down: on the
+        // window's edge while there is room in reach, and then at the
+        // bottom.
+        let later = now + secs(5.0);
+        let next = tended(&mut present, &ground, later);
+        assert!(matches!(next, Next::At(_)), "{next:?}");
+        assert!(!another(&mut present, 0, later));
+        let looks = present.looks(later, clock(later), &ground, Some(PIXEL), 2.0);
+        assert_eq!(designs(&present, &ground, later), [1, 2, 3, 4, 5]);
+        let from = 900.0 + PILE.0 * PIXEL as f32;
+        let alone = comes_down(&ground, from).unwrap().1;
+        assert_eq!((looks[0].x, looks[0].y), alone);
+        let heights: Vec<f32> = looks.iter().map(|look| look.y).collect();
+        assert_eq!(heights, [TOP, TOP, BOTTOM, TOP, BOTTOM]);
+        all_clear(&ground, &looks);
         // Nor while one of them is opening; once it is gone, the next is.
         assert!(present.open(later, &looks[1], None));
-        assert!(!let_go(&mut present, &ground, 4, later));
+        assert!(!another(&mut present, 0, later));
         let again = later + secs(5.0);
         tended(&mut present, &ground, again);
-        assert_eq!(present.each().count(), 2);
-        // The third, pushed along by those before it, stays where it was.
+        assert_eq!(present.each().count(), 4);
+        // Those that came after it stay where they were.
         let stays = present.looks(again, clock(again), &ground, Some(PIXEL), 2.0);
-        assert_eq!((stays[1].design, stays[1].x), (3, looks[2].x));
-        assert!(let_go(&mut present, &ground, 4, again));
+        let stood = |look: &Look| (look.design, look.x, look.y);
+        let were: Vec<_> = looks.iter().map(stood).filter(|at| at.0 != 2).collect();
+        assert_eq!(stays.iter().map(stood).collect::<Vec<_>>(), were);
+        assert!(another(&mut present, 0, again));
         let landed = again + secs(5.0);
         tended(&mut present, &ground, landed);
+        assert_eq!(designs(&present, &ground, landed), [1, 3, 4, 5, 0]);
         let looks = present.looks(landed, clock(landed), &ground, Some(PIXEL), 2.0);
-        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
-        assert_eq!(designs, [1, 3, 4]);
-        // Each goes when its own ten minutes are up.
-        let gone = now + STAYS + secs(4.0);
-        tended(&mut present, &ground, gone);
-        let looks = present.looks(gone, clock(gone), &ground, Some(PIXEL), 2.0);
-        let designs: Vec<usize> = looks.iter().map(|look| look.design).collect();
-        assert_eq!(designs, [4]);
+        all_clear(&ground, &looks);
+        // And that is five again: none more.
+        assert!(!let_go_over(&mut present, &ground, 1200.0, 2, landed));
+        // Each goes when its own ten minutes are up. (Not seen all the
+        // way down, each has lain there since it was let go: 0.4 seconds
+        // after the one before it.)
+        for (after, left) in [
+            (0.2, vec![3, 4, 5, 0]),
+            (1.0, vec![4, 5, 0]),
+            (1.4, vec![5, 0]),
+            (4.0, vec![0]),
+        ] {
+            let gone = now + STAYS + secs(after);
+            tended(&mut present, &ground, gone);
+            assert_eq!(designs(&present, &ground, gone), left, "{after}");
+        }
         // One at rest that is out of sight does not hold the next up:
         // its window is not up (another session is shown in its place),
         // and the next flight's present is taken.
@@ -1914,10 +1963,6 @@ mod tests {
         away.sessions.push(2);
         let mut back = one_window();
         back.sessions.push(2);
-        let designs = |present: &Present, ground: &Ground, at: Instant| -> Vec<usize> {
-            let looks = present.looks(at, clock(at), ground, Some(PIXEL), 2.0);
-            looks.iter().map(|look| look.design).collect()
-        };
         assert_eq!(seen(&present, &away, now), None);
         assert!(let_go(&mut present, &away, 4, now));
         let landed = now + secs(5.0);
@@ -1930,35 +1975,57 @@ mod tests {
         assert_eq!(present.each().count(), 2);
         assert_eq!(designs(&present, &back, landed), [1]);
         assert_eq!(designs(&present, &away, landed), [4]);
-        // Nor for the next: there is room for three.
-        assert!(let_go(&mut present, &away, 5, landed));
-        let third = landed + secs(5.0);
-        tended(&mut present, &away, third);
-        assert_eq!(designs(&present, &away, third), [4, 5]);
-        assert_eq!(designs(&present, &back, third), [1]);
-        // It gives way only when its place is needed: with three there
-        // already, one more is taken while fewer than three are to be
-        // seen, and the one out of sight goes for it.
-        assert!(let_go(&mut present, &away, 2, third));
-        let fourth = third + secs(5.0);
-        tended(&mut present, &away, fourth);
-        assert_eq!(designs(&present, &away, fourth), [4, 5, 2]);
-        // (The new one came down at the bottom of the window, which is
-        // there whichever session is shown.)
-        let floor = present.looks(fourth, clock(fourth), &back, Some(PIXEL), 2.0);
-        assert_eq!(floor.len(), 1);
-        assert_eq!((floor[0].design, floor[0].y), (2, BOTTOM));
-        assert_eq!(present.each().count(), 3);
-        // And with three to be seen, none more.
-        assert!(!let_go(&mut present, &away, 3, fourth));
+        // Nor for the next three: there is room for five. (Two of them
+        // come down at the bottom of the window, which is there whichever
+        // session is shown.)
+        let mut at = landed;
+        for design in [5, 2, 3] {
+            assert!(let_go(&mut present, &away, design, at), "{design}");
+            at += secs(5.0);
+            tended(&mut present, &away, at);
+        }
+        assert_eq!(present.each().count(), MOST);
+        assert_eq!(designs(&present, &away, at), [4, 5, 2, 3]);
+        assert_eq!(designs(&present, &back, at), [1, 2, 3]);
+        let floor = present.looks(at, clock(at), &back, Some(PIXEL), 2.0);
+        assert_eq!([floor[1].y, floor[2].y], [BOTTOM, BOTTOM]);
+        // It is not thrown away for a present that has nowhere to land
+        // itself: a fifth let go over the same place, where two lie on
+        // the window's edge and two at the bottom, is not taken.
+        assert!(!let_go(&mut present, &away, 0, at));
+        assert_eq!(present.each().count(), MOST);
+        assert_eq!(designs(&present, &back, at), [1, 2, 3]);
+        // It gives way only when its place is needed: with five there
+        // already, one more that has somewhere to land is taken while
+        // fewer than five are to be seen, and the one out of sight goes
+        // for it.
+        assert!(let_go_over(&mut present, &away, 1500.0, 0, at));
+        let sixth = at + secs(5.0);
+        tended(&mut present, &away, sixth);
+        assert_eq!(designs(&present, &away, sixth), [4, 5, 2, 3, 0]);
+        assert_eq!(designs(&present, &back, sixth), [2, 3]);
+        assert_eq!(present.each().count(), MOST);
+        let looks = present.looks(sixth, clock(sixth), &away, Some(PIXEL), 2.0);
+        all_clear(&away, &looks);
+        // And with five to be seen, none more, room or no room.
+        assert!(!let_go_over(&mut present, &away, ELSEWHERE, 1, sixth));
         // Of two out of sight, the older goes and the other stays.
         present.rest(now, clock(now), 1, Home::Window(1), 0.3);
         assert!(present.rest_another(now, clock(now), (2, Home::Window(1), 0.7), &back, PIXEL));
-        assert!(let_go(&mut present, &away, 4, now));
-        assert!(let_go(&mut present, &away, 5, landed));
-        tended(&mut present, &away, third);
-        assert_eq!(designs(&present, &away, third), [4, 5]);
-        assert_eq!(designs(&present, &back, third), [2]);
+        let mut at = now;
+        for design in [4, 5, 3] {
+            assert!(let_go(&mut present, &away, design, at), "{design}");
+            at += secs(5.0);
+            tended(&mut present, &away, at);
+        }
+        assert_eq!(present.each().count(), MOST);
+        assert_eq!(designs(&present, &back, at), [1, 2, 3]);
+        assert!(let_go(&mut present, &away, 0, at));
+        at += secs(5.0);
+        tended(&mut present, &away, at);
+        assert_eq!(present.each().count(), MOST);
+        assert_eq!(designs(&present, &away, at), [4, 5, 3, 0]);
+        assert_eq!(designs(&present, &back, at), [2, 3, 0]);
         // The same where its edge has no room left for it.
         let mut full = one_window();
         full.taken.push(block((410.0, 74.0), (2560.0, 104.0)));
@@ -1977,6 +2044,237 @@ mod tests {
             seen(&present, &one_window(), now).map(|look| look.design),
             Some(1)
         );
+    }
+
+    /// A window with no session's title or tags in it: the title bar, one
+    /// session's window whose top edge runs from `edge.0` to `edge.1`,
+    /// and the bottom edge, of which only `gap.0` to `gap.1` is free (the
+    /// rest has something standing on it).
+    fn tight(edge: (f32, f32), gap: (f32, f32)) -> Ground {
+        Ground {
+            ledges: vec![
+                Ledge {
+                    home: Home::Window(1),
+                    y: 118.0,
+                    from: edge.0,
+                    to: edge.1,
+                },
+                Ledge {
+                    home: Home::Floor,
+                    y: 1600.0,
+                    from: 20.0,
+                    to: 2580.0,
+                },
+            ],
+            taken: vec![
+                block((0.0, 0.0), (2600.0, 56.0)),
+                block((edge.0 - 20.0, 118.0), (edge.1 + 20.0, 1536.0)),
+                block((0.0, 1560.0), (gap.0, 1600.0)),
+                block((gap.1, 1560.0), (2600.0, 1600.0)),
+            ],
+            lain_on: Vec::new(),
+            sessions: vec![1],
+        }
+    }
+
+    #[test]
+    fn where_room_is_tight_those_that_fit_lie_clear_and_the_rest_are_not_taken() {
+        let now = Instant::now();
+        let looks = |present: &Present, ground: &Ground, at: Instant| {
+            present.looks(at, clock(at), ground, Some(PIXEL), 2.0)
+        };
+        // Five flights let go over one and the same place. A present is
+        // tossed no further than its reach: two find room on the window's
+        // edge there and two at the bottom under it, each beside the one
+        // before; the fifth has nowhere to lie and is not taken.
+        let ground = one_window();
+        let mut present = Present::default();
+        let mut at = now;
+        let mut taken = Vec::new();
+        for design in 1..=5 {
+            taken.push(let_go(&mut present, &ground, design, at));
+            at += secs(5.0);
+            tended(&mut present, &ground, at);
+        }
+        assert_eq!(taken, [true, true, true, true, false]);
+        let lie = looks(&present, &ground, at);
+        let places: Vec<(f32, f32)> = lie.iter().map(|look| (look.x, look.y)).collect();
+        let pitch = ((WIDTH + 1) as u32 * PIXEL) as f32;
+        let first = comes_down(&ground, 900.0 + PILE.0 * PIXEL as f32)
+            .unwrap()
+            .1;
+        assert_eq!(
+            places,
+            [
+                first,
+                (first.0 + pitch, TOP),
+                (first.0, BOTTOM),
+                (first.0 + pitch, BOTTOM)
+            ]
+        );
+        all_clear(&ground, &lie);
+        // It was the room that was wanting, not the count: a flight that
+        // lets go elsewhere has its present taken, and that is five.
+        assert!(let_go_over(&mut present, &ground, 1500.0, 5, at));
+        at += secs(5.0);
+        tended(&mut present, &ground, at);
+        let lie = looks(&present, &ground, at);
+        assert_eq!(lie.len(), MOST);
+        all_clear(&ground, &lie);
+
+        // A narrow window: its top edge has room for two presents side by
+        // side and no more. Of five let go over it, two lie on it, within
+        // its ends, and the rest come down at the bottom.
+        let narrow = tight((900.0, 1200.0), (0.0, 2600.0));
+        let mut present = Present::default();
+        let mut at = now;
+        for (index, sleigh) in [700.0, 750.0, 800.0, 850.0, 900.0].into_iter().enumerate() {
+            assert!(
+                let_go_over(&mut present, &narrow, sleigh, index, at),
+                "{index}"
+            );
+            at += secs(5.0);
+            tended(&mut present, &narrow, at);
+        }
+        let lie = looks(&present, &narrow, at);
+        let heights: Vec<f32> = lie.iter().map(|look| look.y).collect();
+        assert_eq!(heights, [TOP, TOP, BOTTOM, BOTTOM, BOTTOM]);
+        let wide = (WIDTH as u32 * PIXEL) as f32;
+        for look in &lie[..2] {
+            assert!(look.x >= 900.0 && look.x + wide <= 1200.0, "{look:?}");
+        }
+        all_clear(&narrow, &lie);
+        // Where the bottom is as narrow, the third comes down on what is
+        // free of it, where its toss brings it: in the middle, which
+        // leaves no room either side. The fourth is not taken, and
+        // neither is any after it. Nothing is moved for them, nothing
+        // overlaps, and those that lie there are still there.
+        let shut = tight((900.0, 1200.0), (900.0, 1200.0));
+        let mut present = Present::default();
+        let mut at = now;
+        let mut taken = Vec::new();
+        for (index, sleigh) in [700.0, 750.0, 800.0, 850.0, 900.0, 700.0, 750.0]
+            .into_iter()
+            .enumerate()
+        {
+            taken.push(let_go_over(&mut present, &shut, sleigh, index, at));
+            at += secs(5.0);
+            tended(&mut present, &shut, at);
+            let lie = looks(&present, &shut, at);
+            assert_eq!(lie.len(), present.each().count());
+            all_clear(&shut, &lie);
+            for look in &lie {
+                assert!(look.x >= 900.0 && look.x + wide <= 1200.0, "{look:?}");
+            }
+        }
+        assert_eq!(taken, [true, true, true, false, false, false, false]);
+        let lie = looks(&present, &shut, at);
+        let heights: Vec<f32> = lie.iter().map(|look| look.y).collect();
+        assert_eq!(heights, [TOP, TOP, BOTTOM]);
+        // With no room at all, on an edge too short for one and a bottom
+        // with nothing free, none is taken: there is none.
+        let none = tight((900.0, 1000.0), (900.0, 1000.0));
+        let mut present = Present::default();
+        for sleigh in [700.0, 750.0, 800.0, 850.0, 900.0] {
+            assert!(!let_go_over(&mut present, &none, sleigh, 0, now));
+        }
+        assert!(!present.lies());
+        assert_eq!(tended(&mut present, &none, now), Next::Nothing);
+
+        // One put there by a step (`rest_another`) is held to the same:
+        // beside those there are while there is room on that edge, and
+        // not at all when there is none. The first is at the edge's left
+        // end; the second wants its middle and stands as near as is
+        // clear; for a third there is no room, and nothing changes.
+        let mut present = Present::default();
+        present.rest(now, clock(now), 0, Home::Window(1), 0.0);
+        let more = |present: &mut Present, home: Home| {
+            present.rest_another(now, clock(now), (1, home, 0.5), &shut, PIXEL)
+        };
+        assert!(more(&mut present, Home::Window(1)));
+        let before = looks(&present, &shut, now);
+        assert_eq!([before[0].x, before[1].x], [900.0, 900.0 + pitch]);
+        assert!(!more(&mut present, Home::Window(1)));
+        assert_eq!(looks(&present, &shut, now), before);
+        // At the bottom the middle of the edge is not free: the nearest
+        // place to it is the right end of what is, and the next stands
+        // beside that one. That is all there is room for.
+        assert!(more(&mut present, Home::Floor));
+        assert!(more(&mut present, Home::Floor));
+        assert!(!more(&mut present, Home::Floor));
+        let lie = looks(&present, &shut, now);
+        let places: Vec<(f32, f32)> = lie.iter().map(|look| (look.x, look.y)).collect();
+        let end = 1200.0 - wide;
+        assert_eq!(places[2..], [(end, BOTTOM), (end - pitch, BOTTOM)]);
+        all_clear(&shut, &lie);
+    }
+
+    #[test]
+    fn however_little_room_there_is_no_two_ever_meet_and_none_lies_over_anything() {
+        // A window's top edge and a free stretch of the bottom, each of
+        // every width from none to plenty, at each size of pixel the
+        // sleigh has; and more presents than may be there, let go all
+        // over them one after another.
+        let now = Instant::now();
+        let mut count = 0u64;
+        let mut chance = || {
+            count += 1;
+            super::chance(SEED, HOUR, 1000 + count) as f32
+        };
+        let mut seen = [0usize; MOST + 1];
+        for pixel in 3..=6u32 {
+            let size = pixel as f32;
+            let wide = WIDTH as f32 * size;
+            let stands = |look: &Look| {
+                block(
+                    (look.x, look.y + (HEIGHT - art::BOX_HEIGHT) as f32 * size),
+                    (look.x + wide, look.y + HEIGHT as f32 * size),
+                )
+            };
+            for width in (0..=900).step_by(30) {
+                let edge = (400.0, 400.0 + width as f32);
+                let free = (width * 7 % 930) as f32;
+                let gap = (300.0 + 3.0 * free.sqrt(), 300.0 + 3.0 * free.sqrt() + free);
+                let ground = tight(edge, gap);
+                let mut present = Present::default();
+                let mut at = now;
+                for design in 0..12 {
+                    let from = (100.0 + 1400.0 * chance(), 300.0 + 400.0 * chance());
+                    let leaving = Leaving { design, from, at };
+                    let before = present.each().count();
+                    let taken = present.let_go(leaving, clock(at), &ground, pixel, None);
+                    assert_eq!(present.each().count(), before + usize::from(taken));
+                    assert!(before < MOST || !taken);
+                    // Looked at while it is in the air, and once it lies.
+                    for after in [0.2, 5.0] {
+                        let then = at + secs(after);
+                        present.tend(then, clock(then), None, &ground, Some(pixel), 2.0);
+                    }
+                    at += secs(5.0);
+                    let looks = present.looks(at, clock(at), &ground, Some(pixel), 2.0);
+                    assert_eq!(looks.len(), present.each().count());
+                    assert!(looks.len() <= MOST);
+                    seen[looks.len()] += 1;
+                    for (index, look) in looks.iter().enumerate() {
+                        let lies = stands(look);
+                        // On its edge, within the ends of it (at the
+                        // bottom, of what is free there).
+                        let (from, to) = if lies.to.1 == 118.0 { edge } else { gap };
+                        assert!(lies.to.1 == 118.0 || lies.to.1 == 1600.0, "{look:?}");
+                        assert!(lies.from.0 >= from && lies.to.0 <= to, "{look:?}");
+                        for taken in &ground.taken {
+                            assert!(!meet(&lies, taken), "{look:?} {taken:?}");
+                        }
+                        for other in &looks[index + 1..] {
+                            assert!(!meet(&lies, &stands(other)), "{look:?} {other:?}");
+                        }
+                    }
+                }
+            }
+        }
+        // That was every case there is: no room for any, room for one or
+        // a few, and room for all five.
+        assert!(seen.iter().all(|times| *times > 0), "{seen:?}");
     }
 
     #[test]

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     config::{Change, Config, Favorite, Prompt, machine_problem},
+    dictation::{self, Chord},
     launcher::{fit_head, fit_tail},
     pet::{self, Skin},
     remote::Machine,
@@ -162,6 +163,13 @@ enum Item {
     DockHat,
     /// Whether the pet lives above the stack: on or off.
     Pet,
+    /// Whether the app's own dictation is there: on or off.
+    Dictation,
+    /// The language it listens for: the next of them, or with the arrows
+    /// the one after or before.
+    DictationLanguage,
+    /// Its key: the next key pressed is it.
+    DictationKey,
     /// One of the pet's looks, to choose it.
     Look(Skin),
     /// Whether a machine is on this Mac's Claude plan: yes or no.
@@ -253,6 +261,11 @@ pub struct Settings {
     editor: Option<theme_editor::Editor>,
     /// When that page last opened or closed (see `TURN_GUARD`).
     turned: Option<Instant>,
+    /// The key for dictation was asked to be changed: the next key
+    /// pressed is taken for it.
+    key_asked: bool,
+    /// Why there is no dictation on this Mac, if there is none.
+    lacks_dictation: Option<&'static str>,
 }
 
 /// Text on one line: a prompt may hold several.
@@ -418,7 +431,14 @@ impl Settings {
             themes: None,
             editor: None,
             turned: None,
+            key_asked: false,
+            lacks_dictation: None,
         }
+    }
+
+    /// Whether there is no dictation on this Mac, and why.
+    pub fn lacks_dictation(&mut self, why: Option<&'static str>) {
+        self.lacks_dictation = why;
     }
 
     /// The pet's looks move while the panel is open: bring them to what
@@ -460,6 +480,9 @@ impl Settings {
             Change::BillingGuard(_)
             | Change::Notify(_)
             | Change::RemoteClipboard(_)
+            | Change::Dictation(_)
+            | Change::DictationLanguage(_)
+            | Change::DictationKey(_)
             | Change::Snow(_)
             | Change::Lights(_)
             | Change::DockHat(_)
@@ -728,6 +751,9 @@ impl Settings {
     fn activate(&mut self, item: Item) -> Action {
         let asked = self.confirm.take();
         self.note = None;
+        // (Anything else chosen, the key for dictation is no longer
+        // being asked for.)
+        self.key_asked = false;
         // A form is finished or left before anything else is done.
         let in_form = matches!(item, Item::First | Item::Second | Item::Save | Item::Cancel);
         if self.form.is_some() != in_form {
@@ -808,6 +834,20 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::Pet(!self.config.pet))
             }
+            Item::Dictation => {
+                self.focus = item;
+                Action::Change(Change::Dictation(!self.config.dictation))
+            }
+            Item::DictationLanguage => {
+                self.focus = item;
+                self.next_language(true)
+            }
+            Item::DictationKey => {
+                self.focus = item;
+                self.key_asked = true;
+                self.note = None;
+                Action::None
+            }
             // The look it already has is not chosen again.
             Item::Look(skin) => {
                 self.focus = item;
@@ -886,6 +926,7 @@ impl Settings {
             Item::Pet,
         ]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
+        order.extend([Item::Dictation, Item::DictationLanguage, Item::DictationKey]);
         order.extend([Item::Snow, Item::Lights, Item::DockHat]);
         order.push(Item::EditFile);
         order
@@ -963,9 +1004,67 @@ impl Settings {
         action
     }
 
+    /// The language dictation listens for after the one it has now, or
+    /// before it: the Mac's own first, then those the system has models
+    /// for (`dictation::LANGUAGES`).
+    fn next_language(&mut self, forward: bool) -> Action {
+        let all = dictation::LANGUAGES;
+        // (Where it is in the round: the Mac's own is before the first,
+        // and one the list does not have counts as there too.)
+        let now = self.config.dictation_language.as_deref();
+        let at = now.and_then(|now| all.iter().position(|known| *known == now));
+        let count = all.len() + 1;
+        let place = at.map_or(0, |at| at + 1);
+        let next = if forward {
+            (place + 1) % count
+        } else {
+            (place + count - 1) % count
+        };
+        let language = next.checked_sub(1).map(|at| all[at].to_owned());
+        Action::Change(Change::DictationLanguage(language))
+    }
+
+    /// A key while the key for dictation is being chosen: the first one
+    /// it can have is it, Escape leaves it as it was, and one it cannot
+    /// have is said to be so.
+    fn key_chosen(&mut self, input: &KeyInput) -> Action {
+        if input.key == Key::Escape {
+            self.key_asked = false;
+            self.note = None;
+            return Action::None;
+        }
+        if input.action != KeyAction::Press || crate::session::is_modifier(input.key) {
+            return Action::None;
+        }
+        match Chord::pressed(input) {
+            Some(chord) => {
+                self.key_asked = false;
+                Action::Change(Change::DictationKey(chord.written()))
+            }
+            None => {
+                self.note = Some(
+                    "Not that key: one with Cmd or Option (not Ctrl alone) that neither the \
+                     app nor macOS uses (esc: no change)"
+                        .to_owned(),
+                );
+                Action::None
+            }
+        }
+    }
+
     fn pressed(&mut self, input: &KeyInput) -> Action {
         if self.themes.is_some() {
             return self.themes_key(input);
+        }
+        if self.key_asked {
+            return self.key_chosen(input);
+        }
+        // On the language for dictation the arrows go through them.
+        if self.form.is_none()
+            && self.focus == Item::DictationLanguage
+            && matches!(input.key, Key::ArrowRight | Key::ArrowLeft)
+        {
+            return self.next_language(input.key == Key::ArrowRight);
         }
         let ctrl = input.mods.contains(Mods::CTRL);
         let in_field = self.in_field();
@@ -1473,6 +1572,70 @@ impl Settings {
         c.row();
         self.looks(&mut c, open);
 
+        // Dictation has a part of its own: all of it on or off, and what
+        // it listens for and by which key.
+        c.row();
+        c.row();
+        let end = c.put(3, "Dictation", DIM, 0);
+        c.put(
+            end + 2,
+            "say what is to be typed into a session; the sound stays on this Mac",
+            DIM,
+            cell_flags::ITALIC,
+        );
+        // (On a Mac without it the row says so: what is chosen here is
+        // kept, and counts for nothing.)
+        let dictating = self.config.dictation && self.lacks_dictation.is_none();
+        c.row();
+        self.switch(
+            &mut c,
+            right,
+            Item::Dictation,
+            "Dictation",
+            self.lacks_dictation
+                .unwrap_or("its buttons, its key, and Start Dictation… in the Edit menu"),
+            self.config.dictation,
+            self.lacks_dictation.is_none(),
+        );
+        let language =
+            (self.config.dictation_language.clone()).unwrap_or_else(|| "the Mac's".to_owned());
+        c.row();
+        self.chosen(
+            &mut c,
+            right,
+            Item::DictationLanguage,
+            "Language",
+            "what it listens for · ← → for another",
+            &language,
+            dictating,
+        );
+        let key = if self.key_asked {
+            "press the key…".to_owned()
+        } else {
+            Chord::chosen(self.config.dictation_key.as_deref()).shown()
+        };
+        // One the file names that cannot be it is not it: the row says
+        // why it shows another.
+        let refused = self
+            .config
+            .dictation_key
+            .as_deref()
+            .filter(|_| !self.key_asked)
+            .and_then(|named| Some((named, Chord::parse(named).err()?)))
+            .map(|(named, why)| shorten(&format!("not {named:?}: {why}"), 56));
+        c.row();
+        self.chosen(
+            &mut c,
+            right,
+            Item::DictationKey,
+            "Key",
+            refused
+                .as_deref()
+                .unwrap_or("tap to start and stop, or hold it to talk"),
+            &key,
+            dictating,
+        );
+
         // The winter has a part of its own: all of it on or off, and the
         // two things in it that can be put away while the rest stays.
         c.row();
@@ -1537,6 +1700,40 @@ impl Settings {
 }
 
 impl Settings {
+    /// Something chosen from several, on the row the canvas is at: its
+    /// name, what it is, and what is chosen now. One that does not count
+    /// for now (what it belongs to is off) is shown dim, and can still be
+    /// set.
+    #[allow(clippy::too_many_arguments)]
+    fn chosen(
+        &self,
+        c: &mut Canvas,
+        right: u16,
+        item: Item,
+        name: &str,
+        about: &str,
+        value: &str,
+        counts: bool,
+    ) {
+        let open = self.form.is_none();
+        let name_color = if open && counts { FG } else { DIM };
+        c.put(4, name, name_color, cell_flags::BOLD);
+        c.put(30, about, DIM, 0);
+        let cells = text_cells(value) as u16;
+        c.put(
+            right.saturating_sub(1 + cells),
+            value,
+            if counts { ACCENT } else { DIM },
+            cell_flags::BOLD,
+        );
+        if open {
+            if let Some(bg) = self.face(item) {
+                c.band(2, right, bg);
+            }
+            c.hit(2..right, item);
+        }
+    }
+
     /// A switch on the row the canvas is at: its name, what it is, and
     /// whether it is on. One that does not count for now (what it
     /// switches is off as a whole) is shown dim, and can still be set.
@@ -2196,7 +2393,7 @@ mod tests {
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Look(Skin::Pixel));
         s.key(&press(Key::ArrowDown));
-        assert_eq!(s.focus, Item::Snow);
+        assert_eq!(s.focus, Item::Dictation);
         s.key(&press(Key::ArrowUp));
         assert_eq!(s.focus, Item::Look(Skin::Pixel));
         // Sideways is the other, and no further; Enter chooses it.
@@ -2213,7 +2410,7 @@ mod tests {
         s.focus = Item::Pet;
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
-        s.focus = Item::Snow;
+        s.focus = Item::Dictation;
         s.key(&press(Key::ArrowUp));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
         // From the one not chosen, up and down still lead on.
@@ -2227,7 +2424,7 @@ mod tests {
         s.key(&press(Key::Tab));
         assert_eq!(s.focus, Item::Look(Skin::Shepherd));
         s.key(&press(Key::Tab));
-        assert_eq!(s.focus, Item::Snow);
+        assert_eq!(s.focus, Item::Dictation);
     }
 
     /// The frame in which the pet is highest: the one, of those it is
@@ -2463,5 +2660,113 @@ mod tests {
                 assert!(cursor.x > last.x && cursor.x < COLS - 2);
             }
         }
+    }
+    #[test]
+    fn dictation_is_switched_and_its_language_and_key_chosen() {
+        let mut s = settings();
+        assert!(s.config.dictation);
+        // Its three rows are stops between the pet's looks and the winter.
+        let order = s.order();
+        let at = |item| order.iter().position(|i| *i == item).unwrap();
+        assert!(at(Item::Look(Skin::Shepherd)) < at(Item::Dictation));
+        assert_eq!(at(Item::DictationLanguage), at(Item::Dictation) + 1);
+        assert_eq!(at(Item::DictationKey), at(Item::Dictation) + 2);
+        assert_eq!(at(Item::Snow), at(Item::Dictation) + 3);
+        // The switch.
+        s.focus = Item::Dictation;
+        assert_eq!(enter(&mut s), Action::Change(Change::Dictation(false)));
+        assert!(!s.config.dictation);
+        assert_eq!(enter(&mut s), Action::Change(Change::Dictation(true)));
+        // The language: the Mac's own first, then the list, round both
+        // ways; Enter and a click go on as the right arrow does.
+        s.focus = Item::DictationLanguage;
+        let first = dictation::LANGUAGES[0].to_owned();
+        let last = dictation::LANGUAGES[dictation::LANGUAGES.len() - 1].to_owned();
+        let language = |s: &mut Settings, key| {
+            let action = s.key(&press(key));
+            made(s, action);
+            s.config.dictation_language.clone()
+        };
+        assert_eq!(language(&mut s, Key::ArrowRight), Some(first.clone()));
+        assert_eq!(language(&mut s, Key::ArrowLeft), None);
+        assert_eq!(language(&mut s, Key::ArrowLeft), Some(last));
+        assert_eq!(language(&mut s, Key::ArrowRight), None);
+        assert_eq!(language(&mut s, Key::Enter), Some(first));
+        // One the list does not have counts as the Mac's own in the round.
+        s.config.dictation_language = Some("tlh-QO".to_owned());
+        assert_eq!(
+            s.next_language(true),
+            Action::Change(Change::DictationLanguage(Some(
+                dictation::LANGUAGES[0].to_owned()
+            )))
+        );
+        assert_eq!(s.focus, Item::DictationLanguage);
+        // The row says what is chosen.
+        let (_, row) = where_is(&mut s, Item::DictationLanguage);
+        let text = text_of(&s.frame());
+        let line = text.lines().nth(usize::from(row)).unwrap();
+        assert!(
+            line.contains("Language") && line.trim_end().ends_with("tlh-QO"),
+            "{line:?}"
+        );
+    }
+
+    #[test]
+    fn the_key_for_dictation_is_the_next_key_pressed_that_it_can_have() {
+        let mut s = settings();
+        let chord = |key, mods| KeyInput { mods, ..press(key) };
+        s.focus = Item::DictationKey;
+        assert_eq!(enter(&mut s), Action::None);
+        assert!(s.key_asked);
+        let (_, row) = where_is(&mut s, Item::DictationKey);
+        let line = |s: &mut Settings| {
+            let text = text_of(&s.frame());
+            text.lines().nth(usize::from(row)).unwrap().to_owned()
+        };
+        assert!(line(&mut s).trim_end().ends_with("press the key…"));
+        // A modifier going down by itself is not it yet; a key the app
+        // has for something else, or one that would type, is refused and
+        // said to be.
+        assert_eq!(s.key(&chord(Key::MetaLeft, Mods::SUPER)), Action::None);
+        assert!(s.key_asked && s.note.is_none());
+        assert_eq!(s.key(&chord(Key::P, Mods::SUPER)), Action::None);
+        assert!(s.key_asked && s.note.is_some());
+        assert_eq!(s.key(&press(Key::U)), Action::None);
+        assert!(s.key_asked);
+        // The arrows do not move the focus meanwhile.
+        assert_eq!(s.key(&press(Key::ArrowDown)), Action::None);
+        assert_eq!(s.focus, Item::DictationKey);
+        // One it can have is it.
+        let action = s.key(&chord(Key::U, Mods::SUPER));
+        assert_eq!(
+            action,
+            Action::Change(Change::DictationKey("cmd+u".to_owned()))
+        );
+        made(&mut s, action);
+        assert!(!s.key_asked);
+        assert_eq!(s.config.dictation_key.as_deref(), Some("cmd+u"));
+        assert!(line(&mut s).trim_end().ends_with("⌘U"));
+        // Asked again and left with Escape: as it was, and the panel
+        // stays open.
+        assert_eq!(enter(&mut s), Action::None);
+        assert_eq!(s.key(&press(Key::Escape)), Action::None);
+        assert!(!s.key_asked);
+        assert_eq!(s.config.dictation_key.as_deref(), Some("cmd+u"));
+        // One in the file that it cannot have: the row shows the key it
+        // has instead, and why.
+        s.config.dictation_key = Some("cmd+space".to_owned());
+        let row = line(&mut s);
+        assert!(row.contains("macOS"), "{row:?}");
+        assert!(row.trim_end().ends_with("⌘L"), "{row:?}");
+        // On a Mac without dictation the switch's row says so.
+        s.lacks_dictation(Some(dictation::NEEDS));
+        assert!(text_of(&s.frame()).contains(dictation::NEEDS));
+        s.lacks_dictation(None);
+        assert!(!text_of(&s.frame()).contains(dictation::NEEDS));
+        // Asked, and something else clicked: no longer asked.
+        assert_eq!(enter(&mut s), Action::None);
+        assert!(s.key_asked);
+        s.activate(Item::Dictation);
+        assert!(!s.key_asked);
     }
 }

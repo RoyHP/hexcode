@@ -6,6 +6,8 @@
 //! connection drops it reconnects and resumes from the exact byte it had
 //! reached, so the terminal on screen never loses or repeats anything.
 
+pub mod fetch;
+
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
@@ -37,6 +39,57 @@ pub struct Machine {
     pub name: String,
     /// What to give `ssh`: a host alias or `user@host`.
     pub host: String,
+}
+
+impl Machine {
+    /// Whether two machines are reached at the same place, whatever each
+    /// is called: what `ssh` is given for them is the same (`same_host`).
+    pub fn same_place(&self, other: &Machine) -> bool {
+        same_host(&self.host, &other.host)
+    }
+
+    /// Where this machine is among those `listed`, as a session's machine
+    /// is looked for among the saved ones. A session may have been opened
+    /// before its machine was renamed, or given another address, and it
+    /// belongs to that machine still: the entry that is the same; failing
+    /// that the one reached at the same place, whatever it is called
+    /// now; failing that the one of the same name, if only one is (of
+    /// two there is no saying which).
+    pub fn listed_at(&self, listed: &[Machine]) -> Option<usize> {
+        let named = |m: &Machine| m.name == self.name;
+        listed
+            .iter()
+            .position(|m| m == self)
+            .or_else(|| listed.iter().position(|m| m.same_place(self) && named(m)))
+            .or_else(|| listed.iter().position(|m| m.same_place(self)))
+            .or_else(|| {
+                let at = listed.iter().position(named)?;
+                (!listed[at + 1..].iter().any(named)).then_some(at)
+            })
+    }
+}
+
+/// Whether two hosts, as `ssh` is given them, are the same place. The
+/// case of a host's letters is no matter; that of the user's name before
+/// it (`user@host`) is, and one with a user is not one without.
+pub fn same_host(one: &str, other: &str) -> bool {
+    let parts = |host: &str| -> (Option<String>, String) {
+        match host.rsplit_once('@') {
+            Some((user, host)) => (Some(user.to_owned()), host.to_ascii_lowercase()),
+            None => (None, host.to_ascii_lowercase()),
+        }
+    };
+    parts(one) == parts(other)
+}
+
+/// Whether two sessions (or conversations) are on the same machine, none
+/// being this one.
+pub fn same_machine(one: Option<&Machine>, other: Option<&Machine>) -> bool {
+    match (one, other) {
+        (None, None) => true,
+        (Some(one), Some(other)) => one.same_place(other),
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +226,8 @@ enum Message {
     /// that the session has ended.
     Stop,
     Close,
+    /// A picture on the session's machine is asked for (see `fetch`).
+    Picture(fetch::Ask),
     Frame(u64, Frame),
     /// The connection with this number ended.
     Ended(u64),
@@ -1401,6 +1456,7 @@ impl RemoteLink {
                 started: false,
                 joined: None,
                 ended: false,
+                fetches: fetch::Fetches::default(),
             }
             .run(&inbox);
             // Whatever was to be done about the session has been done (or
@@ -1531,6 +1587,28 @@ impl RemoteLink {
         let _ = self.messages.send(Message::Resize(size));
     }
 
+    /// Fetch a picture from the session's machine, over the connection
+    /// the session has. Whoever asks is told how it went, whatever
+    /// happens (see `fetch::Reply`): at once, while there is no
+    /// connection to ask over.
+    pub fn picture(&self, ask: fetch::Ask) {
+        // (A session that is over has nothing to be asked by: that is
+        // not a connection lost.)
+        if self.shared.eof.load(Ordering::SeqCst) {
+            ask.reply
+                .end(fetch::News::Not(crate::pictures::Refusal::Ended));
+            return;
+        }
+        if self.state() != LinkState::Connected {
+            ask.reply
+                .end(fetch::News::Not(crate::pictures::Refusal::Offline));
+            return;
+        }
+        // (A link whose worker has gone drops the request, and with it
+        // says that the picture was lost.)
+        let _ = self.messages.send(Message::Picture(ask));
+    }
+
     pub fn is_eof(&self) -> bool {
         self.shared.eof.load(Ordering::SeqCst) && self.shared.pending.load(Ordering::SeqCst) == 0
     }
@@ -1616,6 +1694,8 @@ struct Worker {
     spawn: bool,
     /// The remote session is known to be over.
     ended: bool,
+    /// Pictures being fetched from the session's machine.
+    fetches: fetch::Fetches,
 }
 
 /// What the session is given of an event from the agent, with its age: the
@@ -1797,6 +1877,11 @@ impl Worker {
                         return self.close();
                     }
                     Ok(Message::Resize(size)) => self.spec.size = size,
+                    // (No picture is fetched over a connection there is
+                    // not: whoever asked is told so at once.)
+                    Ok(Message::Picture(ask)) => {
+                        self.fetches.ask(ask, fetch::Line::Down, Instant::now());
+                    }
                     // (A request to end the session is said on the next
                     // connection: it is kept where that will find it.)
                     Ok(_) => {}
@@ -1923,6 +2008,9 @@ impl Worker {
         // and whether it is one that sees a program out when asked.
         let mut asked: Option<Instant> = None;
         let mut sees_out = false;
+        // Whether the agent at the other end of this connection has said
+        // that pictures can be asked of it (see `Frame::Can`).
+        let mut pictures = false;
         let mut outcome = Outcome::Lost;
         // Whether ssh was found to have gone with nothing said of it.
         let mut gone = false;
@@ -1932,6 +2020,11 @@ impl Worker {
             // it is asked again over another connection.
             if unheard(asked, Instant::now()) {
                 break;
+            }
+            // A picture nothing has been heard of for too long is given
+            // up, and one that waited for it is asked for.
+            for frame in self.fetches.overdue(Instant::now()) {
+                let _ = outgoing.send(frame);
             }
             // No answer in a reasonable time is a failed connection, not
             // something to wait on for ever.
@@ -1986,6 +2079,18 @@ impl Worker {
                     self.spec.size = size;
                     let _ = outgoing.send(Frame::Resize(size));
                 }
+                // Only of an agent that has said it can be asked: one
+                // from before would say nothing, and nothing is sent it.
+                Message::Picture(ask) => {
+                    let line = match (welcomed, pictures) {
+                        (false, _) => fetch::Line::Down,
+                        (true, false) => fetch::Line::Old,
+                        (true, true) => fetch::Line::Ready,
+                    };
+                    if let Some(frame) = self.fetches.ask(ask, line, Instant::now()) {
+                        let _ = outgoing.send(frame);
+                    }
+                }
                 // The agent ends the session and says that it is over,
                 // or (an older one) hangs up at once, and what came of it
                 // is found on the next connection. Before the agent has
@@ -1999,6 +2104,12 @@ impl Worker {
                 Message::Frame(from, _) | Message::Ended(from) if from != connection => {}
                 Message::Ended(_) => break,
                 Message::Frame(_, frame) => match frame {
+                    Frame::Can(can) => pictures = can.pictures,
+                    Frame::Picture(piece) => {
+                        for frame in self.fetches.piece(piece, Instant::now()) {
+                            let _ = outgoing.send(frame);
+                        }
+                    }
                     Frame::Welcome(welcome) => {
                         if !self.started {
                             self.shared.fresh.store(welcome.fresh, Ordering::SeqCst);
@@ -2101,6 +2212,9 @@ impl Worker {
             }
         }
 
+        // Whatever picture was on its way over this connection is not
+        // coming: whoever asked is told now.
+        self.fetches.lose(&crate::pictures::Refusal::Lost);
         // Hang up our side and give ssh a moment to finish on its own: its
         // exit status says why the connection ended, and a request to end
         // the session needs time to cross before the connection goes.
@@ -2160,6 +2274,73 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_is_found_among_those_listed_by_where_it_is_then_by_its_name() {
+        let m = |name: &str, host: &str| Machine {
+            name: name.to_owned(),
+            host: host.to_owned(),
+        };
+        let listed = [m("mini", "me@mini.local"), m("studio", "studio")];
+        // As it is listed.
+        assert_eq!(m("studio", "studio").listed_at(&listed), Some(1));
+        // Renamed since: where it is reached is the same.
+        assert_eq!(m("old-mini", "me@mini.local").listed_at(&listed), Some(0));
+        // The case of the letters of where it is reached is no matter,
+        // nor that of its name, the place being the same.
+        assert_eq!(m("old", "me@Mini.Local").listed_at(&listed), Some(0));
+        assert_eq!(m("STUDIO", "Studio").listed_at(&listed), Some(1));
+        assert!(m("a", "Studio").same_place(&m("b", "sTUDIO")));
+        assert!(!m("a", "studio").same_place(&m("a", "studio2")));
+        // Pointed somewhere else since: it has the same name.
+        assert_eq!(m("studio", "10.0.0.9").listed_at(&listed), Some(1));
+        // (A name is that name as it is written.)
+        assert_eq!(m("Studio", "10.0.0.9").listed_at(&listed), None);
+        // The same entry comes before one that is only at the same
+        // place, and that before one that only has the name.
+        let two = [m("mini", "studio"), m("mini-b", "mini"), m("mini", "mini")];
+        assert_eq!(m("mini", "mini").listed_at(&two), Some(2));
+        assert_eq!(m("other", "mini").listed_at(&two), Some(1));
+        // Of two at that place the one of the same name, if the place
+        // was only written in other letters.
+        let shared = [m("mini", "mini"), m("mini-b", "mini")];
+        assert_eq!(m("mini-b", "MINI").listed_at(&shared), Some(1));
+        assert_eq!(m("mini-c", "MINI").listed_at(&shared), Some(0));
+        // Of two that only have the name, neither.
+        assert_eq!(m("mini", "elsewhere").listed_at(&two), None);
+        assert_eq!(m("mini-b", "elsewhere").listed_at(&two), Some(1));
+        // Not listed at all.
+        assert_eq!(m("attic", "attic").listed_at(&listed), None);
+        assert_eq!(m("attic", "attic").listed_at(&[]), None);
+    }
+
+    #[test]
+    fn a_place_is_the_same_in_any_letters_but_for_the_users_name() {
+        for (one, other, same) in [
+            ("mini", "MINI", true),
+            ("mini.local", "Mini.Local", true),
+            ("me@mini", "me@MINI", true),
+            ("me@mini", "Me@mini", false),
+            ("me@mini", "you@mini", false),
+            ("me@mini", "mini", false),
+            ("mini", "mini2", false),
+            // (What follows the last `@` is the host.)
+            ("me@work@mini", "me@work@Mini", true),
+            ("me@work@mini", "me@Work@mini", false),
+        ] {
+            assert_eq!(same_host(one, other), same, "{one} and {other}");
+            assert_eq!(same_host(other, one), same, "{other} and {one}");
+        }
+        let m = |name: &str, host: &str| Machine {
+            name: name.to_owned(),
+            host: host.to_owned(),
+        };
+        let (mini, renamed) = (m("mini", "me@mini"), m("macmini", "me@Mini"));
+        assert!(same_machine(None, None));
+        assert!(same_machine(Some(&mini), Some(&renamed)));
+        assert!(!same_machine(Some(&mini), None) && !same_machine(None, Some(&mini)));
+        assert!(!same_machine(Some(&mini), Some(&m("mini", "Me@mini"))));
+    }
 
     const OURS: &str = "aaaaaaaabbbbbbbb";
 

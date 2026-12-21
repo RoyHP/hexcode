@@ -10,12 +10,14 @@ use std::{
 };
 
 use anyhow::Result;
+use dictating::Piece;
 use glam::{Vec2, Vec3};
 
 mod achievements;
 mod adopt;
 mod badge;
 mod composing;
+mod dictating;
 mod drift;
 mod eve;
 mod popout;
@@ -26,7 +28,10 @@ mod strand;
 mod themes;
 mod turns;
 mod unwrapping;
+mod viewer;
 mod visits;
+
+pub use viewer::PictureCopy;
 
 use crate::{
     billing::{self, Billed, Guard, Leave, Ledger, Sent},
@@ -45,7 +50,7 @@ use crate::{
     picker::{self, Picker},
     protocol::{self, RemoteSpec},
     pty::{SpawnSpec, Waker},
-    remote::{self, LinkState, Machine, RemoteLink},
+    remote::{self, LinkState, Machine, RemoteLink, same_machine},
     santa,
     search::{self, Needle},
     session::{
@@ -83,6 +88,9 @@ const KEYS_QUIET: Duration = Duration::from_millis(400);
 const KEYS_QUIET_MOST: Duration = Duration::from_millis(1500);
 /// Typing this recently means something may be half written.
 const TYPED_LATELY: Duration = Duration::from_secs(30);
+/// How long quitting waits for what was dictated last to be on its way to
+/// a session on another machine.
+const PARTING: Duration = Duration::from_millis(150);
 /// Clicks on the stack are ignored for this long after one swapped the
 /// active session, while the stack rearranges.
 const SWAP_GUARD: Duration = Duration::from_millis(400);
@@ -264,6 +272,10 @@ pub struct Options {
     /// Whether the sleigh flies by the clock, as it does in the app. Not
     /// offscreen: it would cross pictures taken of something else.
     pub sleigh_by_clock: bool,
+    /// Whether dictation listens with the microphone, as it does in the
+    /// app. Not offscreen: nothing there ever opens one (see
+    /// `dictating`).
+    pub microphone: bool,
 }
 
 impl Options {
@@ -287,6 +299,7 @@ impl Options {
     pub fn offscreen(self) -> Self {
         Self {
             sleigh_by_clock: false,
+            microphone: false,
             ..self
         }
     }
@@ -311,6 +324,7 @@ impl Default for Options {
             updates: false,
             pet_seed: None,
             sleigh_by_clock: true,
+            microphone: true,
             config: Config::default(),
             config_path: None,
             ssh: PathBuf::from("ssh"),
@@ -696,12 +710,12 @@ impl Slot {
     /// Why the session has the sign of no connection on its pictures, if
     /// it has.
     fn unlinked(&self) -> Option<Unlinked> {
-        // (One that has ended has no connection to miss.)
-        let (state, problem) = self
-            .session
-            .link()
-            .filter(|_| !self.exited && self.restart.is_none())?;
-        Unlinked::of(state, problem.is_some())
+        let link = self.session.link();
+        Unlinked::on(
+            link.map(|(state, problem)| (state, problem.is_some())),
+            self.exited,
+            self.restart.is_some(),
+        )
     }
 
     /// What is said under that sign on the session's window.
@@ -1198,6 +1212,15 @@ impl Unlinked {
             (LinkState::Connecting, true) => Some(Self::Unreached),
             (LinkState::Connecting, false) | (LinkState::Connected, _) => None,
         }
+    }
+
+    /// The same of a session: `link` is its connection, if it has one,
+    /// and whether there is a known problem with it. One that has `ended`
+    /// has no connection to miss, and one that is being started again
+    /// was ended on purpose.
+    fn on(link: Option<(LinkState, bool)>, ended: bool, restarting: bool) -> Option<Self> {
+        let (state, problem) = link.filter(|_| !ended && !restarting)?;
+        Self::of(state, problem)
     }
 
     /// What is said under the sign on a window: what is happening, and
@@ -1858,12 +1881,27 @@ const VERSION_TAG: usize = 5;
 /// The tags above the window in the order they are laid out, leftwards
 /// from the corner: the version outermost (unless it is in the title bar),
 /// an update beside it, then the everyday ones.
-const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 1, 2, 3, SETTINGS_TAG, OPTIONS_TAG];
+const TAG_ORDER: [usize; 8] = [
+    VERSION_TAG,
+    UPDATE_TAG,
+    1,
+    2,
+    3,
+    SETTINGS_TAG,
+    OPTIONS_TAG,
+    MIC_TAG,
+];
 /// The tag that opens the settings: the innermost of the everyday ones.
 const SETTINGS_TAG: usize = 6;
-/// The tag that opens the focused session's options, nearest its label.
-/// It is there only for a Claude session.
+/// The tag that opens the focused session's options. It is there only
+/// for a Claude session.
 const OPTIONS_TAG: usize = 7;
+/// The tag that starts and stops dictation (see `dictating`): under the
+/// focused window, after the one for the prompts.
+const DICTATE_TAG: usize = 8;
+/// And the small one for the same on the focused window's title line,
+/// nearest its label.
+const MIC_TAG: usize = 9;
 const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -1892,13 +1930,26 @@ impl ProjectKey {
     }
 }
 
+/// The project a session on another machine belongs to, going by the
+/// folder it was started in, as it was typed: a folder with no place of
+/// its own to start from is in the home folder there, which is where the
+/// session is started, and is written as the session will report it.
+fn remote_project(dir: &str) -> String {
+    let dir = dir.trim_end_matches('/');
+    let dir = dir.strip_prefix("./").unwrap_or(dir);
+    let whole = match dir {
+        "" => "/".to_owned(),
+        "." => "~".to_owned(),
+        _ if dir.starts_with('/') || dir == "~" || dir.starts_with("~/") => dir.to_owned(),
+        _ => format!("~/{dir}"),
+    };
+    history::project_of(&whole).to_owned()
+}
+
 /// The project a session belongs to, going by how it was started.
 fn launch_project(launch: &Launch) -> String {
     match launch {
-        Launch::Remote { dir, .. } => {
-            let dir = dir.trim_end_matches('/');
-            history::project_of(if dir.is_empty() { "/" } else { dir }).to_owned()
-        }
+        Launch::Remote { dir, .. } => remote_project(dir),
         other => {
             let dir = other
                 .cwd()
@@ -1948,8 +1999,8 @@ struct Heading {
     /// A project's star; a machine's rule.
     star: TileGpu,
     add: TileGpu,
-    /// A machine's sessions, whose connections its chip tells of, and how
-    /// its line is laid out, as last drawn.
+    /// The sessions under it (a machine's chip tells of their
+    /// connections), and how a machine's line is laid out, as last drawn.
     sessions: Vec<SessionId>,
     line: Option<sections::Line>,
     /// Where it is, on its way to where it belongs.
@@ -2243,7 +2294,7 @@ pub struct Workspace {
     adopting: adopt::Adopting,
     /// The clickable tags about the active window: the layout and the
     /// panels above it, the prompts under it.
-    tags: [Option<Label>; 8],
+    tags: [Option<Label>; 10],
     /// How much of each machine's subscription is used, as its sessions
     /// report it, and the readout of it at the top right.
     usage: Usage,
@@ -2263,6 +2314,9 @@ pub struct Workspace {
     /// turn out to be clicks or drags, and the session one was made in.
     clicks: links::Clicks,
     held_in: Option<SessionId>,
+    /// Pictures looked at inside the app: the viewer over a window, and
+    /// the preview by a path the pointer rests on (see `viewer`).
+    viewer: viewer::Viewer,
     /// When the window last came to the front.
     focused_at: Option<Instant>,
     /// Links that were clicked, for the host to open.
@@ -2323,6 +2377,8 @@ pub struct Workspace {
     /// in now (see `composing`).
     composition: Option<composing::Composition>,
     composing_shown: Option<SessionId>,
+    /// The app's own dictation (see `dictating`).
+    dictation: dictating::Dictation,
 }
 
 /// A list of projects or conversations, read for the browser.
@@ -3418,6 +3474,7 @@ impl Workspace {
         let new_button = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
         let pops = popout::Pops::new(&scene, &gpu);
+        let viewer = viewer::Viewer::new(waker.clone());
         let scroll = StackScroll {
             offset: 0.0,
             followed: None,
@@ -3523,6 +3580,7 @@ impl Workspace {
             title_double_click: false,
             clicks: links::Clicks::default(),
             held_in: None,
+            viewer,
             focused_at: None,
             links_out: Vec::new(),
             files_out: Vec::new(),
@@ -3550,6 +3608,7 @@ impl Workspace {
             pops,
             composition: None,
             composing_shown: None,
+            dictation: dictating::Dictation::new(),
         })
     }
 
@@ -4281,6 +4340,8 @@ impl Workspace {
         let mut exited = Vec::new();
         let mut retry = Vec::new();
         let mut ended = false;
+        // What the dictation helper has said, if a dictation is on.
+        changed |= self.pump_dictation();
         self.share_plan();
         // What a session scrolled out of the stack prints is not drawn, so
         // it is no reason to draw; what it reports about itself is.
@@ -4450,6 +4511,8 @@ impl Workspace {
                 });
             match started {
                 Ok(new) => {
+                    // What was dictated and not typed is for it still.
+                    self.dictation_follow(id, new);
                     if let Some(slot) = self.slot_mut(new) {
                         slot.claude_session = kept.0;
                         slot.resumable = kept.1;
@@ -4565,6 +4628,8 @@ impl Workspace {
         if more {
             (self.waker)();
         }
+        // A picture that was asked for has come, or is not coming.
+        changed |= self.viewer_pump();
         self.save_state(false);
         // (What a session reported may be for its own window to say.)
         if changed {
@@ -4654,6 +4719,7 @@ impl Workspace {
         self.launcher_gpu = None;
         self.tags = Default::default();
         self.readout.label = None;
+        self.dictation.forget_picture();
         if let Some(find) = &mut self.find {
             find.bar = None;
             find.marks = None;
@@ -4681,7 +4747,16 @@ impl Workspace {
         // The entry being dragged takes its project with it: its place
         // decides where the project goes, not the place of the first one.
         let lead = self.drag.filter(|d| d.moved).map(|d| d.id);
-        self.listed.clone_from(&self.options.config.machines);
+        // The machines may be listed otherwise since, whatever it is that
+        // has the stack put in order now: sessions on one that has
+        // another name there are called by it, before what it was called
+        // is forgotten. What order the stack is in is remembered, and it
+        // may be another now.
+        self.follow_listed();
+        if self.listed != self.options.config.machines {
+            self.listed.clone_from(&self.options.config.machines);
+            self.state_dirty |= !self.slots.is_empty();
+        }
         let entries: Vec<(SessionId, ProjectKey)> = self
             .stack
             .iter()
@@ -4694,59 +4769,48 @@ impl Workspace {
             .collect();
         // Two projects of the same name on one machine are told apart by
         // the folders they are in.
-        let name = |group: &sections::Group| {
+        let name = |key: &ProjectKey| {
             let same = |depth: usize| {
                 groups
                     .iter()
                     .filter(|other| {
-                        other.section == group.section
-                            && other.key.name(depth) == group.key.name(depth)
+                        other.key.machine == key.machine && other.key.name(depth) == key.name(depth)
                     })
                     .count()
             };
             let depth = (1..4).find(|&depth| same(depth) == 1).unwrap_or(4);
-            group.key.name(depth)
+            key.name(depth)
         };
         // The headings, top first: one for each project, and before the
         // first project of another machine that machine's own, which is a
-        // line with no previews under it.
-        let mut lines: Vec<(HeadingKey, HeadingText, Vec<SessionId>)> = Vec::new();
-        let mut sizes: Vec<usize> = Vec::new();
-        self.placed.clear();
-        for (index, group) in groups.iter().enumerate() {
-            let starts = index == 0 || groups[index - 1].section != group.section;
-            // The topmost heading that is this project's own: the one
-            // that comes next, whichever it is.
-            let heading = lines.len();
-            if starts && let Some(machine) = sections::machine_of(group, &self.listed) {
-                let sessions: Vec<SessionId> = groups
-                    .iter()
-                    .filter(|other| other.section == group.section)
-                    .flat_map(|other| other.members.iter().copied())
-                    .collect();
-                let text = HeadingText::Machine {
-                    name: machine.name.clone(),
-                    sessions: sessions.len(),
-                    down: self.any_offline(&sessions),
-                    // (Decided when it is drawn, by the room there is.)
-                    words: false,
-                };
-                lines.push((HeadingKey::Machine(machine), text, sessions));
-                sizes.push(0);
+        // line with no previews under it. The machines' lines say how
+        // many sessions they have alike: in words, when every one of
+        // them has the room.
+        let (rows, placed) = sections::rows(&groups);
+        self.placed = placed;
+        let cols = self.machine_cols();
+        let roomy = rows.iter().all(|row| match &row.key {
+            HeadingKey::Project(_) => true,
+            HeadingKey::Machine(machine) => {
+                sections::has_words(&machine.name, row.sessions.len(), cols)
             }
-            self.placed
-                .extend((0..group.members.len()).map(|member| Placed {
-                    section: group.section,
-                    heading,
-                    first: member == 0,
-                }));
-            lines.push((
-                HeadingKey::Project(group.key.clone()),
-                HeadingText::Project(name(group)),
-                Vec::new(),
-            ));
-            sizes.push(group.members.len());
-        }
+        });
+        let sizes: Vec<usize> = rows.iter().map(|row| row.previews).collect();
+        let lines: Vec<(HeadingKey, HeadingText, Vec<SessionId>)> = rows
+            .into_iter()
+            .map(|row| {
+                let text = match &row.key {
+                    HeadingKey::Project(key) => HeadingText::Project(name(key)),
+                    HeadingKey::Machine(machine) => HeadingText::Machine {
+                        name: machine.name.clone(),
+                        sessions: row.sessions.len(),
+                        down: self.any_down(&row.sessions),
+                        words: roomy,
+                    },
+                };
+                (row.key, text, row.sessions)
+            })
+            .collect();
         self.rows = self.layout.stack_rows(&sizes);
         self.layout.stack_scale = self.rows.scale;
         // (Two to a row, both of the first two are in the first row.)
@@ -4808,11 +4872,67 @@ impl Workspace {
         }
     }
 
-    /// Whether the connection of any of these sessions is down.
-    fn any_offline(&self, sessions: &[SessionId]) -> bool {
-        sessions
-            .iter()
-            .any(|&id| self.slot(id).is_some_and(Slot::offline))
+    /// Whether the connection of any of these sessions is down (see
+    /// `sections::is_down`).
+    fn any_down(&self, sessions: &[SessionId]) -> bool {
+        sections::is_down(sessions.iter().map(|&id| self.slot(id)?.unlinked()))
+    }
+
+    /// How many cells a machine's line has: it has no star before it,
+    /// and the whole width of the column.
+    fn machine_cols(&self) -> usize {
+        let cell = self.term.cell_metrics().width as f32 * self.layout.heading_scale;
+        (self.layout.preview_w / cell.max(1.0))
+            .floor()
+            .clamp(4.0, 200.0) as usize
+    }
+
+    /// The project a session is grouped under in the stack: its own, on
+    /// its machine as that is listed now (see `sections::settled`).
+    fn project_of(&self, slot: &Slot) -> ProjectKey {
+        sections::settled(slot.project_key(), &self.listed)
+    }
+
+    /// The first and the last place in the stack of the section an
+    /// entry is in: the places it can be dragged to.
+    fn section_span(&self, id: SessionId) -> Option<(usize, usize)> {
+        let at = self.stack.iter().position(|&entry| entry == id)?;
+        let sections: Vec<usize> = self.placed.iter().map(|placed| placed.section).collect();
+        sections::span(&sections, *sections.get(at)?)
+    }
+
+    /// Sessions opened on a machine before it was given another name in
+    /// the settings are called by the name it has now, wherever the
+    /// name was changed: in the settings panel, or in the file. So is
+    /// what a session that is being started again is to come back as.
+    fn follow_listed(&mut self) {
+        let (was, listed) = (&self.listed, &self.options.config.machines);
+        let mut hosts: Vec<String> = Vec::new();
+        for slot in &mut self.slots {
+            let to_come = slot
+                .restart
+                .as_mut()
+                .map(|restart| &mut restart.saved.launch);
+            for launch in std::iter::once(&mut slot.launch).chain(to_come) {
+                if let Launch::Remote { machine, .. } = launch
+                    && let Some(name) = sections::called_now(machine, was, listed)
+                {
+                    machine.name = name.to_owned();
+                    hosts.push(machine.host.clone());
+                }
+            }
+        }
+        if hosts.is_empty() {
+            return;
+        }
+        // (Its figures are heard again under the new name.)
+        for host in &hosts {
+            self.usage.forget(host);
+        }
+        for slot in &mut self.slots {
+            slot.reported = false;
+        }
+        self.state_dirty = true;
     }
 
     /// Where a stack entry's preview rests in the window, with the stack
@@ -4935,29 +5055,49 @@ impl Workspace {
         }
     }
 
-    /// Where the entry being dragged is held: with the pointer, within the
-    /// stack and what can be seen of it.
+    /// How far the stack may be scrolled while an entry is dragged: to
+    /// where the first place of its section is in full view, its headings
+    /// with it, and to where the last is.
+    fn drag_scroll_bounds(&self, id: SessionId) -> Option<(f32, f32)> {
+        let (first, last) = self.section_span(id)?;
+        let (top, _) = self.entry_span(first)?;
+        let (_, bottom) = self.entry_span(last)?;
+        let margin = (REVEAL_MARGIN * self.scale).round();
+        Some(sections::scroll_bounds(top, bottom, self.rows.view, margin))
+    }
+
+    /// Where the entry being dragged is held: with the pointer, within
+    /// its section of the stack and what can be seen of it.
     fn held_at(&self, drag: StackDrag) -> Vec2 {
         let at = self.mouse - drag.grab;
         let entries = &self.rows.entries;
-        let Some((&first, &last)) = entries.first().zip(entries.last()) else {
+        // (No further up or down than its own section goes: it is not
+        // held over another machine's line or previews, where it cannot
+        // be put, unless its section is out of sight altogether. At the
+        // ends of the whole stack it goes half a preview past the last
+        // place, as it always did.)
+        let Some(ends) = entries.len().checked_sub(1) else {
+            return at;
+        };
+        let (from, to) = self.section_span(drag.id).unwrap_or((0, ends));
+        let (Some(&first), Some(&last)) = (entries.get(from), entries.get(to)) else {
             return at;
         };
         let scrolled = self.scroll.offset;
-        let reach = self.layout.preview_h() / 2.0;
-        let (mut top, mut bottom) = (first.1 - scrolled - reach, last.1 - scrolled + reach);
-        if let Some((from, to)) = self.stack_clip() {
-            // (Its label too: that is not cut off at the edge as the
-            // others are, and must not lie over the button.)
-            let label = self.layout.label_gap + self.layout.stack_label_h;
-            top = top.max(from + reach);
-            bottom = bottom.min(to - reach - label).max(top);
-        }
+        // (Its label is kept in sight too: that is not cut off at the
+        // edge as the others are, and must not lie over the button.)
+        let (top, bottom) = sections::held_between(
+            (first.1 - scrolled, from == 0),
+            (last.1 - scrolled, to == ends),
+            self.layout.preview_h() / 2.0,
+            self.stack_clip(),
+            self.layout.label_gap + self.layout.stack_label_h,
+        );
         // From side to side it goes only as far as there are places.
         let (left, right) = entries
             .iter()
             .fold((first.0, first.0), |(l, r), at| (l.min(at.0), r.max(at.0)));
-        Vec2::new(at.x.clamp(left, right), at.y.clamp(top, bottom.max(top)))
+        Vec2::new(at.x.clamp(left, right), at.y.clamp(top, bottom))
     }
 
     /// Set where every preview and every window is heading.
@@ -5667,7 +5807,7 @@ impl Workspace {
         if right - left < cell * 0.75 {
             return None;
         }
-        let [r, g, b] = if down { CHIP_OFFLINE } else { CHIP_REMOTE }.map(|c| f32::from(c) / 255.0);
+        let [r, g, b] = sections::color(down).map(|c| f32::from(c) / 255.0);
         // (On whole pixels, both ways: it is a pixel or two thick, at
         // the middle of the line as the heading itself is placed.)
         let thick = self.scale.max(1.0).round();
@@ -5698,19 +5838,13 @@ impl Workspace {
     /// A project as a favorite, if it can be one: it is in a folder with a
     /// whole path, on this Mac or on a machine that is saved. A machine is
     /// known by where it is as well as by its name, so that a session
-    /// opened before its machine was renamed still belongs to it.
+    /// opened before its machine was renamed still belongs to it (as the
+    /// stack has it: `Machine::listed_at`).
     fn favorite_of(&self, project: &ProjectKey) -> Option<Favorite> {
         let machines = &self.options.config.machines;
         let machine = match &project.machine {
             None => None,
-            Some(machine) => Some(
-                machines
-                    .iter()
-                    .find(|m| *m == machine)
-                    .or_else(|| machines.iter().find(|m| m.host == machine.host))?
-                    .name
-                    .as_str(),
-            ),
+            Some(machine) => Some(machines[machine.listed_at(machines)?].name.as_str()),
         };
         let favorite = Favorite::new(machine, &project.dir);
         favorite.problem().is_none().then_some(favorite)
@@ -5802,12 +5936,13 @@ impl Workspace {
     /// The button at the end of a heading: another session in that
     /// project, or the new-session panel on that machine. A machine that
     /// is not listed any more has none: the panel could not be opened on
-    /// it.
+    /// it. Nor has a line with room for nothing but some of the name.
     fn heading_add_params(&self, index: usize, settled: bool) -> Option<TileParams> {
         let heading = self.headings.get(index)?;
         if heading
             .machine()
-            .is_some_and(|machine| !self.listed.contains(machine))
+            .is_some_and(|machine| !sections::has_button(machine, &self.listed))
+            || heading.line.as_ref().is_some_and(|line| !line.button)
         {
             return None;
         }
@@ -6074,14 +6209,11 @@ impl Workspace {
             };
             // (A machine's button has a project's close under it: a
             // point between the two is on the nearer.)
-            let reach = button.size.x * 0.9;
-            let off = (point.y - button.center.y).abs();
-            let nearer = self
+            let next = self
                 .heading_add_params(index + 1, true)
-                .is_some_and(|next| (point.y - next.center.y).abs() < off);
-            if (point.x - button.center.x).abs() <= reach
-                && off <= reach
-                && !nearer
+                .map(|next| next.center.truncate());
+            let at = button.center.truncate();
+            if sections::on_button(point, at, button.size.x * 0.9, next)
                 && self.in_stack_view(button.center.y)
             {
                 return Hover::HeadingAdd(index);
@@ -6194,7 +6326,7 @@ impl Workspace {
         // A full-size window has room for the whole title: its width, less
         // the tags that share the strip above the focused one.
         let tags: f32 = (0..self.tags.len())
-            .filter(|i| *i != PROMPTS_TAG)
+            .filter(|i| !matches!(*i, PROMPTS_TAG | DICTATE_TAG))
             .map(|i| self.tag_text(i).chars().count() as f32 * cell_w + 6.0 * self.scale)
             .sum();
         let margin = 48.0 * self.scale;
@@ -6504,26 +6636,20 @@ impl Workspace {
 
         // A machine's heading has no star before it, and the whole width
         // of the column; its chip says how the connections to it are now.
+        // (Whether it says how many sessions it has in words was worked
+        // out when the stack was put in order, with the others': see
+        // `arrange`.)
         let machine_grid = Grid {
-            cols: (self.layout.preview_w / heading_w)
-                .floor()
-                .clamp(4.0, 200.0) as u16,
+            cols: self.machine_cols() as u16,
             ..grid
         };
-        let downs: Vec<bool> = self
-            .headings
-            .iter()
-            .map(|heading| self.any_offline(&heading.sessions))
-            .collect();
-        let roomy = self.headings.iter().all(|heading| match &heading.text {
-            HeadingText::Project(_) => true,
-            HeadingText::Machine { name, sessions, .. } => {
-                sections::has_words(name, *sessions, usize::from(machine_grid.cols))
+        for index in 0..self.headings.len() {
+            if self.headings[index].machine().is_none() {
+                continue;
             }
-        });
-        for (heading, now) in self.headings.iter_mut().zip(downs) {
-            if let HeadingText::Machine { down, words, .. } = &mut heading.text {
-                (*down, *words) = (now, roomy);
+            let now = self.any_down(&self.headings[index].sessions);
+            if let HeadingText::Machine { down, .. } = &mut self.headings[index].text {
+                *down = now;
             }
         }
 
@@ -6592,9 +6718,13 @@ impl Workspace {
             }
             // An update stands out from the everyday tags.
             // The version is plain text, with no chip behind it.
+            // So does a dictation that is on, on its own tags.
             let (fg, face) = match index {
                 UPDATE_TAG => (CHIP_TEXT, Some(UPDATE_FACE)),
                 VERSION_TAG => (LABEL_COLOR, None),
+                DICTATE_TAG | MIC_TAG if self.dictation_live() => {
+                    (dictating::LIVE_TEXT, Some(dictating::LIVE_FACE))
+                }
                 _ => (LABEL_COLOR, Some(TAG_FACE)),
             };
             let cells = text
@@ -6614,7 +6744,13 @@ impl Workspace {
                     },
                     fg: if c == '░' { UPDATE_TRACK } else { fg },
                     bg: face,
-                    flags: 0,
+                    // (The microphone on dictation's tags is two cells
+                    // wide; the cell after it is its own.)
+                    flags: if char_cells(c) == 2 {
+                        cell_flags::WIDE
+                    } else {
+                        0
+                    },
                     underline: UnderlineStyle::None,
                     underline_color: fg,
                 })
@@ -6796,6 +6932,18 @@ impl Workspace {
             }
             .to_owned();
         }
+        // The tag for dictation shares that strip: in full where both
+        // fit in full, and cut short before the one for the prompts is.
+        if index == DICTATE_TAG {
+            let across = (self.layout.tile.0 / cell.max(1.0)) as usize;
+            let words = self.dictation_tag(crate::popout::Win::Main);
+            let full = ALONE.0 + words.full.chars().count() + 4;
+            return dictating::celled(words.fit(across, full, ALONE.0 + 10));
+        }
+        // And the small one on the title line is there with the others,
+        // which make room for it.
+        let mark = self.dictation_mark();
+        let room = room.saturating_sub(mark.chars().count() + 1);
         // A session's options are offered only where it has some, and
         // only then do the others make room for that tag.
         let offered = self.options_offered().is_some();
@@ -6807,6 +6955,13 @@ impl Workspace {
         } else {
             (FULL, SHORT)
         };
+        if index == MIC_TAG {
+            return if room >= LABEL + short_cells {
+                mark.to_owned()
+            } else {
+                String::new()
+            };
+        }
         let (full, short) = match index {
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
@@ -7516,34 +7671,40 @@ impl Workspace {
         // under that project's heading.
         // And when the list of machines changes, their sections are in
         // its new order.
-        if self.slots.iter().any(|slot| slot.regroup) || self.listed != self.options.config.machines
-        {
+        let relisted = self.listed != self.options.config.machines;
+        if relisted || self.slots.iter().any(|slot| slot.regroup) {
             for slot in &mut self.slots {
                 slot.regroup = false;
             }
             self.arrange();
         }
         // A preview dragged to the top or bottom of a scrolled stack takes
-        // the stack with it, slowly, so that it can be dropped anywhere.
+        // the stack with it, slowly, so that it can be dropped anywhere it
+        // can go: as far as the first and the last place of its own
+        // section, and no further, or it would be taken out of sight of
+        // every place there is for it.
         let mut drag_scrolls = false;
         if let Some(drag) = self.drag.filter(|d| d.moved)
             && let Some((top, bottom)) = self.stack_clip()
+            && let Some((first, last)) = self.drag_scroll_bounds(drag.id)
         {
             let zone = DRAG_SCROLL_ZONE * self.scale;
             let y = self.mouse.y;
             let push = ((y - (bottom - zone)) / zone).clamp(0.0, 1.0)
                 - ((top + zone - y) / zone).clamp(0.0, 1.0);
             let by = push * DRAG_SCROLL_SPEED * self.scale * dt.min(0.05);
-            if self.scroll_stack_to(self.scroll.offset + by, true) {
+            let to = sections::drag_scrolled(self.scroll.offset, by, first, last);
+            if push != 0.0 && self.scroll_stack_to(to, true) {
                 self.place_dragged(drag);
             }
             // It goes on for as long as there is further to go that way.
+            let most = self.rows.overflow();
             let further = if push > 0.0 {
-                self.rows.overflow() - self.scroll.offset
+                last.min(most) - self.scroll.offset
             } else {
-                self.scroll.offset
+                self.scroll.offset - first.max(0.0)
             };
-            drag_scrolls = push != 0.0 && further > 0.0;
+            drag_scrolls = push != 0.0 && further > 0.5;
         }
         self.retarget(now);
         // The usage readout says as much as there is room for.
@@ -7571,6 +7732,11 @@ impl Workspace {
         let mut fresh_pulse = false;
         let mut deadline: Option<Instant> = None;
         let mut sooner = |t: Instant| deadline = Some(deadline.map_or(t, |d: Instant| d.min(t)));
+        // A dictation that is on is seen to: whether its session still
+        // has the keyboard, and what only time brings about.
+        if let Some(at) = self.tend_dictating(now) {
+            sooner(at);
+        }
         // The line that shows how far a stack is scrolled stays a moment
         // after it last moved, then fades.
         let bar = match self
@@ -7614,6 +7780,11 @@ impl Workspace {
                 self.file_pending = Some((file, due));
             }
             None => {}
+        }
+        // So is a picture whose path was clicked, in the viewer; and the
+        // preview of one comes once the pointer has rested on its path.
+        if let Some(at) = self.viewer_tend(now) {
+            sooner(at);
         }
         if counting {
             sooner(now + USAGE_INTERVAL);
@@ -7853,10 +8024,14 @@ impl Workspace {
         self.draw_labels(&mut encoder);
         self.tend_plates();
         self.draw_find(&mut encoder);
+        self.draw_dictation(&mut encoder);
         self.draw_pet(&mut encoder);
         self.draw_launcher(&mut encoder);
         self.draw_shelf();
         self.draw_away(&mut encoder);
+        let canvas = self.main_canvas();
+        self.viewer
+            .draw(canvas, &mut self.term, &self.gpu, &self.scene, &mut encoder);
         // A close button pressed once waits for its second press only
         // while it is the one in this picture, where it was; and the
         // picture is drawn again when it has waited long enough.
@@ -7879,6 +8054,8 @@ impl Workspace {
                 mark.label = None;
             }
             self.link_note = None;
+            self.viewer.forget_labels();
+            self.dictation.forget_picture();
             if let Some(find) = &mut self.find {
                 find.bar = None;
                 find.marks = None;
@@ -8092,6 +8269,10 @@ impl Workspace {
         if let Some((bar, params)) = self.find_params() {
             tiles.push((bar, params));
         }
+        // What a dictation has heard, at its session's cursor.
+        if let Some((panel, params)) = self.dictation_params() {
+            tiles.push((panel, params));
+        }
         // (Over the bar, if it reaches it: where a link goes is said for
         // as long as the link is pointed at, and must be readable.)
         if let Some((note, params)) = self.link_note_params() {
@@ -8148,6 +8329,8 @@ impl Workspace {
                 .chain(self.unwrapping_tiles())
                 .chain(self.launcher_tiles().into_iter().flatten())
                 .chain(self.shelf_tiles())
+                // (An open picture, or the preview of one, over that.)
+                .chain(self.viewer.tiles(canvas))
                 .chain(over)
                 .chain(self.nose_glow(now)),
             self.santa_tile(now),
@@ -8727,6 +8910,7 @@ impl Workspace {
         if !visible {
             // Unseen, no frame comes to send them off: they go now.
             self.perch_unseen();
+            self.dictation_unseen();
         }
     }
 
@@ -8740,6 +8924,8 @@ impl Workspace {
         self.window_focused = focused;
         if !focused {
             self.end_composing(crate::popout::Win::Main);
+            // A dictation here stops with the keyboard's going.
+            self.dictation_unseen();
         }
         if focused {
             // What waited unseen is seen now.
@@ -8774,6 +8960,8 @@ impl Workspace {
             self.state_dirty = true;
             // Entries are still sliding into place under the pointer.
             self.last_swap = Some(Instant::now());
+            // Wherever it has come to rest, it is in sight.
+            self.reveal(drag.id);
         }
         Some(drag)
     }
@@ -8800,12 +8988,9 @@ impl Workspace {
         if to == from || to >= self.stack.len() {
             return;
         }
-        let key = self.slot(drag.id).map(Slot::project_key);
-        let own: Vec<bool> = self
-            .stack
-            .iter()
-            .map(|&id| self.slot(id).map(Slot::project_key) == key)
-            .collect();
+        let project = |id: SessionId| self.slot(id).map(|slot| self.project_of(slot));
+        let key = project(drag.id);
+        let own: Vec<bool> = self.stack.iter().map(|&id| project(id) == key).collect();
         if own[to] {
             // Among its own project's sessions: it takes that place.
             let id = self.stack.remove(from);
@@ -8865,7 +9050,7 @@ impl Workspace {
         let mut machines = self.options.config.machines.clone();
         for slot in &self.slots {
             if let Some(machine) = slot.machine()
-                && !machines.contains(machine)
+                && !machines.iter().any(|known| known.same_place(machine))
             {
                 machines.push(machine.clone());
             }
@@ -8947,7 +9132,7 @@ impl Workspace {
             }
             browser::Action::Jump { machine, id } => {
                 let open = self.slots.iter().find(|slot| {
-                    slot.machine() == machine.as_ref()
+                    same_machine(slot.machine(), machine.as_ref())
                         && slot.claude_session.as_deref() == Some(&id)
                 });
                 if let Some(id) = open.map(|slot| slot.session.id) {
@@ -9083,6 +9268,10 @@ impl Workspace {
                 _ if self.find.is_none() => return KeyOutcome::Handled,
                 _ => {}
             }
+        }
+        // A picture open over the window has its keys.
+        if let Some(outcome) = self.viewer_key(crate::popout::Win::Main, input) {
+            return outcome;
         }
         if self.panel_open() {
             // (A session's options may be open over the list they were
@@ -9236,6 +9425,11 @@ impl Workspace {
 
     /// A key for the stage or the active session.
     fn session_key(&mut self, input: &KeyInput) -> KeyOutcome {
+        // Dictation's own key, and what stops or gives up a dictation
+        // that is on here, before anything else (see `dictating`).
+        if self.dictation_key(crate::popout::Win::Main, input) {
+            return KeyOutcome::Handled;
+        }
         if input.mods.contains(Mods::SUPER) {
             // Shortcuts act once per press: a held key must not close or
             // open a string of sessions.
@@ -9456,11 +9650,8 @@ impl Workspace {
         if self.find_typed(text) {
             return;
         }
-        let guard_on = self.options.config.billing_guard;
-        if let Some(slot) = self.active_slot_mut()
-            && let Some(leave) = slot.leave(guard_on, Sent::Typed)
-        {
-            slot.session.text(text, leave);
+        if let Some(id) = self.active {
+            self.put_in(id, Piece::Text(text.to_owned()));
         }
     }
 
@@ -9522,9 +9713,9 @@ impl Workspace {
         }
         // Nothing is typed into a session that typing is held back from,
         // and so nothing is copied to its machine either.
-        let Some(leave) = slot.leave(guard_on, Sent::Typed) else {
+        if slot.leave(guard_on, Sent::Typed).is_none() {
             return;
-        };
+        }
         let Some(machine) = slot.machine().cloned() else {
             // On this Mac the files are where they are. (Pasted as they
             // stand: each ends in the space that parts it from the next.)
@@ -9533,8 +9724,6 @@ impl Workspace {
                 .iter()
                 .filter(|name| typed_path(name).is_some())
                 .count();
-            slot.session
-                .paste(&typed_paths(names.iter().copied()), leave);
             if typed < paths.len() {
                 let what = if paths.len() == 1 {
                     "its name"
@@ -9543,6 +9732,7 @@ impl Workspace {
                 };
                 slot.note = Some(problem_note(format!("not typed: {what} cannot be")));
             }
+            self.put_in(id, Piece::Pasted(typed_paths(names.iter().copied())));
             return;
         };
         // Nothing is copied if any of it cannot be: half of what was
@@ -9604,22 +9794,19 @@ impl Workspace {
     /// if one was not, why is said. Returns whether there is something to
     /// draw.
     fn dropped_there(&mut self, id: SessionId, there: Vec<String>, failed: Option<String>) -> bool {
-        let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(id) else {
             return false;
         };
         slot.copying = slot.copying.saturating_sub(1);
         // (Typing may have come to be held back from the session while
         // the files were on their way: then they are there, and not typed.)
-        let mut held = false;
-        if !slot.exited && !there.is_empty() {
-            match slot.leave(guard_on, Sent::Typed) {
-                Some(leave) => slot
-                    .session
-                    .paste(&typed_paths(there.iter().map(String::as_str)), leave),
-                None => held = true,
-            }
-        }
+        let held = !slot.exited && !there.is_empty() && {
+            let paths = typed_paths(there.iter().map(String::as_str));
+            !self.put_in(id, Piece::Pasted(paths))
+        };
+        let Some(slot) = self.slot_mut(id) else {
+            return false;
+        };
         match failed {
             Some(why) => slot.note = Some(problem_note(format!("not copied: {why}"))),
             None if held => {
@@ -9672,11 +9859,8 @@ impl Workspace {
         if self.find_typed(text) {
             return;
         }
-        let guard_on = self.options.config.billing_guard;
-        if let Some(slot) = self.active_slot_mut()
-            && let Some(leave) = slot.leave(guard_on, Sent::Typed)
-        {
-            slot.session.paste(text, leave);
+        if let Some(id) = self.active {
+            self.put_in(id, Piece::Pasted(text.to_owned()));
         }
     }
 
@@ -10187,6 +10371,12 @@ impl Workspace {
         let woke = self.pet_input();
         // (A bird sitting near is startled, and flies: a frame for that.)
         let woke = woke | self.perch_noticed();
+        // Under an open picture the pointer is on nothing: what it was
+        // on when the picture opened is let go, once.
+        if self.viewer_over(crate::popout::Win::Main) {
+            self.mouse_inside = false;
+            return woke || self.hover != Hover::None || self.pointer_link().is_some();
+        }
         if self.panel_open() {
             let cell = self.launcher_cell(self.mouse);
             let changed = self.panel_hover(cell);
@@ -10256,7 +10446,10 @@ impl Workspace {
         let changed = hover != self.hover;
         self.hover = hover;
         let linked = self.point_links(hover, false);
-        changed || woke || linked || relinked
+        // (The pointer coming to a picture's path is what its preview
+        // comes of.)
+        let stirred = self.viewer_stirred(crate::popout::Win::Main);
+        changed || woke || linked || relinked || stirred
     }
 
     // ---- links ---------------------------------------------------------
@@ -10491,6 +10684,9 @@ impl Workspace {
             Hover::Tag(3) => self.open_browser(None),
             Hover::Tag(SETTINGS_TAG) => self.open_settings(),
             Hover::Tag(OPTIONS_TAG) => self.open_session_options(),
+            Hover::Tag(DICTATE_TAG | MIC_TAG) => {
+                self.dictation_pressed(crate::popout::Win::Main);
+            }
             // The update: fetch it, or stop waiting and restart.
             Hover::Tag(UPDATE_TAG) => {
                 if let Some(updater) = &mut self.updater {
@@ -10568,6 +10764,11 @@ impl Workspace {
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let mods = self.mods;
+        // A picture open over the window: a click beside it closes it,
+        // and nothing under it is clicked.
+        if self.viewer_button(crate::popout::Win::Main, button, pressed) {
+            return;
+        }
         self.armed_heard();
         // A press anywhere but on a close button that waits for its
         // second press puts that button back.
@@ -10581,6 +10782,8 @@ impl Workspace {
         // A press kept back on a link is let go: a click on the link, which
         // opens it and is nobody else's business, or not one after all.
         if button == MouseButton::Left && !pressed && self.clicks.holding() && self.release_link() {
+            // (A click on a picture's path is the viewer's.)
+            self.viewer_clicks(crate::popout::Win::Main);
             return;
         }
         if button == MouseButton::Left
@@ -10853,21 +11056,28 @@ impl Workspace {
         };
         let (mut state, damaged) = SavedState::load(&file);
         let read = state.clone();
-        // A machine whose address has been changed in the settings since:
-        // its sessions are looked for (or ended) at the new address, not
-        // the one they were started at.
+        // A machine that has been given another name in the settings
+        // since, where it is reached being the same: its sessions are
+        // called by the name it has now.
+        // And a machine whose address has been changed there: its
+        // sessions are looked for (or ended) at the new address, not the
+        // one they were started at. (See `sections::looked_for`.)
         self.moved.clear();
-        for saved in &mut state.sessions {
-            if let Launch::Remote { machine, .. } = &mut saved.launch
-                && let Some(known) = self
-                    .options
-                    .config
-                    .machines
-                    .iter()
-                    .find(|m| m.name == machine.name)
-                && known.host != machine.host
+        let mut was: Vec<Machine> = Vec::new();
+        for saved in &state.sessions {
+            if let Launch::Remote { machine, .. } = &saved.launch
+                && !was.contains(machine)
             {
-                machine.host.clone_from(&known.host);
+                was.push(machine.clone());
+            }
+        }
+        for saved in &mut state.sessions {
+            let Launch::Remote { machine, .. } = &mut saved.launch else {
+                continue;
+            };
+            let (now, moved) = sections::looked_for(machine, &was, &self.options.config.machines);
+            *machine = now;
+            if moved {
                 self.moved.extend(saved.remote_id.clone());
             }
         }
@@ -11013,6 +11223,9 @@ impl Workspace {
                         matches!(slot.launch, Launch::Command { .. }) || slot.session.job_running()
                     }
             });
+        // Nor while something is being dictated, into whichever session,
+        // or was and could not be typed: it would be lost.
+        let busy = busy || self.dictation_pending();
         // Nor while sessions wait that the user has been told of and has
         // not come back to: restarting would take their notifications
         // away, and the new copy knows nothing of what they said.
@@ -11040,6 +11253,12 @@ impl Workspace {
     /// of the app is the one that remembers sessions; otherwise they end
     /// with their windows.
     pub fn shutdown(&mut self) {
+        // What has been dictated so far is typed; a session on another
+        // machine is given a moment for it to be on its way.
+        if self.dictation_leave() {
+            thread::sleep(PARTING);
+        }
+        self.viewer.clean_up();
         self.state_dirty = true;
         self.save_state(true);
         self.save_pet(true);
@@ -11092,20 +11311,9 @@ impl Workspace {
         self.prompts = None;
         self.settings = None;
         self.browser = None;
-        let listed = self
-            .options
-            .config
-            .machines
-            .iter()
-            .map(|machine| {
-                let open_here = self
-                    .slots
-                    .iter()
-                    .filter(|slot| slot.machine() == Some(machine))
-                    .count();
-                (machine.clone(), open_here)
-            })
-            .collect();
+        let machines = &self.options.config.machines;
+        let open_here = sections::open_on(self.slots.iter().filter_map(Slot::machine), machines);
+        let listed = machines.iter().cloned().zip(open_here).collect();
         let mut panel = MachinesPanel::new(listed, remote::agent_version());
         for machine in panel.all() {
             if self.fleet_installing.contains(&machine) {
@@ -11187,6 +11395,9 @@ impl Workspace {
                 panel.theme_reread(config.theme.clone(), config.custom_themes.clone());
             }
             self.options.config = config;
+            // What is worked out from the list before the next frame (how
+            // many sessions each machine has, say) goes by its new names.
+            self.follow_listed();
             // Another font in the settings is in use at once. One that
             // cannot be loaded leaves the one there is.
             let font = self.options.font();
@@ -11236,11 +11447,8 @@ impl Workspace {
                 self.prompts = None;
                 // Enter stays with the user: nothing in the prompt may
                 // submit it.
-                let guard_on = self.options.config.billing_guard;
-                if let Some(slot) = self.active_slot_mut()
-                    && let Some(leave) = slot.leave(guard_on, Sent::Typed)
-                {
-                    slot.session.insert(&text, leave);
+                if let Some(id) = self.active {
+                    self.put_in(id, Piece::Prompt(text));
                 }
             }
             picker::Action::Add(prompt) => {
@@ -11277,6 +11485,7 @@ impl Workspace {
             None => "memory only: this run has no config file".to_owned(),
         };
         let mut panel = Settings::new(self.options.config.clone(), file);
+        panel.lacks_dictation(self.dictation_lacks());
         if let Some(problem) = problem {
             panel.set_note(problem);
         }
@@ -11323,9 +11532,6 @@ impl Workspace {
                     }
                 };
                 let staying = self.staying(&change);
-                if saved.is_ok() {
-                    self.renamed(&change);
-                }
                 if let Some(panel) = &mut self.settings {
                     match saved {
                         Ok(problem) => {
@@ -11358,34 +11564,6 @@ impl Workspace {
         }
     }
 
-    /// A machine given another name, where it is reached being the same,
-    /// is called that by the sessions open on it too.
-    fn renamed(&mut self, change: &crate::config::Change) {
-        let crate::config::Change::Machine {
-            was: Some(was),
-            now: Some(now),
-        } = change
-        else {
-            return;
-        };
-        if was.host != now.host || was.name == now.name {
-            return;
-        }
-        for slot in &mut self.slots {
-            if let Launch::Remote { machine, .. } = &mut slot.launch
-                && machine == was
-            {
-                machine.name.clone_from(&now.name);
-                self.state_dirty = true;
-            }
-        }
-        // (Its figures are heard again under the new name.)
-        self.usage.forget(&was.host);
-        for slot in &mut self.slots {
-            slot.reported = false;
-        }
-    }
-
     /// What to say when a machine that has sessions open is pointed
     /// somewhere else or taken away: they are where they were started.
     fn staying(&self, change: &crate::config::Change) -> Option<String> {
@@ -11396,13 +11574,14 @@ impl Workspace {
         else {
             return None;
         };
-        if now.as_ref().is_some_and(|now| now.host == was.host) {
+        if now.as_ref().is_some_and(|now| now.same_place(was)) {
             return None;
         }
         let open = self
             .slots
             .iter()
-            .filter(|slot| slot.machine() == Some(was))
+            .filter_map(Slot::machine)
+            .filter(|machine| machine.name == was.name && machine.same_place(was))
             .count();
         (open > 0).then(|| {
             format!(
@@ -11502,6 +11681,15 @@ impl Workspace {
             // Under the window as far in as its title is above it.
             Vec2::new(
                 pose.x - tile.x / 2.0 + size.x / 2.0 + 6.0 * self.scale,
+                pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0,
+            )
+        } else if index == DICTATE_TAG {
+            // After the tag for the prompts, where there is one.
+            let before = self.tags[PROMPTS_TAG]
+                .as_ref()
+                .map_or(0.0, |t| width(t) + 6.0 * self.scale);
+            Vec2::new(
+                pose.x - tile.x / 2.0 + before + size.x / 2.0 + 6.0 * self.scale,
                 pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0,
             )
         } else {
@@ -11717,7 +11905,7 @@ impl Workspace {
             .iter()
             .find(|slot| {
                 !slot.exited
-                    && slot.machine() == machine
+                    && same_machine(slot.machine(), machine)
                     && slot.claude_session.as_deref() == Some(id)
             })
             .map(|slot| slot.session.id)
@@ -11915,6 +12103,9 @@ impl Workspace {
     /// the bottom. Over the stack each notch is a step the stack slides
     /// by; anywhere else it is three lines of the terminal.
     pub fn wheel(&mut self, notches: f32) {
+        if self.viewer_over(crate::popout::Win::Main) {
+            return;
+        }
         if !self.panel_open() && self.over_stack() {
             let step = WHEEL_STEP * self.scale;
             self.scroll_stack_to(self.scroll.offset + notches * step, false);
@@ -11927,6 +12118,9 @@ impl Workspace {
     /// bottom of the terminal, or of the stack if the pointer is over
     /// that.
     pub fn scroll(&mut self, pixels: f32) {
+        if self.viewer_over(crate::popout::Win::Main) {
+            return;
+        }
         self.pet_input();
         if self.session_options.is_some() {
             // Nothing in it scrolls, and nothing under it is to.
@@ -12328,9 +12522,7 @@ impl Workspace {
                 };
                 match (&heading.key, &heading.text) {
                     (HeadingKey::Project(key), HeadingText::Project(name)) => {
-                        let members = ids(&mut self.stack.iter().copied().filter(|&id| {
-                            self.slot(id).is_some_and(|s| s.project_key() == *key)
-                        }));
+                        let members = ids(&mut heading.sessions.iter().copied());
                         format!(
                             "project {index}: {}{name} [{}] sessions={members}",
                             key.machine
@@ -12458,6 +12650,7 @@ impl Workspace {
             .chain(self.describe_adopted())
             // The sessions in windows of their own.
             .chain(self.describe_popouts())
+            .chain(self.describe_viewer())
             // The buttons of the preview under the pointer, and a close
             // button that waits for its second press.
             .chain(self.describe_preview_buttons())
@@ -12607,7 +12800,7 @@ impl Workspace {
     ) -> Result<(), &'static str> {
         let open = self.slots.iter().find(|slot| {
             !slot.exited
-                && slot.machine() == machine.as_ref()
+                && same_machine(slot.machine(), machine.as_ref())
                 && slot.claude_session.as_deref() == Some(&id)
         });
         if let Some(slot) = open {
@@ -12987,6 +13180,8 @@ impl Workspace {
         (self.active, self.second) = session_options::take_place(&mut self.stack, was, old, new);
         // A present on its window is on that window still.
         self.gift.present.follow(old, new);
+        // And what was dictated into it and not typed is for it still.
+        self.dictation_follow(old, new);
         if self.drag.is_some_and(|drag| drag.id == old) {
             self.drag = None;
         }
@@ -14256,8 +14451,15 @@ mod present_tests {
     }
 
     fn drawn() -> Drawn {
-        let l = Layout::new(VIEW, SCALE, INSET, metrics(), 1);
-        let (middle, size) = (Vec2::from(l.centers[0]), Vec2::from(l.tile));
+        drawn_in(VIEW, 1, 0, 3)
+    }
+
+    /// The same in a window of another size, with one session up or two
+    /// side by side: those of the one in that column, with so many tags
+    /// above its right corner.
+    fn drawn_in(view: (u32, u32), columns: usize, column: usize, tags: usize) -> Drawn {
+        let l = Layout::new(view, SCALE, INSET, metrics(), columns);
+        let (middle, size) = (Vec2::from(l.centers[column]), Vec2::from(l.tile));
         let window = TileParams {
             radius: 10.0 * SCALE,
             ..TileParams::plain(middle.extend(0.0), size)
@@ -14271,7 +14473,7 @@ mod present_tests {
         let wide = tag(cols);
         let title = TileParams::plain(Vec3::new(left + wide.x / 2.0, over, 0.0), wide);
         let mut right = middle.x + size.x / 2.0 - 30.0 * SCALE;
-        let above = (0..3)
+        let above = (0..tags)
             .map(|_| {
                 let size = tag(14);
                 let at = Vec3::new(right - size.x / 2.0, over, 0.0);
@@ -14295,26 +14497,32 @@ mod present_tests {
     /// The window as a present finds it in a frame that draws those
     /// tiles, the session's title saying `text`.
     fn found(drawn: &Drawn, text: &LabelText) -> Ground {
-        let tiles = [
-            (Stood::Other, drawn.window),
-            (Stood::Title(text, drawn.cols), drawn.title),
-            (Stood::Under, drawn.under),
-        ];
-        let above = drawn.above.iter().map(|tag| (Stood::Other, *tag));
-        let corner = drawn.window.center.truncate() + drawn.window.size * Vec2::new(0.5, -0.5);
-        let up = [WindowUp {
-            session: 1,
-            window: drawn.window,
-            corner: (corner, 11.0 * SCALE),
-        }];
-        present_ground(
-            VIEW,
-            SCALE,
-            INSET,
-            tiles.into_iter().chain(above),
-            &up,
-            vec![1],
-        )
+        found_in(VIEW, &[(drawn, text)])
+    }
+
+    /// The window of that size as a present finds it in a frame that
+    /// draws the tiles of each session that is up, the first of them the
+    /// focused one (the tag under the window is under that one), each
+    /// with what its title says. They are sessions 1 and 2.
+    fn found_in(view: (u32, u32), up: &[(&Drawn, &LabelText)]) -> Ground {
+        let mut tiles = Vec::new();
+        let mut windows = Vec::new();
+        for (index, (drawn, text)) in up.iter().enumerate() {
+            tiles.push((Stood::Other, drawn.window));
+            tiles.push((Stood::Title(text, drawn.cols), drawn.title));
+            if index == 0 {
+                tiles.push((Stood::Under, drawn.under));
+            }
+            tiles.extend(drawn.above.iter().map(|tag| (Stood::Other, *tag)));
+            let corner = drawn.window.center.truncate() + drawn.window.size * Vec2::new(0.5, -0.5);
+            windows.push(WindowUp {
+                session: index as SessionId + 1,
+                window: drawn.window,
+                corner: (corner, 11.0 * SCALE),
+            });
+        }
+        let sessions = windows.iter().map(|window| window.session).collect();
+        present_ground(view, SCALE, INSET, tiles, &windows, sessions)
     }
 
     /// All that a tile takes up.
@@ -14449,6 +14657,91 @@ mod present_tests {
         let tiles = [(Stood::Under, faded), (Stood::Other, cut)];
         let none = present_ground(VIEW, SCALE, 0.0, tiles, &[], vec![]);
         assert!(none.lain_on.is_empty() && none.taken.is_empty());
+    }
+
+    #[test]
+    fn in_the_smallest_window_the_sleigh_flies_in_presents_lie_clear_or_are_not_taken() {
+        use santa::present::{Drop, HEIGHT, MOST, WIDTH};
+        // At two pixels to a point that is 528 points by 150: a point
+        // less either way and the sleigh does not fly, so there are no
+        // presents. Its pixels, and a present's, are at their smallest.
+        const SMALL: (u32, u32) = (1056, 300);
+        const PIXEL: u32 = 3;
+        assert_eq!(santa::pixel(SMALL, SCALE), Some(PIXEL));
+        assert_eq!(santa::pixel((SMALL.0 - 2, SMALL.1), SCALE), None);
+        assert_eq!(santa::pixel((SMALL.0, SMALL.1 - 2), SCALE), None);
+        let size = PIXEL as f32;
+        // All a present at rest takes up: its picture's width, and its
+        // own height.
+        let stands = |look: &Look| Block {
+            from: (look.x, look.y + (HEIGHT as f32 - 8.0) * size),
+            to: (look.x + WIDTH as f32 * size, look.y + HEIGHT as f32 * size),
+        };
+        let long = "long ".repeat(80);
+        // One session's window, and two side by side, which are the
+        // narrowest windows there are; under a title of a word, of a
+        // few, and one that fills the strip above the window.
+        for columns in [1, 2] {
+            let mut most = [0; 3];
+            for (which, title) in ["fix", "fixing the checkout", &long]
+                .into_iter()
+                .enumerate()
+            {
+                let text = titled(title);
+                let drawn: Vec<Drawn> = (0..columns)
+                    .map(|column| drawn_in(SMALL, columns, column, 0))
+                    .collect();
+                let up: Vec<(&Drawn, &LabelText)> =
+                    drawn.iter().map(|drawn| (drawn, &text)).collect();
+                let ground = found_in(SMALL, &up);
+                assert_eq!(ground.ledges.len(), columns + 1);
+                // The flights of many hours, as the sleigh flies them
+                // here, each letting its present go where it does: more
+                // of them, one after another, than may lie there.
+                for seed in 1..=400u64 {
+                    let now = Instant::now();
+                    let mut present = Present::default();
+                    for flight in 0..9u64 {
+                        let hour = 3600 * (seed * 16 + flight) as i64;
+                        let drop = Drop::sure(seed, hour, 0);
+                        let sleigh = santa::Way::of(seed, hour, 0).place(drop.along, SMALL, PIXEL);
+                        let at = now + Duration::from_secs(5 * flight);
+                        let wall = WALL + 5.0 * flight as f64;
+                        let leaving = Leaving::off(sleigh, PIXEL, drop.design, at);
+                        let before = present.each().count();
+                        let taken = present.let_go(leaving, wall, &ground, PIXEL, None);
+                        assert_eq!(present.each().count(), before + usize::from(taken));
+                        let later = at + Duration::from_secs(4);
+                        present.tend(later, wall + 4.0, None, &ground, Some(PIXEL), SCALE);
+                        let looks = present.looks(later, wall + 4.0, &ground, Some(PIXEL), SCALE);
+                        // Each that was taken has somewhere to be, on
+                        // an edge, and is clear of all that is read or
+                        // clicked and of every other.
+                        assert_eq!(looks.len(), present.each().count());
+                        assert!(looks.len() <= MOST);
+                        most[which] = most[which].max(looks.len());
+                        for (index, look) in looks.iter().enumerate() {
+                            let lies = stands(look);
+                            let on = ground.ledges.iter().find(|ledge| {
+                                ledge.y == lies.to.1
+                                    && ledge.from <= lies.from.0
+                                    && lies.to.0 <= ledge.to
+                            });
+                            assert!(on.is_some(), "{columns} {title}: {look:?}");
+                            for taken in &ground.taken {
+                                assert!(!meet(taken, &lies), "{columns} {title}: {look:?}");
+                            }
+                            for other in &looks[index + 1..] {
+                                assert!(!meet(&stands(other), &lies), "{look:?} {other:?}");
+                            }
+                        }
+                    }
+                }
+            }
+            // Five do find room there, whatever the title: what the
+            // edges above have no room for comes down at the bottom.
+            assert_eq!(most, [MOST; 3], "{columns}");
+        }
     }
 
     /// Who a press at a point goes to. The present is asked as
@@ -15598,5 +15891,68 @@ mod shown_tests {
         // Every frame is drawn, as ever, and none more.
         let frames: Vec<(u64, bool)> = (1..=4).map(|n| (n * 16, true)).collect();
         assert_eq!(run(&frames, true), [16, 32, 48, 64]);
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+
+    fn remote(dir: &str) -> Launch {
+        Launch::Remote {
+            machine: Machine {
+                name: "mini".to_owned(),
+                host: "mini.example".to_owned(),
+            },
+            dir: dir.to_owned(),
+            args: Vec::new(),
+            shell: false,
+        }
+    }
+
+    #[test]
+    fn a_folder_typed_with_no_place_to_start_from_is_in_the_home_folder_there() {
+        // As typed after a machine's "+": the session is started in the
+        // home folder there, and reports the folder as `~/…`. It is
+        // under that heading from the start, not under one of its own
+        // until it reports.
+        assert_eq!(
+            launch_project(&remote("work/docs-site")),
+            "~/work/docs-site"
+        );
+        assert_eq!(
+            launch_project(&remote("work/docs-site/")),
+            "~/work/docs-site"
+        );
+        assert_eq!(
+            launch_project(&remote("./work/docs-site")),
+            "~/work/docs-site"
+        );
+        assert_eq!(launch_project(&remote("docs")), "~/docs");
+        assert_eq!(launch_project(&remote(".")), "~");
+        // A folder with a place of its own is as it was typed.
+        assert_eq!(
+            launch_project(&remote("~/work/docs-site")),
+            "~/work/docs-site"
+        );
+        assert_eq!(launch_project(&remote("~")), "~");
+        assert_eq!(launch_project(&remote("~/")), "~");
+        assert_eq!(launch_project(&remote("/srv/app/")), "/srv/app");
+        assert_eq!(launch_project(&remote("/")), "/");
+        // One of Claude Code's worktrees belongs to the project it was
+        // made in, wherever that is.
+        let worktree = format!("work/app{}fix", history::WORKTREES);
+        assert_eq!(launch_project(&remote(&worktree)), "~/work/app");
+        // Nothing of this is for a session on this Mac: its folder is
+        // the one it runs in, written as a person would.
+        let here = Launch::Claude {
+            cwd: Some(PathBuf::from("/srv/app/work/docs-site")),
+            args: Vec::new(),
+        };
+        assert_eq!(launch_project(&here), "/srv/app/work/docs-site");
+        let shell = Launch::Shell {
+            cwd: Some(PathBuf::from("/srv/app")),
+        };
+        assert_eq!(launch_project(&shell), "/srv/app");
     }
 }

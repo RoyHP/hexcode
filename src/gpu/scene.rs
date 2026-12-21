@@ -493,6 +493,71 @@ impl Scene {
         self.create_tile(gpu, &texture.create_view(&Default::default()))
     }
 
+    /// A tile showing a picture that is not square and may be large:
+    /// `levels` are its pixels (RGBA, solid) `width` by `height`, and
+    /// then each smaller copy of it, half the one before each way (see
+    /// `pictures::mip_sizes`), which are what it is drawn from where it
+    /// is shown smaller than it is. Copies that are missing, or not the
+    /// size they should be, are left out with all after them.
+    pub fn create_image(
+        &self,
+        gpu: &Gpu,
+        width: u32,
+        height: u32,
+        levels: &[impl AsRef<[u8]>],
+    ) -> TileGpu {
+        let (width, height) = (width.max(1), height.max(1));
+        let sizes: Vec<(u32, u32)> = std::iter::once((width, height))
+            .chain(crate::pictures::mip_sizes(width, height))
+            .collect();
+        let whole = |(w, h): (u32, u32), level: &[u8]| level.len() == (w * h * 4) as usize;
+        let held = sizes
+            .iter()
+            .zip(levels)
+            .take_while(|(size, level)| whole(**size, level.as_ref()))
+            .count();
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: held.max(1) as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: super::TEXTURE_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, ((w, h), rgba)) in sizes.iter().zip(levels).take(held).enumerate() {
+            gpu.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                rgba.as_ref(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: *w,
+                    height: *h,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        if held == 0 {
+            // (Nothing to show: counted all the same, as a picture made.)
+            gpu.picture_changed();
+        }
+        self.create_tile(gpu, &texture.create_view(&Default::default()))
+    }
+
     /// A tile for pixel art, `width` by `height` texels, drawn with hard
     /// edges however much it is enlarged (each texel a square). Its
     /// picture is given, and changed, with [`Scene::write_pixels`].

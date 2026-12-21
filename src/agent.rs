@@ -18,6 +18,7 @@
 //! that another session there is asked to run: see `lateral`.
 
 mod lateral;
+mod relay;
 
 use crate::{dirs, history, protocol, window};
 
@@ -787,35 +788,7 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
     refresh_helper(id, &state);
 
     // From here on this process is a pipe between SSH and the daemon.
-    let Ok(mut to_daemon) = stream.try_clone() else {
-        return fail("could not reach the session", 4);
-    };
-    thread::spawn(move || {
-        let _ = io::copy(&mut io::stdin().lock(), &mut to_daemon);
-        // The app hung up (or SSH died): let the daemon know right away.
-        let _ = to_daemon.shutdown(Shutdown::Both);
-        exit(0);
-    });
-    // Standard output is line-buffered even when it is a pipe, which would
-    // hold frames back; flush after every read instead.
-    let mut from_daemon = stream;
-    let mut out = io::stdout().lock();
-    let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        match from_daemon.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                if out
-                    .write_all(&chunk[..n])
-                    .and_then(|()| out.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }
-    }
-    0
+    relay::run(stream)
 }
 
 /// Launch `serve` so that it outlives this SSH session.

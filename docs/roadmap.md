@@ -13,8 +13,8 @@ version it is meant for, not yet released), *done* (in the version named).
 | --- | --- | --- | --- |
 | T1 | Text size from the keyboard | planned | Cmd+plus, Cmd+minus, and Cmd+0 to go back. The size can be set in the config file today. |
 | T2 | Drop a file or a screenshot on a session | done, in 0.5.1 | Types its path into the session, as other terminals do; Claude Code attaches a picture given that way. On a remote Mac the file is copied over first. |
-| T3 | Click a file path to open it | done, in 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here. |
-| T4 | Typing with an input method | done, in 0.12.7 | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is shown underlined at the cursor, in sessions (not yet in the panels), and the system's candidate window opens by it. Dictation and Emoji & Symbols type into the focused session, from the microphone key or the new Edit menu; a dictated new line is a space, never Return. |
+| T3 | Click a file path to open it | done, in 0.5.1 | `src/main.rs`, `src/main.rs:42`, `~/notes.txt`: opened in your editor, at the line if there is one. Sessions on this Mac only: a path on another Mac is not a file here (but for a picture's: T12). |
+| T4 | Typing with an input method | done, in 0.12.7 | Accents from a long press, and Chinese, Japanese and Korean input: the text being composed is shown underlined at the cursor, in sessions (not yet in the panels), and the system's candidate window opens by it. Emoji & Symbols, from the new Edit menu, and the system's dictation, from the microphone key, type into the focused session; a dictated new line is a space, never Return. (The Edit menu's own dictation is T13.) |
 | T5 | Clear the screen and the scrollback | planned | Cmd+K. |
 | T6 | Colour themes | done, in 0.11.1 | 354 dark themes since 0.11.2 built in, picked and previewed in the settings; nothing read from Ghostty. Light themes wait for the rest of the window to follow. |
 | T7 | Secure keyboard entry | planned | Keep other apps from reading the keys while a password is typed. |
@@ -22,6 +22,8 @@ version it is meant for, not yet released), *done* (in the version named).
 | T9 | Stroke weight like Ghostty's | planned | The same font comes out a little lighter here: HexCode draws glyphs itself, Ghostty with the system's text renderer. |
 | T10 | Pictures in the terminal | planned | The kitty graphics protocol. Low priority: Claude Code does not use it. |
 | T11 | Ligatures | planned | Low priority. |
+| T12 | Look at a picture a session names | built, for 0.14.1 | Click the path of a picture (`[image] /tmp/shots/before.png (478.1KB)`, or any path ending `.png`, `.jpg`, `.gif`, `.webp`, `.bmp`, `.tiff`, `.heic`) and it opens over the window, fitted to it; Left and Right step through the others named near it, Return opens it in Preview, Cmd+C copies it. Resting the pointer on the path shows a small preview. In a session on another Mac the picture is fetched over the session's own connection, only then, and kept in memory: up to 25 MB. No zooming yet. |
+| T13 | Dictation of its own | built, for 0.14.1 | A microphone tag under the focused window and on its title line, and a key (Cmd+L: tap, or hold and talk). The words show at the session's cursor as they are heard and are typed in on stopping; never Return. It uses the speech model that came with macOS 26, on the Mac: no sound or text leaves it, and sessions on other machines are dictated into the same way. Language and key in the settings. Needs macOS 26 or later. |
 
 ## The app
 

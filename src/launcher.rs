@@ -29,7 +29,7 @@ use crate::{
     config::Favorite,
     dirs::{Listing, display_path, expand_path},
     history::{self, Conversation},
-    remote::Machine,
+    remote::{Machine, same_machine},
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Key, KeyAction, KeyInput, Mods, UnderlineStyle,
         cell_flags, char_cells, text_cells,
@@ -1455,19 +1455,18 @@ impl Launcher {
     }
 
     /// Choose a machine, as a click on it would, and leave the folder's
-    /// field ready to type in. One that is not listed is not chosen.
+    /// field ready to type in, with whatever note the panel has still
+    /// there. One that is not listed is not chosen.
     pub fn on_machine(&mut self, machine: &Machine) -> Action {
-        let at = self
-            .machines
-            .iter()
-            .position(|m| m == machine)
-            .or_else(|| self.machines.iter().position(|m| m.host == machine.host))
-            .or_else(|| self.machines.iter().position(|m| m.name == machine.name));
-        let Some(at) = at else {
+        let Some(at) = machine.listed_at(&self.machines) else {
             return Action::None;
         };
+        // (What the panel had to say as it opened, that the settings file
+        // cannot be read, say, is still to be read.)
+        let note = self.note.take();
         let action = self.select_machine(at + 1);
         self.focus = Item::Dir;
+        self.note = note;
         action
     }
 
@@ -3010,7 +3009,7 @@ impl Launcher {
         self.past
             .open
             .iter()
-            .any(|(at, open)| at.as_ref() == machine && open == id)
+            .any(|(at, open)| same_machine(at.as_ref(), machine) && open == id)
     }
 
     /// Whether Start would resume a past conversation.
@@ -3743,6 +3742,24 @@ mod tests {
         };
         assert_eq!(l.on_machine(&gone), Action::None);
         assert_eq!((l.machine, l.focus), (0, Item::Dir));
+        // The case of the letters of where it is reached is no matter.
+        let mut l = launcher();
+        let shouted = Machine {
+            name: "Mini".into(),
+            host: "MINI".into(),
+        };
+        assert_eq!(l.on_machine(&shouted), Action::LoadListing(mini.clone()));
+        // What the panel said as it opened is still said: choosing a
+        // machine by a click clears it, this does not.
+        let mut l = launcher();
+        l.set_note("the settings file cannot be read".to_owned(), true);
+        l.on_machine(&mini);
+        assert!(all_text(&mut l).contains("the settings file cannot be read"));
+        let mut l = launcher();
+        l.set_note("the settings file cannot be read".to_owned(), true);
+        let at = find(&mut l, "mini");
+        l.click(at.0, at.1);
+        assert!(!all_text(&mut l).contains("the settings file cannot be read"));
     }
 
     #[test]

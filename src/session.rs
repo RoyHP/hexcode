@@ -46,6 +46,12 @@ use crate::{
 /// Where a session's program runs.
 /// How long what the disk said of a path is gone by.
 const FILE_SEEN_FOR: Duration = Duration::from_secs(1);
+/// How many paths that is remembered of at once.
+const FILE_SEEN_MOST: usize = 4;
+
+/// A path looked for on disk: as it was written, when it was looked
+/// for, and what was found, with whether that is a file.
+type Seen = (String, Instant, Option<(PathBuf, bool)>);
 
 enum Backend {
     /// On this machine, on a PTY we own.
@@ -427,7 +433,7 @@ pub struct Session {
     /// The last path looked for on disk, when, and the file it was found
     /// to be: the pointer resting on a path asks again and again, and the
     /// disk is not asked each time.
-    file_seen: RefCell<Option<(String, Instant, Option<PathBuf>)>>,
+    file_seen: RefCell<Vec<Seen>>,
     shared: Rc<Shared>,
     grid: Grid,
     title: String,
@@ -715,7 +721,7 @@ impl Session {
             pointer_cell: None,
             pointer_link: None,
             file_bases: Vec::new(),
-            file_seen: RefCell::new(None),
+            file_seen: RefCell::new(Vec::new()),
             shared,
             grid,
             title: String::new(),
@@ -1685,10 +1691,22 @@ impl Session {
     /// A row of the screen as the link finder reads it.
     fn row_text(&self, row: usize) -> Option<links::Row> {
         let y = self.screen_row(row)?;
+        self.row_text_at(|x| self.grid_ref(x, y))
+    }
+
+    /// A row of everything the terminal holds, counted from the top of
+    /// its scrollback, read the same way.
+    fn kept_row_text(&self, row: usize) -> Option<links::Row> {
+        self.row_text_at(|x| self.term.grid_ref(screen_point(x, row)).ok())
+    }
+
+    /// A row as the link finder reads it, `cell` giving each of its
+    /// cells.
+    fn row_text_at<'a>(&'a self, cell: impl Fn(u16) -> Option<GridRef<'a>>) -> Option<links::Row> {
         let mut cells = Vec::with_capacity(usize::from(self.grid.cols));
         let mut wrapped = false;
         for x in 0..self.grid.cols {
-            let at = self.grid_ref(x, y)?;
+            let at = cell(x)?;
             if x == 0 {
                 wrapped = at.row().and_then(|row| row.is_wrapped()).unwrap_or(false);
             }
@@ -1742,7 +1760,105 @@ impl Session {
     fn find_link(&self, x: u16, y: u16) -> Option<Link> {
         self.hyperlink(x, y)
             .or_else(|| links::find(usize::from(y), usize::from(x), |row| self.row_text(row)))
+            .or_else(|| self.picture_link(x, y))
             .or_else(|| self.file_link(x, y))
+    }
+
+    /// The picture whose path is written at a cell, if one is: in a
+    /// session on this Mac one there is, as with any file, and in one on
+    /// another machine whatever is named as a picture, since what is
+    /// there cannot be seen from here (it is asked for when it is
+    /// clicked or pointed at, and no sooner).
+    fn picture_link(&self, x: u16, y: u16) -> Option<Link> {
+        let remote = matches!(self.backend, Backend::Remote(_));
+        if !remote && self.file_bases.is_empty() {
+            return None;
+        }
+        let text = crate::pictures::find(usize::from(y), usize::from(x), |row| self.row_text(row))?;
+        let path = if remote {
+            text.path
+        } else {
+            // (A file: a folder named as a picture is shown in the
+            // Finder like any other, by the link a path is.)
+            let (found, file) = self.on_disk(&text.path)?;
+            file.then(|| found.to_str().map(str::to_owned))??
+        };
+        Some(Link {
+            target: crate::pictures::to_target(&path),
+            spans: text.spans,
+            shown: text.shown,
+        })
+    }
+
+    /// The paths of the pictures written near the pointer, in what is on
+    /// screen and in what has scrolled off it: those there are to step
+    /// to from the one under the pointer. As written, for a session on
+    /// another machine; for one on this Mac, where each was found (none
+    /// that was not, and each file once, however many ways it is
+    /// written). `clicked` is the path of the one under the pointer, as
+    /// its link has it: that picture is there by that path.
+    pub fn pictures_near_pointer(&self, clicked: &str) -> Vec<String> {
+        let Some((_, y)) = self.pointer_cell else {
+            return Vec::new();
+        };
+        let (top, _) = viewport(&self.term);
+        let row = top + usize::from(y);
+        let near = crate::pictures::near(row, crate::pictures::NEAR_ROWS, |row| {
+            self.kept_row_text(row)
+        });
+        if matches!(self.backend, Backend::Remote(_)) {
+            return near;
+        }
+        let home = crate::dirs::home();
+        let found = near.iter().filter_map(|path| {
+            links::path_candidates(path, home.as_deref(), &self.file_bases)
+                .into_iter()
+                .find(|path| path.is_file())
+        });
+        crate::pictures::each_once(found, clicked)
+    }
+
+    /// The cell some text begins at, where it is written on screen: its
+    /// column and row. Rows the terminal wrapped are read as the one line
+    /// they are. For the offscreen steps that point at something by what
+    /// it says.
+    pub fn text_cell(&self, text: &str) -> Option<(u16, u16)> {
+        let wanted: Vec<char> = text.chars().collect();
+        if wanted.is_empty() {
+            return None;
+        }
+        // Every character on screen with its cell; a line break where a
+        // row ends that was not wrapped.
+        let mut shown: Vec<(char, u16, u16)> = Vec::new();
+        for y in 0..self.grid.rows {
+            let row = self.row_text(usize::from(y))?;
+            let cells = row.cells.iter().enumerate();
+            shown.extend(
+                cells
+                    .filter(|(_, c)| **c != links::SPACER)
+                    .map(|(x, c)| (*c, x as u16, y)),
+            );
+            if !row.wrapped {
+                shown.push(('\n', 0, y));
+            }
+        }
+        let at = shown
+            .windows(wanted.len())
+            .position(|window| window.iter().map(|(c, _, _)| c).eq(wanted.iter()))?;
+        let (_, x, y) = shown[at];
+        Some((x, y))
+    }
+
+    /// Fetch a picture from the machine the session is on. One on this
+    /// Mac has no machine to ask: it is told so, and its files are read
+    /// where they are.
+    pub fn fetch_picture(&self, ask: crate::remote::fetch::Ask) {
+        match &self.backend {
+            Backend::Remote(link) => link.picture(ask),
+            Backend::Local(_) => ask.reply.end(crate::remote::fetch::News::Not(
+                crate::pictures::Refusal::Offline,
+            )),
+        }
     }
 
     /// Say which folders a path written in this terminal may be in; none,
@@ -1750,8 +1866,35 @@ impl Session {
     pub fn set_file_bases(&mut self, bases: Vec<PathBuf>) {
         if bases != self.file_bases {
             self.file_bases = bases;
-            *self.file_seen.borrow_mut() = None;
+            self.file_seen.borrow_mut().clear();
         }
+    }
+
+    /// What there is on this Mac for a path written in the terminal, if
+    /// there is anything, and whether it is a file. (Remembered for a
+    /// moment: see `file_seen`.)
+    fn on_disk(&self, written: &str) -> Option<(PathBuf, bool)> {
+        let mut seen = self.file_seen.borrow_mut();
+        seen.retain(|(_, at, _)| at.elapsed() < FILE_SEEN_FOR);
+        if let Some((_, _, found)) = seen.iter().find(|(path, _, _)| path == written) {
+            return found.clone();
+        }
+        let home = crate::dirs::home();
+        let found = links::path_candidates(written, home.as_deref(), &self.file_bases)
+            .into_iter()
+            .find(|path| path.exists())
+            .map(|path| {
+                let file = path.is_file();
+                (path, file)
+            });
+        // (A few, not one: the words at one cell are looked for as a
+        // picture's path and as a file's, and are not always the same
+        // words to both.)
+        if seen.len() >= FILE_SEEN_MOST {
+            seen.remove(0);
+        }
+        seen.push((written.to_owned(), Instant::now(), found.clone()));
+        found
     }
 
     /// The file a path written at a cell names, if the words there are the
@@ -1761,21 +1904,7 @@ impl Session {
             return None;
         }
         let text = links::find_path(usize::from(y), usize::from(x), |row| self.row_text(row))?;
-        let fresh = self
-            .file_seen
-            .borrow()
-            .as_ref()
-            .filter(|(path, at, _)| *path == text.path && at.elapsed() < FILE_SEEN_FOR)
-            .map(|(_, _, found)| found.clone());
-        let found = fresh.unwrap_or_else(|| {
-            let home = crate::dirs::home();
-            let found = links::path_candidates(&text.path, home.as_deref(), &self.file_bases)
-                .into_iter()
-                .find(|path| path.exists());
-            *self.file_seen.borrow_mut() = Some((text.path.clone(), Instant::now(), found.clone()));
-            found
-        });
-        let path = found?;
+        let (path, _) = self.on_disk(&text.path)?;
         let target = links::FileTarget {
             path,
             line: text.line,

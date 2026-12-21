@@ -9,6 +9,7 @@ mod colour_panel;
 mod compose;
 mod config;
 mod days;
+mod dictation;
 mod dirs;
 mod dock;
 mod font;
@@ -26,6 +27,7 @@ mod notify;
 mod perch;
 mod pet;
 mod picker;
+mod pictures;
 mod popout;
 mod protocol;
 mod pty;
@@ -127,6 +129,15 @@ Testing (no window):
   --do STEP            wait:MS | text:S | paste:S | find:S |
                        preedit:S (an input method composing S; preedit:
                        lets it go, text:S commits it) |
+                       dictate:start | dictate:press | dictate:menu |
+                       dictate:listening[:LANG] | dictate:hear:S |
+                       dictate:settle:S | dictate:level:0-1 |
+                       dictate:asking | dictate:model |
+                       dictate:downloading:0-1 | dictate:error:KIND:S |
+                       dictate:stop | dictate:done | dictate:cancel
+                       (the app's dictation with no microphone: each says
+                       what the helper would) | dictate:file:PATH (the
+                       real helper, on a sound file) |
                        key:SPEC[:repeat|:release] | click:X,Y |
                        rclick:X,Y (the right button) |
                        move:X,Y | drag:X1,Y1,X2,Y2 | press[:X,Y] | release | mods:SPEC |
@@ -161,7 +172,7 @@ Testing (no window):
                        present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
                        present:rest[:ID|bottom|at:X,Y[:DESIGN]] |
                        present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
-                       beside those there are, up to three) |
+                       beside those there are, up to five) |
                        present:open[:MS] | present:age:SECS | present:off |
                        present:wiggle[:FRACTION] (each at rest wiggles
                        now, or is kept that far through a wiggle) |
@@ -235,6 +246,10 @@ Testing (no window):
                        as far as the app can tell; the user says not to
                        wait: dump says whether it is due) |
                        drop:X,Y:PATH[|PATH...] |
+                       view:PATH (click a picture's path where it is
+                       written on screen) | hover:PATH (rest the pointer
+                       on it) | view:next | view:prev | view:open |
+                       view:copy | view:close (the viewer's keys) |
                        popout:ID[:WxH[:SCALE]] (pop a session out into a
                        window of its own, so many points large on a
                        display of that scale) | popin:ID |

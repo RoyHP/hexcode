@@ -147,6 +147,19 @@ pub enum Frame {
     /// The answer to [`Frame::Ask`]: what the daemon knows of its session,
     /// as JSON text (see [`About`]).
     About(String),
+    /// What can be asked over this connection besides the session itself
+    /// (agent to app): said once, before anything of the session. An agent
+    /// from before there was anything of the kind says nothing, and is
+    /// known by that; an app from before then skips it.
+    Can(Can),
+    /// Read a picture on the session's machine and send it; or stop
+    /// sending one; or word of how much of one has arrived (app to
+    /// agent). Never sent to an agent that has not said it [`Can`]; one
+    /// that got it all the same would skip it.
+    Fetch(Fetch),
+    /// A piece of a picture that was asked for, or word of it (agent to
+    /// app): see [`Part`]. Sent only in answer to a [`Frame::Fetch`].
+    Picture(Piece),
     /// A kind of frame this build does not know: one from a newer build of
     /// the other side. It is skipped, so that a session started under one
     /// version can still be joined by another.
@@ -196,6 +209,98 @@ pub struct Welcome {
     /// program has ended.
     pub sees_out: bool,
 }
+
+/// What a connection can be asked besides the session itself (see
+/// [`Frame::Can`]). Anything not said is something that cannot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Can {
+    /// Pictures on the session's machine can be fetched
+    /// ([`Frame::Fetch`]).
+    pub pictures: bool,
+}
+
+/// The most folders a picture's path is looked for in, and the longest
+/// path or folder there may be, in bytes: what an app asks is cut to
+/// these wherever it is read.
+pub const FETCH_BASES_MAX: usize = 8;
+pub const FETCH_PATH_MAX: usize = 4096;
+
+/// A picture asked of the session's machine (see [`Frame::Fetch`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fetch {
+    /// A number of the app's choosing, which every [`Piece`] of the
+    /// answer carries.
+    pub id: u64,
+    /// Nothing more of the one with this number is wanted: the rest of
+    /// what is here says nothing.
+    pub cancel: bool,
+    /// So many bytes of the one with this number have arrived, in all:
+    /// the rest of what is here says nothing. The agent sends no more
+    /// than a little past what it has been told arrived (see
+    /// `pictures::WINDOW`), so that however slow the connection, and
+    /// whatever it holds in hand, the session's own output is never far
+    /// behind a picture.
+    pub got: Option<u64>,
+    /// Not the file but a small picture made of it, no more than so many
+    /// pixels on its longer side: for a preview. Nothing, for the file.
+    pub preview: u32,
+    /// The path as it was written in the session's terminal: a full one,
+    /// one from the home folder (`~/…`), or one to be looked for in
+    /// `bases`.
+    pub path: String,
+    /// The folders the session works in on its machine, the likeliest
+    /// first.
+    pub bases: Vec<String>,
+    /// The most bytes that are wanted. The agent has a most of its own,
+    /// and sends nothing larger than either.
+    pub most: u64,
+    /// The size and time of change of a copy the app holds already (see
+    /// [`Part::Begins`]): a file that is still that one is not sent
+    /// again, and [`Part::Same`] is the whole answer.
+    pub unless: Option<(u64, u64)>,
+}
+
+/// One frame of the answer to a [`Fetch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    /// The number the picture was asked for by.
+    pub id: u64,
+    pub part: Part,
+}
+
+/// What a [`Piece`] holds. A picture comes as one `Begins`, its bytes in
+/// as many `Bytes` as it takes, and `Ends`; or as `Same` alone; or as
+/// `Refused` alone, or after any of the others if reading it failed on
+/// the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The picture was found and will follow: how many bytes, where it
+    /// is on that machine, and when it was last changed there (in
+    /// milliseconds since 1970; nothing, if that is not known).
+    Begins {
+        size: u64,
+        path: String,
+        modified: u64,
+        /// How long the file itself is: the same as `size`, but for a
+        /// preview, where what follows is a small picture made of it.
+        whole: u64,
+    },
+    Bytes(Vec<u8>),
+    Ends,
+    /// The file is the one the app said it holds ([`Fetch::unless`]):
+    /// nothing of it is sent.
+    Same,
+    /// It will not be sent, or no more of it: why, as a word and what
+    /// goes with it (see `pictures::Refusal::code`).
+    Refused(String),
+}
+
+/// How each [`Part`] is marked, after the picture's number.
+const PART_BEGINS: u8 = b'b';
+const PART_BYTES: u8 = b'd';
+const PART_ENDS: u8 = b'e';
+const PART_SAME: u8 = b's';
+const PART_REFUSED: u8 = b'x';
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HookNotice {
@@ -261,6 +366,58 @@ impl Frame {
             Frame::Kill => (b'K', Vec::new()),
             Frame::Ask => (b'Q', Vec::new()),
             Frame::About(said) => (b'A', said.clone().into_bytes()),
+            Frame::Can(can) => (b'C', json(json!({ "pictures": can.pictures }))),
+            Frame::Fetch(fetch) if fetch.cancel => {
+                (b'F', json(json!({ "id": fetch.id, "cancel": true })))
+            }
+            Frame::Fetch(Fetch {
+                id, got: Some(got), ..
+            }) => (b'F', json(json!({ "id": id, "got": got }))),
+            Frame::Fetch(fetch) => {
+                let mut asked = json!({
+                    "id": fetch.id,
+                    "path": fetch.path,
+                    "bases": fetch.bases,
+                    "most": fetch.most,
+                });
+                if let Some((size, modified)) = fetch.unless {
+                    asked["unless"] = json!([size, modified]);
+                }
+                if fetch.preview > 0 {
+                    asked["preview"] = json!(fetch.preview);
+                }
+                (b'F', json(asked))
+            }
+            Frame::Picture(piece) => {
+                let mut payload = piece.id.to_be_bytes().to_vec();
+                match &piece.part {
+                    Part::Begins {
+                        size,
+                        path,
+                        modified,
+                        whole,
+                    } => {
+                        payload.push(PART_BEGINS);
+                        payload.extend(json(json!({
+                            "size": size,
+                            "path": path,
+                            "modified": modified,
+                            "whole": whole,
+                        })));
+                    }
+                    Part::Bytes(bytes) => {
+                        payload.push(PART_BYTES);
+                        payload.extend_from_slice(bytes);
+                    }
+                    Part::Ends => payload.push(PART_ENDS),
+                    Part::Same => payload.push(PART_SAME),
+                    Part::Refused(why) => {
+                        payload.push(PART_REFUSED);
+                        payload.extend_from_slice(why.as_bytes());
+                    }
+                }
+                (b'P', payload)
+            }
             Frame::Unknown(kind) => (*kind, Vec::new()),
             Frame::Error(message) => (b'!', message.clone().into_bytes()),
         }
@@ -316,6 +473,77 @@ impl Frame {
             b'K' => Frame::Kill,
             b'Q' => Frame::Ask,
             b'A' => Frame::About(String::from_utf8_lossy(&payload).into_owned()),
+            b'C' => {
+                let v = parse(&payload)?;
+                Frame::Can(Can {
+                    pictures: v.get("pictures").and_then(Value::as_bool).unwrap_or(false),
+                })
+            }
+            b'F' => {
+                let v = parse(&payload)?;
+                // (Text from the app, cut to what a path can be.)
+                let text = |v: &Value| -> Option<String> {
+                    v.as_str()
+                        .filter(|text| text.len() <= FETCH_PATH_MAX)
+                        .map(str::to_owned)
+                };
+                Frame::Fetch(Fetch {
+                    id: number(&v, "id"),
+                    cancel: v.get("cancel").and_then(Value::as_bool).unwrap_or(false),
+                    got: v.get("got").and_then(Value::as_u64),
+                    preview: number(&v, "preview").min(u64::from(u32::MAX)) as u32,
+                    path: v.get("path").and_then(text).unwrap_or_default(),
+                    bases: v
+                        .get("bases")
+                        .and_then(Value::as_array)
+                        .map(|bases| {
+                            bases
+                                .iter()
+                                .filter_map(text)
+                                .take(FETCH_BASES_MAX)
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    most: number(&v, "most"),
+                    unless: v.get("unless").and_then(Value::as_array).and_then(|held| {
+                        match held.as_slice() {
+                            [size, modified] => Some((size.as_u64()?, modified.as_u64()?)),
+                            _ => None,
+                        }
+                    }),
+                })
+            }
+            b'P' => {
+                let (Some(id), Some(mark)) = (payload.first_chunk::<8>(), payload.get(8)) else {
+                    return Err(invalid("malformed frame"));
+                };
+                let (id, rest) = (u64::from_be_bytes(*id), &payload[9..]);
+                let part = match *mark {
+                    PART_BEGINS => {
+                        let v = parse(rest)?;
+                        Part::Begins {
+                            size: number(&v, "size"),
+                            path: v
+                                .get("path")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            modified: number(&v, "modified"),
+                            whole: match v.get("whole").and_then(Value::as_u64) {
+                                Some(whole) => whole,
+                                None => number(&v, "size"),
+                            },
+                        }
+                    }
+                    PART_BYTES => Part::Bytes(rest.to_vec()),
+                    PART_ENDS => Part::Ends,
+                    PART_SAME => Part::Same,
+                    PART_REFUSED => Part::Refused(String::from_utf8_lossy(rest).into_owned()),
+                    // (A part of a kind a newer agent has: skipped.)
+                    _ => return Ok(Frame::Unknown(kind)),
+                };
+                Frame::Picture(Piece { id, part })
+            }
             b'!' => Frame::Error(String::from_utf8_lossy(&payload).into_owned()),
             // Only a small one: a stream that has lost its place must
             // fail, not be read as a run of large frames to skip.
@@ -2275,6 +2503,111 @@ mod tests {
     }
 
     #[test]
+    fn what_is_new_for_pictures_is_skipped_by_a_build_from_before_it() {
+        // A build from before pictures tells a frame by its kind. These
+        // are the kinds it knew; any other it skips, if its payload is no
+        // more than 64 KiB, and takes for a stream that has lost its
+        // place if it is more (see `Frame::Unknown`). So every frame that
+        // is new must be of a kind it did not know, and small.
+        const KNOWN_BEFORE: &[u8] = b"HWOIREXKQA!";
+        let longest = "p".repeat(FETCH_PATH_MAX);
+        let new = [
+            Frame::Can(Can { pictures: true }),
+            Frame::Fetch(Fetch {
+                id: u64::MAX,
+                cancel: false,
+                path: longest.clone(),
+                bases: vec![longest.clone(); FETCH_BASES_MAX],
+                most: u64::MAX,
+                unless: Some((u64::MAX, u64::MAX)),
+                got: None,
+                preview: u32::MAX,
+            }),
+            Frame::Fetch(Fetch {
+                id: u64::MAX,
+                got: Some(u64::MAX),
+                ..Default::default()
+            }),
+            Frame::Fetch(Fetch {
+                id: 1,
+                cancel: true,
+                ..Default::default()
+            }),
+            Frame::Picture(Piece {
+                id: u64::MAX,
+                part: Part::Begins {
+                    size: u64::MAX,
+                    path: longest.clone(),
+                    modified: u64::MAX,
+                    whole: u64::MAX,
+                },
+            }),
+            Frame::Picture(Piece {
+                id: 1,
+                part: Part::Same,
+            }),
+            Frame::Picture(Piece {
+                id: u64::MAX,
+                part: Part::Bytes(vec![0xab; crate::pictures::PIECE]),
+            }),
+            Frame::Picture(Piece {
+                id: 1,
+                part: Part::Ends,
+            }),
+            Frame::Picture(Piece {
+                id: 1,
+                part: Part::Refused("failed:".to_owned() + &"x".repeat(200)),
+            }),
+        ];
+        for frame in new {
+            let (kind, payload) = frame.encode();
+            assert!(!KNOWN_BEFORE.contains(&kind), "{}", kind as char);
+            assert!(payload.len() <= 64 * 1024, "{} bytes", payload.len());
+            // (And this build reads back what it wrote.)
+            round_trip(frame);
+        }
+        // What this build reads of a newer one: a `Can` that says more
+        // than is known here, or nothing that is; a request with things
+        // left out, or more than may be; a part of a kind not known.
+        let read = |kind: u8, payload: &[u8]| {
+            let mut wire = vec![kind];
+            wire.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            wire.extend_from_slice(payload);
+            Frame::read(&mut wire.as_slice())
+        };
+        assert_eq!(
+            read(b'C', br#"{"pictures":true,"films":true}"#).unwrap(),
+            Some(Frame::Can(Can { pictures: true }))
+        );
+        assert_eq!(
+            read(b'C', br#"{"films":true}"#).unwrap(),
+            Some(Frame::Can(Can { pictures: false }))
+        );
+        assert_eq!(
+            read(b'F', br#"{"id":4}"#).unwrap(),
+            Some(Frame::Fetch(Fetch {
+                id: 4,
+                ..Default::default()
+            }))
+        );
+        let many: Vec<String> = (0..40).map(|n| format!("/w/{n}")).collect();
+        let long = json!({ "id": 5, "path": "x".repeat(FETCH_PATH_MAX + 1), "bases": many });
+        let Some(Frame::Fetch(fetch)) = read(b'F', long.to_string().as_bytes()).unwrap() else {
+            panic!("a request");
+        };
+        assert_eq!(
+            (fetch.path.as_str(), fetch.bases.len()),
+            ("", FETCH_BASES_MAX)
+        );
+        let mut odd = 7u64.to_be_bytes().to_vec();
+        odd.extend(b"?whatever");
+        assert_eq!(read(b'P', &odd).unwrap(), Some(Frame::Unknown(b'P')));
+        // A piece cut short of its number is a stream that has gone wrong.
+        assert!(read(b'P', &[0, 0, 0]).is_err());
+        assert!(read(b'F', b"not json").is_err());
+    }
+
+    #[test]
     fn frames_round_trip() {
         let size = Size {
             cols: 120,
@@ -2317,6 +2650,61 @@ mod tests {
             }))
         );
         round_trip(Frame::Output(vec![0, 27, b'[', 255, b'\n']));
+        round_trip(Frame::Can(Can { pictures: true }));
+        round_trip(Frame::Fetch(Fetch {
+            id: 9,
+            cancel: false,
+            path: "~/shots/a b.png".into(),
+            bases: vec!["/work/site".into(), "/work".into()],
+            most: 25 * 1024 * 1024,
+            unless: None,
+            got: None,
+            preview: 900,
+        }));
+        round_trip(Frame::Fetch(Fetch {
+            id: 9,
+            got: Some(1 << 33),
+            ..Default::default()
+        }));
+        round_trip(Frame::Fetch(Fetch {
+            id: 10,
+            cancel: false,
+            path: "shots/a.png".into(),
+            bases: Vec::new(),
+            most: 1,
+            unless: Some((489_574, 1_797_000_000_123)),
+            got: None,
+            preview: 0,
+        }));
+        round_trip(Frame::Fetch(Fetch {
+            id: 9,
+            cancel: true,
+            ..Default::default()
+        }));
+        for part in [
+            Part::Begins {
+                size: 489_574,
+                path: "/work/site/shots/a b.png".into(),
+                modified: 1_797_000_000_123,
+                whole: 489_574,
+            },
+            Part::Begins {
+                size: 48_000,
+                path: "/work/site/shots/a b.png".into(),
+                modified: 1_797_000_000_123,
+                whole: 25 * 1024 * 1024,
+            },
+            Part::Bytes(vec![0x89, b'P', b'N', b'G', 0, 255]),
+            Part::Bytes(Vec::new()),
+            Part::Ends,
+            Part::Same,
+            Part::Refused("too-large:31457280".into()),
+        ] {
+            round_trip(Frame::Picture(Piece {
+                id: u64::MAX - 3,
+                part,
+            }));
+        }
         round_trip(Frame::Input(b"ls\r".to_vec()));
         round_trip(Frame::Resize(size));
         round_trip(Frame::Hook(HookNotice {

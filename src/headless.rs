@@ -83,6 +83,16 @@ fn parse_key(spec: &str) -> Result<KeyInput> {
         "pagedown" => (Key::PageDown, None),
         "home" => (Key::Home, None),
         "end" => (Key::End, None),
+        // f1 to f20.
+        key if key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u32>().ok())
+            .is_some_and(|n| (1..=20).contains(&n)) =>
+        {
+            let n: u32 = key[1..].parse()?;
+            let key = Key::try_from(Key::F1 as u32 + n - 1);
+            (key.map_err(|_| anyhow!("no key for '{name}'"))?, None)
+        }
         one if one.chars().count() == 1 => {
             let c = one.chars().next().unwrap_or(' ').to_ascii_lowercase();
             let key = match c {
@@ -435,8 +445,48 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // caret at the end, as most put it: shown at the cursor and
             // not sent. preedit: is its being let go; text:TEXT commits.
             "preedit" => workspace.compose_in(aim, arg, Some(arg.len())),
+            // dictate:… is the app's own dictation, with no microphone:
+            // dictate:start begins one with nothing behind it, and the
+            // rest say what the helper would (see
+            // `Workspace::dictate_step`). dictate:file:PATH runs the real
+            // helper on a sound file.
+            "dictate" => workspace.dictate_step(aim, arg)?,
             "paste" => workspace.paste_in(aim, arg),
             "find" => workspace.find_in(aim, arg),
+            // view:PATH is a click on a picture's path where it is written
+            // in the terminal of the session that has the keyboard in the
+            // window the steps are for, and hover:PATH the pointer coming
+            // to rest on it: found by what it says, wherever it is on
+            // screen. view:next, view:prev, view:open, view:copy and
+            // view:close are the keys of the viewer that the click opens.
+            "view" | "hover" => {
+                let key = match (verb, arg) {
+                    ("view", "next") => Some("right"),
+                    ("view", "prev") => Some("left"),
+                    ("view", "open") => Some("enter"),
+                    ("view", "copy") => Some("cmd+c"),
+                    ("view", "close") => Some("escape"),
+                    _ => None,
+                };
+                if let Some(key) = key {
+                    for step in [key.to_owned(), format!("{key}:release")] {
+                        let input = parse_key(&step)?;
+                        windows.heard(aim, input.mods);
+                        workspace.key_in(aim, &input);
+                    }
+                    windows.heard(aim, Mods::empty());
+                    workspace.set_mods_in(aim, Mods::empty());
+                } else {
+                    let (x, y) = workspace
+                        .picture_spot(aim, arg)
+                        .ok_or_else(|| anyhow!("{verb}: '{arg}' is not written on screen"))?;
+                    workspace.mouse_move_in(aim, x, y);
+                    if verb == "view" {
+                        workspace.mouse_button_in(aim, MouseButton::Left, true);
+                        workspace.mouse_button_in(aim, MouseButton::Left, false);
+                    }
+                }
+            }
             "key" => {
                 let input = parse_key(arg)?;
                 windows.heard(aim, input.mods);
@@ -764,7 +814,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // over whatever is there (`:DESIGN` after any of them), each in
             // place of any there are; present:add and the same after it
             // put one more beside those there are, clear of them (up to
-            // three). present:open opens the first at rest as a click does
+            // five). present:open opens the first at rest as a click does
             // (present:open:MS keeps its opening that far in),
             // present:gift:GIFT[:BURST] has the next one opened hold that
             // gift and open with that burst, present:send clicks away the
@@ -1129,6 +1179,19 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 if let Some(text) = workspace.take_clipboard() {
                     println!("clipboard: {text:?}");
                 }
+                // Nor does a picture copied in the viewer go there.
+                if let Some(copy) = workspace.take_picture_copy() {
+                    let forms: Vec<String> = (copy.forms.iter())
+                        .map(|(kind, bytes)| format!("{kind} ({} bytes)", bytes.len()))
+                        .collect();
+                    println!(
+                        "clipboard picture: {:?} {}x{} as {}",
+                        copy.name,
+                        copy.size.0,
+                        copy.size.1,
+                        forms.join(" and ")
+                    );
+                }
                 // What the system would have been told of sessions that
                 // wait unseen, since the last dump.
                 tell(&mut workspace);
@@ -1139,6 +1202,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 // What an input method is composing, and where the
                 // system's windows for typing would go.
                 for line in workspace.describe_composing() {
+                    println!("{line}");
+                }
+                // The app's own dictation: how far one has got, its panel
+                // and buttons, and what it typed.
+                for line in workspace.describe_dictation() {
                     println!("{line}");
                 }
                 if workspace.take_title_double_click() {
@@ -1184,4 +1252,47 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
     crate::remote::wait_for_endings(Duration::from_secs(4));
     crate::pty::wait_for_children(Duration::from_secs(2));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_can_press_a_function_key() {
+        let all = [
+            Key::F1,
+            Key::F2,
+            Key::F3,
+            Key::F4,
+            Key::F5,
+            Key::F6,
+            Key::F7,
+            Key::F8,
+            Key::F9,
+            Key::F10,
+            Key::F11,
+            Key::F12,
+            Key::F13,
+            Key::F14,
+            Key::F15,
+            Key::F16,
+            Key::F17,
+            Key::F18,
+            Key::F19,
+            Key::F20,
+        ];
+        for (n, key) in (1..).zip(all) {
+            let input = parse_key(&format!("f{n}")).unwrap();
+            assert_eq!((input.key, input.text), (key, None), "f{n}");
+        }
+        let held = parse_key("ctrl+f5:release").unwrap();
+        assert_eq!(held.key, Key::F5);
+        assert_eq!((held.mods, held.action), (Mods::CTRL, KeyAction::Release));
+        // F by itself is the letter, and there is no other.
+        assert_eq!(parse_key("cmd+f").unwrap().key, Key::F);
+        for none in ["f0", "f21", "f1x"] {
+            assert!(parse_key(none).is_err(), "{none}");
+        }
+    }
 }

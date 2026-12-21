@@ -26,13 +26,19 @@
 //! key at all, and the key stays the windows' as it was.
 //!
 //! An Edit menu goes in after the app's, with Start Dictation… and Emoji
-//! & Symbols in it: the system's own, which type into the window that
-//! has the keyboard (see `system_text` for how their text gets there; the
-//! menu goes in only when it can, `install_edit`).
-//! Nothing in it has a key: every key with Cmd stays the window's, as
-//! above, and the system's keys for the two (pressing Fn or the
-//! microphone key, Fn+E) are the system's, not the menu's. AppKit would
-//! put both items into a menu called Edit by itself, Emoji & Symbols
+//! & Symbols in it. Start Dictation… is the app's own dictation
+//! (`crate::dictation`): chosen, it asks the app, through its event loop
+//! as Settings… does, to begin one in the window that has the keyboard,
+//! or to stop the one that is on; while one is, the item says Stop
+//! Dictation, which it is given as AppKit asks whether it can be chosen
+//! (`validateMenuItem:`), before the menu is shown. Emoji & Symbols is the system's own,
+//! which types into the window that has the keyboard (see `system_text`
+//! for how its text gets there; the item goes in only when it can).
+//! Nothing in the menu has a key: every key with Cmd stays the window's,
+//! as above (dictation's key is the windows' too, and may be changed in
+//! the settings, so the menu does not show one), and the system's key for
+//! the viewer (Fn+E) is the system's, not the menu's. AppKit would put
+//! items of its own for both into a menu called Edit, Emoji & Symbols
 //! with a key beside it, and so it is told not to (`prepare`): they are
 //! there once, as they are made here.
 
@@ -55,13 +61,13 @@ use objc2_foundation::NSString;
 
 /// What the item is called.
 const TITLE: &str = "Settings…";
-/// The Edit menu, and what is in it: each item's title and what it asks
-/// of the app (the system does both).
+/// The Edit menu, and what is in it: the app's own dictation, and the
+/// system's viewer of emoji and symbols with what that item asks of the
+/// app (which the system does).
 const EDIT: &str = "Edit";
-const EDIT_ITEMS: [(&str, &CStr); 2] = [
-    ("Start Dictation…", c"startDictation:"),
-    ("Emoji & Symbols", c"orderFrontCharacterPalette:"),
-];
+const DICTATION: &str = "Start Dictation…";
+const DICTATION_ON: &str = "Stop Dictation";
+const EMOJI: (&str, &CStr) = ("Emoji & Symbols", c"orderFrontCharacterPalette:");
 /// What has AppKit leave the Edit menu alone: set to yes, it puts in
 /// neither item of its own.
 const NO_AUTOMATIC_ITEMS: [&str; 2] = [
@@ -77,6 +83,10 @@ const COMMAND: usize = 1 << 20;
 
 /// How to ask the app for the settings: set once, when the item goes in.
 static ASK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// How to ask the app to begin a dictation, or stop the one that is on.
+static DICTATE: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+/// Whether a dictation is on, as the app last said.
+static DICTATING: AtomicBool = AtomicBool::new(false);
 /// The kind of view winit draws the app's windows in, the main one's and
 /// every session's own alike: a key pressed in one of those is the app's.
 static VIEWS: OnceLock<&'static AnyClass> = OnceLock::new();
@@ -160,12 +170,73 @@ define_class!(
         fn open_settings(&self, _sender: Option<&AnyObject>) {
             chosen();
         }
+
+        /// Start Dictation… was chosen: the app is asked, and does it.
+        #[unsafe(method(dictate:))]
+        fn dictate(&self, _sender: Option<&AnyObject>) {
+            if let Some(ask) = DICTATE.get() {
+                ask();
+            }
+        }
+
+        /// AppKit asks, of each of the app's own items, whether it can be
+        /// chosen, as the menu it is in is about to be shown. Each always
+        /// can; and dictation's is given the name of what it does now.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self, item: Option<&AnyObject>) -> bool {
+            if let Some(item) = item {
+                name(item, DICTATING.load(Ordering::Relaxed));
+            }
+            true
+        }
     }
 );
+
+/// What dictation's item is called.
+fn dictation_title(on: bool) -> &'static str {
+    if on { DICTATION_ON } else { DICTATION }
+}
+
+/// Name an item of the app's for what it does, if it is dictation's.
+fn name(item: &AnyObject, on: bool) {
+    // SAFETY: what AppKit asks about is a menu item (or anything else
+    // that has an action): its action is a selector or none, and one
+    // whose action is dictation's is the menu item made below, which
+    // takes a string for its title.
+    unsafe {
+        let action: Option<Sel> = msg_send![item, action];
+        if action == Some(dictate_action()) {
+            let title = NSString::from_str(dictation_title(on));
+            let () = msg_send![item, setTitle: &*title];
+        }
+    }
+}
+
+/// Whether a dictation is on, for the item's name when the menu is next
+/// shown. (Told each time the app is about to wait: it costs nothing.)
+pub fn dictating(on: bool) {
+    DICTATING.store(on, Ordering::Relaxed);
+}
+
+/// What the menus' own items call: kept for good, since an item does not
+/// keep its target.
+fn target() -> &'static Retained<Target> {
+    static TARGET: OnceLock<Retained<Target>> = OnceLock::new();
+    TARGET.get_or_init(|| {
+        let this = Target::alloc().set_ivars(());
+        // SAFETY: NSObject's `init` on a newly allocated subclass of it.
+        unsafe { msg_send![super(this), init] }
+    })
+}
 
 /// The selector the item calls on its target.
 fn action() -> Sel {
     sel!(openSettings:)
+}
+
+/// And the one Start Dictation… calls on it.
+fn dictate_action() -> Sel {
+    sel!(dictate:)
 }
 
 /// The kind of view winit draws the app's windows in, once it is known
@@ -248,9 +319,12 @@ pub fn install(view: Option<NonNull<c_void>>, ask: impl Fn() + Send + Sync + 'st
     }
 }
 
-/// Put the Edit menu into the menu bar, once: only when what its items
-/// type reaches the sessions (see `system_text`).
-pub fn install_edit() {
+/// Put the Edit menu into the menu bar, once. `dictate` has the app
+/// begin a dictation or stop the one that is on (it may be called on any
+/// thread, and must only ask); `emoji` is whether what the system's
+/// viewer types reaches the sessions (see `system_text`): its item goes
+/// in only then.
+pub fn install_edit(emoji: bool, dictate: impl Fn() + Send + Sync + 'static) {
     static DONE: AtomicBool = AtomicBool::new(false);
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -258,13 +332,14 @@ pub fn install_edit() {
     if DONE.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Err(why) = put_in_edit(mtm) {
+    let _ = DICTATE.set(Box::new(dictate));
+    if let Err(why) = put_in_edit(mtm, emoji) {
         log::warn!("no Edit menu: {why}");
     }
 }
 
 /// Put the Edit menu into the menu bar, after the app's menu.
-fn put_in_edit(mtm: MainThreadMarker) -> Result<(), &'static str> {
+fn put_in_edit(mtm: MainThreadMarker, emoji: bool) -> Result<(), &'static str> {
     let app = application(mtm).ok_or("no application object")?;
     let menus = AnyClass::get(c"NSMenu").ok_or("no NSMenu")?;
     let items = AnyClass::get(c"NSMenuItem").ok_or("no NSMenuItem")?;
@@ -273,16 +348,30 @@ fn put_in_edit(mtm: MainThreadMarker) -> Result<(), &'static str> {
     // SAFETY: the menu bar is an object or nil; a new NSMenu with a
     // title, and new NSMenuItems with a title, an action or none, and no
     // key, each made as AppKit makes them; the item in the bar holds the
-    // menu, and each menu keeps what is put in it. With no target, an
-    // item's action goes to whatever has the keyboard and on up to the
-    // app, which does both. The index is at most the count of items.
+    // menu, and each menu keeps what is put in it. The app's own item is
+    // aimed at a target kept for good. With no target, an item's action
+    // goes to whatever has the keyboard and on up to the app, which
+    // answers the viewer's. The index is at most the count of items.
     // Main thread.
     unsafe {
         let bar: Option<Retained<AnyObject>> = msg_send![&*app, mainMenu];
         let bar = bar.ok_or("no menu bar")?;
         let blank: Allocated<AnyObject> = msg_send![menus, alloc];
         let menu: Retained<AnyObject> = msg_send![blank, initWithTitle: &*title];
-        for (title, action) in EDIT_ITEMS {
+        {
+            let title = NSString::from_str(DICTATION);
+            let blank: Allocated<AnyObject> = msg_send![items, alloc];
+            let item: Retained<AnyObject> = msg_send![
+                blank,
+                initWithTitle: &*title,
+                action: dictate_action(),
+                keyEquivalent: &*none
+            ];
+            let () = msg_send![&*item, setTarget: &**target()];
+            let () = msg_send![&*menu, addItem: &*item];
+        }
+        if emoji {
+            let (title, action) = EMOJI;
             let title = NSString::from_str(title);
             let action = Sel::register(action);
             let blank: Allocated<AnyObject> = msg_send![items, alloc];
@@ -341,13 +430,7 @@ fn put_in(mtm: MainThreadMarker) -> Result<(), &'static str> {
     };
     let place = place(&entries);
 
-    // The item does not keep its target: this does, for good.
-    static TARGET: OnceLock<Retained<Target>> = OnceLock::new();
-    let target = TARGET.get_or_init(|| {
-        let this = Target::alloc().set_ivars(());
-        // SAFETY: NSObject's `init` on a newly allocated subclass of it.
-        unsafe { msg_send![super(this), init] }
-    });
+    let target = target();
     let class = AnyClass::get(c"NSMenuItem").ok_or("no NSMenuItem")?;
     let title = NSString::from_str(TITLE);
     // Without the windows' view to hand it back to, the key would be the
@@ -440,6 +523,7 @@ fn chosen() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use objc2::DefinedClass;
 
     #[test]
     fn the_key_stays_the_windows_and_the_menu_opens_the_settings() {
@@ -531,14 +615,74 @@ mod tests {
     #[test]
     fn the_app_answers_what_the_edit_menu_asks_of_it() {
         // An item with no target is enabled while something in the chain
-        // from the keyboard's view up answers it: the app does both.
-        // (The class only: nothing here starts AppKit. The items
-        // themselves, and that they have no keys, can only be seen in the
-        // menu bar: AppKit's menus are made on the main thread.)
+        // from the keyboard's view up answers it: the app answers the
+        // viewer's. (The class only: nothing here starts AppKit. The
+        // items themselves, and that they have no keys, can only be seen
+        // in the menu bar: AppKit's menus are made on the main thread.)
         let app = AnyClass::get(c"NSApplication").unwrap();
-        for (title, action) in EDIT_ITEMS {
-            let action = Sel::register(action);
-            assert!(app.instance_method(action).is_some(), "{title}");
+        let (title, action) = EMOJI;
+        let action = Sel::register(action);
+        assert!(app.instance_method(action).is_some(), "{title}");
+    }
+
+    #[test]
+    fn start_dictation_is_the_apps_own_and_not_the_systems() {
+        // The item is aimed at the app's own target, which answers it,
+        // and what it calls is not the system's dictation.
+        let answers: bool = unsafe { msg_send![&**target(), respondsToSelector: dictate_action()] };
+        assert!(answers);
+        assert_ne!(dictate_action(), sel!(startDictation:));
+        assert_eq!(dictation_title(false), "Start Dictation…");
+        // Chosen before the app has said how to ask it: nothing happens.
+        if DICTATE.get().is_none() {
+            let () = unsafe { msg_send![&**target(), dictate: None::<&AnyObject>] };
+        }
+    }
+
+    define_class!(
+        /// What stands in for a menu item, which is made on the main
+        /// thread only: it has an action and takes a title.
+        // SAFETY: NSObject has no requirements of a subclass, and this one
+        // has nothing to drop.
+        #[unsafe(super(NSObject))]
+        #[name = "HexCodeMenuItemStandIn"]
+        #[ivars = (Option<Sel>, std::cell::RefCell<String>)]
+        struct Item;
+
+        impl Item {
+            #[unsafe(method(action))]
+            fn action(&self) -> Option<Sel> {
+                self.ivars().0
+            }
+
+            #[unsafe(method(setTitle:))]
+            fn set_title(&self, title: &NSString) {
+                *self.ivars().1.borrow_mut() = title.to_string();
+            }
+        }
+    );
+
+    #[test]
+    fn dictations_item_is_named_for_what_it_does_and_the_others_are_left_alone() {
+        let item = |action: Sel| -> Retained<Item> {
+            let this = Item::alloc().set_ivars((Some(action), "as it was".to_owned().into()));
+            // SAFETY: NSObject's `init` on a newly allocated subclass.
+            unsafe { msg_send![super(this), init] }
+        };
+        let title = |item: &Item| item.ivars().1.borrow().clone();
+        let dictation = item(dictate_action());
+        name(&dictation, true);
+        assert_eq!(title(&dictation), "Stop Dictation");
+        name(&dictation, false);
+        assert_eq!(title(&dictation), "Start Dictation…");
+        let settings = item(action());
+        name(&settings, true);
+        assert_eq!(title(&settings), "as it was");
+        // The way AppKit asks: every item can always be chosen.
+        for item in [&dictation, &settings] {
+            // SAFETY: the target's own method, given an object.
+            let can: bool = unsafe { msg_send![&**target(), validateMenuItem: &**item] };
+            assert!(can);
         }
     }
 

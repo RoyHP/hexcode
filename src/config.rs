@@ -314,6 +314,13 @@ pub enum Change {
     RemoteClipboard(bool),
     /// Whether a machine is signed in to this Mac's Claude plan.
     Plan { machine: String, same: bool },
+    /// Whether the app's own dictation is there.
+    Dictation(bool),
+    /// The language dictation listens for ("en-GB"), or none for the one
+    /// the Mac is set to.
+    DictationLanguage(Option<String>),
+    /// The key that starts and stops dictation ("cmd+l").
+    DictationKey(String),
     /// Something has been had once more (a gift has come out of a
     /// present), at a moment in seconds since 1970 (see `achievements`).
     Opened { number: u64, at: u64 },
@@ -406,6 +413,17 @@ pub struct Config {
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
+    /// Whether the app's own dictation is there: its button, its key
+    /// and its item in the Edit menu (`"dictation": false` puts them
+    /// away).
+    pub dictation: bool,
+    /// The language dictation listens for, as the system names it
+    /// ("en-GB", "fr-FR"). Not given, it is the one the Mac is set to.
+    pub dictation_language: Option<String>,
+    /// The key that starts and stops dictation ("cmd+l", "ctrl+alt+space",
+    /// "f5"), as the file has it. Not given, or one it cannot have, it is
+    /// the usual one (see `dictation::Chord`).
+    pub dictation_key: Option<String>,
     /// The font the terminals are drawn in, and its size in points. Not
     /// given, they are what Ghostty is set to, if it is on this Mac.
     pub font: Option<String>,
@@ -513,6 +531,9 @@ impl Default for Config {
             billing_guard: true,
             remote_clipboard: true,
             same_plan: Vec::new(),
+            dictation: true,
+            dictation_language: None,
+            dictation_key: None,
             font: None,
             font_size: None,
             editor: None,
@@ -609,6 +630,16 @@ impl Config {
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
                 .filter_map(|m| text(m, "name"))
                 .collect(),
+            dictation: value
+                .get("dictation")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.dictation),
+            dictation_language: text(value, "dictation_language")
+                .map(|language| language.trim().to_owned())
+                .filter(|language| !language.is_empty() && language != "system"),
+            dictation_key: text(value, "dictation_key")
+                .map(|key| key.trim().to_owned())
+                .filter(|key| !key.is_empty()),
             font: text(value, "font")
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty()),
@@ -751,6 +782,9 @@ impl Config {
             Change::Notify(on) => self.notify = *on,
             Change::BillingGuard(on) => self.billing_guard = *on,
             Change::RemoteClipboard(on) => self.remote_clipboard = *on,
+            Change::Dictation(on) => self.dictation = *on,
+            Change::DictationLanguage(language) => self.dictation_language.clone_from(language),
+            Change::DictationKey(key) => self.dictation_key = Some(key.clone()),
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -896,6 +930,26 @@ impl Config {
             }),
             Change::RemoteClipboard(on) => edit_document(path, |document, _| {
                 document["remote_clipboard"] = json!(on);
+                Ok(())
+            }),
+            Change::Dictation(on) => edit_document(path, |document, _| {
+                document["dictation"] = json!(on);
+                Ok(())
+            }),
+            // (The Mac's own language is said by saying none: the entry
+            // goes.)
+            Change::DictationLanguage(language) => edit_document(path, |document, _| {
+                match (language, document.as_object_mut()) {
+                    (Some(language), _) => document["dictation_language"] = json!(language),
+                    (None, Some(entries)) => {
+                        entries.shift_remove("dictation_language");
+                    }
+                    (None, None) => {}
+                }
+                Ok(())
+            }),
+            Change::DictationKey(key) => edit_document(path, |document, _| {
+                document["dictation_key"] = json!(key);
                 Ok(())
             }),
             // Kept in the machine's own entry, so that it goes where the
@@ -2181,5 +2235,57 @@ mod tests {
         assert!(!theme::names_own("Nord", "Nord"));
         assert!(theme::names_own("Harbour", "Harbour"));
         assert!(!theme::names_own("custom:Quay", "Harbour"));
+    }
+    #[test]
+    fn dictation_is_on_unless_put_away_and_its_language_and_key_are_as_written() {
+        let config = Config::from_json(&json!({}));
+        assert!(config.dictation);
+        assert_eq!(config.dictation_language, None);
+        assert_eq!(config.dictation_key, None);
+        let config = Config::from_json(&json!({
+            "dictation": false,
+            "dictation_language": " fr-FR ",
+            "dictation_key": " Ctrl+Alt+Space ",
+        }));
+        assert!(!config.dictation);
+        assert_eq!(config.dictation_language.as_deref(), Some("fr-FR"));
+        // (As the file has it: what it means is worked out where it is
+        // used, and a key it cannot have is the usual one there.)
+        assert_eq!(config.dictation_key.as_deref(), Some("Ctrl+Alt+Space"));
+        // The Mac's own language is none named, however that is said.
+        for own in [json!(""), json!("system"), json!(7), json!(null)] {
+            let config = Config::from_json(&json!({ "dictation_language": own }));
+            assert_eq!(config.dictation_language, None);
+        }
+        assert!(Config::from_json(&json!({ "dictation": "no" })).dictation);
+
+        // Changed from the settings, each is written and read back, and
+        // the rest of the file stays.
+        let path = scratch("dictation");
+        fs::write(&path, r#"{ "editor": "ed", "prompts": [] }"#).unwrap();
+        let mut config = Config::load(&path).0;
+        for change in [
+            Change::Dictation(false),
+            Change::DictationLanguage(Some("en-GB".to_owned())),
+            Change::DictationKey("cmd+u".to_owned()),
+            Change::Dictation(true),
+        ] {
+            config.apply(&change);
+            Config::save(&path, &change).unwrap();
+            assert_eq!(Config::load(&path).0, config, "after {change:?}");
+        }
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(kept["editor"], "ed");
+        assert_eq!(kept["dictation"], true);
+        assert_eq!(kept["dictation_language"], "en-GB");
+        assert_eq!(kept["dictation_key"], "cmd+u");
+        // Back to the Mac's own language: the entry goes.
+        let change = Change::DictationLanguage(None);
+        config.apply(&change);
+        Config::save(&path, &change).unwrap();
+        let kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(kept.get("dictation_language").is_none());
+        assert_eq!(Config::load(&path).0.dictation_language, None);
+        let _ = fs::remove_file(&path);
     }
 }

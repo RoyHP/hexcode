@@ -7,7 +7,7 @@
 
 use crate::{
     history::{Conversation, Project, ago},
-    remote::Machine,
+    remote::{Machine, same_machine},
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Key, KeyAction, KeyInput, Mods, UnderlineStyle,
         cell_flags, char_cells,
@@ -299,9 +299,9 @@ impl Browser {
     }
 
     fn is_open(&self, id: &str) -> bool {
-        self.open
-            .iter()
-            .any(|(machine, open)| *machine == self.query.machine && open == id)
+        self.open.iter().any(|(machine, open)| {
+            same_machine(machine.as_ref(), self.query.machine.as_ref()) && open == id
+        })
     }
 
     fn activate(&mut self, item: Item) -> Action {
@@ -972,6 +972,25 @@ mod tests {
         // Escape clears what was typed, then closes.
         assert_eq!(browser.key(&press(Key::Escape)), Action::None);
         assert_eq!(browser.key(&press(Key::Escape)), Action::Close);
+    }
+
+    #[test]
+    fn a_conversation_open_on_a_machine_is_known_by_the_machines_place() {
+        // The session was opened under another name, and with the place
+        // in other letters.
+        let was = Machine {
+            name: "old-mini".into(),
+            host: "user@MINI".into(),
+        };
+        let query = Query {
+            machine: Some(mini()),
+            project: Some("~/work/app".into()),
+        };
+        let open = vec![(Some(was), "c".into()), (None, "a".into())];
+        let browser = Browser::new(vec![mini()], open, 10_000, query);
+        assert!(browser.is_open("c"));
+        // The one open on this Mac is not on that machine.
+        assert!(!browser.is_open("a"));
     }
 
     #[test]

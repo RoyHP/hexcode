@@ -45,6 +45,21 @@ jobs:
         with:
           version: 0.15.2
 
+      # The dictation helper is Swift, and uses a framework that came with
+      # macOS 26: it needs the macOS 26 SDK, which this image has in its
+      # Xcode 26 but not in the Xcode it uses unless told (16.4). Only the
+      # helper is built with the newer one (build.rs reads this); the app
+      # itself is built and linked as before. The newest Xcode 26 there is
+      # is taken (a released one, not a beta), and the bundle is refused if
+      # the helper did not build.
+      - name: Xcode for the dictation helper
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app 2>/dev/null \
+            | grep -v -i -E 'beta|candidate|_rc' | sort -V | tail -1)
+          [ -n "$xcode" ] || { echo "no Xcode 26 on this image" >&2; exit 1; }
+          echo "HEXCODE_SWIFT_DEVELOPER_DIR=$xcode/Contents/Developer" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$xcode/Contents/Developer" xcrun swiftc --version
+
       - name: Tests
         run: cargo test --locked
 

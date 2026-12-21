@@ -283,10 +283,16 @@ impl Workspace {
             let half = plus.size.x / 2.0;
             (plus.center.x - half, plus.center.x + half)
         });
-        let tag = self.tag_params(PROMPTS_TAG).map(|(_, p)| {
-            let half = p.size.x / 2.0;
-            (p.center.x - half, p.center.x + half)
-        });
+        // (The tags under the window as one stretch: the one for the
+        // prompts and the one for dictation after it.)
+        let tag = [PROMPTS_TAG, DICTATE_TAG]
+            .into_iter()
+            .filter_map(|tag| self.tag_params(tag))
+            .map(|(_, p)| {
+                let half = p.size.x / 2.0;
+                (p.center.x - half, p.center.x + half)
+            })
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)));
         runners::Band {
             viewport: self.viewport,
             room: self.viewport.1 as f32 - lowest,

@@ -57,6 +57,9 @@ enum UserEvent {
     /// The system put text into a window without a key: dictation, an
     /// emoji chosen (see `system_text`).
     Inserted,
+    /// Start Dictation… was chosen from the Edit menu: the app's own
+    /// (see `dictation`).
+    Dictate,
 }
 
 /// The window of a session that was popped out of the main one, and
@@ -243,6 +246,13 @@ fn set_clipboard(text: String) {
             Err(e) => log::warn!("could not write clipboard: {e}"),
         }
     });
+}
+
+/// Put a picture that was copied in the viewer on the system clipboard.
+fn set_clipboard_picture(copy: &crate::workspace::PictureCopy) {
+    if !crate::pictures::pasteboard::put(&copy.forms) {
+        log::warn!("could not put {} on the clipboard", copy.name);
+    }
 }
 
 /// Open a link in the default browser (or mail program), without holding
@@ -1190,24 +1200,29 @@ impl ApplicationHandler<UserEvent> for App {
                 // Text the system puts into the windows with no key
                 // pressed (dictation, an emoji chosen) reaches them, by
                 // the same view (see `system_text`).
-                // The Edit menu goes in only if it does: its items would
-                // type nowhere.
-                match menu::views() {
+                // Emoji & Symbols goes into the Edit menu only if it
+                // does: it would type nowhere.
+                let caught = match menu::views() {
                     Some(views) => {
                         let proxy = self.proxy.clone();
                         // SAFETY: the main thread, as the app is resumed,
                         // before any of the windows is sent a key or text.
-                        let caught = unsafe {
+                        unsafe {
                             system_text::install(views, move || {
                                 let _ = proxy.send_event(UserEvent::Inserted);
                             })
-                        };
-                        if caught {
-                            menu::install_edit();
                         }
                     }
-                    None => log::warn!("the windows' view is not known: no dictation"),
-                }
+                    None => {
+                        log::warn!("the windows' view is not known: no text from the system");
+                        false
+                    }
+                };
+                // Start Dictation… there is the app's own dictation.
+                let proxy = self.proxy.clone();
+                menu::install_edit(caught, move || {
+                    let _ = proxy.send_event(UserEvent::Dictate);
+                });
                 let proxy = self.proxy.clone();
                 colour_panel::install(move |news| {
                     let _ = proxy.send_event(UserEvent::ColourPanel(news));
@@ -1290,6 +1305,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
+        if let UserEvent::Dictate = event {
+            // (A session's own window is drawn again with what the
+            // workspace asks of the windows, in `about_to_wait`.)
+            if let Some(state) = &mut self.state {
+                state.workspace.dictation_from_menu();
+                state.window.request_redraw();
+            }
+            return;
+        }
         if let UserEvent::ColourPanel(news) = event {
             if let Some(state) = &mut self.state
                 && state.workspace.colour_panel_news(news)
@@ -1305,6 +1329,9 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(text) = state.workspace.take_clipboard() {
             set_clipboard(text);
+        }
+        if let Some(copy) = state.workspace.take_picture_copy() {
+            set_clipboard_picture(&copy);
         }
         state.tell();
         // An update that is ready goes in, and the new copy takes over.
@@ -1438,6 +1465,9 @@ impl ApplicationHandler<UserEvent> for App {
             if let Some(text) = state.workspace.take_clipboard() {
                 set_clipboard(text);
             }
+            if let Some(copy) = state.workspace.take_picture_copy() {
+                set_clipboard_picture(&copy);
+            }
             state.tell();
             if state.workspace.update_due() && state.workspace.apply_update() {
                 event_loop.exit();
@@ -1509,6 +1539,8 @@ impl ApplicationHandler<UserEvent> for App {
         }
         if let Some(state) = &mut self.state {
             state.serve_windows(event_loop);
+            // (The Edit menu's item is named for what it would do.)
+            menu::dictating(state.workspace.dictating());
         }
         let deadline = self.state.as_ref().and_then(State::next_wake);
         event_loop.set_control_flow(match deadline {
