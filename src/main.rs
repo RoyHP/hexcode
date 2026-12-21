@@ -151,10 +151,12 @@ Testing (no window):
                        santa:fly[:SEED] | santa:at:FRACTION[:SEED] | santa:off |
                        santa:clock:SEED (one flight in two lets a
                        present go, as in the app) |
-                       day:eve | day:ordinary | day:clock:MM-DD:HH:MM:SS
-                       (on the Eve, in season, the sleigh comes every five
-                       minutes and its first reindeer's nose glows;
-                       HEXCODE_DAY=12-24 in a development build) |
+                       day:eve | day:ordinary | day:MM-DD |
+                       day:clock:MM-DD:HH:MM:SS (on the Eve, in season,
+                       the sleigh comes every five minutes and its first
+                       reindeer's nose glows; on 12-21, 12-22 and 12-23
+                       every 20, 15 and 10; HEXCODE_DAY=12-24 in a
+                       development build) |
                        present:fly[:SEED[:DESIGN[:ALONG]]] |
                        present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
                        present:rest[:ID|bottom|at:X,Y[:DESIGN]] |

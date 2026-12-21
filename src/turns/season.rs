@@ -33,6 +33,9 @@ const SEASON: i64 = 90 * 24;
 const EVE: santa::Span = santa::Span {
     from: HOUR + 23 * 24 * 3600,
     to: HOUR + 24 * 24 * 3600,
+    till: 0,
+    before: None,
+    after: None,
 };
 /// The window the visitors along the bottom cross.
 const BAND: Band = Band {
@@ -131,7 +134,7 @@ fn bank_lasts(kind: Kind, at: f64) -> f64 {
 /// All that falls due in so many hours from `HOUR`, the earliest first.
 fn timetable(eve: Option<santa::Span>, hours: i64) -> Vec<Due> {
     let mut sleigh = santa::Santa::new(santa::SEED, true);
-    sleigh.set_eve(eve);
+    sleigh.set_span(eve);
     let mut all = Vec::new();
     let plain = |at: f64, act: Act, lasts: f64| Due {
         at,

@@ -12,7 +12,8 @@
 //! ended and the pause after it is over, ahead of all else that waits.
 //!
 //! On some flights it lets a present go on its way: see `present`. On
-//! Christmas Eve it comes every five minutes: see `eve`.
+//! the three days before Christmas Eve it comes more often each day, and
+//! on the Eve every five minutes: see `eve`.
 
 mod art;
 mod eve;
@@ -410,9 +411,10 @@ pub struct Santa {
     /// The moment of the last flight by the clock, in seconds since 1970:
     /// a moment has one flight, and an earlier one none after it.
     flown: Option<f64>,
-    /// Which hours of the clock are Christmas Eve's, when it comes every
-    /// five minutes: none on any other day (see `eve`).
-    eve: Option<eve::Span>,
+    /// Which hours of the clock are those of the day it is, when that is
+    /// Christmas Eve or one of the three days before, when it comes more
+    /// often: none on any other day (see `eve`).
+    span: Option<eve::Span>,
     /// The flight that waits for its turn, if one does. Never two: one
     /// that falls due while another waits is dropped.
     booked: Option<Booked>,
@@ -425,7 +427,7 @@ impl Santa {
             hourly,
             flight: None,
             flown: None,
-            eve: None,
+            span: None,
             booked: None,
         }
     }
@@ -493,15 +495,18 @@ impl Santa {
             let booked = Booked {
                 way: Way::of(self.seed, hour, way),
                 drop: self.drop_of(wall.hour, which),
-                eve: self.eve.is_some_and(|eve| eve.holds(wall.hour)),
+                eve: self.on_the_eve(wall.hour),
             };
             match self.booked {
                 // While one waits, the next is dropped: never two. (It
                 // cannot be, as they come: see `turns::SLEIGH_WAITS`.
-                // But at the midnight the Eve begins: the last flight of
-                // the day before may still wait when the Eve's first
-                // falls due. Then one flies, in the turn the other
-                // waited for, and it is the Eve's.)
+                // But at a midnight the Eve begins after an ordinary day,
+                // as when it is told it is the Eve: the last flight of the
+                // day before may still wait when the Eve's first falls
+                // due, half a minute after midnight at the soonest. Then
+                // one flies, in the turn the other waited for, and it is
+                // the Eve's. After the twenty-third, whose last is five
+                // minutes before midnight at the least, it cannot be.)
                 Some(waiting) if booked.eve && !waiting.eve => self.booked = Some(booked),
                 Some(_) => {}
                 None => {
@@ -563,7 +568,7 @@ impl Santa {
         let booked = Booked {
             way: Way::of(seed, 0, 0),
             drop: None,
-            eve: self.eve.is_some(),
+            eve: self.span.is_some_and(|span| span.eve()),
         };
         if turns.due(Act::Sleigh, now) == Word::Go {
             self.set_out(booked, now, None);
@@ -598,7 +603,7 @@ impl Santa {
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
-            eve: self.eve.is_some(),
+            eve: self.span.is_some_and(|span| span.eve()),
         });
     }
 
@@ -1003,9 +1008,12 @@ mod tests {
         let start = Instant::now();
         let after = |secs: f64| start + Duration::from_secs_f64(secs);
         let mut santa = Santa::new(SEED, true);
-        santa.set_eve(Some(Span {
+        santa.set_span(Some(Span {
             from: HOUR,
             to: HOUR + 86_400,
+            till: 0,
+            before: None,
+            after: None,
         }));
         let (_, first) = santa.flights(HOUR).next().unwrap();
         // The last flight of the day before fell due seconds before
@@ -1049,7 +1057,7 @@ mod tests {
         // One of the Eve's own that waits is not put out by the next of
         // them (which cannot come so soon: see `turns::SLEIGH_WAITS`).
         let mut other = Santa::new(SEED, true);
-        other.set_eve(santa.eve);
+        other.set_span(santa.span);
         let waiting = Booked {
             way: Way::of(SEED, HOUR, 5),
             drop: None,

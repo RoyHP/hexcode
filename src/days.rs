@@ -1,7 +1,9 @@
-//! One day of the year the winter things keep differently: Christmas Eve,
-//! the twenty-fourth of December by this Mac's own calendar. Then the
-//! sleigh comes every five minutes instead of once or twice an hour, and
-//! the first reindeer's nose glows (see `santa`).
+//! Four days of the year the winter things keep differently: Christmas
+//! Eve, the twenty-fourth of December by this Mac's own calendar, and the
+//! three days before it. The sleigh comes more often each day instead of
+//! once or twice an hour: every twenty minutes on the twenty-first,
+//! fifteen on the twenty-second, ten on the twenty-third and five on the
+//! Eve, when the first reindeer's nose glows too (see `santa`).
 //!
 //! The clock is read once a frame (`Reading`), which the sleigh needed
 //! anyway: the reading the sleigh goes by is this one. What day it is is
@@ -11,7 +13,8 @@
 //! snow, or the window cannot be seen, the clock is not read at all.
 //!
 //! A development build can be told the day with `HEXCODE_DAY` (`12-24`,
-//! say), as it can be told the month with `HEXCODE_MONTH`. Offscreen,
+//! say), as it can be told the month with `HEXCODE_MONTH`. Told a day, it
+//! keeps to it, and the days either side of it are ordinary ones. Offscreen,
 //! where nothing happens by the clock on the wall, every day is an
 //! ordinary one unless a step says otherwise: that it is a day, or that
 //! the clock says a time, from which it goes on as the clock does.
@@ -24,6 +27,9 @@ use crate::santa::{Span, Wall, present::wall};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Day {
     Ordinary,
+    /// One of the three days before Christmas Eve: so many days before it
+    /// (3 is the twenty-first of December, 1 the twenty-third).
+    BeforeEve(u8),
     ChristmasEve,
 }
 
@@ -32,19 +38,33 @@ impl Day {
     pub fn of(month: u32, day: u32) -> Day {
         match (month, day) {
             (12, 24) => Day::ChristmasEve,
+            (12, 21..=23) => Day::BeforeEve((24 - day) as u8),
             _ => Day::Ordinary,
         }
     }
 
     /// The day a date written as `MM-DD` is, if it is a date.
-    fn named(text: &str) -> Option<Day> {
+    pub fn named(text: &str) -> Option<Day> {
         let (month, day) = date(text)?;
         Some(Day::of(month, day))
+    }
+
+    /// How many days before the Eve it is, if it is the Eve (0) or one of
+    /// the three days before it: the days the sleigh comes more often.
+    pub fn till_eve(self) -> Option<u8> {
+        match self {
+            Day::Ordinary => None,
+            Day::BeforeEve(days) => Some(days),
+            Day::ChristmasEve => Some(0),
+        }
     }
 
     fn name(self) -> &'static str {
         match self {
             Day::Ordinary => "an ordinary day",
+            Day::BeforeEve(3) => "the twenty-first of December",
+            Day::BeforeEve(2) => "the twenty-second of December",
+            Day::BeforeEve(_) => "the twenty-third of December",
             Day::ChristmasEve => "Christmas Eve",
         }
     }
@@ -87,10 +107,15 @@ impl Date {
         Day::of(self.month, self.day)
     }
 
-    /// What tomorrow is. (No day that is not ordinary is the first of a
-    /// month, so the day after the last of one need not be worked out.)
+    /// What tomorrow is, and what yesterday was. (No day that is not
+    /// ordinary is the first of a month or the last, so the day after the
+    /// last of one, or before the first, need not be worked out.)
     fn tomorrow(&self) -> Day {
         Day::of(self.month, self.day + 1)
+    }
+
+    fn yesterday(&self) -> Day {
+        Day::of(self.month, self.day - 1)
     }
 }
 
@@ -194,13 +219,15 @@ enum By {
     Step,
 }
 
-/// The day as it was found from a reading: what it is, what tomorrow is,
-/// when it was found and when it is over (seconds since 1970 by the clock
-/// it was read on), and how far ahead of Greenwich that clock was.
+/// The day as it was found from a reading: what it is, what tomorrow is
+/// and what yesterday was, when it was found and when it is over (seconds
+/// since 1970 by the clock it was read on), and how far ahead of Greenwich
+/// that clock was.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Found {
     day: Day,
     tomorrow: Day,
+    yesterday: Day,
     at: f64,
     over: f64,
     ahead: i64,
@@ -212,6 +239,7 @@ impl Found {
         Found {
             day: date.today(),
             tomorrow: date.tomorrow(),
+            yesterday: date.yesterday(),
             at: reading.since,
             over: reading.since + date.left,
             ahead: reading.ahead,
@@ -305,19 +333,31 @@ impl Calendar {
         }
     }
 
-    /// Which hours of the clock are the Eve's, if it was found to be the
-    /// Eve: those of the day it is, from midnight to midnight. (Told it is
-    /// the Eve, that is the day the clock says it is.)
-    pub fn eve(&self) -> Option<Span> {
-        let found = self.found.filter(|_| self.day() == Day::ChristmasEve)?;
+    /// Which hours of the clock are the day's, if it was found to be the
+    /// Eve or one of the three days before it: those of the day it is,
+    /// from midnight to midnight; which of the four it is; and which of
+    /// them the days either side are, if they are. (Told the day, that is
+    /// the day the clock says it is, and the days either side are
+    /// ordinary.)
+    pub fn span(&self) -> Option<Span> {
+        let till = self.day().till_eve()?;
+        let found = self.found?;
         let to = found.over.round() as i64;
-        Some(Span { from: to - DAY, to })
+        let near = |day: Day| day.till_eve().filter(|_| self.told.is_none());
+        Some(Span {
+            from: to - DAY,
+            to,
+            till,
+            before: near(found.yesterday),
+            after: near(found.tomorrow),
+        })
     }
 
     /// When the window is to be drawn for the day to turn (by the clock
-    /// it goes by): at the end of a day that is Christmas Eve or the day
-    /// before, so that the sleigh keeps to the Eve to the minute. On every
-    /// other day, and when it is told the day, never.
+    /// it goes by): at the end of a day that is Christmas Eve or one of
+    /// the three before it, or the day before those, so that the sleigh
+    /// keeps to each of them to the minute. On every other day, and when
+    /// it is told the day, never.
     pub fn turns(&self) -> Option<f64> {
         let found = self
             .found
@@ -435,15 +475,34 @@ mod tests {
     #[test]
     fn christmas_eve_is_the_twenty_fourth_of_december_from_midnight_to_midnight() {
         assert_eq!(Day::of(12, 24), Day::ChristmasEve);
-        for (month, day) in [(12, 23), (12, 25), (11, 24), (1, 24), (12, 31), (6, 24)] {
+        // And the three days before it are each their own.
+        assert_eq!(Day::of(12, 21), Day::BeforeEve(3));
+        assert_eq!(Day::of(12, 22), Day::BeforeEve(2));
+        assert_eq!(Day::of(12, 23), Day::BeforeEve(1));
+        let till = [21, 22, 23, 24].map(|day| Day::of(12, day).till_eve());
+        assert_eq!(till, [Some(3), Some(2), Some(1), Some(0)]);
+        for (month, day) in [
+            (12, 20),
+            (12, 25),
+            (11, 24),
+            (1, 24),
+            (12, 31),
+            (6, 24),
+            (11, 21),
+        ] {
             assert_eq!(Day::of(month, day), Day::Ordinary, "{month}-{day}");
+            assert_eq!(Day::of(month, day).till_eve(), None);
         }
+        // (None of them is the first of a month or the last.)
+        assert_eq!(Day::of(12, 0), Day::Ordinary);
         let date = |since: f64| Date::at(since, 0);
         assert_eq!((date(on(EVE, 0.0)).month, date(on(EVE, 0.0)).day), (12, 24));
-        // Its edges, at Greenwich: the last moment of the day before is an
-        // ordinary day, its first moment and its last are the Eve, and
-        // the first moment of Christmas Day is not.
-        assert_eq!(date(on(EVE, -0.001)).today(), Day::Ordinary);
+        // Its edges, at Greenwich: the last moment of the day before is the
+        // twenty-third, its first moment and its last are the Eve, and the
+        // first moment of Christmas Day is an ordinary day.
+        assert_eq!(date(on(EVE, -0.001)).today(), Day::BeforeEve(1));
+        assert_eq!(date(on(EVE - 3, -0.001)).today(), Day::Ordinary);
+        assert_eq!(date(on(EVE - 3, 0.0)).today(), Day::BeforeEve(3));
         assert_eq!(date(on(EVE, 0.0)).today(), Day::ChristmasEve);
         assert_eq!(date(on(EVE, 43_200.0)).today(), Day::ChristmasEve);
         assert_eq!(date(on(EVE, 86_399.999)).today(), Day::ChristmasEve);
@@ -452,9 +511,13 @@ mod tests {
         assert_eq!(date(on(EVE, 0.0)).left, 86_400.0);
         assert_eq!(date(on(EVE, 86_000.0)).left, 400.0);
         // The day before knows the Eve is tomorrow, and the Eve does not
-        // know Christmas Day as anything.
+        // know Christmas Day as anything; each knows the day before.
         assert_eq!(date(on(EVE - 1, 10.0)).tomorrow(), Day::ChristmasEve);
         assert_eq!(date(on(EVE, 10.0)).tomorrow(), Day::Ordinary);
+        assert_eq!(date(on(EVE, 10.0)).yesterday(), Day::BeforeEve(1));
+        assert_eq!(date(on(EVE - 3, 10.0)).yesterday(), Day::Ordinary);
+        assert_eq!(date(on(EVE - 4, 10.0)).tomorrow(), Day::BeforeEve(3));
+        assert_eq!(date(on(EVE - 4, 10.0)).today(), Day::Ordinary);
     }
 
     #[test]
@@ -463,9 +526,9 @@ mod tests {
         // the Eve in Tokyo (nine hours ahead), and still the twenty-third
         // in New York (five behind).
         let at = on(EVE - 1, (21 * HOURS) as f64);
-        assert_eq!(Date::at(at, 0).today(), Day::Ordinary);
+        assert_eq!(Date::at(at, 0).today(), Day::BeforeEve(1));
         assert_eq!(Date::at(at, 9 * HOURS).today(), Day::ChristmasEve);
-        assert_eq!(Date::at(at, -5 * HOURS).today(), Day::Ordinary);
+        assert_eq!(Date::at(at, -5 * HOURS).today(), Day::BeforeEve(1));
         // Three in the morning of Christmas Day at Greenwich is still the
         // Eve in New York, and Christmas Day in Tokyo.
         let at = on(EVE + 1, (3 * HOURS) as f64);
@@ -473,7 +536,8 @@ mod tests {
         assert_eq!(Date::at(at, 9 * HOURS).today(), Day::Ordinary);
         // Half an hour off Greenwich, it turns on its own half hour.
         let india = 19_800;
-        assert_eq!(Date::at(on(EVE, -19_800.001), india).today(), Day::Ordinary);
+        let day = Date::at(on(EVE, -19_800.001), india).today();
+        assert_eq!(day, Day::BeforeEve(1));
         assert_eq!(
             Date::at(on(EVE, -19_800.0), india).today(),
             Day::ChristmasEve
@@ -529,33 +593,46 @@ mod tests {
     fn the_day_is_found_once_and_again_only_when_it_is_over() {
         let mut calendar = fresh(true);
         let found = |calendar: &Calendar| calendar.found.map(|found| found.at);
-        // The day before the Eve: found once all day long.
-        assert_eq!(calendar.today(at(EVE - 1, 0.0)), Day::Ordinary);
+        // The day before the twenty-first: found once all day long.
+        let twentieth = EVE - 4;
+        assert_eq!(calendar.today(at(twentieth, 0.0)), Day::Ordinary);
         for secs in (0..86_400).step_by(7) {
-            assert_eq!(calendar.today(at(EVE - 1, f64::from(secs))), Day::Ordinary);
+            let day = calendar.today(at(twentieth, f64::from(secs)));
+            assert_eq!(day, Day::Ordinary);
         }
-        assert_eq!(found(&calendar), Some(on(EVE - 1, 0.0)));
-        assert_eq!(calendar.eve(), None);
-        // It wakes the window when it turns, into the Eve.
-        assert_eq!(calendar.turns(), Some(on(EVE, 0.0)));
-        assert_eq!(calendar.today(at(EVE, 0.0)), Day::ChristmasEve);
-        assert_eq!(calendar.today(at(EVE, 86_399.5)), Day::ChristmasEve);
-        assert_eq!(found(&calendar), Some(on(EVE, 0.0)));
-        // The Eve is that day's hours, midnight to midnight.
-        let span = calendar.eve().unwrap();
-        assert_eq!(span.from as f64, on(EVE, 0.0));
-        assert_eq!(span.to as f64, on(EVE + 1, 0.0));
+        assert_eq!(found(&calendar), Some(on(twentieth, 0.0)));
+        assert_eq!(calendar.span(), None);
+        // It wakes the window when it turns, into the twenty-first, and at
+        // the end of each of the four days, into the next.
+        for till in (0..=3u8).rev() {
+            let day = EVE - i64::from(till);
+            assert_eq!(calendar.turns(), Some(on(day, 0.0)));
+            let today = calendar.today(at(day, 0.0));
+            assert_eq!(today.till_eve(), Some(till));
+            assert_eq!(calendar.today(at(day, 86_399.5)), today);
+            assert_eq!(found(&calendar), Some(on(day, 0.0)));
+            // The day's hours, midnight to midnight, and which of the four
+            // the days either side are.
+            let span = calendar.span().unwrap();
+            assert_eq!(span.from as f64, on(day, 0.0));
+            assert_eq!(span.to as f64, on(day + 1, 0.0));
+            assert_eq!(span.till, till);
+            assert_eq!(span.before, (till < 3).then_some(till + 1));
+            assert_eq!(span.after, till.checked_sub(1));
+        }
+        let span = calendar.span().unwrap();
+        assert!(span.eve());
         // It wakes the window when the Eve is over.
         assert_eq!(calendar.turns(), Some(on(EVE + 1, 0.0)));
         assert_eq!(calendar.today(at(EVE + 1, 0.0)), Day::Ordinary);
-        assert_eq!(calendar.eve(), None);
+        assert_eq!(calendar.span(), None);
         // After that it asks for nothing at all.
         assert_eq!(calendar.turns(), None);
         // A clock put back is read again.
         assert_eq!(calendar.today(at(EVE, 50.0)), Day::ChristmasEve);
         assert_eq!(found(&calendar), Some(on(EVE, 50.0)));
         // Every other day of the year: no wake-up for its turn.
-        for day in (0..365).filter(|day| ![EVE - 1, EVE].contains(day)) {
+        for day in (0..365).filter(|day| !(EVE - 4..=EVE).contains(day)) {
             calendar.today(at(day, 600.0));
             assert_eq!(calendar.turns(), None, "day {day}");
         }
@@ -577,19 +654,23 @@ mod tests {
             calendar.today(reading(ten_pm + 60.0, new_york)),
             Day::Ordinary
         );
-        assert_eq!(calendar.eve(), None);
+        assert_eq!(calendar.span(), None);
         assert_eq!(calendar.turns(), None);
         // Found in Los Angeles at three in the afternoon of the
         // twenty-third; in Tokyo it is eight in the morning of the Eve.
         let mut calendar = fresh(true);
         let three_pm = on(EVE - 1, (15 * HOURS - la) as f64);
-        assert_eq!(calendar.today(reading(three_pm, la)), Day::Ordinary);
+        assert_eq!(calendar.today(reading(three_pm, la)), Day::BeforeEve(1));
+        assert_eq!(
+            calendar.span().unwrap().from as f64,
+            on(EVE - 1, -la as f64)
+        );
         assert_eq!(
             calendar.today(reading(three_pm + 60.0, tokyo)),
             Day::ChristmasEve
         );
         // Tokyo's Eve, and Tokyo's midnight to wake for.
-        let span = calendar.eve().unwrap();
+        let span = calendar.span().unwrap();
         assert_eq!(span.from as f64, on(EVE, -tokyo as f64));
         assert_eq!(calendar.turns(), Some(on(EVE + 1, -tokyo as f64)));
         // The span of an Eve always begins and ends on an hour of the
@@ -597,7 +678,7 @@ mod tests {
         for ahead in [la, 19_800, 20_700, -12_600, 13 * HOURS + 45 * 60] {
             let mut calendar = fresh(true);
             calendar.today(reading(on(EVE, (12 * HOURS - ahead) as f64), ahead));
-            let span = calendar.eve().unwrap();
+            let span = calendar.span().unwrap();
             let wall = |secs: i64| Reading::wall(&reading(secs as f64, ahead));
             assert_eq!(
                 (wall(span.from).hour, wall(span.from).into),
@@ -620,17 +701,29 @@ mod tests {
         let mut offscreen = fresh(false);
         assert_eq!(offscreen.today(at(EVE, 10.0)), Day::Ordinary);
         assert_eq!(offscreen.found, None);
-        assert_eq!((offscreen.turns(), offscreen.eve()), (None, None));
+        assert_eq!((offscreen.turns(), offscreen.span()), (None, None));
         // Told the Eve, it is the Eve on any day, and the Eve is that
         // day's hours; it asks for no frame at a turn it does not keep.
         offscreen.tell(Day::ChristmasEve);
         assert_eq!(offscreen.today(at(100, 10.0)), Day::ChristmasEve);
-        assert_eq!(offscreen.eve().unwrap().from as f64, on(100, 0.0));
+        assert_eq!(offscreen.span().unwrap().from as f64, on(100, 0.0));
         assert_eq!(offscreen.turns(), None);
         assert!(offscreen.describe(None).contains("told by a step"));
+        // Told one of the three days before the Eve, that one, alone: the
+        // days either side are ordinary, even on the clock's Eve.
+        assert_eq!(Day::named("12-21"), Some(Day::BeforeEve(3)));
+        for (date, till) in [("12-21", 3), ("12-22", 2), ("12-23", 1), ("12-24", 0)] {
+            offscreen.tell(Day::named(date).unwrap());
+            offscreen.today(at(EVE, 10.0));
+            let span = offscreen.span().unwrap();
+            assert_eq!((span.till, span.before, span.after), (till, None, None));
+            assert_eq!(span.from as f64, on(EVE, 0.0));
+        }
+        offscreen.tell(Day::BeforeEve(3));
+        assert!(offscreen.describe(None).starts_with("the twenty-first"));
         offscreen.tell(Day::Ordinary);
         assert_eq!(offscreen.today(at(EVE, 10.0)), Day::Ordinary);
-        assert_eq!(offscreen.eve(), None);
+        assert_eq!(offscreen.span(), None);
         // The same by the clock: told, it is what it is told.
         let mut app = Calendar::new(true);
         app.tell(Day::ChristmasEve);

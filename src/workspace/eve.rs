@@ -1,13 +1,14 @@
-//! Christmas Eve, as the window keeps it: the clock read once a frame,
-//! which the sleigh goes by; what day that makes it, and so which hours
-//! are the Eve's, which the sleigh is told; the glow about the first
-//! reindeer's nose while it flies on the Eve; and now and then a word from
-//! the pet as it sets out.
+//! Christmas Eve and the three days before it, as the window keeps them:
+//! the clock read once a frame, which the sleigh goes by; what day that
+//! makes it, and so which hours are the day's and which of the four it is,
+//! which the sleigh is told; the glow about the first reindeer's nose
+//! while it flies on the Eve; and now and then a word from the pet as it
+//! sets out on the Eve.
 //!
 //! While it does not snow (it is not the season, or Snow is off), or the
 //! window cannot be seen, none of it happens: the clock is not read (the
 //! sleigh does not fly then, and needs no reading either). On a day other
-//! than the Eve or the one before it, a frame costs the one reading the
+//! than the four or the one before them, a frame costs the one reading the
 //! sleigh would have taken anyway and a few comparisons, and nothing asks
 //! for a frame. The glow's picture (a small soft halo) is there all through
 //! the Eve while the window is seen, so that it is ready from the very
@@ -53,7 +54,8 @@ impl Eve {
     /// the last frame left it); `read` reads the clock the calendar goes
     /// by; and `speak` has the pet say something about the sleigh, and
     /// says whether it did. Returns when the window is to be drawn for the
-    /// day to turn, which is only into the Eve and out of it.
+    /// day to turn, which is only into the four days, from one to the
+    /// next, and out of them.
     fn tend(
         &mut self,
         now: Instant,
@@ -78,9 +80,10 @@ impl Eve {
         Some(now + Duration::from_secs_f64((turns - reading.since).max(0.0)))
     }
 
-    /// The Eve's hours, while it is the Eve and the clock is read.
+    /// The day's hours and which of the four it is, while it is one of
+    /// them and the clock is read.
     fn span(&self) -> Option<santa::Span> {
-        self.reading.and(self.calendar.eve())
+        self.reading.and(self.calendar.span())
     }
 
     /// The clock as this frame read it, as the sleigh goes by it.
@@ -97,11 +100,12 @@ fn eve_line_due(said: Option<Instant>, now: Instant) -> bool {
 
 impl Workspace {
     /// Read the clock (once a frame, while it snows and the window is
-    /// seen), tell the sleigh which hours are the Eve's, have the glow's
-    /// picture ready through the Eve, and now and then let the pet say a
-    /// word as a flight of the Eve sets out. Returns when the window is to
-    /// be drawn for the day to turn into the Eve or out of it; on any
-    /// other day, never. Tended before the sleigh, which goes by it.
+    /// seen), tell the sleigh which hours are the day's if it is one of
+    /// the four, have the glow's picture ready through the Eve, and now
+    /// and then let the pet say a word as a flight of the Eve sets out.
+    /// Returns when the window is to be drawn for the day to turn into one
+    /// of the four or out of it; on any other day, never. Tended before
+    /// the sleigh, which goes by it.
     pub(super) fn tend_eve(&mut self, now: Instant) -> Option<Instant> {
         let grounded = self.santa_grounded();
         let flying = self.santa.glowing();
@@ -112,8 +116,8 @@ impl Workspace {
         };
         let wake = self.eve.tend(now, grounded, flying, Calendar::read, speak);
         let span = self.eve.span();
-        self.santa.set_eve(span);
-        if span.is_none() {
+        self.santa.set_span(span);
+        if !span.is_some_and(|span| span.eve()) {
             self.eve.glow = None;
         } else if self.eve.glow.is_none() {
             let (size, rgba) = santa::halo();
@@ -142,14 +146,19 @@ impl Workspace {
     }
 
     /// For tests: `eve` has it be Christmas Eve from now on, whatever the
-    /// clock says, and `ordinary` an ordinary day; `clock:MM-DD:HH:MM:SS`
-    /// has it go by a clock that says that now, and goes on from there, as
-    /// the app goes by its own: the sleigh too.
+    /// clock says, `ordinary` an ordinary day, and `MM-DD` the day that
+    /// date is (`12-21`, `12-22` and `12-23` the three before the Eve);
+    /// `clock:MM-DD:HH:MM:SS` has it go by a clock that says that now, and
+    /// goes on from there, as the app goes by its own: the sleigh too.
     pub fn day_command(&mut self, command: &str) -> Result<()> {
-        let usage = || anyhow::anyhow!("day:eve|ordinary|clock:MM-DD:HH:MM:SS");
+        let usage = || anyhow::anyhow!("day:eve|ordinary|MM-DD|clock:MM-DD:HH:MM:SS");
         match command.split_once(':') {
             None if command == "eve" => self.eve.calendar.tell(Day::ChristmasEve),
             None if command == "ordinary" => self.eve.calendar.tell(Day::Ordinary),
+            None => self
+                .eve
+                .calendar
+                .tell(Day::named(command).ok_or_else(usage)?),
             Some(("clock", when)) => {
                 let (date, time) = when.split_once(':').ok_or_else(usage)?;
                 let parts: Vec<f64> = time
@@ -188,10 +197,14 @@ impl Workspace {
         }
         let reading = self.eve.calendar.read();
         let mut line = format!("day: {}", self.eve.calendar.describe(reading));
-        if self.eve.span().is_some() {
-            line.push_str(
-                ": the sleigh comes every five minutes, and the first reindeer's nose glows",
-            );
+        if let Some(span) = self.eve.span() {
+            line.push_str(&format!(
+                ": the sleigh comes every {} minutes",
+                span.every()
+            ));
+            if span.eve() {
+                line.push_str(", and the first reindeer's nose glows");
+            }
             if self.santa.glowing() {
                 line.push_str(" (glowing now)");
             }
@@ -293,7 +306,8 @@ mod tests {
     }
 
     #[test]
-    fn it_reads_the_clock_only_while_it_snows_in_sight_and_wakes_only_for_the_eves_midnights() {
+    fn it_reads_the_clock_only_while_it_snows_in_sight_and_wakes_only_for_the_four_days_midnights()
+    {
         let now = Instant::now();
         let never = || -> bool { panic!("the pet was asked") };
         // Out of season, with Snow off, too small or not seen: no reading,
@@ -315,9 +329,27 @@ mod tests {
         let span = eve.span().unwrap();
         assert_eq!(span.from as f64, eve_midnight());
         assert!(eve.wall().is_some_and(|wall| span.holds(wall.hour)));
-        // The day before: no Eve yet, and a wake-up at midnight.
+        // Each of the three days before: its own hours, and a wake-up at
+        // midnight.
+        for till in 1..=3u8 {
+            let mut before = Eve::new(true);
+            let midnight = -86_400.0 * f64::from(till - 1);
+            let wake = before.tend(now, None, false, clock(on_the_eve(midnight - 50.0)), never);
+            assert_eq!(wake, Some(now + Duration::from_secs(50)));
+            let span = before.span().unwrap();
+            assert_eq!((span.till, span.eve()), (till, false));
+            assert_eq!(span.to as f64, on_the_eve(midnight));
+        }
+        // The day before the twenty-first: none yet, and a wake-up at
+        // midnight.
         let mut before = Eve::new(true);
-        let wake = before.tend(now, None, false, clock(on_the_eve(-50.0)), never);
+        let wake = before.tend(
+            now,
+            None,
+            false,
+            clock(on_the_eve(-3.0 * 86_400.0 - 50.0)),
+            never,
+        );
         assert_eq!(wake, Some(now + Duration::from_secs(50)));
         assert_eq!(before.span(), None);
         // Christmas Day, and any other: none.

@@ -1266,8 +1266,9 @@ that would clear their bank, then the rest in the order they fell due), so one m
 landed holds nothing up while it sits. One that falls due
 while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
 over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
-to say in those months, about a line in five, and what it says of the weather it says in that weather. On 24
-December what flies across comes every five minutes. While the app runs in those months with the winter theme on, its icon
+to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
+days leading up to Christmas what flies across comes more often: every 20 minutes on 21 December, every 15 on the
+22nd, every 10 on the 23rd and every five on the 24th, by the Mac's own calendar. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
 strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
