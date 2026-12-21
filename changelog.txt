@@ -4,6 +4,17 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.14.1 (2026-12-21)
+  - New: dictation of HexCode's own. Press Cmd+L, or click "dictate" under the window or the microphone on its title line, and talk; press it again and the words are typed into the session. Or hold Cmd+L, talk, and let go. The words show in a panel at the cursor as they are heard; Esc cancels. Return is never pressed for you. Speech is turned into text on this Mac by macOS, nothing you say leaves it, and it works in sessions on your other Macs too. It needs macOS 26; the first time, macOS asks whether HexCode may use the microphone. The key, the language and an off switch are in Settings (Cmd+,).
+  - New: look at pictures without leaving HexCode. Click the path of a picture in a session, such as those Claude Code lists as "[image] ...", and it opens over the window; Left and Right go to the others named nearby, Return opens it in Preview, Cmd+C copies it, Esc closes it. Rest the pointer on a path for a small preview. Pictures on your other Macs come over the connection the session has already, for sessions running now as well. macOS keeps a remote Mac's Desktop, Documents and Downloads from being read this way unless "Allow full disk access for remote users" is on there.
+  - Changed: Edit > Start Dictation... starts HexCode's own dictation.
+  - Changed: a Mac's line in the stack is amber only while a connection to it is really down, not while a session there is starting.
+  - Changed, in the winter theme: there is room for five presents in the window at once, where it was three.
+  - Fixed: after a restart, sessions on a Mac whose name in the settings had been given to another Mac were looked for on the wrong one, and dropped from the stack though they were still running.
+  - Fixed: a Mac renamed in the settings file could show a project twice, or keep its old name on some sessions; and with two entries for one Mac, renaming one could move its sessions to the other.
+  - Fixed: dragging a preview to the edge of a scrolled stack scrolled away from where it could be put down, and could leave it out of sight.
+  - Fixed: a Mac whose address was written in capitals in one place and small letters in another was counted as two.
+
 0.13.1 (2026-12-21)
   - New: the stack has a section for each of your other Macs. This Mac's projects come first, as before; then, for each Mac with sessions on it, a line with its name (amber while the connection is down), the number of sessions and a +, and under it everything running on that Mac, together. A new session on a Mac goes into its section. The Macs are in the order of the machines view (Cmd+M). Your layout is kept and sorted into sections the first time.
   - New: the + on a Mac's line opens the new-session panel with that Mac already chosen.
