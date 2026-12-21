@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.12.9 (2026-12-21)
+  - Changed, in the winter theme: the sleigh comes more often in the three days before Christmas Eve: about every twenty minutes on the 21st of December, every fifteen on the 22nd and every ten on the 23rd, building up to every five on the Eve as before. One flight in two still lets a present go. The red nose glows on the Eve only, and every other day is as it was.
+
 0.12.8 (2026-12-08)
   - New: each preview of a session on another machine shows that machine's name in its bottom-left corner where there is room, on the same coloured chip a full-size session has (amber while the connection is down), so you can tell where a session runs from the preview itself, not only from the heading above the group. On a narrow preview the context percentage can move to the line under it to make room for the name.
   - Fixed: when a program changed the terminal's text or background colour (or reversed the whole screen), lines already on screen kept the old colours until they changed.
