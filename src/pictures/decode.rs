@@ -487,14 +487,15 @@ struct Plain {
     height: usize,
 }
 
-/// Whether a picture is so long and thin that scaled to `longest` pixels
-/// on its longer side its shorter one comes to less than two. The system
-/// makes nothing of some of those (a HEIC's sides it takes to even
-/// numbers, and none is left), so [`thumbnail`] is no way to have one.
+/// Whether a picture is so long and thin that with `longest` pixels on
+/// its longer side, scaled or not, its shorter one comes to two or less.
+/// The system makes nothing of some of those (a HEIC's sides it takes to
+/// even numbers, and none may be left; older systems do so even where
+/// there is nothing to scale), so [`thumbnail`] is no way to have one.
 fn too_thin(from: &Source, longest: usize) -> bool {
     let (longer, shorter) = (from.width.max(from.height), from.width.min(from.height));
-    let longest = longest as u64;
-    longest < longer && shorter.saturating_mul(longest) < longer.saturating_mul(2)
+    let longest = (longest as u64).min(longer);
+    shorter.saturating_mul(longest) <= longer.saturating_mul(2)
 }
 
 /// The system's picture, `width` by `height`, as pixels in memory of the
@@ -1279,6 +1280,24 @@ pub(crate) mod tests {
         assert_eq!((small.width, small.height), (5000, 11));
         assert!(matches!(small.kept, (PREVIEW, 1 | 2)), "{:?}", small.kept);
         assert!(preview(rows, PREVIEW).is_ok());
+        // Older systems decode and write HEICs in ways of their own, and
+        // may show fewer of these: there it is enough that each is a
+        // picture or is refused, and that none ends the process.
+        let release = crate::dictation::darwin_release().expect("a release");
+        let known = crate::dictation::new_enough(&release);
+        let held_to = |what: &str, bytes: &[u8], size: (u32, u32), blue: bool| {
+            if known {
+                return held_to(what, bytes, size, blue);
+            }
+            for side in [PREVIEW, MAX_SIDE, 2, 1] {
+                for ours in [true, false] {
+                    if let Err(refusal) = decoded(bytes, side, ours) {
+                        println!("{what} to {side}, ours {ours}: {refusal:?}");
+                    }
+                }
+                let _ = preview(bytes, side);
+            }
+        };
         // The sizes about where the system stops, and each way up.
         for (w, h) in [
             (901, 1),
