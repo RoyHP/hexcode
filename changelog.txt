@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.13.1 (2026-12-21)
+  - New: the stack has a section for each of your other Macs. This Mac's projects come first, as before; then, for each Mac with sessions on it, a line with its name (amber while the connection is down), the number of sessions and a +, and under it everything running on that Mac, together. A new session on a Mac goes into its section. The Macs are in the order of the machines view (Cmd+M). Your layout is kept and sorted into sections the first time.
+  - New: the + on a Mac's line opens the new-session panel with that Mac already chosen.
+  - Changed: a project's heading under a Mac's line no longer repeats the Mac's name, so the project's name has the whole line.
+  - Changed: a project can be dragged to another place within its Mac's section, or within this Mac's projects, but not into another Mac's section.
+
 0.12.9 (2026-12-21)
   - Changed, in the winter theme: the sleigh comes more often in the three days before Christmas Eve: about every twenty minutes on the 21st of December, every fifteen on the 22nd and every ten on the 23rd, building up to every five on the Eve as before. One flight in two still lets a present go. The red nose glows on the Eve only, and every other day is as it was.
 
