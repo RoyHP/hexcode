@@ -189,7 +189,7 @@ fn pace(till: u8) -> Pace {
 
 /// When in an hour of the clock the sleigh sets out, in seconds from the
 /// hour's start, the earliest first, each with which of the hour's it is:
-/// once or twice on an ordinary day, and on the four days before Christmas
+/// once or twice on an ordinary day, and on the three days before the Eve
 /// and on the Eve, once in each of its stretches. `hour` is when the hour
 /// began (`Wall::hour`), and `span` the day as the window found it, if it
 /// is one of the four (`Santa::flights` knows it). The same for the same

@@ -1454,6 +1454,23 @@ impl Launcher {
         }
     }
 
+    /// Choose a machine, as a click on it would, and leave the folder's
+    /// field ready to type in. One that is not listed is not chosen.
+    pub fn on_machine(&mut self, machine: &Machine) -> Action {
+        let at = self
+            .machines
+            .iter()
+            .position(|m| m == machine)
+            .or_else(|| self.machines.iter().position(|m| m.host == machine.host))
+            .or_else(|| self.machines.iter().position(|m| m.name == machine.name));
+        let Some(at) = at else {
+            return Action::None;
+        };
+        let action = self.select_machine(at + 1);
+        self.focus = Item::Dir;
+        action
+    }
+
     /// The answer to [`Action::LoadListing`].
     pub fn set_listing(&mut self, machine: &Machine, result: Result<Listing, String>) {
         if let Some(index) = self.machines.iter().position(|m| m == machine) {
@@ -3696,6 +3713,36 @@ mod tests {
             }
         }
         panic!("{needle:?} is not on the panel");
+    }
+
+    #[test]
+    fn a_machine_is_chosen_from_outside_as_a_click_on_it_would() {
+        let mini = machines().remove(0);
+        // Its folders are asked for, the field is its home folder and has
+        // the keyboard.
+        let mut l = launcher();
+        assert_eq!(l.on_machine(&mini), Action::LoadListing(mini.clone()));
+        assert_eq!((l.machine, l.focus), (1, Item::Dir));
+        assert_eq!(l.dir, "~");
+        // A session opened before the machine was renamed, or given
+        // another address, means the machine as it is listed now.
+        for (name, host) in [("old-mini", "mini"), ("mini", "10.0.0.9")] {
+            let mut l = launcher();
+            let was = Machine {
+                name: name.into(),
+                host: host.into(),
+            };
+            assert_eq!(l.on_machine(&was), Action::LoadListing(mini.clone()));
+            assert_eq!(l.machine, 1);
+        }
+        // One that is not listed is not chosen: the panel is as it was.
+        let mut l = launcher();
+        let gone = Machine {
+            name: "attic".into(),
+            host: "attic.example".into(),
+        };
+        assert_eq!(l.on_machine(&gone), Action::None);
+        assert_eq!((l.machine, l.focus), (0, Item::Dir));
     }
 
     #[test]

@@ -16,7 +16,27 @@ the project is offered first whenever you start a session; click it again
 to take it off the list. Within that the
 stack keeps the order things were opened in, so a session is always where
 you left it; drag a preview up or down to move it, and past another project
-to move its whole project. A bar beside a preview marks a session that is on
+to move its whole project.
+
+Projects on this Mac come first. After them each other Mac that has
+sessions open has a section of its own, in the order the machines are
+listed in the machines view (Cmd+M). A section starts with a line for the
+machine: its name on a chip (blue, and amber while a connection to it is
+down), a thin rule, how many sessions it has (`3 sessions`, or just `3`
+on every such line where the stack is too narrow for the words on one of
+them) and a **+** that opens the new-session panel
+with that machine already chosen. Under it are that machine's projects,
+each with its heading as on this Mac. A new session goes into its
+machine's section: under its project's heading if the project is open, and
+otherwise as a new project at the end of the section (at the end of this
+Mac's projects, for one here). A project is dragged within its own section,
+or among this Mac's projects, and never into another machine's: let go
+outside its section, it settles at the nearest place in it. The sections
+themselves are not dragged; a machine's goes when its last session is
+closed. A stack saved by an earlier version is sorted into sections when
+it is opened, each project keeping its place among those of its machine.
+
+A bar beside a preview marks a session that is on
 screen (brightest for the window that has the keyboard), and each preview
 says what its session needs:
 
@@ -73,7 +93,8 @@ stack has room for, it makes room in three steps:
 1. The previews get smaller, all together, down to about half size.
 2. They go two to a row: each project's sessions side by side under its
    heading, in the same order as before, read left to right and then down.
-   Dragging, Cmd+1 … Cmd+9 and Cmd+J all follow that order. Labels are
+   Dragging, Cmd+1 … Cmd+9 and Cmd+J all follow that order, from the top
+   of the stack down through each machine's section. Labels are
    shorter here: the title is cut, and the context meter stays.
 3. The stack scrolls, with two fingers or the mouse wheel while the pointer
    is over it. The **+** button stays at the foot.
@@ -490,8 +511,10 @@ sessions.
 ## Past conversations
 
 A project's heading does two things. The **+** at its end starts another
-Claude session in that project, with the remembered options. Its name opens
-the project's **past conversations** (the ones Claude Code keeps, whoever
+Claude session in that project, with the remembered options. (The **+** on
+a machine's line, over its projects, opens the new-session panel on that
+machine instead, for a session in any folder there.) The project's name
+opens its **past conversations** (the ones Claude Code keeps, whoever
 started them): title, the worktree if it ran in one, and how long ago, most
 recent first. Type to search, Enter resumes the one chosen as a new session
 under that heading, and one that is already open is shown rather than opened
@@ -719,8 +742,9 @@ search starts again in what is now there.
 ## Sessions on other machines
 
 A session can run on another Mac reached over SSH (key-based login). Its
-label carries the machine's name on a coloured chip. In the stack the
-project's heading names the machine, and each preview under it names it
+label carries the machine's name on a coloured chip. In the stack its
+projects are together in the machine's own section, under a line that
+names the machine (see [The stack](#the-stack)), and each preview names it
 too where there is room: on the same chip in the bottom-left corner
 (amber while the connection is down), with the subagents marker beside
 it and the badge in the other corner. On a narrow preview the badge makes
@@ -728,7 +752,7 @@ way for the name and goes back to the line under the preview, but only
 where that line has room for the percentage; where it has not, or where
 the name would leave no room for the subagents marker, the name is left
 out. A name too long to fit whole is never shown on a preview (the
-heading may cut it short). Otherwise it behaves
+machine's line over its projects may cut it short). Otherwise it behaves
 like a local one: same status auras, countdown and keys. What it looks like
 while its connection is down is said further on.
 
@@ -776,7 +800,8 @@ the other Mac's own desktop session, not by ssh.)
 
 The agent keeps the session running whatever happens to the network. If the
 connection drops, the session stays where it is in the stack and says so:
-its chip turns amber, its preview and its window dim, and both carry a sign
+its chip turns amber, as does the one on its machine's line in the stack,
+its preview and its window dim, and both carry a sign
 for no connection, an amber signal with a stroke through it. On the preview
 the sign is in the middle (above the subagents marker, where that is in the
 way). On the window it is larger, with a line under it that says what is
@@ -883,8 +908,9 @@ starts (it asks each saved machine once, in the background; a machine
 that does not answer is given eight seconds and not asked again until
 there is a reason to), when the machines view (Cmd+M) checks a machine,
 and at once when the app has a session open on that machine already. It
-goes to the end of the stack and takes nothing from the session you are
-typing in. From then on it is a session like the others there: closing it
+goes into that machine's section of the stack, under its project's heading
+or as a new project at the section's end, and takes nothing from the
+session you are typing in. From then on it is a session like the others there: closing it
 ends it, quitting the app does not. If two Macs run HexCode, the first to
 look at the machine has the session and the other is not shown it.
 
@@ -1267,8 +1293,8 @@ landed holds nothing up while it sits. One that falls due
 while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
 over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
-days leading up to Christmas what flies across comes more often: every 20 minutes on 21 December, every 15 on the
-22nd, every 10 on the 23rd and every five on the 24th, by the Mac's own calendar. While the app runs in those months with the winter theme on, its icon
+days leading up to Christmas what flies across comes more often: every twenty minutes on 21 December, every fifteen on the
+22nd, every ten on the 23rd and every five on the 24th, by the Mac's own calendar. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
 strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and

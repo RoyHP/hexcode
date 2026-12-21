@@ -26,7 +26,7 @@ or on any Mac you reach over ssh, such as a Mac mini. Remote sessions sit
 in the same stack as local ones, keep working while your Mac sleeps or the
 app is shut, and are exactly where they were when you come back.
 
-![HexCode with four sessions in three projects, one of them running on a remote Mac mini; a badge on each preview says how full its context is, and RC where remote control is on](docs/screenshot.png)
+![HexCode with four sessions in three projects, one of them running on a remote Mac mini, under a line in the stack with that Mac's name; a badge on each preview says how full its context is, and RC where remote control is on](docs/screenshot.png)
 
 <p align="center"><sub>Four sessions; the one marked <b>mini</b> is running on a remote Mac. (The sessions in this picture are made up.)</sub></p>
 
@@ -175,7 +175,7 @@ preview. If the connection to one drops, its session stays where it is and
 says so, on its preview and on its window, until the connection is back;
 nothing running there is lost.
 
-![Sessions on two remote Macs side by side: one at work, the other with its connection lost and reconnecting; each preview in the stack carries its Mac's name](docs/remote.png)
+![Sessions on two remote Macs side by side: one at work, the other with its connection lost and reconnecting; in the stack each Mac's sessions are under a line with its name, amber for the one whose connection is lost, and each preview carries its Mac's name](docs/remote.png)
 
 Setting one up takes a few minutes, once.
 

@@ -19,8 +19,9 @@
 //! ssh connection, off the main thread, that asks for nothing and sends
 //! nothing, and a machine that does not answer costs that one try.
 //!
-//! Taking a session in disturbs nothing: it goes to the end of the stack
-//! (under the others of its project), and whichever session had the
+//! Taking a session in disturbs nothing: it goes into its machine's
+//! section of the stack (under the others of its project, or as a new
+//! project at the section's end), and whichever session had the
 //! keyboard has it still. One that is here, or was at any time in this
 //! run, or is written down as being ended, is not taken again: by its name
 //! on its machine alone, which is made at random, so that one machine

@@ -3,9 +3,9 @@
 //!
 //! There are up to three things there. In the bottom-left corner, for a
 //! session on another machine, the machine's name (`Named`), on the
-//! colour of the chip that names it above a full-size session: the
-//! heading over the previews names the machine too, but with two or more
-//! under it nothing else on the second says that it is there. Beside the
+//! colour of the chip that names it above a full-size session: the line
+//! over the machine's projects names the machine too (see `sections`), but
+//! that may be far up the stack, or scrolled out of sight. Beside the
 //! name, or in the corner where there is none, the marker of running
 //! subagents (`AgentsMark`: ` 3 agents `, ` 3 `, or a dot). In the
 //! bottom-right corner, the badge: a green `RC` while remote control is
@@ -28,9 +28,9 @@
 //! a preview that had one: where the two do not fit, the name goes. Where
 //! the name has no room even by itself (a preview too narrow for it, or a
 //! name too long for any preview), it is not there at all, and the rest
-//! is shared as for a session on this Mac: the heading still names the
-//! machine, as far as it has room to. Nothing is ever cut short: a thing
-//! is there whole or not at all.
+//! is shared as for a session on this Mac: the machine's line over its
+//! projects still names the machine, as far as it has room to. Nothing is
+//! ever cut short: a thing is there whole or not at all.
 //!
 //! Nothing is lost by any of it. Before there were badges, all of this
 //! was said at the right end of the line under the preview, and the marker

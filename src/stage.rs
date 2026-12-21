@@ -821,10 +821,10 @@ impl Layout {
 
     /// Where everything in the side stack goes, given how many sessions
     /// each project has, top first. Each project has a heading with its
-    /// previews under it.
-    ///
-    /// previews under it, and each preview its label. Nothing ever lies
-    /// over anything else.
+    /// previews under it, and each preview its label. A project of no
+    /// sessions is a heading and nothing more: the line over another
+    /// machine's projects, which has the first of them close under it.
+    /// Nothing ever lies over anything else.
     ///
     /// While it all fits, previews are full size, one under another, and
     /// spaced out. When it does not, the spaces close up a little, then
@@ -861,11 +861,16 @@ impl Layout {
         };
         // The height of it all, `columns` previews to a row, each of them
         // `preview` high.
+        // (A heading with nothing of its own under it has what comes
+        // next close under it: a label's distance more, however full
+        // the stack is.)
+        let bare = groups.windows(2).filter(|pair| pair[0] == 0).count() as f32;
         let height = |columns: usize, preview: f32, tight: f32| {
             let (project, entry) = gaps(tight);
             let rows = |members: &usize| members.div_ceil(columns) as f32;
             count * heading
-                + (count - 1.0).max(0.0) * project
+                + (count - 1.0 - bare).max(0.0) * project
+                + bare * self.label_gap
                 + groups.iter().map(|n| (rows(n) - 1.0).max(0.0)).sum::<f32>() * entry
                 + groups.iter().map(rows).sum::<f32>() * (preview + label)
         };
@@ -916,7 +921,11 @@ impl Layout {
         let mut y = 0.0;
         for (index, &members) in groups.iter().enumerate() {
             if index > 0 {
-                y += project_gap;
+                y += if groups[index - 1] > 0 {
+                    project_gap
+                } else {
+                    self.label_gap
+                };
             }
             headings.push(self.stack_top + y + self.heading_h / 2.0);
             y += heading;
@@ -2249,6 +2258,10 @@ mod tests {
                     check(&l, &vec![3; n], size.1 as f32);
                     check(&l, &[n, 1, 2], size.1 as f32);
                     check(&l, &[1, n, 5, 2], size.1 as f32);
+                    // (With other machines' headings among them, and
+                    // with nothing of this Mac's before the first.)
+                    check(&l, &[n, 1, 0, 2, n, 0, 3], size.1 as f32);
+                    check(&l, &[0, n, 0, 1, 1], size.1 as f32);
                 }
             }
         }
@@ -2366,6 +2379,45 @@ mod tests {
         // A project with one session is laid out like the rest, and its
         // heading is still the width of the column.
         assert!(rows.headings[1] > ys[4] && rows.headings[1] < ys[5]);
+    }
+
+    #[test]
+    fn a_machines_heading_is_a_line_with_its_first_project_close_under_it() {
+        // Two projects of this Mac's, then two machines' headings (the
+        // groups of none), each with its projects under it.
+        let groups = [2, 1, 0, 2, 1, 0, 3];
+        for (size, height) in [
+            ((3200, 2400), 2400.0),
+            ((2880, 1800), 1800.0),
+            ((2000, 1040), 1040.0),
+            ((1700, 760), 760.0),
+        ] {
+            let l = Layout::new(size, 2.0, 56.0, metrics(), 1);
+            // (Nothing lies over anything else, and all the rest.)
+            let rows = check(&l, &groups, height);
+            let (_, headings) = places(&l, &rows);
+            // The project under a machine's heading is nearer to it than
+            // projects are to one another, at the same distance however
+            // full the stack is.
+            let under = |at: usize| headings[at + 1][1] - headings[at][3];
+            assert_eq!(under(2), 2.0 * l.label_gap, "{size:?}");
+            assert_eq!(under(5), under(2), "{size:?}");
+            // And a machine's heading is as far under what is before it
+            // as a project's would be.
+            let before = |at: usize, first: usize| {
+                let label = l.label_gap + l.stack_label_h;
+                let bottom = rows.entries[first].1 + l.tile.1 * rows.scale / 2.0 + label;
+                headings[at][1] - bottom
+            };
+            assert!((before(1, 1) - before(2, 2)).abs() < 0.01, "{size:?}");
+            assert!((before(5, 5) - before(2, 2)).abs() < 0.01, "{size:?}");
+        }
+        // It takes room as any heading does: the stack with them is
+        // taller, and goes over to two columns and to scrolling sooner.
+        let l = Layout::new((2880, 1800), 2.0, 56.0, metrics(), 1);
+        let (with, without) = (l.stack_rows(&[1, 0, 1, 0, 1]), l.stack_rows(&[1, 1, 1]));
+        assert!(with.entries[2].1 > without.entries[2].1);
+        assert_eq!(with.entries[0], without.entries[0]);
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod drift;
 mod eve;
 mod popout;
 mod runners;
+mod sections;
 mod snowman;
 mod strand;
 mod themes;
@@ -1909,51 +1910,111 @@ fn launch_project(launch: &Launch) -> String {
     }
 }
 
-/// What the heading over a project's sessions says.
+/// What a heading in the stack says.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct HeadingText {
-    /// The machine it is on, if not this one.
-    machine: Option<String>,
-    name: String,
+enum HeadingText {
+    /// Over a project's sessions: its name. (Which machine it is on is
+    /// said once, over that machine's projects.)
+    Project(String),
+    /// Over another machine's projects: its name, how many sessions it
+    /// has in the stack, and whether a connection to it is down.
+    /// `words`: the count is said in words where its line has room,
+    /// which is when every machine's line has it (they say it alike).
+    Machine {
+        name: String,
+        sessions: usize,
+        down: bool,
+        words: bool,
+    },
 }
 
-/// The heading over a project's sessions in the stack: a star that makes
+/// What a heading in the stack is over.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum HeadingKey {
+    Project(ProjectKey),
+    /// Everything on another machine: see `sections`.
+    Machine(Machine),
+}
+
+/// A heading in the stack. Over a project's sessions: a star that makes
 /// the project a favorite, its name, which opens its past conversations,
-/// and a button that starts another session in it.
+/// and a button that starts another session in it. Over another machine's
+/// projects: its name on a chip, a rule, how many sessions it has, and a
+/// button that opens the new-session panel on that machine.
 struct Heading {
-    key: ProjectKey,
+    key: HeadingKey,
     text: HeadingText,
     label: Option<Label>,
+    /// A project's star; a machine's rule.
     star: TileGpu,
     add: TileGpu,
+    /// A machine's sessions, whose connections its chip tells of, and how
+    /// its line is laid out, as last drawn.
+    sessions: Vec<SessionId>,
+    line: Option<sections::Line>,
     /// Where it is, on its way to where it belongs.
     y: Motion,
+}
+
+impl Heading {
+    /// The project it is over, if it is a project's.
+    fn project(&self) -> Option<&ProjectKey> {
+        match &self.key {
+            HeadingKey::Project(project) => Some(project),
+            HeadingKey::Machine(_) => None,
+        }
+    }
+
+    /// The machine it is over, if it is a machine's.
+    fn machine(&self) -> Option<&Machine> {
+        match &self.key {
+            HeadingKey::Project(_) => None,
+            HeadingKey::Machine(machine) => Some(machine),
+        }
+    }
+}
+
+/// Where an entry of the stack is in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placed {
+    /// The section it is in: 0 is this Mac's part (see `sections`).
+    section: usize,
+    /// The topmost heading that is its own: its project's, or its
+    /// machine's where its project is the first under that.
+    heading: usize,
+    /// It is in the first row under its project's heading.
+    first: bool,
 }
 
 /// How many cells at the end of a heading are kept clear for its button.
 const HEADING_BUTTON_CELLS: usize = 3;
 
-/// The cells of a project's heading, `cols` wide.
+/// The cells of a heading, `cols` wide.
 fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
     use crate::session::char_cells;
+    let name = match text {
+        HeadingText::Project(name) => name,
+        HeadingText::Machine {
+            name,
+            sessions,
+            down,
+            words,
+        } => return sections::cells(&sections::line(name, *sessions, cols, *words), *down),
+    };
     let room = cols.saturating_sub(HEADING_BUTTON_CELLS);
     let mut cells = Vec::new();
-    let mut put = |x: &mut usize, limit: usize, text: &str, fg, bg: Option<[u8; 3]>, flags| {
+    let mut put = |x: &mut usize, limit: usize, text: &str, fg, flags| {
         for c in text.chars() {
             let width = usize::from(char_cells(c));
             if *x + width > limit {
                 return false;
             }
-            if c != ' ' || bg.is_some() {
+            if c != ' ' {
                 cells.push(Cell {
                     x: *x as u16,
-                    text: if c == ' ' {
-                        CellText::None
-                    } else {
-                        CellText::Char(c)
-                    },
+                    text: CellText::Char(c),
                     fg,
-                    bg,
+                    bg: None,
                     flags: if width == 2 {
                         flags | cell_flags::WIDE
                     } else {
@@ -1968,63 +2029,24 @@ fn heading_cells(text: &HeadingText, cols: usize) -> Vec<Cell> {
         true
     };
     let mut x = 0;
-    if let Some(machine) = &text.machine {
-        // The chip leaves the name some room, and is cut short itself
-        // before it loses its padding.
-        let limit = room.saturating_sub(6).max(4);
-        let mut kept = String::new();
-        let mut width = 2;
-        for c in machine.chars() {
-            width += usize::from(char_cells(c));
-            if width > limit {
-                break;
-            }
-            kept.push(c);
-        }
-        put(
-            &mut x,
-            room,
-            &format!(" {kept} "),
-            CHIP_TEXT,
-            Some(CHIP_REMOTE),
-            cell_flags::BOLD,
-        );
-        x += 1;
-    }
     // The name, and a mark that says there is more behind it. Short of
     // room, the mark goes first; then the name is cut, with an ellipsis.
     const MORE: &str = " ▾";
-    let name: usize = text.name.chars().map(|c| usize::from(char_cells(c))).sum();
-    let left = room.saturating_sub(x);
-    if name + MORE.chars().count() <= left {
-        put(
-            &mut x,
-            room,
-            &text.name,
-            LABEL_COLOR,
-            None,
-            cell_flags::BOLD,
-        );
-        put(&mut x, room, MORE, TITLE_COLOR, None, 0);
-    } else if name <= left {
-        put(
-            &mut x,
-            room,
-            &text.name,
-            LABEL_COLOR,
-            None,
-            cell_flags::BOLD,
-        );
+    let wide: usize = name.chars().map(|c| usize::from(char_cells(c))).sum();
+    if wide + MORE.chars().count() <= room {
+        put(&mut x, room, name, LABEL_COLOR, cell_flags::BOLD);
+        put(&mut x, room, MORE, TITLE_COLOR, 0);
+    } else if wide <= room {
+        put(&mut x, room, name, LABEL_COLOR, cell_flags::BOLD);
     } else {
         put(
             &mut x,
             room.saturating_sub(1),
-            &text.name,
+            name,
             LABEL_COLOR,
-            None,
             cell_flags::BOLD,
         );
-        put(&mut x, room, "…", LABEL_COLOR, None, 0);
+        put(&mut x, room, "…", LABEL_COLOR, 0);
     }
     cells
 }
@@ -2098,9 +2120,11 @@ pub struct Workspace {
     /// in it, top first.
     rows: StackRows,
     headings: Vec<Heading>,
-    /// For each entry of the stack, the heading it is under and whether it
-    /// is in the first row under it.
-    sections: Vec<(usize, bool)>,
+    /// For each entry of the stack, where it is in it.
+    placed: Vec<Placed>,
+    /// The machines as they were listed when the stack was last put in
+    /// order: their sections are in that order.
+    listed: Vec<Machine>,
     /// How far a stack too tall to be seen whole has been scrolled, and
     /// what shows and tells of that.
     scroll: StackScroll,
@@ -3431,7 +3455,8 @@ impl Workspace {
             stack: Vec::new(),
             rows: layout.stack_rows(&[]),
             headings: Vec::new(),
-            sections: Vec::new(),
+            placed: Vec::new(),
+            listed: Vec::new(),
             scroll,
             viewport,
             scale,
@@ -3642,6 +3667,11 @@ impl Workspace {
             slot.launch = wanted.clone();
             slot.missing = true;
         }
+        // (It was put in order as the notice it is, on this Mac: it goes
+        // where the session it stands for would have, as the last of its
+        // machine's.)
+        self.stack.retain(|&other| other != id);
+        self.stack.push(id);
         self.arrange();
         Some(id)
     }
@@ -4644,41 +4674,90 @@ impl Workspace {
 
     /// Put the stack in order and work out where everything in it goes.
     /// Sessions of one project are kept together under its heading, and
-    /// projects are in the order of their first sessions; within that, the
-    /// order is whatever it was.
+    /// projects are in the order of their first sessions: this Mac's
+    /// first, then each other machine's under a heading of that machine's
+    /// (see `sections`). Within that, the order is whatever it was.
     fn arrange(&mut self) {
         // The entry being dragged takes its project with it: its place
         // decides where the project goes, not the place of the first one.
         let lead = self.drag.filter(|d| d.moved).map(|d| d.id);
-        let mut groups: Vec<(ProjectKey, Vec<SessionId>, usize)> = Vec::new();
-        for (place, &id) in self.stack.iter().enumerate() {
-            let Some(key) = self.slot(id).map(Slot::project_key) else {
-                continue;
-            };
-            match groups.iter_mut().find(|group| group.0 == key) {
-                Some(group) => {
-                    group.1.push(id);
-                    if Some(id) == lead {
-                        group.2 = place;
-                    }
-                }
-                None => groups.push((key, vec![id], place)),
-            }
-        }
-        groups.sort_by_key(|group| group.2);
+        self.listed.clone_from(&self.options.config.machines);
+        let entries: Vec<(SessionId, ProjectKey)> = self
+            .stack
+            .iter()
+            .filter_map(|&id| Some((id, self.slot(id)?.project_key())))
+            .collect();
+        let groups = sections::grouped(entries, lead, &self.listed);
         self.stack = groups
             .iter()
-            .flat_map(|group| group.1.iter().copied())
+            .flat_map(|group| group.members.iter().copied())
             .collect();
-        let sizes: Vec<usize> = groups.iter().map(|group| group.1.len()).collect();
+        // Two projects of the same name on one machine are told apart by
+        // the folders they are in.
+        let name = |group: &sections::Group| {
+            let same = |depth: usize| {
+                groups
+                    .iter()
+                    .filter(|other| {
+                        other.section == group.section
+                            && other.key.name(depth) == group.key.name(depth)
+                    })
+                    .count()
+            };
+            let depth = (1..4).find(|&depth| same(depth) == 1).unwrap_or(4);
+            group.key.name(depth)
+        };
+        // The headings, top first: one for each project, and before the
+        // first project of another machine that machine's own, which is a
+        // line with no previews under it.
+        let mut lines: Vec<(HeadingKey, HeadingText, Vec<SessionId>)> = Vec::new();
+        let mut sizes: Vec<usize> = Vec::new();
+        self.placed.clear();
+        for (index, group) in groups.iter().enumerate() {
+            let starts = index == 0 || groups[index - 1].section != group.section;
+            // The topmost heading that is this project's own: the one
+            // that comes next, whichever it is.
+            let heading = lines.len();
+            if starts && let Some(machine) = sections::machine_of(group, &self.listed) {
+                let sessions: Vec<SessionId> = groups
+                    .iter()
+                    .filter(|other| other.section == group.section)
+                    .flat_map(|other| other.members.iter().copied())
+                    .collect();
+                let text = HeadingText::Machine {
+                    name: machine.name.clone(),
+                    sessions: sessions.len(),
+                    down: self.any_offline(&sessions),
+                    // (Decided when it is drawn, by the room there is.)
+                    words: false,
+                };
+                lines.push((HeadingKey::Machine(machine), text, sessions));
+                sizes.push(0);
+            }
+            self.placed
+                .extend((0..group.members.len()).map(|member| Placed {
+                    section: group.section,
+                    heading,
+                    first: member == 0,
+                }));
+            lines.push((
+                HeadingKey::Project(group.key.clone()),
+                HeadingText::Project(name(group)),
+                Vec::new(),
+            ));
+            sizes.push(group.members.len());
+        }
         self.rows = self.layout.stack_rows(&sizes);
         self.layout.stack_scale = self.rows.scale;
+        // (Two to a row, both of the first two are in the first row.)
         let columns = self.rows.columns.max(1);
-        self.sections = sizes
-            .iter()
-            .enumerate()
-            .flat_map(|(heading, &members)| (0..members).map(move |m| (heading, m < columns)))
-            .collect();
+        let mut at = 0;
+        for group in &groups {
+            for member in 0..group.members.len() {
+                self.placed[at + member].first = member < columns;
+            }
+            at += group.members.len();
+        }
         // The stack stays scrolled as far as it was, if it still goes that
         // far, and goes on showing the active session if it did. (While an
         // entry is being dragged, the stack is left where the hand has it.)
@@ -4694,26 +4773,6 @@ impl Workspace {
         }
         let scrolled = self.scroll.offset;
 
-        // Two projects of the same name on one machine are told apart by
-        // the folders they are in.
-        let texts: Vec<HeadingText> = groups
-            .iter()
-            .map(|(key, ..)| {
-                let same = |depth: usize| {
-                    groups
-                        .iter()
-                        .filter(|(other, ..)| {
-                            other.machine == key.machine && other.name(depth) == key.name(depth)
-                        })
-                        .count()
-                };
-                let depth = (1..4).find(|&depth| same(depth) == 1).unwrap_or(4);
-                HeadingText {
-                    machine: key.machine.as_ref().map(|machine| machine.name.clone()),
-                    name: key.name(depth),
-                }
-            })
-            .collect();
         // Headings that are still wanted keep their place and their
         // picture; new ones appear where they belong.
         let mut old = std::mem::take(&mut self.headings);
@@ -4724,13 +4783,14 @@ impl Workspace {
             scale: 1.0,
             dim: 0.0,
         };
-        for (((key, ..), text), &y) in groups.into_iter().zip(texts).zip(&self.rows.headings) {
+        for ((key, text, sessions), &y) in lines.into_iter().zip(&self.rows.headings) {
             let y = y - scrolled;
             let heading = match old.iter().position(|heading| heading.key == key) {
                 Some(at) => {
                     let mut heading = old.swap_remove(at);
                     heading.y.set_target(rest(y));
                     heading.text = text;
+                    heading.sessions = sessions;
                     heading
                 }
                 None => Heading {
@@ -4739,11 +4799,20 @@ impl Workspace {
                     label: None,
                     star: self.scene.create_button(&self.gpu),
                     add: self.scene.create_button(&self.gpu),
+                    sessions,
+                    line: None,
                     y: Motion::at(rest(y)),
                 },
             };
             self.headings.push(heading);
         }
+    }
+
+    /// Whether the connection of any of these sessions is down.
+    fn any_offline(&self, sessions: &[SessionId]) -> bool {
+        sessions
+            .iter()
+            .any(|&id| self.slot(id).is_some_and(Slot::offline))
     }
 
     /// Where a stack entry's preview rests in the window, with the stack
@@ -4798,13 +4867,14 @@ impl Workspace {
 
     /// What must be seen of a stack entry for it to be in full view, top
     /// and bottom, before any scrolling: its preview and its label, and
-    /// its project's heading if it is in the first row under it.
+    /// its project's heading if it is in the first row under it (and its
+    /// machine's, if its project is the first under that).
     fn entry_span(&self, index: usize) -> Option<(f32, f32)> {
         let (_, y) = *self.rows.entries.get(index)?;
         let l = &self.layout;
         let half = l.tile.1 * self.rows.scale / 2.0;
-        let heading = match self.sections.get(index) {
-            Some(&(heading, true)) => self.rows.headings.get(heading),
+        let heading = match self.placed.get(index) {
+            Some(placed) if placed.first => self.rows.headings.get(placed.heading),
             _ => None,
         };
         let top = heading.map_or(y - half, |at| at - l.heading_h / 2.0);
@@ -5548,8 +5618,9 @@ impl Workspace {
         }
     }
 
-    /// Where a project's heading goes: where it is now or, for `settled`,
-    /// where it is heading.
+    /// Where a heading goes: where it is now or, for `settled`, where it
+    /// is heading. A machine's starts at the column's edge, having no
+    /// star before it, and is as bright as the chips on the previews.
     fn heading_params(&self, index: usize, settled: bool) -> Option<(&Label, TileParams)> {
         let heading = self.headings.get(index)?;
         let label = heading.label.as_ref()?;
@@ -5561,17 +5632,54 @@ impl Workspace {
         } else {
             heading.y.pose().y
         };
-        let center = Vec2::new(l.preview_left + self.heading_inset() + size.x / 2.0, y)
+        let machine = heading.machine().is_some();
+        let inset = if machine { 0.0 } else { self.heading_inset() };
+        let center = Vec2::new(l.preview_left + inset + size.x / 2.0, y)
             .round()
             .extend(0.0);
         let pointed = self.hover == Hover::Heading(index);
         Some((
             label,
             TileParams {
-                dim: if pointed { 0.0 } else { 0.18 },
+                dim: if pointed || machine { 0.0 } else { 0.18 },
                 ..TileParams::plain(center, size)
             },
         ))
+    }
+
+    /// The thin rule across a machine's heading, from its chip to the
+    /// count of its sessions, in the chip's colour. None where there is
+    /// no room for one that would be seen.
+    fn heading_rule_params(&self, index: usize) -> Option<TileParams> {
+        let heading = self.headings.get(index)?;
+        let HeadingText::Machine { down, .. } = heading.text else {
+            return None;
+        };
+        let line = heading.line.as_ref()?;
+        let l = &self.layout;
+        let cell = self.term.cell_metrics().width as f32 * l.heading_scale;
+        // (With little between the two, it keeps less clear of them, so
+        // that there is still something of it.)
+        let between = line.count_at.saturating_sub(line.chip_cells());
+        let gap = (cell * if between < 3 { 0.5 } else { 0.8 }).round();
+        let left = (l.preview_left + line.chip_cells() as f32 * cell + gap).round();
+        let right = (l.preview_left + line.count_at as f32 * cell - gap).round();
+        if right - left < cell * 0.75 {
+            return None;
+        }
+        let [r, g, b] = if down { CHIP_OFFLINE } else { CHIP_REMOTE }.map(|c| f32::from(c) / 255.0);
+        // (On whole pixels, both ways: it is a pixel or two thick, at
+        // the middle of the line as the heading itself is placed.)
+        let thick = self.scale.max(1.0).round();
+        let y = heading.y.pose().y.round() + (thick % 2.0) / 2.0;
+        Some(TileParams {
+            icon: Icon::Blank,
+            fill: [r, g, b, 0.45],
+            ..TileParams::plain(
+                Vec3::new((left + right) / 2.0, y, 0.0),
+                Vec2::new(right - left, thick),
+            )
+        })
     }
 
     /// How far a heading's name is set in, to leave room for its star.
@@ -5617,7 +5725,7 @@ impl Workspace {
             return None;
         }
         // (Worked out once: it is asked for every frame, for every heading.)
-        let favorite = self.favorite_of(&heading.key)?;
+        let favorite = self.favorite_of(heading.project()?)?;
         let side = self.layout.heading_h;
         let y = if settled {
             heading.y.target().y
@@ -5644,7 +5752,8 @@ impl Workspace {
     /// Make a project a favorite, or no longer one. The file is changed as
     /// it is on disk now.
     fn toggle_favorite(&mut self, index: usize) {
-        let Some(project) = self.headings.get(index).map(|heading| heading.key.clone()) else {
+        let project = self.headings.get(index).and_then(Heading::project);
+        let Some(project) = project.cloned() else {
             return;
         };
         let _ = self.reload_config();
@@ -5690,10 +5799,18 @@ impl Workspace {
         }
     }
 
-    /// The button at the end of a project's heading: another session in
-    /// that project.
+    /// The button at the end of a heading: another session in that
+    /// project, or the new-session panel on that machine. A machine that
+    /// is not listed any more has none: the panel could not be opened on
+    /// it.
     fn heading_add_params(&self, index: usize, settled: bool) -> Option<TileParams> {
         let heading = self.headings.get(index)?;
+        if heading
+            .machine()
+            .is_some_and(|machine| !self.listed.contains(machine))
+        {
+            return None;
+        }
         let l = &self.layout;
         let side = l.heading_h;
         let y = if settled {
@@ -5955,14 +6072,23 @@ impl Workspace {
             let Some(button) = self.heading_add_params(index, true) else {
                 continue;
             };
+            // (A machine's button has a project's close under it: a
+            // point between the two is on the nearer.)
             let reach = button.size.x * 0.9;
+            let off = (point.y - button.center.y).abs();
+            let nearer = self
+                .heading_add_params(index + 1, true)
+                .is_some_and(|next| (point.y - next.center.y).abs() < off);
             if (point.x - button.center.x).abs() <= reach
-                && (point.y - button.center.y).abs() <= reach
+                && off <= reach
+                && !nearer
                 && self.in_stack_view(button.center.y)
             {
                 return Hover::HeadingAdd(index);
             }
-            if let Some((_, params)) = self.heading_params(index, true)
+            // (A machine's heading does nothing but for its button.)
+            if self.headings[index].project().is_some()
+                && let Some((_, params)) = self.heading_params(index, true)
                 && point_in_quad(point, &Scene::corners(self.viewport, &params))
             {
                 return Hover::Heading(index);
@@ -6376,8 +6502,38 @@ impl Workspace {
             top: 0,
         };
 
-        // The heading over each project in the stack.
+        // A machine's heading has no star before it, and the whole width
+        // of the column; its chip says how the connections to it are now.
+        let machine_grid = Grid {
+            cols: (self.layout.preview_w / heading_w)
+                .floor()
+                .clamp(4.0, 200.0) as u16,
+            ..grid
+        };
+        let downs: Vec<bool> = self
+            .headings
+            .iter()
+            .map(|heading| self.any_offline(&heading.sessions))
+            .collect();
+        let roomy = self.headings.iter().all(|heading| match &heading.text {
+            HeadingText::Project(_) => true,
+            HeadingText::Machine { name, sessions, .. } => {
+                sections::has_words(name, *sessions, usize::from(machine_grid.cols))
+            }
+        });
+        for (heading, now) in self.headings.iter_mut().zip(downs) {
+            if let HeadingText::Machine { down, words, .. } = &mut heading.text {
+                (*down, *words) = (now, roomy);
+            }
+        }
+
+        // The heading over each project in the stack, and over each
+        // other machine's projects.
         for heading in &mut self.headings {
+            let grid = match &heading.text {
+                HeadingText::Project(_) => grid,
+                HeadingText::Machine { .. } => machine_grid,
+            };
             if heading
                 .label
                 .as_ref()
@@ -6385,6 +6541,20 @@ impl Workspace {
             {
                 continue;
             }
+            heading.line = match &heading.text {
+                HeadingText::Project(_) => None,
+                HeadingText::Machine {
+                    name,
+                    sessions,
+                    words,
+                    ..
+                } => Some(sections::line(
+                    name,
+                    *sessions,
+                    usize::from(grid.cols),
+                    *words,
+                )),
+            };
             let mut surface = self.term.create_surface(&self.gpu, grid, true);
             let frame = Frame {
                 rows: 1,
@@ -7344,7 +7514,10 @@ impl Workspace {
 
         // A session that turned out to belong to another project moves
         // under that project's heading.
-        if self.slots.iter().any(|slot| slot.regroup) {
+        // And when the list of machines changes, their sections are in
+        // its new order.
+        if self.slots.iter().any(|slot| slot.regroup) || self.listed != self.options.config.machines
+        {
             for slot in &mut self.slots {
                 slot.regroup = false;
             }
@@ -7780,6 +7953,9 @@ impl Workspace {
                 tiles.push((&label.tile, clipped(params)));
             }
             if let Some(params) = self.heading_star_params(index, false) {
+                tiles.push((&heading.star, clipped(params)));
+            }
+            if let Some(params) = self.heading_rule_params(index) {
                 tiles.push((&heading.star, clipped(params)));
             }
             if let Some(params) = self.heading_add_params(index, false) {
@@ -8603,7 +8779,7 @@ impl Workspace {
     }
 
     /// Put the entry being dragged at the place in the stack nearest to
-    /// where it is held.
+    /// where it is held, of the places in its own section.
     fn place_dragged(&mut self, drag: StackDrag) {
         // Two to a row, the nearest place may be to the side: the order
         // is the one the sessions always have, along each row in turn.
@@ -8612,10 +8788,13 @@ impl Workspace {
             self.entry_home(i)
                 .map_or(f32::MAX, |(x, y)| held.distance(Vec2::new(x, y)))
         };
-        let nearest =
-            (0..self.rows.entries.len()).min_by(|&a, &b| distance(a).total_cmp(&distance(b)));
-        let from = self.stack.iter().position(|&s| s == drag.id);
-        let (Some(to), Some(from)) = (nearest, from) else {
+        let Some(from) = self.stack.iter().position(|&s| s == drag.id) else {
+            return;
+        };
+        // (Of the places in its own section: a project stays on its
+        // machine, and among that machine's.)
+        let sections: Vec<usize> = self.placed.iter().map(|placed| placed.section).collect();
+        let Some(to) = sections::nearest_allowed(&sections, from, distance) else {
             return;
         };
         if to == from || to >= self.stack.len() {
@@ -10320,15 +10499,17 @@ impl Workspace {
             }
             Hover::Tag(_) => {}
             Hover::Heading(index) => {
-                let project = self.headings.get(index).map(|heading| heading.key.clone());
-                self.open_browser(project);
-            }
-            Hover::HeadingStar(index) => self.toggle_favorite(index),
-            Hover::HeadingAdd(index) => {
-                if let Some(project) = self.headings.get(index).map(|heading| heading.key.clone()) {
-                    self.new_session_in(&project);
+                let project = self.headings.get(index).and_then(Heading::project);
+                if let Some(project) = project.cloned() {
+                    self.open_browser(Some(project));
                 }
             }
+            Hover::HeadingStar(index) => self.toggle_favorite(index),
+            Hover::HeadingAdd(index) => match self.headings.get(index).map(|h| h.key.clone()) {
+                Some(HeadingKey::Project(project)) => self.new_session_in(&project),
+                Some(HeadingKey::Machine(machine)) => self.open_launcher_on(&machine),
+                None => {}
+            },
             Hover::Pet => {
                 if let Some(view) = &mut self.pet {
                     view.life.click(now);
@@ -11414,6 +11595,21 @@ impl Workspace {
         self.ask_past();
     }
 
+    /// Open the new-session panel with a machine chosen, as a click on
+    /// it in the panel would choose it, and the folder's field ready to
+    /// type in. (A machine that is not listed any more cannot be chosen
+    /// there, and its heading has no button for this.)
+    fn open_launcher_on(&mut self, machine: &Machine) {
+        self.open_launcher();
+        let action = self
+            .launcher
+            .as_mut()
+            .map_or(launcher::Action::None, |panel| panel.on_machine(machine));
+        self.apply_launcher(action);
+        self.launcher_dirty = true;
+        self.ask_past();
+    }
+
     /// How many rows of cells the window has room for in the panel at its
     /// full size (at the width it is drawn at: one shrunk to fit a narrow
     /// window has the more rows for it).
@@ -12127,19 +12323,35 @@ impl Workspace {
                 )
             }))
             .chain(self.headings.iter().enumerate().map(|(index, heading)| {
-                let members = self
-                    .stack
-                    .iter()
-                    .filter(|&&id| self.slot(id).is_some_and(|s| s.project_key() == heading.key))
-                    .map(|id| id.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!(
-                    "project {index}: {}{} [{}] sessions={members}",
-                    heading.text.machine.as_ref().map(|m| format!("{m}:")).unwrap_or_default(),
-                    heading.text.name,
-                    heading.key.dir,
-                )
+                let ids = |ids: &mut dyn Iterator<Item = SessionId>| {
+                    ids.map(|id| id.to_string()).collect::<Vec<_>>().join(",")
+                };
+                match (&heading.key, &heading.text) {
+                    (HeadingKey::Project(key), HeadingText::Project(name)) => {
+                        let members = ids(&mut self.stack.iter().copied().filter(|&id| {
+                            self.slot(id).is_some_and(|s| s.project_key() == *key)
+                        }));
+                        format!(
+                            "project {index}: {}{name} [{}] sessions={members}",
+                            key.machine
+                                .as_ref()
+                                .map(|m| format!("{}:", m.name))
+                                .unwrap_or_default(),
+                            key.dir,
+                        )
+                    }
+                    (_, HeadingText::Machine { name, down, .. }) => {
+                        let line = heading.line.as_ref();
+                        format!(
+                            "machine {index}: {name} link={} says={:?}+{:?} sessions={}",
+                            if *down { "down" } else { "up" },
+                            line.map_or("", |line| line.chip.as_str()),
+                            line.map_or("", |line| line.count.as_str()),
+                            ids(&mut heading.sessions.iter().copied()),
+                        )
+                    }
+                    _ => String::new(),
+                }
             }))
             .chain(std::iter::once(self.describe_stack()))
             .chain(self.updater.as_ref().and_then(Updater::label).map(|label| {
