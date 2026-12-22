@@ -1803,7 +1803,7 @@ mod tests {
     }
 
     #[test]
-    fn an_update_does_not_go_in_over_a_dictation_or_words_that_are_kept() {
+    fn an_update_does_not_go_in_over_a_dictation_kept_words_or_a_picture() {
         let Some(mut w) = workspace() else {
             return;
         };
@@ -1837,6 +1837,11 @@ mod tests {
         w.last_key = None;
         assert!(!w.update_due());
         assert!(w.down(Key::Escape, Mods::empty()));
+        assert!(w.update_due());
+        // Nor does it go in over a picture that is being looked at.
+        w.viewer.open_for_test(Win::Main, id);
+        assert!(!w.update_due());
+        assert!(w.viewer.close(Win::Main));
         assert!(w.update_due());
         // Quitting is the user's to do: what was heard is typed first.
         w.say(&["start", "listening", "hear:last words"]);

@@ -133,7 +133,7 @@ fn lying_there_it_asks_for_frames_only_during_its_wiggles_and_at_their_start() {
         .iter()
         .take_while(|start| **start + LASTS <= fades)
         .count();
-    assert!((40..=75).contains(&whole), "{whole}");
+    assert!((80..=150).contains(&whole), "{whole}");
     assert_eq!(frames.len() - 1, whole * (BEATS.len() + 1));
     // It leans and its sparkle shows only in a wiggle; at rest it glows.
     for after in [0, 1000, 7900] {

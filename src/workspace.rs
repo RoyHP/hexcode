@@ -11226,6 +11226,8 @@ impl Workspace {
         // Nor while something is being dictated, into whichever session,
         // or was and could not be typed: it would be lost.
         let busy = busy || self.dictation_pending();
+        // Nor while a picture is being looked at: it would vanish.
+        let busy = busy || self.viewer.is_open();
         // Nor while sessions wait that the user has been told of and has
         // not come back to: restarting would take their notifications
         // away, and the new copy knows nothing of what they said.

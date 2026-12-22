@@ -23,7 +23,7 @@
 //! An act is on from when it is let go until it says it has ended, and
 //! that is not always when the last of it is gone: the sleigh has ended
 //! when it is out of the window, though the present it let go still
-//! falls, and lies its ten minutes; a bird when it has landed and
+//! falls, and lies its twenty minutes; a bird when it has landed and
 //! settled, though it sits a while yet and flies off later. What is cut
 //! short (the pointer near the bird, its window gone, the window of the
 //! app covered) has ended too. And none holds the others up for ever:

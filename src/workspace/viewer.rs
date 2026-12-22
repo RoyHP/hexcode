@@ -854,6 +854,11 @@ impl Viewer {
         });
     }
 
+    /// Whether a picture is open, over whichever window.
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
     /// Whether the viewer is open over a window.
     pub(super) fn open_in(&self, win: Win) -> bool {
         self.open.as_ref().is_some_and(|open| open.win == win)

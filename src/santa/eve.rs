@@ -806,6 +806,24 @@ mod tests {
         }
     }
 
+    /// How many presents may lie there at once, if every flight lets one
+    /// go: there is room for them all on the Eve, and no more than that.
+    #[test]
+    fn on_the_eve_as_many_presents_may_lie_there_as_there_is_room_for() {
+        use super::super::present::{MOST, STAYS};
+        let stays = STAYS.as_secs_f64();
+        // The most flights after one that may come while its present is
+        // still there: each a stretch on, sooner by the window at most.
+        let together = PACES.map(|pace| {
+            let after = (1..=FLIGHTS)
+                .filter(|&on| on as f64 * pace.stretch - pace.within < stays)
+                .count();
+            1 + after
+        });
+        assert_eq!(together, [5, 3, 2, 2]);
+        assert_eq!(together[0], MOST);
+    }
+
     /// Midnight at Greenwich at the start of the twentieth of December
     /// 2027, and how long a day is.
     const TWENTIETH: i64 = 1_798_761_600 + 353 * 86_400;

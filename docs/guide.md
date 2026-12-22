@@ -1344,8 +1344,8 @@ version and where its `.zip` is). The version you have is shown at the right
 of the title bar; when a newer one is out, a green **update to …** tag
 appears with the tags above the window. Click it and the update is downloaded and checked, and the app
 restarts into it as soon as nothing on your Mac would be cut short: no
-Claude session in the middle of working, no command running in a shell, and
-nothing typed in the last half minute (click again to restart at once). While a session is out in a window of
+Claude session in the middle of working, no command running in a shell,
+nothing typed in the last half minute, no dictation on and no picture open (click again to restart at once). While a session is out in a window of
 its own, and for half a minute after the last such window is closed, it waits for that click. Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 
@@ -1516,7 +1516,7 @@ the snow is on, something flies across the window, over everything, and is gone 
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
 two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
 may lie on the "prompts" tag). It glows faintly, and every so often gives a little wiggle so that it is noticed (not while you type in that session).
-Click it to open it; left alone, it is gone after ten minutes. Up to five can be
+Click it to open it; left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
