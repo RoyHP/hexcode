@@ -360,7 +360,7 @@ impl App {
             .iter()
             .copied()
             .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm)
-            .or_else(|| caps.formats.iter().copied().find(|f| !f.is_srgb()))
+            .or_else(|| caps.formats.iter().copied().find(|f| !f.has_srgb_suffix()))
             .ok_or_else(|| anyhow!("no suitable surface format"))?;
         let mut config = surface
             .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))

@@ -38,7 +38,13 @@ jobs:
             exit 1
           }
 
-      - uses: dtolnay/rust-toolchain@stable
+      # The Rust that rust-toolchain.toml names, and no other: rustup reads
+      # that by itself.
+      - name: Rust
+        run: |
+          rustup toolchain install --no-self-update
+          rustc --version
+          cargo --version
 
       # The terminal core is built from source with Zig.
       - uses: mlugg/setup-zig@v2

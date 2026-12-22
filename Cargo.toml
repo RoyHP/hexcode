@@ -2,7 +2,7 @@
 name = "hexcode"
 version = "0.14.2"
 edition = "2024"
-rust-version = "1.90"
+rust-version = "1.100"
 description = "Stage-Manager-style Metal workspace for multiple Claude Code terminal sessions"
 license-file = "LICENSE"
 publish = false
@@ -30,7 +30,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 unicode-normalization = "0.1"
 pollster = "1"
 portable-pty = "0.9"
-wgpu = { version = "30", default-features = false, features = ["metal", "wgsl"] }
+wgpu = { version = "31", default-features = false, features = ["metal", "wgsl"] }
 winit = "0.30"
 
 [profile.dev]

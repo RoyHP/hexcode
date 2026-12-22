@@ -309,7 +309,8 @@ it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)
 
 ## Building from source
 
-You need a Mac with Apple silicon, Rust 1.90+ and Zig 0.15:
+You need a Mac with Apple silicon, [rustup](https://rustup.rs) (it fetches
+the Rust that HexCode is built with) and Zig 0.15:
 
 ```sh
 brew install zig@0.15

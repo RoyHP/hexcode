@@ -1541,6 +1541,7 @@ mod tests {
                 format: crate::gpu::TEXTURE_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let mut wintry = Wintry {
                 w,

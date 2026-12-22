@@ -367,6 +367,7 @@ impl Scene {
                 format: super::TEXTURE_FORMAT,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default());
         Self {
@@ -479,6 +480,7 @@ impl Scene {
             format: super::TEXTURE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         gpu.write_texture(
             texture.as_image_copy(),
@@ -529,6 +531,7 @@ impl Scene {
             format: super::TEXTURE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         for (level, ((w, h), rgba)) in sizes.iter().zip(levels).take(held).enumerate() {
             gpu.write_texture(
@@ -575,6 +578,7 @@ impl Scene {
             format: super::TEXTURE_FORMAT,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let tile = self.create_sampled(
             gpu,

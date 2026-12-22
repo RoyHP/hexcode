@@ -175,6 +175,7 @@ fn offscreen_target(gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::Textur
         format: TEXTURE_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     (target, view)

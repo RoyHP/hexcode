@@ -67,6 +67,7 @@ fn texture(gpu: &Gpu, height: u32) -> wgpu::Texture {
             | wgpu::TextureUsages::COPY_DST
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 

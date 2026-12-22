@@ -97,6 +97,7 @@ fn upload(gpu: &Gpu, (width, height, rgba): (u32, u32, Vec<u8>)) -> wgpu::Textur
         format: crate::gpu::TEXTURE_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     Scene::write_pixels(gpu, &texture, &rgba);
     texture

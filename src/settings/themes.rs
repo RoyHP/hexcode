@@ -1282,8 +1282,8 @@ mod tests {
         // Its background under the preview, its red and green in the diff,
         // all sixteen side by side, its selection and its cursor.
         assert!(cells.iter().any(|c| c.bg == Some(nord.background)));
-        for i in 0..16 {
-            assert!(cells.iter().any(|c| c.bg == Some(nord.palette[i])), "{i}");
+        for (i, colour) in nord.palette.iter().take(16).enumerate() {
+            assert!(cells.iter().any(|c| c.bg == Some(*colour)), "{i}");
         }
         assert!(cells.iter().any(|c| c.fg == nord.palette[1]));
         assert!(cells.iter().any(|c| c.fg == nord.palette[2]));

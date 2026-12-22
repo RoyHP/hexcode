@@ -1,0 +1,6 @@
+# The Rust that HexCode is built with, here and on the machine that makes a
+# release: rustup reads this and fetches it. Newer ones are taken by changing
+# this line, not by themselves.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
