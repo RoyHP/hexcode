@@ -14,10 +14,12 @@ pub mod changes;
 pub mod fetch;
 pub mod link;
 pub mod pace;
+mod retry;
 
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read, Write},
+    os::fd::{AsFd, AsRawFd, OwnedFd},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -117,14 +119,6 @@ pub struct Chunk {
     pub replay: bool,
 }
 
-/// Delay before each reconnection attempt, growing to the last value.
-const BACKOFF: &[Duration] = &[
-    Duration::from_millis(300),
-    Duration::from_secs(1),
-    Duration::from_secs(2),
-    Duration::from_secs(4),
-    Duration::from_secs(8),
-];
 /// How long to wait for the agent to answer once ssh is running.
 const WELCOME_DEADLINE: Duration = Duration::from_secs(20);
 /// How often a quiet connection's ssh is looked at, to see that it is
@@ -172,6 +166,32 @@ struct Shared {
     /// Whether the worker has finished, and whether the link's end was
     /// counted among the endings a quitting app waits for.
     ending: Mutex<(bool, bool)>,
+}
+
+impl Shared {
+    fn new(keep: bool) -> Self {
+        Self {
+            output: Mutex::new(VecDeque::new()),
+            pending: AtomicUsize::new(0),
+            hooks: Mutex::new(Vec::new()),
+            state: AtomicU8::new(LinkState::Connecting as u8),
+            exit: Mutex::new(None),
+            eof: AtomicBool::new(false),
+            problem: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            // A remembered session outlives its link unless it is ended on
+            // purpose: if the app dies, however it dies, the session
+            // carries on and the next run rejoins it.
+            detached: AtomicBool::new(keep),
+            noted: Mutex::new(Vec::new()),
+            fresh: AtomicBool::new(false),
+            welcomed: AtomicBool::new(false),
+            behind: AtomicBool::new(false),
+            sees_out: AtomicBool::new(false),
+            stop: Mutex::new(Ask::No),
+            ending: Mutex::new((false, false)),
+        }
+    }
 }
 
 /// Where a request to end the session stands (see [`RemoteLink::stop`]).
@@ -237,12 +257,18 @@ enum Message {
     Close,
     /// A picture on the session's machine is asked for (see `fetch`).
     Picture(fetch::Ask),
+    /// The agent has begun to speak over the connection with this number.
+    /// It has yet to say anything of the session, which it may first have
+    /// to start, or wait for.
+    Begun(u64),
     Frame(u64, Frame),
     /// The connection with this number ended.
     Ended(u64),
-    /// The machine's link is up or could not be made: the way to it is to
-    /// be asked for again (see `link::ask`).
-    Linked,
+    /// The machine's link is up or could not be made, or somebody else got
+    /// through to it: the way to it is to be asked for again (see
+    /// `link::ask`). For the wait with this number, and no other: word that
+    /// comes when that is over is for nobody.
+    Linked(u64),
 }
 
 /// The near end of a remote session.
@@ -356,34 +382,10 @@ fn output_over(
         .stderr(Stdio::piped())
         .spawn()
         .context("run ssh")?;
-    /// `begun` is told of the first word, if it is waited for.
-    fn drain(
-        pipe: Option<impl Read + Send + 'static>,
-        most: u64,
-        begun: Option<Sender<()>>,
-    ) -> mpsc::Receiver<Vec<u8>> {
-        let (done, all) = mpsc::channel();
-        thread::spawn(move || {
-            let mut text = Vec::new();
-            if let Some(pipe) = pipe {
-                let mut pipe = BufReader::new(pipe);
-                if let Some(begun) = begun
-                    && until_under_way(&mut pipe, &mut text)
-                {
-                    text.clear();
-                    let _ = begun.send(());
-                }
-                let _ = (&mut pipe).take(most).read_to_end(&mut text);
-                let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-            }
-            let _ = done.send(text);
-        });
-        all
-    }
     let (begun, begins) = mpsc::channel();
     let (stdout, stderr) = (
-        drain(child.stdout.take(), most, lease.map(|_| begun)),
-        drain(child.stderr.take(), most, None),
+        Printed::by(child.stdout.take(), most, lease.map(|_| begun)),
+        Printed::by(child.stderr.take(), most, None),
     );
     if let Some(mut stdin) = child.stdin.take() {
         // (A few hundred bytes at the most, which a pipe holds.)
@@ -416,14 +418,12 @@ fn output_over(
             None => thread::sleep(Duration::from_millis(20)),
         }
     };
-    // What it printed is there to be read once it has gone. If something
-    // it started still holds the pipe open, the end of that is not waited
-    // for: nothing is better than never.
-    let grace = Duration::from_secs(2);
+    // (For something that it started, and that is still printing.)
+    let grace = Instant::now() + Duration::from_millis(500);
     let output = std::process::Output {
         status,
-        stdout: stdout.recv_timeout(grace).unwrap_or_default(),
-        stderr: stderr.recv_timeout(grace).unwrap_or_default(),
+        stdout: stdout.all(grace),
+        stderr: stderr.all(grace),
     };
     if let Some(lease) = lease
         && begins.try_recv().is_ok()
@@ -433,19 +433,117 @@ fn output_over(
     Ok(Ran::Ended(output))
 }
 
-/// Read what comes before an errand's own answer: its first word (see
-/// [`UNDER_WAY`]), and whatever a login shell printed before that. What
-/// was read is in `text`. False if it never came.
-fn until_under_way(pipe: &mut impl BufRead, text: &mut Vec<u8>) -> bool {
-    while text.len() < 64 * 1024 {
-        match pipe.take(64 * 1024).read_until(b'\n', text) {
-            // (A greeting need not end its line.)
-            Ok(n) if n > 0 && text.ends_with(UNDER_WAY) => return true,
-            Ok(n) if n > 0 => {}
-            _ => return false,
+/// What a command prints on one of its outputs, taken in as it comes, by a
+/// thread of its own.
+struct Printed {
+    /// Nothing, once it has been taken: what comes after is let go.
+    text: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Nobody holds the output open any more, and all of it is in.
+    ended: mpsc::Receiver<()>,
+    /// The same pipe once more, to see whether anything is in it.
+    pipe: Option<OwnedFd>,
+}
+
+impl Printed {
+    /// `begun` is told of the first word, if that is waited for (see
+    /// [`UNDER_WAY`]): it, and whatever a login shell printed before it, is
+    /// not part of what is given. No more is kept than `most`.
+    fn by(
+        pipe: Option<impl Read + AsFd + Send + 'static>,
+        most: u64,
+        mut begun: Option<Sender<()>>,
+    ) -> Self {
+        /// How much may come before a first word.
+        const BEFORE: usize = 64 * 1024;
+        let most = usize::try_from(most).unwrap_or(usize::MAX);
+        let same = pipe.as_ref().map(AsFd::as_fd);
+        let same = same.and_then(|pipe| pipe.try_clone_to_owned().ok());
+        let text = Arc::new(Mutex::new(Some(Vec::new())));
+        let (done, ended) = mpsc::channel();
+        let into = text.clone();
+        thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut chunk = vec![0; 64 * 1024];
+            loop {
+                while !is_readable(&pipe, true) {}
+                // (Read with this held, so that whoever has it and finds the
+                // pipe empty has all that came.)
+                let Ok(mut into) = into.lock() else { return };
+                let n = match pipe.read(&mut chunk) {
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                let Some(text) = into.as_mut() else { continue };
+                if begun.is_none() {
+                    let room = most.saturating_sub(text.len());
+                    text.extend_from_slice(&chunk[..n.min(room)]);
+                    continue;
+                }
+                text.extend_from_slice(&chunk[..n]);
+                // (What comes before it need not end its line.)
+                let mut parts = text.windows(UNDER_WAY.len());
+                if let Some(at) = parts.position(|part| part == UNDER_WAY) {
+                    text.drain(..at + UNDER_WAY.len());
+                    if let Some(begun) = begun.take() {
+                        let _ = begun.send(());
+                    }
+                } else if text.len() > BEFORE {
+                    begun = None;
+                }
+                if begun.is_none() {
+                    text.truncate(most);
+                }
+            }
+            let _ = done.send(());
+        });
+        Self {
+            text,
+            ended,
+            pipe: same,
         }
     }
-    false
+
+    /// All of it, of a command that has gone. What that printed is in, or in
+    /// the pipe. But the pipe may still be open: something the command
+    /// started holds it, or a program that the app started at the same
+    /// instant came by it. That is waited for until `grace` at the most, and
+    /// then only what is in there already.
+    fn all(self, grace: Instant) -> Vec<u8> {
+        /// For something that never stops printing.
+        const MOST: Duration = Duration::from_secs(10);
+        let left = grace.saturating_duration_since(Instant::now());
+        let mut ended = self.ended.recv_timeout(left).is_ok();
+        let until = Instant::now() + MOST;
+        loop {
+            {
+                let Ok(mut text) = self.text.lock() else {
+                    return Vec::new();
+                };
+                let more = self
+                    .pipe
+                    .as_ref()
+                    .is_some_and(|pipe| is_readable(pipe, false));
+                if ended || !more || Instant::now() > until {
+                    return text.take().unwrap_or_default();
+                }
+            }
+            ended = self.ended.recv_timeout(Duration::from_millis(5)).is_ok();
+        }
+    }
+}
+
+/// Whether there is something in a pipe, or it is at its end; waited for,
+/// if that is said.
+fn is_readable(pipe: &impl AsFd, wait: bool) -> bool {
+    let mut look = libc::pollfd {
+        fd: pipe.as_fd().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one descriptor that is open for the whole call.
+    let some = unsafe { libc::poll(&mut look, 1, if wait { -1 } else { 0 }) };
+    some > 0
 }
 
 /// Run a script on a machine and collect what it prints: over the
@@ -1514,10 +1612,12 @@ fn end_once(ssh: &Path, host: &str, id: &str) -> bool {
     // The agent is tied to this build of the app, and the machine may only
     // have an older one. If ours will not run there, say whether the
     // session is still around (75) or not (3) rather than leaving that to
-    // be guessed: guessing "gone" would leave it running unattended.
+    // be guessed: guessing "gone" would leave it running unattended. (One
+    // that has its lock may be, with its socket or without it.)
     let script = format!(
         "{agent} attach --id {id}; s=$?; case $s in 126|127|134|137|139) \
-         [ -S \"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}/{id}.sock\" ] && exit 75; exit 3;; \
+         f=\"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}/{id}\"; \
+         [ -S \"$f.sock\" ] || [ -e \"$f.lock\" ] && exit 75; exit 3;; \
          esac; exit $s"
     );
     let mut asked = Vec::new();
@@ -1619,27 +1719,7 @@ impl RemoteLink {
         // A session from an earlier run keeps its name; if it is still
         // running there it is rejoined, and if not it is started again.
         let id = rejoin.unwrap_or_else(new_session_id);
-        let shared = Arc::new(Shared {
-            output: Mutex::new(VecDeque::new()),
-            pending: AtomicUsize::new(0),
-            hooks: Mutex::new(Vec::new()),
-            state: AtomicU8::new(LinkState::Connecting as u8),
-            exit: Mutex::new(None),
-            eof: AtomicBool::new(false),
-            problem: Mutex::new(None),
-            closed: AtomicBool::new(false),
-            // A remembered session outlives its link unless it is ended on
-            // purpose: if the app dies, however it dies, the session
-            // carries on and the next run rejoins it.
-            detached: AtomicBool::new(keep),
-            noted: Mutex::new(Vec::new()),
-            fresh: AtomicBool::new(false),
-            welcomed: AtomicBool::new(false),
-            behind: AtomicBool::new(false),
-            sees_out: AtomicBool::new(false),
-            stop: Mutex::new(Ask::No),
-            ending: Mutex::new((false, false)),
-        });
+        let shared = Arc::new(Shared::new(keep));
         let (messages, inbox) = mpsc::channel();
         let host = machine.host.clone();
         let done = shared.clone();
@@ -1671,6 +1751,8 @@ impl RemoteLink {
                 joined: None,
                 ended: false,
                 fetches: fetch::Fetches::default(),
+                waits: 0,
+                again: 0,
             }
             .run(&inbox);
             // Whatever was to be done about the session has been done (or
@@ -1918,6 +2000,11 @@ struct Worker {
     ended: bool,
     /// Pictures being fetched from the session's machine.
     fetches: fetch::Fetches,
+    /// The number of the last wait with no connection there was.
+    waits: u64,
+    /// How often another way was tried at once since the session was last
+    /// reached (see [`Outcome::Again`]).
+    again: u32,
 }
 
 /// What the session is given of an event from the agent, with its age: the
@@ -1949,14 +2036,22 @@ enum Pause {
 /// How long a session waits to be told that its machine's link is up or
 /// could not be made, before it asks again unasked.
 const LINK_UNHEARD: Duration = Duration::from_secs(30);
-/// How many times in a row another way to a machine is tried at once,
-/// before that is taken for a machine that cannot be reached.
+/// How many times another way to a machine is tried at once, and nothing
+/// comes of it, before that is no longer left to the link: from then until
+/// the session is reached each try is a connection of its own, which fails
+/// for a reason that can be told, and is followed by a wait.
 const AGAIN_MOST: u32 = 4;
 
 /// How one connection ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Outcome {
-    /// Dropped; try again.
+    /// Dropped, or never made; try again. The machine may be away: word
+    /// that somebody got through to it is worth hearing.
     Lost,
+    /// Not to be had now for a reason that such word says nothing of: the
+    /// machine was reached, and its agent said why not; or it is this Mac
+    /// that something is wrong with. Try again.
+    Not,
     /// Not begun, for a reason that is the link's and not the machine's:
     /// the link hung, or went, or had no room. Another way there is to be
     /// had now, and nothing need be said of it.
@@ -2073,11 +2168,9 @@ impl Worker {
     /// whether the session is known to have ended.
     fn run(mut self, inbox: &mpsc::Receiver<Message>) -> bool {
         let mut connection = 0u64;
-        let mut failures = 0usize;
+        let mut retry = retry::Retry::default();
         let mut installs = 0u32;
         let mut last_install: Option<Instant> = None;
-        // How often in a row another way was taken at once.
-        let mut again = 0;
         loop {
             connection += 1;
             self.set_state(if self.started {
@@ -2085,14 +2178,15 @@ impl Worker {
             } else {
                 LinkState::Connecting
             });
-            let began = Instant::now();
-            let outcome = self.connect(connection, inbox);
-            again = match outcome {
-                Outcome::Again => again + 1,
-                _ => 0,
-            };
+            let mut welcomed = None;
+            let outcome = self.connect(connection, inbox, &mut welcomed);
+            if welcomed.is_some() {
+                self.again = 0;
+            } else if outcome == Outcome::Again {
+                self.again += 1;
+                continue;
+            }
             match outcome {
-                Outcome::Again if again < AGAIN_MOST => continue,
                 Outcome::Finished => return true,
                 Outcome::Closed => return self.close(),
                 Outcome::NoAgent
@@ -2119,29 +2213,35 @@ impl Worker {
                     "hexcode's agent will not run on {} (a different kind of machine?)",
                     self.host
                 ))),
-                Outcome::Lost | Outcome::Again => {}
+                Outcome::Lost | Outcome::Not | Outcome::Again => {}
             }
             if self.started {
                 self.set_state(LinkState::Reconnecting);
             }
-            // A connection that held for a while was healthy: start the
-            // delays over.
-            if began.elapsed() > Duration::from_secs(30) {
-                failures = 0;
-            }
-            let delay = BACKOFF[failures.min(BACKOFF.len() - 1)];
-            failures += 1;
             // While waiting, keep the window size current and notice a
             // close; anything typed is dropped. Should somebody else get
-            // through to the machine meanwhile, there is nothing more to
-            // wait for.
-            let tell = self.messages.clone();
-            link::when_reached(&self.ssh, &self.host, self.token, move || {
-                let _ = tell.send(Message::Linked);
-            });
-            if let Pause::Closed = self.pause(inbox, Instant::now() + delay) {
-                return self.close();
+            // through to a machine that this could not reach, there is
+            // little more to wait for (see `retry`).
+            let mut until = retry.failed(welcomed, Instant::now());
+            let word = self.word();
+            let _hopes = matches!(outcome, Outcome::Lost)
+                .then(|| link::when_reached(&self.ssh, &self.host, word));
+            loop {
+                match self.pause(inbox, until) {
+                    Pause::Over => break,
+                    Pause::Linked => until = retry.word(Instant::now()),
+                    Pause::Closed => return self.close(),
+                }
             }
+        }
+    }
+
+    /// Another wait begins: what is called to have word come for it.
+    fn word(&mut self) -> impl FnOnce() + Send + use<> {
+        self.waits += 1;
+        let (tell, wait) = (self.messages.clone(), self.waits);
+        move || {
+            let _ = tell.send(Message::Linked(wait));
         }
     }
 
@@ -2158,7 +2258,7 @@ impl Worker {
                 Ok(Message::Picture(ask)) => {
                     self.fetches.ask(ask, fetch::Line::Down, Instant::now());
                 }
-                Ok(Message::Linked) => return Pause::Linked,
+                Ok(Message::Linked(wait)) if wait == self.waits => return Pause::Linked,
                 // (A request to end the session is said on the next
                 // connection: it is kept where that will find it.)
                 Ok(_) => {}
@@ -2170,15 +2270,13 @@ impl Worker {
     /// The way to the machine, waited for while its link is made. Nothing
     /// if the app has closed this link meanwhile.
     fn way(&mut self, inbox: &mpsc::Receiver<Message>) -> Option<link::Way> {
+        // (One that was there is patient: see there.)
+        let mut who = link::Asker::new(!self.started);
         loop {
-            let tell = self.messages.clone();
-            // (One that was there is patient: see there.)
-            let asked = link::ask(&self.ssh, &self.host, !self.started, move || {
-                let _ = tell.send(Message::Linked);
-            });
-            let limit = match asked {
+            let word = self.word();
+            // (Word always comes; and is not waited for as if it did.)
+            let limit = match link::ask(&self.ssh, &self.host, &mut who, word) {
                 link::Asked::Go(way) => return Some(way),
-                // (Word always comes; and is not waited for as if it did.)
                 link::Asked::Wait(limit) => limit.unwrap_or(LINK_UNHEARD),
             };
             if let Pause::Closed = self.pause(inbox, Instant::now() + limit) {
@@ -2224,9 +2322,20 @@ impl Worker {
             .context("run ssh")
     }
 
-    /// Run one connection until it ends.
-    fn connect(&mut self, connection: u64, inbox: &mpsc::Receiver<Message>) -> Outcome {
-        let lease = match self.way(inbox) {
+    /// Run one connection until it ends. `welcomed` is when the session was
+    /// reached over it, if it was.
+    fn connect(
+        &mut self,
+        connection: u64,
+        inbox: &mpsc::Receiver<Message>,
+        welcomed: &mut Option<Instant>,
+    ) -> Outcome {
+        let way = if self.again < AGAIN_MOST {
+            self.way(inbox)
+        } else {
+            Some(link::Way::Own)
+        };
+        let lease = match way {
             Some(link::Way::Over(lease)) => Some(lease),
             Some(link::Way::Own) => None,
             Some(link::Way::Down(why)) => {
@@ -2239,7 +2348,7 @@ impl Worker {
             Ok(child) => child,
             Err(e) => {
                 self.set_problem(Some(format!("{e:#}")));
-                return Outcome::Lost;
+                return Outcome::Not;
             }
         };
         let (Some(mut stdin), Some(stdout), Some(stderr)) =
@@ -2255,6 +2364,7 @@ impl Worker {
         thread::spawn(move || {
             let mut stdout = BufReader::with_capacity(256 * 1024, stdout);
             if matches!(protocol::skip_preamble(&mut stdout), Ok(true)) {
+                let _ = frames.send(Message::Begun(connection));
                 while let Ok(Some(frame)) = Frame::read(&mut stdout) {
                     // Hold off while the terminal is behind, so a flood is
                     // slowed at its source instead of piling up here.
@@ -2307,7 +2417,6 @@ impl Worker {
             paced
         });
         let began = Instant::now();
-        let mut welcomed = false;
         let mut agent_said = false;
         // When the agent was asked to end the session on this connection,
         // and whether it is one that sees a program out when asked.
@@ -2321,8 +2430,6 @@ impl Worker {
         let mut gone = false;
         // Whether the link was found to hang.
         let mut silent = false;
-        // Whether anything was heard of the agent.
-        let mut heard = false;
 
         loop {
             if lease.as_ref().is_some_and(link::Lease::silent) {
@@ -2341,7 +2448,7 @@ impl Worker {
             }
             // No answer in a reasonable time is a failed connection, not
             // something to wait on for ever.
-            let left = if welcomed {
+            let left = if welcomed.is_some() {
                 ALIVE_CHECK
             } else {
                 WELCOME_DEADLINE.saturating_sub(began.elapsed())
@@ -2377,7 +2484,7 @@ impl Worker {
                         }
                         gone = true;
                     }
-                    if !welcomed && left <= ALIVE_CHECK {
+                    if welcomed.is_none() && left <= ALIVE_CHECK {
                         self.set_problem(Some(format!("no answer from {}", self.host)));
                         agent_said = true;
                         break;
@@ -2385,23 +2492,19 @@ impl Worker {
                     continue;
                 }
             };
-            if let Message::Frame(from, _) = &message
+            if let (Message::Begun(from) | Message::Frame(from, _), Some(lease)) =
+                (&message, &lease)
                 && *from == connection
             {
-                match &lease {
-                    Some(lease) => lease.heard(),
-                    // Others may be waiting to hear that somebody can.
-                    None if !heard => link::reached(&self.ssh, &self.host),
-                    None => {}
-                }
-                heard = true;
+                lease.heard();
             }
             match message {
                 Message::Close => {
                     outcome = Outcome::Closed;
                     break;
                 }
-                Message::Linked => {}
+                // (The second for a wait that is over.)
+                Message::Begun(_) | Message::Linked(_) => {}
                 Message::Input(data) => {
                     let _ = outgoing.send(Frame::Input(data));
                 }
@@ -2412,7 +2515,7 @@ impl Worker {
                 // Only of an agent that has said it can be asked: one
                 // from before would say nothing, and nothing is sent it.
                 Message::Picture(ask) => {
-                    let line = match (welcomed, can.pictures, can.joins) {
+                    let line = match (welcomed.is_some(), can.pictures, can.joins) {
                         (false, ..) => fetch::Line::Down,
                         (true, false, _) => fetch::Line::Old,
                         (true, true, false) => fetch::Line::Whole,
@@ -2427,7 +2530,7 @@ impl Worker {
                 // is found on the next connection. Before the agent has
                 // answered, it is asked when it does.
                 Message::Stop => {
-                    if welcomed && self.say_stop() {
+                    if welcomed.is_some() && self.say_stop() {
                         let _ = outgoing.send(Frame::Kill);
                         asked = Some(Instant::now());
                     }
@@ -2476,7 +2579,12 @@ impl Worker {
                         self.started = true;
                         self.shared.welcomed.store(true, Ordering::SeqCst);
                         self.joined.get_or_insert_with(Instant::now);
-                        welcomed = true;
+                        *welcomed = Some(Instant::now());
+                        // Others may be waiting to hear that somebody can
+                        // get through. (Over the link, they have heard.)
+                        if lease.is_none() {
+                            link::reached(&self.ssh, &self.host);
+                        }
                         self.set_problem(None);
                         self.set_state(LinkState::Connected);
                     }
@@ -2546,6 +2654,7 @@ impl Worker {
                         }
                         self.set_problem(Some(reason.clone()));
                         agent_said = true;
+                        outcome = Outcome::Not;
                         if self.started || !self.spawn || refused {
                             // The session itself is gone (the machine
                             // restarted, say); retrying cannot bring it
@@ -2571,7 +2680,7 @@ impl Worker {
         // exit status says why the connection ended, and a request to end
         // the session needs time to cross before the connection goes.
         if matches!(outcome, Outcome::Closed)
-            && welcomed
+            && welcomed.is_some()
             && !self.shared.detached.load(Ordering::SeqCst)
         {
             let _ = outgoing.send(Frame::Kill);
@@ -2604,7 +2713,7 @@ impl Worker {
             // for reasons of its own just before, with the kill never
             // read. A closed session is always ended separately, which
             // costs one more round trip and is told at once if it is gone.)
-            Outcome::Lost if !welcomed => {
+            Outcome::Lost if welcomed.is_none() => {
                 // Whatever is the link's alone is not the machine's: it
                 // hung, or went, or had no room for this.
                 if let Some(lease) = &lease
@@ -2631,6 +2740,10 @@ impl Worker {
                         .filter(|said| !said.is_empty())
                         .map(|said| explain(&said, &self.host, status == Some(SSH_FAILED)));
                     self.set_problem(reason.or_else(|| Some("could not connect".to_owned())));
+                }
+                // ssh got through, and it was what it ran that failed.
+                if exited && status.is_some_and(|status| status != SSH_FAILED) {
+                    return Outcome::Not;
                 }
             }
             _ => {}
@@ -2758,6 +2871,45 @@ mod tests {
         assert!(said_first.say() && !said_first.withdraw());
         let mut taken_first = Ask::Wanted;
         assert!(taken_first.withdraw() && !taken_first.say());
+    }
+
+    #[test]
+    fn word_that_comes_for_a_wait_that_is_over_does_not_end_the_next() {
+        let (messages, inbox) = mpsc::channel();
+        let mut worker = Worker {
+            ssh: PathBuf::from("ssh"),
+            host: "mini".to_owned(),
+            id: "ab12".to_owned(),
+            spec: RemoteSpec {
+                dir: "/work".to_owned(),
+                args: Vec::new(),
+                shell: true,
+                size: Size::default(),
+            },
+            shared: Arc::new(Shared::new(true)),
+            waker: Arc::new(|| {}),
+            messages,
+            pending: None,
+            offset: 0,
+            hook_seq: 0,
+            live_from: 0,
+            started: false,
+            joined: None,
+            token: 1,
+            spawn: true,
+            ended: false,
+            fetches: fetch::Fetches::default(),
+            waits: 0,
+            again: 0,
+        };
+        let long = Duration::from_secs(600);
+        let (first, second) = (worker.word(), worker.word());
+        first();
+        let over = worker.pause(&inbox, Instant::now() + Duration::from_millis(50));
+        assert!(matches!(over, Pause::Over));
+        second();
+        let told = worker.pause(&inbox, Instant::now() + long);
+        assert!(matches!(told, Pause::Linked));
     }
 
     #[test]

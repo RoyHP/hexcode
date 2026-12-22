@@ -270,6 +270,12 @@ impl Pace {
         self.come += bytes;
     }
 
+    /// How much has come over the link.
+    #[cfg(test)]
+    pub fn has_come(&self) -> u64 {
+        self.come
+    }
+
     /// Whether any word was ever said back.
     #[cfg(test)]
     pub fn was_answered(&self) -> bool {

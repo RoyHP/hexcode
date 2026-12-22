@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     protocol::{RemoteSpec, Size},
-    remote::{LinkState, Machine, RemoteLink, errand},
+    remote::{AGAIN_MOST, LinkState, Machine, RemoteLink, errand},
 };
 use std::{collections::BTreeSet, os::unix::fs::PermissionsExt, sync::atomic::AtomicU32};
 
@@ -73,6 +73,38 @@ fn a_link_that_cannot_be_made_is_said_to_all_who_waited_and_tried_again_by_the_n
     p.making(2, now + MS(600), STAMP);
     p.came_up(2, now + MS(700));
     assert_eq!(p.ask(now + MS(700), STAMP, true), Next::Over(2));
+}
+
+#[test]
+fn a_link_is_not_made_again_and_again_for_the_same_one() {
+    let (mut p, now) = place();
+    let asker = |since| Asker {
+        hurried: false,
+        since,
+        made: 0,
+    };
+    // Each is let in, and gone before whoever asked for it comes to use it.
+    let mut who = asker(now);
+    for number in 1..=u64::from(MAKES_MOST) {
+        assert_eq!(p.ask(now, STAMP, false), Next::Make);
+        assert_eq!(p.make_for(&mut who), Next::Make);
+        p.making(number, now, STAMP);
+        p.came_up(number, now);
+        p.went(number, now, None);
+    }
+    assert_eq!(p.make_for(&mut who), Next::Own);
+    // Another may try.
+    assert_eq!(p.make_for(&mut asker(now)), Next::Make);
+    // That it could not be made is the answer for all who waited, however
+    // late they come for it, and not for whoever asks after that.
+    p.making(9, now, STAMP);
+    let why = unreached("ssh: connect to host mini port 22: Connection refused");
+    let failed = now + SECS(2);
+    p.went(9, failed, Some(Unmade::Unreached(why.clone())));
+    let late = failed + SECS(3);
+    assert_eq!(p.ask(late, STAMP, false), Next::Make);
+    assert_eq!(p.make_for(&mut asker(now + SECS(1))), Next::Down(why));
+    assert_eq!(p.make_for(&mut asker(late)), Next::Make);
 }
 
 #[test]
@@ -173,7 +205,6 @@ fn a_link_made_by_what_ssh_was_told_before_is_not_used_by_what_comes_after() {
 #[test]
 fn a_machine_that_takes_its_time_is_given_more_of_it_for_as_long_as_it_does() {
     let (mut p, _) = place();
-    p.limits = LIMITS;
     assert_eq!(p.patience(), PATIENCE);
     p.answered(MS(40));
     assert_eq!(p.patience(), PATIENCE);
@@ -192,17 +223,9 @@ fn a_machine_that_takes_its_time_is_given_more_of_it_for_as_long_as_it_does() {
     assert_eq!(p.patience(), PATIENCE_MOST);
 }
 
-/// How long is waited outside of tests.
-const LIMITS: Limits = Limits {
-    patience: PATIENCE,
-    hurry: HURRY,
-    new: NEW,
-};
-
 #[test]
 fn an_attempt_that_takes_long_is_not_sat_out_by_whoever_is_in_a_hurry() {
     let (mut p, now) = place();
-    p.limits = LIMITS;
     assert_eq!(p.ask(now, STAMP, true), Next::Make);
     p.making(1, now, STAMP);
     // It is given its time.
@@ -231,7 +254,6 @@ fn an_attempt_that_takes_long_is_not_sat_out_by_whoever_is_in_a_hurry() {
 #[test]
 fn an_attempt_that_somebody_else_overtook_is_let_be() {
     let (mut p, now) = place();
-    p.limits = LIMITS;
     p.making(1, now, STAMP);
     // Somebody has got through by themselves. A young attempt may yet.
     p.reached(now + SECS(1));
@@ -249,6 +271,101 @@ fn an_attempt_that_somebody_else_overtook_is_let_be() {
     // One that is up is not let be, whoever gets through beside it.
     p.reached(now + SECS(60));
     assert_eq!(p.ask(now + SECS(60), STAMP, true), Next::Over(2));
+}
+
+/// A machine with a link that came up just now, and nothing behind it, for
+/// a test that has a clock of its own.
+fn made_up(number: u64) -> (Entry, Instant) {
+    let (place, now) = with_link(number);
+    let (tell, _) = mpsc::channel();
+    let live = Arc::new(Live {
+        heard: Mutex::new(now),
+        pace: Mutex::default(),
+    });
+    let kept = Kept {
+        number,
+        tell,
+        socket: PathBuf::new(),
+        live,
+    };
+    let entry = Entry {
+        place,
+        kept: vec![kept],
+        waiting: Vec::new(),
+        hopeful: Vec::new(),
+    };
+    (entry, now)
+}
+
+#[test]
+fn how_long_is_waited_for_a_first_word_as_the_app_is_shipped() {
+    // (No link of the app's own has that number.)
+    let number = u64::MAX;
+    let (mut entry, up) = made_up(number);
+    let heard = |entry: &Entry, at: Instant| *entry.kept[0].live.heard.lock().unwrap() = at;
+    // Over a link that has only just been let in, for as long as it takes.
+    let new = entry.lease(number, up + MS(1999)).unwrap();
+    assert!(!new.is_silent(up + SECS(60)));
+    // After that for a second and a half.
+    let one = entry.lease(number, up + SECS(2)).unwrap();
+    assert!(!one.is_silent(up + MS(3499)));
+    assert!(one.is_silent(up + MS(3500)));
+    // Not while another on it hears something.
+    heard(&entry, up + MS(3400));
+    assert!(!one.is_silent(up + MS(4899)));
+    assert!(one.is_silent(up + MS(4900)));
+    // Nor once it has had its first word, however long the next takes.
+    one.heard.store(true, Ordering::SeqCst);
+    assert!(!one.is_silent(up + SECS(3600)));
+    // What a machine takes long over is waited for four times as long the
+    // next time; and never longer than a quarter of a minute.
+    let hour = up + SECS(3600);
+    entry.place.answered(SECS(2));
+    let slow = entry.lease(number, hour).unwrap();
+    assert!(!slow.is_silent(hour + MS(7999)) && slow.is_silent(hour + MS(8000)));
+    entry.place.answered(SECS(9));
+    let slower = entry.lease(number, hour).unwrap();
+    assert!(!slower.is_silent(hour + MS(14_999)) && slower.is_silent(hour + SECS(15)));
+    // Eight that were quick, and it is as it was.
+    (0..8).for_each(|_| entry.place.answered(MS(30)));
+    let quick = entry.lease(number, hour).unwrap();
+    assert!(!quick.is_silent(hour + MS(1499)) && quick.is_silent(hour + MS(1500)));
+}
+
+#[test]
+fn how_long_an_attempt_is_waited_for_as_the_app_is_shipped() {
+    let (mut p, now) = place();
+    let at = |ms: u64| now + MS(ms);
+    // The network is gone. The sessions there were have an attempt made,
+    // and it comes back a moment later; the attempt does not know.
+    p.making(1, now, STAMP);
+    assert_eq!(p.ask(at(300), STAMP, false), Next::Wait(None));
+    // Whoever wants a new session, or a list, waits until that attempt is
+    // two seconds and a half old; then one of them goes ahead.
+    let new = p.ask(at(900), STAMP, true);
+    assert_eq!(new, Next::Wait(Some(MS(1600))));
+    assert_eq!(
+        p.ask(at(2499), STAMP, true),
+        Next::Wait(Some(Duration::from_millis(1)))
+    );
+    assert_eq!(p.ask(at(2500), STAMP, true), Next::Own);
+    assert_eq!(p.ask(at(2500), STAMP, true), Next::Wait(None));
+    // It gets through, and the others share another link from then on.
+    p.reached(at(2700));
+    assert_eq!(p.ask(at(2701), STAMP, false), Next::Make);
+    p.making(2, at(2701), STAMP);
+    p.came_up(2, at(2900));
+    assert_eq!(p.ask(at(2900), STAMP, false), Next::Over(2));
+    // On a machine where a link takes four seconds to be made that is no
+    // sign of anything, nor would twelve be.
+    p.went(2, at(60_000), None);
+    p.making(3, at(60_000), STAMP);
+    p.came_up(3, at(64_000));
+    p.went(3, at(70_000), None);
+    p.making(4, at(70_000), STAMP);
+    let patient = p.ask(at(74_000), STAMP, true);
+    assert_eq!(patient, Next::Wait(Some(SECS(8))));
+    assert_eq!(p.ask(at(82_000), STAMP, true), Next::Own);
 }
 
 #[test]
@@ -366,6 +483,15 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
+/// No hurry: for tests that go by what happens, however slow the machine
+/// they are run on. (How long is waited in earnest is held to by those
+/// above, which have a clock of their own.)
+const PATIENT: Limits = Limits {
+    patience: MAKING,
+    hurry: MAKING,
+    new: MAKING,
+};
+
 /// A machine that is a folder, and the stand-in for ssh that reaches it
 /// (see stand_in_ssh.pl).
 struct Far {
@@ -373,8 +499,26 @@ struct Far {
     ssh: PathBuf,
 }
 
+/// Have an ssh known to know all that it is asked about. (Asked, it says so
+/// in its own time, and what is begun meanwhile goes by its not having said:
+/// see `stay`.)
+fn is_known(ssh: &Path) {
+    asked_all().push(Knows {
+        ssh: ssh.to_owned(),
+        at: Instant::now(),
+        knows: Some(true),
+    });
+}
+
 impl Far {
     fn new(name: &str) -> Self {
+        let far = Self::unasked(name);
+        is_known(&far.ssh);
+        far
+    }
+
+    /// The same, but nothing is known yet of what its ssh knows.
+    fn unasked(name: &str) -> Self {
         let dir = scratch(name);
         let program = |path: &Path, text: &str| {
             fs::write(path, text).unwrap();
@@ -389,8 +533,20 @@ impl Far {
             &agents.join(format!("hexcode-agent-{version}")),
             include_str!("stand_in_agent.pl"),
         );
-        let _ = entry(&mut links(), &ssh, "mini");
+        entry(&mut links(), &ssh, "mini").place.limits = PATIENT;
         Self { dir, ssh }
+    }
+
+    /// The same with this in the place of its ssh, a script that may go on
+    /// to that with `exec "$REAL" "$@"`.
+    fn wrapped(name: &str, script: &str) -> Self {
+        let far = Self::unasked(name);
+        let (ssh, real) = (far.ssh.clone(), far.dir.join("real"));
+        fs::rename(&ssh, &real).unwrap();
+        let real = real.display();
+        fs::write(&ssh, format!("#!/bin/sh\nREAL='{real}'\n{script}\n")).unwrap();
+        fs::set_permissions(&ssh, fs::Permissions::from_mode(0o755)).unwrap();
+        far
     }
 
     /// How long is waited for this machine.
@@ -400,12 +556,12 @@ impl Far {
         entry.unwrap().place.limits = limits;
     }
 
-    /// That the newest link has found out how long a word takes over it.
-    fn is_paced(&self) -> bool {
+    /// What is known of how much the newest link carries.
+    fn pace<T>(&self, of: impl Fn(&Pace) -> T) -> T {
         let all = links();
         let entry = all.iter().find(|entry| entry.place.ssh == self.ssh);
-        let kept = entry.and_then(|entry| entry.kept.last());
-        kept.is_some_and(|kept| pace(&kept.live).was_answered())
+        let kept = entry.and_then(|entry| entry.kept.last()).unwrap();
+        of(&pace(&kept.live))
     }
 
     fn set(&self, what: &str, to: &str) {
@@ -511,10 +667,11 @@ impl Drop for Far {
         // Whatever the user's own settings are, there is no connection
         // that nobody knows of, none of theirs is used, nothing is asked
         // and nothing goes on by itself.
-        let wrong = ["strays", "theirs", "asks", "leaves"].map(|wrong| self.did(wrong).len());
+        let wrong = ["strays", "theirs", "asks", "leaves", "matches"];
+        let wrong = wrong.map(|wrong| (wrong, self.did(wrong).len()));
         let _ = fs::remove_dir_all(&self.dir);
         if !thread::panicking() {
-            assert_eq!(wrong, [0; 4], "strays, theirs, asks, leaves");
+            assert!(wrong.iter().all(|(_, n)| *n == 0), "{wrong:?}");
         }
     }
 }
@@ -596,7 +753,7 @@ fn eight_sessions_and_an_errand_are_said_over_one_connection() {
     // Every session's agent was told how far it may go before anything
     // else; and how long a word takes over the link was found out.
     assert_eq!(far.did("paced").len(), 8);
-    until("a word is said back", || far.is_paced());
+    until("a word is said back", || far.pace(Pace::was_answered));
     // One that has more to say than it was let go is let go on as what
     // it says arrives, to the end of it.
     sessions[0].prints(1_000_000);
@@ -667,14 +824,9 @@ fn a_machine_that_is_away_is_asked_by_one_for_all_and_all_are_told_why() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("Connection refused"));
     until("it was tried again", || far.did("refused").len() >= 3);
     // Eight sessions with a connection each would have tried eight times
-    // for each time there was: at first, and 0.3, 1.3, 3.3, 7.3… seconds
-    // after. (On a slow machine not all ask again at the same moment.)
-    let (mut times, mut next, mut after) = (1, 0.3, 1.0);
-    while next < cut.elapsed().as_secs_f64() && after < 1e4 {
-        times += 1;
-        next += after;
-        after = f64::min(after * 2.0, 8.0);
-    }
+    // for each time there was. (On a slow machine not all ask again at the
+    // same moment.)
+    let times = times(cut);
     let tries = far.did("refused").len();
     assert!(tries <= 4 * times, "{tries} tries, for {times} times");
     far.unset("down");
@@ -684,13 +836,187 @@ fn a_machine_that_is_away_is_asked_by_one_for_all_and_all_are_told_why() {
     assert!(sessions.iter().all(|s| s.link.problem().is_none()));
 }
 
+/// How often a session that fails each time has tried by now, at the most,
+/// if it began then and is told nothing: at first, and 0.3, 1.3, 3.3, 7.3…
+/// seconds after.
+fn times(since: Instant) -> usize {
+    let (mut times, mut next, mut after) = (1, 0.3, 1.0);
+    while next < since.elapsed().as_secs_f64() {
+        times += 1;
+        next += after;
+        after = f64::min(after * 2.0, 8.0);
+    }
+    times
+}
+
+/// Sessions that fail, and what is done to have them try more often than
+/// they should: for so long that it would show.
+fn tried(far: &Far, what: &str, sessions: usize, mut meanwhile: impl FnMut()) -> (usize, usize) {
+    let began = Instant::now();
+    let all: Vec<Session> = (0..sessions).map(|_| far.session()).collect();
+    until("each has been tried twice", || {
+        meanwhile();
+        began.elapsed() > SECS(4) && far.did(what).len() >= 2 * sessions
+    });
+    let tries = far.did(what).len();
+    let times = times(began);
+    // Once they can be had they are there.
+    far.unset("refuses");
+    far.unset("lost");
+    for mut session in all {
+        session.echoes();
+        assert!(session.link.problem().is_none());
+    }
+    (tries, sessions * times)
+}
+
+#[test]
+fn a_session_that_cannot_be_started_is_not_tried_more_often_over_its_own_connection() {
+    // Each has a connection of its own, where none can be shared: and gets
+    // through each time, to be told that it cannot be had. Others get
+    // through all the while, and have what they want.
+    let far = Far::wrapped(
+        "refuses",
+        r#"case " $* " in *" -M "*) exit 1;; esac; exec "$REAL" "$@""#,
+    );
+    is_known(&far.ssh);
+    let mut there = far.session();
+    there.echoes();
+    far.set("refuses", "");
+    let (tries, most) = tried(&far, "refuses", 3, || {
+        assert_eq!(far.says("echo hi"), "hi\n");
+    });
+    assert!(tries <= most, "{tries} tries, and {most} would do");
+    there.echoes();
+
+    // The same where the link is full.
+    let far = Far::new("fuller");
+    far.set("most", "1");
+    let mut there = far.session();
+    there.echoes();
+    far.set("refuses", "");
+    let (tries, most) = tried(&far, "refuses", 2, || thread::sleep(MS(20)));
+    assert!(tries <= most, "{tries} tries, and {most} would do");
+    assert_eq!(far.did("master").len(), 1);
+    there.echoes();
+}
+
+#[test]
+fn a_machine_that_lets_a_connection_in_and_ends_it_is_not_asked_without_end() {
+    // Each link is up for a moment, and gone before anything is said over
+    // it; and so is each connection of a session's own.
+    let far = Far::new("brief");
+    far.set("brief", "");
+    let began = Instant::now();
+    let mut session = far.session();
+    let all = || far.did("master").len() + far.did("brief").len();
+    until("it has tried for a while", || {
+        began.elapsed() > SECS(4) && far.did("brief").len() >= 2
+    });
+    let (tries, times) = (all(), times(began));
+    // At first another way is tried at once, a few times; then each time
+    // there would be with no links at all.
+    let most = (MAKES_MOST * AGAIN_MOST) as usize + times;
+    assert!(tries <= most, "{tries} connections, and {most} would do");
+    // It says why, in ssh's own words, and is there when it can be.
+    let why = session.link.problem().unwrap_or_default();
+    assert!(why.contains("port forwarding failed"), "{why:?}");
+    far.unset("brief");
+    session.echoes();
+}
+
+#[test]
+fn whatever_is_said_of_a_machine_a_session_does_not_try_without_end() {
+    // Its connection breaks each time, before anything comes of it; and all
+    // the while it is said that others get through, more often than any
+    // could.
+    let far = Far::new("lost");
+    far.set("unshared", "");
+    far.set("lost", "");
+    let (tries, most) = tried(&far, "lost", 3, || reached(&far.ssh, "mini"));
+    assert!(tries <= 2 * most, "{tries} tries, twice {most} would do");
+}
+
+#[test]
+fn whoever_waits_or_is_to_try_again_is_told_when_somebody_gets_through() {
+    let far = Far::new("reached");
+    far.set("hole", "");
+    let told = || {
+        let (tell, told) = mpsc::channel();
+        (move || tell.send(()).unwrap(), told)
+    };
+    // One has an attempt made, which leads nowhere, and waits for it; one
+    // waits to try again, and one did until a moment ago.
+    let ((first, waits), (second, hopes), (third, over)) = (told(), told(), told());
+    let asked = ask(&far.ssh, "mini", &mut Asker::new(false), first);
+    assert!(matches!(asked, Asked::Wait(None)));
+    let _hope = when_reached(&far.ssh, "mini", second);
+    drop(when_reached(&far.ssh, "mini", third));
+    let hear = |told: &Receiver<()>| told.try_recv();
+    let nothing = Err(mpsc::TryRecvError::Empty);
+    assert_eq!((hear(&waits), hear(&hopes)), (nothing, nothing));
+    // The attempt is not so young that it may yet come to something.
+    far.limits(Limits {
+        hurry: Duration::ZERO,
+        ..PATIENT
+    });
+    reached(&far.ssh, "mini");
+    assert_eq!((hear(&waits), hear(&hopes)), (Ok(()), Ok(())));
+    assert!(far.links().iter().all(|link| link.1), "it is let be");
+    // The same is said to nobody twice, and nothing to one who is there
+    // no more.
+    reached(&far.ssh, "mini");
+    let gone = Err(mpsc::TryRecvError::Disconnected);
+    assert_eq!(
+        (hear(&waits), hear(&hopes), hear(&over)),
+        (gone, gone, gone)
+    );
+}
+
+#[test]
+fn a_picture_is_counted_among_what_the_connection_carries() {
+    let far = Far::new("picture");
+    let mut session = far.sessions(1).remove(0);
+    let before = far.pace(Pace::has_come);
+    session.link.write(b"[300000]");
+    let mut got = String::new();
+    until("it is sent", || {
+        while let Some(chunk) = session.link.try_read() {
+            got.push_str(&String::from_utf8_lossy(&chunk.data));
+        }
+        got.contains("[sent]")
+    });
+    let come = far.pace(Pace::has_come) - before;
+    assert!(come >= 300_000, "{come}");
+    session.echoes();
+}
+
+#[test]
+fn an_errands_answer_is_had_though_something_holds_its_output_open() {
+    let far = Far::new("holds");
+    // (The one that holds it is not the errand's to end.)
+    for script in ["sleep 600 & echo $!", "echo greeting; sleep 600 & echo $!"] {
+        let said = far.says(script);
+        let pid = said.lines().last().unwrap_or_default().parse();
+        let pid: libc::pid_t = pid.unwrap_or_else(|_| panic!("{said:?}"));
+        assert!(alive(pid), "nothing was waited for");
+        kill(pid, libc::SIGKILL);
+        assert_eq!(said.lines().count(), script.matches("echo").count());
+    }
+    // All of it, however much.
+    let said = far.says("sleep 600 & echo $!; head -c 2000000 /dev/zero | tr '\\0' x");
+    let (pid, rest) = said.split_once('\n').unwrap();
+    kill(pid.parse().unwrap(), libc::SIGKILL);
+    assert_eq!(rest.len(), 2_000_000);
+}
+
 #[test]
 fn when_the_way_is_back_a_new_session_is_there_and_brings_the_others_with_it() {
     let far = Far::new("back");
     let mut sessions = far.sessions(3);
     far.limits(Limits {
         hurry: MS(300),
-        ..Limits::default()
+        ..PATIENT
     });
     // The network goes; and the attempt that is made meanwhile will come
     // to nothing, though the network is back before it is given up.
@@ -699,9 +1025,13 @@ fn when_the_way_is_back_a_new_session_is_there_and_brings_the_others_with_it() {
     until("an attempt is made", || far.did("nowhere").len() == 1);
     let nowhere = far.did("nowhere")[0];
     far.unset("hole");
-    // A new session does not sit that out: it gets through by itself.
+    // A new session does not sit that out: it gets through by itself. That
+    // is told at once, also to whoever is only waiting to try again.
+    let (tell, told) = mpsc::channel();
+    let _hope = when_reached(&far.ssh, "mini", move || tell.send(()).unwrap());
     let mut new = far.session();
     new.echoes();
+    assert_eq!(told.try_recv(), Ok(()));
     assert!(new.link.problem().is_none());
     // And those that waited for the attempt hear of it, and are back over
     // a link that they share.
@@ -750,7 +1080,11 @@ fn an_ssh_that_cannot_share_is_used_as_it_was() {
     let far = Far::new("unshared");
     far.set("unshared", "");
     let mut sessions = far.sessions(3);
+    // (An errand that gets through is as good a sign as a session.)
+    let (tell, told) = mpsc::channel();
+    let _hope = when_reached(&far.ssh, "mini", move || tell.send(()).unwrap());
     assert_eq!(far.says("echo hi"), "hi\n");
+    assert_eq!(told.try_recv(), Ok(()));
     assert_eq!(far.did("own").len(), 4);
     assert!(far.links().is_empty());
     assert!(sessions.iter().all(|s| s.link.problem().is_none()));
@@ -773,7 +1107,7 @@ fn a_connection_that_hangs_keeps_its_sessions_and_nobody_new_waits_for_it() {
     far.limits(Limits {
         patience: MS(300),
         new: Duration::ZERO,
-        ..Limits::default()
+        ..PATIENT
     });
     let mut late = far.session();
     assert_eq!(far.says("echo hi"), "hi\n");
@@ -789,7 +1123,7 @@ fn a_connection_that_hangs_keeps_its_sessions_and_nobody_new_waits_for_it() {
     assert_eq!((links[1].1, links[1].2), (false, 1));
     // Its own ssh finds it dead at last, as it was told to look out for:
     // they go over the one there is.
-    far.limits(Limits::default());
+    far.limits(PATIENT);
     far.set("noticed", "");
     until("all are over the new one", || {
         let links = far.links();
@@ -809,7 +1143,7 @@ fn a_connection_that_hangs_keeps_its_sessions_and_nobody_new_waits_for_it() {
     far.limits(Limits {
         patience: MS(300),
         new: Duration::ZERO,
-        ..Limits::default()
+        ..PATIENT
     });
     assert_eq!(far.says("echo hi"), "hi\n");
     until("the one that hung has ended", || !alive(hung));
@@ -822,7 +1156,7 @@ fn a_machine_slow_to_give_a_channel_is_waited_for() {
     // just been made.
     far.limits(Limits {
         patience: MS(100),
-        ..Limits::default()
+        ..PATIENT
     });
     far.set("slow", "1.5");
     let mut one = far.sessions(1);
@@ -831,7 +1165,7 @@ fn a_machine_slow_to_give_a_channel_is_waited_for() {
     far.limits(Limits {
         patience: MS(100),
         new: Duration::ZERO,
-        ..Limits::default()
+        ..PATIENT
     });
     assert_eq!(far.says("echo hi"), "hi\n");
     assert_eq!(far.did("master").len(), 1);
@@ -839,8 +1173,28 @@ fn a_machine_slow_to_give_a_channel_is_waited_for() {
 }
 
 #[test]
+fn a_session_that_takes_long_to_start_is_no_sign_of_a_link_that_hangs() {
+    let far = Far::new("starting");
+    let mut there = far.session();
+    there.echoes();
+    // Nothing else is said over the link meanwhile. That the agent was
+    // begun is heard at once, and all that is waited for as a link is.
+    far.limits(Limits {
+        patience: SECS(5),
+        new: Duration::ZERO,
+        ..PATIENT
+    });
+    far.set("starting", "7");
+    let mut one = far.session();
+    one.echoes();
+    assert_eq!((far.did("master").len(), far.did("own").len()), (1, 0));
+    assert_eq!(far.did("channel").len(), 2);
+    there.echoes();
+}
+
+#[test]
 fn an_ssh_from_before_it_could_be_told_to_stay_shares_all_the_same() {
-    let far = Far::new("old");
+    let far = Far::unasked("old");
     far.set("old", "");
     let mut sessions = far.sessions(2);
     assert_eq!(far.says("echo hi"), "hi\n");
@@ -848,10 +1202,101 @@ fn an_ssh_from_before_it_could_be_told_to_stay_shares_all_the_same() {
     sessions.iter_mut().for_each(Session::echoes);
     assert!(stay(&far.ssh).is_empty());
     // One that can be told is, and is asked whether it can only once.
-    let far = Far::new("newer");
+    let far = Far::unasked("newer");
+    until("it has said", || !stay(&far.ssh).is_empty());
     assert_eq!(stay(&far.ssh), ["-o", "ForkAfterAuthentication=no"]);
     far.set("old", "");
     assert_eq!(stay(&far.ssh).len(), 2);
+}
+
+/// How often an ssh in a test was asked what it knows.
+const ASKED: &str = r#"echo "asked $$" >> "${0%/*}/log";"#;
+
+#[test]
+fn something_in_ssh_s_place_that_does_not_say_what_it_knows_keeps_nobody() {
+    // It knows no `-G`, and does something that does not end, with another
+    // process that does it. Everything is looked at from the outside: that
+    // nobody sat it out shows by its being there still.
+    let hangs = |name: &str| {
+        let far = Far::wrapped(
+            name,
+            &format!(
+                r#"case " $* " in *" -G "*) {ASKED} sleep 600 & echo "asked $!" >> "${{0%/*}}/log"; wait;; esac; exec "$REAL" "$@""#
+            ),
+        );
+        let told = thread::scope(|scope| {
+            let all = [(); 3].map(|()| scope.spawn(|| stay(&far.ssh).len()));
+            all.map(|one| one.join().unwrap())
+        });
+        // (Taken not to know.)
+        assert_eq!(told, [0; 3]);
+        let asked = far.did("asked");
+        (far, asked)
+    };
+    // (On a machine that stands still for some seconds just then nothing is
+    // seen by that: so another time.)
+    let one = (0..5)
+        .map(|n| hangs(&format!("hangs-g{n}")))
+        .find(|(_, asked)| asked.len() == 2 && asked.iter().all(|pid| alive(*pid)));
+    let (far, asked) = one.expect("somebody sat it out");
+    // It is asked no more, and what it began is ended, all of it.
+    far.set("old", "");
+    let mut sessions = far.sessions(3);
+    assert_eq!(far.says("echo hi"), "hi\n");
+    until("it has ended", || asked.iter().all(|pid| !alive(*pid)));
+    assert!(stay(&far.ssh).is_empty());
+    assert_eq!(far.did("asked").len(), 2, "asked once");
+    sessions.iter_mut().for_each(Session::echoes);
+}
+
+#[test]
+fn an_ssh_that_takes_its_time_to_say_what_it_knows_is_heard_when_it_does() {
+    let far = Far::wrapped(
+        "late-g",
+        &format!(r#"case " $* " in *" -G "*) {ASKED} sleep 2;; esac; exec "$REAL" "$@""#),
+    );
+    let first = stay(&far.ssh).len();
+    until("it has said", || stay(&far.ssh).len() == 2);
+    assert_eq!(far.did("asked").len(), 1);
+    // (Unless this was not looked at for two seconds.)
+    assert!(first == 0 || first == 2);
+    // The system's own says at once, and one that does not know says that.
+    let ssh = Path::new("/usr/bin/ssh");
+    if ssh.exists() {
+        assert_eq!(knows(ssh, &["-o", "BatchMode=yes"]), Some(true));
+        assert_eq!(knows(ssh, &["-o", "NoSuchWordAsThis=no"]), Some(false));
+    }
+    assert_ne!(knows(Path::new("/nowhere/ssh"), STAY), Some(true));
+}
+
+/// The other half of the next test, run by it as a process of its own.
+#[test]
+#[ignore = "asks an ssh that does not answer; the next test runs it"]
+fn asks_an_ssh_what_it_knows() {
+    let ssh = PathBuf::from(std::env::var_os("HEXCODE_LINK_TEST_SSH").unwrap());
+    stay(&ssh);
+    thread::sleep(LONG);
+}
+
+#[test]
+fn what_an_ssh_was_asked_ends_with_the_app() {
+    let far = Far::wrapped(
+        "asks",
+        &format!(r#"{ASKED} sleep 600 & echo "asked $!" >> "${{0%/*}}/log"; wait"#),
+    );
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored"])
+        .arg("remote::link::tests::asks_an_ssh_what_it_knows")
+        .env("HEXCODE_LINK_TEST_SSH", &far.ssh)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    until("it asks", || far.did("asked").len() == 2);
+    app.kill().unwrap();
+    app.wait().unwrap();
+    let asked = far.did("asked");
+    until("it has ended", || asked.iter().all(|pid| !alive(*pid)));
 }
 
 #[test]
@@ -917,6 +1362,8 @@ fn a_socket_that_was_cleared_away_is_done_without() {
 #[ignore = "holds a connection until it is killed; the next test runs it"]
 fn holds_a_connection_until_it_is_killed() {
     let ssh = PathBuf::from(std::env::var_os("HEXCODE_LINK_TEST_SSH").unwrap());
+    entry(&mut links(), &ssh, "mini").place.limits = PATIENT;
+    is_known(&ssh);
     // Not shared where that is switched off, and shared where it is not.
     share(false);
     assert!(matches!(way(&ssh, "mini", LONG, &|| true), Way::Own));

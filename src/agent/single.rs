@@ -12,7 +12,9 @@
 //!   comes meanwhile joins what the first starts;
 //! - a daemon holds its session's `<id>.lock` for as long as it lives, and
 //!   takes it before anything else: one that finds it held leaves, with
-//!   nothing started and nothing touched;
+//!   nothing started and nothing touched. So a session is over only when
+//!   nobody holds that, whatever else there is of it or is not
+//!   ([`Held::is_held`]);
 //! - a daemon's socket is at its place only once it is listened on, and
 //!   never takes the place of one that answers ([`publish`]). Seen there,
 //!   it answers, or its daemon is dead.
@@ -52,6 +54,13 @@ pub struct Held {
 impl Held {
     /// Take the lock on `path`, if nobody has it.
     pub fn take(path: &Path) -> io::Result<Option<Self>> {
+        Self::take_by(path, lock)
+    }
+
+    fn take_by(
+        path: &Path,
+        lock: impl Fn(&fs::File, libc::c_int) -> io::Result<bool>,
+    ) -> io::Result<Option<Self>> {
         loop {
             let file = fs::OpenOptions::new()
                 .create(true)
@@ -59,14 +68,17 @@ impl Held {
                 .write(true)
                 .mode(0o600)
                 .open(path)?;
-            // SAFETY: flock on a descriptor that is open for the whole
-            // call.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-                let why = io::Error::last_os_error();
-                match why.kind() {
-                    io::ErrorKind::WouldBlock => return Ok(None),
-                    io::ErrorKind::Interrupted => continue,
-                    _ => return Err(why),
+            match lock(&file, libc::LOCK_EX) {
+                Ok(true) => {}
+                Ok(false) => return Ok(None),
+                Err(why) => {
+                    // Where there are no locks nobody has this one, and the
+                    // file is only in the way.
+                    let none = [libc::ENOTSUP, libc::EOPNOTSUPP, libc::EINVAL];
+                    if why.raw_os_error().is_some_and(|why| none.contains(&why)) {
+                        let _ = fs::remove_file(path);
+                    }
+                    return Err(why);
                 }
             }
             // Whoever had it before removed the file as they let go of it.
@@ -82,8 +94,15 @@ impl Held {
         }
     }
 
-    /// The same, waited for as long as `limit`; and for no longer than
-    /// until `instead` has something, which is given back.
+    /// Whether somebody has the lock on `path`. Nothing is made there, and
+    /// nothing kept: whoever tries for the lock at this very moment has to
+    /// try again, as all do who want it.
+    pub fn is_held(path: &Path) -> bool {
+        fs::File::open(path).is_ok_and(|file| matches!(lock(&file, libc::LOCK_SH), Ok(false)))
+    }
+
+    /// The same as [`Held::take`], waited for as long as `limit`; and for no
+    /// longer than until `instead` has something, which is given back.
     pub fn wait<T>(
         path: &Path,
         limit: Duration,
@@ -103,6 +122,22 @@ impl Held {
                 return Waited::Not;
             }
             thread::sleep(LOOK);
+        }
+    }
+}
+
+/// Lock a file, if nobody else has it in a way that keeps this from it.
+fn lock(file: &fs::File, how: libc::c_int) -> io::Result<bool> {
+    loop {
+        // SAFETY: flock on a descriptor that is open for the whole call.
+        if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
+            return Ok(true);
+        }
+        let why = io::Error::last_os_error();
+        match why.kind() {
+            io::ErrorKind::WouldBlock => return Ok(false),
+            io::ErrorKind::Interrupted => {}
+            _ => return Err(why),
         }
     }
 }
@@ -162,19 +197,25 @@ impl Place {
     }
 }
 
-/// How often a socket that does not answer is looked at again before it is
-/// taken for a dead daemon's: one from before sockets were made this way
-/// is there for a moment before it is listened on.
-const LOOKS: u32 = 5;
+/// How long a socket that does not answer is looked at before it is taken
+/// for a dead daemon's: one from before sockets were made this way is there
+/// for a moment before it is listened on, and for longer on a machine that
+/// stands still just then. (One that is a minute old has been cleared away
+/// before it comes to this: see `sweep_dead_sessions`.)
+const DEAF: Duration = Duration::from_secs(3);
 
 /// Listen at `path`. The socket is made under another name and put there
 /// once it is listened on, all at once, so that whoever finds it there can
 /// connect. `None`, and nothing done, if somebody listens there already.
 pub fn publish(path: &Path) -> io::Result<Option<(UnixListener, Place)>> {
+    publish_after(path, DEAF)
+}
+
+fn publish_after(path: &Path, deaf: Duration) -> io::Result<Option<(UnixListener, Place)>> {
     let aside = path.with_extension("sock.new");
     let _ = fs::remove_file(&aside);
     let listener = UnixListener::bind(&aside)?;
-    let mut looks = 0;
+    let until = Instant::now() + deaf;
     let put = loop {
         // (A second name for it, and not a new one: that would take the
         // place of whatever was there.)
@@ -184,8 +225,7 @@ pub fn publish(path: &Path) -> io::Result<Option<(UnixListener, Place)>> {
                 if UnixStream::connect(path).is_ok() {
                     break Ok(false);
                 }
-                looks += 1;
-                if looks < LOOKS {
+                if Instant::now() < until {
                     thread::sleep(LOOK);
                 } else {
                     let _ = fs::remove_file(path);
@@ -250,6 +290,10 @@ mod tests {
         // Where there can be none, that is said.
         let nowhere = Held::wait(&dir.join("no/ab12.start"), Duration::ZERO, || None::<u8>);
         assert!(matches!(nowhere, Waited::Nowhere));
+        // And a folder that has files and no locks is left as it was.
+        let none = |_: &fs::File, _| Err(io::Error::from_raw_os_error(libc::ENOTSUP));
+        assert!(Held::take_by(&path, none).is_err());
+        assert!(!path.exists());
         // Many who take it in turn, each removing the file as it goes: no
         // two ever have it at once.
         let (inside, turns) = (AtomicU32::new(0), AtomicU32::new(0));
@@ -273,6 +317,58 @@ mod tests {
         });
         assert_eq!(turns.load(Ordering::SeqCst), 320);
         assert!(!path.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whether_a_lock_is_held_is_seen_without_taking_it() {
+        let dir = scratch("look");
+        let path = dir.join("ab12.lock");
+        assert!(!Held::is_held(&path));
+        assert!(!path.exists(), "nothing is made by looking");
+        let held = Held::take(&path).unwrap().unwrap();
+        assert!(Held::is_held(&path) && Held::is_held(&path));
+        drop(held);
+        assert!(!Held::is_held(&path));
+        // One that a holder who was killed left behind is nobody's.
+        fs::write(&path, b"").unwrap();
+        assert!(!Held::is_held(&path));
+        assert!(path.exists());
+        assert!(Held::take(&path).unwrap().is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_socket_that_is_listened_on_late_keeps_its_place() {
+        let dir = scratch("late");
+        let path = dir.join("ab12.sock");
+        // As an agent from before makes one, on a machine that stands still
+        // for a moment between the two things there are to do.
+        // SAFETY: a socket of this test's own, bound to a path that fits.
+        let bound = unsafe {
+            use std::os::fd::{FromRawFd, OwnedFd};
+            let bound = OwnedFd::from_raw_fd(libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0));
+            let mut at: libc::sockaddr_un = std::mem::zeroed();
+            at.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (to, from) in at.sun_path.iter_mut().zip(path.to_str().unwrap().bytes()) {
+                *to = from as libc::c_char;
+            }
+            let size = std::mem::size_of_val(&at) as libc::socklen_t;
+            assert_eq!(
+                libc::bind(bound.as_raw_fd(), (&raw const at).cast(), size),
+                0
+            );
+            bound
+        };
+        assert!(UnixStream::connect(&path).is_err());
+        thread::scope(|scope| {
+            let comes = scope.spawn(|| publish(&path).unwrap().is_none());
+            thread::sleep(Duration::from_millis(700));
+            // SAFETY: the same socket.
+            assert_eq!(unsafe { libc::listen(bound.as_raw_fd(), 8) }, 0);
+            assert!(comes.join().unwrap(), "its place was taken");
+        });
+        assert!(UnixStream::connect(&path).is_ok());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -342,6 +438,17 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Until nobody answers at a socket whose listener is gone: a program
+    /// that another test starts just then has all that is open here for a
+    /// moment.
+    fn until_deaf(path: &Path) {
+        let until = Instant::now() + Duration::from_secs(180);
+        while UnixStream::connect(path).is_ok() {
+            assert!(Instant::now() < until, "it answers for ever");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn nobody_takes_the_place_of_a_socket_that_answers() {
         let dir = scratch("place");
@@ -351,9 +458,13 @@ mod tests {
         assert!(UnixStream::connect(&path).is_ok());
         assert_eq!(place.is(), Is::Ours);
         // Its daemon dies: the socket is there still, and another has the
-        // place.
+        // place, once that has been seen not to answer for a while.
         drop(first);
-        let (second, second_place) = publish(&path).unwrap().unwrap();
+        until_deaf(&path);
+        let began = Instant::now();
+        let deaf = Duration::from_millis(300);
+        let (second, second_place) = publish_after(&path, deaf).unwrap().unwrap();
+        assert!(began.elapsed() >= deaf);
         assert_eq!((place.is(), second_place.is()), (Is::Anothers, Is::Ours));
         // An agent from before puts its own there regardless; and only
         // once that answers is the place taken to be lost.
@@ -362,6 +473,7 @@ mod tests {
         let old = UnixListener::bind(&path).unwrap();
         assert_eq!(second_place.is(), Is::Anothers);
         drop((old, second));
+        until_deaf(&path);
         // (Looked for until it is so: a program that another test starts just
         // now has all that is open here for a moment, and it answers.)
         let until = Instant::now() + Duration::from_secs(180);

@@ -357,7 +357,8 @@ the last who has one. That happens when
   second and a half, on a link over which nobody else has heard anything
   for as long either, finds it hanging (`Lease::silent`) and asks again,
   and another is made. (An errand's first word is one of its own,
-  `UNDER_WAY`, so that a machine slow to answer a question is not taken
+  `UNDER_WAY`, and a session's is that its agent has begun, so that a
+  machine slow to answer a question, or to start a session, is not taken
   for a link that hangs. A link that has just been let in is given all the
   time a connection ever was, and a machine that takes long gets four
   times what the slowest of its last eight first words took.) If it was
@@ -379,13 +380,29 @@ What goes wrong, and what comes of it:
 | what | what happens |
 | --- | --- |
 | the machine cannot be reached | one ssh tries for all who wait, and all are told why; each asks again in its own time (0.3 s to 8 s), and the first of them has the next try made |
-| it can be again, while an attempt is under way that was begun too early | when that is two and a half seconds old, one of those somebody waits for (a new session, a list) goes ahead with a connection of its own. As soon as anybody gets through, over a link or not, all are told, also those that were waiting to try again (`link::reached`, `link::when_reached`); the old attempt is let be |
+| it can be again, while an attempt is under way that was begun too early | when that is two and a half seconds old, one of those somebody waits for (a new session, a list) goes ahead with a connection of its own. As soon as anybody gets through, over a link or not, all are told, also those that found no way and were waiting to try again (`link::reached`, `link::when_reached`); the old attempt is let be |
 | the link dies, or its ssh is killed | every channel ends at once; the sessions ask again 0.3 s later, the first has a link made and the rest wait for that |
 | it hangs | its ssh notices in ten to fifteen seconds (`ServerAliveInterval`), as before. Nobody new waits for that: see above |
 | the machine refuses another channel (`MaxSessions`, 10 unless it is set) | that one has a connection of its own, and so has any other until somebody leaves the link (for five minutes; then it is tried again) |
+| the link is let in and ends at once, each time | no more than two are made for whoever asks, who then has a connection of its own; a session that four times found nothing at the end of a link has its own from then on, until it is reached |
+| the session cannot be started or joined there (the disk is full, the agent will not run) | it says why, and is tried again, after longer each time, up to 8 s. That others get through is no news to it |
 | sharing cannot be had at all (an ssh that does not know it, no place for a socket) | each has its own connection, and it is tried again after five minutes |
 | one session or errand ends, fails or is given up | its own `ssh -S` ends, and with it its channel; the others never hear of it |
 | the app quits, crashes or is killed | the link's ssh is ended (below); the sessions carry on under their agents |
+
+A session that fails waits before it tries again (`src/remote/retry.rs`):
+0.3, 1, 2, 4 and then 8 seconds, from the beginning again after a connection
+that held for half a minute. Word that somebody got through to the machine
+ends a wait early, and is somebody's: it may come as often as it likes and
+be wrong for this session each time. So each word is for one wait and never
+for a later one (waits are numbered, and `link::when_reached` is a wish that
+ends with the wait), and after a wait was ended by one, the next is not until
+as long as that is has gone by. That is at the most two tries for each there
+would be with no word at all, whoever says what: `retry.rs` is held to it by
+a clock of its own, and the tests of `remote::link` count the connections.
+(Once it was said by whoever heard anything at all over a connection of their
+own, be it that the disk is full there. A session that heard that ended its
+own wait with it, and was tried up to twenty times a second.)
 
 Whether an ssh that could not make a link failed for the machine's sake or
 for sharing's is told by what it said (`unmade`): only what is known to be
@@ -414,8 +431,14 @@ outlives the app by a moment, two seconds at the most, however the app
 went; it would stay only if that half were killed by itself. A setting of
 the user's that has ssh go on by itself once it is let in
 (`ForkAfterAuthentication`) is overridden, for that ssh would be in no
-group of ours; an ssh too old to know it (before 8.7) is asked first, with
-`ssh -G`, and is not told.
+group of ours. One too old to know the word (before 8.7) would not run with
+it, so it is asked first, once in the app's life and as the app starts, with
+`ssh -G` (`link::stay`). It is asked with `-F /dev/null`: the user's settings
+may have programs run (`Match exec`), which is not to be done once more for
+this. Something in ssh's place that knows no `-G` may do anything: it is
+given no way to connect, nobody waits for it for more than a second, and
+after five, or when the app goes, it is ended with all that it has started.
+If it did not say, it is taken not to know.
 
 The socket is `hexcode-ssh-<pid>-<number>-<random>/s` in the user's own
 temporary folder (mode 700), or in `/tmp` where that path would be longer
@@ -459,7 +482,13 @@ seen. So (`src/agent/single.rs`):
   its own, with a hard link, which takes nobody's place. A socket that can
   be seen answers, or its daemon is dead; clearing away what dead sessions
   left (`sweep_dead_sessions`) goes by that, looks at none younger than a
-  minute, and takes the lock first.
+  minute, and takes the lock first;
+- a session is over only when nobody holds either lock. Its socket may be
+  gone for some seconds though its daemon lives (cleared away; see below):
+  an app that comes back just then, or asks for the session to be started or
+  ended, waits until it is there again (`find`), and `attach` goes without a
+  word if it does not come, which the app takes for a connection lost and
+  not for the end of the session.
 
 An agent from before all this may be starting the same session: it takes no
 lock, removes the socket it finds and binds its own, and clears all of the
@@ -471,7 +500,8 @@ puts everything back if it is gone, and in that first minute leaves if
 another answers there; and since all builds run sessions under
 one copy of the agent, `attach` sees to it afterwards that what it launched
 was this build. Under launchd a session's job is one by its label, and
-starting it ends one that was there: only whoever holds the lock does that.
+starting it ends one that was there: only whoever holds the lock for the
+start does that, and only once nobody holds the daemon's.
 
 This was tried by holding `attach`, or the daemon, at each call of the
 system it makes on the way, for 1 to 30 seconds, with a second start 3
@@ -1906,6 +1936,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
 | `src/remote.rs`, `src/protocol.rs` | The reconnecting link to other machines and its wire format |
 | `src/remote/link.rs` | The one ssh connection to a machine that its sessions and errands share: making it, who goes over it, what becomes of it when it hangs or goes, and that nothing of it outlives the app |
+| `src/remote/retry.rs` | When a session without a connection tries again, and how much sooner word that the machine can be reached may make that |
 | `src/remote/pace.rs` | How much of the sessions' output may be on its way over a link, so that a busy one does not hold up a key typed in another |
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |

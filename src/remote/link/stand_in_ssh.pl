@@ -12,6 +12,8 @@
 #   theirs      a connection was made over one the user shares
 #   asks        it would have asked something, with nobody there to answer
 #   leaves      it went on by itself, and what the app started ended
+#   matches     it was asked what it knows, and had the user's own settings
+#               run a program for that (`Match exec`)
 # and what is right: master, channel, own, full, refused; and stands, of a
 # channel over which nothing comes any more.
 #
@@ -27,13 +29,16 @@
 #               told to) finds that out
 #   slow        a channel is given after so many seconds
 #   cut         the channel whose process has that number goes, by itself
+#   brief       every connection is let in, and ends at once (noted, of one
+#               that is no master, as brief)
 use strict; use warnings; use IO::Socket::UNIX; use IO::Select; use POSIX qw(:sys_wait_h setsid);
 my ($dir) = $0 =~ m{^(.*)/[^/]*$};
 my %theirs = (batchmode => 'no', connecttimeout => 0, serveraliveinterval => 0, serveralivecountmax => 3,
     controlmaster => 'auto', controlpath => "$dir/theirs", controlpersist => 'yes', forkafterauthentication => 'yes', proxycommand => 'none');
-my ($master, $asked, $host, $command, %said);
+my ($master, $asked, $host, $command, %said, $settings);
 while (defined(my $arg = shift @ARGV)) {
-    if ($arg eq '-G') { $asked = 1 }
+    if ($arg eq '-F') { $settings = shift @ARGV }
+    elsif ($arg eq '-G') { $asked = 1 }
     elsif ($arg eq '-M') { $said{controlmaster} //= 'yes'; $master = 1 }
     elsif ($arg eq '-S') { $said{controlpath} //= shift @ARGV }
     elsif ($arg eq '-o') { my ($name, $value) = split /=/, shift @ARGV, 2; $said{lc $name} //= $value }
@@ -46,6 +51,7 @@ sub run { $ENV{HOME} = $dir; chdir $dir; exec '/bin/sh', '-c', $command }
 # On by itself, as a server goes: whoever started it finds it ended.
 sub leave { note('leaves'); exit 0 if fork; setsid(); open STDIN, '<', '/dev/null' }
 
+note('matches') if $asked && ($settings // '') ne '/dev/null';
 if (defined says('old')) {
     fail('command-line: line 0: Bad configuration option: forkafterauthentication') if $said{forkafterauthentication};
     $theirs{forkafterauthentication} = 'no';
@@ -72,6 +78,7 @@ if ($master) {
     $SIG{PIPE} = 'IGNORE';
     rename "$socket.new", $socket;
     note('master');
+    if (defined says('brief')) { select undef, undef, undef, 0.03; unlink $socket; fail('Error: remote port forwarding failed for listen port 80') }
     my ($all, %on) = (IO::Select->new($server));
     while (1) {
         my $hung = (says('hung') // 0) == $$;
@@ -127,5 +134,6 @@ if (defined $socket) {
 }
 reach();
 leave() if $is{forkafterauthentication} ne 'no';
+if (defined says('brief')) { note('brief'); fail('Error: remote port forwarding failed for listen port 80') }
 note('own');
 run();

@@ -1349,6 +1349,11 @@ fn end(flags: &Flags) -> Said {
     };
     let gone = || Refusal::new(3, "no such session is running here");
     let state = state_folder(false)?.ok_or_else(gone)?;
+    let socket = state.join(format!("{id}.sock"));
+    // (One that lives, and whose files were cleared away, has them back in a
+    // moment.)
+    let lock = super::daemon_lock(id, &state);
+    let _ = super::find(&socket, &[lock], super::STARTED_BY_ANOTHER);
     // Only what was started this way: a session the app started is the
     // app's to end.
     let described = fs::read(state.join(format!("{id}.spec"))).map_err(|_| gone())?;
@@ -1370,7 +1375,6 @@ fn end(flags: &Flags) -> Said {
         }
         record["ended"] = Value::Bool(true);
     });
-    let socket = state.join(format!("{id}.sock"));
     if !end_at(&socket) {
         return Err(gone());
     }

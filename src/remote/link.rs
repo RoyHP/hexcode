@@ -45,9 +45,9 @@ use std::{
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, Once, PoisonError,
+        Arc, Condvar, Mutex, MutexGuard, Once, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -153,7 +153,9 @@ struct Place {
 /// How long is waited, at the least, for the first word of a channel
 /// before its link is taken to hang ([`PATIENCE`]), and at the most by
 /// whoever comes while a link is being made ([`HURRY`]); and for how long
-/// a link is new ([`NEW`]).
+/// a link is new ([`NEW`]). A machine's own, so that a test that goes by
+/// what happens, and runs on a Mac however slow, can say for the machine it
+/// made up that there is no hurry: nothing else changes them.
 #[derive(Clone, Copy)]
 struct Limits {
     patience: Duration,
@@ -163,20 +165,10 @@ struct Limits {
 
 impl Default for Limits {
     fn default() -> Self {
-        // (Tests go by what happens, however slow the machine they are run
-        // on is; those that are about waiting say how long: see there.)
-        if cfg!(test) {
-            Self {
-                patience: MAKING,
-                hurry: MAKING,
-                new: MAKING,
-            }
-        } else {
-            Self {
-                patience: PATIENCE,
-                hurry: HURRY,
-                new: NEW,
-            }
+        Self {
+            patience: PATIENCE,
+            hurry: HURRY,
+            new: NEW,
         }
     }
 }
@@ -282,6 +274,21 @@ impl Place {
         }
     }
 
+    /// There is no link, and one could be made for whoever asks: unless
+    /// that has been tried for them and failed since they first asked,
+    /// which is their answer however long they took to come for it; or it
+    /// has been often enough.
+    fn make_for(&self, who: &mut Asker) -> Next {
+        match &self.failed {
+            Some((at, why)) if *at >= who.since => Next::Down(why.clone()),
+            _ if who.made >= MAKES_MOST => Next::Own,
+            _ => {
+                who.made += 1;
+                Next::Make
+            }
+        }
+    }
+
     fn making(&mut self, number: u64, now: Instant, stamp: Stamp) {
         self.links.push(Known {
             number,
@@ -356,6 +363,13 @@ impl Place {
         if let Some(link) = self.link(number) {
             link.retired = true;
         }
+    }
+
+    /// Whether a link was only just let in: see [`NEW`].
+    fn is_new(&mut self, number: u64, now: Instant) -> bool {
+        let new = self.limits.new;
+        let up = self.link(number).and_then(|link| link.up);
+        up.is_some_and(|up| now.saturating_duration_since(up) < new)
     }
 
     /// The first word of a channel took this long to come.
@@ -453,9 +467,27 @@ struct Entry {
     place: Place,
     kept: Vec<Kept>,
     waiting: Vec<Again>,
-    /// Those who were told that the machine cannot be reached, each by a
-    /// number of its own: told when it can.
+    /// Those who found that the machine cannot be reached and are about to
+    /// try again, each by a number of its own: told when it can.
     hopeful: Vec<(u64, Again)>,
+}
+
+impl Entry {
+    /// A place on a link for whoever was told to go over it (and counted).
+    fn lease(&mut self, number: u64, now: Instant) -> Option<Lease> {
+        let (new, patience) = (self.place.is_new(number, now), self.place.patience());
+        let kept = self.kept.iter().find(|kept| kept.number == number)?;
+        Some(Lease {
+            number,
+            socket: kept.socket.clone(),
+            live: kept.live.clone(),
+            tell: kept.tell.clone(),
+            asked: now,
+            new,
+            patience,
+            heard: AtomicBool::new(false),
+        })
+    }
 }
 
 /// What it takes to be on a link.
@@ -530,6 +562,33 @@ pub enum Asked {
     Wait(Option<Duration>),
 }
 
+/// Who asks for a way (see [`ask`]), again and again until they are told of
+/// one.
+#[derive(Clone, Copy)]
+pub struct Asker {
+    hurried: bool,
+    /// When they first asked.
+    since: Instant,
+    /// How many links were made for them that were gone, or let be, by the
+    /// time they came to use them.
+    made: u32,
+}
+
+impl Asker {
+    pub fn new(hurried: bool) -> Self {
+        Self {
+            hurried,
+            since: Instant::now(),
+            made: 0,
+        }
+    }
+}
+
+/// How many links are made for one who asks, at the most: a machine may let
+/// each in and end it at once. Then they have a connection of their own, and
+/// if that goes too, ssh says why.
+const MAKES_MOST: u32 = 2;
+
 /// The way to say something to a machine, if there is one now. If there
 /// is not, a link is being made, and `again` is called when it is time to
 /// ask again: when it is up, or cannot be made.
@@ -539,7 +598,12 @@ pub enum Asked {
 /// soon, one of them goes ahead (see [`HURRY`]). A session that was there
 /// and is on its way back waits: all of a machine's are, and are to share
 /// what comes of it.
-pub fn ask(ssh: &Path, host: &str, hurried: bool, again: impl FnOnce() + Send + 'static) -> Asked {
+pub fn ask(
+    ssh: &Path,
+    host: &str,
+    who: &mut Asker,
+    again: impl FnOnce() + Send + 'static,
+) -> Asked {
     if !SHARED.load(Ordering::SeqCst) {
         return Asked::Go(Way::Own);
     }
@@ -548,25 +612,16 @@ pub fn ask(ssh: &Path, host: &str, hurried: bool, again: impl FnOnce() + Send + 
     let mut all = links();
     let entry = entry(&mut all, ssh, host);
     let mut limit = None;
-    match entry.place.ask(now, stamp, hurried) {
+    let next = match entry.place.ask(now, stamp, who.hurried) {
+        Next::Make => entry.place.make_for(who),
+        next => next,
+    };
+    match next {
         Next::Own => return Asked::Go(Way::Own),
         Next::Down(why) => return Asked::Go(Way::Down(why)),
         Next::Over(number) => {
-            let up = entry.place.links.last().and_then(|link| link.up);
-            let Some(kept) = entry.kept.iter().find(|kept| kept.number == number) else {
-                return Asked::Go(Way::Own);
-            };
-            return Asked::Go(Way::Over(Lease {
-                number,
-                socket: kept.socket.clone(),
-                live: kept.live.clone(),
-                tell: kept.tell.clone(),
-                asked: now,
-                new: up
-                    .is_some_and(|up| now.saturating_duration_since(up) < entry.place.limits.new),
-                patience: entry.place.patience(),
-                heard: AtomicBool::new(false),
-            }));
+            let lease = entry.lease(number, now);
+            return Asked::Go(lease.map_or(Way::Own, Way::Over));
         }
         Next::Wait(so_long) => limit = so_long,
         Next::Make => {
@@ -610,21 +665,35 @@ pub fn ask(ssh: &Path, host: &str, hurried: bool, again: impl FnOnce() + Send + 
     Asked::Wait(limit)
 }
 
-/// Have `again` called as soon as anybody gets through to a machine that
-/// could not be reached: whoever is about to wait before they try again
-/// (`who`, by a number of their own) need not wait any longer then.
-pub fn when_reached(ssh: &Path, host: &str, who: u64, again: impl FnOnce() + Send + 'static) {
-    if !SHARED.load(Ordering::SeqCst) {
-        return;
+/// Have `again` called once if anybody gets through to a machine that
+/// could not be reached, for as long as what is returned is kept: whoever
+/// waits before they try again may not have to any longer. (What comes of
+/// that is theirs to see to: see `retry`.)
+pub fn when_reached(ssh: &Path, host: &str, again: impl FnOnce() + Send + 'static) -> Hope {
+    static HOPES: AtomicU64 = AtomicU64::new(0);
+    let number = HOPES.fetch_add(1, Ordering::SeqCst);
+    if SHARED.load(Ordering::SeqCst) {
+        let mut all = links();
+        let entry = entry(&mut all, ssh, host);
+        entry.hopeful.push((number, Box::new(again)));
     }
-    let mut all = links();
-    let entry = entry(&mut all, ssh, host);
-    entry.hopeful.retain(|(one, _)| *one != who);
-    entry.hopeful.push((who, Box::new(again)));
+    Hope(number)
 }
 
-/// Somebody got through to a machine over a connection of their own: all
-/// who wait, or wait to try again, may.
+/// Somebody's wish to be told when a machine can be reached. Nothing is
+/// said to them once this is gone.
+pub struct Hope(u64);
+
+impl Drop for Hope {
+    fn drop(&mut self) {
+        for entry in links().iter_mut() {
+            entry.hopeful.retain(|(number, _)| *number != self.0);
+        }
+    }
+}
+
+/// Somebody got through to a machine over a connection of their own, and
+/// has what they came for: all who wait, or wait to try again, may.
 pub fn reached(ssh: &Path, host: &str) {
     let mut all = links();
     let Some(entry) = all.iter_mut().find(|entry| entry.place.is(ssh, host)) else {
@@ -660,9 +729,10 @@ pub fn way(ssh: &Path, host: &str, limit: Duration, wanted: &dyn Fn() -> bool) -
     /// How often it is asked whether it still is.
     const LOOK_EVERY: Duration = Duration::from_millis(50);
     let until = Instant::now() + limit;
+    let mut who = Asker::new(true);
     loop {
         let (tell, again) = mpsc::channel();
-        let asked = ask(ssh, host, true, move || {
+        let asked = ask(ssh, host, &mut who, move || {
             let _ = tell.send(());
         });
         let anew = match asked {
@@ -832,8 +902,7 @@ impl Lease {
     /// word yet, and nor has anybody on the link, for longer than one
     /// should take. If so nobody else is sent over it.
     pub fn silent(&self) -> bool {
-        let since = self.asked.max(self.live.heard());
-        if self.new || self.was_heard() || since.elapsed() < self.patience {
+        if !self.is_silent(Instant::now()) {
             return false;
         }
         log::warn!("nothing is heard over the connection shared: another is made");
@@ -841,6 +910,12 @@ impl Lease {
             entry.place.silent(self.number);
         }
         true
+    }
+
+    fn is_silent(&self, now: Instant) -> bool {
+        let since = self.asked.max(self.live.heard());
+        let long = now.saturating_duration_since(since) >= self.patience;
+        long && !self.new && !self.was_heard()
     }
 
     /// Whether the link's ssh is there, and takes requests: whether what
@@ -946,46 +1021,144 @@ const KEEP: &str = r#"exec 3<&0
 shift 2
 exec "$@" </dev/null 3<&-"#;
 
+/// The same for something that is only asked, and needs no gentleness: all
+/// of it is ended once the pipe is let go of.
+const ASIDE: &str = r#"exec 3<&0
+(read -r _ <&3; kill -s KILL -- "-$$") </dev/null >/dev/null 2>&1 &
+exec "$@" </dev/null 3<&-"#;
+
+/// Held while something is started that lives by a pipe from the app. One
+/// at a time: a program started in the instant between a pipe being made and
+/// being kept from others has the pipe too, and were two of them to have
+/// each other's, neither would see the app go.
+static STARTING: Mutex<()> = Mutex::new(());
+
 /// What has an ssh stay where it was started once it has been let in,
 /// though the user's own settings may say that it is to go on by itself:
 /// then what the app started ends at once, and what goes on ends with
 /// nothing. A word that ssh knows since 8.7. One that does not know it
-/// will not run with it, so it is asked, once: `-G` has it say what it
-/// would go by, and connects to nothing.
+/// will not run with it, so it is asked, once, whatever comes of that; and
+/// is waited for no longer than [`SAYING`]. One that has not said by then is
+/// taken not to know, until it does say.
 pub(super) fn stay(ssh: &Path) -> &'static [&'static str] {
-    const STAY: &[&str] = &["-o", "ForkAfterAuthentication=no"];
-    static ASKED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
-    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = asked.iter().find(|(one, _)| one == ssh);
-    let knows = known.map(|(_, knows)| *knows).unwrap_or_else(|| {
-        // (If it does not say, it is asked again the next time.)
-        let said = says(
-            Command::new(ssh)
-                .arg("-G")
-                .args(STAY)
-                .args(["--", "localhost"]),
-        );
-        asked.extend(said.map(|knows| (ssh.to_owned(), knows)));
-        said == Some(true)
-    });
-    if knows { STAY } else { &[] }
+    static SAID: Condvar = Condvar::new();
+    let mut asked = asked_all();
+    let at = match asked.iter().find(|one| one.ssh == ssh) {
+        Some(one) => one.at,
+        None => {
+            // By a thread of its own: nobody waits for what it takes, but
+            // only for the answer.
+            let one = ssh.to_owned();
+            let asks = move || {
+                let knows = knows(&one, STAY) == Some(true);
+                if let Some(asked) = asked_all().iter_mut().find(|asked| asked.ssh == one) {
+                    asked.knows = Some(knows);
+                }
+                SAID.notify_all();
+            };
+            if thread::Builder::new().spawn(asks).is_err() {
+                return &[];
+            }
+            // (Which it cannot say anything of before this lock is let go.)
+            let at = Instant::now();
+            asked.push(Knows {
+                ssh: ssh.to_owned(),
+                at,
+                knows: None,
+            });
+            at
+        }
+    };
+    let said = |asked: &[Knows]| asked.iter().find(|one| one.ssh == ssh)?.knows;
+    let left = SAYING.saturating_sub(at.elapsed());
+    let (asked, _) = SAID
+        .wait_timeout_while(asked, left, |asked| said(asked).is_none())
+        .unwrap_or_else(PoisonError::into_inner);
+    if said(&asked) == Some(true) {
+        STAY
+    } else {
+        &[]
+    }
 }
 
-/// Whether a short command succeeds: looked at all the time, for whoever
-/// waits for a connection waits for this too. Nothing if it does not end.
-fn says(command: &mut Command) -> Option<bool> {
-    let quiet = command.stdin(Stdio::null()).stdout(Stdio::null());
-    let mut child = quiet.stderr(Stdio::null()).spawn().ok()?;
+/// An ssh that was asked whether it knows of [`STAY`], when, and what it
+/// said.
+struct Knows {
+    ssh: PathBuf,
+    at: Instant,
+    knows: Option<bool>,
+}
+
+fn asked_all() -> MutexGuard<'static, Vec<Knows>> {
+    static ASKED: Mutex<Vec<Knows>> = Mutex::new(Vec::new());
+    ASKED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+const STAY: &[&str] = &["-o", "ForkAfterAuthentication=no"];
+/// How long whoever wants a connection waits for ssh to say what it knows:
+/// it does in a few hundredths of a second, and most often has long before
+/// ([`prepare`]).
+const SAYING: Duration = Duration::from_secs(1);
+/// How long it has in all.
+const SAID_BY: Duration = Duration::from_secs(5);
+
+/// Whether an ssh knows of some options: `-G` has it say what it would go
+/// by, and connect to nothing. Nothing if it does not end. The user's own
+/// settings are kept out of it, for they may have programs run (`Match
+/// exec`). And there may be something else in ssh's place that knows no
+/// `-G`: it is told of no way to get anywhere, and not to ask anybody; and
+/// ends when it is to, or when the app does, with whatever it has started.
+fn knows(ssh: &Path, options: &[&str]) -> Option<bool> {
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", ASIDE, "hexcode-asks"])
+        .arg(ssh)
+        .args(["-G", "-F", "/dev/null", "-o", "BatchMode=yes"])
+        .args(["-o", "ProxyCommand=/usr/bin/false"])
+        .args(options)
+        .args(["--", "localhost"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let starting = STARTING.lock();
+    let mut child = command.spawn().ok()?;
+    drop(starting);
+    // (Let go of at the end of this, or with the app.)
+    let _held = child.stdin.take();
     let began = Instant::now();
-    while began.elapsed() < Duration::from_secs(5) {
-        if let Some(status) = child.try_wait().ok()? {
-            return Some(status.success());
+    let in_time = loop {
+        if has_ended(&child) {
+            break true;
         }
-        thread::sleep(Duration::from_millis(1));
+        let elapsed = began.elapsed();
+        if elapsed > SAID_BY {
+            break false;
+        }
+        // (Somebody may be waiting for it. Less often as it takes longer.)
+        thread::sleep((elapsed / 16).clamp(Duration::from_millis(1), Duration::from_millis(50)));
+    };
+    // (Not waited for yet, so its number is still its own, and its group's.)
+    if let Ok(group) = libc::pid_t::try_from(child.id())
+        && group > 1
+    {
+        // SAFETY: a signal to the process group that was made for it.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+    let status = child.wait().ok()?;
+    in_time.then(|| status.success())
+}
+
+/// Whether a process has ended, which is still to be waited for.
+fn has_ended(child: &Child) -> bool {
+    // SAFETY: `info` is written by the call, which waits for nothing and
+    // leaves the process as it is.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let asked = libc::waitid(libc::P_PID, child.id(), &mut info, how);
+        asked != 0 || info.si_pid != 0
+    }
 }
 
 /// Have an ssh asked what it knows before anything waits for that (see
@@ -1109,10 +1282,6 @@ fn start(
     command.arg(socket).args(stay(ssh));
     // Nor to go on by itself when those on it have gone.
     command.args(["-o", "ControlPersist=no", "--", host]);
-    // One at a time. A program started in the instant between a pipe being
-    // made and being kept from others has the pipe too: were two links to
-    // have each other's, neither would see the app go.
-    static STARTING: Mutex<()> = Mutex::new(());
     let starting = STARTING.lock();
     let mut child = command
         .stdin(Stdio::piped())

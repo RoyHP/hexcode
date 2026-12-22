@@ -20,6 +20,8 @@
 mod lateral;
 mod relay;
 mod single;
+#[cfg(test)]
+mod starting;
 
 use crate::{changes, dirs, history, protocol, window};
 
@@ -29,10 +31,13 @@ use std::{
     fs,
     io::{self, Read, Write},
     net::Shutdown,
-    os::unix::{
-        fs::{MetadataExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-        process::CommandExt,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio, exit},
@@ -827,17 +832,26 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
             // missing session is gone for good (the machine restarted, say)
             // and must not be silently replaced by a fresh one.
             let Some(spec) = spawn.and_then(protocol::from_hex) else {
-                // (Unless it is being started this very moment: by an
-                // attach that the app gave up on, say, and it now asks for
-                // the session to be ended.)
-                match when_started(id, &state, &socket) {
-                    Some(stream) => return join(id, &state, stream),
-                    None => {
+                // (It is not missing if it is being started this very
+                // moment, by an attach that the app gave up on, say, and it
+                // now asks for the session to be ended; nor if its daemon
+                // lives.)
+                let locks = [start_lock(id, &state), daemon_lock(id, &state)];
+                match find(&socket, &locks, STARTED_BY_ANOTHER) {
+                    Found::There(stream) => return join(id, &state, stream),
+                    Found::Nothing => {
                         return fail("the session is no longer running on this machine", 3);
+                    }
+                    Found::Silent => {
+                        // (Not said as a refusal, which the app takes for
+                        // the end of the session: it is to ask again.)
+                        eprintln!("the session does not answer there");
+                        return 4;
                     }
                 }
             };
-            match start_or_join(id, &state, &socket, &spec) {
+            let start = |spec: &[u8]| start_daemon(id, &state, spec);
+            match start_or_join(id, &state, &socket, &spec, &io::stdin(), start) {
                 Ok(stream) => stream,
                 Err((why, code)) => return fail(&why, code),
             }
@@ -870,32 +884,53 @@ fn wait_for(socket: &Path, until: Instant) -> io::Result<UnixStream> {
     }
 }
 
-/// The session, if somebody is starting it: waited for until they have, or
-/// have given up.
-fn when_started(id: &str, state: &Path, socket: &Path) -> Option<UnixStream> {
-    let lock = start_lock(id, state);
-    fs::symlink_metadata(&lock).ok()?;
-    let there = || UnixStream::connect(socket).ok();
-    match Held::wait(&lock, STARTED_BY_ANOTHER, there) {
-        Waited::Instead(stream) => Some(stream),
-        _ => there(),
+/// What there is of a session whose socket did not answer.
+enum Found {
+    There(UnixStream),
+    /// Nobody has it, and nobody is starting it.
+    Nothing,
+    /// Somebody does or is, but it has not answered in the time it had.
+    Silent,
+}
+
+/// Look for a session that somebody may be starting, or have, as these locks
+/// say if they are held (see `single`). A daemon that has its session and
+/// cannot be found, its socket having been cleared away, puts that back
+/// within some seconds (see `run_session`): it is waited for, and is not
+/// taken for one that has gone.
+fn find(socket: &Path, locks: &[PathBuf], limit: Duration) -> Found {
+    let until = Instant::now() + limit;
+    loop {
+        // (The socket is looked at after the locks: whoever let go of one
+        // meanwhile has been and gone, or has left it there.)
+        let held = locks.iter().any(|lock| Held::is_held(lock));
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Found::There(stream),
+            Err(_) if !held => return Found::Nothing,
+            Err(_) if Instant::now() >= until => return Found::Silent,
+            Err(_) => thread::sleep(Duration::from_millis(50)),
+        }
     }
 }
 
 /// Start a session that was not there, or join it if somebody else has
 /// started it by now or is about to: there is never more than one of it
-/// (see `single`). What to say if that fails, and with which code to end.
+/// (see `single`). `app` is where the app that asks for it is heard, and
+/// `start` has the daemon started. What to say if that fails, and with which
+/// code to end.
 fn start_or_join(
     id: &str,
     state: &Path,
     socket: &Path,
     spec: &[u8],
+    app: &impl AsRawFd,
+    start: impl FnOnce(&[u8]) -> io::Result<()>,
 ) -> Result<UnixStream, (String, i32)> {
     let there = || UnixStream::connect(socket).ok();
     // Whoever asked for this may have gone while it stood still, and have
     // asked again since: then it is not for this process to start the
     // session, nor to take the place of the one that joined it.
-    let still_wanted = || match single::hung_up(&io::stdin()) {
+    let still_wanted = || match single::hung_up(app) {
         true => Err(("nobody waits for this any more".to_owned(), 4)),
         false => Ok(()),
     };
@@ -918,6 +953,13 @@ fn start_or_join(
     if let Ok(stream) = wait_for(socket, until) {
         return still_wanted().map(|()| stream);
     }
+    // One that lives is not started again: what clears the way for the new
+    // one would end it (see `launch`).
+    match find(socket, &[daemon_lock(id, state)], STARTED_BY_ANOTHER) {
+        Found::There(stream) => return still_wanted().map(|()| stream),
+        Found::Nothing => {}
+        Found::Silent => return Err(("the session does not answer there".to_owned(), 4)),
+    }
     still_wanted()?;
     sweep_dead_sessions(state);
     // One that was started from this machine, by a command here, is still
@@ -925,7 +967,7 @@ fn start_or_join(
     // ended here or there is no room for it.
     let (spec, _turn) = lateral::again(state, id, spec)
         .map_err(|why| (format!("{}{why}", protocol::REFUSED), 6))?;
-    start_daemon(id, state, &spec).map_err(|e| (format!("could not start the session: {e}"), 4))?;
+    start(&spec).map_err(|e| (format!("could not start the session: {e}"), 4))?;
     let stream = wait_for(socket, Instant::now() + STARTING)
         .map_err(|e| (format!("the session did not start: {e}"), 4))?;
     still_wanted().map(|()| stream)
@@ -973,14 +1015,25 @@ fn start_daemon_in(
         let _ = std::env::current_exe().and_then(|exe| point_helper(&link, &exe));
     }
     let ours = std::env::current_exe()?;
-    // Sessions run under a copy that every build shares, and a build that
-    // starts something at this very moment may have put its own there
-    // between that being seen to and the daemon being started. An older
-    // one knows nothing of there being one daemon to a session: so that
-    // what was started is this build is seen to afterwards.
+    let launch = |exe: &Path| launch(id, state, exe, given.clone());
+    launch_settled(&ours, launch, || boot_out(id))
+}
+
+/// Have the daemon started as `ours`, this build, from where sessions run:
+/// a copy that every build shares. A build that starts something at this
+/// very moment may have put its own there between that being seen to and the
+/// daemon being started, and an older one knows nothing of there being one
+/// daemon to a session: so that what was started is this build is seen to
+/// afterwards. If it is not, it is ended (`end`, where it is launchd that has
+/// it), and another started.
+fn launch_settled(
+    ours: &Path,
+    mut launch: impl FnMut(&Path) -> io::Result<Option<Child>>,
+    end: impl Fn(),
+) -> io::Result<()> {
     for _ in 0..3 {
-        let (exe, this) = settled_exe(&ours);
-        let mut started = launch(id, state, &exe, given.clone())?;
+        let (exe, this) = settled_exe(ours);
+        let mut started = launch(&exe)?;
         if fs::metadata(&exe).ok().map(|meta| which(&meta)) == this {
             return Ok(());
         }
@@ -989,10 +1042,10 @@ fn start_daemon_in(
                 let _ = daemon.kill();
                 let _ = daemon.wait();
             }
-            None => boot_out(id),
+            None => end(),
         }
     }
-    launch(id, state, &ours, given).map(|_| ())
+    launch(ours).map(|_| ())
 }
 
 /// Have launchd end a session's job, if it has one.
@@ -1546,7 +1599,9 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
                 // before do; or somebody else did. It is put back as it
                 // was: the program looks for some of it, and nobody could
                 // reach the session, or start another in its place while
-                // this has its lock.
+                // this has its lock. (In a moment: the socket is the first
+                // to go, and the rest is to have gone by then too.)
+                thread::sleep(Duration::from_millis(100));
                 let _ = fs::write(path("spec"), &described);
                 let _ = build_command(id, state, &spec);
                 let _ = fs::remove_file(path("hook.sock"));
@@ -3157,9 +3212,14 @@ mod tests {
         let _ = fs::remove_dir_all(&state);
         fs::create_dir_all(&state).unwrap();
         let socket = |id: &str| state.join(format!("{id}.sock"));
-        // A socket nobody listens on: bound and closed again.
+        // A socket nobody listens on: bound and closed again. (And closed
+        // by a program that another test starts just then, which has all
+        // that is open here for a moment.)
         let deaf = |id: &str| {
             drop(UnixListener::bind(socket(id)).unwrap());
+            while UnixStream::connect(socket(id)).is_ok() {
+                thread::sleep(Duration::from_millis(5));
+            }
             fs::write(state.join(format!("{id}.spec")), b"").unwrap();
         };
         // One whose daemon died long ago; one that an agent from before
