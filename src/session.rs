@@ -3027,6 +3027,19 @@ mod tests {
     }
 
     #[test]
+    fn words_near_each_other_are_one_stretch_and_those_far_apart_are_not() {
+        let row = |text: &str| stretches(&text.chars().collect::<Vec<char>>());
+        assert_eq!(row(""), []);
+        assert_eq!(row("      "), []);
+        assert_eq!(row("one word and another"), [(0, 20)]);
+        // Two spaces are between words still; three are a gap.
+        assert_eq!(row("  one  two   three  "), [(2, 10), (13, 18)]);
+        assert_eq!(row("a         b"), [(0, 1), (10, 11)]);
+        let apart = format!("left{}right", " ".repeat(30));
+        assert_eq!(row(&apart), [(0, 4), (34, 39)]);
+    }
+
+    #[test]
     fn what_a_key_types_is_known_to_end_in_a_space_or_not() {
         let key = |key: Key, text: Option<&str>| KeyInput {
             key,

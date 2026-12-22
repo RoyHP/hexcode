@@ -1850,28 +1850,32 @@ within a minute, and there is none until the next storm (and where a tag or a bu
 is none at all). Ordinary snow builds none. Where the snowball has rolled through a storm's bank, the snow fills its track again in a
 few minutes. Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
-can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
+can be seen just then and is large enough for it. A click on it is its own while it still has something to leave, and
+otherwise goes to what is under it. About one time in
 two it lets something go, which grows as it comes. Two times in three that drifts down slowly, swaying a little, and
 stops in mid-air, where it hovers, up and down by a few points, with a small shadow under it; the third time it falls
 and comes to rest on top of a session's window or at the bottom of
-the app's. Either way it is 40 points high, as tall as the pet. One that floats goes to an empty part of the window if
-there is one ahead of where it was let go, beside what is written and not on it, and over the text only where the
-window is full of it; once it has stopped it stays there, whatever Claude writes under it, at the same place in the
+the app's. Either way it is 40 points high, as tall as the pet. One that floats goes to an empty part of the window,
+beside what is written and not on it: ahead of where it was let go if there is one there, or a little behind. Only where
+there is none does it stop over the text, where it covers least; once it has stopped it stays there, whatever Claude writes under it, at the same place in the
 window if you make that larger or smaller, and whichever session is shown, closed or popped out. One that lands may
 cover part of a session's title, a tag, a
 button, the title bar or the edge of a window, though it lands where it covers least. A click on either is its own, the
 pointer is a hand over it, and once it
-has been opened what was under it is there again. Neither is ever on another
-one, on the line being typed at in a session, on a question Claude is asking, on something open over a session's window (the
+has been opened what was under it is there again. Neither comes to rest on another
+one, on a gift, on the line being typed at in a session, on a question Claude is asking, on something open over a session's window (the
 find bar, what a dictation has heard, the notice that holds typing back) or on the window's red, yellow and green
-buttons; an open panel, such as the settings, is in front of it. So that it is noticed it glows
+buttons. Once it has its place it stays there, though, and does not make way for what comes to be under it later, a question
+or the line you type included: one click takes it off, and the keyboard goes to the session all the while, so you can
+answer a question with one lying over it. What HexCode itself opens (the settings and the other panels, a picture, the find
+bar, what a dictation has heard, the notice that holds typing back) is in front of it, and is clicked and not the present. In a
+window made too small for all of them they stay inside it and clear of one another, and are back in their places when it is
+larger again. So that it is noticed it glows
 faintly, and every three to five seconds it makes a small move, less than a second long: it rocks and gives a hop, its lid lifts with a
 sparkle, it bounces with its bow bobbing, or a glint runs across it. Beside your typing it keeps still: one on the window of
 the session you type in, every one at the bottom and every one that floats (which stops going up and down as well)
 begins no move until a second and a half after the last key (a key
 held down, what an input method composes and what you dictate are typing too), and then moves when its next is due.
-Where a question, a panel in the session or the line you type comes to be under one, it moves aside, and is back when
-that has gone.
 Click it to open it, once it has landed or stopped (a click in the first third of a second after it has come to be there
 still goes to what is under it); left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
@@ -1881,8 +1885,8 @@ things to wear or have, treats, and now and then a toy for a dog (more often wit
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after
-the opening, over whatever is under it (but under an open panel, such as the settings), and then goes, some twelve
-seconds after the click in all. As a present does, it keeps off the line being typed at, and off another gift: if
+the opening, over whatever is under it (but under an open panel, such as the settings, and the find bar), and then goes, some twelve
+seconds after the click in all. One opened in mid-air has a shadow under it and its name for as long as it is there. As a present does, it keeps off the line being typed at, and off another gift: if
 either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near; and
 where several come out at once and there is not room for all, they lie over one another rather than on that line.
 A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere

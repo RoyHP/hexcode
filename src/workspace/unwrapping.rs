@@ -13,7 +13,8 @@
 //! on the gift once it is out sends it away at once, and a press of
 //! another button there does nothing; a click anywhere else goes where it
 //! would have gone. A present that floats is opened in mid-air, and its gift
-//! comes out there: its shadow is under it until its box falls away. An
+//! comes out there: its shadow is under it until its box falls away, and then
+//! under the gift for as long as that is there. An
 //! opening is the user's doing, not a visit: it is
 //! in no queue, and it may lie over nearly anything. Where its gift comes
 //! to rest is chosen at the click, clear of what a present is never over
@@ -70,8 +71,8 @@ pub(super) struct Opened {
     /// Whether the file had no record of it before this, and so its tag
     /// has "NEW".
     new: bool,
-    /// The shadow it had, if it floated, and its picture.
-    shadow: Option<(santa::present::Shadow, TileGpu)>,
+    /// The shadow under it, if it floated.
+    shadow: Option<Under>,
     canvas: TileGpu,
     canvas_pixels: wgpu::Texture,
     tag: TileGpu,
@@ -92,6 +93,18 @@ pub(super) struct Opened {
     gift_at: Option<santa::present::Block>,
 }
 
+/// The shadow under what was opened in mid-air: as it was under the present
+/// when that was clicked, from the middle of its foot and in its pixels; as the
+/// last frame drew it, if it did; and its picture, with how wide the shadow in
+/// that is.
+struct Under {
+    was: opening::Shade,
+    now: Option<santa::present::Shadow>,
+    tile: TileGpu,
+    pixels: wgpu::Texture,
+    drawn: Option<usize>,
+}
+
 /// The presents opened that are still to be seen, and what is to be in
 /// the next ones for a test.
 #[derive(Default)]
@@ -103,6 +116,15 @@ pub(super) struct Unwrapping {
     next: Option<(usize, Option<opening::Burst>)>,
     /// Whether the pet has been told it is thrilled by one on show.
     thrilling: bool,
+}
+
+#[cfg(test)]
+impl super::presents::PresentView {
+    /// How long ago the present opened last was clicked.
+    pub(super) fn unwrapping_since(&self) -> Duration {
+        let last = self.unwrapping.opened.last();
+        last.map_or(Duration::MAX, |opened| opened.since(Instant::now()))
+    }
 }
 
 impl Opened {
@@ -298,9 +320,18 @@ impl Workspace {
         Scene::write_pixels(&self.gpu, &tag_pixels, &label.rgba);
         let shadow = look.shadow.map(|shadow| {
             let (tile, pixels) = self.shadow_pixels();
-            let picture = santa::present::Shadow::picture(look.design, shadow.wide);
-            Scene::write_pixels(&self.gpu, &pixels, &picture);
-            (shadow, tile)
+            Under {
+                was: opening::Shade {
+                    middle: (shadow.at.0 - foot.0) / size,
+                    top: (shadow.at.1 - foot.1) / size,
+                    wide: shadow.wide as f32,
+                    strong: shadow.opacity,
+                },
+                now: None,
+                tile,
+                pixels,
+                drawn: None,
+            }
         });
         let state = &mut self.gift.unwrapping;
         // (One opened again under the same number is not; but a test may
@@ -406,6 +437,26 @@ impl Workspace {
             }
             let origin = opened.origin();
             let size = opened.pixel as f32;
+            let (from, to) = opened.name();
+            let (foot, room, plan) = (Vec2::from(opened.foot), opened.room, &opened.plan);
+            if let Some(under) = &mut opened.shadow {
+                let (from, to) = ((from - foot) / size, (to - foot) / size);
+                let name = (from.x as i32, from.y as i32, to.x as i32, to.y as i32);
+                let gift = (frame.up, frame.left);
+                let shade = opening::shadow(plan, room, under.was, name, since, gift);
+                let at = foot + Vec2::new(shade.middle, shade.top) * size;
+                let wide = shade.wide as usize;
+                if under.drawn != Some(wide) {
+                    let picture = santa::present::Shadow::picture(plan.design, wide);
+                    Scene::write_pixels(gpu, &under.pixels, &picture);
+                    under.drawn = Some(wide);
+                }
+                under.now = Some(santa::present::Shadow {
+                    at: at.round().into(),
+                    wide,
+                    opacity: shade.strong,
+                });
+            }
             opened.shown = true;
             opened.tag_down = frame.tag.map(|down| (down * size).round());
             opened.gift_at = frame.gift.map(|(x0, y0, x1, y1)| santa::present::Block {
@@ -556,12 +607,11 @@ impl Workspace {
             .filter(|opened| opened.shown)
             .collect();
         let mut tiles = Vec::new();
-        let now = Instant::now();
         for opened in &shown {
-            if let Some((shadow, tile)) = &opened.shadow {
-                let opacity = shadow.opacity * opening::shadow(opened.since(now));
-                let shadow = santa::present::Shadow { opacity, ..*shadow };
-                tiles.push((tile, shadow_params(&shadow, opened.pixel)));
+            if let Some(under) = &opened.shadow
+                && let Some(shadow) = &under.now
+            {
+                tiles.push((&under.tile, shadow_params(shadow, opened.pixel)));
             }
         }
         for opened in &shown {
@@ -590,6 +640,9 @@ impl Workspace {
     /// The gift under a point that a click there sends away, if one is,
     /// as the last frame drew it.
     fn gift_under(&self, point: Vec2) -> Option<u64> {
+        if self.opened_at(point) {
+            return None;
+        }
         let opened = self.gift.unwrapping.opened.iter().rev();
         opened
             .filter(|opened| opened.sent.is_none())

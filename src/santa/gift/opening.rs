@@ -31,9 +31,9 @@
 //! - Then, or at once if it is clicked, it goes: it twinkles away, floats
 //!   up as it fades, or goes in a puff (0.8 s).
 //!
-//! One opened where it floated is opened in mid-air: nothing here stands on
-//! anything, and only its glow (`Plan::floats`) and its shadow (`shadow`)
-//! tell of it.
+//! One opened where it floated is opened in mid-air: its glow goes on under it
+//! (`Plan::floats`), and its shadow becomes the gift's as the box falls away,
+//! and is under that for as long as it is there (`shadow`).
 //!
 //! The gift may cover what is under it for those seconds, but as a present
 //! does it keeps off a few things, the line being typed at above all (see
@@ -489,6 +489,10 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     pub tag: Option<f32>,
     pub gift: Option<(i32, i32, i32, i32)>,
+    /// How far the gift is above where it comes to rest, and how much of it
+    /// is there: all, until it goes.
+    pub up: i32,
+    pub left: f32,
 }
 
 struct Canvas {
@@ -1062,12 +1066,63 @@ fn draw_gift(canvas: &mut Canvas, gift: &Gift, pose: &Pose, seed: u64) {
     }
 }
 
-/// How much of the shadow is there of a present that was opened where it
-/// floated, so long after the click: all of it until its box falls away.
-pub fn shadow(since: Duration) -> f32 {
+/// The shadow under what was opened in mid-air, in the present's pixels from
+/// the middle of the present's foot: the middle of its picture's top edge, how
+/// wide it is, and how strong.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shade {
+    pub middle: f32,
+    pub top: f32,
+    pub wide: f32,
+    pub strong: f32,
+}
+
+/// How far under a gift its shadow is at the least, and how much narrower
+/// than the gift, in the present's pixels.
+const SHADE_UNDER: f32 = 6.0;
+const SHADE_LESS: f32 = 2.0;
+
+/// The shadow so long after the click, given the present's as it was then
+/// (`was`), where the gift's name is (`name`), and how far above its place the
+/// gift is now and how much of it is there (see `Frame`). It is the present's
+/// until its box falls away, and as that does it becomes the gift's: under
+/// that where it rests, and under its name where that is in between; a little
+/// narrower as the gift goes up, and gone as it goes.
+pub fn shadow(
+    plan: &Plan,
+    room: Room,
+    was: Shade,
+    name: Area,
+    since: Duration,
+    (up, left): (i32, f32),
+) -> Shade {
     let (from, to) = BOX_GOES;
-    let left = to.saturating_sub(ms(since)) as f32 / (to - from) as f32;
-    left.min(1.0)
+    let part = (ms(since).clamp(from, to) - from) as f32 / (to - from) as f32;
+    let part = part * part * (3.0 - 2.0 * part);
+    if part <= 0.0 {
+        return was;
+    }
+    let [(x0, _, x1, bottom), _] = resting(plan, room);
+    let wide = (x1 - x0) as f32 - SHADE_LESS;
+    let mut own = Shade {
+        middle: (x0 + x1) as f32 / 2.0,
+        top: (bottom as f32 + SHADE_UNDER).max(was.top + room.aside.1 as f32),
+        wide: (wide - 2.0 * up as f32).max(8.0),
+        strong: 1.0 - up as f32 / present::NO_SHADOW,
+    };
+    let reach = present::SHADOW.0 as f32 / 2.0;
+    let beside = own.middle + reach > name.0 as f32 && own.middle - reach < name.2 as f32;
+    let high = present::SHADOW.1 as f32;
+    if beside && own.top < name.3 as f32 && own.top + high > name.1 as f32 {
+        own.top = name.3 as f32 + 1.0;
+    }
+    let between = |was: f32, is: f32| was + (is - was) * part;
+    Shade {
+        middle: between(was.middle, own.middle),
+        top: between(was.top, own.top),
+        wide: between(was.wide, own.wide).round(),
+        strong: (between(was.strong, own.strong) * left).clamp(0.0, 1.0),
+    }
 }
 
 /// The row of the open box's rim, by which present it was.
@@ -1218,6 +1273,7 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
     let rim = rim_of(plan.design);
     let gift = plan.gift();
     let pose = gift_pose(plan, room, Mouth::of(&wrapped, plan.design), t, going);
+    let (_, home) = gift_home(plan, room, rim);
 
     // Light streams up out of the open box, behind all the rest.
     if let Some(at) = in_span(t, (POP, POP + 450)) {
@@ -1434,6 +1490,8 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
         rgba: canvas.rgba,
         tag,
         gift: clickable,
+        up: pose.as_ref().map_or(0, |pose| home - pose.bottom),
+        left: pose.as_ref().map_or(0.0, |pose| 1.0 - pose.gone as f32),
     })
 }
 
@@ -1925,6 +1983,92 @@ mod tests {
                 let rests = resting(&plan, moved);
                 assert!(rests.iter().any(|a| crowd.iter().any(|b| meets(a, b))));
                 assert!(!rests.iter().any(|part| meets(part, &line)), "{moved:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn opened_in_mid_air_the_boxs_shadow_becomes_the_gifts_and_goes_with_it() {
+        let was = Shade {
+            middle: 0.0,
+            top: 5.0,
+            wide: 18.0,
+            strong: 0.95,
+        };
+        let shared = |a: Area, b: Area| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
+        for gift in 0..GIFTS.len() {
+            // (The last is near the top of the window, where the gift comes to
+            // rest lower than its box was.)
+            for (seed, aside, up) in [
+                (1, (0, 0), 1000),
+                (2, (-20, -40), 1000),
+                (3, (14, 25), 1000),
+                (4, (0, 0), 1000),
+                (5, (0, 0), 24),
+            ] {
+                let plan = Plan::new(seed, gift % present::DESIGNS, gift, None);
+                let room = Room {
+                    aside,
+                    up,
+                    ..Room::default()
+                };
+                let [rests, name] = resting(&plan, room);
+                let at = |ms: u64, sent: Option<u64>| {
+                    let (since, sent) = (at(ms), sent.map(Duration::from_millis));
+                    let frame = frame(&plan, room, since, sent)?;
+                    let gift = (frame.up, frame.left);
+                    Some((shadow(&plan, room, was, name, since, gift), frame))
+                };
+                // The box's own until that falls away.
+                for ms in [0, 400, 900, 1400, BOX_GOES.0] {
+                    assert_eq!(at(ms, None).unwrap().0, was, "{gift} {ms}");
+                }
+                // Then, without a blink, the gift's: never much fainter, and
+                // it goes over to where that is and grows to its width a
+                // little at a time.
+                let mut before = was;
+                for ms in (BOX_GOES.0..going_from(0, None)).step_by(16) {
+                    let (is, _) = at(ms, None).unwrap();
+                    assert!((0.65..=1.0).contains(&is.strong), "{gift} {ms}: {is:?}");
+                    assert!((is.strong - before.strong).abs() < 0.15, "{gift} {ms}");
+                    let off = (is.middle - before.middle).hypot(is.top - before.top);
+                    assert!(off < 4.0, "{gift} {ms}: {before:?} {is:?}");
+                    before = is;
+                    if ms < SETTLED {
+                        continue;
+                    }
+                    // Under it, as wide as it is or a little less, clear of its
+                    // name and of "NEW".
+                    let reach = present::SHADOW.0 as f32 / 2.0;
+                    let own = (
+                        (is.middle - reach) as i32,
+                        is.top as i32,
+                        (is.middle + reach) as i32,
+                        is.top as i32 + present::SHADOW.1 as i32,
+                    );
+                    assert!(!shared(own, name), "{gift} {ms}: {own:?} {name:?}");
+                    assert_eq!(is.middle, (rests.0 + rests.2) as f32 / 2.0);
+                    assert!(is.top >= rests.3 as f32, "{gift}: {is:?} {rests:?}");
+                    assert!(is.top <= name.3 as f32 + 12.0, "{gift}: {is:?} {name:?}");
+                    let wide = (rests.2 - rests.0) as f32;
+                    let less = wide - is.wide;
+                    assert!(
+                        (0.0..=6.0).contains(&less) || is.wide == 8.0,
+                        "{gift}: {is:?}"
+                    );
+                }
+                // It goes as the gift goes, by itself or clicked away.
+                for (start, sent) in [(going_from(0, None), false), (4000, true)] {
+                    let mut left = 1.0;
+                    for ago in (0..GOING_MS).step_by(16) {
+                        let sent = sent.then_some(ago);
+                        let (is, frame) = at(start + ago, sent).unwrap();
+                        assert!(is.strong <= frame.left && frame.left <= left, "{ago}");
+                        left = frame.left;
+                    }
+                    assert!(left < 0.05, "{gift}: {left}");
+                    assert!(at(start + GOING_MS, sent.then_some(GOING_MS)).is_none());
+                }
             }
         }
     }

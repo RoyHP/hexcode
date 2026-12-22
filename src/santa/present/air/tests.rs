@@ -148,8 +148,10 @@ fn places(present: &Present, ground: &Ground) -> Vec<Option<(f32, f32)>> {
 }
 
 /// That each is where it may be: all of it in the window with the room it
-/// keeps, over nothing it is never over, and clear of every other.
-fn all_well(present: &Present, ground: &Ground) {
+/// keeps, off the window's buttons, and clear of every other; and as long as
+/// nothing has changed since they were let go (`now`), over nothing else that
+/// they do not come to rest over.
+fn all_well(present: &Present, ground: &Ground, now: bool) {
     let taken: Vec<Block> = (present.gifts.iter())
         .zip(places(present, ground))
         .filter_map(|(gift, at)| {
@@ -168,14 +170,20 @@ fn all_well(present: &Present, ground: &Ground) {
     for (index, room) in taken.iter().enumerate() {
         assert!(room.from.0 >= 0.0 && room.from.1 >= 0.0, "{room:?}");
         assert!(room.to.0 <= ground.view.0 && room.to.1 <= ground.view.1 + 8.0);
-        for never in ground.taken.iter().chain(&ground.passing) {
+        let passing = ground.passing.iter().filter(|_| now);
+        for never in ground.taken.iter().chain(passing) {
             // (One on an edge may reach into it by next to nothing.)
             let least = block(room.from, (room.to.0, room.to.1 - 6.0));
             let least = block((least.from.0, least.from.1 + 6.0), least.to);
             assert!(!meet(&least, never), "{room:?} {never:?}");
         }
         for other in &taken[index + 1..] {
-            assert!(!meet(room, other), "{room:?} {other:?}");
+            // (By so little as well into the room of one that floats.)
+            let other = block(
+                (other.from.0, other.from.1 + 6.0),
+                (other.to.0, other.to.1 - 6.0),
+            );
+            assert!(!meet(room, &other), "{room:?} {other:?}");
         }
     }
 }
@@ -256,10 +264,10 @@ fn stops(ground: &Ground, leaving: &Leaving) -> Option<(f32, f32)> {
 }
 
 #[test]
-fn it_goes_to_an_empty_place_ahead_if_there_is_one_and_covers_the_words_only_if_not() {
+fn it_goes_to_an_empty_place_ahead_or_a_little_behind_and_covers_the_words_only_if_there_is_none() {
     let now = Instant::now();
     let mut dice = Dice(0x2545_f491_4f6c_dd1d);
-    let (mut empty, mut over, mut none) = (0, 0, 0);
+    let (mut empty, mut behind, mut over, mut none) = (0, 0, 0, 0);
     for round in 0..400 {
         // Windows of all sizes from the smallest there are presents in, with
         // no words, a few, a good many, and as many as there is room for;
@@ -280,7 +288,7 @@ fn it_goes_to_an_empty_place_ahead_if_there_is_one_and_covers_the_words_only_if_
         }
         let design = round % DESIGNS;
         let from = (
-            dice.between(0.15, 0.8) * view.0,
+            dice.between(0.15, 1.0) * view.0,
             dice.between(0.2, 0.85) * view.1,
         );
         let aim = Aim {
@@ -292,7 +300,8 @@ fn it_goes_to_an_empty_place_ahead_if_there_is_one_and_covers_the_words_only_if_
             aim,
             ..floats(design, from, now)
         };
-        // Every place there is ahead, a little apart.
+        // Every place there is, a little apart: ahead, a little behind, and
+        // further behind.
         let aims_at = (
             from.0 + between(ON, aim.on) * SLEIGH as f32,
             from.1 + between(DOWN, aim.down) * view.1,
@@ -306,44 +315,74 @@ fn it_goes_to_an_empty_place_ahead_if_there_is_one_and_covers_the_words_only_if_
                 + words * (COST_OF_COVERING + COST_OF_ALL_OF_IT * covers)
                 + edge * COST_OF_AN_EDGE
         };
-        let (mut any, mut best, mut least) = (false, f32::MAX, f32::MAX);
+        let mut least = [f32::MAX; 3];
+        let part = |x: f32| match from.0 - x {
+            back if back <= 0.0 => 0,
+            back if back <= BEHIND * PIXEL as f32 => 1,
+            _ => 2,
+        };
         let mut y = 0.0;
         while y < view.1 {
-            let mut x = from.0.ceil();
+            let mut x = 0.0;
             while x < view.0 {
                 if may(&ground, design, (x, y)) {
-                    any = true;
-                    least = least.min(cost((x, y)));
-                    if !across(&ground, design, (x, y)) {
-                        best = best.min(covers(&ground, design, (x, y)));
-                    }
+                    let least = &mut least[part(x)];
+                    *least = least.min(cost((x, y)));
                 }
                 x += 24.0;
             }
             y += 12.0;
         }
+        let is_empty = |least: f32| least < COST_OF_COVERING;
         let Some(at) = stops(&ground, &leaving) else {
-            assert!(!any, "{round}: there was a place");
+            // (Ahead; and behind it only goes for an empty one.)
+            assert!(least[0] == f32::MAX && !is_empty(least[1]), "{round}");
+            // One that is sure to come has the best there is a little behind,
+            // or if there is none, further behind.
+            let sure = Leaving {
+                sure: true,
+                ..leaving
+            };
+            if least[1].min(least[2]) < f32::MAX {
+                let at = stops(&ground, &sure).unwrap();
+                assert!(cost(at) <= least[part(at.0)] + 0.15, "{round}");
+                assert!(part(at.0) == 1 || least[1] == f32::MAX, "{round}");
+            }
             none += 1;
             continue;
         };
-        // Never over what it is never over, all of it in sight, and ahead.
+        // Never over what it is never over, and all of it in sight.
         assert!(may(&ground, design, at), "{round}: {at:?}");
-        assert!(at.0 >= from.0, "{round}: {at:?} {from:?}");
-        let paid = covers(&ground, design, at);
-        if best <= NOTHING {
-            assert!(paid <= NOTHING, "{round}: {at:?} {paid}");
-            assert!(!across(&ground, design, at), "{round}: {at:?}");
-            empty += 1;
+        // To an empty place ahead, or if there is none, to one a little
+        // behind; and only if there is none there either over something, and
+        // that ahead. And there is none much better there: emptier and as
+        // near, or as empty and nearer. (They are looked at a few pixels
+        // apart.)
+        let which = part(at.0);
+        let wanted = if is_empty(least[0]) {
+            0
         } else {
-            over += usize::from(paid > NOTHING);
+            usize::from(is_empty(least[1]))
+        };
+        if which != wanted {
+            // (To an empty one between those looked at here.)
+            assert!(
+                is_empty(cost(at)) && !(which > 0 && is_empty(least[0])),
+                "{round}: {at:?} {which} {wanted} {least:?} {from:?} {design}"
+            );
         }
-        // And of all there are none is much better: emptier and as near, or
-        // as empty and nearer. (They are looked at a few pixels apart.)
-        assert!(cost(at) <= least + 0.15, "{round}: {} {least}", cost(at));
+        assert!(cost(at) <= least[which] + 0.15, "{round}: {at:?} {least:?}");
+        match (which, is_empty(cost(at))) {
+            (0, true) => empty += 1,
+            (0, false) => over += 1,
+            (_, is_empty) => {
+                assert!(is_empty, "{round}: {at:?}");
+                behind += 1;
+            }
+        }
     }
-    println!("{empty} empty, {over} over something, {none} nowhere");
-    assert!(empty > 180 && over > 40 && none < 40);
+    println!("{empty} ahead, {behind} behind, {over} over something, {none} nowhere");
+    assert!(empty > 180 && behind > 20 && over > 20 && (3..60).contains(&none));
 }
 
 #[test]
@@ -399,13 +438,43 @@ fn of_the_empty_places_it_takes_one_near_where_it_aims_and_none_across_a_windows
         let at = stops(&high, &leaving).unwrap();
         assert!(!across(&high, 0, at), "{y}: {at:?}");
     }
+    // Nor across those of the second of two windows side by side.
+    let mut two = high.clone();
+    let (from, to) = (two.written[0].from, two.written[0].to);
+    two.written = vec![block(from, (1450.0, to.1)), block((1510.0, from.1), to)];
+    let mut near = 0;
+    for x in (800..2300).step_by(100) {
+        for y in [100.0, 160.0, 1440.0, 1540.0] {
+            // (It aims just as far down as it is let go.)
+            let down = -DOWN.0 / (DOWN.1 - DOWN.0);
+            let leaving = Leaving {
+                aim: Aim {
+                    down,
+                    ..Aim::FLOATS
+                },
+                ..floats(0, (x as f32, y), now)
+            };
+            let across = |at: (f32, f32)| {
+                let room = Berth::of(0, PIXEL).at(at);
+                two.written.iter().any(|window| {
+                    let beside = room.from.0 < window.to.0 && window.from.0 < room.to.0;
+                    let over = |edge: f32| room.from.1 < edge && edge < room.to.1;
+                    beside && (over(window.from.1 - two.sinks) || over(window.to.1 + two.sinks))
+                })
+            };
+            near += usize::from(across((x as f32 + 300.0, y)));
+            let at = stops(&two, &leaving).unwrap();
+            assert!(!across(at), "{x} {y}: {at:?}");
+        }
+    }
+    assert!(near > 10, "{near}");
     // In a window written full it is over the words near there, and not off to
     // the strip over the window or the one under it.
     let ground = full(VIEW);
-    let leaving = floats(0, (900.0, 700.0), now);
+    let leaving = floats(0, (1000.0, 700.0), now);
     let at = stops(&ground, &leaving).unwrap();
     assert!(!across(&ground, 0, at));
-    assert!((900.0..1700.0).contains(&at.0), "{at:?}");
+    assert!((1000.0..1800.0).contains(&at.0), "{at:?}");
     assert!((600.0..1400.0).contains(&at.1), "{at:?}");
     assert!(covers(&ground, 0, at) > 0.5, "{at:?}");
 }
@@ -413,13 +482,38 @@ fn of_the_empty_places_it_takes_one_near_where_it_aims_and_none_across_a_windows
 #[test]
 fn one_sure_to_come_finds_a_place_behind_or_on_an_edge_or_in_the_air() {
     let now = Instant::now();
-    // The sleigh lets go so far on that there is nothing ahead.
-    let ground = usual(VIEW);
-    let far = floats(0, (2590.0, 500.0), now);
+    // The sleigh lets go so far on that there is nothing ahead, in a window
+    // written full: only one that is sure to come is let go.
+    let ground = full(VIEW);
+    let far = floats(0, (2590.0, 700.0), now);
     assert_eq!(ground.landing(&far, PIXEL), None);
     let sure = Leaving { sure: true, ..far };
-    let (home, _) = ground.landing(&sure, PIXEL).unwrap();
-    assert!(matches!(home, Home::Air(u16::MAX, _)), "{home:?}");
+    let at = stops(&ground, &sure).unwrap();
+    // It goes back a little, over the words; but to an empty place there, if
+    // there is one, though that is not the nearest. (One that is empty and far
+    // behind, as the one under the stack is, is no use to it.)
+    assert!(at.0 > 2200.0 && covers(&ground, 0, at) > NOTHING, "{at:?}");
+    let mut gap = full(VIEW);
+    let hole = block((2050.0, 500.0), (2250.0, 900.0));
+    let mut cut = Vec::new();
+    for words in &gap.words {
+        if words.from.1 < hole.to.1 && words.to.1 > hole.from.1 {
+            cut.push(block(words.from, (hole.from.0, words.to.1)));
+            cut.push(block((hole.to.0, words.from.1), words.to));
+        } else {
+            cut.push(*words);
+        }
+    }
+    gap.words = cut;
+    let at = stops(&gap, &sure).unwrap();
+    assert!(covers(&gap, 0, at) <= NOTHING, "{at:?}");
+    assert!((2050.0..2250.0).contains(&at.0), "{at:?}");
+    // Where there is no place even that far behind, it is however far.
+    let mut shut = full(VIEW);
+    shut.passing.push(block((1000.0, 0.0), VIEW));
+    let at = stops(&shut, &sure).unwrap();
+    assert!(at.0 < 1000.0 && covers(&shut, 0, at) <= NOTHING, "{at:?}");
+    let ground = usual(VIEW);
     // No place in the air at all, for a question over everything but the
     // bottom: on an edge, if it is sure to come, and else not at all.
     let mut asked = usual(VIEW);
@@ -494,58 +588,187 @@ fn once_it_has_stopped_it_stays_whatever_is_written_there_and_whatever_becomes_o
 }
 
 #[test]
-fn where_something_it_is_never_over_comes_it_moves_aside_and_is_back_when_that_goes() {
+fn whatever_comes_to_be_under_it_it_goes_where_it_was_going_and_stays_there() {
     let now = Instant::now();
     let ground = usual(VIEW);
-    let mut present = floating(&ground, now, (1500.0, 700.0), 0);
-    let berth = Berth::of(0, PIXEL);
-    let line = |y: f32| {
-        let mut ground = ground.clone();
-        ground.passing = vec![block((400.0, y), (2560.0, y + 28.0))];
-        ground
-    };
-    // The line typed at comes down the window, past where it hovers. It
-    // never covers it, and is just beside it, above or below, whichever is
-    // nearer; and at its own place whenever that is clear.
-    let mut aside = 0;
-    for y in (500..900).step_by(7) {
-        let ground = line(y as f32);
-        tend(&mut present, &ground, now, now + secs(1.0));
-        let at = places(&present, &ground)[0].unwrap();
-        assert!(may(&ground, 0, at), "{y}: {at:?}");
-        assert_eq!(at.0, 1500.0);
-        if may(&ground, 0, (1500.0, 700.0)) {
-            assert_eq!(at.1, 700.0);
-        } else {
-            let above = (y as f32 - berth.below).floor();
-            let below = (y as f32 + 28.0 + berth.above).ceil();
-            let nearer = if 700.0 - above <= below - 700.0 {
-                above
-            } else {
-                below
-            };
-            assert_eq!(at.1, nearer, "{y}");
-            aside += 1;
+    // The line typed at at any height, a question all over the session's
+    // window, and all over the app's.
+    let lines = (400..1000).step_by(40).map(|y| {
+        let y = y as f32;
+        block((400.0, y), (2560.0, y + 28.0))
+    });
+    let questions = [
+        block((416.0, 137.0), (2560.0, 1517.0)),
+        block((0.0, 0.0), VIEW),
+    ];
+    for passing in lines.chain(questions) {
+        let mut comes = ground.clone();
+        comes.passing = vec![passing];
+        // At rest it is where it was, to the pixel.
+        let mut present = floating(&ground, now, (1500.0, 700.0), 0);
+        tend(&mut present, &comes, now, now + secs(1.0));
+        assert_eq!(places(&present, &comes), [Some((1500.0, 700.0))]);
+        assert_eq!(looks(&present, &comes, now, now + secs(1.0)).len(), 1);
+        // On its way down it goes on as it went: every frame of it is as if
+        // nothing had come.
+        let (mut calm, mut crossed) = (Present::default(), Present::default());
+        for present in [&mut calm, &mut crossed] {
+            let leaving = floats(0, (1300.0, 600.0), now);
+            assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
+        }
+        let takes = calm.falls_for(&ground, PIXEL, 2.0).unwrap();
+        for frame in 0..(takes.as_millis() / 16 + 60) as u64 {
+            let at = now + ms(16 * frame);
+            let is = if frame < 100 { &ground } else { &comes };
+            tend(&mut calm, &ground, now, at);
+            tend(&mut crossed, is, now, at);
+            let (is, was) = (looks(&crossed, is, now, at), looks(&calm, &ground, now, at));
+            assert_eq!(is, was, "{frame}");
         }
     }
-    assert!(aside > 15, "{aside}");
-    assert_eq!(places(&present, &ground), [Some((1500.0, 700.0))]);
-    // A question all over the session's window: it is somewhere else in
-    // sight. All over the app's: nowhere, and still there afterwards.
-    let mut asked = ground.clone();
-    asked.passing = vec![block((416.0, 137.0), (2560.0, 1517.0))];
-    let at = places(&present, &asked)[0].unwrap();
-    assert!(may(&asked, 0, at), "{at:?}");
-    asked.passing = vec![block((0.0, 0.0), VIEW)];
-    tend(&mut present, &asked, now, now + secs(3.0));
-    assert_eq!(places(&present, &asked), [None]);
-    assert!(looks(&present, &asked, now, now + secs(3.0)).is_empty());
-    let line = present.describe(now, WALL, None, &asked, Some(PIXEL), 2.0);
+}
+
+#[test]
+fn where_a_smaller_window_has_no_room_for_all_they_make_way_and_are_back_when_it_is_larger() {
+    let now = Instant::now();
+    // Three near one another in the middle of a window of 1300 by 800 points,
+    // which is made as small as 640 by 420, and large again; at once, and as
+    // it is when it is dragged, a little at a time.
+    for steps in [1, 40] {
+        let large = usual(VIEW);
+        let mut present = floating(&large, now, (1800.0, 800.0), 0);
+        for (nth, at) in [(1960.0, 800.0), (1800.0, 960.0)].into_iter().enumerate() {
+            let home = large.air(at, nth + 1, PIXEL).unwrap();
+            assert!(present.rest_another(now, WALL, (nth + 1, home, 0.0), &large, PIXEL));
+        }
+        let was = places(&present, &large);
+        let mut pushed = 0;
+        for step in (0..=steps).chain((0..=steps).rev()) {
+            let part = step as f32 / steps as f32;
+            let view = (
+                between((VIEW.0, 1280.0), part).round(),
+                between((VIEW.1, 840.0), part).round(),
+            );
+            let ground = usual(view);
+            tend(&mut present, &ground, now, now + secs(1.0));
+            all_well(&present, &ground, false);
+            let alone = present.gifts.iter().map(|gift| {
+                let place = ground.place(gift.home, gift.share, gift.design, PIXEL);
+                place.map(|place| stands_at(place, PIXEL))
+            });
+            let alone: Vec<Option<(f32, f32)>> = alone.collect();
+            pushed += usize::from(alone != places(&present, &ground));
+        }
+        assert!(pushed > steps / 3, "{pushed}");
+        assert_eq!(places(&present, &large), was);
+    }
+    // The window's own buttons are where one would be in a small window: it
+    // is beside them, and back.
+    let large = usual(VIEW);
+    let mut present = floating(&large, now, (150.0, 130.0), 0);
+    let was = places(&present, &large);
+    let mut small = usual((1056.0, 300.0));
+    small.taken = vec![block((0.0, 0.0), (144.0, 110.0))];
+    tend(&mut present, &small, now, now + secs(1.0));
+    all_well(&present, &small, false);
+    assert!(places(&present, &small)[0].is_some());
+    assert_eq!(places(&present, &large), was);
+    // Where there is no room for it at all it is out of sight, and there
+    // again when there is.
+    small.taken = vec![block((0.0, 0.0), (1056.0, 300.0))];
+    tend(&mut present, &small, now, now + secs(1.0));
+    assert!(looks(&present, &small, now, now + secs(1.0)).is_empty());
+    let line = present.describe(now, WALL, None, &small, Some(PIXEL), 2.0);
     assert!(
         line.contains("out of sight: no room for it there"),
         "{line}"
     );
-    assert_eq!(places(&present, &ground), [Some((1500.0, 700.0))]);
+    assert_eq!(places(&present, &large), was);
+}
+
+#[test]
+fn one_that_stops_behind_is_left_behind_and_not_thrown_back_and_none_goes_faster_than_the_sleigh() {
+    let now = Instant::now();
+    let from = (1500.0, 700.0);
+    // How it goes sideways, in points a second, over its whole way.
+    let speeds = |x: f32, y: f32| -> Vec<f32> {
+        let drift = Drift::new(&floats(0, from, now), (x, y), PIXEL, 2.0);
+        assert!(drift.takes() <= LONGEST + 1.5, "{}", drift.takes());
+        let frames = (drift.takes() * 60.0) as u32;
+        let at = |frame: u32| drift.at(frame as f32 / 60.0).at.0;
+        assert_eq!(at(0), from.0);
+        (0..frames)
+            .map(|frame| (at(frame + 1) - at(frame)) * 30.0)
+            .collect()
+    };
+    let fastest = |speeds: &[f32]| speeds.iter().fold(0.0f32, |most, is| most.max(is.abs()));
+    for y in [500.0, 800.0, 1100.0] {
+        // (Its swaying is as much as this by itself.)
+        let sways = fastest(&speeds(from.0, y));
+        assert!(sways < 60.0, "{sways}");
+        // Ahead, as far as the window goes: as fast as the sleigh at the
+        // most, but where it would take too long.
+        for far in (100..=1200).step_by(100) {
+            let speeds = speeds(from.0 + far as f32, y);
+            assert!(fastest(&speeds) <= GOES_ON + sways + 5.0, "{far}");
+        }
+        // Behind, as far as it goes there of itself: on with the sleigh at
+        // first, and then back, far slower than that came.
+        for far in (60..=600).step_by(60) {
+            let speeds = speeds(from.0 - far as f32, y);
+            let first: f32 = speeds[..20].iter().sum();
+            assert!(first > 0.0, "{far}: {first}");
+            assert!(fastest(&speeds) <= 150.0, "{far}: {}", fastest(&speeds));
+        }
+    }
+}
+
+#[test]
+fn however_much_is_written_there_is_little_to_look_through_for_a_place() {
+    // A screen of 200 rows, a word every five columns or so of its 640: more
+    // than twenty thousand.
+    let mut ground = window((5400.0, 3400.0), 0, |_| 0.0);
+    let written = ground.written[0];
+    let berth = Berth::of(0, PIXEL);
+    let words = |gap: f32| -> Vec<Block> {
+        let rows = (0..200).flat_map(|row| {
+            let y = written.from.1 + row as f32 * 16.0;
+            let along = (0..).map(move |nth| written.from.0 + gap * nth as f32);
+            let along = along.take_while(|x| x + 16.0 < written.to.0);
+            along.map(move |x| block((x, y), (x + 16.0, y + 16.0)))
+        });
+        rows.collect()
+    };
+    ground.words = words(41.0);
+    assert!(ground.words.len() > 20_000);
+    // To one that has no room between two words they are one thing: a row is
+    // one thing to it.
+    let there = There::new(&ground, &berth);
+    assert!(there.over.len() <= 200 + ground.lain_on.len());
+    // Where it has room between them, they are not.
+    let room = 2.0 * berth.half;
+    ground.words = words(room + 20.0);
+    let there = There::new(&ground, &berth);
+    assert_eq!(there.over.len(), ground.words.len() + ground.lain_on.len());
+    // What is covered from one end to another is summed up right, place after
+    // place.
+    let over = [
+        ((10.0, 20.0), 4.0),
+        ((15.0, 40.0), 2.0),
+        ((60.0, 61.0), 8.0),
+    ];
+    let ends = Covered::ends(&over);
+    let mut covered = Covered::new(&ends);
+    for (x, wanted) in [
+        (5.0, 0.0),
+        (12.0, 8.0),
+        (20.0, 50.0),
+        (30.0, 70.0),
+        (50.0, 90.0),
+        (100.0, 98.0),
+    ] {
+        assert_eq!(covered.upto(x), wanted, "{x}");
+    }
 }
 
 #[test]
@@ -565,7 +788,7 @@ fn one_that_gave_way_to_another_stays_where_it_is_when_that_goes() {
     };
     assert_ne!(places(&present, &small)[1], alone(&present, 1));
     assert_eq!(places(&present, &small)[0], alone(&present, 0));
-    all_well(&present, &small);
+    all_well(&present, &small, false);
     let made_way = places(&present, &small)[1];
     tend(&mut present, &small, now, now + secs(1.0));
     // The first goes: the other does not jump back.
@@ -664,7 +887,7 @@ fn five_are_there_at_once_each_clear_of_the_others_in_the_air_and_on_the_edges()
             for after in [0.5, 2.0, 4.0, 8.0] {
                 tend(&mut present, &ground, now, at + secs(after));
                 assert_eq!(places(&present, &ground)[..before.len()], before);
-                all_well(&present, &ground);
+                all_well(&present, &ground, true);
             }
             at += secs(9.0);
         }
@@ -680,7 +903,7 @@ fn five_are_there_at_once_each_clear_of_the_others_in_the_air_and_on_the_edges()
             );
             let ground = usual(view);
             tend(&mut present, &ground, now, at);
-            all_well(&present, &ground);
+            all_well(&present, &ground, false);
         }
     }
     assert!(mixed > 100, "{mixed}");
@@ -750,7 +973,7 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                     // and none meets another or is out of sight.
                     for after in [1.0, 10.0] {
                         tend(&mut present, &ground, start, at + secs(after));
-                        all_well(&present, &ground);
+                        all_well(&present, &ground, true);
                         assert!(places(&present, &ground).iter().all(Option::is_some));
                     }
                     most = most.max(present.each().count());

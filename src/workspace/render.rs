@@ -97,12 +97,13 @@ fn frame_layers<T>(
     layers
 }
 
-/// Where a present is drawn among a frame's layers: one at rest in front
+/// Where a present is drawn among a frame's layers: one at rest, or one that
+/// floats, in front
 /// of all there is in the window and under a panel open over it (the
-/// first of these), and one in the air or opening over the panel too,
+/// first of these), and one that falls to an edge over the panel too,
 /// just under the sleigh (the second). It is never among the window's
 /// own tiles: nothing that keeps clear of those keeps clear of it.
-fn present_layers<T>(present: Option<(T, bool)>) -> (Option<T>, Option<T>) {
+pub(super) fn present_layers<T>(present: Option<(T, bool)>) -> (Option<T>, Option<T>) {
     match present {
         Some((tile, false)) => (Some(tile), None),
         Some((tile, true)) => (None, Some(tile)),
@@ -757,21 +758,14 @@ impl Workspace {
                 .map(|(tile, params)| (tile, TileParams { clip, ..params })),
         );
         // A present at rest lies in front of all there is in the window,
-        // whatever it covers there; one in the air or opening is
-        // over an open panel too, just under the sleigh.
+        // whatever it covers there, and one that floats is there all the way;
+        // one that falls to an edge is over an open panel too, just under the
+        // sleigh.
         let (ground, present) = self.present_seen(now, &tiles);
         let present: Vec<santa::present::Look> = (present.into_iter())
             .filter_map(|look| self.present_on_the_drift(Some(look)))
             .collect();
-        let (mut resting, mut over) = (Vec::new(), Vec::new());
-        for look in &present {
-            // (Its shadow, if it floats, just under it.)
-            for tile in [self.present_shadow(look), self.present_tile(Some(*look))] {
-                let (at_rest, above) = present_layers(tile);
-                resting.extend(at_rest);
-                over.extend(above);
-            }
-        }
+        let [resting, over] = self.present_tiles(&present);
         // The elf peeks out from behind the windows, with the snow; a bird
         // sits in front of them, with what has settled.
         let perched = self.perch_seen(now, &tiles, &present);
@@ -787,18 +781,21 @@ impl Workspace {
         let mut resting = resting.into_iter();
         let first = resting.next();
         let (snow, flake_cuts) = self.snow_behind(&tiles);
+        let behind = (elf.into_iter().chain(snow))
+            .chain(self.strung_lights(now, &tiles, &mut sooner))
+            .collect();
+        // (What is open over a session's window is over them, and over a gift.)
+        let [tiles, opened] = self.opened_apart(cuts.of(tiles), &present);
         let tiles = frame_layers(
-            elf.into_iter()
-                .chain(snow)
-                .chain(self.strung_lights(now, &tiles, &mut sooner))
-                .collect(),
-            cuts.of(tiles),
+            behind,
+            tiles,
             settled.into_iter().chain(bird).collect(),
             first,
             // (A present opened is under an open panel, as one at rest
             // is: it carries on there, and goes at its time.)
             resting
                 .chain(self.unwrapping_tiles())
+                .chain(opened)
                 .chain(self.launcher_tiles().into_iter().flatten())
                 .chain(self.changes_tiles())
                 .chain(self.shelf_tiles())

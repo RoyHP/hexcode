@@ -5,7 +5,7 @@
 //!
 //! Where a present can lie is worked out from the tiles of the frame
 //! itself (`Found`): on the top edge of a window or at the bottom, in front
-//! of nearly all there is, and never over a few things (see
+//! of nearly all there is, and not over a few things as it is let go (see
 //! `santa::present::Ground`). That is work, and only a frame with a present
 //! to place does it. What is written in the sessions, which one that floats
 //! keeps clear of where it can, is looked at only when one leaves the sleigh
@@ -74,7 +74,7 @@ struct Stands {
 
 /// Since when each present drawn has been where it is, given how that was
 /// at the frame before: from now for one that has just come to rest, come
-/// into sight or been moved aside. (Not for one that goes up a little with
+/// into sight or made way for another in a smaller window. (Not for one that goes up a little with
 /// the snow it lies on, which it does a pixel at a time.)
 fn standing(before: &[Stands], looks: &[santa::present::Look], now: Instant) -> Vec<Stands> {
     let at_rest = looks.iter().filter(|look| !look.over);
@@ -100,8 +100,8 @@ const SETTLES: Duration = Duration::from_millis(400);
 
 /// The line being typed at in a session, by where its cursor is: the row
 /// that has been in for a while. A program that prints has it here and
-/// there from one frame to the next, and a present is not to jump aside for
-/// each of those.
+/// there from one frame to the next, and a present that is let go is to keep
+/// off the line it will be in, not one of those.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Line {
     session: SessionId,
@@ -211,7 +211,8 @@ enum Stood<'a> {
     Window,
     /// What is open over a session's window, to be read or typed in there
     /// and then: the bar to find something with, what a dictation has
-    /// heard, what holds typing back. A present is never over it.
+    /// heard, what holds typing back. A present does not come to rest there,
+    /// and it is drawn over one that lies where it opens.
     Open,
     /// Anything else, which is read or clicked: a preview, a button, a tag.
     Other,
@@ -221,7 +222,8 @@ enum Stood<'a> {
 /// corner that visitors keep clear of, by its middle and reach (a close
 /// button used to appear there when the pointer came near; it is gone, and
 /// its room is kept: nothing in the window has moved for its going), and
-/// the part of what is written in it that a present is never over (see
+/// the part of what is written in it that a present does not come to rest
+/// over (see
 /// `Workspace::attended`).
 struct WindowUp {
     session: SessionId,
@@ -348,9 +350,10 @@ impl Found {
     }
 
     /// As a present finds it, whose windows have an empty border so wide:
-    /// it is never over the window's own buttons, over what is open over a
+    /// it is never over the window's own buttons, and does not come to rest over
+    /// what is open over a
     /// session's window or over what is attended to in one (the line being
-    /// typed at, a question), both of which are only there for a while; and
+    /// typed at, a question) as it is let go; and
     /// it may lie over all else, the title bar and what is written in the
     /// windows among it.
     fn for_presents(self, border: f32) -> santa::present::Ground {
@@ -508,7 +511,7 @@ impl Workspace {
     /// in it.
     fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
         self.gift.surveys.set(self.gift.surveys.get() + 1);
-        // (And clear of the snowman's corner.)
+        // (And the snowman's corner, which one comes down clear of.)
         self.found(tiles)
             .for_presents(self.layout.grid.pad as f32 + SPARE * self.scale)
             .clear_of(self.snowman_block())
@@ -520,7 +523,7 @@ impl Workspace {
     }
 
     /// The part of what is written in a session's window that is up which a
-    /// present is never over: while Claude is asking a question there, all
+    /// present does not come to rest over, nor a gift: while Claude is asking a question there, all
     /// of it (the question may be anywhere in it); otherwise the line being
     /// typed at, all across, if that is in sight.
     fn attended(&self, slot: &Slot, window: &TileParams) -> Option<santa::present::Block> {
@@ -557,8 +560,8 @@ impl Workspace {
             from: from.into(),
             to: to.into(),
         });
-        let mut ground = (self.gift.ground).clear_of(self.perches.sits(now, self.scale));
-        ground.taken.extend(gifts);
+        let sits = self.perches.sits(now, self.scale);
+        let mut ground = (self.gift.ground).clear_of(sits.into_iter().chain(gifts));
         let up = [self.active, self.second.filter(|_| self.split)];
         for slot in up.into_iter().flatten().filter_map(|id| self.slot(id)) {
             let Some(pose) = self.shown_pose(slot) else {
@@ -589,6 +592,54 @@ impl Workspace {
         }
     }
 
+    /// The tiles of what the app itself opens over a session's window, to be
+    /// read, typed in or clicked there and then: the bar to find something
+    /// with, what a dictation has heard, where a link goes, and what holds
+    /// typing back. They are over any present or gift that lies there, as an
+    /// open panel is.
+    fn open_over_windows(&self) -> Vec<&TileGpu> {
+        let own = [self.find_params(), self.dictation_params()];
+        let own = own.into_iter().flatten().map(|(tile, _)| tile);
+        let note = self.link_note_params().map(|(note, _)| &note.tile);
+        let guards = self.slots.iter().flat_map(|slot| {
+            let words = slot.guard_note.as_ref().map(|note| &note.tile);
+            [Some(&slot.guard_face), Some(&slot.guard_button), words]
+        });
+        own.chain(note).chain(guards.flatten()).collect()
+    }
+
+    /// Whether something of that is at a point that takes what is clicked
+    /// there.
+    pub(super) fn opened_at(&self, point: Vec2) -> bool {
+        let own = [self.find_params(), self.dictation_params()];
+        let guard = |slot: &Slot| {
+            let pose = self.shown_pose(slot)?;
+            Some(self.guard_pane_params(slot, pose)?.face)
+        };
+        let up = [self.active, self.second.filter(|_| self.split)];
+        let guards = (up.into_iter().flatten()).filter_map(|id| guard(self.slot(id)?));
+        (own.into_iter().flatten().map(|(_, params)| params))
+            .chain(guards)
+            .any(|params| on_tile(point, &params))
+    }
+
+    /// The window's tiles, with those of what is open over a session's window
+    /// taken out, to be drawn over the presents and the gifts: the rest, and
+    /// those. While there is nothing for them to be over, all are left.
+    pub(super) fn opened_apart<'a>(
+        &self,
+        tiles: Vec<(&'a TileGpu, TileParams)>,
+        presents: &[santa::present::Look],
+    ) -> [Vec<(&'a TileGpu, TileParams)>; 2] {
+        if presents.is_empty() && self.unwrapping_tiles().is_empty() {
+            return [tiles, Vec::new()];
+        }
+        let open = self.open_over_windows();
+        let (over, rest) = (tiles.into_iter())
+            .partition(|(tile, _)| open.iter().any(|open| std::ptr::eq(*tile, *open)));
+        [rest, over]
+    }
+
     /// The window, given the tiles this frame draws in it. This is where
     /// each tile is told for what it is: a session's title or its window,
     /// the tag under the focused window, something open over a window, or
@@ -606,14 +657,8 @@ impl Workspace {
             }
         };
         let under = self.tags[PROMPTS_TAG].as_ref();
-        let open = [self.find_params(), self.dictation_params()].map(|open| Some(open?.0));
-        let is_open = |tile: &TileGpu| {
-            let guard = |slot: &Slot| {
-                std::ptr::eq(tile, &slot.guard_face) || std::ptr::eq(tile, &slot.guard_button)
-            };
-            let own = open.iter().flatten();
-            own.into_iter().any(|open| std::ptr::eq(tile, *open)) || self.slots.iter().any(guard)
-        };
+        let open = self.open_over_windows();
+        let is_open = |tile: &TileGpu| open.iter().any(|open| std::ptr::eq(tile, *open));
         let is_window = |tile: &TileGpu| {
             let mut slots = self.slots.iter();
             slots.any(|slot| std::ptr::eq(tile, &slot.pane_tile))
@@ -796,11 +841,33 @@ impl Workspace {
         let (_, tile, ..) = shadows.find(|(of, ..)| *of == look.of)?;
         let opacity = shadow.opacity * look.opacity;
         let shadow = santa::present::Shadow { opacity, ..shadow };
-        Some(((tile, shadow_params(&shadow, look.pixel)), look.over))
+        Some((
+            (tile, shadow_params(&shadow, look.pixel)),
+            look.over_panels(),
+        ))
+    }
+
+    /// The presents' tiles as a frame draws them, from the back to the front,
+    /// each with its shadow, if it has one, just under it: those that are
+    /// under an open panel, and those that are over it (see
+    /// `render::present_layers`).
+    pub(super) fn present_tiles(
+        &self,
+        looks: &[santa::present::Look],
+    ) -> [Vec<(&TileGpu, TileParams)>; 2] {
+        let mut tiles = [Vec::new(), Vec::new()];
+        for look in looks {
+            for tile in [self.present_shadow(look), self.present_tile(Some(*look))] {
+                let (under, over) = render::present_layers(tile);
+                tiles[0].extend(under);
+                tiles[1].extend(over);
+            }
+        }
+        tiles
     }
 
     /// A present's tile, if it is drawn this frame, and whether it is
-    /// drawn over everything, as the sleigh is (see `present_layers`).
+    /// drawn over an open panel too (see `Look::over_panels`).
     pub(super) fn present_tile(
         &self,
         look: Option<santa::present::Look>,
@@ -814,7 +881,7 @@ impl Workspace {
             opacity: look.opacity,
             ..TileParams::plain(center.extend(0.0), size)
         };
-        Some(((sprite, params), look.over))
+        Some(((sprite, params), look.over_panels()))
     }
 
     /// The frame has drawn the presents so, on the window as it found it.
@@ -833,7 +900,13 @@ impl Workspace {
     /// is there (the newest, where two are drawn there). One that has only
     /// just come to be there is not there for the pointer yet: it is on what
     /// is under it (see `ITS_OWN`).
+    ///
+    /// Nor is one there where the app has opened something over it: the bar to
+    /// find something with, say, which is drawn over it and takes the click.
     pub(super) fn present_under(&self, point: Vec2) -> Option<santa::present::Look> {
+        if self.opened_at(point) {
+            return None;
+        }
         let now = Instant::now();
         let its_own = |look: &santa::present::Look| {
             let mut stands = self.gift.stands.iter();
@@ -2440,7 +2513,10 @@ mod tests {
         let guard_on = t.w.options.config.billing_guard;
         let slot = t.w.slot_mut(id).unwrap();
         let leave = slot.leave(guard_on, Sent::Passing).unwrap();
-        let line = "https://example.com/a/page ".repeat(3) + "\n";
+        // (Two of them to a line, which the window has room for: a line that
+        // is broken in two has a row of next to nothing after it.)
+        let line = "https://example.com/a/page ".repeat(2) + "\n";
+        let row = slot.session.grid().cell_h as f32;
         slot.session.text(&line.repeat(40), leave);
         t.w.mouse_move(on.x, on.y);
         let began = Instant::now();
@@ -2448,9 +2524,12 @@ mod tests {
             assert!(began.elapsed() < Duration::from_secs(60), "no link there");
             thread::sleep(Duration::from_millis(5));
             t.frame();
-            // (It may lie between two of them.)
-            let aside = (began.elapsed().as_millis() % 40) as f32;
-            t.w.mouse_move(on.x + aside - 20.0, on.y);
+            // (It may lie between two of them; or in a row where what is
+            // typed and what comes back of it have run into each other, on a
+            // machine that is busy: every other time it is a row lower.)
+            let gone = began.elapsed().as_millis();
+            let (aside, down) = ((gone % 40) as f32, (gone / 40 % 2) as f32);
+            t.w.mouse_move(on.x + aside - 20.0, on.y + down * row);
         }
         let on = t.w.mouse;
         // He comes, and it is one all the while, and after.
@@ -2648,16 +2727,6 @@ mod tests {
         assert!(t.w.gift.look.is_empty());
         t.frame();
         assert!(t.w.describe_unwrapping().starts_with("opened: 1: "));
-        // Its shadow is there until its box falls away, and then is not.
-        let tiles = |t: &Wintry| {
-            let tiles = t.w.unwrapping_tiles();
-            (tiles.len(), tiles[0].1.opacity)
-        };
-        let (count, strong) = tiles(&t);
-        assert!(count == 2 && strong > 0.8, "{count} {strong}");
-        t.w.unwrapping_goes_by(Duration::from_millis(2300));
-        t.frame();
-        assert_eq!(t.w.unwrapping_tiles()[0].1.opacity, 0.0);
         // Under an open panel it is not to be clicked.
         t.emptied();
         t.present("rest:air:500,300:1");
@@ -2669,6 +2738,66 @@ mod tests {
             t.w.press_on_present(MouseButton::Left, Instant::now()),
             PresentPress::Passes
         );
+    }
+
+    #[test]
+    fn a_gift_out_of_one_that_floated_has_a_shadow_under_it_for_as_long_as_it_is_there() {
+        let Some(mut t) = Wintry::new() else { return };
+        // On an edge there is none, of the box or of the gift.
+        t.present("rest:bottom:1");
+        t.w.present_command("open").unwrap();
+        t.frame();
+        assert_eq!(t.w.unwrapping_tiles().len(), 1);
+        t.emptied();
+        // In mid-air it is there from the first, under the opening and the
+        // name, and is drawn first.
+        t.w.present_command("gift:teddy-bear").unwrap();
+        t.present("rest:air:400,300:1");
+        let look = t.w.gift.look[0];
+        let was = t.w.present_shadow(&look).unwrap().0.1;
+        t.w.present_command("open").unwrap();
+        t.frame();
+        let shadow = |t: &Wintry| {
+            let tiles = t.w.unwrapping_tiles();
+            assert!(tiles[0].1.size.y < 20.0, "{:?}", tiles[0].1);
+            tiles[0].1
+        };
+        let is = shadow(&t);
+        assert_eq!((is.center, is.size), (was.center, was.size));
+        assert_eq!(is.opacity, was.opacity);
+        let mut seen = 0;
+        for _ in 0..26 {
+            t.w.unwrapping_goes_by(Duration::from_millis(400));
+            t.frame();
+            let gone = t.w.gift.unwrapping_since();
+            if gone >= Duration::from_millis(11_500) {
+                break;
+            }
+            let is = shadow(&t);
+            assert!(is.opacity > 0.65, "{gone:?}: {}", is.opacity);
+            if gone < Duration::from_millis(2_200) {
+                continue;
+            }
+            let [gift, name] = t.w.gifts_rest()[0];
+            let top = is.center.y - is.size.y / 2.0;
+            assert!(top >= name.1.y && top >= gift.1.y, "{gone:?}");
+            assert_eq!(is.center.x, (gift.0.x + gift.1.x) / 2.0);
+            seen += 1;
+        }
+        assert!(seen > 15, "{seen}");
+        // It fades as the gift does, and nothing is left of either.
+        t.w.present_command("send").unwrap();
+        t.w.unwrapping_goes_by(Duration::ZERO);
+        let began = Instant::now();
+        let mut least = 1.0f32;
+        while !t.w.unwrapping_tiles().is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(60), "it stays");
+            least = least.min(t.w.unwrapping_tiles()[0].1.opacity);
+            thread::sleep(Duration::from_millis(4));
+            t.frame();
+        }
+        assert!(least < 0.6, "{least}");
+        assert_eq!(t.w.describe_unwrapping(), "opened: none");
     }
 
     #[test]
@@ -2815,7 +2944,7 @@ mod tests {
         let landing = t.w.about_to_land(Instant::now());
         for (from, to) in out {
             let (from, to) = (from.into(), to.into());
-            assert!(landing.taken.contains(&Block { from, to }));
+            assert!(landing.passing.contains(&Block { from, to }));
         }
     }
 
@@ -2874,12 +3003,349 @@ mod tests {
         let foot = look.bounds().to.1;
         assert!(shadow.center.y - shadow.size.y / 2.0 >= foot);
         assert!(shadow.center.y + shadow.size.y / 2.0 <= foot + 26.0);
-        // In the air it goes over an open panel, and its shadow with it.
-        t.w.present_command("fall:0.9:1:1:0.5:floats").unwrap();
+        // First its shadow, and then it, over that.
+        let is = |tile: &TileGpu, of: &TileGpu| std::ptr::eq(tile, of);
+        let ((shadow, _), _) = t.w.present_shadow(&look).unwrap();
+        let ((present, _), _) = t.w.present_tile(Some(look)).unwrap();
+        let [under, over] = t.w.present_tiles(&[look]);
+        assert_eq!((under.len(), over.len()), (2, 0));
+        assert!(is(under[0].0, shadow) && is(under[1].0, present));
+        // As it goes at the end of its time, its shadow goes with it.
+        assert!(t.w.present_shadow(&look).unwrap().0.1.opacity > 0.8);
+        let faint = Look {
+            opacity: 0.25,
+            ..look
+        };
+        assert!(t.w.present_shadow(&faint).unwrap().0.1.opacity <= 0.25);
+    }
+
+    #[test]
+    fn one_that_floats_is_under_an_open_panel_all_the_way() {
+        let Some(mut t) = Wintry::new() else { return };
+        // On its way down it is where it is when it has stopped, under a panel
+        // that is open and its shadow with it: it does not go behind the panel
+        // all at once.
+        for step in ["fall:0.3", "fall:0.9"] {
+            t.w.survey_for_present();
+            t.frame();
+            t.w.present_command(&format!("{step}:1:1:0.5:floats"))
+                .unwrap();
+            t.w.open_settings();
+            t.frame();
+            let look = t.w.gift.look[0];
+            assert!(look.over && look.floats());
+            let [under, over] = t.w.present_tiles(&[look]);
+            assert!(over.is_empty() && !under.is_empty(), "{step}");
+            t.w.apply_settings(crate::settings::Action::Close);
+        }
+        t.w.present_command("off").unwrap();
+        t.present("rest:air:500,300:1");
+        assert_eq!(t.w.present_tiles(&t.w.gift.look)[1].len(), 0);
+        // One that falls to an edge is over it until it has landed.
+        t.w.present_command("fall:0.5:1:1:0.5:lands").unwrap();
         t.frame();
         let look = t.w.gift.look[0];
-        assert!(look.over && look.floats());
-        assert!(t.w.present_shadow(&look).unwrap().1);
+        assert!(look.over && !look.floats());
+        assert_eq!(t.w.present_tiles(&[look])[1].len(), 1);
+    }
+
+    /// Claude asks something in that session, or has its answer.
+    fn asks(t: &mut Wintry, id: SessionId, asks: bool) {
+        let payload = if asks {
+            r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#
+        } else {
+            r#"{"hook_event_name":"PostToolUse","tool_name":"Bash"}"#
+        };
+        let event = crate::hooks::HookEvent::from_payload(id, payload.as_bytes()).unwrap();
+        t.w.apply_hook(&event);
+        assert_eq!(t.w.slot(id).unwrap().tracker.asking(), asks);
+        t.frame();
+    }
+
+    #[test]
+    fn a_question_that_comes_under_one_does_not_move_it_and_can_be_answered_or_uncovered() {
+        let Some(mut t) = Wintry::new() else { return };
+        let id = t.w.active.unwrap();
+        // One floats over the middle of the window, one lies on its edge and
+        // one at the bottom. They go up and down and stir, and are where they
+        // are.
+        t.present("rest:air:500,300:1");
+        t.w.present_command("add:1:2").unwrap();
+        t.w.present_command("add:bottom:4").unwrap();
+        t.w.gift.present.calm();
+        t.frame();
+        let there = |t: &Wintry| -> Vec<(u64, f32, f32)> {
+            let looks = t.w.gift.look.iter();
+            looks
+                .map(|look| {
+                    let down = look.shadow.map_or(look.y, |shadow| shadow.at.1);
+                    (look.of, look.x, down)
+                })
+                .collect()
+        };
+        let was = there(&t);
+        assert_eq!(was.len(), 3);
+        // Claude asks something, all over the window; the find bar opens; the
+        // line typed at is wherever one of them is.
+        asks(&mut t, id, true);
+        let all = t.w.gift.ground.passing.clone();
+        let float = all_of(&t)[0];
+        assert!(all.iter().any(|asked| meet(asked, &float)));
+        assert_eq!(there(&t), was);
+        // The keyboard is the session's: what is typed goes there, with the
+        // presents lying over the question.
+        let key = KeyInput {
+            key: Key::Digit1,
+            mods: Mods::empty(),
+            action: KeyAction::Press,
+            text: Some("1".into()),
+            unshifted: Some('1'),
+            consumed_mods: Mods::empty(),
+        };
+        t.w.key(&key);
+        t.w.key(&KeyInput {
+            action: KeyAction::Release,
+            ..key.clone()
+        });
+        let began = Instant::now();
+        while t.w.slot(id).unwrap().session.text_cell("1").is_none() {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "it was not typed"
+            );
+            thread::sleep(Duration::from_millis(5));
+            t.frame();
+        }
+        assert_eq!(there(&t), was);
+        // One click takes one off what is under it.
+        t.stood(ITS_OWN);
+        let middle = (Vec2::from(float.from) + Vec2::from(float.to)) / 2.0;
+        t.w.mouse_move(middle.x, middle.y);
+        t.click();
+        t.frame();
+        assert_eq!(there(&t), was[1..]);
+        asks(&mut t, id, false);
+        assert_eq!(there(&t), was[1..]);
+        // One let go while there is a question keeps off it, as ever.
+        t.w.present_command("off").unwrap();
+        t.emptied();
+        asks(&mut t, id, true);
+        t.w.survey_for_present();
+        t.frame();
+        let landing = t.w.about_to_land(Instant::now());
+        let question = t.w.gift.ground.passing[0];
+        assert!(landing.passing.contains(&question));
+        t.w.present_command("fall:1:1:1:0.5:floats").unwrap();
+        t.frame();
+        assert!(!meet(&question, &all_of(&t)[0]), "{:?}", all_of(&t));
+    }
+
+    #[test]
+    fn what_the_app_opens_over_one_is_over_it_and_takes_the_click() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+        t.resize();
+        t.frame();
+        // The bar to find something with, opened where one floats.
+        t.w.find_open();
+        t.frame();
+        let (_, bar) = t.w.find_params().unwrap();
+        let middle = bar.center.truncate();
+        t.w.find_close();
+        t.frame();
+        t.present(&format!("rest:air:{},{}:1", middle.x, middle.y + 20.0));
+        t.stood(ITS_OWN);
+        let was = t.w.gift.look[0];
+        t.w.mouse_move(middle.x, middle.y);
+        assert!(t.w.over_present());
+        t.w.find_open();
+        t.w.gift.present.calm();
+        t.frame();
+        // It is where it was, and the bar is over it: drawn after it, and the
+        // pointer is on the bar.
+        let look = t.w.gift.look[0];
+        assert_eq!(look.x, was.x);
+        let (_, bar) = t.w.find_params().unwrap();
+        assert!(on_tile(middle, &bar));
+        // (With none there, it is where it always was among the tiles.)
+        for (presents, over) in [(vec![look], 1), (Vec::new(), 0)] {
+            let tiles = vec![t.w.find_params().unwrap()];
+            let [window, opened] = t.w.opened_apart(tiles, &presents);
+            assert_eq!((window.len(), opened.len()), (1 - over, over));
+        }
+        t.w.mouse_move(middle.x, middle.y);
+        assert!(!t.w.over_present());
+        assert!(matches!(t.w.hover, Hover::Find(_)), "{:?}", t.w.hover);
+        t.click();
+        assert!(t.w.gift.present.lies() && !t.w.gift.look.is_empty());
+        assert_eq!(t.w.describe_unwrapping(), "opened: none");
+        // Beside the bar it is its own still.
+        let bounds = t.w.gift.look[0].bounds();
+        let beside = Vec2::new(middle.x, bounds.to.1 - 2.0);
+        assert!(!on_tile(beside, &bar));
+        t.w.mouse_move(beside.x, beside.y);
+        assert!(t.w.over_present());
+        // A gift that is out is under it as well, and takes no click there.
+        t.click();
+        t.w.unwrapping_goes_by(Duration::from_millis(3100));
+        t.frame();
+        let [gift, _] = t.w.gifts_rest()[0];
+        let shared = (gift.0.max(bar.center.truncate() - bar.size / 2.0), gift.1);
+        let point = shared.0 + Vec2::splat(2.0);
+        if on_tile(point, &bar) && point.cmplt(gift.1).all() {
+            t.w.mouse_move(point.x, point.y);
+            assert!(!t.w.over_gift());
+        }
+    }
+
+    #[test]
+    fn one_let_go_keeps_off_a_bird_that_sits_there_and_off_the_snowman() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+        t.resize();
+        t.frame();
+        t.w.snowman_command("finished").unwrap();
+        t.w.survey_for_perch();
+        t.frame();
+        t.w.perch_command("robin:3").unwrap();
+        t.frame();
+        t.w.perch_command("at:0.5").unwrap();
+        t.w.survey_for_present();
+        t.frame();
+        let now = Instant::now();
+        let bird = t.w.perches.sits(now, t.w.scale);
+        assert_eq!(bird.len(), 1, "it sits");
+        let snowman = t.w.snowman_block().expect("he stands");
+        let landing = t.w.about_to_land(now);
+        for there in [bird[0], snowman] {
+            assert!(landing.passing.contains(&there), "{there:?}");
+        }
+        // It does not come to rest there, floating or not; nor is one that is
+        // there already in their way.
+        for home in [
+            landing.air((snowman.from.0 + 20.0, 700.0), 0, 2).unwrap(),
+            Home::Floor,
+        ] {
+            assert!(landing.place(home, 1.0, 0, 2).is_some());
+        }
+        let leaving = |x: f32, floats: bool| Leaving {
+            design: 0,
+            from: (x, 640.0),
+            sleigh: 3,
+            at: now,
+            sure: true,
+            aim: Aim {
+                floats,
+                ..Aim::LANDS
+            },
+        };
+        for x in (0..1300).step_by(50) {
+            for floats in [true, false] {
+                let (home, share) = landing.landing(&leaving(x as f32, floats), 2).unwrap();
+                let mut present = Present::default();
+                present.rest(now, WALL, 0, home, share);
+                let look = present.look(now, WALL, &landing, Some(2), 1.0).unwrap();
+                for there in [bird[0], snowman] {
+                    let least = Block {
+                        from: (there.from.0, there.from.1 + 3.0),
+                        to: (there.to.0, there.to.1 - 3.0),
+                    };
+                    assert!(!meet(&least, &look.bounds()), "{x} {floats}: {look:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_words_of_both_windows_are_looked_at_and_just_where_they_are_drawn() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+        t.resize();
+        let first = t.w.active.unwrap();
+        writes(&mut t, "in the first window\n");
+        let second = another(&mut t);
+        writes(&mut t, "and in the second one\n");
+        t.w.activate(first);
+        t.w.toggle_split();
+        // (The second grows out of its preview: once it has.)
+        let began = Instant::now();
+        let up = |t: &Wintry, id: SessionId| t.w.shown_pose(t.w.slot(id).unwrap()).is_some();
+        while !(up(&t, first) && up(&t, second)) {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "they do not come up"
+            );
+            thread::sleep(Duration::from_millis(5));
+            t.frame();
+        }
+        t.w.survey_for_present();
+        t.frame();
+        let landing = t.w.about_to_land(Instant::now());
+        assert_eq!(landing.written.len(), 2);
+        for id in [first, second] {
+            let slot = t.w.slot(id).unwrap();
+            let pose = t.w.shown_pose(slot).unwrap();
+            let window = block(&t.w.tile_params(slot, pose, true));
+            let inside = |words: &&Block| meet(words, &window);
+            assert!(landing.words.iter().any(|words| inside(&words)), "{id}");
+        }
+        // Where the first rows are kept clear for a line above the terminal,
+        // the words are so much lower.
+        let slot = t.w.slot_mut(first).unwrap();
+        let grid = slot.session.grid();
+        let corner = Vec2::new(100.0, 50.0);
+        let high = |slot: &Slot| -> f32 {
+            let words = words_in(slot, corner).map(|words| words.from.1);
+            words.fold(f32::MAX, f32::min)
+        };
+        let was = high(slot);
+        slot.session.resize(grid.with_clear_rows(2));
+        assert_eq!(slot.session.grid().top, 2 * grid.cell_h);
+        let is = high(slot);
+        assert_eq!(is, was + 2.0 * grid.cell_h as f32);
+    }
+
+    #[test]
+    fn made_smaller_and_larger_again_the_window_has_its_presents_where_they_were() {
+        let Some(mut t) = Wintry::new() else { return };
+        let sized = |t: &mut Wintry, size: (u32, u32)| {
+            t.w.set_viewport(size, 2.0, 56.0).unwrap();
+            t.resize();
+            for slot in &mut t.w.slots {
+                slot.snap();
+            }
+            t.frame();
+            t.frame();
+        };
+        sized(&mut t, (2600, 1600));
+        t.present("rest:air:900,400:1");
+        t.w.present_command("add:air:980,400:2").unwrap();
+        t.w.present_command("add:air:900,480:3").unwrap();
+        t.w.present_command("add:1:4").unwrap();
+        t.w.present_command("add:1:5").unwrap();
+        t.w.gift.present.calm();
+        t.frame();
+        let there = |t: &Wintry| -> Vec<(u64, f32, f32)> {
+            let looks = t.w.gift.look.iter();
+            looks
+                .map(|look| (look.of, look.x, look.shadow.map_or(look.y, |one| one.at.1)))
+                .collect()
+        };
+        let was = there(&t);
+        assert_eq!(was.len(), 5);
+        for size in [(1280, 840), (1900, 1100), (1280, 840)] {
+            sized(&mut t, size);
+            let all = all_of(&t);
+            for (index, one) in all.iter().enumerate() {
+                assert!(one.from.0 >= 0.0 && one.to.0 <= size.0 as f32, "{one:?}");
+                assert!(
+                    !all[..index].iter().any(|other| meet(one, other)),
+                    "{all:?}"
+                );
+            }
+        }
+        sized(&mut t, (2600, 1600));
+        assert_eq!(there(&t), was);
     }
 
     #[test]

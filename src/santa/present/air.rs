@@ -8,16 +8,16 @@
 //! and it stays whatever becomes of the sessions. It keeps a little room
 //! about it (`Berth`), for its hovering, its glow and its shadow.
 //!
-//! It goes ahead of the sleigh, to an empty place if there is any
-//! (`Ground::in_the_air`): of those the nearest to where the flight's seed
-//! has it aim. What is empty is told by the words in the sessions' windows
+//! It goes to an empty place if there is one (`Ground::in_the_air`): ahead of
+//! the sleigh, of those the nearest to where the flight's seed has it aim, or a
+//! little behind, where the sleigh leaves it behind. What is empty is told by the words in the sessions' windows
 //! (`Ground::words`), which are looked at once, as it leaves the sleigh,
-//! and by whatever else is drawn. Only where there is no empty place ahead
-//! does it cover something, as little as it can near there. Once it has
-//! stopped it stays, whatever comes to be written under it. Only where one
-//! of the things comes to be that a present is never over (see `Ground`)
-//! does it move aside, to the nearest place that is clear, for as long as
-//! that is there.
+//! and by whatever else is drawn. Only where there is no such place
+//! does it cover something, ahead, as little as it can near there. Once it has
+//! its place it stays there, whatever comes to be under it: on its way down as
+//! well as when it has stopped. Only where the window becomes too small for
+//! its place does it make way, for as long as the window is (see `Aside` in
+//! `present`).
 //!
 //! It hovers by whole pixels of the screen, half a pixel of its own at a
 //! time, and asks for a frame only when it moves: where the snow falls, for
@@ -43,8 +43,14 @@ const BELOW: f32 = 10.0;
 /// these.
 const ON: (f32, f32) = (20.0, 80.0);
 const DOWN: (f32, f32) = (-0.06, 0.34);
-/// How far apart the places are that are looked at, in its pixels.
+/// How far behind where it left an empty place may be that it goes to rather
+/// than cover something, in its pixels: as far as it can be left behind by the
+/// sleigh without looking as if it were thrown back.
+const BEHIND: f32 = 150.0;
+/// How far apart the places are that are looked at, in its pixels, and how many
+/// of them there are from one end of the window to the other at the most.
 const STEP: f32 = 4.0;
+const LOOKED_AT: f32 = 120.0;
 /// What a place costs, that the best may be taken: for being so far from
 /// where it aims, as a share of the window's width and height together; for
 /// covering anything, so much and so much more for each of its own size of
@@ -68,6 +74,11 @@ const TAKES: (f32, f32) = (2.6, 5.0);
 /// as the sleigh does. One that goes far takes longer for it, up to so long.
 const GOES_ON: f32 = 190.0;
 const LONGEST: f32 = 6.5;
+/// One that stops behind where it left goes on with the sleigh a little first,
+/// so far, in its pixels; and then comes back so fast at the most, in points a
+/// second, if that takes no longer than any may.
+const CARRIED: f32 = 14.0;
+const COMES_BACK: f32 = 60.0;
 /// How far it sways to either side, in its pixels, and how long each sway
 /// takes, there and back, in seconds, or a little less.
 const SWAYS: f32 = 6.0;
@@ -94,7 +105,7 @@ const DARK: f32 = 0.6;
 const LIGHT: f32 = 0.32;
 /// How far above its lowest a present has no shadow yet, in its pixels, as
 /// it comes down.
-const NO_SHADOW: f32 = 22.0;
+pub const NO_SHADOW: f32 = 22.0;
 
 /// What a flight's seed says of where its present goes: whether it floats or
 /// lands on an edge, and where it aims if it floats (each from 0 to 1).
@@ -224,13 +235,6 @@ fn told(from: f32, to: f32, share: u16) -> f32 {
 }
 
 impl Ground {
-    /// Where one that floats may not have its foot, for what it is never
-    /// over.
-    fn shut_in_the_air(&self, berth: &Berth) -> Vec<Block> {
-        let never = self.taken.iter().chain(&self.passing);
-        never.map(|block| berth.shut(block)).collect()
-    }
-
     /// What is kept of one that hovers with the middle of its foot there.
     pub fn air(&self, at: (f32, f32), design: usize, pixel: u32) -> Option<Home> {
         let within = Berth::of(design, pixel).within(self.view)?;
@@ -239,9 +243,9 @@ impl Ground {
     }
 
     /// Where one that is kept so hovers now: the middle of its foot at its
-    /// lowest. That is where it stopped, or while something is there that it
-    /// is never over, the nearest place that is clear of all of that;
-    /// nowhere, if there is none.
+    /// lowest. That is where it stopped, or if the window has become too small
+    /// for that, the nearest place clear of the window's own buttons and of the
+    /// other presents (`Ground::taken`); nowhere, if there is none.
     pub(super) fn hovers(
         &self,
         (across, down): (u16, u16),
@@ -254,15 +258,19 @@ impl Ground {
             told(within.from.0, within.to.0, across),
             told(within.from.1, within.to.1, down),
         );
-        nearest(&within, &self.shut_in_the_air(&berth), wanted)
+        let shut: Vec<Block> = self.taken.iter().map(|block| berth.shut(block)).collect();
+        nearest(&within, &shut, wanted)
     }
 
-    /// Where one stops that leaves the sleigh to float: ahead of where it
-    /// left, clear of what it is never over, and of all such places the
-    /// nearest to where it aims that covers nothing (and is not across the top
-    /// or the foot of a session's window); or if there is none, the one that covers
-    /// least near there. If there is none
-    /// ahead at all, one that is `sure` to come has the nearest behind.
+    /// Where one stops that leaves the sleigh to float. That is clear of what
+    /// it is never over, and of all such places the nearest to where it aims
+    /// that covers nothing (and is not across the top or the foot of a
+    /// session's window): ahead of where it left, or if there is none ahead, so
+    /// little behind that it is only left behind as the sleigh goes on
+    /// (`BEHIND`). If there is none there either, it is the place ahead that
+    /// covers least near where it aims. If there is no place ahead at all, one
+    /// that is `sure` to come has the one so little behind that covers least,
+    /// and if there is none there, the best there is however far behind.
     pub(super) fn in_the_air(&self, leaving: &Leaving, pixel: u32) -> Option<Home> {
         let berth = Berth::of(leaving.design, pixel);
         let within = berth.within(self.view)?;
@@ -270,49 +278,59 @@ impl Ground {
         if !(from.0.is_finite() && from.1.is_finite()) {
             return None;
         }
-        let ahead = Block {
-            from: (within.from.0.max(from.0.ceil()), within.from.1),
-            ..within
-        };
         let aims_at = (
             from.0 + between(ON, aim.on) * leaving.sleigh as f32,
             from.1 + between(DOWN, aim.down) * self.view.1,
         );
-        let shut = self.shut_in_the_air(&berth);
-        let behind = || {
-            let sure = leaving.sure.then_some(());
-            sure.and_then(|()| nearest(&within, &shut, aims_at))
+        let there = There::new(self, &berth);
+        let best = |least: f32, most: f32| {
+            let part = Block {
+                from: (within.from.0.max(least.ceil()), within.from.1),
+                to: (within.to.0.min(most.floor()), within.to.1),
+            };
+            self.emptiest(&berth, &part, &there, aims_at, pixel)
         };
-        let best = self
-            .emptiest(&berth, &ahead, &shut, aims_at, pixel)
-            .or_else(behind)?;
-        self.air(best, leaving.design, pixel)
+        let empty = |place: &(f32, (f32, f32))| place.0 < COST_OF_COVERING;
+        let ahead = best(from.0, f32::MAX);
+        let place = ahead.filter(empty).or_else(|| {
+            let behind = best(from.0 - BEHIND * pixel as f32, from.0);
+            let sure = || behind.or_else(|| best(f32::MIN, from.0));
+            (behind.filter(empty).or(ahead)).or_else(|| leaving.sure.then(sure).flatten())
+        });
+        let (_, at) = place?;
+        self.air(at, leaving.design, pixel)
     }
 
-    /// The best of the places about where one aims (see `in_the_air`): of
-    /// those a few pixels apart all over that part of the window, and of
-    /// those right beside, above and below each thing there is, so that no
-    /// empty one is missed, however narrow.
+    /// The best of the places in a part of the window about where one aims (see
+    /// `in_the_air`), with what it costs: of those a few pixels apart all over
+    /// that, and of those right beside, above and below each thing there is, so
+    /// that no empty one is missed, however narrow.
+    ///
+    /// However much is written, that is done in a few thousandths of a second:
+    /// it is done in the frame in which the present leaves the sleigh. (From
+    /// where it aims up and down, until nothing further off can be better; and
+    /// how much each place in a row covers is summed up going along it.)
     fn emptiest(
         &self,
         berth: &Berth,
         within: &Block,
-        shut: &[Block],
+        there: &There,
         aims_at: (f32, f32),
         pixel: u32,
-    ) -> Option<(f32, f32)> {
-        let step = STEP * pixel as f32;
-        let over: Vec<&Block> = self.lain_on.iter().chain(&self.words).collect();
+    ) -> Option<(f32, (f32, f32))> {
         // Every place from one end to the other that is looked at, `beside`
         // being those that something has beside it.
-        let places = |from: f32, to: f32, aims_at: f32, beside: Vec<f32>| -> Vec<f32> {
+        let places = |from: f32, to: f32, aims_at: f32, beside: &mut dyn Iterator<Item = f32>| {
             if from > to {
                 return Vec::new();
             }
+            let step = (STEP * pixel as f32).max((to - from) / LOOKED_AT);
             let middle = aims_at.round().clamp(from, to);
             let (back, on) = ((middle - from) / step, (to - middle) / step);
             let steps = -(back as i32)..=on as i32;
-            let mut all: Vec<f32> = steps.map(|nth| middle + nth as f32 * step).collect();
+            let mut all: Vec<f32> = steps
+                .map(|nth| (middle + nth as f32 * step).round())
+                .collect();
             all.extend(beside);
             all.extend([from, to]);
             all.retain(|at| (from..=to).contains(at));
@@ -320,30 +338,28 @@ impl Ground {
             all.dedup();
             all
         };
-        let clear = |block: &&Block| {
-            let block = berth.shut(block);
-            [block.from.1.floor(), block.to.1.ceil()]
-        };
-        let edges = shut
-            .iter()
-            .flat_map(|block| [block.from.1.floor(), block.to.1.ceil()]);
-        let down = over.iter().flat_map(clear).chain(edges).collect();
-        let room = (berth.above + berth.below) * 2.0 * berth.half;
+        let far = |off: f32| COST_OF_BEING_FAR * off / (self.view.0 + self.view.1);
+        let mut rows = places(
+            within.from.1,
+            within.to.1,
+            aims_at.1,
+            &mut there.down.iter().copied(),
+        );
+        rows.sort_by(|a, b| (a - aims_at.1).abs().total_cmp(&(b - aims_at.1).abs()));
+        let room = f64::from((berth.above + berth.below) * 2.0 * berth.half);
         let mut best: Option<(f32, (f32, f32))> = None;
-        for y in places(within.from.1, within.to.1, aims_at.1, down) {
+        for y in rows {
+            if best.is_some_and(|(least, _)| far((y - aims_at.1).abs()) >= least) {
+                break;
+            }
             // What is beside it that far down: what it is never over, by
-            // where its foot may not be; what it may lie over, and how high a
-            // part of that; and the windows whose top or foot it is across.
-            let shut: Vec<(f32, f32)> = (shut.iter())
+            // where its foot may not be; what it may lie over; and the windows
+            // whose top or foot it is across.
+            let shut: Vec<(f32, f32)> = (there.shut.iter())
                 .filter(|block| y > block.from.1 && y < block.to.1)
                 .map(|block| (block.from.0, block.to.0))
                 .collect();
-            let there: Vec<(f32, f32, f32)> = (over.iter())
-                .filter_map(|block| {
-                    let high = block.to.1.min(y + berth.below) - block.from.1.max(y - berth.above);
-                    (high > 0.0).then_some((block.from.0, block.to.0, high))
-                })
-                .collect();
+            let over = there.beside(y - berth.above, y + berth.below);
             // (A window's edge is its empty border away from what is written.)
             let across = |edge: f32| y - berth.above < edge && edge < y + berth.below;
             let edges: Vec<(f32, f32)> = (self.written.iter())
@@ -352,26 +368,22 @@ impl Ground {
                 })
                 .map(|window| (window.from.0 - berth.half, window.to.0 + berth.half))
                 .collect();
-            let beside = (shut.iter().chain(&edges).copied())
+            let mut beside = (shut.iter().chain(&edges).copied())
                 .chain(
-                    there
-                        .iter()
-                        .map(|(from, to, _)| (from - berth.half, to + berth.half)),
+                    over.iter()
+                        .map(|(block, _)| (block.0 - berth.half, block.1 + berth.half)),
                 )
                 .flat_map(|(from, to)| [from.floor(), to.ceil()]);
-            for x in places(within.from.0, within.to.0, aims_at.0, beside.collect()) {
+            let along = places(within.from.0, within.to.0, aims_at.0, &mut beside);
+            let ends = Covered::ends(&over);
+            let (mut left, mut right) = (Covered::new(&ends), Covered::new(&ends));
+            for x in along {
+                let covers = right.upto(x + berth.half) - left.upto(x - berth.half);
                 if shut.iter().any(|(from, to)| x > *from && x < *to) {
                     continue;
                 }
-                let covers: f32 = (there.iter())
-                    .map(|(from, to, high)| {
-                        let wide = to.min(x + berth.half) - from.max(x - berth.half);
-                        wide.max(0.0) * high
-                    })
-                    .sum::<f32>()
-                    / room;
-                let far = (x - aims_at.0).hypot(y - aims_at.1) / (self.view.0 + self.view.1);
-                let mut cost = COST_OF_BEING_FAR * far;
+                let covers = (covers / room) as f32;
+                let mut cost = far((x - aims_at.0).hypot(y - aims_at.1));
                 if covers > NOTHING {
                     cost += COST_OF_COVERING + COST_OF_ALL_OF_IT * covers;
                 }
@@ -383,14 +395,117 @@ impl Ground {
                 }
             }
         }
-        best.map(|(_, at)| at)
+        best
+    }
+}
+
+/// What there is in the window for one that looks for a place to hover.
+struct There {
+    /// Where its foot may not be, for what it is never over.
+    shut: Vec<Block>,
+    /// What it may lie over, from the top down, and how high the highest is.
+    over: Vec<Block>,
+    highest: f32,
+    /// How far down its foot is just above each of all those, and just below.
+    down: Vec<f32>,
+}
+
+impl There {
+    fn new(ground: &Ground, berth: &Berth) -> There {
+        let shut: Vec<Block> = ground.never().map(|block| berth.shut(block)).collect();
+        // Words with a gap between them that it does not fit in are one thing
+        // to it. (That is most of what is written: where there is much, a row
+        // is a few things and not a hundred.)
+        let mut over: Vec<Block> = Vec::with_capacity(ground.words.len() / 4);
+        for words in &ground.words {
+            match over.last_mut() {
+                Some(last)
+                    if last.from.1 == words.from.1
+                        && last.to.1 == words.to.1
+                        && (last.to.0..last.to.0 + 2.0 * berth.half).contains(&words.from.0) =>
+                {
+                    last.to.0 = words.to.0;
+                }
+                _ => over.push(*words),
+            }
+        }
+        over.extend(&ground.lain_on);
+        over.sort_by(|a, b| a.from.1.total_cmp(&b.from.1));
+        let highest = over.iter().map(|block| block.to.1 - block.from.1);
+        let highest = highest.fold(0.0, f32::max);
+        let clear = over.iter().map(|block| berth.shut(block));
+        let mut down: Vec<f32> = (clear.chain(shut.iter().copied()))
+            .flat_map(|block| [block.from.1.floor(), block.to.1.ceil()])
+            .collect();
+        down.sort_by(f32::total_cmp);
+        down.dedup();
+        There {
+            shut,
+            over,
+            highest,
+            down,
+        }
+    }
+
+    /// What it may lie over between two heights: from where to where across,
+    /// and how high a part of each is between them.
+    fn beside(&self, top: f32, bottom: f32) -> Vec<((f32, f32), f32)> {
+        let first = (self.over).partition_point(|block| block.from.1 <= top - self.highest);
+        let last = (self.over).partition_point(|block| block.from.1 < bottom);
+        (self.over.get(first..last).unwrap_or_default().iter())
+            .filter_map(|block| {
+                let high = block.to.1.min(bottom) - block.from.1.max(top);
+                (high > 0.0).then_some(((block.from.0, block.to.0), high))
+            })
+            .collect()
+    }
+}
+
+/// How much is covered of what there is beside one, from the left up to a
+/// place, which is asked for one place after another, each further on.
+struct Covered<'a> {
+    ends: &'a [(f32, f32)],
+    at: f64,
+    high: f64,
+    sum: f64,
+}
+
+impl<'a> Covered<'a> {
+    /// Where each thing begins and ends, from the left, and by how much what
+    /// there is grows higher there, or lower.
+    fn ends(over: &[((f32, f32), f32)]) -> Vec<(f32, f32)> {
+        let ends = (over.iter()).flat_map(|((from, to), high)| [(*from, *high), (*to, -high)]);
+        let mut ends: Vec<(f32, f32)> = ends.collect();
+        ends.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ends
+    }
+
+    fn new(ends: &'a [(f32, f32)]) -> Covered<'a> {
+        Covered {
+            ends,
+            at: 0.0,
+            high: 0.0,
+            sum: 0.0,
+        }
+    }
+
+    fn upto(&mut self, x: f32) -> f64 {
+        while let Some(((end, more), rest)) = self.ends.split_first()
+            && *end <= x
+        {
+            self.sum += self.high * (f64::from(*end) - self.at);
+            (self.at, self.high) = (f64::from(*end), self.high + f64::from(*more));
+            self.ends = rest;
+        }
+        self.sum + self.high * (f64::from(x) - self.at)
     }
 }
 
 /// The way of one that floats: tossed up a little from the pile, or as high
 /// as it takes to come down to where it stops, and from there down, slowly,
 /// swaying to either side and slower and slower, until it stops. It goes on
-/// the sleigh's way as it left it, less and less. In physical pixels and
+/// the sleigh's way as it left it, less and less; or a little, and then slowly
+/// back, where it stops behind that. In physical pixels and
 /// seconds; its places are of the middle of its foot.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Drift {
@@ -417,7 +532,11 @@ impl Drift {
         let gravity = GRAVITY * scale;
         let up = (2.0 * (from.1 - top).max(0.0) / gravity).sqrt();
         let slowly = ((to.1 - top) / (SPEED * scale)).clamp(TAKES.0, TAKES.1);
-        let on = 2.0 * (to.0 - from.0).abs() / (GOES_ON * scale);
+        let on = if to.0 >= from.0 {
+            2.0 * (to.0 - from.0) / (GOES_ON * scale)
+        } else {
+            1.5 * (from.0 - to.0) / (COMES_BACK * scale)
+        };
         Drift {
             from,
             to,
@@ -447,8 +566,14 @@ impl Drift {
         }
         let part = after / self.takes();
         let grown = self.small + (1.0 - self.small) * (part / GROWN).min(1.0);
-        let on = 1.0 - (1.0 - part).powi(2);
-        let x = self.from.0 + (self.to.0 - self.from.0) * on;
+        let far = self.to.0 - self.from.0;
+        let x = if far >= 0.0 {
+            self.from.0 + far * (1.0 - (1.0 - part).powi(2))
+        } else {
+            // (The most of what it is carried is at a third of its way.)
+            let carried = CARRIED * self.pixel * 6.75 * part * (1.0 - part).powi(2);
+            self.from.0 + carried + far * part * part * (3.0 - 2.0 * part)
+        };
         if after < self.up {
             let left = self.up - after;
             return On {

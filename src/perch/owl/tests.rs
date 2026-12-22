@@ -706,7 +706,7 @@ fn it_does_not_come_while_a_bird_is_here_and_a_bird_that_comes_keeps_clear_of_it
             }
         }
         let ground = around.ground.clear_of(perching.sits(sitting, PIXEL));
-        assert!(ground.taken.contains(&room[0]));
+        assert!(ground.passing.contains(&room[0]));
     }
 }
 
