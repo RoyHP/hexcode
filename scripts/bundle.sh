@@ -105,8 +105,10 @@ else
     exit 1
 fi
 cp packaging/icon.icns "$app/Contents/Resources/icon.icns"
-# The licence of what is in the app that others made (the terminal themes).
+# The licences of what is in the app that others made: the terminal themes,
+# and the packages it is built from (made by scripts/packages.py).
 cp THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+cp THIRD-PARTY-PACKAGES.md "$app/Contents/Resources/THIRD-PARTY-PACKAGES.md"
 sed -e "s/@APP_NAME@/$APP_NAME/g" \
     -e "s/@BUNDLE_ID@/$BUNDLE_ID/g" \
     -e "s/@VERSION@/$version/g" \

@@ -342,6 +342,10 @@ That is the [Apache License 2.0 with the Commons Clause](LICENSE). The
 source is available, but because of that one restriction it is not "open
 source" in the official sense. Copyright 2026 HexTech Systems LLC.
 
+What others made that is in the app, and under which licences, is in
+[THIRD-PARTY-PACKAGES.md](THIRD-PARTY-PACKAGES.md) and, for the terminal
+themes, [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 HexCode is an independent project. It is not affiliated with Anthropic or
 with the Ghostty project; Claude and Claude Code are trademarks of
 Anthropic.

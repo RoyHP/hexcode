@@ -18,7 +18,9 @@ The Rust it is built with is named in `rust-toolchain.toml`, and rustup
 fetches it: the same here as where a release is made, so that nothing changes
 under a release by itself. To take a newer one, change it there and
 `rust-version` in `Cargo.toml` with it (which is what `cargo update` goes by:
-it passes over what needs a newer Rust than that).
+it passes over what needs a newer Rust than that). After a `cargo update` run
+`scripts/packages.py`: it writes `THIRD-PARTY-PACKAGES.md`, which goes with the
+app and has the licence of every package in it.
 
 `hexcode --help` lists the options. A development build keeps its settings
 apart from the installed app's (see [Configuration](guide.md#configuration)).

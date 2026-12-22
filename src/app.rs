@@ -658,13 +658,13 @@ impl State {
                 self.window.request_redraw();
                 return Ok(());
             }
-            // No surface was to be had (Metal gave none: it is not asked
-            // to wait for one, so this comes at once, and may come for as
-            // long as what keeps the layer from giving one lasts). The
-            // frame is tried again after a wait, longer each time in a row
-            // (see `popout::retry_frame`), not at once: a refusal that
-            // comes at once would have the main thread spin, and one that
-            // waited would hold up the app.
+            // No surface was to be had: Metal gave none. (It is not to be
+            // expected: wgpu has the layer wait for one with no end to it.
+            // If it does come, it may for as long as what keeps the layer
+            // from giving one lasts.) The frame is tried again after a
+            // wait, longer each time in a row (see `popout::retry_frame`),
+            // not at once: a refusal that comes at once would have the main
+            // thread spin, and one that waited would hold up the app.
             T::Timeout => {
                 try_again(&mut self.deadline, &mut self.retry);
                 return Ok(());
@@ -814,10 +814,11 @@ impl State {
         };
         // Its first picture is drawn here and now if it can be, and then
         // it is shown, which brings it forward with the keyboard. A
-        // window that is not shown yet may be refused a picture (it
-        // counts as covered): it is asked for one again the moment it is
-        // shown, below, and whenever it is said to have come into sight
-        // (`Occluded(false)`). Nothing waits on this first one.
+        // window that has been seen may be refused a picture while it is
+        // covered (one that never was is given its first): it is asked for
+        // one again the moment it is shown, below, and whenever it is said
+        // to have come into sight (`Occluded(false)`). Nothing waits on this
+        // first one.
         if let Err(e) = pop.redraw(&mut self.workspace, win) {
             self.workspace.pop_in(session);
             return Err(e);
