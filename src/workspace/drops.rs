@@ -13,8 +13,10 @@
 //! machine's files are copied one after another on a thread of that
 //! machine's; what comes before that (the clipboard read, a picture made
 //! ready) is on a thread of the lot's own. So a clipboard that does not
-//! answer, or a picture that takes long, holds up what comes after it in
-//! its own session and nothing in any other.
+//! answer holds up what comes after it in its own session and nothing in
+//! any other; and so does a picture that takes long, but that one made over
+//! in another session may have to wait half a minute for it
+//! (`pictures::convert`).
 //!
 //! What becomes of a lot when something happens meanwhile is this:
 //!

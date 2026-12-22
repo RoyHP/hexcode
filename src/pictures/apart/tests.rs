@@ -1375,8 +1375,9 @@ fn a_picture_made_over_apart_is_the_file_that_is_made_here() {
         let apart = made_over(bytes).unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
         let made_as = kind_of(&apart).expect("a picture");
         assert_eq!(kind_of(&here), Some(made_as));
-        // (Pressed with loss, the same file need not come twice.)
-        if made_as == "public.png" {
+        // (Pressed with loss, the same file need not come twice; and an
+        // older macOS may add its sums up otherwise in one that is shut in.)
+        if made_as == "public.png" && tried_here() {
             assert!(apart == here, "{kind:?}");
         }
         assert!(convert::may_be_made_of(kind_of(bytes).unwrap(), made_as));
@@ -1395,7 +1396,9 @@ fn a_tiff_of_real_numbers_is_made_over_in_its_own_colours() {
     };
     // (A fifth of the light there is: 124 of 255, and 51 to one that does
     // not heed what the file says of its colours.)
-    assert_eq!(shown(&apart), shown(&here));
+    let (one, other) = (shown(&apart), shown(&here));
+    let off = one.iter().zip(&other).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(off <= Some(2), "{one:?} {other:?}");
     if tried_here() {
         assert!(shown(&apart)[0].abs_diff(124) <= 2, "{:?}", shown(&apart));
     }

@@ -10,7 +10,8 @@
 //! pasted at once and into however many sessions: each may take several
 //! gigabytes on the way. They go in the order they came, and one whose
 //! session has closed is given up, whether it is being made or waits for its
-//! turn.
+//! turn. One that takes very long holds up no more than itself: the next
+//! goes beside it after a while.
 //!
 //! What is here decides and checks: which picture of a file is taken, what
 //! is made of it, what is too large, and that what came back is what was
@@ -20,8 +21,8 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Condvar, Mutex, PoisonError},
-    time::Duration,
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 
 use super::{MAX_PIXELS, Refusal, apart, kind_of};
@@ -86,16 +87,18 @@ pub(super) fn may_be_made_of(kind: &str, made: &str) -> bool {
 }
 
 /// Those that wait for their turn to be made over, by their numbers in the
-/// order they came, and before them the one that is.
+/// order they came; and before them the one that is, with when it began, or
+/// two, if the first is slow.
 struct Turns {
-    waiting: Mutex<(u64, VecDeque<u64>)>,
+    line: Mutex<Line>,
     moved: Condvar,
+    /// After so long one is slow, and the next goes beside it.
+    slow: Duration,
 }
 
-static TURNS: Turns = Turns {
-    waiting: Mutex::new((0, VecDeque::new())),
-    moved: Condvar::new(),
-};
+type Line = VecDeque<(u64, Option<Instant>)>;
+
+static TURNS: Turns = Turns::new(Duration::from_secs(30));
 
 /// How often one that waits is asked after: whether it still is wanted.
 const LOOK_EVERY: Duration = Duration::from_millis(50);
@@ -104,22 +107,44 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 struct Turn<'a>(&'a Turns, u64);
 
 impl Turns {
-    /// Wait to be the only one. None, if what it is for is no longer
-    /// `wanted` before that.
+    const fn new(slow: Duration) -> Self {
+        Self {
+            line: Mutex::new(VecDeque::new()),
+            moved: Condvar::new(),
+            slow,
+        }
+    }
+
+    fn line(&self) -> MutexGuard<'_, Line> {
+        self.line.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wait to be the only one, or the one beside a slow one. None, if
+    /// what it is for is no longer `wanted` before that.
     fn wait(&self, wanted: &dyn Fn() -> bool) -> Option<Turn<'_>> {
-        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        waiting.0 += 1;
-        let number = waiting.0;
-        waiting.1.push_back(number);
-        drop(waiting);
+        let mut line = self.line();
+        // (The last there is keeps its place until it is let go: no two in
+        // the line have the same number.)
+        let number = line.back().map_or(0, |(number, _)| number + 1);
+        line.push_back((number, None));
+        drop(line);
         // (From here on its place is given up whatever happens.)
         let turn = Turn(self, number);
         while wanted() {
-            let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-            if waiting.1.front() == Some(&number) {
+            let mut line = self.line();
+            let slow = |(_, began): &(u64, Option<Instant>)| {
+                began.is_some_and(|began| began.elapsed() >= self.slow)
+            };
+            let may = match line.iter().position(|(one, _)| *one == number) {
+                Some(0) => true,
+                Some(1) => line.front().is_some_and(slow),
+                _ => false,
+            };
+            if let Some(own) = line.iter_mut().find(|(one, _)| may && *one == number) {
+                own.1 = Some(Instant::now());
                 return Some(turn);
             }
-            let _ = self.moved.wait_timeout(waiting, LOOK_EVERY);
+            let _ = self.moved.wait_timeout(line, LOOK_EVERY);
         }
         None
     }
@@ -127,9 +152,7 @@ impl Turns {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let mut waiting = (self.0.waiting.lock()).unwrap_or_else(PoisonError::into_inner);
-        waiting.1.retain(|number| *number != self.1);
-        drop(waiting);
+        self.0.line().retain(|(number, _)| *number != self.1);
         self.0.moved.notify_all();
     }
 }
@@ -137,7 +160,7 @@ impl Drop for Turn<'_> {
 /// A picture as Claude Code takes one from a file, made of another. Gives
 /// the bytes and the system's name for the kind.
 ///
-/// It waits until no other is being made over. `wanted` is asked again and
+/// It waits until no other is being made over (see [`Turns`]). `wanted` is asked again and
 /// again whether the picture still is; once it is not, it is given up there
 /// and then, waiting or not (and is [`Refusal::Lost`]).
 pub fn converted(
@@ -385,14 +408,11 @@ mod tests {
         });
         assert!(!was_given_up(&endless, 0));
         // They go in the order they came, whichever looks first.
-        let turns = Turns {
-            waiting: Mutex::new((0, VecDeque::new())),
-            moved: Condvar::new(),
-        };
+        let turns = Turns::new(Duration::from_secs(3600));
         let order = Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             let first = turns.wait(&|| true).unwrap();
-            let waits = |n: usize| turns.waiting.lock().unwrap().1.len() == n;
+            let waits = |n: usize| turns.line().len() == n;
             for n in 1..5 {
                 let (turns, order) = (&turns, &order);
                 scope.spawn(move || {
@@ -407,7 +427,33 @@ mod tests {
             drop(first);
         });
         assert_eq!(order.into_inner().unwrap(), [1, 2, 3, 4]);
-        assert!(turns.waiting.into_inner().unwrap().1.is_empty());
+        assert!(turns.line().is_empty());
+    }
+
+    #[test]
+    fn one_that_takes_very_long_does_not_hold_up_all_the_others() {
+        let turns = Turns::new(Duration::ZERO);
+        let first = turns.wait(&|| true).unwrap();
+        // The next goes beside it, and no more than that one.
+        let second = turns.wait(&|| true).unwrap();
+        let looks = std::cell::Cell::new(0);
+        let few = || {
+            looks.set(looks.get() + 1);
+            looks.get() < 4
+        };
+        assert!(turns.wait(&few).is_none());
+        // With either gone there is room again.
+        drop(first);
+        let third = turns.wait(&|| true).unwrap();
+        drop(second);
+        let fourth = turns.wait(&|| true).unwrap();
+        drop((third, fourth));
+        assert!(turns.line().is_empty());
+        // Before it is slow, nobody does.
+        let turns = Turns::new(Duration::from_secs(3600));
+        let _first = turns.wait(&|| true).unwrap();
+        looks.set(0);
+        assert!(turns.wait(&few).is_none());
     }
 
     #[test]

@@ -835,6 +835,8 @@ another is decoded. The viewer reads two pictures at a time and a connection
 four. A pasted one is made ready on a thread of its own, up to eight of them
 at once, but they are made over one at a time in the whole of the app, in
 the order they came (`convert::Turns`): each may take gigabytes on the way.
+Where one takes more than half a minute, the next goes beside it, so that a
+file its decoder hangs on does not hold up what is pasted elsewhere.
 The one who waits looks up every 20 ms, and ends the child (SIGKILL, and it
 is waited for) when the picture is no longer wanted (`Reads::keep_only`,
 `Flow::stop`, a lot's `wanted`: a pasted one whose session has closed is
@@ -884,12 +886,13 @@ driver for JPEGs and no leave to look at its properties
 in the app. So the rules were held to some 800 pictures of every kind and
 flavour, decoded by them and by nothing held. All came out the same to the
 last bit, but for one sort: a JPEG that is decoded to a million pixels or
-more is a step off here and there, one in the colours of films two or three,
-and either more at the edges of strong colours where those are kept at half
-the size (as most are). The system has a third driver
+more is a step off here and there, one in the colours of films (PQ, HLG) two
+or three on the whole but some forty in a strong red, and either more at the
+edges of strong colours where those are kept at half the size (as most are).
+The system has a third driver
 (`IOSurfaceAcceleratorClient`) turn those into red, green and blue, and does
 it itself without. It is not let: a driver is a way out of such a process,
-and what is lost is not to be seen.
+and what is lost is seen in those of films alone, beside the other.
 
 A HEIC is decoded by the system's video decoder, a service of its own, by
 way of IOSurface and the graphics processor. Rules that name what is let
