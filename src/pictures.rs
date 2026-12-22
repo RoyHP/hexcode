@@ -8,6 +8,7 @@
 //! file no larger than [`MAX_BYTES`], and begins as a picture does. It is
 //! then only ever decoded ([`decode`]), never opened or run.
 
+pub mod convert;
 pub mod decode;
 pub mod pasteboard;
 pub mod serve;

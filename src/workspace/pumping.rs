@@ -323,6 +323,9 @@ impl Workspace {
             );
             let front = self.active.filter(|front| *front != id);
             let place = self.stack.iter().position(|&s| s == id);
+            let coming = self
+                .slot_mut(id)
+                .map(|slot| std::mem::take(&mut slot.coming));
             self.remove(id);
             let started = self
                 .spawn_into(launch.clone(), None, Some(kept.3.clone()))
@@ -333,8 +336,10 @@ impl Workspace {
                 });
             match started {
                 Ok(new) => {
-                    // What was dictated and not typed is for it still.
+                    // What was dictated and not typed is for it still, and
+                    // so is what is on its way to its machine.
                     self.dictation_follow(id, new);
+                    self.coming_follow(coming.unwrap_or_default(), new);
                     if let Some(slot) = self.slot_mut(new) {
                         slot.claude_session = kept.0;
                         slot.resumable = kept.1;
@@ -398,9 +403,11 @@ impl Workspace {
                 self.check_machines(vec![machine]);
             }
         }
-        while let Ok((id, there, failed)) = self.drops.1.try_recv() {
-            changed |= self.dropped_there(id, there, failed);
+        while let Ok(reply) = self.drops.1.try_recv() {
+            changed |= self.arrived(reply);
         }
+        // What had arrived for a session that took no typing then.
+        changed |= self.tend_arrived();
         while let Ok((machine, result)) = self.listings.1.try_recv() {
             if let Some(panel) = &mut self.launcher {
                 panel.set_listing(&machine, result);

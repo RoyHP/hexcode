@@ -151,9 +151,33 @@ impl Workspace {
             .flatten()
     }
 
+    /// How many cells of the line above the focused window its label is
+    /// to have before the tags have any: what it always has, or all it
+    /// takes while it says something that is to be read to its end (see
+    /// `Slot::to_be_read`), `margin` being what is kept clear between the
+    /// two.
+    fn label_wants(&self, margin: usize) -> usize {
+        use crate::session::text_cells;
+        // Enough for a name and some of a title.
+        const LABEL: usize = 30;
+        let Some(slot) = self.active.and_then(|id| self.slot(id)) else {
+            return LABEL;
+        };
+        let Some(said) = slot.to_be_read() else {
+            return LABEL;
+        };
+        let text = slot.label_text();
+        let chip = (text.chip.as_ref()).map_or(0, |(machine, ..)| text_cells(machine) + 3);
+        let meter = text.meter().map_or(0, |(meter, _)| text_cells(&meter) + 2);
+        let name = text_cells(&text.name) + 3;
+        LABEL.max(chip + name + text_cells(said) + meter + margin)
+    }
+
     /// The text of a tag above the focused window. In a narrow window the
     /// tags shrink to their shortcuts, and in a very narrow one they go
-    /// (empty text), so the window's own label always has room. The tag
+    /// (empty text), so the window's own label always has room; and so
+    /// they do for as long as the label has something to say that is to be
+    /// read whole. The tag
     /// under the window has its strip to itself, and is only cut short
     /// under a window hardly wider than it is.
     pub(super) fn tag_text(&self, index: usize) -> String {
@@ -221,6 +245,7 @@ impl Workspace {
         } else {
             (FULL, SHORT)
         };
+        let label = self.label_wants((48.0 * self.scale / cell.max(1.0)).ceil() as usize);
         let (full, short) = match index {
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
@@ -229,9 +254,9 @@ impl Workspace {
             OPTIONS_TAG => (" options ⌘I ", " ⌘I "),
             _ => (" history ⌘R ", " ⌘R "),
         };
-        if room >= LABEL + full_cells {
+        if room >= label + full_cells {
             full.to_owned()
-        } else if room >= LABEL + short_cells {
+        } else if room >= label + short_cells {
             short.to_owned()
         } else {
             String::new()

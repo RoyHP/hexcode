@@ -306,8 +306,6 @@ cargo run --release
 
 ## Not built yet
 
-- Pasting pictures into sessions on remote Macs (dropping the picture's
-  file on one works).
 - Text size from the keyboard, and the font and its size in the settings
   panel (both can be set in the settings file today).
 - Clearing the screen and the scrollback (Cmd+K), and secure keyboard

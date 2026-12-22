@@ -162,6 +162,9 @@ pub(super) enum Piece {
     Text(String),
     /// As a paste.
     Pasted(String),
+    /// A paste with nothing in it, at which Claude Code looks at the
+    /// clipboard itself, for a picture.
+    Empty,
     /// A canned prompt (see `Session::insert`).
     Prompt(String),
 }
@@ -170,6 +173,7 @@ impl Piece {
     fn words(&self) -> &str {
         match self {
             Self::Text(text) | Self::Pasted(text) | Self::Prompt(text) => text,
+            Self::Empty => "",
         }
     }
 
@@ -177,6 +181,7 @@ impl Piece {
         match self {
             Self::Text(text) => session.text(text, leave),
             Self::Pasted(text) => session.paste(text, leave),
+            Self::Empty => session.paste_nothing(leave),
             Self::Prompt(text) => session.insert(text, leave),
         }
     }
@@ -200,7 +205,7 @@ impl Held {
 
 /// What stands between a session and what is typed into it, if anything
 /// does. (One that has ended is not asked.)
-fn barred(slot: &Slot, guard_on: bool) -> Option<Barred> {
+pub(super) fn barred(slot: &Slot, guard_on: bool) -> Option<Barred> {
     if slot.restart.is_some() {
         Some(Barred::Restarting)
     } else if slot.offline() {
@@ -817,7 +822,7 @@ impl Workspace {
     /// into a panel. Where the session takes no typing now, it is kept,
     /// and shown there with why.
     fn dictated(&mut self, session: SessionId, piece: Piece) {
-        if piece.words().is_empty() {
+        if piece.words().is_empty() && piece != Piece::Empty {
             return;
         }
         self.disarm();
@@ -1414,7 +1419,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::Arc;
 
@@ -1447,7 +1452,7 @@ mod tests {
     /// A workspace with no window, and one session in it that runs `cat`.
     /// Its dictations have no helper behind them: the tests speak for it.
     /// One at a time: a program has one socket for its sessions' hooks.
-    struct Alone {
+    pub(in crate::workspace) struct Alone {
         workspace: Workspace,
         _turn: std::sync::MutexGuard<'static, ()>,
     }
@@ -1473,7 +1478,7 @@ mod tests {
     }
 
     /// None where there is no GPU to draw with.
-    fn workspace() -> Option<Alone> {
+    pub(in crate::workspace) fn workspace() -> Option<Alone> {
         static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(|failed| failed.into_inner());
         let instance = crate::gpu::instance();

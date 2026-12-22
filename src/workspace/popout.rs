@@ -1932,7 +1932,7 @@ impl PopOut {
         animating |= slot.tracker.expire_agents(now);
         match slot.note.as_ref().and_then(|note| note.until) {
             Some(until) if now >= until => {
-                slot.note = (slot.copying > 0).then(copying_note);
+                slot.note = slot.coming.note();
                 animating = true;
             }
             Some(until) => sooner(until),
@@ -3345,6 +3345,8 @@ impl Workspace {
         }
     }
 
+    /// Text pasted in a window. (What is on the clipboard may be more than
+    /// that: see `paste_from`.)
     pub fn paste_in(&mut self, win: Win, text: &str) {
         self.pops.news();
         // (Nothing is typed into a session under an open picture.)

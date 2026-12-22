@@ -5,6 +5,7 @@ mod app;
 mod billing;
 mod browser;
 mod cap;
+mod clipboard;
 mod colour_panel;
 mod compose;
 mod config;
@@ -246,6 +247,11 @@ Testing (no window):
                        as far as the app can tell; the user says not to
                        wait: dump says whether it is due) |
                        drop:X,Y:PATH[|PATH...] |
+                       paste-picture:FILE[|TEXT or |@ADDRESS] |
+                       paste-files:PATH[|PATH...] (Cmd+V with that
+                       picture on the clipboard, or those files copied in
+                       the Finder: a clipboard made up, never the real
+                       one) |
                        view:PATH (click a picture's path where it is
                        written on screen) | hover:PATH (rest the pointer
                        on it) | view:next | view:prev | view:open |

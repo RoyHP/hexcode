@@ -82,10 +82,12 @@ pub(super) struct Slot {
     pub(super) guard_face: TileGpu,
     pub(super) guard_button: TileGpu,
     /// Something to say in place of its title for a while: that what was
-    /// dropped on it is being copied to its machine, or could not be.
+    /// dropped on it or pasted into it is being copied to its machine, or
+    /// could not be.
     pub(super) note: Option<Note>,
-    /// How many lots of dropped files are on their way to its machine.
-    pub(super) copying: usize,
+    /// What was dropped on it or pasted into it and is on its way to its
+    /// machine, or there and waiting to be typed (see `drops`).
+    pub(super) coming: drops::Coming,
     pub(super) last_draw: Option<Instant>,
     pub(super) launch: Launch,
     /// Name shown under the preview, and its rendered form (rebuilt when
@@ -518,6 +520,15 @@ impl Slot {
         })
     }
 
+    /// What its label says in the title's place that is to be read to its
+    /// end, if it says such a thing: why something could not be done, or
+    /// what something that has arrived waits for. All else that is on the
+    /// line makes way for it (see `tag_text`).
+    pub(super) fn to_be_read(&self) -> Option<&str> {
+        let note = self.note.as_ref()?;
+        (note.problem || self.coming.waits()).then_some(note.text.as_str())
+    }
+
     /// The project this session is grouped under in the stack.
     pub(super) fn project_key(&self) -> ProjectKey {
         ProjectKey {
@@ -578,6 +589,10 @@ impl Slot {
         if let Some(note) = &self.note {
             text.title = Some(note.text.clone());
             text.problem = note.problem;
+            // (Said whole, if it is something to be read.)
+            if self.to_be_read().is_some() {
+                text.details.clear();
+            }
         } else if let Some(said) = &self.unrestarted {
             // A restart that came to nothing is said whole before the
             // model and effort are: they make way for it.
@@ -627,10 +642,17 @@ pub(super) struct Note {
 /// How long a note that something could not be done stays.
 const NOTE_SHOWN: Duration = Duration::from_secs(8);
 
-/// The note on a session while what was dropped on it is copied.
-pub(super) fn copying_note() -> Note {
+/// The note on a session while what was dropped on it or pasted into it
+/// is copied to its machine: so many pasted pictures, and so many lots of
+/// dropped files.
+pub(super) fn coming_note(pictures: usize, files: usize) -> Note {
+    let text = match (pictures, files) {
+        (1, 0) => "sending picture\u{2026}".to_owned(),
+        (2.., 0) => format!("sending {pictures} pictures\u{2026}"),
+        _ => "copying\u{2026}".to_owned(),
+    };
     Note {
-        text: "copying\u{2026}".to_owned(),
+        text,
         problem: false,
         until: None,
     }
@@ -738,7 +760,10 @@ mod tests {
         assert_eq!(said.until, Some(now + Duration::from_secs(4)));
         // Over the note that dropped files are being copied, and over an
         // earlier one of its own, from now.
-        assert_eq!(copied_note(Some(&copying_note()), now), Some(said.clone()));
+        assert_eq!(
+            copied_note(Some(&coming_note(0, 1)), now),
+            Some(said.clone())
+        );
         let later = now + Duration::from_secs(3);
         let again = copied_note(Some(&said), later).unwrap();
         assert_eq!(again.until, Some(later + Duration::from_secs(4)));

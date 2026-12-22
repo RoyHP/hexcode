@@ -449,6 +449,9 @@ pub struct Session {
     sync_since: Option<Instant>,
     buttons_down: u8,
     option_as_alt: bool,
+    /// What was typed into it since it was last asked to forget that ends
+    /// in something other than a space or a new line.
+    typed_up_to: bool,
     /// Remote sessions: the connection state last reported.
     link_state: Option<(LinkState, Option<String>)>,
     started: Instant,
@@ -548,6 +551,19 @@ fn size_report(grid: Grid) -> SizeReportSize {
         columns: grid.cols,
         cell_width: grid.cell_w,
         cell_height: grid.cell_h,
+    }
+}
+
+/// A paste with nothing in it, as a program that has pastes marked is sent
+/// one.
+const EMPTY_PASTE: &[u8] = b"\x1b[200~\x1b[201~";
+
+/// Whether what is typed after this key would be run together with what
+/// it typed: not after a space, a new line, or Return.
+fn key_types_up_to(input: &KeyInput) -> bool {
+    match input.key {
+        Key::Enter | Key::NumpadEnter | Key::Space => false,
+        _ => !(input.text.as_deref()).is_some_and(|text| text.ends_with(char::is_whitespace)),
     }
 }
 
@@ -701,6 +717,7 @@ impl Session {
         Ok(Self {
             id,
             backend,
+            typed_up_to: false,
             link_state: None,
             search: None,
             content: 0,
@@ -1391,6 +1408,7 @@ impl Session {
                 if !out.is_empty() {
                     if typing {
                         self.scroll_to_bottom();
+                        self.typed_up_to = key_types_up_to(input);
                     }
                     self.backend.write(&out);
                 }
@@ -1401,6 +1419,7 @@ impl Session {
 
     /// Committed text from an input method.
     pub fn text(&mut self, text: &str, _leave: Leave) {
+        self.typed_up_to = !text.ends_with(char::is_whitespace);
         self.clear_selection();
         self.scroll_to_bottom();
         self.backend.write(text.as_bytes());
@@ -1426,6 +1445,7 @@ impl Session {
         if text.is_empty() {
             return;
         }
+        self.typed_up_to = !text.ends_with(char::is_whitespace);
         self.clear_selection();
         let bracketed = self.mode(Mode::BRACKETED_PASTE);
         let mut data = text.as_bytes().to_vec();
@@ -1446,6 +1466,38 @@ impl Session {
             }
             Err(e) => log::warn!("paste encode failed: {e}"),
         }
+    }
+
+    /// An empty paste, for a program that has pastes marked and only for
+    /// such a one: it is how a terminal tells Claude Code that something
+    /// was pasted that is no text, and Claude Code then looks at the
+    /// clipboard itself, for a picture.
+    pub fn paste_nothing(&mut self, _leave: Leave) {
+        if !self.marks_pastes() {
+            return;
+        }
+        self.typed_up_to = true;
+        self.clear_selection();
+        self.scroll_to_bottom();
+        self.backend.write(EMPTY_PASTE);
+    }
+
+    /// Whether the program has asked for what is pasted to be marked as
+    /// that (bracketed paste).
+    pub fn marks_pastes(&self) -> bool {
+        self.mode(Mode::BRACKETED_PASTE)
+    }
+
+    /// Whether something was typed, pasted or composed into it, since
+    /// `forget_typed`, that what comes next would be run together with:
+    /// it did not end in a space or a new line. (A key that types nothing
+    /// may have moved the cursor, to nobody knows what: that counts.)
+    pub fn typed_up_to(&self) -> bool {
+        self.typed_up_to
+    }
+
+    pub fn forget_typed(&mut self) {
+        self.typed_up_to = false;
     }
 
     fn encoder_size(&self) -> mouse::EncoderSize {
@@ -2665,6 +2717,31 @@ mod tests {
         .unwrap();
         term.resize(cols, rows, 8, 16).unwrap();
         term
+    }
+
+    #[test]
+    fn what_a_key_types_is_known_to_end_in_a_space_or_not() {
+        let key = |key: Key, text: Option<&str>| KeyInput {
+            key,
+            mods: Mods::empty(),
+            action: KeyAction::Press,
+            text: text.map(str::to_owned),
+            unshifted: None,
+            consumed_mods: Mods::empty(),
+        };
+        assert!(key_types_up_to(&key(Key::A, Some("a"))));
+        // One that types nothing may have moved the cursor anywhere.
+        for other in [Key::ArrowLeft, Key::Backspace, Key::Tab] {
+            assert!(key_types_up_to(&key(other, None)));
+        }
+        for (blank, text) in [
+            (Key::Space, Some(" ")),
+            (Key::Enter, Some("\r")),
+            (Key::Enter, None),
+            (Key::NumpadEnter, None),
+        ] {
+            assert!(!key_types_up_to(&key(blank, text)));
+        }
     }
 
     #[test]

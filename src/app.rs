@@ -26,7 +26,7 @@ use winit::{
 };
 
 use crate::{
-    colour_panel,
+    clipboard, colour_panel,
     compose::{self, Tell},
     gpu::{self, Gpu},
     keymap, links, menu, notify,
@@ -189,21 +189,6 @@ fn wait_for_endings() {
     if !WAITED.swap(true, std::sync::atomic::Ordering::SeqCst) {
         crate::remote::wait_for_endings(std::time::Duration::from_secs(4));
         crate::pty::wait_for_children(std::time::Duration::from_secs(2));
-    }
-}
-
-fn clipboard_text() -> String {
-    // Without a UTF-8 locale (an app started from the Finder has none),
-    // pbpaste mangles non-ASCII text.
-    match Command::new("/usr/bin/pbpaste")
-        .env("LC_CTYPE", "UTF-8")
-        .output()
-    {
-        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
-        Err(e) => {
-            log::warn!("could not read clipboard: {e}");
-            String::new()
-        }
     }
 }
 
@@ -887,7 +872,7 @@ impl State {
                 let input = keymap::key_input(&event, pop.mods);
                 match self.workspace.key_in(win, &input) {
                     KeyOutcome::Quit => event_loop.exit(),
-                    KeyOutcome::Paste => self.workspace.paste_in(win, &clipboard_text()),
+                    KeyOutcome::Paste => self.workspace.paste_from(win, &clipboard::System),
                     KeyOutcome::Handled => {}
                 }
                 pop.window.request_redraw();
@@ -1393,7 +1378,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let input = keymap::key_input(&event, state.mods);
                 match state.workspace.key(&input) {
                     KeyOutcome::Quit => event_loop.exit(),
-                    KeyOutcome::Paste => state.workspace.paste(&clipboard_text()),
+                    KeyOutcome::Paste => {
+                        state.workspace.paste_from(Win::Main, &clipboard::System);
+                    }
                     KeyOutcome::Handled => {}
                 }
                 state.window.request_redraw();

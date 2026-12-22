@@ -813,7 +813,7 @@ impl Viewer {
     pub(super) fn new(waker: Waker) -> Self {
         // (What an earlier run wrote for Preview and could not clear
         // away, because it was ended and did not quit.)
-        sweep_temp(&std::env::temp_dir());
+        sweep_temp(&std::env::temp_dir(), TEMP_PREFIX);
         Self {
             news: mpsc::channel(),
             waker,
@@ -1846,7 +1846,7 @@ impl Viewer {
         let dir = match &self.temp {
             Some(dir) => dir.clone(),
             None => {
-                let dir = temp_dir()?;
+                let dir = temp_dir(TEMP_PREFIX)?;
                 self.temp = Some(dir.clone());
                 dir
             }
@@ -2034,23 +2034,21 @@ fn origin_folder(host: &str, at: &str) -> String {
     format!("{hash:016x}")
 }
 
-/// How the folders of [`temp_dir`] are named, before the number of the
-/// process whose they are.
+/// How the folder that copies of fetched pictures are written to is
+/// named, before the number of the process whose it is.
 const TEMP_PREFIX: &str = "hexcode-pictures-";
 
 /// Clear away the folders that runs of the app which are no more wrote
-/// copies of fetched pictures to, and did not live to remove: those in
-/// `tmp` named as [`temp_dir`] names them whose process is gone.
-fn sweep_temp(tmp: &std::path::Path) {
+/// pictures to, and did not live to remove: those in `tmp` named as
+/// [`temp_dir`] names them, with this before the number, whose process is
+/// gone.
+pub(super) fn sweep_temp(tmp: &std::path::Path, prefix: &str) {
     let Ok(entries) = std::fs::read_dir(tmp) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(TEMP_PREFIX))
-        else {
+        let Some(pid) = name.to_str().and_then(|name| name.strip_prefix(prefix)) else {
             continue;
         };
         let Ok(pid) = pid.parse::<libc::pid_t>() else {
@@ -2068,11 +2066,13 @@ fn sweep_temp(tmp: &std::path::Path) {
 }
 
 /// A folder of the app's own, under the system's temporary one, for
-/// copies of fetched pictures that Preview is to open: this run's alone
-/// (its name has the process's number), and nobody else's to read.
-fn temp_dir() -> Option<PathBuf> {
+/// pictures it has to write out (copies of fetched ones that Preview is to
+/// open; pasted ones on their way to another machine): this run's alone
+/// (its name is `prefix` and the process's number), and nobody else's to
+/// read.
+pub(super) fn temp_dir(prefix: &str) -> Option<PathBuf> {
     use std::os::unix::fs::DirBuilderExt;
-    let dir = std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("{prefix}{}", std::process::id()));
     // (One left by an earlier process of the same number is not this
     // run's: it goes first.)
     let _ = std::fs::remove_dir_all(&dir);
@@ -3316,7 +3316,7 @@ mod tests {
         std::fs::write(kept.join("a.png"), b"x").unwrap();
         let link = tmp.join(format!("{TEMP_PREFIX}99999998"));
         std::os::unix::fs::symlink(&kept, &link).unwrap();
-        sweep_temp(&tmp);
+        sweep_temp(&tmp, TEMP_PREFIX);
         assert!(!dead.exists());
         assert!(ours.exists() && other.exists() && odd.exists());
         assert!(link.exists() && kept.join("a.png").exists());

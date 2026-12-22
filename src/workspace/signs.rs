@@ -899,10 +899,15 @@ impl Workspace {
     /// Returns whether typing was being held back from it.
     pub(super) fn accept_guard(&mut self, id: SessionId) -> bool {
         let on = self.options.config.billing_guard;
-        self.slot_mut(id).is_some_and(|slot| {
+        let accepted = self.slot_mut(id).is_some_and(|slot| {
             let billed = slot.billed();
             slot.guard.accept(billed, on)
-        })
+        });
+        // What arrived while typing was held back is typed now.
+        if accepted {
+            self.type_arrived(id);
+        }
+        accepted
     }
 }
 

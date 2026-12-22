@@ -859,7 +859,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
-| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), one of a kind Claude Code does not take made into one it does (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
 | `src/workspace/sections.rs` | The machines' sections of the stack: which section a session is in, what its machine is called and where a remembered one is looked for once the list of machines has changed, how far a preview is dragged |
@@ -878,7 +878,8 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/stack.rs`, `src/workspace/headings.rs` | The side stack: its order, places, scrolling and dragging; the headings over projects and machines, and favorites |
 | `src/workspace/labels.rs`, `src/workspace/tags.rs` | The labels of the sessions, and drawing every label; the tags about the focused window, and the usage readout |
 | `src/workspace/signs.rs` | What is laid over a session's picture: subagents, a connection that is down, billing, typing held back |
-| `src/workspace/mouse.rs`, `src/workspace/keys.rs`, `src/workspace/drops.rs` | The pointer, clicks, the wheel and links; the keyboard, text and pasting; files dropped on a session |
+| `src/workspace/mouse.rs`, `src/workspace/keys.rs` | The pointer, clicks, the wheel and links; the keyboard and text |
+| `src/clipboard.rs`, `src/workspace/pasting.rs`, `src/workspace/drops.rs` | What Cmd+V finds on the clipboard and what is made of it; where that goes, and a picture made ready to be sent; files dropped on a session, and how they and pasted pictures get to its machine and are typed there |
 | `src/workspace/find.rs` | The find bar in the main window |
 | `src/workspace/panels.rs` | Opening the panels, doing what they ask, and drawing them |
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
@@ -944,6 +945,17 @@ connection and its reconnecting exactly as it does with a real one.
 `drop:X,Y:PATH` is a file dropped at that point of the window (several
 with `|` between them; `drop::PATH` when the pointer's place is not known,
 which goes to the focused session).
+`paste:TEXT` is text pasted, and two more steps are Cmd+V with something
+else on the clipboard: `paste-picture:FILE` with that file's picture
+(`paste-picture:FILE|TEXT` with this text beside it, and
+`paste-picture:FILE|@ADDRESS` with the address it was copied from, as
+Safari leaves it), and `paste-files:PATH` with that file copied in the
+Finder (several with `|` between them). The clipboard they paste from is
+made up (`clipboard::Made`); the real one is read by the app's windows
+alone, and never offscreen or by a test. What is on its way to another
+machine, or waits to be typed there, is the `note=` of the session's line
+in `dump`; a stand-in for `ssh` that sleeps before it runs a script with
+`.cache/hexcode/drops` in it has it be on its way for as long.
 `preedit:TEXT` is an input method composing TEXT in the window the steps
 are for (`preedit:` its letting it go, and `text:TEXT` its committing it,
 which is also how dictated text arrives); `dump` then has a `composing:`

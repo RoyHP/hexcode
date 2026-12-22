@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::json;
 
 use crate::{
+    clipboard,
     gpu::{self, Gpu, TEXTURE_FORMAT},
     hooks::HookEvent,
     links,
@@ -452,6 +453,27 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // helper on a sound file.
             "dictate" => workspace.dictate_step(aim, arg)?,
             "paste" => workspace.paste_in(aim, arg),
+            // paste-picture:FILE is Cmd+V with that file's picture on the
+            // clipboard and nothing else, in the window the steps are for
+            // (paste-picture:FILE|TEXT with this text beside it, and
+            // paste-picture:FILE|@ADDRESS with the address it was copied
+            // from, as Safari puts it there); and paste-files:PATH[|PATH...]
+            // with those files on it, as the Finder copies them. The
+            // clipboard is one made up: the real one is never touched.
+            "paste-picture" => {
+                let (file, beside) = arg.split_once('|').unwrap_or((arg, ""));
+                let picture = std::fs::read(file).with_context(|| file.to_owned())?;
+                let mut board = clipboard::Made::picture(picture);
+                if let Some(address) = beside.strip_prefix('@') {
+                    board.address = Some(address.to_owned());
+                }
+                beside.trim_start_matches('@').clone_into(&mut board.text);
+                workspace.paste_from(aim, &board);
+            }
+            "paste-files" => {
+                let files = arg.split('|').map(std::path::PathBuf::from).collect();
+                workspace.paste_from(aim, &clipboard::Made::files(files));
+            }
             "find" => workspace.find_in(aim, arg),
             // view:PATH is a click on a picture's path where it is written
             // in the terminal of the session that has the keyboard in the

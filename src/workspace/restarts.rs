@@ -309,7 +309,7 @@ impl Workspace {
                     // which never got through, has been taken back, and
                     // the session says in its title's place what happened.
                     slot.restart = None;
-                    slot.note = None;
+                    slot.note = slot.coming.note_after_restart();
                     slot.unrestarted = Some(session_options::not_restarted(machine.as_deref()));
                     self.state_dirty = true;
                     changed = true;
@@ -400,8 +400,10 @@ impl Workspace {
         (self.active, self.second) = session_options::take_place(&mut self.stack, was, old, new);
         // A present on its window is on that window still.
         self.gift.present.follow(old, new);
-        // And what was dictated into it and not typed is for it still.
+        // And what was dictated into it and not typed is for it still, as
+        // is what was dropped on it or pasted into it and is not there yet.
         self.dictation_follow(old, new);
+        self.coming_follow(gone.coming, new);
         if self.drag.is_some_and(|drag| drag.id == old) {
             self.drag = None;
         }

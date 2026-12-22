@@ -31,7 +31,8 @@
 //!   clicks, the wheel, links. `keys` has the keyboard, and which window
 //!   it is with; `composing` an input method's text on its way,
 //!   `dictating` the app's own dictation, `drops` files dropped on a
-//!   session; `find` the find bar, `viewer` the pictures looked at.
+//!   session and how they get to another machine, `pasting` what is
+//!   pasted; `find` the find bar, `viewer` the pictures looked at.
 //! - `panels` has the panels over the window: new session, machines,
 //!   prompts, settings, past conversations (a session's options are with
 //!   `restarts`). `popout` has the sessions in windows of their own.
@@ -80,6 +81,7 @@ mod notices;
 mod options;
 mod panels;
 mod panes;
+mod pasting;
 mod pet;
 mod popout;
 mod presents;
@@ -171,7 +173,7 @@ use signs::{
 };
 use sky::{SantaView, heed_sleigh, sleigh_grounded};
 use slot::{
-    Fate, Note, Slot, calls_for, copied_note, copying_note, fate, problem_note, shows_working,
+    Fate, Note, Slot, calls_for, coming_note, copied_note, fate, problem_note, shows_working,
 };
 use stack::{
     BAR_FADES, BAR_STAYS, DRAG_SCROLL_SPEED, DRAG_SCROLL_ZONE, Placed, StackDrag, StackScroll,
@@ -379,10 +381,15 @@ pub struct Workspace {
     /// Past conversations of a folder, as the new-session panel asked for
     /// them: its own, apart from the browser's.
     past: (mpsc::Sender<PastReply>, mpsc::Receiver<PastReply>),
-    /// Files dropped on sessions on other machines, once they are there.
+    /// What was dropped on sessions on other machines or pasted into
+    /// them, once it is there.
     drops: (mpsc::Sender<DropReply>, mpsc::Receiver<DropReply>),
-    /// The thread that copies dropped files, once there has been one.
+    /// The thread that copies it, once there has been one, and the number
+    /// of the last lot it was given.
     uploads: Option<mpsc::Sender<Upload>>,
+    last_lot: u64,
+    /// Pictures pasted into sessions on other machines (see `pasting`).
+    pasting: pasting::Pasting,
     /// A file whose path was clicked, and when it is to be opened (see
     /// [`FILE_OPEN_AFTER`]).
     file_pending: Option<(links::FileTarget, Instant)>,
@@ -558,6 +565,8 @@ impl Workspace {
             past: mpsc::channel(),
             drops: mpsc::channel(),
             uploads: None,
+            last_lot: 0,
+            pasting: pasting::Pasting::new(),
             file_pending: None,
             browser: None,
             histories: mpsc::channel(),

@@ -783,12 +783,76 @@ something new is dropped. A folder is not copied, nor a file over 200 MB,
 and if one of several dropped together is either, none of them is. A copy
 cut off part way leaves nothing behind.
 
+You can go on typing while a copy is on its way: what you type goes in at
+once, and the path comes after it, in one piece and with a space before it
+where one is needed. If the session takes no typing when the copy is done
+(it is being restarted, Claude Code in it is still starting, its connection
+is down, typing is held back from it: see [Billing](#billing)), the title
+says what the path waits for, and it is typed as soon as that is over. If
+the session is closed first, nothing is typed, and what had not been begun
+is not copied.
+
 A folder dropped on the new-session panel becomes the directory to start
 in, in place of what the field held; a file dropped there puts in the
 folder it is in.
 
 Option acts as Alt on US keyboard layouts (as in Ghostty) and types symbols
 on others; `--option-as-alt on|off` overrides that.
+
+### Pasting
+
+Cmd+V pastes what is on the clipboard into the session that has the
+keyboard, in either window or in a session's own. Nothing is sent until you
+press Enter.
+
+**Text** is pasted as text, also when there is a picture beside it on the
+clipboard, as there is when cells are copied in a spreadsheet. (A browser
+may put a picture's address beside the picture as text. If that address is
+all the text there is, a session on another Mac is given the picture; one
+on this Mac is given the address, and Ctrl+V gives Claude the picture.)
+
+**Files copied in the Finder** are pasted as if you had dropped them: their
+paths are typed, and for a session on another Mac they are copied there
+first (see [Dropping files](#dropping-files)).
+
+**A picture** (a screenshot taken to the clipboard, "Copy Image" in a
+browser, a picture copied in HexCode's own viewer) is attached by Claude
+Code:
+
+- In a Claude session on this Mac, HexCode tells Claude Code that something
+  was pasted that is no text, and Claude Code reads the picture from the
+  clipboard itself, as it does on Ctrl+V.
+- In a session on another Mac there is nothing on that Mac's clipboard to
+  read. The picture is sent there, and its path is typed when it has
+  arrived, as a dropped file's is; Claude Code attaches a picture given to
+  it that way. The session's title says `sending picture…` meanwhile, and
+  why if it could not be sent: wait for it before you press Enter, or your
+  message goes without it. In a shell session there the path is typed
+  too.
+
+The picture is sent as it is if it is a PNG, a JPEG, a GIF or a WebP, which
+are the kinds Claude Code takes from a file. A HEIC photograph is sent as a
+JPEG, and anything else (many apps leave a TIFF) as a PNG, as large as it
+was: Claude Code itself makes one smaller that is larger than it needs. A
+picture over 200 MB as it lies on the clipboard is not sent, nor is one of
+more than 120 million pixels that would have to be made into a PNG. (The
+largest screen there is comes to 130 MB as a TIFF, and to a small part of
+that as it is sent.)
+
+It is called `pasted-1.png` and so on, with the time before it, and is kept
+on the other Mac with the dropped files, for a week. On this Mac it is
+written to a folder of the app's own under the system's temporary folder,
+which only you can read, and is removed as soon as it has been sent; if the
+app was ended meanwhile and did not quit, when it next starts.
+
+The clipboard is looked at when you press Cmd+V and never otherwise. In a
+panel's field and in the find bar only text is pasted, and nothing is while
+a picture is open over the window.
+
+Ctrl+V is left to the program in the session. In Claude Code it is the key
+for pasting a picture, and Claude Code looks at the clipboard of the Mac it
+runs on: in a session on another Mac that is the other Mac's, so press
+Cmd+V there.
 
 ### Dictation
 
@@ -1240,7 +1304,8 @@ What comes across is this:
   at that Mac's desktop `pbcopy` fails there, and says so to whoever ran
   it; what was to be copied is on this Mac's clipboard all the same.
 - One way, from the other Mac to this one. Nothing you copy here is sent
-  there, `pbpaste` there still reads that Mac's clipboard, and nothing
+  there until you paste it into a session there (see [Pasting](#pasting)),
+  `pbpaste` there still reads that Mac's clipboard, and nothing
   else on that Mac is watched: what you copy at its own desk, or in
   another app there, stays there.
 - While the app is there. A copy made while the connection was down for
@@ -1325,7 +1390,7 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+R | Past conversations by project, to resume one |
 | Cmd+I | The focused session's options, to restart it with others (see [Session options](#session-options)) |
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
-| Cmd+C / Cmd+V | Copy the selection (with a picture open, the picture) / paste |
+| Cmd+C / Cmd+V | Copy the selection (with a picture open, the picture) / paste text, files or a picture (see [Pasting](#pasting)) |
 | Left / Right | With a picture open: the picture named before / after it (see [Looking at pictures](#looking-at-pictures)) |
 | Return | With a picture open: open it in Preview |
 | Esc / Cmd+W | With a picture open: close it |
@@ -1565,6 +1630,4 @@ other wrote.
 
 ## Not built yet
 
-Still missing: image paste into sessions on other machines (dropping the
-picture's file on one does work). The [roadmap](roadmap.md) lists what is
-planned.
+The [roadmap](roadmap.md) lists what is planned and what is not there yet.

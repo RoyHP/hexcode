@@ -416,7 +416,7 @@ impl Workspace {
             guard_face,
             guard_button,
             note: None,
-            copying: 0,
+            coming: drops::Coming::default(),
             last_draw: None,
             name: session_name(&launch),
             label: None,

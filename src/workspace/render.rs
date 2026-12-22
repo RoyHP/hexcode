@@ -342,7 +342,7 @@ impl Workspace {
             // A note that has been up long enough goes.
             match slot.note.as_ref().and_then(|note| note.until) {
                 Some(until) if now >= until => {
-                    slot.note = (slot.copying > 0).then(copying_note);
+                    slot.note = slot.coming.note();
                     animating = true;
                 }
                 Some(until) => sooner(until),

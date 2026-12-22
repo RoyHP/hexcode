@@ -22,7 +22,8 @@ pub(super) const KEYS_QUIET_MOST: Duration = Duration::from_millis(1500);
 pub enum KeyOutcome {
     /// Sent to the active session or used as a shortcut.
     Handled,
-    /// The user asked to paste; call [`Workspace::paste`] with the clipboard.
+    /// The user asked to paste; call [`Workspace::paste_from`] with the
+    /// clipboard.
     Paste,
     Quit,
 }
@@ -338,7 +339,7 @@ impl Workspace {
     /// Committed input-method text.
     /// Whether typing is being dropped because the session it was meant
     /// for has just gone.
-    fn typing_dropped(&self) -> bool {
+    pub(super) fn typing_dropped(&self) -> bool {
         let now = Instant::now();
         !self.panel_open()
             && self
@@ -396,7 +397,9 @@ impl Workspace {
         }
     }
 
-    pub fn paste(&mut self, text: &str) {
+    /// Text pasted in the main window (see `pasting` for what else a paste
+    /// may be of).
+    pub(super) fn paste(&mut self, text: &str) {
         self.pet_input();
         if self.typing_dropped() {
             return;

@@ -371,6 +371,9 @@ impl Workspace {
         // Nor while something is being dictated, into whichever session,
         // or was and could not be typed: it would be lost.
         let busy = busy || self.dictation_pending();
+        // Nor while something dropped or pasted is on its way to another
+        // machine: it would not be typed when it is there.
+        let busy = busy || self.slots.iter().any(|slot| slot.coming.any());
         // Nor while a picture is being looked at: it would vanish.
         let busy = busy || self.viewer.is_open();
         // Nor while sessions wait that the user has been told of and has
@@ -406,6 +409,7 @@ impl Workspace {
             thread::sleep(PARTING);
         }
         self.viewer.clean_up();
+        self.pasting.clean_up();
         self.state_dirty = true;
         self.save_state(true);
         self.save_pet(true);
