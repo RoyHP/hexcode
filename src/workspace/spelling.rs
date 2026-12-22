@@ -38,36 +38,47 @@ enum Spelled {
 /// How the folders of projects are written, as far as is known: each by its
 /// machine and by what all the ways of writing it come to.
 #[derive(Debug, Default)]
-pub(super) struct Spellings(Vec<(Option<Machine>, String, Spelled)>);
+pub(super) struct Spellings {
+    known: Vec<(Option<Machine>, String, Spelled)>,
+    /// The ways of writing a folder on this Mac that its disk has been
+    /// asked about. (Each is asked about once: this goes on whenever the
+    /// stack is put in order, and a disk may take its time.)
+    asked: Vec<String>,
+}
 
 impl Spellings {
     fn find(&self, machine: Option<&Machine>, folded: &str) -> Option<&Spelled> {
-        let mut known = self.0.iter();
+        let mut known = self.known.iter();
         let found = known
             .find(|(on, dir, _)| dir == folded && remote::same_machine(on.as_ref(), machine))?;
         Some(&found.2)
     }
 
     fn note(&mut self, machine: Option<&Machine>, folded: String, how: Spelled) {
-        let there = (self.0.iter_mut())
+        let there = (self.known.iter_mut())
             .find(|(on, dir, _)| *dir == folded && remote::same_machine(on.as_ref(), machine));
         match there {
             Some(known) => known.2 = how,
-            None => self.0.push((machine.cloned(), folded, how)),
+            None => self.known.push((machine.cloned(), folded, how)),
         }
     }
 
     /// A project's folder is written like this. On this Mac its disk is
-    /// asked about it: the first time, and when it is written otherwise than
-    /// the disk had it, which it may have been renamed to since.
+    /// asked about it: the first time, and the first time it is written
+    /// otherwise than the disk had it, which it may have been renamed to
+    /// since.
     pub(super) fn seen(&mut self, key: &ProjectKey) {
         let folded = dirs::folded(&key.dir);
         match self.find(key.machine.as_ref(), &folded) {
-            Some(Spelled::Disk(name)) if key.machine.is_none() && *name != key.dir => {}
+            Some(Spelled::Disk(name))
+                if key.machine.is_none() && *name != key.dir && !self.asked.contains(&key.dir) => {}
             Some(_) => return,
             None => {}
         }
         let here = key.machine.is_none().then(|| expand_path(&key.dir));
+        if here.is_some() {
+            self.asked.push(key.dir.clone());
+        }
         let how = here.and_then(|path| {
             Some(match dirs::tells_capitals_apart(&path)? {
                 true => Spelled::Apart,
@@ -127,7 +138,7 @@ impl Spellings {
     /// capitals apart, to be remembered: each machine's host, and the
     /// folder in any capitals.
     pub(super) fn apart(&self) -> Vec<(String, String)> {
-        let apart = self.0.iter().filter(|(.., how)| *how == Spelled::Apart);
+        let apart = self.known.iter().filter(|(.., how)| *how == Spelled::Apart);
         apart
             .filter_map(|(on, dir, _)| Some((on.as_ref()?.host.clone(), dir.clone())))
             .collect()
@@ -540,6 +551,13 @@ mod tests {
             let now = display_path(&base.join("Work"));
             assert_eq!((named(&w, one), named(&w, two)), (now.clone(), now));
         }
+        // However often the stack is put in order, the disk is asked about
+        // each way of writing it once.
+        let asked = w.spellings.asked.clone();
+        for _ in 0..3 {
+            w.arrange();
+        }
+        assert_eq!(w.spellings.asked, asked);
         std::fs::remove_dir_all(&base).unwrap();
     }
 

@@ -3956,6 +3956,24 @@ mod tests {
     }
 
     #[test]
+    fn the_first_rows_there_are_have_their_links_though_one_ends_in_a_bracket() {
+        let (_works, mut session) = Works::on("bracket", &["shots/make.rs", "shots/a.png"]);
+        // (What is at the very top may be the rest of a broken line; but no
+        // size ends in "below)".)
+        for end in ["(see below)", "(12 files)", "(a, b)", "below)"] {
+            session.shows(&format!("shots/make.rs shows it {end}\nshots/a.png"));
+            for (y, file) in [(0, "/shots/make.rs"), (1, "/shots/a.png")] {
+                session.point(4, y);
+                let link = session.rests();
+                assert!(
+                    link.as_ref().is_some_and(|link| link.ends_with(file)),
+                    "{end} {y}: {link:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_window_made_narrower_brings_no_end_of_a_path_back() {
         let whole = "shots/tag-under-the-wind-ow.png";
         let (works, mut session) = Works::on("narrow", &[whole, "ow.png", "d-ow.png"]);

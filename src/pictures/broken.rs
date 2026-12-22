@@ -242,6 +242,25 @@ struct Size {
     over: bool,
 }
 
+/// Whether some text may be the end of a size in brackets whose beginning
+/// is in the row before it: `8.1KB)`, `B)`, `ytes)`. (Not `below)`, nor
+/// `b)`, a letter that is small and alone: any other text ends so.)
+fn is_rest_of_size(said: &str) -> bool {
+    let Some(inside) = said.strip_suffix(')') else {
+        return false;
+    };
+    let digits = |c: char| c.is_ascii_digit() || ".,".contains(c);
+    let unit = inside.trim_start_matches(digits);
+    let alone = unit.len() == inside.len() && unit.len() == 1;
+    let small = unit.to_ascii_lowercase();
+    inside.len() <= 16
+        && !(alone && unit == small)
+        && UNITS.iter().any(|known| known.ends_with(&small))
+}
+
+/// The units of a size, as Claude Code writes them.
+const UNITS: [&str; 6] = ["b", "kb", "mb", "gb", "bytes", "byte"];
+
 /// Whether some text may be a size in brackets, or the beginning of one.
 fn size_so_far(said: &str) -> bool {
     let Some(inside) = said.strip_prefix('(') else {
@@ -259,9 +278,9 @@ fn size_so_far(said: &str) -> bool {
         Some(unit) => (unit, true),
         None => (unit, false),
     };
-    // (As Claude Code writes them, and no other: what is beside it may be
-    // the last letter of the path.)
-    let known = ["b", "kb", "mb", "gb", "bytes", "byte"];
+    // (Those and no other: what is beside it may be the last letter of the
+    // path.)
+    let known = UNITS;
     let unit = unit.to_ascii_lowercase();
     match over {
         true => {
@@ -729,8 +748,8 @@ impl Broken {
             // one, or the rest.)
             let whole = row.rfind('(').map(|at| &row[at..]);
             let rest = row.rfind(' ').map(|at| row[at..].trim());
-            let is_rest = |tail: &&str| tail.ends_with(')') && !tail.contains(['/', '(']);
-            let tail = (whole.filter(|tail| size_so_far(tail))).or(rest.filter(is_rest));
+            let tail = (whole.filter(|tail| size_so_far(tail)))
+                .or(rest.filter(|tail| is_rest_of_size(tail)));
             sized |= tail.is_some();
             let before = &row[..row.len() - tail.map_or(0, str::len)];
             // (Further from a path that is whole than it would be put.)
