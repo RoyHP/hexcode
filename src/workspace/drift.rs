@@ -35,7 +35,10 @@ use std::{
 };
 
 use super::*;
-use crate::snow::{drift, plow};
+use crate::{
+    pet,
+    snow::{drift, plow},
+};
 
 /// What a stretch of drift is drawn from: where it lies, how deep the
 /// snow is there, and what there is near it in the window.

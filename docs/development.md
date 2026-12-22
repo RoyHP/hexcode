@@ -202,9 +202,9 @@ as the one ages are told by, which stands still while a Mac sleeps. The
 app, for its part, passes on none made before it first reached the session
 (`passed_on` in `src/remote.rs`), takes word of a copy out from among a
 session's events before its status is told by them and acts on none that
-is more than a minute old (`sort_out` in `src/workspace.rs`), and acts on
-nothing a program copied through its terminal in output that is being
-replayed. A copy that is made is said on the session's label for a few
+is more than a minute old (`sort_out` in `src/workspace/pumping.rs`), and
+acts on nothing a program copied through its terminal in output that is
+being replayed. A copy that is made is said on the session's label for a few
 seconds (`copied_note`), and `dump` has it as `note=` on the session's
 line.
 
@@ -866,7 +866,23 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
-| `src/workspace.rs` | Sessions, input routing, per-frame rendering |
+| `src/workspace.rs` | What ties everything together: what the app holds while it runs (`Workspace`), and in its module comment a map of the modules under it, where all that is done with it is |
+| `src/workspace/options.rs` | What the app was started with, the settings file as it is read again, the font that comes of both |
+| `src/workspace/launch.rs`, `src/workspace/slot.rs` | What a session can be, and opening and closing one; what is kept of each while it is open |
+| `src/workspace/pumping.rs` | What comes from the sessions and from what is asked in the background, and what is made of it: events, programs that end, what is copied, the panels' answers |
+| `src/workspace/restarts.rs` | A session's options, and starting it again with others |
+| `src/workspace/saving.rs` | The list of open sessions as it is written and brought back; quitting, and when an update may go in |
+| `src/workspace/notices.rs` | Which sessions the user is told of while the app is not in front |
+| `src/workspace/render.rs` | A frame of the main window: what goes by time, the order of all that is drawn, when the next is due |
+| `src/workspace/panes.rs` | The sessions up at full size: which, moving between them, the layout, how a session's picture is laid out |
+| `src/workspace/stack.rs`, `src/workspace/headings.rs` | The side stack: its order, places, scrolling and dragging; the headings over projects and machines, and favorites |
+| `src/workspace/labels.rs`, `src/workspace/tags.rs` | The labels of the sessions, and drawing every label; the tags about the focused window, and the usage readout |
+| `src/workspace/signs.rs` | What is laid over a session's picture: subagents, a connection that is down, billing, typing held back |
+| `src/workspace/mouse.rs`, `src/workspace/keys.rs`, `src/workspace/drops.rs` | The pointer, clicks, the wheel and links; the keyboard, text and pasting; files dropped on a session |
+| `src/workspace/find.rs` | The find bar in the main window |
+| `src/workspace/panels.rs` | Opening the panels, doing what they ask, and drawing them |
+| `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
+| `src/workspace/describe.rs` | What `dump` says, and what else only tests ask for |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
 | `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |

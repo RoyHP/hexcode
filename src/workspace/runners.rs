@@ -26,6 +26,7 @@
 use std::cell::RefCell;
 
 use super::*;
+use crate::pet;
 use crate::runners::{self, Cue, Figure, Glide, Kind, Shape};
 use crate::snow::drift as fallen;
 

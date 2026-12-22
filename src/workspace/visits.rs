@@ -11,6 +11,7 @@
 
 use super::*;
 use crate::perch::{self, Around, Cover, Kind, Look, Owner, Who};
+use crate::pet;
 use crate::santa::present::Block;
 
 /// Every frame of a visitor, as it faces: for a bird or the owl, which turn

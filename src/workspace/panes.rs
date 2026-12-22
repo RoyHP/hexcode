@@ -1,0 +1,539 @@
+//! The sessions that are up at full size, one or two side by side (a
+//! `pane` is such a window, not one of the system's: those are in
+//! `popout`): which are up, moving between them, and where each window
+//! and each preview is on its way to.
+//!
+//! The layout of the whole is worked out in `stage`; here is when that is
+//! done again, and what grid each terminal then has. A session has one
+//! picture, drawn both in its window and in its preview: how that is laid
+//! out, with its edge, its glow and the mark beside it, is `tile_params`
+//! and what is about it.
+
+use super::*;
+
+/// How much more strongly than its glow a tile's edge is tinted.
+pub(super) const EDGE_GAIN: f32 = 1.4;
+
+/// A window that is being replaced holds its place, just as it is, until
+/// the one replacing it has grown over it. Only a window at least
+/// `LEAVING_FROM` of full size does: a smaller one is still on its way out
+/// of its preview, and goes back.
+const LEAVING_FROM: f32 = 0.9;
+
+/// How round the corners of a session's picture are, in pixels: ten
+/// points at full size, less as a preview (`size` is how large it is
+/// drawn, 1 being a window at full size).
+pub(super) fn pane_radius(scale: f32, size: f32) -> f32 {
+    10.0 * scale * (0.45 + 0.55 * size)
+}
+
+impl Workspace {
+    /// Which full-size column a session occupies, if any.
+    pub(super) fn column_of(&self, id: SessionId) -> Option<usize> {
+        if self.active == Some(id) {
+            Some(usize::from(self.split && self.focus_right))
+        } else if self.split && self.second == Some(id) {
+            Some(usize::from(!self.focus_right))
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn pane_pose(&self, column: usize) -> Pose {
+        let (x, y) = self.layout.centers[column.min(1)];
+        Pose {
+            x,
+            y,
+            z: 0.0,
+            scale: 1.0,
+            dim: 0.0,
+        }
+    }
+
+    pub(super) fn active_pose(&self) -> Pose {
+        self.pane_pose(usize::from(self.split && self.focus_right))
+    }
+
+    /// Show a session at full size, in place of the focused window. Its
+    /// preview stays where it is in the stack.
+    pub fn activate(&mut self, id: SessionId) {
+        if self.active == Some(id) || self.slot(id).is_none() {
+            return;
+        }
+        // One in a window of its own is shown there, and nowhere else:
+        // that window comes forward.
+        if self.pops.has(id) {
+            self.pops.raise(crate::popout::Win::Pop(id));
+            return;
+        }
+        self.state_dirty = true;
+        self.clicks.cancel();
+        let focused = self.window_focused;
+        if let Some(old) = self.active_slot_mut() {
+            old.session.set_focused(false);
+        }
+        self.mouse_captured = false;
+        self.mouse_held = None;
+        self.selecting = false;
+        if self.split && (self.second == Some(id) || self.second.is_none()) && self.active.is_some()
+        {
+            // Two columns: focus moves across. Either the session is
+            // already in the other column, or that column is empty and the
+            // session fills it. Nothing leaves the screen.
+            self.second = self.active;
+            self.focus_right = !self.focus_right;
+        }
+        // Otherwise it takes the focused window's place.
+        self.active = Some(id);
+        if let Some(slot) = self.slot_mut(id) {
+            slot.session.set_focused(focused);
+        }
+        self.find_follow();
+    }
+
+    /// Switch between one full-size window and two side by side.
+    pub fn toggle_split(&mut self) {
+        self.state_dirty = true;
+        self.split = !self.split;
+        if !self.split {
+            self.second = None;
+            self.focus_right = false;
+        }
+        self.apply_layout(false);
+        // The windows are a new size at once, so they are in their new
+        // places at once too, rather than sliding there at the wrong size;
+        // and one that is no longer up is gone. A session brought in to
+        // fill the second column still grows out of its preview.
+        let up = [Some(self.active), self.split.then_some(self.second)];
+        for slot in &mut self.slots {
+            if up.contains(&Some(Some(slot.session.id))) {
+                if let Some(pane) = &mut slot.pane {
+                    pane.snap();
+                }
+            } else {
+                slot.pane = None;
+            }
+        }
+        self.fill_second();
+    }
+
+    /// In the two-column layout, keep the second column occupied when
+    /// there is a session to put in it.
+    pub(super) fn fill_second(&mut self) {
+        if !self.split || self.second.is_some() {
+            return;
+        }
+        let active = self.active;
+        self.second = self
+            .stack
+            .iter()
+            .copied()
+            .chain(self.slots.iter().map(|s| s.session.id))
+            .find(|id| Some(*id) != active && self.slot(*id).is_some() && !self.pops.has(*id));
+    }
+
+    /// Move focus to the other column, and on round whatever sessions
+    /// are in windows of their own.
+    pub fn focus_other(&mut self) {
+        self.focus_around(crate::popout::Win::Main);
+    }
+
+    #[allow(dead_code)]
+    pub fn activate_first(&mut self) {
+        if let Some(id) = self.slots.first().map(|s| s.session.id) {
+            self.activate(id);
+            let now = Instant::now();
+            self.retarget(now);
+            for slot in &mut self.slots {
+                slot.snap();
+            }
+        }
+    }
+
+    /// Height of one terminal line in physical pixels.
+    pub fn line_height(&self) -> f32 {
+        self.layout.grid.cell_h as f32
+    }
+
+    /// Activate the stack entry at `index` (0 = top).
+    pub fn activate_index(&mut self, index: usize) {
+        if let Some(&id) = self.stack.get(index) {
+            self.activate(id);
+        }
+    }
+
+    /// Jump to the session that has been waiting for input the longest.
+    pub fn activate_next_awaiting(&mut self) {
+        if let Some(id) = self.next_to_jump() {
+            self.activate(id);
+        }
+    }
+
+    /// The session that jump goes to, if there is one.
+    pub(super) fn next_to_jump(&self) -> Option<SessionId> {
+        // Those waiting for the user come before those whose own turn has
+        // ended while their subagents work on: these will carry on by
+        // themselves, and are only gone to when nothing else waits.
+        let now = Instant::now();
+        // One not already on screen: those need no finding.
+        let fresh = self
+            .slots
+            .iter()
+            .filter(|s| {
+                !self.in_view(s.session.id)
+                    && !s.exited
+                    && s.rank(now) == 0
+                    && !s.tracker.waiting_on_agents()
+            })
+            .min_by_key(|s| s.tracker.since())
+            .map(|s| s.session.id);
+        // Failing one that is freshly waiting, the next down the stack of
+        // those that have waited so long their glow has gone out: taking
+        // the longest-waiting each time would go back and forth between
+        // two of them. So it would between those waiting on subagents,
+        // which are not answered when gone to: they too are taken in turn.
+        fresh
+            .or_else(|| self.next_awaiting(false))
+            .or_else(|| self.next_awaiting(true))
+    }
+
+    /// The next down the stack, from the active session, of the sessions
+    /// waiting for input and not on screen: of those with subagents still
+    /// running (`on_agents`), or of the others.
+    fn next_awaiting(&self, on_agents: bool) -> Option<SessionId> {
+        let from = self
+            .active
+            .and_then(|active| self.stack.iter().position(|&id| id == active))
+            .map_or(0, |at| at + 1);
+        let count = self.stack.len();
+        (0..count)
+            .map(|step| self.stack[(from + step) % count])
+            .find(|&id| {
+                !self.in_view(id)
+                    && self.slot(id).is_some_and(|s| {
+                        !s.exited
+                            && s.tracker.status() == Status::Awaiting
+                            && s.tracker.waiting_on_agents() == on_agents
+                    })
+            })
+    }
+
+    /// The window changed size or moved to a display with another scale.
+    pub fn set_viewport(&mut self, viewport: (u32, u32), scale: f32, top_inset: f32) -> Result<()> {
+        if viewport == self.viewport && scale == self.scale && top_inset == self.top_inset {
+            return Ok(());
+        }
+        self.top_inset = top_inset;
+        // A new scale means a new font size, and with it a new glyph atlas
+        // that every existing surface must be rebuilt against.
+        let rescaled = scale != self.scale;
+        if rescaled {
+            let fonts = self.options.font().load(scale)?;
+            self.new_fonts(fonts);
+        }
+        self.viewport = viewport;
+        self.scale = scale;
+        self.apply_layout(rescaled);
+        for slot in &mut self.slots {
+            slot.snap();
+        }
+        Ok(())
+    }
+
+    /// Recompute the layout for the current window and column count, and
+    /// resize every session to its grid. `rebuild` forces new textures even
+    /// if the grid is unchanged (the font changed).
+    pub(super) fn apply_layout(&mut self, rebuild: bool) {
+        self.layout = Layout::new(
+            self.viewport,
+            self.scale,
+            self.top_inset,
+            self.term.cell_metrics(),
+            if self.split { 2 } else { 1 },
+        );
+        // (Each its own: one with something said above its terminal has
+        // the rows for that kept clear.)
+        let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
+        for (slot, grid) in self.slots.iter_mut().zip(grids) {
+            // (One in a window of its own has that window's grid, and
+            // its preview here keeps the picture it had.)
+            if (rebuild || slot.surface.grid() != grid) && !self.pops.has(slot.session.id) {
+                slot.session.resize(grid);
+                slot.surface = self.term.create_surface(&self.gpu, grid, false);
+                slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+                slot.pane_tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            }
+            slot.session.invalidate();
+            slot.last_draw = None;
+            slot.label = None;
+            slot.pane_label = None;
+            slot.agents_mark = None;
+        }
+        self.launcher_gpu = None;
+        self.tags = Default::default();
+        self.readout.label = None;
+        self.dictation.forget_picture();
+        if let Some(find) = &mut self.find {
+            find.bar = None;
+            find.marks = None;
+        }
+        for heading in &mut self.headings {
+            heading.label = None;
+        }
+        for mark in &mut self.scroll.marks {
+            mark.label = None;
+        }
+        self.arrange();
+        // A new size is not something to slide into.
+        for heading in &mut self.headings {
+            heading.y.snap();
+        }
+        self.retarget(Instant::now());
+    }
+
+    /// Set where every preview and every window is heading.
+    pub(super) fn retarget(&mut self, now: Instant) {
+        // The stack follows the active session: whenever another becomes
+        // active, by whatever means, it scrolls to show that one.
+        if self.scroll.followed != self.active {
+            self.scroll.followed = self.active;
+            if let Some(id) = self.active {
+                self.reveal(id);
+            }
+        }
+        self.scroll.shown = self.active_shown();
+        let layout = self.layout;
+        let panes = [self.pane_pose(0), self.pane_pose(1)];
+        let (active, split) = (self.active, self.split);
+        let scrolled = self.scroll.offset;
+        for (heading, &y) in self.headings.iter_mut().zip(&self.rows.headings) {
+            let mut rest = heading.y.target();
+            rest.y = y - scrolled;
+            heading.y.set_target(rest);
+        }
+        // The entry being dragged is wherever it is held, within the stack.
+        let held = self
+            .drag
+            .filter(|d| d.moved)
+            .map(|d| (d.id, self.held_at(d)));
+        let places: Vec<((f32, f32), Option<usize>)> = self
+            .slots
+            .iter()
+            .map(|s| {
+                let id = s.session.id;
+                let index = self.stack.iter().position(|&e| e == id).unwrap_or(0);
+                let at = self.entry_home(index).unwrap_or((layout.stack_x, 0.0));
+                (at, self.column_of(id))
+            })
+            .collect();
+        for (slot, (at, column)) in self.slots.iter_mut().zip(places) {
+            let id = slot.session.id;
+            // Sessions on screen and sessions with something to say are at
+            // full strength; the rest are set back.
+            let lit = column.is_some() || slot.tracker.rank(now) < 2;
+            let home = stack_home(&layout, at, if lit { 0.0 } else { 0.22 });
+            match held {
+                Some((dragged, at)) if dragged == id => {
+                    slot.motion = Motion::at(Pose {
+                        x: at.x,
+                        y: at.y,
+                        dim: 0.0,
+                        ..home
+                    });
+                }
+                _ => slot.motion.set_target(home),
+            }
+            match column {
+                Some(c) => {
+                    // A window grows out of its preview. With two up, the
+                    // one without focus is set back a touch so it is clear
+                    // where typing goes.
+                    let from = slot.motion.pose();
+                    let pose = Pose {
+                        dim: if split && Some(id) != active {
+                            0.16
+                        } else {
+                            0.0
+                        },
+                        ..panes[c]
+                    };
+                    slot.pane
+                        .get_or_insert_with(|| Motion::at(from))
+                        .set_target(pose);
+                }
+                None => {
+                    if let Some(pane) = &mut slot.pane {
+                        // A window that was up stays exactly as it is
+                        // while the one taking its place grows over it:
+                        // one thing moves, and nothing behind it does.
+                        // One that had not got far out of its preview
+                        // goes back into it.
+                        let at = pane.target();
+                        let up = pane.pose().scale >= LEAVING_FROM;
+                        pane.set_target(if up {
+                            Pose {
+                                dim: at.dim,
+                                ..panes[usize::from(at.x > panes[0].x + 1.0)]
+                            }
+                        } else {
+                            home
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Where a session's full-size window is, once it has come to rest
+    /// there.
+    pub(super) fn shown_pose(&self, slot: &Slot) -> Option<Pose> {
+        self.column_of(slot.session.id)?;
+        slot.pane
+            .as_ref()
+            .filter(|pane| pane.placed())
+            .map(Motion::target)
+    }
+
+    /// The mark beside the preview of a session shown at full size: a bar
+    /// along the preview's left edge, brightest for the window with focus.
+    pub(super) fn mark_params(&self, slot: &Slot, pose: Pose) -> TileParams {
+        let s = self.scale;
+        let corners = Scene::corners(self.viewport, &self.tile_params(slot, pose, false));
+        let (top, bottom) = (corners[0], corners[3]);
+        // Two to a row, the mark of the right-hand preview has the space
+        // between the two to itself: a narrower bar, in the middle of it,
+        // and the same for the left-hand one.
+        let pairs = self.rows.columns > 1;
+        let width = (if pairs { 3.0 } else { 4.0 } * s).round().max(2.0);
+        let apart = if pairs {
+            self.layout.pair_gap / 2.0
+        } else {
+            9.0 * s + width / 2.0
+        };
+        let height = ((bottom.y - top.y).abs() * 0.62).max(12.0 * s).round();
+        let x = (top.x.min(bottom.x) - apart).max(width);
+        TileParams {
+            radius: width / 2.0,
+            icon: Icon::Blank,
+            fill: [0.88, 0.92, 1.0, 0.95 * slot.mark_level],
+            ..TileParams::plain(
+                Vec3::new(x.round(), ((top.y + bottom.y) / 2.0).round(), 0.0),
+                Vec2::new(width, height),
+            )
+        }
+    }
+
+    /// How to draw a session's picture: as its full-size window (`pane`) or
+    /// as its preview in the stack.
+    pub(super) fn tile_params(&self, slot: &Slot, pose: Pose, pane: bool) -> TileParams {
+        let s = self.scale;
+        let is_active = pane;
+        let focused = self.split && Some(slot.session.id) == self.active;
+        // With two windows up, the one taking keystrokes has the brighter
+        // edge; in the stack, the previews of the sessions on screen do.
+        let edge = if !pane {
+            0.13 + 0.40 * slot.mark_level
+        } else if focused {
+            0.42
+        } else {
+            0.13
+        };
+        let glow = [slot.glow_color[0], slot.glow_color[1], slot.glow_color[2]];
+        TileParams {
+            center: Vec3::new(pose.x, pose.y, pose.z),
+            size: Vec2::new(self.layout.tile.0, self.layout.tile.1) * pose.scale,
+            radius: pane_radius(s, pose.scale),
+            border_color: [1.0, 1.0, 1.0, edge],
+            border_width: (s * if is_active { 1.0 } else { 1.5 }).max(1.0),
+            // A full-size window shows its status as a border tint only;
+            // the aura is for finding sessions in the stack.
+            glow_color: [
+                glow[0],
+                glow[1],
+                glow[2],
+                if is_active { 0.0 } else { slot.glow_level },
+            ],
+            glow_radius: if pane { 30.0 * s } else { self.stack_glow() },
+            opacity: 1.0,
+            // A remote session whose connection is down shows its last
+            // screen, visibly set back.
+            // So does the window of one that typing is held back from.
+            // And the preview of one that is in a window of its own.
+            dim: self.popped_dim(
+                slot,
+                if slot.offline() {
+                    pose.dim.max(0.45)
+                } else if pane && slot.guarded(self.options.config.billing_guard) {
+                    pose.dim.max(0.3)
+                } else {
+                    pose.dim
+                },
+            ),
+            shadow: 1.0,
+            progress: slot.glow_progress,
+            // A preview's edge can say something its glow does not (that
+            // subagents are still at work); a window's is the glow's.
+            accent: if pane {
+                (slot.glow_level * EDGE_GAIN).min(0.9)
+            } else {
+                (slot.glow_level * slot.edge_gain).min(0.9)
+            },
+            accent_color: if pane { glow } else { slot.edge_color },
+            icon: Icon::None,
+            fill: [0.0; 4],
+            clip: None,
+            crop: self.popped_crop(slot),
+            cuts: 0,
+        }
+    }
+
+    /// The grid a session's terminal has: the window's, less a row at the
+    /// top for each line said above it. Those rows are the line's own, so
+    /// that it lies over nothing the program draws.
+    pub(super) fn slot_grid(&self, slot: &Slot) -> Grid {
+        let lines = self
+            .billing_words(slot)
+            .map_or(0, |words| words.lines().count());
+        self.layout.grid.with_clear_rows(lines as u16)
+    }
+
+    /// Give each session the grid it is to have now, where that is not
+    /// the one it has: something came to be said above its terminal, or no
+    /// longer is, and the terminal is shorter or longer by those rows.
+    /// Returns whether any was changed.
+    pub(super) fn refit(&mut self) -> bool {
+        let grids: Vec<Grid> = self.slots.iter().map(|slot| self.slot_grid(slot)).collect();
+        let mut changed = false;
+        for (slot, grid) in self.slots.iter_mut().zip(grids) {
+            // (One in a window of its own is fitted to that window.)
+            if slot.surface.grid() == grid || self.pops.has(slot.session.id) {
+                continue;
+            }
+            slot.session.resize(grid);
+            slot.surface = self.term.create_surface(&self.gpu, grid, false);
+            slot.tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            slot.pane_tile = self.scene.create_tile(&self.gpu, &slot.surface.view);
+            slot.session.invalidate();
+            slot.last_draw = None;
+            changed = true;
+        }
+        changed
+    }
+
+    pub(super) fn badge_radius(&self) -> f32 {
+        (11.0 * self.scale).round()
+    }
+
+    /// The middle of the place kept clear at a full-size window's
+    /// top-right corner: the corner itself, pulled in where that would
+    /// leave the app's window. (Where its close button was: see
+    /// `WindowUp`. A preview's buttons are in `popout::buttons`.)
+    pub(super) fn corner_kept(&self, slot: &Slot, pose: Pose) -> Vec2 {
+        let corner = Scene::corners(self.viewport, &self.tile_params(slot, pose, true))[1];
+        let r = self.badge_radius() + 2.0;
+        Vec2::new(
+            corner.x.min(self.viewport.0 as f32 - r),
+            corner.y.max(r + self.top_inset),
+        )
+    }
+}

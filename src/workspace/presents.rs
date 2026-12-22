@@ -1,0 +1,1280 @@
+//! The presents the sleigh lets go, as the window keeps and draws them:
+//! where one can come to rest, its picture, and the click that opens it
+//! (how one falls and lies is in `santa::present`, and what comes out of
+//! it in `unwrapping`).
+//!
+//! Where a present can lie is worked out from the tiles of the frame
+//! itself (`present_ground`): on the top edge of a window or at the
+//! bottom, and clear of all that is read or clicked. That is work, and
+//! only a frame with a present to place does it. Others that need to know
+//! what stands in the window ask for the same (`window_ground`).
+
+use super::*;
+
+/// The presents the sleigh lets go, and what they are drawn with.
+#[derive(Default)]
+pub(super) struct PresentView {
+    pub(super) present: santa::present::Present,
+    /// A picture for each present there is (by which it is: see
+    /// `Look::of`): a tile, and which present and what of it is in the
+    /// tile's texture now. There is none while there is no present.
+    pictures: Vec<PresentPicture>,
+    /// The window as the last frame drawn had it: where a present can
+    /// rest, and what it must keep clear of.
+    pub(super) ground: santa::present::Ground,
+    /// The presents as the last frame drew them, which is what a click
+    /// is on: none that was not drawn.
+    pub(super) look: Vec<santa::present::Look>,
+    /// Where the one last opened by a click lay, and when it was clicked
+    /// (see `present_press`).
+    opened: Option<(santa::present::Block, Instant)>,
+    /// For tests: a step is about to ask for a present, and the next
+    /// frame is to look the window over for it (see `present_surveyed`).
+    pub(super) survey: bool,
+    /// How many frames have looked the window over, for diagnostics: it
+    /// is work that only frames with a present to place should do.
+    pub(super) surveys: std::cell::Cell<u64>,
+    /// The presents opened, and the gifts out of them.
+    pub(super) unwrapping: unwrapping::Unwrapping,
+}
+
+/// Which present is in the texture, and what of it, in what pose.
+type PresentDrawn = (usize, santa::present::Shown, santa::present::Pose);
+
+/// One present's picture: which present it is for, its tile, its texture,
+/// and what is in that now.
+type PresentPicture = (
+    u64,
+    TileGpu,
+    wgpu::Texture,
+    std::cell::Cell<Option<PresentDrawn>>,
+);
+
+/// The parts of a session's title above its window that are written in,
+/// given all that its tile takes up. (The tile is as wide as the window
+/// has room for, and most of it is empty: the name and title at its left,
+/// and what is said of the model and the cost at its right.)
+fn written_in(
+    text: &LabelText,
+    cols: usize,
+    within: santa::present::Block,
+) -> Vec<santa::present::Block> {
+    let cols = cols.max(1);
+    let cell = (within.to.0 - within.from.0) / cols as f32;
+    let mut cells: Vec<(usize, usize)> = label_rows(text, cols, false)
+        .iter()
+        .flatten()
+        .map(|cell| {
+            let wide = usize::from(cell.flags & cell_flags::WIDE != 0);
+            (usize::from(cell.x), usize::from(cell.x) + 1 + wide)
+        })
+        .collect();
+    cells.sort_unstable();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for (from, to) in cells {
+        match runs.last_mut() {
+            Some(run) if from <= run.1 => run.1 = run.1.max(to),
+            _ => runs.push((from, to)),
+        }
+    }
+    runs.into_iter()
+        .map(|(from, to)| santa::present::Block {
+            from: (within.from.0 + from as f32 * cell, within.from.1),
+            to: (within.from.0 + to as f32 * cell, within.to.1),
+        })
+        .collect()
+}
+
+/// What a tile a frame draws in the window is to a present.
+enum Stood<'a> {
+    /// A session's title above its window: what it says, and how many
+    /// cells across its tile is. Only what is written is kept clear of.
+    Title(&'a LabelText, usize),
+    /// The tag under the focused window: the one thing a present at the
+    /// bottom may lie on.
+    Under,
+    /// Anything else, which is read or clicked: kept clear of.
+    Other,
+}
+
+/// A session's window that is up: its tile, and the place at its
+/// top-right corner that is kept clear, by its middle and reach. (A close
+/// button used to appear there when the pointer came near. It is gone,
+/// and its room is kept: nothing in the window has moved for its going.)
+struct WindowUp {
+    session: SessionId,
+    window: TileParams,
+    corner: (Vec2, f32),
+}
+
+/// The window as a present finds it, given the tiles a frame draws in it,
+/// each told for what it is: the top edges of the session windows that
+/// are up and the bottom edge of the app's window, to rest on, and all
+/// that it must keep clear of, which is every tile there is (a window, a
+/// title, a button: whatever is read or clicked), the title bar, and the
+/// place kept clear at each window's corner. Of a title above a window only
+/// what is written counts: the rest of its tile is empty, and is where a
+/// present has room. The tag under the focused window is told apart: at
+/// the bottom a present may lie on it.
+fn present_ground<'a>(
+    viewport: (u32, u32),
+    scale: f32,
+    top_inset: f32,
+    tiles: impl IntoIterator<Item = (Stood<'a>, TileParams)>,
+    up: &[WindowUp],
+    sessions: Vec<SessionId>,
+) -> santa::present::Ground {
+    use santa::present::{Block, Ground, Home, Ledge};
+    let (width, height) = (viewport.0 as f32, viewport.1 as f32);
+    let bounds = |p: &TileParams| tile_block(viewport, p);
+    let mut ground = Ground {
+        sessions,
+        ..Ground::default()
+    };
+    // The title bar is the system's, to move the window by.
+    if top_inset > 0.0 {
+        ground.taken.push(Block {
+            from: (0.0, 0.0),
+            to: (width, top_inset),
+        });
+    }
+    for (stood, p) in tiles {
+        let Some(block) = bounds(&p) else {
+            continue;
+        };
+        match stood {
+            Stood::Title(text, cols) => ground.taken.extend(written_in(text, cols, block)),
+            Stood::Under => ground.lain_on.push(block),
+            Stood::Other => ground.taken.push(block),
+        }
+    }
+    for WindowUp {
+        session,
+        window,
+        corner: (kept, reach),
+    } in up
+    {
+        let [corner, opposite, ..] = Scene::corners(viewport, window);
+        ground.ledges.push(Ledge {
+            home: Home::Window(*session),
+            y: corner.y.min(opposite.y),
+            from: corner.x.min(opposite.x) + window.radius,
+            to: corner.x.max(opposite.x) - window.radius,
+        });
+        ground.taken.push(Block {
+            from: (*kept - *reach).into(),
+            to: (*kept + *reach).into(),
+        });
+    }
+    // (The corners of the app's own window are round.)
+    let corner = 10.0 * scale;
+    ground.ledges.push(Ledge {
+        home: Home::Floor,
+        y: height,
+        from: corner,
+        to: width - corner,
+    });
+    ground
+}
+
+/// Where a tile is drawn in the window: of one cut off at the edge of a
+/// scrolled stack, the part that is drawn; of one that cannot be seen,
+/// nothing.
+pub(super) fn tile_block(viewport: (u32, u32), p: &TileParams) -> Option<santa::present::Block> {
+    let corners = Scene::corners(viewport, p);
+    let from = corners.iter().fold(Vec2::MAX, |least, at| least.min(*at));
+    let to = corners.iter().fold(Vec2::MIN, |most, at| most.max(*at));
+    let (first, last) = p.clip.unwrap_or((f32::MIN, f32::MAX));
+    let (top, bottom) = (from.y.max(first), to.y.min(last));
+    (p.opacity > 0.01 && bottom > top && to.x > from.x).then_some(santa::present::Block {
+        from: (from.x, top),
+        to: (to.x, bottom),
+    })
+}
+
+/// Whether a frame is to look the window over for where a present can be
+/// (`present_ground`): only one that has a present to place, in the air,
+/// at rest or opening, or a flight under way with one still to let go;
+/// or, in a test, one a step asked to. On every other frame of the winter
+/// nothing of the kind is worked out.
+fn present_surveyed(lies: bool, carried: bool, asked: bool) -> bool {
+    lies || carried || asked
+}
+
+/// Whether a point is on the present, given the present as the last
+/// frame drew it: anywhere a present at rest is drawn, whatever lies
+/// under it there (at the bottom it may have come down on the tag under
+/// a window). One in the air or opening is not there to be pointed at.
+fn press_is_the_presents(look: Option<santa::present::Look>, point: Vec2) -> bool {
+    look.is_some_and(|look| look.holds(point.into()))
+}
+
+/// Whose a press of a mouse button is, as far as the present goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PresentPress {
+    /// The present's, and it opens: the left button on one at rest.
+    Opens,
+    /// The present's, and nothing comes of it: another button on one at
+    /// rest, or any button where one has only just been opened.
+    Kept,
+    /// Not the present's: it goes to whatever is there, as ever.
+    Passes,
+}
+
+/// Whose a press at a point is: `look` is the present as the last frame
+/// drew it, `opened` where the one last opened lay and when, `panel`
+/// whether a panel is open over the window, `left` whether it is the left
+/// button.
+///
+/// A panel and its backdrop are in front of a present at rest, and a
+/// press with one open is the panel's. Otherwise a press anywhere on a
+/// present at rest is the present's and nothing else's, whatever is under
+/// it: no button is clicked, no session is given the focus, nothing is
+/// selected. The left button opens it; the others do nothing. And for as
+/// long as a double click takes after it opened, a press where it lay is
+/// kept too: that is the second click of a double click on the present,
+/// not a click on what it was lying on.
+fn present_press(
+    look: Option<santa::present::Look>,
+    opened: Option<(santa::present::Block, Instant)>,
+    panel: bool,
+    left: bool,
+    point: Vec2,
+    now: Instant,
+) -> PresentPress {
+    if panel {
+        return PresentPress::Passes;
+    }
+    if press_is_the_presents(look, point) {
+        return if left {
+            PresentPress::Opens
+        } else {
+            PresentPress::Kept
+        };
+    }
+    let hasty = opened.is_some_and(|(lay, at)| {
+        now.saturating_duration_since(at) < links::DOUBLE_CLICK
+            && (lay.from.0..lay.to.0).contains(&point.x)
+            && (lay.from.1..lay.to.1).contains(&point.y)
+    });
+    if hasty {
+        PresentPress::Kept
+    } else {
+        PresentPress::Passes
+    }
+}
+
+/// A number given to one of the `present:` steps of a test: it has to be
+/// one (not NaN, not endless) and within what the step can take.
+fn present_number(what: &str, text: &str, from: f32, to: f32) -> Result<f32> {
+    let number: f32 = text
+        .parse()
+        .map_err(|_| anyhow::anyhow!("present: {what} must be a number, not {text:?}"))?;
+    if !(number >= from && number <= to) {
+        anyhow::bail!("present: {what} must be from {from} to {to}, not {text:?}");
+    }
+    Ok(number)
+}
+
+impl Workspace {
+    // ---- the present the sleigh lets go --------------------------------
+
+    /// How large each of the present's pixels is: as the sleigh's are, and
+    /// none where the sleigh cannot fly.
+    pub(super) fn present_pixel(&self) -> Option<u32> {
+        santa::pixel(self.viewport, self.scale).filter(|_| self.santa_grounded().is_none())
+    }
+
+    /// The window as a present finds it, given the tiles this frame draws
+    /// in it (see `present_ground`). This is where each tile is told for
+    /// what it is: a session's title, the tag under the focused window,
+    /// or anything else.
+    fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
+        self.gift.surveys.set(self.gift.surveys.get() + 1);
+        // (And clear of the snowman's corner.)
+        self.window_ground(tiles).clear_of(self.snowman_block())
+    }
+
+    /// The window as `present_survey` finds it, for whatever else needs to
+    /// know (see `visits`).
+    pub(super) fn window_ground(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
+        let title = |tile: &TileGpu| {
+            let mut titles = self
+                .slots
+                .iter()
+                .filter_map(|slot| slot.pane_label.as_ref());
+            let label = titles.find(|label| std::ptr::eq(tile, &label.tile))?;
+            match &label.text {
+                LabelKey::Session(text) => Some((text, usize::from(label.surface.grid().cols))),
+                _ => None,
+            }
+        };
+        let under = self.tags[PROMPTS_TAG].as_ref();
+        let stood = tiles.iter().map(|(tile, p)| {
+            let stood = match title(tile) {
+                Some((text, cols)) => Stood::Title(text, cols),
+                None if under.is_some_and(|tag| std::ptr::eq(*tile, &tag.tile)) => Stood::Under,
+                None => Stood::Other,
+            };
+            (stood, *p)
+        });
+        let up: Vec<WindowUp> = [self.active, self.second.filter(|_| self.split)]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.slot(id))
+            .filter_map(|slot| {
+                let pose = self.shown_pose(slot)?;
+                Some(WindowUp {
+                    session: slot.session.id,
+                    window: self.tile_params(slot, pose, true),
+                    corner: (self.corner_kept(slot, pose), self.badge_radius()),
+                })
+            })
+            .collect();
+        let sessions = self.slots.iter().map(|slot| slot.session.id).collect();
+        present_ground(
+            self.viewport,
+            self.scale,
+            self.top_inset,
+            stood,
+            &up,
+            sessions,
+        )
+    }
+
+    /// Let the present's time pass: take one the sleigh lets go, and have
+    /// its picture ready while there is one. Returns what it needs next:
+    /// frames while it is in the air, opening or fading, a frame when
+    /// one at rest is due to go, a frame at each beat of its wiggle and
+    /// one when the next is due (see `santa::present::wiggle`), and
+    /// otherwise nothing.
+    pub(super) fn tend_present(&mut self, now: Instant) -> santa::Next {
+        let grounded = self.santa_grounded();
+        let pixel = self.present_pixel();
+        let wall = santa::present::wall();
+        let gift = &mut self.gift;
+        // (Where it can land is as the last frame had it; which sessions
+        // there are, as they are now: one closed since takes its present
+        // with it.)
+        if gift.present.lies() {
+            gift.ground.sessions = self.slots.iter().map(|slot| slot.session.id).collect();
+            // (Keys go to the focused session: one on its window keeps
+            // still while it is typed in.)
+            gift.present.heard(self.active, self.last_key);
+        }
+        let leaving = self.santa.lets_go(now, self.viewport, self.scale);
+        if let Some((leaving, pixel)) = leaving.zip(pixel) {
+            // (It comes down clear of a bird that sits there, as of all
+            // else.)
+            let ground = gift.ground.clear_of(self.perches.sits(now, self.scale));
+            gift.present.let_go(leaving, wall, &ground, pixel, None);
+        }
+        let next = gift
+            .present
+            .tend(now, wall, grounded, &gift.ground, pixel, self.scale);
+        // A picture for each there is, and none for one gone.
+        let there: Vec<u64> = gift.present.each().collect();
+        gift.pictures.retain(|(of, ..)| there.contains(of));
+        gift.look.retain(|look| there.contains(&look.of));
+        for of in there {
+            if gift.pictures.iter().any(|(had, ..)| *had == of) {
+                continue;
+            }
+            let (width, height) = (santa::present::WIDTH, santa::present::HEIGHT);
+            let (sprite, pixels) = self
+                .scene
+                .create_pixels(&self.gpu, width as u32, height as u32);
+            gift.pictures
+                .push((of, sprite, pixels, std::cell::Cell::new(None)));
+        }
+        next
+    }
+
+    /// The window as a present finds it this frame, and the present as it
+    /// is to be drawn in it, with its picture put in its texture when
+    /// that has changed. While the sleigh cannot fly (it is not the
+    /// season, the snow is off, the window is too small or cannot be
+    /// seen) there is neither, and nothing is worked out. Nor is it on
+    /// any other frame that has no use for it (see `present_surveyed`),
+    /// which is nearly every frame of the winter.
+    pub(super) fn present_seen(
+        &self,
+        now: Instant,
+        tiles: &[(&TileGpu, TileParams)],
+    ) -> (santa::present::Ground, Vec<santa::present::Look>) {
+        let wanted = present_surveyed(
+            self.gift.present.lies(),
+            self.santa.carries(),
+            self.gift.survey,
+        );
+        let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
+            return Default::default();
+        };
+        let ground = self.present_survey(tiles);
+        let wall = santa::present::wall();
+        let looks = self
+            .gift
+            .present
+            .looks(now, wall, &ground, Some(pixel), self.scale);
+        for look in &looks {
+            let picture = self.gift.pictures.iter().find(|(of, ..)| *of == look.of);
+            if let Some((_, _, pixels, drawn)) = picture
+                && drawn.get() != Some((look.design, look.shown, look.pose))
+            {
+                Scene::write_pixels(&self.gpu, pixels, &look.picture());
+                drawn.set(Some((look.design, look.shown, look.pose)));
+            }
+        }
+        (ground, looks)
+    }
+
+    /// A present's tile, if it is drawn this frame, and whether it is
+    /// drawn over everything, as the sleigh is (see `present_layers`).
+    pub(super) fn present_tile(
+        &self,
+        look: Option<santa::present::Look>,
+    ) -> Option<((&TileGpu, TileParams), bool)> {
+        let look = look?;
+        let picture = self.gift.pictures.iter().find(|(of, ..)| *of == look.of);
+        let (_, sprite, ..) = picture?;
+        let size = Vec2::new(santa::present::WIDTH as f32, santa::present::HEIGHT as f32)
+            * look.pixel as f32;
+        let center = Vec2::new(look.x, look.y) + size / 2.0;
+        let params = TileParams {
+            opacity: look.opacity,
+            ..TileParams::plain(center.extend(0.0), size)
+        };
+        Some(((sprite, params), look.over))
+    }
+
+    /// The present at rest at a point, as the last frame drew it, if one
+    /// is there (the newest, where two are drawn there).
+    pub(super) fn present_under(&self, point: Vec2) -> Option<santa::present::Look> {
+        let mut looks = self.gift.look.iter().rev().copied();
+        looks.find(|look| press_is_the_presents(Some(*look), point))
+    }
+
+    /// Whether the pointer is on a present at rest, to be shown as a
+    /// pointing hand: it can be clicked.
+    pub fn over_present(&self) -> bool {
+        self.mouse_inside && !self.panel_open() && self.present_under(self.mouse).is_some()
+            || self.over_gift()
+    }
+
+    /// Whose a press of a button is, where the pointer is now: the
+    /// present's or not (see `present_press`).
+    pub(super) fn press_on_present(&self, button: MouseButton, now: Instant) -> PresentPress {
+        present_press(
+            self.present_under(self.mouse),
+            self.gift.opened,
+            self.panel_open(),
+            button == MouseButton::Left,
+            self.mouse,
+            now,
+        )
+    }
+
+    /// A click where a present lies opens it, and out comes what is in it
+    /// (see `unwrapping`). Returns false if the pointer is not on a
+    /// present, and the click is another's. For tests, `wherever` opens
+    /// it wherever the pointer is, and `held` keeps the opening so far
+    /// in, for a picture.
+    pub(super) fn open_present(&mut self, wherever: bool, held: Option<Duration>) -> bool {
+        let now = Instant::now();
+        let at_rest = |look: &&santa::present::Look| !look.over;
+        let look = match wherever {
+            true => self.gift.look.iter().find(at_rest).copied(),
+            false => self.present_under(self.mouse),
+        };
+        let Some(look) = look else {
+            return false;
+        };
+        if !self.gift.present.open(now, &look, held) {
+            return false;
+        }
+        // (What was drawn is no longer there to be clicked; and a second
+        // click there straight after is the rest of this one.)
+        self.gift.look.retain(|drawn| drawn.of != look.of);
+        if !wherever {
+            self.gift.opened = Some((look.bounds(), now));
+        }
+        self.unwrap_present(&look, held);
+        true
+    }
+
+    /// For tests: have the next frame look the window over for where a
+    /// present can be, as it does of itself only while there is one to
+    /// place. A step that asks for a present draws that frame first, so
+    /// that it finds the window as it is.
+    pub fn survey_for_present(&mut self) {
+        self.gift.survey = true;
+    }
+
+    /// For tests. `fly` sets the sleigh out now with a present to let go
+    /// on its way, and `fall:FRACTION` keeps one that much of the way
+    /// through its fall, with the sleigh where it would be by then, for a
+    /// picture: both on the way of seed 1 or, with `:SEED` after, of
+    /// another, with the present that seed gives or, with `:DESIGN` after
+    /// that, the one of that number (1 to 6), let go as far along the
+    /// way as that seed gives or, with `:ALONG` after that, so far (0 to
+    /// 1). `rest` puts one at rest on the focused session's window,
+    /// `rest:ID` on that session's and `rest:bottom` at the bottom of the
+    /// app's window, each as near the middle of that edge as there is
+    /// room; `rest:at:X,Y` puts one with the middle of
+    /// its foot at that point whatever is there, to see who is given a
+    /// click on one that lies over something; each is of the design
+    /// numbered after it, if one is, and takes the place of any there are.
+    /// `add` with the same after it puts one more at rest beside those
+    /// there are, clear of them (up to `present::MOST`, the oldest giving
+    /// way). `open` opens the first at rest as a click on it does, and
+    /// `open:MS` keeps its opening that far in; `gift:GIFT[:BURST]` has
+    /// the next one opened hold that gift, and `send` clicks away the
+    /// gift that is out (see `unwrapping_command`); `age:SECONDS` has them
+    /// lain there that much longer; `wiggle` has each at rest wiggle now,
+    /// and `wiggle:FRACTION` keeps it that far through a wiggle (0 to 1),
+    /// for a picture; `off` takes them away. Whatever cannot be done says so: a test that asks for a
+    /// present and gets none must not pass for it.
+    pub fn present_command(&mut self, command: &str) -> Result<()> {
+        use santa::present::{DESIGNS, Drop, Home, Leaving};
+        let usage = || {
+            anyhow::anyhow!(
+                "present:fly[:SEED[:DESIGN[:ALONG]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG]]]|rest[:ID|bottom|at:X,Y[:DESIGN]]|add[:ID|bottom|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|wiggle[:FRACTION]|off"
+            )
+        };
+        let design = |given: Option<&str>| -> Result<Option<usize>> {
+            let Some(number) = given.map(str::parse::<usize>).transpose()? else {
+                return Ok(None);
+            };
+            if !(1..=DESIGNS).contains(&number) {
+                anyhow::bail!("present: there are designs 1 to {DESIGNS}");
+            }
+            Ok(Some(number - 1))
+        };
+        let (now, wall) = (Instant::now(), santa::present::wall());
+        let mut parts = command.split(':');
+        let verb = parts.next().unwrap_or("");
+        match verb {
+            "off" => {
+                self.gift.present.clear();
+                return Ok(());
+            }
+            "age" => {
+                let secs = parts.next().ok_or_else(usage)?;
+                let secs = present_number("how much older", secs, 0.0, 1e6)?;
+                self.gift.present.age(Duration::from_secs_f32(secs));
+                return Ok(());
+            }
+            "open" => {
+                let held = parts.next().map(str::parse::<u64>).transpose()?;
+                if !self.open_present(true, held.map(Duration::from_millis)) {
+                    anyhow::bail!("present:open: no present was at rest in the last frame");
+                }
+                return Ok(());
+            }
+            "gift" | "send" => {
+                let rest: Vec<&str> = parts.collect();
+                return self.unwrapping_command(verb, &rest);
+            }
+            "wiggle" => {
+                let held = parts.next();
+                let held = held
+                    .map(|part| present_number("how far through its wiggle", part, 0.0, 1.0))
+                    .transpose()?;
+                if !self.gift.present.wiggle(now, held) {
+                    anyhow::bail!("present:wiggle: no present is at rest");
+                }
+                return Ok(());
+            }
+            "fly" | "fall" | "rest" | "add" => {}
+            _ => return Err(usage()),
+        }
+        let Some(pixel) = self.present_pixel() else {
+            anyhow::bail!(
+                "present:{command}: there can be no present: {}",
+                self.santa_grounded()
+                    .map_or("the window is too small", santa::Grounded::why)
+            );
+        };
+        if verb == "rest" || verb == "add" {
+            let home = match parts.next() {
+                Some("bottom") => Home::Floor,
+                Some("at") => {
+                    let (x, y) = parts
+                        .next()
+                        .and_then(|at| at.split_once(','))
+                        .ok_or_else(usage)?;
+                    let x = present_number("where it is put", x, -1e6, 1e6)?;
+                    let y = present_number("where it is put", y, -1e6, 1e6)?;
+                    let at = Vec2::new(x, y) * self.scale;
+                    Home::Put(at.x.round() as i32, at.y.round() as i32)
+                }
+                Some(id) => Home::Window(id.parse()?),
+                None => Home::Window(self.active.ok_or_else(|| {
+                    anyhow::anyhow!("present:rest: no session is up (try rest:bottom)")
+                })?),
+            };
+            let design = design(parts.next())?.unwrap_or(0);
+            // (In the middle of its edge, or the nearest place to that
+            // with room: for one more, clear of those there are.)
+            if verb == "add" {
+                let one = (design, home, 0.5);
+                let ground = &self.gift.ground;
+                if !self
+                    .gift
+                    .present
+                    .rest_another(now, wall, one, ground, pixel)
+                {
+                    anyhow::bail!("present:{command}: there is no room for another present there");
+                }
+                return Ok(());
+            }
+            if self.gift.ground.place(home, 0.5, pixel).is_none() {
+                anyhow::bail!("present:{command}: there is no room for a present there");
+            }
+            self.gift.present.rest(now, wall, design, home, 0.5);
+            return Ok(());
+        }
+        let held = match verb {
+            "fall" => {
+                let part = parts.next().ok_or_else(usage)?;
+                Some(present_number("how far through its fall", part, 0.0, 1.0)?)
+            }
+            _ => None,
+        };
+        let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
+        let drop = Drop::sure(seed, 0, 0);
+        let design = design(parts.next())?.unwrap_or(drop.design);
+        let along = match parts.next() {
+            Some(along) => present_number("how far along it is let go", along, 0.0, 1.0)?,
+            None => drop.along,
+        };
+        let drop = Drop { along, design };
+        self.gift.present.clear();
+        let Some(held) = held else {
+            self.santa.fly(now, seed, None);
+            self.santa.carry(drop);
+            return Ok(());
+        };
+        let sleigh = santa::Way::of(seed, 0, 0).place(drop.along, self.viewport, pixel);
+        let leaving = Leaving::off(sleigh, pixel, drop.design, now);
+        let ground = self
+            .gift
+            .ground
+            .clear_of(self.perches.sits(now, self.scale));
+        let taken = self
+            .gift
+            .present
+            .let_go(leaving, wall, &ground, pixel, Some(held));
+        let fall = self
+            .gift
+            .present
+            .falls_for(&self.gift.ground, pixel, self.scale);
+        let Some(fall) = fall.filter(|_| taken) else {
+            anyhow::bail!("present:{command}: there is nowhere for a present to land");
+        };
+        let later = fall.mul_f32(held.clamp(0.0, 1.0)).as_secs_f32();
+        let along = drop.along + later / santa::CROSSING.as_secs_f32();
+        self.santa.fly(now, seed, Some(along));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use santa::present::{Block, Ground, Home, Leaving, Ledge, Look, Present};
+
+    /// A window of 1300 by 800 points at two pixels to a point, with a
+    /// title bar; and the sleigh's pixels there, which are a present's.
+    const VIEW: (u32, u32) = (2600, 1600);
+
+    const SCALE: f32 = 2.0;
+
+    const INSET: f32 = 56.0;
+
+    const PIXEL: u32 = 6;
+
+    /// A moment by the clock on the wall.
+    const WALL: f64 = 1_800_000_000.0;
+
+    fn metrics() -> crate::font::CellMetrics {
+        crate::font::CellMetrics {
+            width: 16,
+            height: 34,
+            baseline: 26.0,
+            underline_y: 29.0,
+            strike_y: 18.0,
+            stroke: 2.0,
+        }
+    }
+
+    fn titled(title: &str) -> LabelText {
+        LabelText {
+            chip: None,
+            name: "storefront".into(),
+            lead: String::new(),
+            title: Some(title.into()),
+            problem: false,
+            context: Some(34),
+            cap: None,
+            details: vec!["opus high".into(), "opus".into()],
+            paid: None,
+            unsigned: false,
+            rc: false,
+            agents: 0,
+        }
+    }
+
+    /// The tiles of a frame with one session up, placed as the app
+    /// places them: the session's window, its title in the strip above
+    /// it, three tags above its right corner, and the tag under its
+    /// bottom-left corner.
+    struct Drawn {
+        window: TileParams,
+        title: TileParams,
+        cols: usize,
+        above: Vec<TileParams>,
+        under: TileParams,
+    }
+
+    fn drawn() -> Drawn {
+        drawn_in(VIEW, 1, 0, 3)
+    }
+
+    /// The same in a window of another size, with one session up or two
+    /// side by side: those of the one in that column, with so many tags
+    /// above its right corner.
+    fn drawn_in(view: (u32, u32), columns: usize, column: usize, tags: usize) -> Drawn {
+        let l = Layout::new(view, SCALE, INSET, metrics(), columns);
+        let (middle, size) = (Vec2::from(l.centers[column]), Vec2::from(l.tile));
+        let window = TileParams {
+            radius: 10.0 * SCALE,
+            ..TileParams::plain(middle.extend(0.0), size)
+        };
+        let cell = metrics().width as f32 * l.label_scale;
+        let tag = |cells: usize| Vec2::new(cells as f32 * cell, l.label_h);
+        let left = middle.x - size.x / 2.0 + 6.0 * SCALE;
+        let over = middle.y - size.y / 2.0 - l.label_gap - l.label_h / 2.0;
+        // The title's tile is as wide as the window has room for.
+        let cols = ((size.x - 12.0 * SCALE) / cell) as usize;
+        let wide = tag(cols);
+        let title = TileParams::plain(Vec3::new(left + wide.x / 2.0, over, 0.0), wide);
+        let mut right = middle.x + size.x / 2.0 - 30.0 * SCALE;
+        let above = (0..tags)
+            .map(|_| {
+                let size = tag(14);
+                let at = Vec3::new(right - size.x / 2.0, over, 0.0);
+                right -= size.x + 6.0 * SCALE;
+                TileParams::plain(at, size)
+            })
+            .collect();
+        // (As `tag_params` puts the one for the prompts.)
+        let small = tag(12);
+        let under = middle.y + size.y / 2.0 + l.label_gap + small.y / 2.0;
+        let under = TileParams::plain(Vec3::new(left + small.x / 2.0, under, 0.0), small);
+        Drawn {
+            window,
+            title,
+            cols,
+            above,
+            under,
+        }
+    }
+
+    /// The window as a present finds it in a frame that draws those
+    /// tiles, the session's title saying `text`.
+    fn found(drawn: &Drawn, text: &LabelText) -> Ground {
+        found_in(VIEW, &[(drawn, text)])
+    }
+
+    /// The window of that size as a present finds it in a frame that
+    /// draws the tiles of each session that is up, the first of them the
+    /// focused one (the tag under the window is under that one), each
+    /// with what its title says. They are sessions 1 and 2.
+    fn found_in(view: (u32, u32), up: &[(&Drawn, &LabelText)]) -> Ground {
+        let mut tiles = Vec::new();
+        let mut windows = Vec::new();
+        for (index, (drawn, text)) in up.iter().enumerate() {
+            tiles.push((Stood::Other, drawn.window));
+            tiles.push((Stood::Title(text, drawn.cols), drawn.title));
+            if index == 0 {
+                tiles.push((Stood::Under, drawn.under));
+            }
+            tiles.extend(drawn.above.iter().map(|tag| (Stood::Other, *tag)));
+            let corner = drawn.window.center.truncate() + drawn.window.size * Vec2::new(0.5, -0.5);
+            windows.push(WindowUp {
+                session: index as SessionId + 1,
+                window: drawn.window,
+                corner: (corner, 11.0 * SCALE),
+            });
+        }
+        let sessions = windows.iter().map(|window| window.session).collect();
+        present_ground(view, SCALE, INSET, tiles, &windows, sessions)
+    }
+
+    /// All that a tile takes up.
+    fn block(tile: &TileParams) -> Block {
+        let (middle, half) = (tile.center.truncate(), tile.size / 2.0);
+        Block {
+            from: (middle - half).into(),
+            to: (middle + half).into(),
+        }
+    }
+
+    fn close(a: &Block, b: &Block) -> bool {
+        let off = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        off(a.from, b.from) < 1.0 && off(a.to, b.to) < 1.0
+    }
+
+    fn meet(a: &Block, b: &Block) -> bool {
+        a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
+    }
+
+    /// A present let go so that a plain toss brings its picture down
+    /// with its left side at `x`, and the present as it is some seconds
+    /// after: where it has come to rest.
+    fn let_go_for(ground: &Ground, x: f32) -> Option<(Present, Look, Instant)> {
+        let now = Instant::now();
+        let leaving = Leaving {
+            design: 0,
+            // (Its room is 4 of its pixels into its picture, and a
+            // plain toss carries it 20 on.)
+            from: (x - (20.0 - 4.0) * PIXEL as f32, 700.0),
+            at: now,
+        };
+        let mut present = Present::default();
+        if !present.let_go(leaving, WALL, ground, PIXEL, None) {
+            return None;
+        }
+        let later = now + Duration::from_secs(5);
+        present.tend(later, WALL + 5.0, None, ground, Some(PIXEL), SCALE);
+        let look = present.look(later, WALL + 5.0, ground, Some(PIXEL), SCALE)?;
+        Some((present, look, later))
+    }
+
+    #[test]
+    fn the_window_is_found_as_a_frame_draws_it_and_only_the_tag_under_it_may_be_lain_on() {
+        let drawn = drawn();
+        let ground = found(&drawn, &titled("fixing the checkout"));
+        let has = |blocks: &[Block], tile: &TileParams| {
+            blocks.iter().any(|taken| close(taken, &block(tile)))
+        };
+        // The tag under the window is told apart, and it alone: the tags
+        // above the window are kept clear of like everything else, and
+        // so is the window, the title bar, and the place kept clear at
+        // the window's corner.
+        assert_eq!(ground.lain_on.len(), 1);
+        assert!(has(&ground.lain_on, &drawn.under));
+        assert!(!has(&ground.taken, &drawn.under));
+        for tag in &drawn.above {
+            assert!(has(&ground.taken, tag) && !has(&ground.lain_on, tag));
+        }
+        assert!(has(&ground.taken, &drawn.window));
+        let bar = Block {
+            from: (0.0, 0.0),
+            to: (2600.0, INSET),
+        };
+        assert!(ground.taken.contains(&bar));
+        let window = block(&drawn.window);
+        let button = |taken: &Block| {
+            let middle = (
+                (taken.from.0 + taken.to.0) / 2.0,
+                (taken.from.1 + taken.to.1) / 2.0,
+            );
+            (middle.0 - window.to.0).abs() < 1.0 && (middle.1 - window.from.1).abs() < 1.0
+        };
+        assert!(ground.taken.iter().any(button));
+        // The edges to rest on: the window's top, less its round
+        // corners, and the bottom of the app's window, less its own.
+        assert_eq!(ground.sessions, [1]);
+        assert_eq!(ground.ledges.len(), 2);
+        let top = ground.ledges[0];
+        assert_eq!(top.home, Home::Window(1));
+        assert!((top.y - window.from.1).abs() < 1.0);
+        assert!((top.from - window.from.0 - 20.0).abs() < 1.0);
+        assert!((top.to - window.to.0 + 20.0).abs() < 1.0);
+        let floor = Ledge {
+            home: Home::Floor,
+            y: 1600.0,
+            from: 20.0,
+            to: 2580.0,
+        };
+        assert_eq!(ground.ledges[1], floor);
+        // There is a strip under the window with the tag in it, at the
+        // window's left, and it is as high as a present: one fits there.
+        let tag = ground.lain_on[0];
+        assert!(tag.from.1 >= window.to.1 && tag.to.1 <= 1600.0);
+        assert!((tag.from.0 - window.from.0 - 12.0).abs() < 1.0);
+        assert!(1600.0 - window.to.1 >= (8 * PIXEL) as f32);
+        // With a short title there is room above the window, and what
+        // the sleigh lets go over the window is tossed up there: clear
+        // of the title and the tags.
+        let (_, look, _) = let_go_for(&ground, window.from.0 + 900.0).unwrap();
+        let lies = look.bounds();
+        assert!(!look.over && (lies.to.1 - window.from.1).abs() < 1.0);
+        assert!(!ground.taken.iter().any(|taken| meet(taken, &lies)));
+        // With a title that fills the strip above, it drops: onto the
+        // tag, where it comes down, and it is not moved off it. It
+        // stands on the bottom edge, in the strip, clear of the window.
+        let ground = found(&drawn, &titled(&"long ".repeat(80)));
+        let (_, look, _) = let_go_for(&ground, tag.from.0).unwrap();
+        let lies = look.bounds();
+        assert!(!look.over);
+        assert_eq!(lies.to.1, 1600.0);
+        assert!(meet(&lies, &tag), "{lies:?} {tag:?}");
+        assert!(lies.from.0 >= tag.from.0 && lies.to.0 <= tag.to.0);
+        assert!(!ground.taken.iter().any(|taken| meet(taken, &lies)));
+        // A tag of the other kind drawn in that strip would not be
+        // lain on: told as anything else is, it is kept clear of.
+        let tiles = [(Stood::Other, drawn.window), (Stood::Other, drawn.under)];
+        let other = present_ground(VIEW, SCALE, INSET, tiles, &[], vec![]);
+        assert!(other.lain_on.is_empty());
+        let (_, look, _) = let_go_for(&other, tag.from.0).unwrap();
+        assert!(!meet(&look.bounds(), &tag));
+        // A tile that is not drawn (it has faded out, or is cut off
+        // altogether where the stack is scrolled) takes up nothing.
+        let faded = TileParams {
+            opacity: 0.0,
+            ..drawn.under
+        };
+        let cut = TileParams {
+            clip: Some((0.0, 10.0)),
+            ..drawn.above[0]
+        };
+        let tiles = [(Stood::Under, faded), (Stood::Other, cut)];
+        let none = present_ground(VIEW, SCALE, 0.0, tiles, &[], vec![]);
+        assert!(none.lain_on.is_empty() && none.taken.is_empty());
+    }
+
+    #[test]
+    fn in_the_smallest_window_the_sleigh_flies_in_presents_lie_clear_or_are_not_taken() {
+        use santa::present::{Drop, HEIGHT, MOST, WIDTH};
+        // At two pixels to a point that is 528 points by 150: a point
+        // less either way and the sleigh does not fly, so there are no
+        // presents. Its pixels, and a present's, are at their smallest.
+        const SMALL: (u32, u32) = (1056, 300);
+        const PIXEL: u32 = 3;
+        assert_eq!(santa::pixel(SMALL, SCALE), Some(PIXEL));
+        assert_eq!(santa::pixel((SMALL.0 - 2, SMALL.1), SCALE), None);
+        assert_eq!(santa::pixel((SMALL.0, SMALL.1 - 2), SCALE), None);
+        let size = PIXEL as f32;
+        // All a present at rest takes up: its picture's width, and its
+        // own height.
+        let stands = |look: &Look| Block {
+            from: (look.x, look.y + (HEIGHT as f32 - 8.0) * size),
+            to: (look.x + WIDTH as f32 * size, look.y + HEIGHT as f32 * size),
+        };
+        let long = "long ".repeat(80);
+        // One session's window, and two side by side, which are the
+        // narrowest windows there are; under a title of a word, of a
+        // few, and one that fills the strip above the window.
+        for columns in [1, 2] {
+            let mut most = [0; 3];
+            for (which, title) in ["fix", "fixing the checkout", &long]
+                .into_iter()
+                .enumerate()
+            {
+                let text = titled(title);
+                let drawn: Vec<Drawn> = (0..columns)
+                    .map(|column| drawn_in(SMALL, columns, column, 0))
+                    .collect();
+                let up: Vec<(&Drawn, &LabelText)> =
+                    drawn.iter().map(|drawn| (drawn, &text)).collect();
+                let ground = found_in(SMALL, &up);
+                assert_eq!(ground.ledges.len(), columns + 1);
+                // The flights of many hours, as the sleigh flies them
+                // here, each letting its present go where it does: more
+                // of them, one after another, than may lie there.
+                for seed in 1..=400u64 {
+                    let now = Instant::now();
+                    let mut present = Present::default();
+                    for flight in 0..9u64 {
+                        let hour = 3600 * (seed * 16 + flight) as i64;
+                        let drop = Drop::sure(seed, hour, 0);
+                        let sleigh = santa::Way::of(seed, hour, 0).place(drop.along, SMALL, PIXEL);
+                        let at = now + Duration::from_secs(5 * flight);
+                        let wall = WALL + 5.0 * flight as f64;
+                        let leaving = Leaving::off(sleigh, PIXEL, drop.design, at);
+                        let before = present.each().count();
+                        let taken = present.let_go(leaving, wall, &ground, PIXEL, None);
+                        assert_eq!(present.each().count(), before + usize::from(taken));
+                        let later = at + Duration::from_secs(4);
+                        present.tend(later, wall + 4.0, None, &ground, Some(PIXEL), SCALE);
+                        let looks = present.looks(later, wall + 4.0, &ground, Some(PIXEL), SCALE);
+                        // Each that was taken has somewhere to be, on
+                        // an edge, and is clear of all that is read or
+                        // clicked and of every other.
+                        assert_eq!(looks.len(), present.each().count());
+                        assert!(looks.len() <= MOST);
+                        most[which] = most[which].max(looks.len());
+                        for (index, look) in looks.iter().enumerate() {
+                            let lies = stands(look);
+                            let on = ground.ledges.iter().find(|ledge| {
+                                ledge.y == lies.to.1
+                                    && ledge.from <= lies.from.0
+                                    && lies.to.0 <= ledge.to
+                            });
+                            assert!(on.is_some(), "{columns} {title}: {look:?}");
+                            for taken in &ground.taken {
+                                assert!(!meet(taken, &lies), "{columns} {title}: {look:?}");
+                            }
+                            for other in &looks[index + 1..] {
+                                assert!(!meet(&stands(other), &lies), "{look:?} {other:?}");
+                            }
+                        }
+                    }
+                }
+            }
+            // Five do find room there, whatever the title: what the
+            // edges above have no room for comes down at the bottom.
+            assert_eq!(most, [MOST; 3], "{columns}");
+        }
+    }
+
+    /// Who a press at a point goes to. The present is asked as
+    /// `mouse_button` asks it, with the function it calls; only a press
+    /// that passes goes on to what is under the pointer, here the tag
+    /// under the window or the window itself.
+    fn goes_to(press: PresentPress, tag: &TileParams, point: Vec2) -> &'static str {
+        match press {
+            PresentPress::Opens => "the present, which opens",
+            PresentPress::Kept => "the present",
+            PresentPress::Passes if on_tile(point, tag) => "the tag",
+            PresentPress::Passes => "what is there",
+        }
+    }
+
+    #[test]
+    fn a_present_lying_on_the_tag_takes_the_click_and_once_it_is_open_the_tag_does() {
+        let drawn = drawn();
+        let ground = found(&drawn, &titled(&"long ".repeat(80)));
+        let tag = ground.lain_on[0];
+        // It drops so as to lie half on the tag and half beyond its end.
+        let (mut present, look, now) = let_go_for(&ground, tag.to.0 - 60.0).unwrap();
+        let lies = look.bounds();
+        assert!(lies.from.0 < tag.to.0 && lies.to.0 > tag.to.0, "{lies:?}");
+        let row = (lies.from.1.max(tag.from.1) + tag.to.1) / 2.0;
+        let on_both = Vec2::new(tag.to.0 - 4.0, row);
+        let on_the_tag = Vec2::new(tag.from.0 + 10.0, row);
+        let on_the_present = Vec2::new(tag.to.0 + 6.0, row);
+        let elsewhere = Vec2::new(tag.to.0 + 400.0, row);
+        assert!(on_tile(on_both, &drawn.under) && on_tile(on_the_tag, &drawn.under));
+        let press = |look, opened, point, left, at| {
+            let whose = present_press(look, opened, false, left, point, at);
+            goes_to(whose, &drawn.under, point)
+        };
+        // A click where it lies on the tag is the present's, and opens
+        // it: the tag is not clicked, and no prompts open. So is one on
+        // the rest of it. One on the part of the tag it does not cover
+        // is the tag's, and one on neither goes where it would.
+        let (lying, look) = (look, Some(look));
+        assert_eq!(
+            press(look, None, on_both, true, now),
+            "the present, which opens"
+        );
+        assert_eq!(
+            press(look, None, on_the_present, true, now),
+            "the present, which opens"
+        );
+        assert_eq!(press(look, None, on_the_tag, true, now), "the tag");
+        assert_eq!(press(look, None, elsewhere, true, now), "what is there");
+        // The other buttons on it are the present's too, and nothing
+        // comes of them: they do not go through to the tag, nor would
+        // they to a terminal under it.
+        assert_eq!(press(look, None, on_both, false, now), "the present");
+        assert_eq!(press(look, None, on_the_tag, false, now), "the tag");
+        // The click opens it. While it opens it is not there to be
+        // clicked (what opens it draws it), but a press where it lay, so
+        // soon after, is the rest of a double click on it: that is kept
+        // from the tag too, with any button. Beside where it lay it is not.
+        let opened = Some((lies, now));
+        assert!(present.open(now, &lying, None));
+        let soon = now + Duration::from_millis(120);
+        present.tend(soon, WALL + 5.1, None, &ground, Some(PIXEL), SCALE);
+        let opening = present.look(soon, WALL + 5.1, &ground, Some(PIXEL), SCALE);
+        assert_eq!(opening, None);
+        assert_eq!(press(opening, opened, on_both, true, soon), "the present");
+        assert_eq!(press(opening, opened, on_both, false, soon), "the present");
+        assert_eq!(press(opening, opened, on_the_tag, true, soon), "the tag");
+        let last = now + links::DOUBLE_CLICK - Duration::from_millis(1);
+        assert_eq!(press(None, opened, on_both, true, last), "the present");
+        // After that the same click is the tag's, and opens the prompts.
+        let after = now + links::DOUBLE_CLICK;
+        present.tend(after, WALL + 6.0, None, &ground, Some(PIXEL), SCALE);
+        let gone = present.look(after, WALL + 6.0, &ground, Some(PIXEL), SCALE);
+        assert_eq!(gone, None);
+        assert_eq!(press(gone, opened, on_both, true, after), "the tag");
+        assert_eq!(press(gone, None, on_both, true, after), "the tag");
+        // A panel open over the window, with its backdrop, is in front
+        // of a present at rest: a press then is the panel's, wherever it
+        // is, and the present stays shut. Nor is a press kept from a
+        // panel that has opened since the present did.
+        let panel = |look, opened, left| present_press(look, opened, true, left, on_both, now);
+        assert_eq!(panel(look, None, true), PresentPress::Passes);
+        assert_eq!(panel(look, None, false), PresentPress::Passes);
+        assert_eq!(panel(None, opened, true), PresentPress::Passes);
+        // One still in the air over the tag takes no press either.
+        let leaving = Leaving {
+            design: 0,
+            from: (tag.from.0 - 96.0, 700.0),
+            at: now,
+        };
+        let mut present = Present::default();
+        assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
+        let early = now + Duration::from_millis(300);
+        let flying = present.look(early, WALL + 0.3, &ground, Some(PIXEL), SCALE);
+        let Some(Block { from, to }) = flying.map(|look| look.bounds()) else {
+            panic!("it is in the air and is drawn");
+        };
+        let middle = (Vec2::from(from) + Vec2::from(to)) / 2.0;
+        let whose = present_press(flying, None, false, true, middle, early);
+        assert_eq!(whose, PresentPress::Passes);
+    }
+
+    #[test]
+    fn only_a_frame_with_a_present_to_place_looks_the_window_over() {
+        // Nearly every frame of the winter: no present, and no flight
+        // with one to let go. Nothing is looked for.
+        assert!(!present_surveyed(false, false, false));
+        // One in the air, at rest or opening has to be placed; a flight
+        // that has one still to let go needs to know where it can land;
+        // and a test's step asks for it before it puts one somewhere.
+        assert!(present_surveyed(true, false, false));
+        assert!(present_surveyed(false, true, false));
+        assert!(present_surveyed(false, false, true));
+        // A sleigh that flies with nothing to let go asks for nothing,
+        // and neither does one that has let its present go already,
+        // unless that present was taken.
+        let now = Instant::now();
+        let mut sleigh = santa::Santa::new(santa::SEED, false);
+        assert!(!sleigh.carries());
+        sleigh.fly(now, 1, None);
+        assert!(!sleigh.carries());
+        sleigh.carry(santa::present::Drop::sure(1, 0, 0));
+        assert!(sleigh.carries());
+        let mut let_go = 0;
+        for frame in 0..432 {
+            let at = now + Duration::from_secs_f64(f64::from(frame) / 60.0);
+            sleigh.tend(at, None, None);
+            // (It carries it until the frame it lets it go.)
+            assert_eq!(sleigh.carries(), let_go == 0, "frame {frame}");
+            let_go += usize::from(sleigh.lets_go(at, VIEW, SCALE).is_some());
+        }
+        assert_eq!(let_go, 1);
+        assert!(!sleigh.carries());
+        assert!(!present_surveyed(false, sleigh.carries(), false));
+    }
+
+    #[test]
+    fn a_step_that_gives_what_is_no_number_is_told_so() {
+        // How much older, how far through its fall, how far along the
+        // way: each has to be a number, and one the step can take.
+        assert_eq!(
+            present_number("how much older", "5", 0.0, 1e6).ok(),
+            Some(5.0)
+        );
+        assert_eq!(present_number("how far", "0.25", 0.0, 1.0).ok(), Some(0.25));
+        for (text, from, to) in [
+            ("-5", 0.0, 1e6),
+            ("NaN", 0.0, 1.0),
+            ("nan", 0.0, 1e6),
+            ("inf", 0.0, 1e6),
+            ("-inf", -1e6, 1e6),
+            ("1e30", 0.0, 1e6),
+            ("1.5", 0.0, 1.0),
+            ("soon", 0.0, 1.0),
+            ("", 0.0, 1.0),
+        ] {
+            let said = present_number("how far", text, from, to);
+            let said = said.err().map(|err| err.to_string());
+            assert!(
+                said.as_ref().is_some_and(|said| said.contains("how far")),
+                "{text:?}: {said:?}"
+            );
+        }
+        // What is taken makes a length of time without more ado.
+        let secs = present_number("how much older", "1e6", 0.0, 1e6).unwrap();
+        assert_eq!(
+            Duration::from_secs_f32(secs),
+            Duration::from_secs(1_000_000)
+        );
+    }
+
+    #[test]
+    fn of_a_title_above_a_window_only_what_is_written_is_kept_clear() {
+        let text = titled("fixing the checkout");
+        // A title's tile is as wide as its window has room for: here a
+        // hundred cells of fifteen pixels, starting at 410.
+        let (cols, cell) = (100usize, 15.0f32);
+        let tile = Block {
+            from: (410.0, 74.0),
+            to: (410.0 + cols as f32 * cell, 104.0),
+        };
+        let blocks = written_in(&text, cols, tile);
+        let written: Vec<usize> = label_rows(&text, cols, false)[0]
+            .iter()
+            .map(|cell| usize::from(cell.x))
+            .collect();
+        assert!(written.len() > 20 && blocks.len() >= 2, "{blocks:?}");
+        // Every cell that has something in it is in one of them, each is
+        // as high as the tile and within it, and they come one after
+        // another without meeting.
+        for x in &written {
+            let (from, to) = (410.0 + *x as f32 * cell, 410.0 + (*x + 1) as f32 * cell);
+            let holds = |block: &Block| block.from.0 <= from && to <= block.to.0;
+            assert!(blocks.iter().any(holds), "cell {x}");
+        }
+        for block in &blocks {
+            assert_eq!((block.from.1, block.to.1), (74.0, 104.0));
+            assert!(block.from.0 >= tile.from.0 && block.to.0 <= tile.to.0);
+        }
+        for pair in blocks.windows(2) {
+            assert!(pair[0].to.0 < pair[1].from.0, "{pair:?}");
+        }
+        // No more than what is written: they are as wide, all told, as
+        // the cells written in.
+        let wide: f32 = blocks.iter().map(|block| block.to.0 - block.from.0).sum();
+        assert_eq!(wide, written.len() as f32 * cell);
+        // The name and title are at the left and the model at the right:
+        // between them is the room a present has on that window's edge,
+        // and it lands there, not on the words.
+        let gap = blocks.windows(2).map(|pair| pair[1].from.0 - pair[0].to.0);
+        let gap = gap.fold(0.0, f32::max);
+        assert!(gap > 40.0 * cell, "{gap}");
+        let edge = Ledge {
+            home: Home::Window(1),
+            y: 118.0,
+            from: 420.0,
+            to: tile.to.0,
+        };
+        let ground = Ground {
+            ledges: vec![edge],
+            taken: blocks.clone(),
+            sessions: vec![1],
+            ..Ground::default()
+        };
+        let mut landed = 0;
+        for x in [450.0, 600.0, 1000.0, 1500.0] {
+            let Some((_, look, _)) = let_go_for(&ground, x) else {
+                continue;
+            };
+            let lies = look.bounds();
+            assert!(
+                !blocks.iter().any(|block| meet(block, &lies)),
+                "{x}: {lies:?}"
+            );
+            landed += 1;
+        }
+        assert!(landed >= 2, "{landed}");
+        // The whole tile, by contrast, would leave it nowhere.
+        let ground = Ground {
+            taken: vec![tile],
+            ..ground
+        };
+        assert!(let_go_for(&ground, 1000.0).is_none());
+        // A title that fills its tile leaves none either.
+        let blocks = written_in(&titled(&"a".repeat(200)), cols, tile);
+        let gap = blocks.windows(2).map(|pair| pair[1].from.0 - pair[0].to.0);
+        assert!(gap.fold(0.0, f32::max) < 120.0);
+    }
+}

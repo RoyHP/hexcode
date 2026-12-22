@@ -32,6 +32,7 @@
 //! put away or moved from under it.
 
 use super::*;
+use crate::pet;
 use crate::santa::gift::{self, GIFTS, opening};
 
 /// One present opened.
