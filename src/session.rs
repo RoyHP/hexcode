@@ -2198,6 +2198,8 @@ impl Session {
     /// for a moment waited for, as the press is on a link if it is one.
     pub fn seek_at_press(&mut self) {
         const MOMENT: Duration = Duration::from_millis(40);
+        // (The whole window waits for it.)
+        const { assert!(MOMENT.as_millis() <= 50) };
         let until = Instant::now() + MOMENT;
         self.sought.get_mut().press(Instant::now());
         self.seek(Instant::now());
