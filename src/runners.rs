@@ -1,17 +1,17 @@
 //! Now and then, in the months it snows and with the snow turned on,
 //! something comes along the bottom of the window, under the sessions'
-//! windows, and goes out at the other side: a red-nosed reindeer that
-//! stops on its way to look up at the pet, two or three penguins sliding
-//! by on their bellies, or, more rarely, a gingerbread man running for his
-//! life with Cosmo, the shepherd dog, after him, or three carol singers
-//! with a lantern, who walk in, stop about the middle to sing a few bars
-//! (their notes float up) and walk on, or, in a storm's deep bank, an
-//! arctic fox that stops to listen to the snow and dives into it nose
-//! first after what it hears, or, in a storm's bank too, a snowball that
-//! rolls along it, growing as it goes, and leaves a bare track behind
-//! it. They stand on the snow that lies
-//! there, and pass in front of the tag under the window for a moment
-//! without ever stopping on it. They are only pictures: nothing can be
+//! windows, and goes out at the other side: a red-nosed reindeer in
+//! harness that trots in, stops to look up at the pet and gallops off, two
+//! or three penguins sliding by on their bellies, or, more rarely, a
+//! gingerbread man running for his life with Cosmo, the shepherd dog, after
+//! him, or three carol singers with a lantern, who walk in, stop about the
+//! middle to sing a few bars (their notes float up) and walk on, or, in a
+//! storm's deep bank, an arctic fox that stops to listen to the snow and
+//! dives into it nose first after what it hears, or, in a storm's bank too,
+//! a snowball that rolls along it, growing as it goes, and leaves a bare
+//! track behind it. They stand on the snow that lies there, and pass in
+//! front of the tag under the window for a moment without ever stopping on
+//! it. They are only pictures: nothing can be
 //! done to them, and a click where one is goes to whatever is under it.
 //!
 //! They are always as large as the pet, two points to each of their
@@ -98,7 +98,7 @@ const REACH: f32 = 1.0 / 3.0;
 /// But a figure taller than so many of its pixels reaches up no further
 /// on the snow than one this tall: the space under a window's last row is
 /// the same whatever stands under it. (The dog is this tall; the reindeer,
-/// on its long legs, is taller, and in most windows stands on the bottom
+/// antlers and all, is taller, and in most windows stands on the bottom
 /// edge, in whatever snow there is, reaching over by its height alone.)
 const REACH_UP_TO: f32 = 17.0;
 /// How far a figure stops clear of the tag under the window, in its own
@@ -117,32 +117,70 @@ const GLIDES: f32 = 12.0;
 const SMALL_SETTLES: f32 = 2.0;
 const SMALL_GLIDES: f32 = 60.0;
 
-/// How fast the reindeer trots, in points a second where the window is
-/// not wide, and how long each frame of its trot is then shown, in
-/// milliseconds. In a wide window it goes faster, so that its visit is no
-/// longer than `REINDEER_FOR` seconds.
+/// How fast the reindeer trots in, and gallops off, in points a second
+/// where the window is not wide. In a wide window it does both faster, so
+/// that its visit is no longer than `REINDEER_FOR` seconds.
 const TROT: f32 = 120.0;
-const TROT_MS: f32 = 110.0;
+const GALLOP: f32 = 200.0;
 const REINDEER_FOR: f32 = 20.0;
+/// One of its gaits: the first of the frames of a stride and how many there
+/// are, and how far it goes on in each, in its pixels. Which it shows goes
+/// by how far it has gone, and not by the clock: in each frame a foot that
+/// is down is as much further back under it as it has gone on, so that no
+/// foot slides, however wide the window and however fast it goes in it.
+struct Gait {
+    first: usize,
+    frames: usize,
+    step: f32,
+}
+const TROTS: Gait = Gait {
+    first: 0,
+    frames: 8,
+    step: 3.5,
+};
+const GALLOPS: Gait = Gait {
+    first: 8,
+    frames: 8,
+    step: 5.5,
+};
+/// How many frames of its gallop have gone by when a foot first pushes off
+/// and throws up snow.
+const KICKS_AFTER: f32 = 2.0;
 /// Where it stops, as a share of the way across the window from the side
 /// it came in at: somewhere in the first half.
 const STOPS: (f32, f32) = (0.18, 0.45);
-/// How long it stands before it looks up and after, and how long it looks.
+/// How long it stands before it looks up and after, how long it looks, and
+/// how long before it is off it gathers itself.
 const HALT: f32 = 0.4;
 const GAZE: f32 = 2.6;
-/// While it looks: from when, which frame. It flicks an ear and its tail
-/// twice.
-const GAZING: [(f32, usize); 5] = [
+const GATHERS: f32 = 0.14;
+/// While it looks: from when, which frame. It blinks, and flicks an ear and
+/// its tail, twice each.
+const GAZING: [(f32, usize); 9] = [
     (0.0, LOOK),
-    (0.9, FLICK),
-    (1.15, LOOK),
-    (1.85, FLICK),
-    (2.1, LOOK),
+    (0.6, BLINK),
+    (0.72, LOOK),
+    (1.05, FLICK),
+    (1.3, LOOK),
+    (1.9, FLICK),
+    (2.12, LOOK),
+    (2.3, BLINK),
+    (2.42, LOOK),
 ];
-/// The reindeer's frames.
-const STAND: usize = 4;
-const LOOK: usize = 5;
-const FLICK: usize = 6;
+/// While it looks it breathes out into the cold: when, how long each frame
+/// of a breath is shown, in milliseconds, how much of each shows, as it
+/// thins, and how many columns a breath reaches out in front of it. (What
+/// it keeps clear of where it stops, its breath does too.)
+const BREATHES: [f32; 2] = [0.22, 1.5];
+const BREATH_MS: f32 = 170.0;
+const THINS: [f32; 5] = [0.85, 0.75, 0.6, 0.45, 0.3];
+const BREATH_OUT: usize = art::BREATH_FROM.0 + art::BREATH.width - art::REINDEER.width;
+/// The reindeer's frames, after those of its two gaits.
+const STAND: usize = 16;
+const LOOK: usize = 17;
+const FLICK: usize = 18;
+const BLINK: usize = 19;
+const GATHER: usize = 20;
 
 /// How fast the first penguin slides, in points a second; each after it a
 /// little slower than the one before, so that none ever comes up behind
@@ -505,6 +543,20 @@ impl Kind {
     }
 }
 
+impl Gait {
+    /// Which frame it shows once it has gone so many of its pixels at this
+    /// gait: the first of a stride as it sets out.
+    fn after(&self, gone: f32) -> usize {
+        self.first + (gone / self.step).max(0.0) as usize % self.frames
+    }
+
+    /// Which frame it shows with so many of its pixels still to go at this
+    /// gait: the last of a stride as it stops.
+    fn before(&self, left: f32) -> usize {
+        self.first + self.frames - 1 - (left / self.step).max(0.0) as usize % self.frames
+    }
+}
+
 /// Which picture a figure is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -528,11 +580,14 @@ pub enum Shape {
     Puff,
     /// The snowball, at all its sizes.
     Snowball,
+    /// The reindeer's breath in the cold, and the snow its hooves throw up.
+    Breath,
+    Kick,
 }
 
 impl Shape {
     #[cfg(test)]
-    pub const ALL: [Shape; 14] = [
+    pub const ALL: [Shape; 16] = [
         Shape::Reindeer,
         Shape::Penguin,
         Shape::Spray,
@@ -547,6 +602,8 @@ impl Shape {
         Shape::Plunge,
         Shape::Puff,
         Shape::Snowball,
+        Shape::Breath,
+        Shape::Kick,
     ];
 
     fn art(self) -> &'static Sprite {
@@ -565,6 +622,8 @@ impl Shape {
             Shape::Plunge => &art::PLUNGE,
             Shape::Puff => &art::PUFF,
             Shape::Snowball => &art::SNOWBALL,
+            Shape::Breath => &art::BREATH,
+            Shape::Kick => &art::KICK,
         }
     }
 
@@ -590,11 +649,17 @@ impl Shape {
 
     /// Whether it is a figure that stands on the snow, and not something
     /// that goes with one: the snow a penguin throws up, a note, the
-    /// lantern's light.
+    /// lantern's light, the reindeer's breath.
     pub fn afoot(self) -> bool {
         !matches!(
             self,
-            Shape::Spray | Shape::Note | Shape::Glow | Shape::Plunge | Shape::Puff
+            Shape::Spray
+                | Shape::Note
+                | Shape::Glow
+                | Shape::Plunge
+                | Shape::Puff
+                | Shape::Breath
+                | Shape::Kick
         )
     }
 
@@ -1063,10 +1128,11 @@ pub struct Figure {
     pub mirrored: bool,
     pub pose: &'static str,
     /// How far above where it would stand it is, in its own pixels (whole
-    /// ones): a note in the air, the light about the lantern. None of
-    /// those that stand.
+    /// ones): a note in the air, the light about the lantern, the
+    /// reindeer's breath. None of those that stand.
     pub rise: f32,
-    /// How much of it shows, from 0 to 1: a note fades as it goes.
+    /// How much of it shows, from 0 to 1: a note fades as it goes, and a
+    /// breath.
     pub shows: f32,
     /// Whether it is on its way: if none of a visit's are, nothing about
     /// it changes until the next thing it does.
@@ -1091,8 +1157,9 @@ impl Figure {
 
     /// Whose place on the snow it goes by, as a shape and which of the
     /// visit's it is: its own, if it stands; its penguin's, for the snow
-    /// one throws up; its singer's, for a note; and for the lantern's
-    /// light, the one who carries the lantern.
+    /// one throws up; its singer's, for a note; for the lantern's light, the
+    /// one who carries the lantern; and the reindeer's, for its breath and
+    /// the snow it throws up.
     pub fn stands_with(&self) -> (Shape, usize) {
         match self.shape {
             Shape::Spray => (Shape::Penguin, self.id),
@@ -1102,6 +1169,7 @@ impl Figure {
             }
             Shape::Glow => (CHOIR[0].shape, 0),
             Shape::Plunge | Shape::Puff => (Shape::Fox, self.id),
+            Shape::Breath | Shape::Kick => (Shape::Reindeer, self.id),
             shape => (shape, self.id),
         }
     }
@@ -1193,14 +1261,22 @@ impl Plan {
         let between = |(low, high): (f32, f32), salt: u64| low + (high - low) * roll(salt);
         match kind {
             Kind::Reindeer => {
-                plan.stop = plan.spot(between(STOPS, 2), art::REINDEER.width, &band.keep());
+                // (Where it stops it looks to the left, whichever way it
+                // goes, and breathes out: it and its breath are clear of
+                // all that is to be kept clear of, as one figure as wide as
+                // both. Going left, its breath is the front of that, and it
+                // stops so much short of it.)
+                let wide = art::REINDEER.width + BREATH_OUT;
+                let before = if plan.rightward { 0 } else { BREATH_OUT };
+                plan.stop = plan
+                    .spot(between(STOPS, 2), wide, &band.keep())
+                    .map(|along| along - (before as u32 * pixel) as f32);
                 let stops = if plan.stop.is_some() {
                     2.0 * HALT + GAZE
                 } else {
                     0.0
                 };
-                let way = plan.way(Shape::Reindeer);
-                plan.speed = (TROT * point).max(way / (REINDEER_FOR - stops));
+                plan.speed = (TROT * point).max(plan.trotted() / (REINDEER_FOR - stops));
             }
             Kind::Penguins => {
                 let count = if roll(3) < 0.5 { 2 } else { 3 };
@@ -1335,6 +1411,15 @@ impl Plan {
         self.width() + (shape.size().0 as u32 * self.pixel) as f32
     }
 
+    /// How far the reindeer would get, in physical pixels, if it trotted
+    /// for as long as it takes to trot to where it stops and gallop on from
+    /// there. (Where it does not stop it trots all the way.)
+    fn trotted(&self) -> f32 {
+        let way = self.way(Shape::Reindeer);
+        self.stop
+            .map_or(way, |stop| stop + (way - stop) * TROT / GALLOP)
+    }
+
     /// How far the first of the carol singers goes from when all three are
     /// out of sight on the side they come in at until the last of them is
     /// out of sight on the other, in physical pixels.
@@ -1446,7 +1531,7 @@ impl Plan {
     /// a chase, is back in his place).
     pub fn lasts(&self) -> f32 {
         match self.kind {
-            Kind::Reindeer => self.way(Shape::Reindeer) / self.speed + self.stopped_for(),
+            Kind::Reindeer => self.trotted() / self.speed + self.stopped_for(),
             Kind::Penguins => self
                 .sliders
                 .iter()
@@ -1509,7 +1594,7 @@ impl Plan {
     /// those behind first.
     pub fn figures(&self, since: f32) -> Vec<Figure> {
         match self.kind {
-            Kind::Reindeer => self.reindeer(since).into_iter().collect(),
+            Kind::Reindeer => self.reindeer(since),
             Kind::Penguins => self.penguins(since),
             Kind::Chase => self.chase(since),
             Kind::Carols => self.carols(since),
@@ -1684,66 +1769,107 @@ impl Plan {
         })
     }
 
-    fn reindeer(&self, since: f32) -> Option<Figure> {
+    /// The reindeer: it trots in, stops, turns to the pet, which is up on
+    /// the left, and looks up at it, breathing out into the cold, turns
+    /// back, gathers itself, and is off at a gallop, the snow flying from
+    /// its hooves. (Whether any lies for it to throw up is the window's to
+    /// say.)
+    fn reindeer(&self, since: f32) -> Vec<Figure> {
         let shape = Shape::Reindeer;
-        let speed = self.speed;
-        // (Its legs keep time with how fast it goes.)
-        let trot_ms = TROT_MS * TROT * self.p() / 2.0 / speed;
-        let trot = |along: f32| Figure {
-            id: 0,
-            shape,
-            frame: (since * 1000.0 / trot_ms) as usize % 4,
-            x: self.place(along, shape),
-            mirrored: !self.rightward,
-            pose: "trotting",
-            rise: 0.0,
-            shows: 1.0,
-            moving: true,
-        };
-        let shown = |along: f32| (along < self.way(shape)).then_some(along);
-        let Some(stop) = self.stop else {
-            return shown(speed * since).map(trot);
-        };
-        let stops = stop / speed;
-        let still = |frame: usize, mirrored: bool, pose: &'static str| Figure {
+        let (p, way) = (self.p(), self.way(shape));
+        let (wide, high) = shape.size();
+        let figure = |frame: usize, along: f32, pose: &'static str, moving: bool| Figure {
             id: 0,
             shape,
             frame,
-            x: self.place(stop, shape),
-            mirrored,
+            x: self.place(along, shape),
+            mirrored: !self.rightward,
             pose,
             rise: 0.0,
             shows: 1.0,
-            moving: false,
+            moving,
         };
-        let into = since - stops;
+        // (With nowhere to stop, it trots all the way.)
+        let stop = self.stop.unwrap_or(way);
+        let into = since - stop / self.speed;
         if into < 0.0 {
-            return Some(trot(speed * since));
+            let along = self.speed * since;
+            let frame = TROTS.before((stop - along) / p);
+            return vec![figure(frame, along, "trotting", true)];
         }
         let stopped = self.stopped_for();
         if into >= stopped {
-            return shown(stop + speed * (into - stopped)).map(trot);
-        }
-        if into < HALT {
-            return Some(still(STAND, !self.rightward, "standing"));
-        }
-        if into < HALT + GAZE {
-            // It turns to the pet, which is up on the left, and looks up
-            // at it.
-            let gaze = into - HALT;
-            let frame = GAZING
-                .iter()
-                .rev()
-                .find(|(from, _)| gaze >= *from)
-                .map_or(LOOK, |(_, frame)| *frame);
-            let pose = if frame == FLICK {
-                "looking up, flicking an ear"
+            let gone = self.speed * GALLOP / TROT * (into - stopped);
+            if stop + gone >= way {
+                return Vec::new();
+            }
+            let frame = GALLOPS.after(gone / p);
+            let gallops = figure(frame, stop + gone, "galloping", true);
+            // The snow it throws up, from its first push on, for as long as
+            // any of that is in the window.
+            let (thrown, _) = Shape::Kick.size();
+            let columns = if self.rightward {
+                -(art::KICK_BEHIND as f32)
             } else {
-                "looking up"
+                (wide + art::KICK_BEHIND) as f32 - thrown as f32
             };
-            return Some(still(frame, true, pose));
+            let snow = Figure {
+                shape: Shape::Kick,
+                frame: frame - GALLOPS.first,
+                x: gallops.x + columns * p,
+                pose: "snow",
+                rise: art::KICK_ABOVE as f32,
+                ..gallops
+            };
+            let seen = gone >= KICKS_AFTER * GALLOPS.step * p
+                && snow.x + thrown as f32 * p >= 0.0
+                && snow.x <= self.width();
+            return std::iter::once(gallops)
+                .chain(seen.then_some(snow))
+                .collect();
         }
-        Some(still(STAND, !self.rightward, "standing"))
+        if into >= stopped - GATHERS {
+            return vec![figure(GATHER, stop, "gathering itself", false)];
+        }
+        let gaze = into - HALT;
+        if !(0.0..GAZE).contains(&gaze) {
+            return vec![figure(STAND, stop, "standing", false)];
+        }
+        let frame = GAZING
+            .iter()
+            .rev()
+            .find(|(from, _)| gaze >= *from)
+            .map_or(LOOK, |(_, frame)| *frame);
+        let pose = match frame {
+            FLICK => "looking up, flicking an ear",
+            BLINK => "looking up, blinking",
+            _ => "looking up",
+        };
+        let looks = Figure {
+            mirrored: true,
+            ..figure(frame, stop, pose, false)
+        };
+        // Its breath, before its nose, thinner and thinner as it rises. (It
+        // stands as the reindeer does: the tag is not to come under it
+        // either.)
+        let breath = BREATHES
+            .iter()
+            .map(|from| (gaze - from) * 1000.0 / BREATH_MS)
+            .find(|frame| (0.0..THINS.len() as f32).contains(frame))
+            .map(|frame| {
+                let (column, row) = art::BREATH_FROM;
+                let left = wide as f32 - (column + Shape::Breath.size().0) as f32;
+                Figure {
+                    shape: Shape::Breath,
+                    frame: frame as usize,
+                    x: looks.x + left * p,
+                    pose: "breath",
+                    rise: (high - 1 - row) as f32,
+                    shows: THINS[frame as usize],
+                    ..looks
+                }
+            });
+        std::iter::once(looks).chain(breath).collect()
     }
 
     fn penguins(&self, since: f32) -> Vec<Figure> {
@@ -2909,6 +3035,8 @@ fn shape_name(shape: Shape) -> &'static str {
         Shape::Plunge => "snow it dived into",
         Shape::Puff => "flakes",
         Shape::Snowball => "snowball",
+        Shape::Breath => "breath",
+        Shape::Kick => "snow it threw up",
     }
 }
 

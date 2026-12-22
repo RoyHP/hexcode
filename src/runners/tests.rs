@@ -983,13 +983,25 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         let (from, to) = BAND.tag.unwrap();
         let mut still = Vec::new();
         let mut looked = false;
-        let mut trot = [false; 4];
+        let mut gone = [false; STAND];
+        let mut breaths = 0;
+        let mut breathed = false;
         for (_, figures) in crossing(&plan) {
             let Some(figure) = figures.first() else {
                 continue;
             };
+            // It breathes out twice, while it looks up, and its breath is
+            // clear of the tag too.
+            let breath = figures.iter().find(|f| f.shape == Shape::Breath);
+            breaths += usize::from(breath.is_some() && !breathed);
+            breathed = breath.is_some();
+            if let Some(breath) = breath {
+                let reach = art::BREATH.width as f32 * p;
+                assert!([LOOK, FLICK, BLINK].contains(&figure.frame));
+                assert!(breath.x + reach <= from || breath.x >= to, "{breath:?}");
+            }
             if figure.moving {
-                trot[figure.frame] = true;
+                gone[figure.frame] = true;
                 continue;
             }
             still.push(figure.x);
@@ -1008,14 +1020,15 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
             };
             assert!(share > 0.05 && share < 0.55, "{seed}: {share}");
             // While it looks up, it faces the pet, on the left.
-            if [LOOK, FLICK].contains(&figure.frame) {
+            if [LOOK, FLICK, BLINK].contains(&figure.frame) {
                 assert!(figure.mirrored);
                 looked = true;
             }
         }
         assert!(looked, "{seed}");
-        // Its trot goes through all four of its frames.
-        assert_eq!(trot, [true; 4], "{seed}");
+        assert_eq!(breaths, 2, "{seed}");
+        // It goes through all the frames of its trot and of its gallop.
+        assert_eq!(gone, [true; STAND], "{seed}");
         // It stands in one place all the while it is stopped: about three
         // seconds.
         assert!(still.windows(2).all(|pair| pair[0] == pair[1]));
@@ -1094,6 +1107,42 @@ fn a_figure_stopped_where_the_tag_moves_to_goes_on_at_once() {
                 .all(|(at, figures)| at <= gone + 0.01 || figures.iter().all(|f| !f.stopped()))
         );
     }
+}
+
+#[test]
+fn the_reindeer_goes_on_at_once_if_the_tag_moves_under_its_breath() {
+    let start = Instant::now();
+    let plan = Plan::new(Kind::Reindeer, 1, &BAND).unwrap();
+    let (since, breath) = crossing(&plan)
+        .find_map(|(since, figures)| {
+            let breath = figures.iter().find(|f| f.shape == Shape::Breath)?;
+            Some((since, *breath))
+        })
+        .unwrap();
+    let mut runners = Runners::new(SEED, false);
+    runners.start(start, Kind::Reindeer, 1, &BAND, None);
+    let mut now = start;
+    while now < start + secs(since + 0.2) {
+        let (Next::At(at), _) = runners.tend(now, None, None, &stage(Some(BAND))) else {
+            panic!()
+        };
+        now = at;
+    }
+    let figures = runners.look(now).unwrap().figures;
+    assert_eq!(figures.len(), 2);
+    // The tag is now under its breath, and clear of the reindeer itself.
+    let p = plan.pixel as f32;
+    let tag = Some((breath.x - 40.0 * p, breath.x + 2.0 * p));
+    assert!(clear_of_tag(
+        figures[0].x,
+        art::REINDEER.width as f32 * p,
+        p,
+        tag
+    ));
+    runners.tend(now, None, None, &stage(Some(Band { tag, ..BAND })));
+    let figures = runners.look(now + secs(0.05)).unwrap().figures;
+    assert!(figures.iter().all(|f| !f.stopped()));
+    assert_eq!(figures[0].frame, GALLOPS.first);
 }
 
 #[test]
@@ -1327,7 +1376,7 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             }
             // Standing on the bottom edge, it reaches up over the windows
             // by so much: two and a half points at the most, in these; the
-            // reindeer, on its long legs, by its height (44 points) less
+            // reindeer, with its antlers, by its height (44 points) less
             // the strip, twelve and a half at the most, and the carol
             // singers' lantern, which is as high, by as much.
             let high = kind.tallest();
@@ -1552,8 +1601,12 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
                     }
                 }
             }
-            // It stands on its last row, and nothing is cut off at the top.
-            assert!(frame[art.height - 1].contains(outline));
+            // It stands on its last row, but in the middle of a stride the
+            // reindeer may be off the ground: then nothing of it is there.
+            let last = frame[art.height - 1];
+            let strides = shape == Shape::Reindeer && index < STAND;
+            let flies = strides && last.chars().all(|c| c == '.');
+            assert!(flies || last.contains(outline), "{shape:?} {index}");
         }
         // Some frame reaches every edge: no row or column of nothing.
         // (Not the snow laid over the fox, which is as large as the fox
@@ -1587,45 +1640,123 @@ fn every_frame_of_every_figure_is_the_same_size_and_outlined_and_stands_on_its_l
         });
         assert!(used, "{key}");
     }
-    // The reindeer's nose is red, and at the tip of its muzzle, on its
-    // upper half: nothing red below the row the mouth is on.
-    let walk = art::REINDEER.frames[0];
-    let red: Vec<(usize, usize)> = walk
-        .iter()
-        .enumerate()
-        .flat_map(|(y, row)| {
-            row.char_indices()
-                .filter(|(_, c)| *c == 'N')
-                .map(move |(x, _)| (x, y))
-        })
-        .collect();
-    assert!(red.len() >= 3);
-    let mouth = walk
-        .iter()
-        .position(|row| {
-            row.find('l')
-                .is_some_and(|l| row.find("ee").is_some_and(|e| e > l))
-        })
-        .unwrap();
-    assert!(red.iter().all(|(_, y)| *y < mouth), "{red:?} {mouth}");
-    let tip = walk
-        .iter()
-        .map(|row| row.trim_end_matches('.').len())
-        .max()
-        .unwrap();
-    assert!(red.iter().any(|(x, _)| *x + 2 >= tip), "{red:?}");
-    // Its feet may stand in deep snow, up to four of its rows (and the
-    // outline under them) hidden: its hooves are all in those rows, and
-    // above them its legs still show, the hind ones and the fore ones.
-    let high = art::REINDEER.height;
+}
+
+#[test]
+fn the_reindeers_nose_is_red_its_legs_show_in_deep_snow_and_no_foot_of_it_slides() {
+    let (wide, high) = Shape::Reindeer.size();
     for (index, frame) in art::REINDEER.frames.iter().enumerate() {
+        // Its nose is red in every frame, and where it stands, at the tip
+        // of its muzzle: nothing of its head is further forward.
+        let red = |row: &&str| row.rfind('N');
+        assert!(frame.iter().filter_map(red).count() >= 2, "{index}");
+        if index < STAND {
+            continue;
+        }
+        let nose = frame.iter().filter_map(red).max().unwrap();
+        let front = frame[7..]
+            .iter()
+            .map(|row| row.trim_end_matches('.').len())
+            .max();
+        assert!(nose + 2 >= front.unwrap(), "{index}");
+        // Its feet may stand in deep snow, up to four of its rows (and the
+        // outline under them) hidden: its hooves are all in those rows, and
+        // above them its legs still show, the hind ones and the fore ones.
         for (y, row) in frame.iter().enumerate() {
             assert!(!row.contains('g') || y + 5 >= high, "{index} {y}");
         }
         let shown = frame[high - 6];
-        let leg = |c: char| c == 'o' || c == 'd';
-        assert!(shown[..10].contains(leg), "{index}: {shown}");
-        assert!(shown[10..].contains(leg), "{index}: {shown}");
+        let leg = |c: char| c == 'D' || c == 'F';
+        assert!(shown[..wide / 2].contains(leg), "{index}: {shown}");
+        assert!(shown[wide / 2..].contains(leg), "{index}: {shown}");
+    }
+    // After the frames of its two gaits, those where it stands.
+    assert_eq!(TROTS.first, 0);
+    assert_eq!(TROTS.first + TROTS.frames, GALLOPS.first);
+    assert_eq!(GALLOPS.first + GALLOPS.frames, STAND);
+    assert_eq!(art::REINDEER.frames.len(), GATHER + 1);
+    assert_eq!(art::KICK.frames.len(), GALLOPS.frames);
+    assert_eq!(art::BREATH.frames.len(), THINS.len());
+    // The feet that are down in a frame: where each hoof on the ground
+    // begins.
+    let down = |frame: usize| -> Vec<f32> {
+        let row = art::REINDEER.frames[frame][high - 2];
+        let hoof = |x: usize| row[x..].starts_with('g');
+        (0..wide)
+            .filter(|x| hoof(*x) && (*x == 0 || !hoof(x - 1)))
+            .map(|x| x as f32)
+            .collect()
+    };
+    for gait in [TROTS, GALLOPS] {
+        let frames = gait.first..gait.first + gait.frames;
+        // All its feet are off the ground somewhere in a stride.
+        assert!(frames.clone().any(|frame| down(frame).is_empty()));
+        // One that is down in a frame and still in the next is as much
+        // further back there as it has gone on: to the pixel.
+        for frame in frames.clone() {
+            let next = if frame + 1 == frames.end {
+                frames.start
+            } else {
+                frame + 1
+            };
+            let (now, then) = (down(frame), down(next));
+            let stays = now
+                .iter()
+                .any(|x| then.iter().any(|to| (x - gait.step - to).abs() <= 1.0));
+            assert!(
+                now.is_empty() || then.is_empty() || stays,
+                "{frame}: {now:?} {then:?}"
+            );
+        }
+        // The first of a stride as it sets out, the last as it stops.
+        assert_eq!(gait.after(0.0), gait.first);
+        assert_eq!(gait.before(0.0), gait.first + gait.frames - 1);
+        assert_eq!(gait.after(gait.step * gait.frames as f32), gait.first);
+    }
+    // It trots in and is off at a gallop, faster: in the same time it goes
+    // as much further as that is faster, whatever the window.
+    for viewport in [(2600, 1600), (6000, 1600)] {
+        let band = Band { viewport, ..BAND };
+        let plan = Plan::new(Kind::Reindeer, 1, &band).unwrap();
+        let x = |since: f32| plan.figures(since)[0].x;
+        let off = plan.stop.unwrap() / plan.speed + plan.stopped_for();
+        let trots = (x(1.0) - x(0.5)).abs();
+        let gallops = (x(off + 0.6) - x(off + 0.1)).abs();
+        assert!((gallops / trots - GALLOP / TROT).abs() < 0.1);
+    }
+}
+
+#[test]
+fn the_reindeer_throws_up_snow_behind_it_only_once_it_gallops() {
+    for seed in 0..20 {
+        let plan = Plan::new(Kind::Reindeer, seed, &BAND).unwrap();
+        let p = plan.pixel as f32;
+        let (wide, _) = Shape::Reindeer.size();
+        let (thrown, _) = Shape::Kick.size();
+        let off = plan.stop.unwrap() / plan.speed + plan.stopped_for();
+        let mut threw = false;
+        for (since, figures) in crossing(&plan) {
+            let Some(snow) = figures.iter().find(|f| f.shape == Shape::Kick) else {
+                continue;
+            };
+            threw = true;
+            let reindeer = figures[0];
+            assert!(since > off && GALLOPS.first + snow.frame == reindeer.frame);
+            assert_eq!(snow.mirrored, reindeer.mirrored);
+            assert_eq!(snow.stands_with(), (Shape::Reindeer, reindeer.id));
+            // It reaches out behind the reindeer by as much as it is drawn
+            // to, whichever way it goes, and not in front of it.
+            let (behind, ahead) = if plan.rightward {
+                let ends = snow.x + thrown as f32 * p;
+                (reindeer.x - snow.x, reindeer.x + wide as f32 * p - ends)
+            } else {
+                let tail = reindeer.x + wide as f32 * p;
+                (snow.x + thrown as f32 * p - tail, snow.x - reindeer.x)
+            };
+            assert_eq!(behind, art::KICK_BEHIND as f32 * p);
+            assert!(ahead >= 0.0);
+        }
+        assert!(threw, "{seed}");
     }
 }
 

@@ -226,8 +226,9 @@ impl Visitors {
     }
 
     /// How high a figure stands, if it has been placed yet. The snow a
-    /// penguin throws up is as high as its penguin, and a note or the
-    /// lantern's light goes by where its singer stands.
+    /// penguin throws up is as high as its penguin, a note or the
+    /// lantern's light goes by where its singer stands, and the reindeer's
+    /// breath and what its hooves throw up by where it does.
     fn glide(&self, figure: &Figure) -> Option<Glide> {
         let of = figure.stands_with();
         self.glides
@@ -614,6 +615,12 @@ impl Workspace {
             // (By where it stands, which changes seldom, and not by the
             // snow under the spray: on patchy snow that came and went.)
             if figure.shape == Shape::Spray && lift < 1.0 {
+                continue;
+            }
+            // (And what the reindeer's hooves throw up is only where some
+            // lies: by the snow itself, since the reindeer often stands on
+            // the bottom edge however much there is.)
+            if figure.shape == Shape::Kick && self.bank_under(figure.x, figure.x + size.x) < pixel {
                 continue;
             }
             let top = self.viewport.1 as f32 - (lift + rise) * pixel - size.y;

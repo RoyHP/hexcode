@@ -1415,7 +1415,15 @@ it in `src/workspace/runners.rs`. The reindeer, the penguins and the carol
 singers each come by a chain of their own (`CHAINS`: from one visit to the
 next a chance time in a range, 30 to 90 minutes for the singers), and a
 visit, once it has set out, is worked out from its seed and how long ago
-that was, and from nothing else. The carol singers are three figures and
+that was, and from nothing else. The reindeer trots in, stops, looks up at
+the pet and gallops off, and which frame of a stride it shows goes by how
+far it has gone and not by the clock (`Gait`: how many of its pixels it goes
+on in a frame), so that a foot that is down stays where it is on the ground
+however fast it goes. Its breath while it looks up (`Breath`) and the snow it
+throws up as it gallops (`Kick`, drawn only where snow lies) are figures that
+go with it; where it stops, it and its breath are clear of the tag, the
+snowman and the button, and where nothing is clear it trots on through.
+`runner:reindeer[:SEED]` sets it out. The carol singers are three figures and
 what goes with them: the light of the lantern, drawn behind the one who
 carries it, and the notes, each a figure with how far it has risen and how
 much of it still shows. They stop about the middle of the window, or as

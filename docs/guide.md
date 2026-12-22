@@ -1630,7 +1630,9 @@ few seconds, along the bottom of the window, onto the top edge of a session's wi
 from five in the evening until seven in the morning by the Mac's clock, about once an hour something larger and white
 glides in without a sound, sits on a session's window for half a minute to a minute and glides off again. Along the
 bottom come reindeer every 30 to 50 minutes (about every forty), penguins every 45 to 60 (about every fifty-two and a
-half), each at a chance time, and one hour in two a gingerbread man chased by the dog. Every 30 to 90 minutes
+half), each at a chance time, and one hour in two a gingerbread man chased by the dog. The reindeer, red-nosed and in
+a red harness with gold bells, trots in, stops, looks up at the pet, blinks, flicks an ear and breathes out into the
+cold, and gallops off with the snow flying from its hooves. Every 30 to 90 minutes
 three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. In a snowstorm, once its bank lies deep along the bottom and before the plow clears it, an arctic fox often trots in (three storms in four, so about once an hour), stops to listen to the snow with its head cocked, leaps and dives into the bank nose first until only its hind legs and tail kick out of it, throwing snow up about it, comes out shaking it off and trots on; for that second or two its tail may reach up over the bottom edge of a window. In about half of the snowstorms, too, while the bank lies deep and before the plow clears it, a small snowball rolls across (so about once in an hour and a half; in a storm with a fox, after the fox), growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
 them takes a click (a click goes to what is under it). All of these take turns, with one another, with what flies
 across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
