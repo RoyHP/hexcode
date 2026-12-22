@@ -898,7 +898,9 @@ which is how all of it is tested without a microphone.
 
 The helper says what it does on standard output, tab-separated, a line
 each (`state listening en-GB`, `level 0.42`, `interim …`, `final …`,
-`done`, `error KIND text`; the list is at the top of the file), and takes
+`done`, `error KIND text`; the list is at the top of the file; with
+`--readings` an English `final` has the framework's other readings of the
+same sound after the first), and takes
 `stop` on standard input. Anything else there, or the pipe closing, ends
 it at once. It also watches the process that started it (`NOTE_EXIT`) and
 leaves when that goes: another program the app started at the same moment
@@ -1021,6 +1023,100 @@ has got, or words are kept (`dictation_pending`, asked by
 Dock it could not be: the app is told as it ends): `Workspace::shutdown`
 types what has been heard, and gives a session on another machine a moment
 to be sent it.
+
+**Paths, names and commands** are written the way they are typed by
+`src/dictation/words.rs`, after the recogniser and in plain code: the
+framework writes "off slash session.ts" for `auth/session.ts`, and cannot
+be told of a name beforehand. Three things go into it. Its *other
+readings* (`alternativeTranscriptions`): "until to | until just | in
+Tilda" has what was said in third place, and another reading than the
+first is taken only where a name or a form comes of it. The *names*
+(`Lexicon`), found by how they sound: a rough key of their sounds
+(`words/sounds.rs`) and a distance in which "b" for "v" costs less than
+"b" for "s", with how far off a name may be in one place (`fits`). And
+the *spoken forms*: every one is in the table `FORMS` in that file's
+tests, with what it needs beside it, an example, and a sentence of plain
+English it must leave as it is, both of which are run. The words nearly
+everyone uses (`words/common.txt`) are not taken for a name by their
+sound. Only English is touched, and only with `dictation_tidy` on.
+
+`src/dictation/names.rs` gathers the names on a thread of its own as a
+dictation begins, from what `Workspace::dictation_place` hands it: the
+user's list (at any number), up to 200 names the app has (the session's
+project first, its branches, the other sessions' projects, machines,
+favorites, folders used lately, what is in the repository folders), up to
+150 from the last 200 rows of the session's screen, the lowest first
+(only what looks like a name: a sign, a capital or a number in it), and
+up to 250 files and folders of the session's folder, those changed last
+first. A folder macOS would ask the user about is not looked through
+(`may_look`), and of a session on another machine there is its screen and
+title only. The names are in memory for one dictation; none is written,
+logged or handed to the framework. `Heard` keeps the readings and writes
+the sentence that is not over yet again as it grows, about a millisecond of work
+with 580 names, so the panel shows what will be typed.
+
+What was measured, on macOS 27.2.1, before that was chosen: 105
+sentences as one dictates them to Claude Code, 67 with paths, names,
+versions, commands and the like (104 of them) and 38 with none, each
+spoken by `say` in three voices and speeds, the third with a room's noise
+18 dB under it. "Right" is the technical word as it is typed, in any
+capitals; "plain" is how many of the sentences with none came out word for
+word.
+
+| | right | clear | noisy | plain | delay |
+| --- | --- | --- | --- | --- | --- |
+| `SpeechTranscriber`, as in 0.14.1 | 30% | 35% | 20% | 83% | |
+| the same with 20, 100 or 500 `contextualStrings` | 30% | 35% | 20% | 83% | |
+| `DictationTranscriber` (its `shortForm` hint: 26%) | 27% | 29% | 23% | 75% | |
+| with 20 `contextualStrings` | 32% | 34% | 29% | 75% | 0.16 s to start |
+| with 100 | 41% | 42% | 38% | 75% | 0.35 s to start |
+| with 500 | 40% | 41% | 38% | 75% | 1.9 s to start |
+| with 100, and `words.rs` after it | 65% | 70% | 56% | 75% | 0.35 s to start |
+| `SpeechTranscriber`, corrected by Apple's on-device model | 50% | 56% | 38% | 67% | 0.46 s to finish |
+| **`SpeechTranscriber` and `words.rs`** | **80%** | **90%** | **60%** | **83%** | 1 ms |
+| that, of the first reading only | 73% | 84% | 50% | 83% | |
+| that, with none of the names known | 62% | 71% | 44% | 83% | |
+| that, corrected by Apple's on-device model | 71% | 78% | 56% | 67% | 0.43 s to finish |
+| Whisper large-v3-turbo (4 bit) | 54% | 55% | 52% | 97% | 0.4 s a sentence |
+| the same with 100 words in its prompt | 57% | 57% | 57% | 97% | 0.5 s |
+| the same without them, and `words.rs` after it | 90% | 91% | 88% | 97% | |
+| Parakeet TDT 0.6b v2, and `words.rs` after it | 90% | 90% | 89% | 98% | 0.9 s, on the processor |
+
+What came of it. `SpeechTranscriber` takes `contextualStrings` without
+complaint and gives the same words to the letter with any number of them.
+`DictationTranscriber` honours them, and hears everything else worse.
+Neither asks for leave to recognise speech. A custom language model
+(`SFCustomLanguageModelData`, for `DictationTranscriber`) could not be
+measured: the data is written in milliseconds, but the system's service
+would not build a model of it for a program outside an app ("Caller lacks
+write access to outDirectory"), and the model would have to be kept on
+disk. Apple's language model (`FoundationModels`) makes good guesses at
+paths and rewrites what was said: "the two pictures" became "the k1 and k2
+pictures", and "write me a short summary" was put in other words. The two open
+models are no better at the technical words by themselves, and hear the
+rest and a noisy room better; either would be a download of half a
+gigabyte or so and an engine to keep, and gives its words at the end of a
+sentence rather than as they are said.
+
+Two more lots of sentences, 45 and 30, were written before anything was
+tried on them: 34% and 31% right before, 77% and 72% the first time,
+and 80% and 79% with what they showed mended. No plain sentence of any lot
+was changed, and of 18,685 sentences of this repository's own prose 17
+were: nine have "SSH" in them, which is typed `ssh`, and eight are about
+dictating and hold examples of it. With this repository's own files and
+branches for the names 23 were; the rest of those are "hex code", which a
+project here is called. A
+voice made by a machine is clearer than a person's: these numbers compare
+one way with another, and a person will see lower ones.
+
+The sentences (`src/dictation/measure.tsv`) and the runner are in the
+repository. It makes the sounds with `say`, gives them to the real helper
+as files and prints a table like this one's middle, in some minutes
+(`HEXCODE_MEASURE=5` takes every fifth sentence):
+
+```sh
+cargo test --release --locked measure -- --ignored --nocapture
+```
 
 **Testing it** needs no microphone and no window. The helper is run on
 sound files made with `say`:
@@ -1214,6 +1310,8 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
 | `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |
+| `src/dictation/words.rs`, `src/dictation/words/`, `src/dictation/names.rs` | What was heard written the way it is typed: the rules, the lists and sounds they go by, and where the names come from |
+| `src/dictation/measure.rs`, `src/dictation/measure.tsv` | How well technical words are heard, measured when it is asked for |
 | `src/workspace/dictating.rs` | What the windows do with a dictation: the one that is on and its session, its keys, typing what was heard, its panel and tags |
 | `src/system_text.rs` | Text the system puts into a window with no key pressed (the system's dictation, an emoji chosen), caught in winit's view and handed to the app |
 | `src/compose.rs`, `src/workspace/composing.rs` | What is done with line breaks and control characters in text that arrives whole; what an input method is composing, laid out and shown at the cursor, and where the system's windows for typing go |
@@ -1315,14 +1413,15 @@ buttons, and `dictate:menu`, which is the menu's item; `key:f1` to
 what the helper would: `dictate:asking`, `dictate:model`,
 `dictate:downloading:0.4`, `dictate:listening[:LANGUAGE]`,
 `dictate:level:0.6`, `dictate:hear:TEXT` (words that may still change),
-`dictate:settle:TEXT` (words that will not), `dictate:done` and
+`dictate:settle:TEXT` (words that will not; several readings of them have
+a `|` between them), `dictate:done` and
 `dictate:error:KIND:TEXT` (`permission`, `device`, `old`, `locale`,
 `model`, `failed`). `dictate:stop` and `dictate:cancel` are stopping and
 giving up; one that is stopped waits for `dictate:done`, or two and a
 half seconds. `dictate:file:PATH` runs the real helper on a sound file.
 `dump` has a `dictation:` line (whether there is any, the key, how far
 the one that is on has got, in which session, what was heard, the
-meter), a `dictation panel:` line with what the panel says and where it
+meter, how many names it is written with), a `dictation panel:` line with what the panel says and where it
 is, `dictation button:` and `dictation mark:` lines with the tags' places
 in points (for `click:`), a `dictation kept:` line for words that could
 not be typed, and a `dictated:` line for what was typed since the last

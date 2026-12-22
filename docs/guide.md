@@ -900,8 +900,44 @@ model is there.)
 Nothing dictated is ever sent for you. What is typed never holds a line
 break (a dictated "new line" is a space) or any other control character:
 only you press Return. Read it over, change it, dictate some more, and
-send it when it says what you mean. Words are written as they are said, so
-`routes.py` comes out better as a name Claude can find than spelt aloud.
+send it when it says what you mean.
+
+**Paths, names and commands** are written the way they are typed, in
+English: the panel shows them so as you speak, and so they go in.
+
+| You say | It types |
+| --- | --- |
+| "look in tilde slash work slash app" | `look in ~/work/app` |
+| "source slash main dot R S" | `src/main.rs` |
+| "the package dot jason and the read me" | `the package.json and the README` |
+| "run cargo test dash dash locked" | `run cargo test --locked` |
+| "rename load underscore config" | `rename load_config` |
+| "tag zero dot nine dot one" | `tag 0.9.1` |
+| "restart it on K one" | `restart it on k1`, if you have a machine `k1` |
+
+HexCode knows the names it already has: your projects, repository folders,
+favorites and machines, the session's title, the branches and files in its
+folder, and what is written on its screen, which is mostly what you are
+talking about. A name is found by how it sounds, so a folder called
+`fen-api` is written so though the speech model heard "Fenn API". (For a
+session on another machine it goes by the screen, the title and the names
+the app has; nothing is asked of that machine.) They are gathered when you
+begin, kept in memory for as long as you dictate, and are not stored,
+logged or sent.
+
+Ordinary English is left as it was heard. "A slash in the budget" stays
+that, and so does "fifteen one-page notes": a sign is written for a word
+only where something beside it says so (a second slash, a file's ending, a
+name that is known), and another word for the one that was heard only
+where it sounds like a name that is known. "Fifteen one" is `15.1` only
+in a sentence about a version, with one close to it on the screen.
+
+It will still get some wrong, a name of one short, common word most of
+all. For one it keeps getting wrong, add it in the settings under **Words
+dictation should know**: the word as it is typed, and beside it, if it is
+not said as it is written, how you say it (`kubectl`, said "cube cuttle").
+Those are written whenever they are heard. To have everything typed as it
+was heard, turn off "Written as typed" there.
 
 A dictation belongs to the session it was begun in. If the keyboard goes
 somewhere else while it listens (you focus another session, open a panel,
@@ -955,7 +991,8 @@ dictation needs macOS 26, and so does the panel if you press the key or
 choose the item in the menu.
 
 In the settings (Cmd+,), under "Dictation": a switch that puts all of it
-away (`dictation` in the file), the language it listens for, and its key.
+away (`dictation` in the file), the language it listens for, its key, and
+whether paths and names are written as they are typed (`dictation_tidy`).
 The language is the Mac's own unless you choose another (Enter or the left
 and right arrows go through them; `dictation_language` in the file, such
 as `"en-GB"` or `"fr-FR"`). To change the key, press Enter on it and then
@@ -1491,6 +1528,8 @@ the installed app has open; its window is titled "HexCode (dev)".
   "dictation": true,
   "dictation_language": "en-GB",
   "dictation_key": "cmd+l",
+  "dictation_tidy": true,
+  "dictation_words": ["tidepool", { "word": "kubectl", "said": "cube cuttle" }],
   "snow": true,
   "lights": true,
   "dock_hat": true,
@@ -1591,8 +1630,11 @@ for a session that begins to wait while HexCode is not in front (see
 [Notifications](#notifications)). "Remote clipboard" turns on and off whether what a session on
 another Mac copies is put on this Mac's clipboard (`remote_clipboard` in the
 file; see [Copying from a session on another Mac](#copying-from-a-session-on-another-mac)). "Dictation" has a part of its own: a switch for all of it, the language it
-listens for and its key (`dictation`, `dictation_language` and
-`dictation_key` in the file; see [Dictation](#dictation)). The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
+listens for, its key, and whether paths and names are written as they are
+typed (`dictation`, `dictation_language`, `dictation_key` and
+`dictation_tidy` in the file; see [Dictation](#dictation)). The words it
+is to know are a list of their own (`dictation_words`), each the word
+alone or with how it is `said`. The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling

@@ -11,12 +11,20 @@
 //! This file is the part that needs no microphone, no window and no
 //! other program: the key and what holding it means, what the helper
 //! says, what has been heard so far, the small panel that shows it at the
-//! session's cursor, and where that panel goes. What the windows do with
-//! it is in `workspace/dictating.rs`.
+//! session's cursor, and where that panel goes. What was heard is written
+//! the way it is typed ("tilde slash work" is `~/work`) by [`words`],
+//! with the names [`names`] gathers. What the windows do with it all is
+//! in `workspace/dictating.rs`.
 
 pub mod engine;
+#[cfg(test)]
+mod measure;
+pub mod names;
+pub mod words;
 
 use std::time::{Duration, Instant};
+
+use words::{Lexicon, Stretch};
 
 use crate::{
     compose,
@@ -442,13 +450,24 @@ pub enum Line {
     Listening(String),
     /// How loud it is, 0 to 1.
     Level(f32),
-    /// Words that may still change: these replace the last such.
-    Interim(String),
+    /// Words that may still change: these replace the last such. (In all
+    /// the readings the helper gives of them, the likeliest first; there
+    /// is always one.)
+    Interim(Stretch),
     /// Words that will not change: added to what came before.
-    Final(String),
+    Final(Stretch),
     /// Everything heard has been said.
     Done,
     Error(Fault, String),
+}
+
+/// The readings a line has: one at least, if it says nothing.
+fn readings<'a>(fields: impl Iterator<Item = &'a str>) -> Stretch {
+    let mut all: Stretch = fields.map(str::to_owned).collect();
+    if all.is_empty() {
+        all.push(String::new());
+    }
+    all
 }
 
 impl Line {
@@ -469,8 +488,8 @@ impl Line {
                 _ => return None,
             },
             "level" => Self::Level(fraction(fields.next())?),
-            "interim" => Self::Interim(fields.next().unwrap_or("").to_owned()),
-            "final" => Self::Final(fields.next().unwrap_or("").to_owned()),
+            "interim" => Self::Interim(readings(fields)),
+            "final" => Self::Final(readings(fields)),
             "done" => Self::Done,
             "error" => {
                 let fault = match fields.next()? {
@@ -509,15 +528,32 @@ pub fn fault_words(fault: Fault, said: &str) -> String {
 // ---- what has been heard ----------------------------------------------------
 
 /// What has been heard so far: the words that are settled, and after
-/// them those that may still change.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// them those that may still change; as they were heard, and as they are
+/// typed.
+#[derive(Default)]
 pub struct Heard {
-    settled: String,
-    interim: String,
+    /// The stretches that are settled, each in all its readings, and the
+    /// one that is not.
+    stretches: Vec<Stretch>,
+    interim: Stretch,
     /// It is in a language written without spaces between its words, and
     /// so without any between its stretches or after the last.
     unspaced: bool,
+    /// It is in English: the one language [`words`] knows anything of.
+    english: bool,
+    /// The names it is written with, once they are gathered; none where
+    /// it is to be typed as it was heard.
+    names: Option<Lexicon>,
+    /// The sentences that are over: how many stretches they are, and
+    /// what is typed for them. They are not gone over again.
+    over: (usize, String),
+    /// What is typed for all of it: the words that are settled, and
+    /// those that are not.
+    typed: (String, String),
 }
+
+/// A sentence is over after so many stretches, whether or not it says so.
+const SENTENCE: usize = 24;
 
 /// The languages written without spaces: Japanese, the Chinese ones, and
 /// those of South-East Asia a settings file may name. (Korean has them.)
@@ -548,10 +584,31 @@ impl Heard {
     /// The language it is in, as the helper names it.
     pub fn language(&mut self, language: &str) {
         self.unspaced = unspaced(language);
+        let name = language.split(['-', '_']).next().unwrap_or("");
+        self.english = name.eq_ignore_ascii_case("en");
+        self.write_again();
+    }
+
+    /// The names it is to be written with. (They may come after the first
+    /// words have: those are written again.) Whether that changed any of
+    /// it.
+    pub fn know(&mut self, names: Lexicon) -> bool {
+        let before = self.typed.clone();
+        self.names = Some(names);
+        self.write_again();
+        self.typed != before
+    }
+
+    /// How many names it is written with, for `dump`.
+    pub fn known(&self) -> usize {
+        self.names.as_ref().map_or(0, Lexicon::len)
     }
 
     /// Two stretches one after the other, as the language has them.
     fn joined(&self, before: &str, after: &str) -> String {
+        if before.is_empty() || after.is_empty() {
+            return format!("{before}{after}");
+        }
         if !self.unspaced {
             return format!("{before} {after}");
         }
@@ -560,42 +617,103 @@ impl Heard {
         format!("{before}{gap}{after}")
     }
 
+    /// Some stretches as they are typed.
+    fn written(&self, stretches: &[Stretch]) -> String {
+        match &self.names {
+            Some(names) if self.english => names.write(stretches),
+            _ => stretches
+                .iter()
+                .filter_map(|readings| readings.first())
+                .fold(String::new(), |all, text| self.joined(&all, text)),
+        }
+    }
+
+    /// A stretch has been settled: if the sentence it is in is over, that
+    /// is written for good.
+    fn close(&mut self, stretches: usize) {
+        let (from, text) = &self.over;
+        let sentence = &self.stretches[*from..stretches];
+        let ends = sentence
+            .last()
+            .and_then(|readings| readings.first())
+            .is_some_and(|text| text.trim_end().ends_with(['.', '?', '!']));
+        if ends || sentence.len() >= SENTENCE {
+            let text = self.joined(text, &self.written(sentence));
+            self.over = (stretches, text);
+        }
+    }
+
+    fn write_again(&mut self) {
+        self.over = Default::default();
+        for stretches in 1..=self.stretches.len() {
+            self.close(stretches);
+        }
+        self.write();
+    }
+
+    /// Bring what is typed up to what has been heard.
+    fn write(&mut self) {
+        let (from, over) = &self.over;
+        let settled = self.joined(over, &self.written(&self.stretches[*from..]));
+        let open = self.interim.first().map_or("", String::as_str);
+        let open = if self.names.is_none() || !self.english || open.trim().is_empty() {
+            tidy(open)
+        } else {
+            // What comes next may be the rest of a name, and change how
+            // what is settled is written: from there on it is all open.
+            let mut stretches = self.stretches[*from..].to_vec();
+            stretches.push(self.interim.clone());
+            let whole = self.joined(over, &self.written(&stretches));
+            let same = (whole.split_whitespace())
+                .zip(settled.split_whitespace())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let part = |skip: usize, take: usize| {
+                let words: Vec<&str> = whole.split_whitespace().skip(skip).take(take).collect();
+                words.join(" ")
+            };
+            self.typed = (part(0, same), part(same, usize::MAX));
+            return;
+        };
+        self.typed = (tidy(&settled), open);
+    }
+
     /// Words that will not change, added to those before. (Whatever was
     /// still open was for the same stretch of sound, and is replaced by
     /// them.)
-    pub fn settle(&mut self, text: &str) {
-        if !text.is_empty() {
-            self.settled = if self.settled.is_empty() {
-                text.to_owned()
-            } else {
-                self.joined(&self.settled, text)
-            };
-        }
+    pub fn settle(&mut self, readings: &[String]) {
         self.interim.clear();
+        if readings.first().is_some_and(|text| !text.is_empty()) {
+            self.stretches.push(readings.to_vec());
+            self.close(self.stretches.len());
+        }
+        self.write();
     }
 
     /// Whether the words that may still change follow those that will not
     /// with no space between.
     pub fn runs_on(&self) -> bool {
-        self.unspaced && !latin_meet(self.settled.trim_end(), self.interim.trim_start())
+        self.unspaced && !latin_meet(&self.typed.0, &self.typed.1)
     }
 
     /// The words that may still change, in place of the last such.
     /// Whether they are other words than those were.
-    pub fn interim(&mut self, text: &str) -> bool {
-        if self.interim == text {
+    pub fn interim(&mut self, readings: &[String]) -> bool {
+        let first = |readings: &[String]| readings.first().cloned().unwrap_or_default();
+        if first(&self.interim) == first(readings) {
             return false;
         }
-        text.clone_into(&mut self.interim);
+        self.interim = readings.to_vec();
+        self.write();
         true
     }
 
     pub fn settled(&self) -> String {
-        tidy(&self.settled)
+        self.typed.0.clone()
     }
 
     pub fn open(&self) -> String {
-        tidy(&self.interim)
+        self.typed.1.clone()
     }
 
     /// What is typed into the session: all that was heard, settled or
@@ -606,7 +724,7 @@ impl Heard {
     /// from it (but in a language written without them). Empty where
     /// nothing was heard.
     pub fn typed(&self) -> String {
-        let whole = self.joined(&self.settled, &self.interim);
+        let whole = self.joined(&self.typed.0, &self.typed.1);
         let mut text = tidy(&compose::typed(&whole));
         if !text.is_empty() && !self.unspaced {
             text.push(' ');
@@ -1392,12 +1510,17 @@ mod tests {
         assert_eq!(read("level\tloud"), None);
         assert_eq!(
             read("interim\tOpen the file"),
-            Some(Line::Interim("Open the file".to_owned()))
+            Some(Line::Interim(vec!["Open the file".to_owned()]))
         );
-        assert_eq!(read("interim"), Some(Line::Interim(String::new())));
+        assert_eq!(read("interim"), Some(Line::Interim(vec![String::new()])));
         assert_eq!(
             read("final\t Then run it."),
-            Some(Line::Final(" Then run it.".to_owned()))
+            Some(Line::Final(vec![" Then run it.".to_owned()]))
+        );
+        // With its other readings, where it is asked for them.
+        assert_eq!(
+            read("final\t K two\t K2\n"),
+            Some(Line::Final(vec![" K two".to_owned(), " K2".to_owned()]))
         );
         assert_eq!(read("done"), Some(Line::Done));
         assert_eq!(
@@ -1437,25 +1560,30 @@ mod tests {
         );
     }
 
+    /// A stretch with one reading.
+    fn one(text: &str) -> Stretch {
+        vec![text.to_owned()]
+    }
+
     #[test]
     fn what_is_heard_is_settled_words_then_those_still_open() {
         let mut heard = Heard::default();
         assert_eq!(heard.typed(), "");
-        assert!(heard.interim("first check"));
+        assert!(heard.interim(&one("first check")));
         // (The same words again are no news.)
-        assert!(!heard.interim("first check"));
+        assert!(!heard.interim(&one("first check")));
         assert_eq!(
             (heard.settled(), heard.open()),
             (String::new(), "first check".to_owned())
         );
         // Settled: the open words were for the same sound, and go.
-        heard.settle("First check the build.");
+        heard.settle(&one("First check the build."));
         assert_eq!(heard.settled(), "First check the build.");
         assert_eq!(heard.open(), "");
-        heard.interim(" Then open");
+        heard.interim(&one(" Then open"));
         // The helper's own spaces are no matter: one between words.
-        heard.settle(" Then open  main.rs.");
-        heard.interim(" After");
+        heard.settle(&one(" Then open  main.rs."));
+        heard.interim(&one(" After"));
         assert_eq!(heard.settled(), "First check the build. Then open main.rs.");
         assert_eq!(heard.open(), "After");
         // Typed: all of it, what is still open too, and a space after.
@@ -1463,6 +1591,70 @@ mod tests {
             heard.typed(),
             "First check the build. Then open main.rs. After "
         );
+    }
+
+    fn names(of: &[&str]) -> Lexicon {
+        Lexicon::new(
+            of.iter()
+                .map(|name| words::Known::new(name, words::Source::App)),
+        )
+    }
+
+    #[test]
+    fn what_is_heard_is_shown_and_typed_as_it_is_written_with_the_names() {
+        let mut heard = Heard::default();
+        heard.language("en-GB");
+        // Words that come before the names are written again with them.
+        heard.settle(&["Look in".to_owned(), "Look and".to_owned()]);
+        heard.settle(&one(" Tilda slash KW."));
+        assert_eq!(heard.settled(), "Look in Tilda slash KW.");
+        assert!(heard.know(names(&["~/kw", "bov-engine"])));
+        assert_eq!(heard.settled(), "Look in ~/kw.");
+        // A name whose end is still to come is open from where it begins.
+        heard.settle(&one(" Then try the Bob"));
+        assert_eq!(heard.settled(), "Look in ~/kw. Then try the Bob");
+        assert!(heard.interim(&one(" engine now")));
+        assert_eq!(heard.settled(), "Look in ~/kw. Then try the");
+        assert_eq!(heard.open(), "bov-engine now");
+        assert_eq!(heard.typed(), "Look in ~/kw. Then try the bov-engine now ");
+        heard.settle(&one(" engine now."));
+        assert_eq!(heard.typed(), "Look in ~/kw. Then try the bov-engine now. ");
+        // Of several readings the one that makes a name.
+        heard.settle(&["Not Bobbin gin.".to_owned(), "Not Bob engine.".to_owned()]);
+        assert!(
+            heard.typed().ends_with("Not bov-engine. "),
+            "{}",
+            heard.typed()
+        );
+    }
+
+    #[test]
+    fn only_english_is_written_with_the_names() {
+        for language in ["de-DE", "ja-JP", "fr-FR"] {
+            let mut heard = Heard::default();
+            heard.language(language);
+            assert!(!heard.know(names(&["~/kw", "k1"])));
+            heard.settle(&["Tilda slash KW dash dash K 1".to_owned(), "K1".to_owned()]);
+            assert_eq!(heard.typed().trim(), "Tilda slash KW dash dash K 1");
+        }
+        // And nothing is where there are no names to write it with.
+        let mut heard = Heard::default();
+        heard.language("en-US");
+        heard.settle(&one("Tilda slash KW."));
+        assert_eq!(heard.typed(), "Tilda slash KW. ");
+    }
+
+    #[test]
+    fn a_long_dictation_is_written_as_quickly_at_its_end() {
+        let mut heard = Heard::default();
+        heard.language("en-US");
+        heard.know(names(&["~/kw"]));
+        for _ in 0..200 {
+            heard.settle(&one("and then look at it"));
+        }
+        // (No more than a sentence is gone over again.)
+        assert!(heard.stretches.len() - heard.over.0 < SENTENCE);
+        assert_eq!(heard.typed().split_whitespace().count(), 200 * 5);
     }
 
     #[test]
@@ -1481,27 +1673,27 @@ mod tests {
         }
         let mut heard = Heard::default();
         heard.language("ja-JP");
-        heard.settle("設定を開いて。");
-        heard.settle(" テストを走らせて。");
+        heard.settle(&one("設定を開いて。"));
+        heard.settle(&one(" テストを走らせて。"));
         assert_eq!(heard.typed(), "設定を開いて。テストを走らせて。");
-        heard.interim("次は");
+        heard.interim(&one("次は"));
         assert!(heard.runs_on());
         assert_eq!(heard.typed(), "設定を開いて。テストを走らせて。次は");
         // Words in Latin letters are parted where they meet, and only
         // there; the spaces the words came with are theirs.
         let mut heard = Heard::default();
         heard.language("ja-JP");
-        heard.settle("これは GitHub");
-        heard.interim("Actions");
+        heard.settle(&one("これは GitHub"));
+        heard.interim(&one("Actions"));
         assert!(!heard.runs_on());
-        heard.settle("Actions");
-        heard.settle("です");
+        heard.settle(&one("Actions"));
+        heard.settle(&one("です"));
         assert_eq!(heard.typed(), "これは GitHub Actionsです");
         // Korean has spaces, and so has everything else.
         let mut heard = Heard::default();
         heard.language("ko-KR");
-        heard.settle("설정을 열어.");
-        heard.settle("테스트를 해.");
+        heard.settle(&one("설정을 열어."));
+        heard.settle(&one("테스트를 해."));
         assert_eq!(heard.typed(), "설정을 열어. 테스트를 해. ");
         assert!(!heard.runs_on());
     }
@@ -1533,15 +1725,15 @@ mod tests {
     #[test]
     fn nothing_dictated_ever_presses_return() {
         let mut heard = Heard::default();
-        heard.settle("run the tests\nnow\r\n");
-        heard.interim("and\u{1b}[2J\tstop\u{7}");
+        heard.settle(&one("run the tests\nnow\r\n"));
+        heard.interim(&one("and\u{1b}[2J\tstop\u{7}"));
         let typed = heard.typed();
         assert_eq!(typed, "run the tests now and[2J stop ");
         assert!(!typed.chars().any(char::is_control));
         // Only breaks and spaces: nothing at all.
         let mut heard = Heard::default();
-        heard.settle("\n\n");
-        heard.interim("  ");
+        heard.settle(&one("\n\n"));
+        heard.interim(&one("  "));
         assert_eq!(heard.typed(), "");
     }
 

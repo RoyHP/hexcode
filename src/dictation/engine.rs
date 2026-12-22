@@ -80,18 +80,23 @@ pub struct Engine {
 
 impl Engine {
     /// Start the helper at `helper`, to listen for `language` (None: the
-    /// language the Mac is set to). `wake` is called, from another
+    /// language the Mac is set to), saying its other `readings` of what it
+    /// hears too, or not. `wake` is called, from another
     /// thread, whenever it has said something.
     pub fn start(
         helper: &Path,
         language: Option<&str>,
         source: &Source,
+        readings: bool,
         wake: Waker,
     ) -> std::io::Result<Self> {
         let mut command = Command::new(helper);
         command.arg("listen");
         if let Some(language) = language.filter(|language| !language.trim().is_empty()) {
             command.arg("--locale").arg(language.trim());
+        }
+        if readings {
+            command.arg("--readings");
         }
         if let Source::File(file) = source {
             command.arg("--file").arg(file);
@@ -305,14 +310,15 @@ mod tests {
         let wake: Waker = Arc::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
         });
-        let mut engine = Engine::start(&helper, Some("en-GB"), &Source::Microphone, wake).unwrap();
+        let mut engine =
+            Engine::start(&helper, Some("en-GB"), &Source::Microphone, false, wake).unwrap();
         let first = gather(&mut engine, |all| all.len() >= 3);
         assert_eq!(
             first,
             vec![
                 Line::Listening("en-GB".to_owned()),
                 Line::Level(0.5),
-                Line::Interim("add a".to_owned()),
+                Line::Interim(vec!["add a".to_owned()]),
             ]
         );
         assert!(woken.load(Ordering::SeqCst) >= 3);
@@ -323,7 +329,7 @@ mod tests {
         let rest = gather(&mut engine, |all| all.contains(&Line::Done));
         assert_eq!(
             rest,
-            vec![Line::Final("Add a flag.".to_owned()), Line::Done]
+            vec![Line::Final(vec!["Add a flag.".to_owned()]), Line::Done]
         );
         let until = Instant::now() + Duration::from_secs(5);
         while woken.load(Ordering::SeqCst) < before + 3 && Instant::now() < until {
@@ -342,7 +348,7 @@ mod tests {
         let dir = scratch("goes");
         let helper = stand_in(&dir, "state\tmodel", "exit 3");
         let mut engine =
-            Engine::start(&helper, None, &Source::Microphone, Arc::new(|| {})).unwrap();
+            Engine::start(&helper, None, &Source::Microphone, false, Arc::new(|| {})).unwrap();
         let all = gather(&mut engine, |all| all.len() >= 2);
         assert_eq!(all[0], Line::Model);
         assert!(matches!(&all[1], Line::Error(Fault::Failed, _)), "{all:?}");
@@ -361,7 +367,7 @@ mod tests {
             "echo \"level\t0.$$\"; exec sleep 60",
         );
         let mut engine =
-            Engine::start(&helper, None, &Source::Microphone, Arc::new(|| {})).unwrap();
+            Engine::start(&helper, None, &Source::Microphone, false, Arc::new(|| {})).unwrap();
         let said = gather(&mut engine, |all| all.len() >= 2);
         assert_eq!(said.len(), 2, "{said:?}");
         let pid = engine.child.id() as libc::pid_t;
@@ -392,7 +398,7 @@ mod tests {
     #[test]
     fn a_helper_that_is_not_there_cannot_be_started() {
         let missing = Path::new("/nonexistent/hexcode-dictate");
-        let started = Engine::start(missing, None, &Source::Microphone, Arc::new(|| {}));
+        let started = Engine::start(missing, None, &Source::Microphone, false, Arc::new(|| {}));
         assert!(started.is_err());
     }
 
@@ -447,6 +453,7 @@ mod tests {
             &helper,
             Some("en-US"),
             &Source::File(sound),
+            true,
             Arc::new(|| {}),
         )
         .unwrap();

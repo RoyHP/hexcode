@@ -40,6 +40,13 @@
 //! (text an input method commits, an emoji, a paste, a prompt, files
 //! dropped) waits for them, and goes in after them.
 //!
+//! What is heard is written the way it is typed as it comes ("tilde
+//! slash work" is `~/work`: `dictation::words`), unless the settings say
+//! not to: the panel shows it so, and so it is typed. The names it is
+//! written with are gathered as the dictation begins, on a thread of
+//! their own (`dictation::names`), from what the app has already
+//! ([`Workspace::dictation_place`]), and go with it.
+//!
 //! One thing decides whether a dictation is being shown in a window, and
 //! everything goes by it (`panel_session`): the panel is drawn, its keys
 //! are taken, a fault's time runs and a dictation listens while it says
@@ -49,7 +56,7 @@
 //! frame. While one is on, a window is drawn again only when the words,
 //! the state or the meter's cells change.
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::mpsc};
 
 use super::*;
 use crate::{
@@ -57,10 +64,16 @@ use crate::{
         self, Barred, Chord, FINISH, Fault, Heard, KeyUp, LetGo, Line, Look, Meter, Panel, Phase,
         Support, Tend,
         engine::{Engine, Source},
+        names::{self, Place},
+        words::{self, Known, Lexicon, Stretch},
     },
     font::CellMetrics,
     popout::Win,
 };
+
+/// How many rows of a session's text, up from the last there is, are
+/// looked through for the names in them.
+const NEAR_ROWS: usize = 200;
 
 /// The room between the cursor's row and the panel, and around the
 /// panel's words, in points.
@@ -88,6 +101,8 @@ struct On {
     /// or, for a fault, when it could first be seen.
     since: Instant,
     heard: Heard,
+    /// The names it is to be written with, while they are on their way.
+    names: Option<mpsc::Receiver<Lexicon>>,
     meter: Meter,
     language: String,
     /// Its session has had the keyboard since it was begun, or since what
@@ -111,6 +126,7 @@ impl On {
             phase: Phase::Starting,
             since: now,
             heard: Heard::default(),
+            names: None,
             meter: Meter::default(),
             language: String::new(),
             // (It is begun only where its session has the keyboard.)
@@ -662,8 +678,10 @@ impl Workspace {
                     None
                 }
                 (Support::Ready, Some(helper)) => {
-                    let language = self.options.config.dictation_language.as_deref();
-                    match Engine::start(helper, language, &source, self.waker.clone()) {
+                    let config = &self.options.config;
+                    let language = config.dictation_language.as_deref();
+                    let (tidy, wake) = (config.dictation_tidy, self.waker.clone());
+                    match Engine::start(helper, language, &source, tidy, wake) {
                         Ok(engine) => {
                             on.engine = Some(engine);
                             None
@@ -680,9 +698,81 @@ impl Workspace {
             on.fail(fault, now);
         }
         let began = on.live();
+        if began && self.options.config.dictation_tidy {
+            let place = self.dictation_place(session);
+            if on.engine.is_some() {
+                on.names = self.dictation_gather(place);
+            } else {
+                // (Of a stand-in's words the steps say what comes when.)
+                on.heard.know(names::gather(place));
+            }
+        }
         self.dictation.on = Some(on);
         self.dictation_touch(win);
         began
+    }
+
+    /// Where the names a dictation into a session is written with are to
+    /// be looked for: what the app has by name, what is on the session's
+    /// screen, its folder where that is on this Mac, and the user's own.
+    /// (Of another machine nothing is asked: there is what is known here
+    /// of it.)
+    fn dictation_place(&self, session: SessionId) -> Place {
+        let config = &self.options.config;
+        let mut place = Place {
+            own: (config.dictation_words.iter())
+                .map(|word| Known {
+                    said: word.said.clone(),
+                    ..Known::new(&word.word, words::Source::Own)
+                })
+                .collect(),
+            roots: config.repo_roots.clone(),
+            ..Place::default()
+        };
+        // The session itself first: what is said is mostly about it.
+        if let Some(slot) = self.slot(session) {
+            place.screen = slot.session.text_near_end(NEAR_ROWS);
+            if let Some(title) = slot.title() {
+                place.screen.push('\n');
+                place.screen.push_str(&title);
+            }
+            // (Where Claude Code says it is, which may be a worktree.)
+            let on_this_mac = slot.machine().is_none();
+            let said = slot.status.dir.as_ref().filter(|_| on_this_mac);
+            place.folder = said.map(PathBuf::from).or_else(|| slot.launch.cwd());
+            place.app.push(slot.project.clone());
+        }
+        for slot in &self.slots {
+            place.app.push(slot.project.clone());
+            // (The folder's name, which a worktree has of its own.)
+            let name = slot.name.trim_end_matches(" (shell)");
+            place.app.push(name.to_owned());
+        }
+        let machines = config.machines.iter().map(|m| m.name.clone());
+        let favorites = config.favorites.iter().map(|f| f.dir.clone());
+        place.app.extend(machines.chain(favorites));
+        match &self.options.recent_dirs {
+            Some(recent) => {
+                (place.app).extend(recent.iter().map(|dir| crate::dirs::display_path(dir)));
+            }
+            None => place.recent = true,
+        }
+        place
+    }
+
+    /// Have the names gathered on a thread of their own, which wakes the
+    /// app when they are there. (Without them words are typed as they
+    /// were heard.)
+    fn dictation_gather(&self, place: Place) -> Option<mpsc::Receiver<Lexicon>> {
+        let (send, names) = mpsc::channel();
+        let wake = self.waker.clone();
+        let gathering = std::thread::Builder::new().name("dictation-names".to_owned());
+        let spawned = gathering.spawn(move || {
+            if send.send(names::gather(place)).is_ok() {
+                wake();
+            }
+        });
+        spawned.is_ok().then_some(names)
     }
 
     /// Have a window drawn again: what it shows of dictation changed.
@@ -972,6 +1062,13 @@ impl Workspace {
     pub(super) fn tend_dictating(&mut self, now: Instant) -> Option<Instant> {
         let on = self.dictation.on.as_mut()?;
         let win = on.win;
+        if let Some(names) = on.names.as_ref().and_then(|names| names.try_recv().ok()) {
+            on.names = None;
+            if on.heard.know(names) {
+                self.dictation_touch(win);
+            }
+        }
+        let on = self.dictation.on.as_mut()?;
         let lines = on.engine.as_mut().map(Engine::take).unwrap_or_default();
         if !lines.is_empty() && self.dictation_heard(lines) {
             self.dictation_touch(win);
@@ -1272,6 +1369,8 @@ impl Workspace {
     pub fn dictate_step(&mut self, win: Win, step: &str) -> Result<()> {
         let (verb, arg) = step.split_once(':').unwrap_or((step, ""));
         let say = |line: Line| vec![line];
+        // (Several readings of the same words have a bar between them.)
+        let readings = |arg: &str| -> Stretch { arg.split('|').map(str::to_owned).collect() };
         let lines = match verb {
             "start" => {
                 self.dictation_begin(win, Source::Microphone);
@@ -1304,8 +1403,8 @@ impl Workspace {
                 if arg.is_empty() { "en-GB" } else { arg }.to_owned(),
             )),
             "level" => say(Line::Level(arg.parse()?)),
-            "hear" => say(Line::Interim(arg.to_owned())),
-            "settle" => say(Line::Final(arg.to_owned())),
+            "hear" => say(Line::Interim(readings(arg))),
+            "settle" => say(Line::Final(readings(arg))),
             "done" => say(Line::Done),
             "error" => {
                 let (kind, text) = arg.split_once(':').unwrap_or((arg, ""));
@@ -1363,12 +1462,13 @@ impl Workspace {
                     Win::Pop(_) => " in its own window".to_owned(),
                 };
                 format!(
-                    "{phase} session {}{place} settled={:?} open={:?} meter={}/{}{}",
+                    "{phase} session {}{place} settled={:?} open={:?} meter={}/{} names={}{}",
                     on.session,
                     on.heard.settled(),
                     on.heard.open(),
                     on.meter.shown,
                     dictation::METER,
+                    on.heard.known(),
                     if on.engine.is_some() { " helper" } else { "" },
                 )
             }
@@ -1493,6 +1593,11 @@ pub(super) mod tests {
             fresh: true,
             pet_seed: Some(1),
             recent_dirs: Some(Vec::new()),
+            // (Nor are this Mac's folders looked through.)
+            config: crate::config::Config {
+                repo_roots: Vec::new(),
+                ..Default::default()
+            },
             // (Nothing of this Mac's own is run.)
             claude_bin: Some("/usr/bin/false".into()),
             ssh: "/usr/bin/false".into(),
@@ -1978,6 +2083,63 @@ pub(super) mod tests {
         w.slot_mut(id).unwrap().session.clear_selection();
         assert!(w.down(Key::C, Mods::SUPER) && w.up(Key::C));
         assert_eq!(w.take_clipboard().as_deref(), Some("kept"));
+    }
+
+    #[test]
+    fn what_is_heard_is_written_with_the_names_on_the_screen_and_the_users_own() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let id = w.active.unwrap();
+        // The session (`cat`) shows what was typed into it.
+        w.text_in(Win::Main, "see auth/session.ts, bov-engine");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !w
+            .slot(id)
+            .unwrap()
+            .session
+            .text_near_end(NEAR_ROWS)
+            .contains("bov-engine")
+        {
+            assert!(Instant::now() < until, "the session showed nothing");
+            w.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        w.options.config.dictation_words =
+            vec![crate::config::SpokenWord::new("kctl", "cube cuttle")];
+        w.options.config.machines = vec![Machine {
+            name: "t4".to_owned(),
+            host: "t4".to_owned(),
+        }];
+        w.say(&[
+            "start",
+            "listening",
+            "settle:Fix| fix",
+            "settle: north| off",
+            "settle: slash session.ts on T four,",
+            "hear: then run cube cuttle in Bob engine",
+        ]);
+        // The panel shows it as it is typed, before it is.
+        let shown = w.panel_says().unwrap();
+        assert!(
+            shown.contains("auth/session.ts") && shown.contains("kctl"),
+            "{shown}"
+        );
+        w.say(&["stop", "done"]);
+        assert_eq!(
+            w.typed(),
+            ["Fix auth/session.ts on t4, then run kctl in bov-engine "]
+        );
+        // In another language, or with that put away, as it was heard.
+        let heard = "settle:Tilda slash work on T four.";
+        w.say(&["start", "listening:de-DE", heard, "stop", "done"]);
+        assert_eq!(w.typed(), ["Tilda slash work on T four. "]);
+        w.options.config.dictation_tidy = false;
+        w.say(&["start", "listening", heard, "stop", "done"]);
+        assert_eq!(w.typed(), ["Tilda slash work on T four. "]);
+        w.options.config.dictation_tidy = true;
+        w.say(&["start", "listening", heard, "stop", "done"]);
+        assert_eq!(w.typed(), ["~/work on t4. "]);
     }
 
     #[test]

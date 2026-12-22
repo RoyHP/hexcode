@@ -1870,6 +1870,27 @@ impl Session {
         crate::pictures::each_once(found, clicked)
     }
 
+    /// The last so many rows of what the terminal holds, down to the
+    /// lowest on screen, as text: rows it wrapped are the one line they
+    /// are. For the names in it (see `dictation::names`).
+    pub fn text_near_end(&self, rows: usize) -> String {
+        let (top, shown) = viewport(&self.term);
+        let end = top + shown;
+        let mut text = String::new();
+        for row in end.saturating_sub(rows)..end {
+            let Some(row) = self.kept_row_text(row) else {
+                continue;
+            };
+            let mut line: String = row.cells.iter().filter(|c| **c != links::SPACER).collect();
+            if !row.wrapped {
+                line.truncate(line.trim_end().len());
+                line.push('\n');
+            }
+            text.push_str(&line);
+        }
+        text
+    }
+
     /// The cell some text begins at, where it is written on screen: its
     /// column and row. Rows the terminal wrapped are read as the one line
     /// they are. For the offscreen steps that point at something by what

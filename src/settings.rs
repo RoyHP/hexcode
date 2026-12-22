@@ -1,5 +1,6 @@
 //! The settings panel: what the config file holds (machines, the folders
-//! repositories are looked for in, favorite folders, and canned prompts),
+//! repositories are looked for in, favorite folders, canned prompts, and
+//! the words dictation is to know),
 //! to look at and
 //! change without opening the file.
 //!
@@ -9,7 +10,7 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    config::{Change, Config, Favorite, Prompt, machine_problem},
+    config::{Change, Config, Favorite, Prompt, SpokenWord, machine_problem},
     dictation::{self, Chord},
     launcher::{fit_head, fit_tail},
     pet::{self, Skin},
@@ -73,13 +74,15 @@ pub enum Section {
     Roots,
     Favorites,
     Prompts,
+    Words,
 }
 
-const SECTIONS: [Section; 4] = [
+const SECTIONS: [Section; 5] = [
     Section::Machines,
     Section::Roots,
     Section::Favorites,
     Section::Prompts,
+    Section::Words,
 ];
 
 impl Section {
@@ -89,6 +92,7 @@ impl Section {
             Self::Roots => "Repository folders",
             Self::Favorites => "Favorites",
             Self::Prompts => "Prompts",
+            Self::Words => "Words dictation should know",
         }
     }
 
@@ -100,6 +104,7 @@ impl Section {
                 "folders offered first when starting a session (the star by a project)"
             }
             Self::Prompts => "text typed into a session on request (⌘P)",
+            Self::Words => "names it gets wrong, written as they are typed",
         }
     }
 
@@ -109,6 +114,7 @@ impl Section {
             Self::Roots => " + add folder ",
             Self::Favorites => " + add favorite ",
             Self::Prompts => " + add prompt ",
+            Self::Words => " + add word ",
         }
     }
 
@@ -132,6 +138,7 @@ impl Section {
             Self::Roots => ("Folder", None),
             Self::Favorites => ("Folder", Some("Machine")),
             Self::Prompts => ("Name", Some("Text")),
+            Self::Words => ("Word", Some("Said as")),
         }
     }
 }
@@ -170,6 +177,9 @@ enum Item {
     DictationLanguage,
     /// Its key: the next key pressed is it.
     DictationKey,
+    /// Whether what is dictated is written the way it is typed: on or
+    /// off.
+    DictationTidy,
     /// One of the pet's looks, to choose it.
     Look(Skin),
     /// Whether a machine is on this Mac's Claude plan: yes or no.
@@ -310,6 +320,13 @@ fn change(
             Change::Prompt {
                 was: was.map(prompt),
                 now: now.map(prompt),
+            }
+        }
+        Section::Words => {
+            let word = |(word, said): (String, String)| SpokenWord::new(&word, &said);
+            Change::DictationWord {
+                was: was.map(word),
+                now: now.map(word),
             }
         }
     }
@@ -483,6 +500,7 @@ impl Settings {
             | Change::Dictation(_)
             | Change::DictationLanguage(_)
             | Change::DictationKey(_)
+            | Change::DictationTidy(_)
             | Change::Snow(_)
             | Change::Lights(_)
             | Change::DockHat(_)
@@ -522,6 +540,11 @@ impl Settings {
             Change::Prompt { now, .. } => (
                 Section::Prompts,
                 now.as_ref().map(|p| (p.name.clone(), p.text.clone())),
+            ),
+            Change::DictationWord { now, .. } => (
+                Section::Words,
+                now.as_ref()
+                    .map(|w| (w.word.clone(), w.said.clone().unwrap_or_default())),
             ),
         };
         let changed = self.form.take().is_some_and(|form| form.editing.is_some());
@@ -580,6 +603,7 @@ impl Settings {
             Section::Roots => self.config.repo_roots.len(),
             Section::Favorites => self.config.favorites.len(),
             Section::Prompts => self.config.prompts.len(),
+            Section::Words => self.config.dictation_words.len(),
         }
     }
 
@@ -601,6 +625,10 @@ impl Settings {
             Section::Prompts => {
                 let prompt = self.config.prompts.get(index)?;
                 (prompt.name.clone(), prompt.text.clone())
+            }
+            Section::Words => {
+                let word = self.config.dictation_words.get(index)?;
+                (word.word.clone(), word.said.clone().unwrap_or_default())
             }
         })
     }
@@ -714,6 +742,19 @@ impl Settings {
                     first
                 };
                 (name, second)
+            }
+            Section::Words => {
+                if first.is_empty() {
+                    return Err((
+                        "Give the word as it is typed, such as kubectl".to_owned(),
+                        Item::First,
+                    ));
+                }
+                let known = |word: &SpokenWord| word.word == first;
+                if self.config.dictation_words.iter().any(known) && !was_called(&first) {
+                    return Err((format!("{first} is already listed"), Item::First));
+                }
+                (first, second)
             }
         };
         if old.as_ref() == Some(&now) {
@@ -848,6 +889,10 @@ impl Settings {
                 self.note = None;
                 Action::None
             }
+            Item::DictationTidy => {
+                self.focus = item;
+                Action::Change(Change::DictationTidy(!self.config.dictation_tidy))
+            }
             // The look it already has is not chosen again.
             Item::Look(skin) => {
                 self.focus = item;
@@ -926,7 +971,12 @@ impl Settings {
             Item::Pet,
         ]);
         order.extend(LOOKS.map(|(skin, _)| Item::Look(skin)));
-        order.extend([Item::Dictation, Item::DictationLanguage, Item::DictationKey]);
+        order.extend([
+            Item::Dictation,
+            Item::DictationLanguage,
+            Item::DictationKey,
+            Item::DictationTidy,
+        ]);
         order.extend([Item::Snow, Item::Lights, Item::DockHat]);
         order.push(Item::EditFile);
         order
@@ -1474,6 +1524,14 @@ impl Settings {
                             c.hit(plan_at..end, item);
                         }
                     }
+                    Section::Words => {
+                        c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
+                        // (Most are said as they are written.)
+                        if !second.is_empty() {
+                            let said = format!("said {second:?}");
+                            c.put(30, &shorten(&said, usize::from(remove_at) - 32), DIM, 0);
+                        }
+                    }
                     Section::Prompts => {
                         c.put(4, &shorten(&first, 24), name_fg, cell_flags::BOLD);
                         c.put(30, &shorten(&second, usize::from(remove_at) - 32), DIM, 0);
@@ -1633,6 +1691,16 @@ impl Settings {
                 .as_deref()
                 .unwrap_or("tap to start and stop, or hold it to talk"),
             &key,
+            dictating,
+        );
+        c.row();
+        self.switch(
+            &mut c,
+            right,
+            Item::DictationTidy,
+            "Written as typed",
+            "in English: \"tilde slash work\" goes in as ~/work",
+            self.config.dictation_tidy,
             dictating,
         );
 
@@ -2665,18 +2733,23 @@ mod tests {
     fn dictation_is_switched_and_its_language_and_key_chosen() {
         let mut s = settings();
         assert!(s.config.dictation);
-        // Its three rows are stops between the pet's looks and the winter.
+        // Its four rows are stops between the pet's looks and the winter.
         let order = s.order();
         let at = |item| order.iter().position(|i| *i == item).unwrap();
         assert!(at(Item::Look(Skin::Shepherd)) < at(Item::Dictation));
         assert_eq!(at(Item::DictationLanguage), at(Item::Dictation) + 1);
         assert_eq!(at(Item::DictationKey), at(Item::Dictation) + 2);
-        assert_eq!(at(Item::Snow), at(Item::Dictation) + 3);
+        assert_eq!(at(Item::DictationTidy), at(Item::Dictation) + 3);
+        assert_eq!(at(Item::Snow), at(Item::Dictation) + 4);
         // The switch.
         s.focus = Item::Dictation;
         assert_eq!(enter(&mut s), Action::Change(Change::Dictation(false)));
         assert!(!s.config.dictation);
         assert_eq!(enter(&mut s), Action::Change(Change::Dictation(true)));
+        // And the one for how it is written.
+        s.focus = Item::DictationTidy;
+        assert_eq!(enter(&mut s), Action::Change(Change::DictationTidy(false)));
+        assert_eq!(enter(&mut s), Action::Change(Change::DictationTidy(true)));
         // The language: the Mac's own first, then the list, round both
         // ways; Enter and a click go on as the right arrow does.
         s.focus = Item::DictationLanguage;
@@ -2709,6 +2782,35 @@ mod tests {
             line.contains("Language") && line.trim_end().ends_with("tlh-QO"),
             "{line:?}"
         );
+    }
+
+    #[test]
+    fn a_word_for_dictation_is_added_with_how_it_is_said_or_without() {
+        let mut s = settings();
+        s.activate(Item::Add(Section::Words));
+        // Nothing is no word.
+        assert_eq!(s.activate(Item::Save), Action::None);
+        assert!(text_of(&s.frame()).contains("Give the word as it is typed"));
+        s.text("kubectl");
+        s.activate(Item::Second);
+        s.text("cube cuttle");
+        let action = s.activate(Item::Save);
+        let word = SpokenWord::new("kubectl", "cube cuttle");
+        assert_eq!(
+            action,
+            Action::Change(Change::DictationWord {
+                was: None,
+                now: Some(word.clone()),
+            })
+        );
+        made(&mut s, action);
+        assert_eq!(s.config.dictation_words, [word]);
+        assert!(text_of(&s.frame()).contains("said \"cube cuttle\""));
+        // The same again is there already.
+        s.activate(Item::Add(Section::Words));
+        s.text("kubectl");
+        assert_eq!(s.activate(Item::Save), Action::None);
+        assert!(text_of(&s.frame()).contains("already listed"));
     }
 
     #[test]

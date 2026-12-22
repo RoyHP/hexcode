@@ -271,6 +271,39 @@ impl Favorite {
     }
 }
 
+/// A word of the user's own that dictation is to know: how it is typed,
+/// and how it is said, where that is not as it is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpokenWord {
+    pub word: String,
+    pub said: Option<String>,
+}
+
+impl SpokenWord {
+    pub fn new(word: &str, said: &str) -> Self {
+        let said = said.trim();
+        Self {
+            word: word.trim().to_owned(),
+            said: (!said.is_empty()).then(|| said.to_owned()),
+        }
+    }
+
+    /// As the file has it: the word alone, or an object with both.
+    fn from_json(v: &Value) -> Option<Self> {
+        let text = |key: &str| v.get(key).and_then(Value::as_str);
+        let word = v.as_str().or_else(|| text("word"))?;
+        let word = Self::new(word, text("said").unwrap_or(""));
+        (!word.word.is_empty()).then_some(word)
+    }
+
+    fn to_json(&self) -> Value {
+        match &self.said {
+            Some(said) => json!({ "word": self.word, "said": said }),
+            None => json!(self.word),
+        }
+    }
+}
+
 /// One change made in the settings panel: something added (`was` nothing),
 /// put in place of what was there, or taken away (`now` nothing). What was
 /// there is told in full, so that of two entries alike in name the one
@@ -321,6 +354,13 @@ pub enum Change {
     DictationLanguage(Option<String>),
     /// The key that starts and stops dictation ("cmd+l").
     DictationKey(String),
+    /// Whether what is dictated is written the way it is typed.
+    DictationTidy(bool),
+    /// A word dictation is to know.
+    DictationWord {
+        was: Option<SpokenWord>,
+        now: Option<SpokenWord>,
+    },
     /// Something has been had once more (a gift has come out of a
     /// present), at a moment in seconds since 1970 (see `achievements`).
     Opened { number: u64, at: u64 },
@@ -428,6 +468,12 @@ pub struct Config {
     /// "f5"), as the file has it. Not given, or one it cannot have, it is
     /// the usual one (see `dictation::Chord`).
     pub dictation_key: Option<String>,
+    /// Whether what is dictated is written the way it is typed: paths,
+    /// names, versions and options (`"dictation_tidy": false` has it
+    /// typed as it was heard).
+    pub dictation_tidy: bool,
+    /// The words of the user's own it is to know for that.
+    pub dictation_words: Vec<SpokenWord>,
     /// The font the terminals are drawn in, and its size in points. Not
     /// given, they are what Ghostty is set to, if it is on this Mac.
     pub font: Option<String>,
@@ -539,6 +585,8 @@ impl Default for Config {
             dictation: true,
             dictation_language: None,
             dictation_key: None,
+            dictation_tidy: true,
+            dictation_words: Vec::new(),
             font: None,
             font_size: None,
             editor: None,
@@ -649,6 +697,13 @@ impl Config {
             dictation_key: text(value, "dictation_key")
                 .map(|key| key.trim().to_owned())
                 .filter(|key| !key.is_empty()),
+            dictation_tidy: value
+                .get("dictation_tidy")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.dictation_tidy),
+            dictation_words: (list("dictation_words").iter())
+                .filter_map(SpokenWord::from_json)
+                .collect(),
             font: text(value, "font")
                 .map(|name| name.trim().to_owned())
                 .filter(|name| !name.is_empty()),
@@ -794,6 +849,13 @@ impl Config {
             Change::Dictation(on) => self.dictation = *on,
             Change::DictationLanguage(language) => self.dictation_language.clone_from(language),
             Change::DictationKey(key) => self.dictation_key = Some(key.clone()),
+            Change::DictationTidy(on) => self.dictation_tidy = *on,
+            Change::DictationWord { was, now } => replace(
+                &mut self.dictation_words,
+                |word| was.as_ref() == Some(word),
+                now.clone(),
+                |old, now| *old = now,
+            ),
             Change::Plan { machine, same } => {
                 self.same_plan.retain(|name| name != machine);
                 if *same {
@@ -960,6 +1022,18 @@ impl Config {
             Change::DictationKey(key) => edit_document(path, |document, _| {
                 document["dictation_key"] = json!(key);
                 Ok(())
+            }),
+            Change::DictationTidy(on) => edit_document(path, |document, _| {
+                document["dictation_tidy"] = json!(on);
+                Ok(())
+            }),
+            Change::DictationWord { was, now } => edit(path, "dictation_words", |list| {
+                replace(
+                    list,
+                    |v| was.is_some() && SpokenWord::from_json(v) == *was,
+                    now.as_ref().map(SpokenWord::to_json),
+                    |old, now| *old = now,
+                );
             }),
             // Kept in the machine's own entry, so that it goes where the
             // entry goes: renamed with it, and gone with it.
@@ -2272,6 +2346,19 @@ mod tests {
             assert_eq!(config.dictation_language, None);
         }
         assert!(Config::from_json(&json!({ "dictation": "no" })).dictation);
+        // Words of the user's own: alone, or with how they are said.
+        let config = Config::from_json(&json!({}));
+        assert!(config.dictation_tidy && config.dictation_words.is_empty());
+        let config = Config::from_json(&json!({
+            "dictation_words": ["tidepool", { "word": "kubectl", "said": "cube cuttle" }, 7, " "],
+        }));
+        assert_eq!(
+            config.dictation_words,
+            [
+                SpokenWord::new("tidepool", ""),
+                SpokenWord::new("kubectl", "cube cuttle"),
+            ]
+        );
 
         // Changed from the settings, each is written and read back, and
         // the rest of the file stays.
@@ -2283,6 +2370,23 @@ mod tests {
             Change::DictationLanguage(Some("en-GB".to_owned())),
             Change::DictationKey("cmd+u".to_owned()),
             Change::Dictation(true),
+            Change::DictationTidy(false),
+            Change::DictationWord {
+                was: None,
+                now: Some(SpokenWord::new("tidepool", "")),
+            },
+            Change::DictationWord {
+                was: None,
+                now: Some(SpokenWord::new(" kubectl ", "cube cuttle")),
+            },
+            Change::DictationWord {
+                was: Some(SpokenWord::new("tidepool", "")),
+                now: Some(SpokenWord::new("tidepool", "tie dye pool")),
+            },
+            Change::DictationWord {
+                was: Some(SpokenWord::new("kubectl", "cube cuttle")),
+                now: None,
+            },
         ] {
             config.apply(&change);
             Config::save(&path, &change).unwrap();
@@ -2293,6 +2397,11 @@ mod tests {
         assert_eq!(kept["dictation"], true);
         assert_eq!(kept["dictation_language"], "en-GB");
         assert_eq!(kept["dictation_key"], "cmd+u");
+        assert_eq!(kept["dictation_tidy"], false);
+        assert_eq!(
+            kept["dictation_words"],
+            json!([{ "word": "tidepool", "said": "tie dye pool" }])
+        );
         // Back to the Mac's own language: the entry goes.
         let change = Change::DictationLanguage(None);
         config.apply(&change);

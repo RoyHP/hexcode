@@ -1,0 +1,264 @@
+# What dictation is measured on (`src/dictation/measure.rs`; how to run it
+# and what came of it is in docs/development.md). Fields are parted by tabs.
+#
+#   name      a name the app would know when this is said
+#   KIND      what is said (as `say` is to say it), and what should be typed:
+#             the technical words in braces, with a bar between spellings of
+#             which any will do. A `plain` sentence has none: it is there to
+#             show harm done.
+#
+# Every name here is made up. The three lots were written one after another,
+# the second and third before anything had been tried on them.
+
+name	~/kw
+name	bov-api
+name	bov-engine
+name	tidepool
+name	lumen-web
+name	harborlight
+name	quillbox
+name	k1
+name	k2
+name	auth/session.ts
+name	src/main.rs
+name	docs/roadmap.md
+name	src/render/atlas.rs
+name	src/panels/settings.rs
+name	fix/login-redirect
+name	feature/dark-mode
+name	parse_config
+name	load_config
+name	useSession
+name	handleClick
+name	docker-compose.yml
+name	package.json
+name	Cargo.toml
+name	README.md
+name	CLAUDE.md
+name	tsconfig.json
+name	.env.local
+name	helper.swift
+name	listener.swift
+name	scripts/bundle.sh
+name	tests/parser_test.py
+name	main
+name	staging
+name	0.14.2
+name	~/repos
+name	~/work/copperfield
+name	copperfield
+name	marrowbone
+name	zed-api
+name	zed-worker
+name	p3
+name	p4
+name	src/input/keyboard.ts
+name	lib/legacy.js
+name	pyproject.toml
+name	index.html
+name	style.css
+name	Makefile
+name	bugfix/slow-startup
+name	max_retries
+name	getUserById
+name	0.17.3
+name	~/code/pinewood
+name	fen-api
+name	fen-worker
+name	h1
+name	h2
+name	snowberry
+name	brackenfield
+name	src/network/retry.rs
+name	config/default.yml
+name	server.py
+name	feature/quiet-mode
+name	retry_limit
+name	fetchRows
+name	0.21.1
+
+# The first lot.
+path	Look in tilde slash K W and tell me what is there.	Look in {~/kw} and tell me what is there.
+path	The bug is in auth slash session dot T S, near the top.	The bug is in {auth/session.ts}, near the top.
+path	Open source slash main dot R S and add a log line.	Open {src/main.rs} and add a log line.
+path	Move docs slash roadmap dot M D into the archive folder.	Move {docs/roadmap.md} into the archive folder.
+path	There are two folders, bov A P I and bov engine.	There are two folders, {bov-api} and {bov-engine}.
+path	Compare tilde slash repos slash tidepool with tilde slash repos slash lumen web.	Compare {~/repos/tidepool} with {~/repos/lumen-web}.
+path	Check source slash render slash atlas dot R S before you change anything.	Check {src/render/atlas.rs} before you change anything.
+path	The name is in slash E T C slash hosts on that machine.	The name is in {/etc/hosts} on that machine.
+path	Run scripts slash bundle dot S H and show me the output.	Run {scripts/bundle.sh} and show me the output.
+path	Everything under source slash panels should stay the same.	Everything under {src/panels} should stay the same.
+path	Write it to slash T M P slash notes dot T X T.	Write it to {/tmp/notes.txt}.
+path	Look at tests slash parser underscore test dot P Y again.	Look at {tests/parser_test.py} again.
+path	In tilde slash K W, run git status and tell me which branch it is on.	In {~/kw}, run {git status} and tell me which branch it is on.
+path	The settings panel in source slash panels slash settings dot R S flickers when I resize it.	The settings panel in {src/panels/settings.rs} flickers when I resize it.
+file	Update the package dot jason and the read me.	Update the {package.json} and the {README}.
+file	Cargo dot toml still has the old name.	{Cargo.toml} still has the old name.
+file	Is dot env dot local ignored by git?	Is {.env.local} ignored by {git}?
+file	Rename helper dot swift to listener dot swift.	Rename {helper.swift} to {listener.swift}.
+file	The docker compose dot Y M L needs another service.	The {docker-compose.yml} needs another service.
+file	The T S config dot jason is too strict.	The {tsconfig.json} is too strict.
+file	Read Claude dot M D before you start.	Read {CLAUDE.md} before you start.
+file	Add a line about it to read me dot M D.	Add a line about it to {README.md}.
+name	Switch to the branch fix slash login redirect.	Switch to the branch {fix/login-redirect}.
+name	Merge feature slash dark mode into main.	Merge {feature/dark-mode} into {main}.
+name	Restart the session on K one and leave K two alone.	Restart the session on {k1} and leave {k2} alone.
+name	The harborlight project uses the same parser as quillbox.	The {harborlight} project uses the same parser as {quillbox}.
+name	The function use session returns nothing at all.	The function {useSession} returns nothing at all.
+name	Rename parse underscore config to load underscore config.	Rename {parse_config} to {load_config}.
+name	Call handle click when the button is pressed.	Call {handleClick} when the button is pressed.
+name	Deploy lumen web to staging this afternoon.	Deploy {lumen-web} to staging this afternoon.
+name	S S H into K two and see how full the disk is.	{ssh} into {k2} and see how full the disk is.
+name	Does tidepool build on K one yet?	Does {tidepool} build on {k1} yet?
+version	Ship it in fifteen one, not in sixteen one.	Ship it in {15.1|0.15.1}, not in {16.1|0.16.1}.
+version	Tag zero dot fifteen dot one and push it.	Tag {0.15.1} and push it.
+version	Bump the version to two point three point zero.	Bump the version to {2.3.0}.
+version	We need node twenty two point four or later.	We need {Node} {22.4} or later.
+version	It broke between one dot nine dot three and one dot ten dot zero.	It broke between {1.9.3} and {1.10.0}.
+version	Go back to V two point one.	Go back to {v2.1}.
+version	This is for release zero point fourteen point two.	This is for release {0.14.2}.
+version	Is fourteen two out yet?	Is {14.2|0.14.2} out yet?
+version	Upgrade react to nineteen point two point one.	Upgrade {React} to {19.2.1}.
+command	Run N P M run build and fix what fails.	Run {npm run build} and fix what fails.
+command	Use git rebase dash dash onto main.	Use {git rebase --onto main}.
+command	Run cargo test dash dash locked twice.	Run {cargo test --locked} twice.
+command	Try it again with dash dash verbose.	Try it again with {--verbose}.
+command	Do a git stash and then git pull dash dash rebase.	Do a {git stash} and then {git pull --rebase}.
+command	Run cargo clippy dash dash all targets.	Run {cargo clippy --all-targets}.
+command	Start it with dash dash headless and dash dash config.	Start it with {--headless} and {--config}.
+command	Use grep dash R to find the old name.	Use {grep -r} to find the old name.
+command	Do an N P M install and then run N P X vitest.	Do an {npm install} and then run {npx vitest}.
+command	Tail dash F the log while it runs.	{tail -f} the log while it runs.
+command	Run git commit dash dash amend dash dash no edit.	Run {git commit --amend --no-edit}.
+key	Press command shift P to open it.	Press {Cmd+Shift+P|Command+Shift+P|Command Shift P|command-shift-P} to open it.
+key	Escape should close the panel, and so should control C.	{Escape} should close the panel, and so should {Ctrl+C|Control+C|Control C|Control-C}.
+key	Command L starts it and return stops it.	{Cmd+L|Command+L|Command L|Command-L} starts it and {Return} stops it.
+product	Claude Code should read the file with Opus.	{Claude Code} should read the file with {Opus}.
+product	Use Sonnet for the small edits and Opus for the review.	Use {Sonnet} for the small edits and {Opus} for the review.
+product	The server is Rust and the client is TypeScript.	The server is {Rust} and the client is {TypeScript}.
+product	Is it on GitHub or on GitLab?	Is it on {GitHub} or on {GitLab}?
+product	We use Postgres and Redis in Docker.	We use {Postgres} and {Redis} in {Docker}.
+product	Open a P R for that in the GitHub repo.	Open a {PR} for that in the {GitHub} {repo}.
+product	Vite and Tailwind are both out of date.	{Vite} and {Tailwind} are both out of date.
+product	The jason from the A P I is not valid U T F eight.	The {JSON} from the {API} is not valid {UTF-8|UTF8}.
+product	W G P U draws it with Metal on Mac O S.	{wgpu} draws it with {Metal} on {macOS}.
+product	Ask Claude to S S H into the box and start T mux.	Ask {Claude} to {ssh} into the box and start {tmux}.
+product	Haiku is fine for this one.	{Haiku} is fine for this one.
+product	Spawn a sub agent to look at the web socket code.	Spawn a {subagent} to look at the {WebSocket} code.
+plain	Can you make the button a bit bigger and move it to the left?	Can you make the button a bit bigger and move it to the left?
+plain	That looks good, but the spacing under the title is still too tight.	That looks good, but the spacing under the title is still too tight.
+plain	Please don't change anything else, just fix the one thing I asked for.	Please don't change anything else, just fix the one thing I asked for.
+plain	What would happen if the connection dropped halfway through?	What would happen if the connection dropped halfway through?
+plain	I think we should wait until tomorrow before we send it out.	I think we should wait until tomorrow before we send it out.
+plain	Explain it to me in plain words, I don't know how this part works.	Explain it to me in plain words, I don't know how this part works.
+plain	There is a slash in the budget this year.	There is a slash in the budget this year.
+plain	Make sure you dot your i's and cross your t's.	Make sure you dot your i's and cross your t's.
+plain	I need fifteen one-page notes for the meeting.	I need fifteen one-page notes for the meeting.
+plain	He made a dash for the door.	He made a dash for the door.
+plain	At one point there were twenty one people waiting.	At one point there were twenty one people waiting.
+plain	We met at ten thirty and left at eleven fifteen.	We met at ten thirty and left at eleven fifteen.
+plain	It is one of the two or three best things we have made.	It is one of the two or three best things we have made.
+plain	Let's go over the main points again.	Let's go over the main points again.
+plain	The first version of the story was better than the second.	The first version of the story was better than the second.
+plain	You are one of the few people who noticed.	You are one of the few people who noticed.
+plain	Read me the last paragraph again.	Read me the last paragraph again.
+plain	She wants to go to the main office in the morning.	She wants to go to the main office in the morning.
+plain	It took about two point five hours in the end.	It took about two point five hours in the end.
+plain	The colours are wrong on the second screen, and the text is hard to read.	The colours are wrong on the second screen, and the text is hard to read.
+plain	Why is it so slow when I open it for the first time?	Why is it so slow when I open it for the first time?
+plain	Leave the old one where it is and make a copy of it.	Leave the old one where it is and make a copy of it.
+plain	They cut and pasted the whole thing without reading it.	They cut and pasted the whole thing without reading it.
+plain	I'd rather have fewer options and a better default.	I'd rather have fewer options and a better default.
+plain	The price went from fifteen to sixteen one day later.	The price went from fifteen to sixteen one day later.
+plain	Give me three different ideas and say which one you would pick.	Give me three different ideas and say which one you would pick.
+plain	Nobody should have to read that twice to understand it.	Nobody should have to read that twice to understand it.
+plain	The cloud cover was low, so we could not see the coast.	The cloud cover was low, so we could not see the coast.
+plain	Get the tests to pass, then tell me what was wrong.	Get the tests to pass, then tell me what was wrong.
+plain	It rusts if you leave it out in the rain.	It rusts if you leave it out in the rain.
+plain	I underscore that this is only a guess.	I underscore that this is only a guess.
+plain	The opus was written for a small orchestra.	The opus was written for a small orchestra.
+plain	Put the note next to the red box on page twelve.	Put the note next to the red box on page twelve.
+plain	When you are done, write me a short summary of what changed.	When you are done, write me a short summary of what changed.
+plain	Is there a way to do this without asking every time?	Is there a way to do this without asking every time?
+plain	He read the source of the quote in an old book.	He read the source of the quote in an old book.
+plain	We should keep the tone friendly and a little bit informal.	We should keep the tone friendly and a little bit informal.
+plain	Swap the two pictures and give each of them a caption.	Swap the two pictures and give each of them a caption.
+
+# The second lot.
+path	Open tilde slash work slash copperfield and list what is there.	Open {~/work/copperfield} and list what is there.
+path	The crash is in source slash input slash keyboard dot T S.	The crash is in {src/input/keyboard.ts}.
+path	Delete lib slash legacy dot J S and run it again.	Delete {lib/legacy.js} and run it again.
+path	Compare zed A P I with zed worker.	Compare {zed-api} with {zed-worker}.
+path	Look at slash var slash log slash system dot log.	Look at {/var/log/system.log}.
+file	Add the new step to the make file.	Add the new step to the {Makefile}.
+file	Why does pie project dot toml list it twice?	Why does {pyproject.toml} list it twice?
+file	Copy index dot H T M L to the public folder.	Copy {index.html} to the public folder.
+file	Check style dot C S S for that colour.	Check {style.css} for that colour.
+name	Check out bug fix slash slow startup and run it.	Check out {bugfix/slow-startup} and run it.
+name	Send it to P three, P four is switched off.	Send it to {p3}, {p4} is switched off.
+name	Does marrowbone depend on the copperfield library?	Does {marrowbone} depend on the {copperfield} library?
+name	The variable max underscore retries should be five.	The variable {max_retries} should be five.
+name	Get user by I D returns the wrong row.	{getUserById} returns the wrong row.
+version	The fix goes into seventeen one.	The fix goes into {17.1|0.17.1}.
+version	It worked in zero dot nine dot four.	It worked in {0.9.4}.
+version	Pin it to three point eleven for now.	Pin it to {3.11} for now.
+version	Tag V one point zero point zero on main.	Tag {v1.0.0} on {main}.
+version	Move from eighteen two to eighteen three.	Move from {18.2|0.18.2} to {18.3|0.18.3}.
+command	Run N P M test dash dash watch.	Run {npm test --watch}.
+command	Use git log dash dash one line to see them.	Use {git log --oneline} to see them.
+command	Do a git push dash dash force with lease.	Do a {git push --force-with-lease}.
+command	Run cargo build dash dash release on P three.	Run {cargo build --release} on {p3}.
+command	Do an L S dash L A in there first.	Do an {ls -la} in there first.
+key	Make command K clear the screen.	Make {Cmd+K|Command+K|Command K|Command-K} clear the screen.
+product	Kubernetes and Terraform are overkill for this.	{Kubernetes} and {Terraform} are overkill for this.
+product	Set up a GitHub Actions workflow for the Swift code.	Set up a {GitHub Actions} workflow for the {Swift} code.
+product	Have Claude write the sequel for that and test it in S Q lite.	Have {Claude} write the {SQL} for that and test it in {SQLite}.
+product	Fable is slower than Opus but better at this.	{Fable} is slower than {Opus} but better at this.
+product	Is the O auth token kept in the keychain?	Is the {OAuth} token kept in the {keychain}?
+plain	Thank you, that is exactly what I had in mind.	Thank you, that is exactly what I had in mind.
+plain	The slash and burn approach did not work out.	The slash and burn approach did not work out.
+plain	Let's meet in one hour, or two if you need longer.	Let's meet in one hour, or two if you need longer.
+plain	There were seventeen one day and none the next.	There were seventeen one day and none the next.
+plain	Could you point one of them out to me?	Could you point one of them out to me?
+plain	Dot and her sister dashed across the road.	Dot and her sister dashed across the road.
+plain	I want the list sorted by date with the newest first.	I want the list sorted by date with the newest first.
+plain	Which of these would you keep if you could only keep one?	Which of these would you keep if you could only keep one?
+plain	The pipe under the sink has a leak.	The pipe under the sink has a leak.
+plain	It should feel calm, not busy.	It should feel calm, not busy.
+plain	Please check the spelling and the dates before it goes out.	Please check the spelling and the dates before it goes out.
+plain	The clouds rolled in at around three fifteen.	The clouds rolled in at around three fifteen.
+plain	She sent two cards, one to each of them.	She sent two cards, one to each of them.
+plain	Take a step back and tell me what the real problem is.	Take a step back and tell me what the real problem is.
+plain	In the main, I agree with what he said.	In the main, I agree with what he said.
+
+# The third lot.
+path	Have a look at tilde slash code slash pinewood and tell me how it is laid out.	Have a look at {~/code/pinewood} and tell me how it is laid out.
+path	The problem is in source slash network slash retry dot R S, I think.	The problem is in {src/network/retry.rs}, I think.
+path	Compare fen A P I with fen worker and list what is different.	Compare {fen-api} with {fen-worker} and list what is different.
+path	Copy config slash default dot Y M L to config slash local dot Y M L.	Copy {config/default.yml} to {config/local.yml}.
+file	Why is there a second read me in the docs folder?	Why is there a second {README} in the docs folder?
+file	Sort the lines in requirements dot T X T.	Sort the lines in {requirements.txt}.
+file	Open server dot P Y and find where the port is set.	Open {server.py} and find where the port is set.
+name	Switch to feature slash quiet mode and pull.	Switch to {feature/quiet-mode} and pull.
+name	Copy the build from H one to H two.	Copy the build from {h1} to {h2}.
+name	Is snowberry still using the old brackenfield code?	Is {snowberry} still using the old {brackenfield} code?
+name	Set retry underscore limit to ten.	Set {retry_limit} to ten.
+name	The method fetch rows should take a page number.	The method {fetchRows} should take a page number.
+version	That was fixed in twenty one two.	That was fixed in {21.2|0.21.2}.
+version	Release one dot four dot zero today.	Release {1.4.0} today.
+version	Update python to three point twelve point one.	Update {Python} to {3.12.1}.
+command	Run git diff dash dash staged and explain it.	Run {git diff --staged} and explain it.
+command	Use N P M ci dash dash quiet instead.	Use {npm ci --quiet} instead.
+command	Run cargo test dash dash release on H two.	Run {cargo test --release} on {h2}.
+product	Ask Claude Code to write the web socket tests in TypeScript.	Ask {Claude Code} to write the {WebSocket} tests in {TypeScript}.
+product	The A P I returns jason, not Y A M L.	The {API} returns {JSON}, not {YAML}.
+plain	I would like the window to remember where it was last time.	I would like the window to remember where it was last time.
+plain	There is no point in doing it twice.	There is no point in doing it twice.
+plain	Twenty one two-minute songs is a long record.	Twenty one two-minute songs is a long record.
+plain	Cut the first two lines and keep the rest as it is.	Cut the first two lines and keep the rest as it is.
+plain	They had to slash and dash their way through the crowd.	They had to slash and dash their way through the crowd.
+plain	What did you change, and why did you change it?	What did you change, and why did you change it?
+plain	A dot on the map is all that is left of the town.	A dot on the map is all that is left of the town.
+plain	Good status reports are short, and get to the point.	Good status reports are short, and get to the point.
+plain	Is it one or two that you need?	Is it one or two that you need?
+plain	Jason and Claude went out for a walk by the river.	Jason and Claude went out for a walk by the river.

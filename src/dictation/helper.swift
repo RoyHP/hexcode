@@ -7,7 +7,7 @@
 // Nothing here opens a network connection or writes a file, and the
 // audio goes no further than the framework.
 //
-//   hexcode-dictate listen [--locale ID] [--trace]
+//   hexcode-dictate listen [--locale ID] [--readings] [--trace]
 //                          [--file PATH [--realtime] [--changes SECONDS[:COUNT]] [--lost]]
 //   hexcode-dictate check  [--locale ID]
 //   hexcode-dictate locales
@@ -21,6 +21,8 @@
 //   level <TAB> F                   how loud, 0 to 1 (at most twenty a second)
 //   interim <TAB> TEXT              words that may still change (replaces the last such line)
 //   final <TAB> TEXT                words that will not change (added to what came before)
+//                                   (with `--readings`, in English, the other readings of
+//                                   the same sound come after the first, likeliest first)
 //   done                            all that was heard has been said
 //   error <TAB> KIND <TAB> TEXT     it cannot go on; KIND is one of
 //                                   old, unsupported, locale, model, permission,
@@ -55,7 +57,9 @@ enum Out {
     private static let began = DispatchTime.now()
     nonisolated(unsafe) static var trace = false
 
-    static func say(_ fields: String...) {
+    static func say(_ fields: String...) { say(fields) }
+
+    static func say(_ fields: [String]) {
         let line = fields.map(clean).joined(separator: "\t")
         lock.lock()
         fputs(line, stdout)
@@ -110,6 +114,10 @@ struct Asked {
     var locale: String?
     var file: String?
     var realtime = false
+    /// Whether the framework's other readings of what it hears are said
+    /// too: the app picks among them by the names it knows
+    /// (`src/dictation/words.rs`).
+    var readings = false
     /// The stand-in for a microphone that changes: how much sound comes
     /// before each change, how many there are, and whether there is no
     /// going on after one.
@@ -127,6 +135,7 @@ struct Asked {
             case "--locale": locale = rest.popFirst()
             case "--file": file = rest.popFirst()
             case "--realtime": realtime = true
+            case "--readings": readings = true
             case "--changes":
                 let parts = (rest.popFirst() ?? "").split(separator: ":")
                 guard let every = parts.first.flatMap({ Double($0) }), every > 0 else {
@@ -633,11 +642,13 @@ enum Listening {
             ?? all.first
     }
 
-    static func transcriber(_ locale: Locale) -> SpeechTranscriber {
+    static func transcriber(_ locale: Locale, readings: Bool = false) -> SpeechTranscriber {
         SpeechTranscriber(
             locale: locale,
             transcriptionOptions: [],
-            reportingOptions: [.volatileResults, .fastResults],
+            reportingOptions: readings
+                ? [.volatileResults, .fastResults, .alternativeTranscriptions]
+                : [.volatileResults, .fastResults],
             attributeOptions: [])
     }
 
@@ -704,7 +715,10 @@ enum Listening {
             fail("locale", "Dictation does not know the language \(asked.wantedName).")
         }
         Out.note("locale: \(locale.identifier(.bcp47))")
-        let transcriber = transcriber(locale)
+        // (Only for English is anything made of them; other languages are
+        // heard as they are without.)
+        let english = locale.language.languageCode?.identifier == "en"
+        let transcriber = transcriber(locale, readings: asked.readings && english)
 
         // The source before the model, so that what cannot work is said
         // at once, and no model is fetched for a dictation there cannot
@@ -751,7 +765,10 @@ enum Listening {
                     Out.note(
                         "\(result.isFinal ? "final" : "interim") "
                             + "through \(String(format: "%.2f", result.range.end.seconds)) s: \(text)")
-                    Out.say(result.isFinal ? "final" : "interim", text)
+                    // (The first of them is the text itself, as a rule.)
+                    let others = result.alternatives.map { String($0.characters) }
+                        .filter { $0 != text }
+                    Out.say([result.isFinal ? "final" : "interim", text] + others)
                 }
             } catch {
                 fail("failed", "Dictation stopped: \(error.localizedDescription)")
