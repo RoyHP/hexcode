@@ -143,6 +143,13 @@ else
 fi
 codesign --verify --deep --strict "$app"
 
+# Pictures are decoded by this program started again, shut in by the
+# system's sandbox: seen to work as it is signed now, on small pictures of
+# the app's own. (Whether HEICs are decoded is this Mac's, and is only
+# said.)
+echo "== decoding a picture of each kind"
+"$app/Contents/MacOS/hexcode" decode-picture check
+
 archive() {
     rm -f "$zip"
     ditto -c -k --keepParent "$app" "$zip"

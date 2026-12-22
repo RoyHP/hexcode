@@ -50,6 +50,12 @@ linked with the usual Xcode as before, so nothing else about it changes
 (an app linked with a newer SDK is treated differently by macOS in ways
 that have nothing to do with dictation).
 
+Once it is signed the script has the app in the bundle decode a small
+picture of each kind (`hexcode decode-picture check`: see
+[Decoding in a process apart](#decoding-in-a-process-apart)), and refuses
+a bundle in which that does not work: what a signed program may do is not
+what a freshly built one may.
+
 `scripts/release.sh` does all of that and publishes the result as a GitHub
 release: the disk image (also as `<Name>.dmg`, so that
 `https://github.com/<owner>/<repo>/releases/latest/download/<Name>.dmg` is
@@ -272,8 +278,9 @@ arrived, with an `F` carrying `got` for every piece of bytes
 (`serve::Flow::room`): an echo then waits for that much and a piece at
 the most, some 70 ms at 20 Mbit/s. A picture nothing is heard of for thirty seconds is given
 up. A cancel stops it at once (`Flow::stop`): no piece is written after
-it. And for a preview the agent sends no more than a small copy
-(`decode::preview`: 900 pixels on the longer side, a JPEG, or a PNG
+it, and a small copy that is being made is made no further. For a preview
+the agent sends no more than such a copy (`decode::preview`, by way of
+`apart::preview`: 900 pixels on the longer side, a JPEG, or a PNG
 where the picture is see-through anywhere; the file itself where that is
 no larger), so that pointing at a path costs some tens of kilobytes
 whatever the picture is.
@@ -308,8 +315,8 @@ refusals are said by one thread of their own, which holds eight at the
 most and lets the rest go unsaid (the app gives those up itself), and
 never by the thread that passes on what the app types. The place one has
 among the four is given back however its thread ends (`serve::Place`),
-and one whose decoding panicked is refused. Nothing is ever done with the
-file but that.
+and one whose decoding came to nothing is refused. Nothing is ever done
+with the file but that.
 
 What the app accepts (`src/remote/fetch.rs`): bytes only after a
 beginning, no more than the beginning said, and no more than 25 MB
@@ -328,10 +335,11 @@ from other machines, and keeps six more waiting, the latest wanted
 first; one that is no longer shown anywhere when its turn comes is not
 read (`Reads` in `src/workspace/viewer.rs`), so holding an arrow key
 down reads only where it stops. The bytes are checked again for how they
-begin and decoded off the main thread (`pictures::decode`: ImageIO and
-Accelerate, by a handful of functions declared in that file, so no crate
-was added). What the system itself takes the bytes for is asked first
-(`CGImageSourceGetType`), and only the kinds that are shown are decoded
+begin and decoded, in a process apart
+([the next section](#decoding-in-a-process-apart)), by `pictures::decode`:
+ImageIO and Accelerate, by a handful of functions declared in that file,
+so no crate was added. What the system itself takes the bytes for is
+asked first (`CGImageSourceGetType`), and only the kinds that are shown are decoded
 (`pictures::DECODED`): a file begins as a TIFF does and is a camera's
 raw picture to the system, and those are not decoded, whatever they are
 called. A picture is decoded to at most 4096 pixels on its longer side
@@ -340,7 +348,7 @@ where it is see-through; one that states more than 120 million pixels is
 refused before it is decoded.
 
 The pixels are taken straight from the system's decoder into memory of
-the app's own (`decode::straight`: `vImageBuffer_InitWithCGImage`, then
+the process's own (`decode::straight`: `vImageBuffer_InitWithCGImage`, then
 scaled and turned here), and the picture is not drawn to get them. What
 CoreGraphics draws it keeps a decoded copy of, in memory it marks as
 free to be taken back but gives up only when the system runs short: two
@@ -433,6 +441,110 @@ The viewer asks for a frame when a click has waited long enough, when the
 pointer has rested long enough, and when a picture arrives
 (`Workspace::viewer_pump`, by the app's ordinary wake-up); it asks for
 none while it is open and nothing changes.
+
+## Decoding in a process apart
+
+The system's decoders are given files nobody has looked at, at times only
+because the pointer rested on a path, and one that traps or overruns takes
+its process with it. So they are never called in the app, nor in `attach`:
+`pictures::decode` can be reached from the child alone (`mod decode` is
+private to `src/pictures.rs`), and for each picture this program is
+started once more, as `hexcode decode-picture KIND in|prove|out`, which
+`main` looks for before anything else. The app and the agent ask for a
+picture by `pictures::apart::decode_to` and `apart::preview`.
+
+**What passes.** One end of a socket pair is the child's standard input,
+and both speak over it (`src/pictures/apart/wire.rs`); its standard output
+and error go nowhere, since the system's frameworks print to them. The
+child begins: a fixed word, the version of the format, which build it is,
+whether it is shut in. Only then is it sent what is wanted (pixels or a
+small file, how many pixels on the longer side at the most, how many bytes
+follow) and the file. It answers with one head of seventeen bytes, the
+pixels or the small file after it, and the end of the stream. The size it
+gives is held to what was asked for (and to 4096 a side, and 120 million
+pixels) before room is made for it, the length is worked out from that
+size, and anything else at any point is no answer. With 256 KB of room in
+the socket 64 MB of pixels cross in 4 ms (a pipe takes 9, a socket pair as
+it comes 38, and shared memory copied out of, as it has to be, 5), so
+nothing is shared.
+
+**Which program.** The build that is running, wherever its file is by now
+(`src/pictures/apart/program.rs`). As the app or `attach` starts it opens
+its own file (in the bundle the copy that stands alone, `hexcode-agent`,
+which has none of the app's entitlements) and keeps it open: `F_GETPATH`
+says where that file has been moved or renamed to, and when it is nowhere,
+because an update took its place, what is held is copied to
+`hexcode-decoder-<pid>` under the temporary folder (mode 700, gone when
+the app quits, or when the next is made) and started from there. A build
+is known by its Mach-O file's `LC_UUID`, which the linker makes from what
+is in it and signing leaves alone. It is looked at in the file before that
+is started and said by the child after, so another version is sent
+nothing.
+
+**One child for each picture**, ended when it has answered: starting one
+and shutting it in costs 10 to 20 ms over decoding in the app, and a
+HEIC's 60 to 100 (it has to reach the system's video decoder anew). One
+kept for the next picture would save that, and would let one file have a
+say in how another is decoded. The viewer reads two pictures at a time
+and a connection four, so there are never more children than that. The
+one who waits looks up every 20 ms, and ends the child (SIGKILL, and it is waited for) when the
+picture is no longer wanted (`Reads::keep_only`, `Flow::stop`), when it
+has taken twenty seconds, and when it has 3 GB of memory
+(`proc_pid_rusage`; macOS refuses any useful `RLIMIT_AS`, `RLIMIT_DATA` or
+`RLIMIT_RSS`). The child has a thread that waits for the process that
+started it to go (`kqueue`, `NOTE_EXIT`) and ends it then, however that
+went, or five seconds after it would have been given up. It may write no
+file, start no process and leave no core (`setrlimit`), and a trap or a
+bad address ends it by a handler that only exits, so that macOS writes no
+crash report for a picture made to do that.
+
+A child that came to nothing is a picture that could not be decoded
+(`Refusal::Undecoded`), and says in the log how (`RUST_LOG` as ever). The
+same bytes asked for again within a minute are refused with no child
+started (`Fallen`): the viewer knows a file it could not show by its size
+and time, but `attach` is asked again for a preview that stays up, and
+would otherwise run into it four more times. A file that has changed is
+another file.
+
+**Shut in.** Before it says it is ready the child gives up what it can do
+besides decoding, by the system's sandbox (`sandbox_init` with a profile
+of its own, `child::rules`; it needs no entitlement). For every kind but
+HEIC nothing is left but reading what is under `/System/Library` and
+`/usr/lib`: no other file is read, none written, no network, socket,
+service of the system's or other process reached, and nothing started.
+Decoding those is all sums. (There is no hardware to decode a JPEG with
+then, and the processor does it: a few pixels differ by a step or two.)
+
+A HEIC is decoded by the system's video decoder, a service of its own, by
+way of IOSurface and the graphics processor. Rules that name what is let
+were tried for it and given up: refused something it wants a decoder does
+not say so, and a HEIC came out black for want of `sysctl hw.*`, blank for
+want of the graphics processor, or took seconds and now and then all of
+its twenty. So its rules name what is refused: every file but the system's
+own, writing, the network, programs, other processes, the microphone and
+camera, sending Apple events, opening apps, and the services that keep the
+clipboard, the screen, the keychain and the user's permissions or that
+fetch things for others. With those 754 HEICs came out to the last bit as
+they do unconfined. The rest of the system's services and the graphics
+processor's driver can be reached by whoever takes over a HEIC's decoder,
+and by no other's. A test has a child of either sort try each thing
+(`a_child_that_is_shut_in_can_do_nothing_but_decode`).
+
+What another macOS needs is not known here, so the first child for each
+kind proves it (`Shut::Prove`): shut in, it decodes small pictures of the
+app's own of that kind, and if they are not what they are known to be it
+says that it is not shut in. It is then sent nothing, and that kind is
+decoded by children that are not shut in until the app ends (`KNOWN`),
+which the log says. No file has a part in that. `hexcode decode-picture
+check` says for each kind whether it is decoded on a Mac, and whether shut
+in.
+
+**In a test** the child is the tests' own program, told to run one test
+that is the child and never returns (`apart/tests.rs`: `told`,
+`the_child`), so what is tested is the build that is tested, wherever
+cargo puts it. A picture that has the words `HEXCODE-TEST:trap` after its
+last byte makes that child do as it says: trap, hang, answer with too
+much, and so on (`misbehave`, which is in no other build).
 
 ## How a session started on the machine reaches the app
 
@@ -860,6 +972,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), one of a kind Claude Code does not take made into one it does (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
 | `src/workspace/sections.rs` | The machines' sections of the stack: which section a session is in, what its machine is called and where a remembered one is looked for once the list of machines has changed, how far a preview is dragged |

@@ -6,9 +6,16 @@
 //! have come from anywhere, and a file may be named as one thing and be
 //! another: a file is read only if it is named as a picture, is a regular
 //! file no larger than [`MAX_BYTES`], and begins as a picture does. It is
-//! then only ever decoded ([`decode`]), never opened or run.
+//! then only ever decoded, in a process apart ([`apart`]), never opened or
+//! run.
 
+pub mod apart;
 pub mod convert;
+/// The system's decoders. Only ever called in a process apart (see
+/// [`apart`]), and so not to be reached from anywhere else.
+#[cfg(not(test))]
+mod decode;
+#[cfg(test)]
 pub mod decode;
 pub mod pasteboard;
 pub mod serve;
@@ -203,6 +210,9 @@ pub enum Refusal {
     Failed(String),
     /// It was read, and could not be decoded: broken, or no picture.
     Broken,
+    /// It was read, and the process it is decoded in came to nothing over
+    /// it (see [`apart`]): what happened, in words.
+    Undecoded(String),
     /// It has more pixels than are decoded: so many across and down.
     TooManyPixels(u64, u64),
     /// There is no connection to the session's machine.
@@ -232,6 +242,7 @@ impl Refusal {
             Refusal::Away => "away".to_owned(),
             Refusal::Failed(why) => format!("failed:{}", one_line(why)),
             Refusal::Broken => "broken".to_owned(),
+            Refusal::Undecoded(why) => format!("undecoded:{}", one_line(why)),
             Refusal::TooManyPixels(w, h) => format!("too-many-pixels:{w}x{h}"),
             // (The rest are found out on this side, and never travel.)
             other => format!("failed:{}", other.words(None)),
@@ -254,6 +265,7 @@ impl Refusal {
             "away" => Refusal::Away,
             "failed" => Refusal::Failed(one_line(rest)),
             "broken" => Refusal::Broken,
+            "undecoded" => Refusal::Undecoded(one_line(rest)),
             "too-many-pixels" => {
                 let (w, h) = rest.split_once('x').unwrap_or(("0", "0"));
                 Refusal::TooManyPixels(w.parse().unwrap_or(0), h.parse().unwrap_or(0))
@@ -293,6 +305,7 @@ impl Refusal {
             Refusal::Failed(why) if why.is_empty() => on("could not be read"),
             Refusal::Failed(why) => format!("could not be read: {why}"),
             Refusal::Broken => "could not be decoded: broken, or not a picture".to_owned(),
+            Refusal::Undecoded(why) => format!("could not be decoded: {why}"),
             Refusal::TooManyPixels(w, h) => {
                 format!("too many pixels to show: {w} \u{d7} {h}")
             }
@@ -2029,6 +2042,7 @@ mod tests {
             Refusal::Busy,
             Refusal::Away,
             Refusal::Broken,
+            Refusal::Undecoded("it takes too long".to_owned()),
             Refusal::TooManyPixels(60000, 40000),
             Refusal::Failed("Input/output error".to_owned()),
         ] {
@@ -2045,6 +2059,10 @@ mod tests {
         );
         assert_eq!(Refusal::Missing.words(Some("mini")), "no such file on mini");
         assert_eq!(Refusal::Missing.words(None), "no such file");
+        assert_eq!(
+            Refusal::Undecoded("it takes too long".to_owned()).words(Some("mini")),
+            "could not be decoded: it takes too long"
+        );
         assert_eq!(
             Refusal::OldAgent.words(Some("mini")),
             "the agent on mini is older than this: update its agent from the machines view"

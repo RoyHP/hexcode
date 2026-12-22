@@ -282,6 +282,11 @@ const CONFIG_DIR: &str = if cfg!(debug_assertions) {
 };
 
 fn main() -> Result<()> {
+    // Started by itself, or by the agent, to decode one picture and no
+    // more: before anything else, and with nothing else set up.
+    if pictures::apart::asked() {
+        pictures::apart::run();
+    }
     // Copied to another machine under the agent's name, this program is
     // the agent.
     if agent::invoked() {
@@ -322,6 +327,8 @@ fn main() -> Result<()> {
     // The agent for other machines is this program: take a copy now, while
     // the file on disk is certainly the one that is running.
     remote::prepare_agent();
+    // And so is what decodes a picture: hold on to the file it is.
+    pictures::apart::prepare();
 
     let mut options = Options {
         option_as_alt: us_keyboard_layout(),

@@ -306,7 +306,7 @@ struct Going {
     /// that the file is still that one.
     had: bool,
     /// Set when it is no longer wanted: a fetch from another machine is
-    /// then given up (see `fetch::Ask::stop`).
+    /// then given up (see `fetch::Ask::stop`), and so is the decoding.
     stop: Arc<AtomicBool>,
     /// It was stopped, and then wanted after all: it is asked for again
     /// when word of the stopped one comes.
@@ -577,6 +577,7 @@ fn may_pass(why: &Refusal) -> bool {
         Refusal::Missing
             | Refusal::NotPicture
             | Refusal::Broken
+            | Refusal::Undecoded(_)
             | Refusal::Failed(_)
             | Refusal::Busy
             | Refusal::Offline
@@ -589,13 +590,15 @@ fn may_pass(why: &Refusal) -> bool {
 /// and with its smaller copies made. `whole` is how long the file is
 /// (longer than `bytes`, where those are a small picture another
 /// machine made of it); `small`, whether it is for a preview, and
-/// decoded no larger than one is shown.
+/// decoded no larger than one is shown. It is given up as soon as `stop`
+/// is set.
 fn pictured(
     bytes: Vec<u8>,
     at: String,
     (whole, modified): Stamp,
     small: bool,
     keep_file: bool,
+    stop: &AtomicBool,
 ) -> Result<Picture, Refusal> {
     if bytes.len() as u64 > pictures::MAX_BYTES {
         return Err(Refusal::TooLarge(bytes.len() as u64));
@@ -608,7 +611,8 @@ fn pictured(
     } else {
         pictures::MAX_SIDE
     };
-    let decoded = pictures::decode::decode_to(&bytes, side)?;
+    let wanted = || !stop.load(Ordering::SeqCst);
+    let decoded = pictures::apart::decode_to(&bytes, side, &wanted)?;
     let mut levels = vec![decoded.rgba];
     let (mut w, mut h) = decoded.kept;
     while w > 1 || h > 1 {
@@ -952,7 +956,7 @@ impl Viewer {
                     let Some(whole) = whole else { return Ok(None) };
                     let at = whole.path.to_string_lossy().into_owned();
                     let stamp = (whole.bytes.len() as u64, whole.modified);
-                    let picture = pictured(whole.bytes, at, stamp, small, false);
+                    let picture = pictured(whole.bytes, at, stamp, small, false, &stop);
                     picture.map(Some).map_err(|why| (why, Some(stamp)))
                 }));
             };
@@ -966,6 +970,7 @@ impl Viewer {
             return;
         };
         let (path, bases) = (named.path.clone(), named.bases.clone());
+        let stopped = stop.clone();
         let reply = fetch::Reply::new(move |heard| match heard {
             fetch::News::Coming { got, of } => tell(News::Coming(named.clone(), got, of)),
             fetch::News::Same => tell(News::Same(named.clone())),
@@ -979,11 +984,12 @@ impl Viewer {
                 whole,
             } => {
                 let owed = Owed::new(named.clone(), tell.clone());
+                let stop = stopped.clone();
                 // (The file is kept only where it is the file: what
                 // came for a preview is a small picture made of it.)
                 let work = move || {
                     let stamp = (whole, modified);
-                    let picture = pictured(bytes, path, stamp, small, !small);
+                    let picture = pictured(bytes, path, stamp, small, !small, &stop);
                     owed.done(picture.map(Some).map_err(|why| (why, Some(stamp))));
                 };
                 let _ = thread::Builder::new().name("picture".into()).spawn(work);
@@ -1866,6 +1872,7 @@ impl Viewer {
     /// Clear away what was written for Preview. (The folder is the
     /// app's own: nothing else is in it.)
     pub(super) fn clean_up(&mut self) {
+        pictures::apart::clean_up();
         if let Some(dir) = self.temp.take() {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -2869,6 +2876,79 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_its_decoder_crashes_on_is_said_to_be_one_and_the_next_is_shown() {
+        use crate::pictures::apart::tests::{crash, that_makes_it};
+        let dir = scratch("crashes");
+        let (bad, good) = (dir.join("bad.png"), dir.join("good.png"));
+        std::fs::write(&bad, that_makes_it("trap")).unwrap();
+        std::fs::write(&good, png(8, 6, [1, 2, 3, 255])).unwrap();
+        let list = [bad.to_str().unwrap(), good.to_str().unwrap()];
+        let began = Instant::now();
+        let mut viewer = viewer();
+        let (state, _) = viewer.want(&named_as(list[0]), (1, None), began);
+        viewer.open = Some(open_on(&list, 0, None, state));
+        settle(&mut viewer, began);
+        let failed = |viewer: &Viewer| match &viewer.open.as_ref().unwrap().state {
+            State::Failed(why) => Some(why.clone()),
+            _ => None,
+        };
+        assert_eq!(failed(&viewer), Some(crash()));
+        // The file is asked after a few times, as any is that may have
+        // been read too soon, and not decoded again while it is the same.
+        assert!(viewer.open.as_ref().unwrap().after.unshown.is_some());
+        assert!(live(&mut viewer, began, |_| {}).len() <= ASKED_MOST as usize);
+        assert_eq!(failed(&viewer), Some(crash()));
+        // The next one is as it would have been; and so is the first,
+        // once it is another file.
+        let later = began + Duration::from_secs(200);
+        assert!(viewer.step(true, None, later));
+        settle(&mut viewer, later);
+        assert_eq!(shown(&viewer), Some((8, 6)));
+        std::fs::write(&bad, png(5, 5, [1, 2, 3, 255])).unwrap();
+        assert!(viewer.step(false, None, later));
+        settle(&mut viewer, later);
+        assert_eq!(shown(&viewer), Some((5, 5)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_no_longer_shown_is_decoded_no_further() {
+        use crate::pictures::apart::tests::that_makes_it;
+        let dir = scratch("stopped");
+        let paths: Vec<String> = (0..12)
+            .map(|n| {
+                let file = dir.join(format!("{n}.png"));
+                std::fs::write(&file, that_makes_it("sleep")).unwrap();
+                file.to_str().unwrap().to_owned()
+            })
+            .collect();
+        let good = dir.join("good.png");
+        std::fs::write(&good, png(8, 6, [1, 2, 3, 255])).unwrap();
+        let good = good.to_str().unwrap();
+        // Pictures that would take for ever, pointed at one after
+        // another, each no longer wanted when the next is.
+        let mut viewer = viewer();
+        let began = Instant::now();
+        for path in &paths {
+            let named = named_as(path).small();
+            viewer.want(&named, (1, None), began);
+            viewer.reads.keep_only(|other| *other == named);
+            assert!(viewer.reads.going.len() <= READ_AT_ONCE);
+            thread::sleep(Duration::from_millis(40));
+        }
+        // None is waited for: the one that is opened then is shown, long
+        // before any of the others would have been given up.
+        let (state, _) = viewer.want(&named_as(good), (1, None), began);
+        viewer.open = Some(open_on(&[good], 0, None, state));
+        viewer.reads.keep_only(|other| *other == named_as(good));
+        settle(&mut viewer, began);
+        assert!(began.elapsed() < Duration::from_secs(15));
+        assert_eq!(shown(&viewer), Some((8, 6)));
+        assert_eq!(viewer.kept.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_picture_let_go_while_its_file_was_asked_after_is_read_again() {
         let dir = scratch("let-go");
         let file = dir.join("a.png");
@@ -3049,7 +3129,9 @@ mod tests {
                 .unwrap()
                 .modified;
         let stamp = (bytes.len() as u64, modified);
-        let picture = pictured(bytes.clone(), at.clone(), stamp, false, false).expect("a picture");
+        let never = AtomicBool::new(false);
+        let picture =
+            pictured(bytes.clone(), at.clone(), stamp, false, false, &never).expect("a picture");
         // The file that is shown: copied as it is, and nothing else.
         assert_eq!(file_as_shown(&picture), Some(bytes.clone()));
         let forms = copy_forms(&picture, file_as_shown(&picture));

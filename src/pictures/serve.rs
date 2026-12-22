@@ -7,7 +7,8 @@
 //! file that is named as a picture, is no larger than is sent, and
 //! begins as a picture does (see [`super::open_checked`]); and nothing
 //! is ever done with it but sending its bytes, or, for a preview, a
-//! small picture made of them.
+//! small picture made of them, in a process apart (see [`super::apart`]):
+//! no file ends the connection it is asked for over.
 
 use std::{
     io::Read,
@@ -22,7 +23,7 @@ use crate::{
     protocol::{Fetch, Frame, Part, Piece},
 };
 
-use super::{MAX_BYTES, PIECE, Refusal, WINDOW, decode, open_checked};
+use super::{MAX_BYTES, PIECE, Refusal, WINDOW, apart, open_checked};
 
 /// The most pictures read at once for one connection. More are refused:
 /// the app asks for two at a time at the most.
@@ -171,11 +172,11 @@ fn serve_within(
             say(Part::Refused(why.code()));
             return;
         }
-        if flow.stopped() {
-            return;
-        }
-        let small = match decode::preview(&file, fetch.preview) {
+        // (In a process apart, which is ended as soon as the picture is
+        // not wanted any more: that too comes back as none.)
+        let small = match apart::preview(&file, fetch.preview, &|| !flow.stopped()) {
             Ok(small) => small.unwrap_or(file),
+            Err(_) if flow.stopped() => return,
             Err(why) => {
                 say(Part::Refused(why.code()));
                 return;
@@ -288,6 +289,9 @@ pub struct Server {
 
 impl Server {
     pub fn new(home: Option<PathBuf>, send: Out) -> Self {
+        // (What decodes a picture for a preview is this program, whose
+        // file may be gone or another by the time one is asked for.)
+        apart::prepare();
         // One thread says every refusal that is not said by a picture's
         // own: whoever asks is the thread that passes on what the app
         // types, which is never kept waiting for its turn to write to
@@ -783,7 +787,7 @@ mod tests {
             .collect();
         assert_eq!(sent.len() as u64, *size);
         assert_eq!(parts.last(), Some(&Part::Ends));
-        let shown = decode::decode(&sent).expect("a picture");
+        let shown = crate::pictures::decode::decode(&sent).expect("a picture");
         assert_eq!((shown.width, shown.height), (600, 300));
         // Held already, by the file's own size and time: not made again.
         let held = Fetch {
@@ -800,6 +804,58 @@ mod tests {
             answer(&preview("lying.png"), None),
             [Part::Refused(Refusal::Broken.code())]
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_that_crashes_or_holds_up_its_decoder_is_refused_and_the_next_is_sent() {
+        use crate::pictures::apart::tests::{crash, that_makes_it};
+        let dir = scratch("crashes");
+        std::fs::write(dir.join("trap.png"), that_makes_it("trap")).unwrap();
+        std::fs::write(dir.join("sleep.png"), that_makes_it("sleep")).unwrap();
+        let good = crate::pictures::decode::tests::png(8, 8, |_, _| [9, 9, 9, 255]);
+        std::fs::write(dir.join("good.png"), &good).unwrap();
+        let preview = |id: u64, name: &str| Fetch {
+            id,
+            preview: 600,
+            ..ask(name, &[&dir])
+        };
+        assert_eq!(
+            answer(&preview(1, "trap.png"), None),
+            [Part::Refused(crash().code())]
+        );
+        // As many as may be read at once, and none of them ending: each
+        // that is no longer wanted gives its place back at once, with
+        // nothing said of it.
+        let (frames, taken) = mpsc::channel::<Frame>();
+        let frames = Mutex::new(frames);
+        let server = Server::new(
+            None,
+            Arc::new(move |frame| frames.lock().is_ok_and(|to| to.send(frame).is_ok())),
+        );
+        let ids = 1..=AT_ONCE as u64;
+        for id in ids.clone() {
+            server.ask(preview(id, "sleep.png"));
+        }
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.reading.lock().unwrap().len(), AT_ONCE);
+        let began = Instant::now();
+        for id in ids {
+            server.ask(Fetch {
+                id,
+                cancel: true,
+                ..Default::default()
+            });
+        }
+        while !server.reading.lock().unwrap().is_empty() {
+            assert!(began.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(5));
+        }
+        server.ask(preview(99, "good.png"));
+        let Ok(Frame::Picture(piece)) = taken.recv_timeout(Duration::from_secs(20)) else {
+            panic!("a piece of a picture");
+        };
+        assert!(piece.id == 99 && matches!(piece.part, Part::Begins { .. }));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

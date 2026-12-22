@@ -1,5 +1,9 @@
 //! Decoding a picture's bytes, by the system's own decoders (ImageIO).
 //!
+//! This is done in a process apart, started for the one picture, and
+//! never in the app or the agent themselves: see [`super::apart`], which
+//! is how either has a picture decoded.
+//!
 //! Nothing is added to the app for this: the frameworks are the system's,
 //! and are called through the few functions declared here. A picture is
 //! decoded to the size it is kept at (see [`super::MAX_SIDE`]), the
@@ -498,9 +502,21 @@ fn too_thin(from: &Source, longest: usize) -> bool {
     shorter.saturating_mul(longest) <= longer.saturating_mul(2)
 }
 
+/// Whether nothing came of the system's picture, though no more was said
+/// of it: one that is solid all over and left no mark in `pixels` was not
+/// decoded.
+///
+/// # Safety
+/// `image` is a picture of the system's.
+unsafe fn left_no_mark(image: Ref, pixels: &Pixels) -> bool {
+    // SAFETY: by the caller's word. (0, 5 and 6: solid all over.)
+    let solid = matches!(unsafe { CGImageGetAlphaInfo(image) }, 0 | 5 | 6);
+    solid && (pixels.as_chunks::<4>().0.iter()).all(|pixel| pixel[3] == 0)
+}
+
 /// The system's picture, `width` by `height`, as pixels in memory of the
 /// app's own, by drawing it as large as it is. None if nothing came of
-/// it: a picture that is solid all over and left no mark was not decoded.
+/// it.
 ///
 /// # Safety
 /// `image` is a picture of the system's, of that size.
@@ -508,10 +524,8 @@ unsafe fn drawn_whole(image: Ref, width: usize, height: usize) -> Option<Pixels>
     let nothing = Pixels::new(width * height * 4)?;
     // SAFETY: by the caller's word; there are four bytes to each pixel.
     let pixels = unsafe { drawn(image, nothing) }.ok()?;
-    let marked = pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0);
-    // SAFETY: by the caller's word. (0, 5 and 6: solid all over.)
-    let solid = matches!(unsafe { CGImageGetAlphaInfo(image) }, 0 | 5 | 6);
-    (marked || !solid).then_some(pixels)
+    // SAFETY: by the caller's word.
+    (!unsafe { left_no_mark(image, &pixels) }).then_some(pixels)
 }
 
 /// A source's pixels, no larger than `side` on the longer side, taken
@@ -599,9 +613,13 @@ unsafe fn straight(from: &Source, side: u32) -> Option<Plain> {
             image.0,
             INTO_WHAT_IS_GIVEN,
         );
-        if failed != 0 || (all.width, all.height, all.row_bytes) != (width, height, width * 4) {
+        if failed != 0
+            || (all.width, all.height, all.row_bytes) != (width, height, width * 4)
+            || left_no_mark(image.0, &whole)
+        {
             // (The pixels of some are not to be had so: a HEIC's of ten
-            // bits to the colour.)
+            // bits to the colour. And where the system could not reach
+            // what it decodes with, it does not always say so.)
             if !too_thin(from, longest) {
                 return None;
             }

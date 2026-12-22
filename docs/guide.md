@@ -731,14 +731,19 @@ was ended and did not quit, when it next starts).
 A file is shown only if it is named as a picture, is a regular file, and
 begins the way a picture does; it is then decoded by the system's own
 decoders, and only if the system too takes it for one of those kinds (a
-camera's raw picture under a picture's name is not decoded). It is never
-opened or run. What cannot be shown says why under its name:
+camera's raw picture under a picture's name is not decoded). That is done
+in a process of its own, here and on another Mac, so a file that crashes
+the decoder is a picture that cannot be shown and nothing else: neither
+the app nor a session's connection notices. It is never opened or run.
+What cannot be shown says why under its name:
 
 - `no such file on mini`, or `not a picture, whatever it is called` for a
   file that is something else under a picture's name.
 - `too large to show`: a file over 25 MB is not read, here or there. Nor
   is one of more than 120 million pixels decoded.
-- `could not be decoded: broken, or not a picture`.
+- `could not be decoded: broken, or not a picture`. Rarely, `the decoder
+  crashed on it`, `it takes too long` (over twenty seconds) or `it takes
+  too much memory` (over 3 GB) stands in the place of the last words.
 - `no connection to mini`, while the session's connection is down, or
   `no answer from mini` when nothing comes for twenty seconds. (A picture
   looked at before is still shown then, as it was.) When the connection is
