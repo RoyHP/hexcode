@@ -1113,6 +1113,514 @@ The answers are at the back, but try it first.
 The choir needs two more tenors and a pianist.
 How do you spell necessary?
 The coach was late, so the match started without us.
+
+# (By a reviewer, who had not seen the rules.)
+Let's get lunch at 1230 and then look at the budget.
+Can you move the stand up to 915 tomorrow?
+I'll be there around half seven, maybe quarter to eight.
+The meeting is at 3.30 on the 14th of March.
+We land at 6:45 PM and the car is booked for 7.15.
+It costs £4.50 a month, or £45 a year if you pay up front.
+The invoice came to $1,249.99, which is about 10% more than last year.
+They won two one and then lost three nil on Saturday.
+Arsenal were three one up at half time and drew three all.
+Call me back on 020 7946 0958 before five.
+My number is 555 0134, extension 12.
+Her flat is at 14 Dash Lane, just off the high street.
+We live at 221 B Baker Street, second floor.
+Send Jason the docs when you get a minute.
+Ask Jason to look at the branch, he knows that code.
+Tell Mark down the hall that the printer is broken again.
+Mark down the date in your calendar.
+I need to get Rust off the gate before the winter.
+We should get main course and dessert for about 30 people.
+The main branch of the bank closes at four.
+There's a node of tissue the doctor wants to look at again.
+I'd underscore that point if I were you.
+I want to underscore how important this deadline is.
+We had to slash the budget by 20% this quarter.
+They're going to slash prices in the January sales.
+He made a dash for the door and slipped.
+Add a dash of salt and a pinch of pepper.
+The dot on the map is where we parked.
+At this point I'd rather start again.
+What's the point of having two of them?
+The point I was making is that nobody reads it.
+She's a singer slash songwriter from Leeds.
+It's a kitchen slash dining room, really.
+You can pay by cash slash card at the desk.
+He's the producer slash director of the whole thing.
+On the dot of nine, as always.
+Meet me at the station at 9 on the dot.
+Could you check whether this function is ever called?
+Can you make the button a bit bigger and move it to the left?
+I think the test is wrong, not the code.
+Why does this fail on my machine but not on yours?
+Go ahead and commit that, then push it.
+Get status from everyone before the meeting.
+Get commit from the whole team before we promise a date.
+Let's get push notifications working first.
+Did you get pull requests from anyone else this week?
+I'd like to get check out done before eleven.
+We need to get merge conflicts sorted out before the release.
+Get add ons for the car, the winter tyres at least.
+Please get log books for all three vans.
+They get stashed in the cupboard under the stairs.
+The get status button is the wrong colour.
+Get branch managers to agree on the opening hours.
+Can you get reset instructions from the vendor?
+I can't get clone troopers out of my head since that film.
+We get a tag on every parcel.
+I'll get fetch quests out of the way and then play the story.
+Let me know what you think about chapter 3.
+Version 2 of the plan is much better than version 1.
+Python 3 was a painful move for everybody.
+We're still on Windows 10 at work.
+I upgraded to iOS 18 and the battery is terrible.
+Is it worth moving to Node 22 this year?
+Postgres 16 has better parallel queries than 15.
+The new Mac is twice as fast as my M1.
+I've got an iPhone 15 and she's got a 13.
+Turn left on the A1 and take the second exit.
+Take the M25 to junction 10, then the A3.
+The R1 bus stops right outside.
+Row one is reserved for family.
+We are one of the few that still do it by hand.
+Are one or two of you free on Thursday?
+Are you two coming or not?
+There are two of them in the box and are three on the shelf.
+You are one lucky person.
+Our one regret is that we didn't start sooner.
+We've got two or three options, none of them great.
+I counted 15, no, sorry, 16 chairs.
+Between 15 and 16 people turned up.
+It's 15 1 minute walks and one long one.
+Pick a number between one and ten.
+There were 1200 people at the show and 150 outside.
+The population is about 1.5 million now.
+Pi is roughly 3.14.
+He ran it in 9.58 seconds.
+The temperature hit 38.5 yesterday.
+Divide it by 2.5 and round up.
+The answer is zero point five, not five.
+It went up by two point one percent.
+We're at three point seven million users.
+I'd give it seven point five out of ten.
+Interest rates are four point two five at the moment.
+The mortgage is fixed at 3.9 for five years.
+The square root of two is one point four one.
+I'm ten point two kilometres from the office.
+The score was 21 14 25 23 in the end.
+It was six four six three in straight sets.
+He bowled four for 32 on the first day.
+England are 312 for 6.
+See you on the 5th of the 11th.
+My birthday is 3/11/84.
+It's due on 12/24, or 24/12 if you're British.
+The date is 2026-01-15 on the form.
+Let's do Q1 or Q2 next year.
+It happened on September 11, 2001.
+Read Psalm 23 and John 3:16.
+Page 45, paragraph 3, line 2.
+The code for the door is 4 7 1 9 hash.
+Your order number is AB 1 2 3 4 5.
+The flight is BA 286 from Heathrow.
+Postcode SW1A 1AA, if you need it for the sat nav.
+Zip code 94110.
+We're in room 4 B on the third floor.
+The recipe says 1 1/2 cups of flour.
+Mix one half with two thirds and see what happens.
+It's fifty fifty at best.
+The ratio is about three to one.
+We bought a two by four and a bag of nails.
+I need a 10 mm spanner.
+It was built in 1998 and redone in 2015.
+The nineties were better for music.
+Tilda is coming at eight, so be nice.
+Tilda slashed her tyres by accident.
+Tilda said the food was great.
+Ask Dot whether she wants to come with us.
+Dot and Dash are the names of our two cats.
+Dot, can you pass me the salt?
+Dash was the name of the boy in the film.
+We watched Dash and Lily over Christmas.
+The runner made a hundred metre dash.
+Morse code is just dot dash dot dash.
+It goes dot dot dot, dash dash dash, dot dot dot.
+Put a comma there, not a dash.
+Use a dash instead of a colon.
+There should be a slash between the two words.
+Is it a forward slash or a backslash?
+I never remember which slash goes where.
+Type the at sign and then your name.
+The hash sign is above the 3 on this keyboard.
+Can you put a full stop at the end?
+Leave the underscore out of the name, it looks ugly.
+The underscore is hard to see in that font.
+There's an underscore missing somewhere in that name.
+The dot in that name is wrong.
+The slash at the end doesn't matter.
+Two dashes and it's an option, one dash and it's a letter.
+Everything after the dot is the extension.
+Everything after the dash is optional.
+Add a slash to the end of the address.
+Remove the dash from his name.
+The word dash the word dot, that's what it wrote.
+So the config is read once at start up and never again.
+The class is too big, split it into two.
+Rename that variable, I can't tell what it does.
+That loop runs one time too many.
+It returns null when the list is empty.
+The array starts at zero, not at one.
+Make sure the string is not empty before you use it.
+I don't think we need a cache here at all.
+The cash is in the drawer.
+We ran out of cash on the second day.
+The server is down again, can you have a look?
+Restart the server and see if that helps.
+Is the main server the one in Frankfurt?
+The mini is on the shelf behind the TV.
+The studio is booked until Friday.
+Turn off the light in the studio when you go.
+Open the window, it's hot in here.
+Open the door and let the dog out.
+Close the file and put it back in the cabinet.
+Hand me the red folder, please.
+The folder on my desk is for you.
+There's a branch down across the road.
+The project is late because of me.
+The home project is going nowhere.
+We painted the home office in the same green.
+The repository of knowledge here is Susan.
+Home is where the heart is.
+Let me check the source of that quote.
+What's the source of the noise?
+The documents are in the source folder, I think.
+The test folder can go.
+Look in the docs folder for the old invoices.
+Did you put it in the scripts folder or somewhere else?
+We have a build and a test and that's about it.
+The build broke at four in the morning.
+Let's build a table for the garden.
+Run the tests and tell me what fails.
+Run the tests again but only the slow ones.
+Don't run anything yet, just tell me what you'd do.
+Read the file and tell me what's odd about it.
+Delete the comments, they say nothing.
+Can you undo that last thing?
+Go back to how it was yesterday.
+Start over, I explained it badly.
+No, wait, not that one, the other one.
+Sorry, I meant the second paragraph, not the first.
+Scratch that, let me think about it for a second.
+Um, so, what I want is, like, a list of all the names.
+Yeah, no, that's fine, just leave it.
+I mean, sort of, but not really.
+Okay so first of all, thanks for doing this.
+Hmm, let me see, is it one or is it two?
+It's, uh, it's the third one down.
+Well, the thing is, we never tested it.
+Right, so, where were we?
+You know what, let's just ship it.
+Hang on, my phone is ringing.
+One second, one second, okay, go on.
+One more thing, and then I'll let you go.
+One dash two dash three, and turn.
+A one and a two and a one, two, three, four.
+Testing, one, two, three.
+First, second, third, and so on.
+Can you explain what this does as if I were new here?
+I'd like a short summary, no more than three sentences.
+Write an email to Karen saying we're running late.
+Tell Sanjay that the numbers look good.
+Ask Priya and Wei to join us at two.
+Siobhan and Niamh are both on holiday.
+Joaquin moved to Guadalajara last year.
+Zoë's flight from Zürich was cancelled.
+Is Kubernetes really worth it for something this small?
+Terraform scares me a little, to be honest.
+Docker is eating all the memory on my laptop.
+The Django people had a good answer to this.
+React is fine, but I'd rather write it by hand.
+We looked at Redis and went with something simpler.
+Swift is nicer than I remembered.
+Go is easy to read and boring to write.
+Rust is hard to learn and pleasant to use.
+Ruby and Pearl are both great names for a dog.
+Pearl brought sandwiches for everyone.
+Bash the button until something happens.
+There's going to be a bash at Tom's on Friday.
+He walked along the shore picking up a shell.
+Give it a shell of a sentence and I'll fill it in.
+Make a list of the things we still need.
+Make sure to lock up when you leave.
+Make files disappear, that's the magic trick.
+The cat sat on the mat.
+Cat, dog and fish are the three examples.
+Cargo ships are waiting outside the harbour.
+Cargo tests are done at the port, before loading.
+The cargo was held up at the border for a week.
+Echo is what you hear in a cave.
+Touch the screen to wake it up.
+Head to the shop and get some milk.
+The tail of the plane was damaged.
+More people came than we expected.
+Less is more, as they say.
+Find the time to call your mother.
+Sort the list by date, newest first.
+Which one do you want?
+Who am I to say?
+Kill the lights, please.
+Kill dash nine, that's what my old boss used to say.
+The top of the page needs more space.
+Sleep on it and tell me tomorrow.
+Pseudo science, all of it.
+It's a pseudo problem, there's nothing to fix.
+Sue do you want coffee?
+Sue, did you see the email?
+The yarn was too expensive so I bought cotton.
+Yarn installed on the loom looks better.
+Pip and Estella are the two in the book.
+Pip installed the shelves last weekend.
+Brew some coffee and we'll talk.
+Brew installs are slow today, don't you think?
+The deploy went fine, by the way.
+We deploy on Tuesdays and never on a Friday.
+The scripts for the play are ready.
+The scripts slash destroy everything he touches.
+Scripts and props go in the van.
+The actors slash dancers are waiting backstage.
+The docs are out of date and nobody cares.
+My doc says I should walk more.
+He's got the docs slash manuals in a box somewhere.
+The app slash website should look the same everywhere.
+The web slash mobile team is hiring.
+The auth slash login page is ugly.
+It's a source slash sink problem.
+The client slash server split makes no sense here.
+We need a read slash write lock on that.
+Our CI slash CD is a mess.
+The input slash output is what takes the time.
+He she slash they, I don't mind.
+And slash or, I can never tell which they mean.
+It's an either slash or question.
+Breakfast slash lunch is at eleven.
+Monday slash Tuesday would be ideal.
+Twenty four slash seven, that's when they're open.
+We support them 24 slash 7.
+There were nine slash eleven documentaries on all day.
+Three slash four time is a waltz.
+Give it a 9 out of 10, no, 9 point 5.
+Point one, we're late, point two, we're broke.
+Point three on the agenda is the party.
+My second point is about the money.
+Point me to the right person.
+Point to the one you like.
+Point 5 of the contract says otherwise.
+At one point, two of us were lost.
+At one point 3 people were on the phone.
+At that point 15 of them left.
+To the point one could say it was rude.
+From that point one gets a good view of the lake.
+The point zero of the scale is freezing.
+Take 5, then another 5.
+Do 10 reps, then 12, then 15.
+Buy 6 eggs, 2 loaves and 1 pint of milk.
+Two eggs, one pint of milk and a loaf.
+Gate 15 is closed, go to 16.
+Channel 4 at 9, then channel 5 at 10.
+Take the 15 to the 10 and get off at La Brea.
+The bill was split five ways, 23 each.
+Chapter 15, 1st paragraph.
+Verse 15 one more time, please.
+Number 15, one of my favourites.
+In 15 one of them is wrong.
+We need 15.
+I have 16 dot plots to go through before Monday.
+Fifteen one pound coins, please.
+Sixteen two litre bottles of water.
+Ten four, good buddy.
+Four oh four was the room number.
+I got a four oh four on that page.
+The five hundred errors stopped after the restart.
+Five oh one jeans are on sale.
+A seven forty seven flew right over us.
+The BMW three twenty is a nice car.
+She was born in oh six.
+Route sixty six is on my list.
+One oh one is the introductory course.
+The nine to five life isn't for me.
+Nineteen eighty four is a good book.
+Twenty twenty was a strange year.
+Twenty twenty six dot com was already taken.
+The dot com bubble burst in 2000.
+It's a dot com company from the nineties.
+Amazon dot com has it cheaper.
+Look it up on Wikipedia dot org.
+Email me at nora at example dot com.
+My email is jane dot smith at example dot co dot uk.
+The website is www.example.com.
+It's at example.com/help if you need it.
+Dot net was all the rage back then.
+The dot net team sits on the second floor.
+Do you know anyone who still writes dot net?
+Star Wars episode 4 is still the best.
+Star the ones you want to keep.
+All caps looks like shouting.
+Don't write it in camel case, please.
+Camel case is for people who hate the shift key.
+Capital letters only at the start of a sentence.
+New line, new life, as my grandmother said.
+Open bracket, close bracket, it's all noise.
+Quote unquote experts told us so.
+He was the quote unquote manager.
+And the colour is hash browns, basically.
+At home we do it differently.
+At Google they have free lunch.
+At sign up we ask for too much.
+Tag him in the photo.
+Tag, you're it.
+Tag one of them and let the other go.
+Release the hounds.
+Release 1 was a disaster, release 2 was fine.
+Port 80 is open, the rest are closed.
+Port and cheese after dinner.
+Is the port open late on Sundays?
+The K one form is for partners.
+Okay one more try.
+Okay two more and then we stop.
+He is a K 9 officer.
+Vitamin K 2 is good for the bones.
+The B one visa is for business.
+Page R one is missing from the printout.
+Are won't is not a word.
+Our two kids are at school.
+Our one car is at the garage.
+Hour one was fun, hour two was not.
+Give API access to the partners.
+Gave API access to the partners last week.
+I gave API keys to the wrong person once.
+The API is slow because of the database.
+Gave the engine a kick and it started.
+Gavin gave the engine a look over.
+Gav and Dave are coming for dinner.
+Dave's engine is making a funny noise.
+The search engine is not finding anything.
+The game engine they use is their own.
+Offslash was a typo on the poster.
+Half past ten or half ten, same thing.
+Session one starts at ten and session two at noon.
+The session was cut short by the fire alarm.
+In this session, please don't touch the database.
+The kitchen is on the left, the landing is at the top of the stairs.
+The landing page is slow on my phone.
+The landing was bumpy but we made it.
+Fix the landing page copy, it's too long.
+The hero image is too large.
+Who's the hero of the story?
+The jane file is what we call the case with no name.
+Jane Doe signed the form.
+Console yourself with some ice cream.
+The console table goes in the hall.
+Cosmos and tulips, that's what I planted.
+Hex is a spell in the old stories.
+We need a hex key for that bolt.
+The hex colour is wrong, it should be lighter.
+VPN is off when I'm at home.
+Home VPN is faster than the office one.
+Terminal 5 is a long walk.
+Terminal illness is what the film is about.
+The window seat is mine.
+Workspace is a fancy word for desk.
+Which workspace did you book for Monday?
+Move the plants to the back yard.
+The back end is fine, the front end is a mess.
+It's a front end problem, not a back end one.
+Full stack developer, whatever that means.
+Read me the last sentence again.
+Read me is the first thing people look at.
+Can you read me the numbers?
+The read me needs a picture at the top.
+Change log for the boiler is on the wall.
+Please log the change in the book.
+Package the gifts before the kids wake up.
+Lock file cabinets at night.
+The license is about to run out.
+Licence and registration, please.
+Pull over, I feel sick.
+Push the door, don't pull it.
+Pull the plug on it, it's costing us money.
+Checkout is at eleven and they're strict.
+Check out the view from here.
+Merge onto the motorway carefully.
+Commit to something for once in your life.
+Rebase was the hardest thing for me to learn.
+Diff between the two is small.
+What's the difference between the two?
+Patch the hole in the fence.
+Stash the presents where she won't look.
+Fork and knife go on opposite sides.
+Clone wars was better than I thought.
+Reset the clock, it's five minutes slow.
+Blame it on the weather.
+Log in, log out, that's all you do all day.
+Log out of the old account first.
+Sign in, sign up, and sign off.
+Set up the chairs in rows of ten.
+Print it double sided, on A4.
+The font should be 12 point.
+Use a 10 point font for the footnotes.
+Bump the text to 14 point 5 or so.
+Fourteen point type is easier to read.
+Line 40 to 60 is where the bug is.
+Around line 212 there's something that looks wrong.
+It's the 3rd argument, not the 2nd.
+Zero is false and one is true.
+One zero one zero, that's ten in binary.
+Eight bits make a byte.
+It takes 200 milliseconds, we want 50.
+We use 2 GB of memory for no reason.
+The disk is 95% full.
+The first run takes 3 minutes, the next 20 seconds.
+Set the timeout to thirty seconds.
+Retry it three times and then give up.
+Two factor login is on for everyone.
+It's an N plus one query, isn't it?
+Plus one for me, please.
+The plus side is that it's free.
+Minus the tax, it's 80.
+Minus 5 tonight, wrap up warm.
+Equals sign, not a colon.
+Ten minus three equals seven.
+The tilde is on the left of the one key.
+What's that wavy thing called, tilde?
+Percent of what, exactly?
+The pipe under the sink is leaking.
+Pipe down, I'm on the phone.
+Pipe it into the other room.
+Ampersand is my favourite character.
+The star next to the price means plus tax.
+The question mark at the end is wrong.
+Period.
+Yes.
+No.
+Okay.
+Sure, sounds good.
+Thanks, that's perfect.
+Continue.
+Carry on.
+Stop.
+Do it.
+Option two, please.
+The second option, with the dash.
+Number one.
+One.
+Two.
+A.
+B, and then C.
+Yes, do all three.
+Neither, tell me more about the first.
+
 ----
 The APIs|APIs|the APIs	 are slow	 today, both| today both	 of them.
 The APIs|APIs|VAP lies|The AP lies	 are slow today, both of them.

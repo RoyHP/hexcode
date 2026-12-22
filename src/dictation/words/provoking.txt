@@ -1,0 +1,407 @@
+# What is said to provoke a change, with the names that would do it: each
+# sentence here has to stay as it is, with the names of its part and with
+# every list in the tests beside `words.rs`. Written by reviewers, against
+# the rules as they were. A line that begins with "names" has the names of
+# the sentences after it, and where they come from (the app, its branches or
+# a screen); they are all made up.
+
+# With no names at all.
+names
+Delete the old dot PNG files.
+Find every dot RS file.
+Convert every dot PNG to dot JPG.
+Look at each dot MD file.
+I have two dot CSV files here.
+Does the import accept dot CSV or only dot TSV?
+The import takes dot JSON now.
+Ignore dot MD files.
+Search dot TS files only.
+Open the new dot PDF.
+A big dot SQL dump.
+An empty dot JSON file.
+Save it as a transparent dot PNG.
+List the dot SH files.
+Count the lines of all dot RS files.
+Only dot TS and dot TSX files.
+Send me the final dot PDF.
+I got a corrupt dot GIF from him.
+That was a good commit dash a clean one.
+It was a good show dash a bit long, though.
+That's a good push dash I like it.
+That was a good merge dash I mean it.
+What a good branch dash a really good one.
+He got a good tag dash a silly one.
+I didn't get status dash I was away.
+We didn't get branch dash a shame.
+What should we do about the cost? Slash cost.
+Slash usage.
+Bring the make file.
+We have 15.One of them is broken.
+There are 3.One is mine.
+One dot two dot three dots in a row.
+Section one point two point three is unclear.
+Two point three point four, that's how it's numbered.
+Set MAX_RETRIES to 5.
+In the python book dash a classic.
+The python bit me dash a small bite.
+The brew was good dash a bit bitter.
+Bash the door dash a bit harder.
+The cargo came dash a day late.
+The docker strike dash a big one.
+The cat dash a big one ran off.
+Sort dash a good word.
+Kill dash a strong word.
+Make dash C work.
+He plays head dash A to head dash B.
+The run dash R was fun.
+Use a dash dash it looks better.
+I'd use dash dash maybe.
+He wrote it with dash dash everywhere.
+Run dash dash quickly.
+Try dash dash slowly this time.
+They add dash dash lines to the drawing.
+The typescript of her novel is lost.
+He works at git lab.
+I'll do a get well card.
+Tilda slash Mark will bring the cake.
+Ask Tilda slash Jane.
+Slash home slash garden is the section.
+Go to slash home slash garden section.
+Look in slash users slash groups.
+He moved to slash private slash public costs.
+She is a mother slash teacher slash dot com founder.
+Is this a jpeg slash png dot gif thing?
+Merge fix slash hack today.
+Delete feature slash bug lists.
+Switch to release slash launch mode.
+Then push release slash launch to Friday.
+Let's rename feature slash bug to ticket.
+The function underscore problem.
+The name underscore issue again.
+Set underscore as the separator.
+Call it underscore something.
+A key underscore of this is trust.
+His call underscore how bad it is.
+Her name underscore our values.
+The set underscore the mood.
+I use underscore often.
+The key risks underscore this.
+We used utils slash helpers slash stuff.
+
+# Machines that are called by a letter and a number.
+names	app	a1 a2 b1 b2 c1 c2 d1 d2 e1 e2 f1 f2 g1 g2 h1 h2 i1 i2 j1 j2 k1 k2 l1 l2 m1 n1 n2 o1 o2 p1 p2 q1 q2 r1 r2 s1 s2 t1 t2 u1 u2 v1 v2 w1 w2 x1 x2 y1 y2 z1 z2
+In R one can plot this in two lines.
+In R one line is enough.
+And in R two lines are enough.
+In R two of the packages are broken.
+Go from A to B one step at a time.
+Go from A to B two times.
+In C one would need a pointer.
+If C one is wrong then C two is too.
+In T one of them wins.
+Written in R one day before the deadline.
+From K one gets to L.
+I did it in R one more time.
+In R two things matter.
+We take vitamin B one and B two.
+And B one more thing.
+Is it R one or R two?
+The plan is A or B one of these days.
+It was in B two hours ago.
+On M one chips it's slower.
+On M1 it's slower.
+The Mac with M1 is fine.
+It runs on M1 and M2.
+With B2 paper.
+The meeting is in B2 today.
+From T1 to T2 at Heathrow.
+The C one form.
+
+# What is on a screen, and in its own capitals in a sentence.
+names	screen	h2 a4 v2 m1 mp3 q1 b12 x1 g7 f1 u2 s3 c4 e2 p99
+Print it on A4 please.
+In Q1 we hire two people.
+In Q one we hire two people.
+In H2 we grow.
+The G7 met on Friday.
+I like U2 and F1.
+V2 is better than V1.
+Is V2 out?
+With MP3 you lose quality.
+It's by U2, I think.
+The E2 bus and the F1 race.
+On F1 weekends I'm away.
+The paper is A4 and the ink is black.
+In S3 you pay by the gigabyte.
+At G7 they said no.
+A diet with B12 is better.
+
+# Branches named after what is being done.
+names	branch	add-oauth upgrade-postgres remove-jquery use-redis support-ipv6 fix-ios-crash bump-wgpu new-sidebar-ui kubernetes-cluster switch-to-pnpm
+We need to add OAuth to the login page.
+Please add oauth this week.
+Can you upgrade Postgres to 16?
+Let's remove jQuery from the shop.
+We could use Redis for that.
+Should we use Redis or not?
+Does it support IPv6?
+Fix iOS crash reports first.
+The Kubernetes cluster is down again.
+Bump WGPU to 26.
+Let's switch to PNPM next year.
+
+# Projects named after what everybody talks about.
+names	app	ios-app android-app iphone-app nginx-config docker-setup wordpress-theme shopify-app tailwind-config spotify-clone whatsapp-bot vue-app nextjs-app postgres-backup macos-setup linux-server ubuntu-server chatgpt-prompts covid-tracker airbnb-clone nas-backup vpn-server css-tricks sql-notes html-email npm-package pdf-reader aws-costs seo-audit gdpr-policy hr-portal vat-return crm-export
+The iOS app crashes on launch.
+Is the Android app any better?
+My iPhone app is slow.
+The Nginx config looks wrong to me.
+Our Docker setup is a mess.
+I need a WordPress theme with a sidebar.
+We need a Shopify app for that.
+The Tailwind config is too long.
+Build me a Spotify clone.
+A WhatsApp bot would be nice.
+It's a Vue app, not React.
+Is this a Next.js app?
+The Postgres backup failed last night.
+The Mac OS setup takes an hour.
+It's a Linux server in a cupboard.
+An Ubuntu server is all you need.
+Write three ChatGPT prompts.
+The NAS backup ran out of space.
+A VPN server is cheap.
+Teach me some CSS tricks.
+Take SQL notes as you go.
+Is it an HTML email or a plain one?
+It's an NPM package now.
+Which PDF reader do you use?
+What are the AWS costs this month?
+We had an SEO audit last year.
+Send me the GDPR policy.
+The HR portal is down.
+The VAT return is due.
+Do a CRM export on Friday.
+
+# Projects with a word in them that somebody made up, and colleagues whose names are like it.
+names	app	kov-api kov-engine kov-web raj-site
+Give Kav API access today.
+Give Kev API access.
+Ask Dev API questions.
+Kav API keys are in the drawer.
+Kev web designer of the year.
+Tell Gaz API limits are in place.
+Give Bev API access.
+Give Viv API access.
+Give Jez Engine access.
+Baz API access is off.
+Let Gavin engine room staff know.
+In this project Dave API access is fine.
+In the project Cave API access is for all.
+In this project Cave Engine is used.
+
+# Versions that are about.
+names	screen	14.2.0 15.1.0 0.13.1 v3.1.0 1.0.0
+Chrome version 142 is broken.
+Chrome version 151 is out.
+Firefox version 143 is fine.
+We are on Chrome version 131.
+Is it Chrome version 152?
+In version 15 one is allowed to do that.
+In version 14 two are missing.
+In version 14 two of them are missing.
+Release 151 is the one from May.
+Bus route version 152.
+Release 14 2 at a time.
+Version 3 one and only.
+In version 3 one can do that.
+The release 13 one is mine.
+In release 14 two and a half bugs were fixed.
+Version 1 one, version 2 none.
+Ubuntu version 151 is not a thing.
+
+# Files one letter away from the one that is said.
+names	screen	src/stdin.rs src/enum.ts src/regex.rs src/webhook.ts src/serializer.py docs/nginx.md lib/async.ts src/middleware.ts src/tokenizer.rs src/oauth.ts db/schema.sql lib/redux.ts src/kwargs.py api/auth.ts lib/mutex.rs src/parser.rs src/unicode.rs lib/utf8.rs test/e2e.ts src/hexdump.rs src/ansible.yml
+Create source slash OAuth2.ts.
+Put it on slash auth.ts.
+Is it on or off slash auth.ts?
+Move all slash auth.ts.
+Put it on slash main.ts.
+
+# What has a name in a program.
+names	screen	customerService supportTeam newUser lastNight mainMenu backEnd phoneNumber isReady nextWeek callMe theUser getStatus homePage mailService actionPlan
+Please call customer service tomorrow.
+Call support team and ask.
+We call new user support every time.
+He calls last night a disaster.
+Call back end people first.
+I'll call phone number 5.
+A first class mail service is what we need.
+What type new user are you?
+It's a class action plan.
+Calls next week are cancelled.
+Rename home page to start page.
+The main menu function is hidden.
+The home page class is too wide.
+
+# Folders of everyday words.
+names	app	new-design home-office data-center first-floor front-end to-do the-new my-first main-office old-kitchen next-year big-data blood-bank west-bank
+We start a new design project on Monday.
+It's a home office project for the summer.
+Every front end project needs this.
+My first project was a disaster.
+The main office branch closes at four.
+He works in the main office branch.
+The to do file is on my desk.
+The old kitchen project cost us a fortune.
+It's a next year project.
+The blood bank branch is open.
+The bank has a West Bank branch.
+The branch first floor is closed.
+Delete the branch main office wants gone.
+It was called new design by the client.
+The project called home office starts soon.
+The branch main office is in Leeds.
+
+# What nobody would call a file, and somebody did.
+names	screen	look/at the/tests and/or run/the it/is rm/-rf main.go to.do go.to run.sh me.md it.md this.sh that.md all.sh yes/no he/she on/off a/b 1/2 3/4 open/close it.go red.go and.com amazon.com wikipedia.org example.com U.S a.m p.m e.g i.e vs.app done.test api.md
+Amazon dot com has it cheaper.
+Wikipedia dot org is down.
+The meeting is at 9 A.M. sharp.
+At 5 P.M. we leave.
+The U.S. team is asleep.
+Yes slash no questions only.
+The on slash off switch is broken.
+An a slash b test.
+He slash she.
+Open slash close hours.
+Is it one slash two?
+The red dot go figure.
+Make the red dot go away.
+
+# Machines, in everyday talk.
+names	app	a1 a2 b1 b2 c1 c2 d1 d2 e1 e2 f1 f2 g1 g2 h1 h2 i1 i2 j1 j2 k1 k2 l1 l2 m1 n1 n2 o1 o2 p1 p2 q1 q2 r1 r2 s1 s2 t1 t2 u1 u2 v1 v2 w1 w2 x1 x2 y1 y2 z1 z2
+R one is asleep.
+R two needs an update.
+R one, two, three, go.
+R two, D two.
+I love R two D two.
+Our one is asleep.
+R one of the machines?
+Run it in R one more time.
+Is it our one or our two?
+He is on our two boats.
+Session on our two servers is slow.
+SSH to our two boxes.
+I told her two of them.
+On R one hundred lines is a lot.
+In R one hundred lines is a lot.
+In R twenty lines do it.
+
+# Branches, in passing.
+names	branch	main add-oauth-login fix-npm-install update-readme improve-seo support-webp add-i18n use-pnpm migrate-to-vite speed-up-ci
+Now add OAuth login to the settings page.
+Then fix NPM install on Linux.
+Improve SEO on the front page.
+Support WebP in the uploader.
+Use PNPM from now on.
+We should migrate to Vite before spring.
+Migrate to Vite.
+Can you speed up CI?
+Update readme after that.
+
+# What git does, and is good.
+names
+That was a good commit dash a clean one.
+Nice, a good fetch dash I will take it.
+Good show dash I loved it.
+It was a good clone dash a cheap one.
+He is a good remote dash a bit slow, though.
+Not a good merge dash dash redo it.
+A good log dash dash keep it.
+Get status dash dash quickly please.
+
+# Programs whose names are words.
+names
+My python dash a big one dash is asleep.
+I had a brew dash a cold one.
+The docker dash a big man.
+Ask the cat dash A cat.
+Kill dash I mean stop it.
+Make dash I mean build it.
+The tar dash a black mess.
+We use bash dash a shell.
+We use curl dash a tool.
+Find dash R is missing.
+I use git dash a tool for code.
+Claude dash A model.
+Sort dash N works.
+The npm dash a mess.
+Take the SSH dash X option.
+SSH dash T for T one.
+
+# Numbers.
+names
+It is one point two point five times.
+Five point five point five.
+Point one point two point three.
+Clause 4 point 2 point 1 says so.
+The IP is 10 point 0 point 0 point 1.
+At 7 point 3 point 21.
+Two.One of them left.
+I have 3.One was lost.
+They are 7.Two left early.
+
+# Files and kinds of file.
+names	screen	.env .gitignore src/main.rs
+List every dot MD file in docs.
+Remove unused dot CSS files.
+Search all dot TS files.
+Two dot PNG files are missing.
+Send the final dot PDF to her.
+Then read dot MD files.
+
+# Two names with the same letters.
+names	screen	src/user-card.tsx src/usercard.tsx src/UserCard.tsx src/user_card.tsx README.md readme.md
+names	app	kov-api kovapi
+Open source slash user card dot TSX.
+Look at kov API.
+
+# Addresses, and what else is written with a slash or a dot.
+names	app	tidepool marlowe
+names	screen	main.rs
+Go to bbc.co.uk/news now.
+BBC.co.uk/news is slow.
+Mail Jane.Smith@example.com today.
+It is at github.com/Marlowe/tidepool.
+GitHub.com/Marlowe/TidePool is up.
+See www.example.com/About/Us.html there.
+Watch youtu.be/dQw4w9WgXcQ later.
+Ring 07700.900123 now.
+It is 7.15.
+Chapter 3.2.1 says.
+He got 4/5 in the test.
+Meet 3/4 of them.
+A 50/50 split.
+I/O is slow.
+A/B tests.
+TCP/IP is old.
+Mac/PC users.
+He/she said.
+AC/DC played.
+km/h or m/s.
+And/or.
+N/A.
+24/7.
+w/o sugar.
+
+# Options that could be two.
+names
+Git clean dash F D X.
+Git branch dash D old.
+Git checkout dash B new.
+Curl dash O dash L.
+Tar dash C.
+Kill dash 9 it.
+LS dash 1.
+Git log dash P.

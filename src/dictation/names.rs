@@ -59,6 +59,8 @@ pub struct Place {
     /// What the app has by name: machines, and folders as they are shown
     /// ("~/work/app").
     pub app: Vec<String>,
+    /// What is called like a branch: the worktrees sessions are in.
+    pub branches: Vec<String>,
     /// The text on the session's screen and its title.
     pub screen: String,
     /// The session's folder, where it is on this Mac.
@@ -76,20 +78,23 @@ pub fn gather(place: Place) -> Lexicon {
     let may = |folder: &Path| looked_at(folder, home.as_deref());
     let mut known: Vec<Known> = place.own;
     let mut app = Vec::new();
+    let mut branched = Vec::new();
     let folder = place.folder.as_deref().and_then(may);
     if let Some(folder) = &place.folder {
         let shown = dirs::display_path(Path::new(history::project_of(&folder.to_string_lossy())));
         app.extend(of_folder(&shown));
     }
     if let Some(folder) = &folder {
-        app.extend(branches(folder, may));
+        branched.extend(branches(folder, may));
     }
+    branched.extend(place.branches);
     for name in &place.app {
         app.extend(of_folder(name));
     }
     if place.recent {
         for dir in dirs::recent_directories().iter().take(RECENT) {
-            app.extend(of_folder(&dirs::display_path(dir)));
+            let shown = dirs::display_path(dir);
+            app.extend(of_folder(history::project_of(&shown)));
         }
     }
     for root in &place.roots {
@@ -98,6 +103,7 @@ pub fn gather(place: Place) -> Lexicon {
         }
     }
     known.extend(few(app, Source::App, FROM_APP));
+    known.extend(few(branched, Source::Branch, FROM_APP));
     known.extend(few(written_on(&place.screen), Source::Screen, FROM_SCREEN));
     if let Some(folder) = &folder {
         known.extend(few(inside(folder), Source::Screen, FROM_FOLDER));

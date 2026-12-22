@@ -9,23 +9,30 @@
 //! here, in plain code: nothing is asked of a model, and what is changed
 //! and what never is can be read below and is tested.
 //!
-//! **One rule goes before all others: what was said in plain English is
-//! typed as it was heard.** A name that is missed is seen and mended; a
-//! plain word quietly made into something else may be sent. So nothing is
-//! changed for being *like* something. There has to be a reason, and
-//! there are only these:
+//! **One rule goes before all others: what was said is typed as it was
+//! heard.** A name that is missed is seen and mended; a plain word quietly
+//! made into something else may be sent, and another file, option or
+//! number than the one that was said is the worst there is. So nothing is
+//! changed for being *like* something, and nothing where there is doubt.
+//! There has to be a reason, and there are only these:
 //!
 //! - **A sign was said** where a sign is typed: "tilde slash", "dash
 //!   dash", "dot t s", a slash in a path that is known or has a file at
 //!   its end. Each form is in one table, with what it needs beside it and
 //!   what it must leave (`FORMS`, in the tests here).
 //! - **A known name was heard to the letter** ([`Lexicon`]): "kov API"
-//!   for `kov-api`, "K one" for `k1`. A name that is made of ordinary
-//!   words ("landing page", "check in") only where a word beside it says
-//!   that it is one ("the landing page folder").
-//! - **What was heard is no English** and sounds like the name of
-//!   something the app has: "Kav Engine" for `kov-engine`. What English
-//!   is, [`english`] knows.
+//!   for `kov-api`. That is enough only for a name of the app's with a
+//!   word in it that somebody made up. One of ordinary words, of brands
+//!   or of letters ("landing page", "linux server") is what people talk
+//!   about as well: a word beside it has to say that it is a folder, a
+//!   project or a branch ("the landing page folder"), and before a
+//!   machine's ("K one") there has to be "on", "to" or the like.
+//! - **What was heard is no English** and sounds like a word somebody
+//!   made up, in the name of something the app has, all the rest of the
+//!   name being there to the letter: "Kav Engine" for `kov-engine`. What
+//!   English is, [`english`] knows.
+//!
+//! Two names that would both do are neither of them written.
 //!
 //! The recogniser gives several readings of what it heard, best first.
 //! Another than the first is taken only where the first has something in
@@ -33,11 +40,12 @@
 //!
 //! Names come from files, folders and screens, which anyone may have
 //! written: only what could have been said is taken for one
-//! ([`Known::sound`]), and what stands on the screen counts to the letter
-//! only.
+//! ([`Known::sound`]), and what stands on the screen or in the session's
+//! folder counts to the letter only (but for [`Lexicon::misheard_step`]).
 //!
-//! Nothing here keeps, writes or logs anything: a [`Lexicon`] is made for
-//! one dictation and goes with it.
+//! What was changed is told with it ([`Written`]), and the panel marks
+//! it. Nothing here keeps, writes or logs anything: a [`Lexicon`] is made
+//! for one dictation and goes with it.
 
 use std::collections::HashMap;
 
@@ -46,7 +54,7 @@ mod english;
 mod lists;
 mod sounds;
 
-use atoms::{Atom, Kind, atoms, number};
+use atoms::{Atom, Kind, atoms, number, parts};
 use english::listed;
 use lists::*;
 use sounds::{apart, sounds};
@@ -60,23 +68,51 @@ pub(super) fn ending(word: &str) -> bool {
 /// one it thinks likeliest first.
 pub type Stretch = Vec<String>;
 
-/// The most atoms a name has in what is heard of it.
+/// What was heard as it is typed, and where that is not as it was heard:
+/// from and to, in bytes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    pub text: String,
+    pub changed: Vec<(usize, usize)>,
+}
+
+impl Written {
+    /// Its words, each with whether any of it was changed.
+    pub fn words(&self) -> impl Iterator<Item = (&str, bool)> {
+        let start = self.text.as_ptr() as usize;
+        self.text.split_whitespace().map(move |word| {
+            let from = word.as_ptr() as usize - start;
+            let to = from + word.len();
+            let changed = self.changed.iter().any(|(a, b)| *a < to && from < *b);
+            (word, changed)
+        })
+    }
+}
+
+/// The most atoms a name has in what is heard of it. (One of the user's
+/// own list has as many as it has.)
 const LONGEST: usize = 24;
 /// How many readings of a stretch are looked at.
 const READINGS: usize = 6;
 /// The longest a name is that anyone says.
 const LONG: usize = 100;
+/// How far from a word that somebody made up what was heard for it may
+/// be, for each of its sounds: one vowel for another in a word of three.
+const NEAR: f32 = 0.11;
 
 /// Where a name comes from, which is how much is made of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Source {
+    /// A file that is called so everywhere ([`FILES`]).
+    BuiltIn,
     /// Read off a session's screen, or a file or folder in its folder:
     /// known to the letter.
     Screen,
-    /// A file that is called so everywhere ([`FILES`]).
-    BuiltIn,
+    /// A branch. It is mostly named after what is being talked about, and
+    /// is meant only where a branch is spoken of.
+    Branch,
     /// Something the app has by that name: a project, a folder, a
-    /// machine, a branch. Known by its sound as well.
+    /// machine. Known by its sound as well.
     App,
     /// The user's own list, in the settings.
     Own,
@@ -105,13 +141,13 @@ impl Known {
     /// one is. A file may be called anything, and what it is called may
     /// be typed for the user: a space, a sign of the shell's, a character
     /// that cannot be seen or that has no sound here, and it is no name.
-    /// (The user's own words are theirs.)
+    /// (The user's own words are theirs, at any length.)
     pub fn sound(&self) -> bool {
         let text = self.written.as_str();
         let letters = |c: char| c.is_ascii_alphanumeric() || matches!(c, '\u{c0}'..='\u{24f}');
         let fine = |c: char| letters(c) && !matches!(c, '×' | '÷');
         if self.source == Source::Own {
-            return !text.is_empty() && text.len() <= LONG && !text.chars().any(char::is_control);
+            return !text.is_empty() && !text.chars().any(char::is_control);
         }
         (1..=LONG).contains(&text.len())
             && text
@@ -141,14 +177,26 @@ enum Shape {
     Words,
 }
 
+/// A word of a name: as it is written, how it sounds, and whether
+/// somebody made it up.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Part {
+    word: String,
+    sound: String,
+    made_up: bool,
+}
+
 #[derive(Clone, Debug)]
 struct Name {
     written: String,
     source: Source,
     shape: Shape,
-    /// Its words, for finding it by its sound: how each is written, how
-    /// it sounds, and whether it is no English.
-    words: Vec<(String, String, bool)>,
+    words: Vec<Part>,
+    /// Nothing else is said like it: a path with a file at its end, from
+    /// the home folder, or of three steps; or a name with a word in it
+    /// that somebody made up, and that does not begin with what is to be
+    /// done ("add-kov").
+    sure: bool,
 }
 
 /// The names there are for one dictation.
@@ -157,13 +205,16 @@ pub struct Lexicon {
     names: Vec<Name>,
     /// The names by their letters and the signs in them that are said.
     keys: HashMap<String, Vec<usize>>,
-    /// Those that are known by their sound: what the app has, or the user
-    /// lists, and is made of words.
-    heard: Vec<usize>,
-    /// The versions that are about.
-    versions: Vec<[u32; 3]>,
+    /// Those that are known by their sound, by each of their words and
+    /// where in the name it is.
+    by_word: HashMap<String, Vec<(usize, usize)>>,
     /// The options that are known, by their letters.
     flags: HashMap<String, String>,
+    /// The most atoms that are looked at for one name.
+    longest: usize,
+    /// How many names have been looked at for their sound.
+    #[cfg(test)]
+    looked: std::cell::Cell<usize>,
 }
 
 /// A stretch of atoms that is typed otherwise than it was heard.
@@ -196,32 +247,58 @@ fn typed(kind: Kind) -> char {
     }
 }
 
-/// How a word is written in a path, where it is said otherwise.
-fn in_path(word: &str) -> &str {
+/// How a folder is written that is not said so.
+fn folder(word: &str) -> Option<&'static str> {
     let said = SAID.iter().find(|(said, _)| *said == word);
-    said.map_or(word, |(_, written)| written)
+    said.map(|(_, written)| *written)
+}
+
+/// Add the atom at `at` to a key that begins at `from`: its letters, or
+/// the sign that is said.
+fn add(key: &mut String, all: &[Atom], from: usize, at: usize) {
+    let atom = &all[at];
+    match atom.kind {
+        // ("K one" is `k1`.)
+        Kind::Word if at > from && all[at - 1].letter() => match number(all, at) {
+            Some((digits, to)) if to == at + 1 => key.push_str(&digits),
+            _ => key.push_str(&atom.word),
+        },
+        // (No file ends in a name: see `meant`.)
+        Kind::Word if at > from && atom.is("jason") && all[at - 1].kind == Kind::Dot => {
+            key.push_str("json");
+        }
+        Kind::Word | Kind::Letters | Kind::Number => key.push_str(&atom.word),
+        Kind::Hyphen | Kind::Dash => {}
+        kind => key.push(typed(kind)),
+    }
 }
 
 /// The letters of some atoms with the signs that are said between them.
-/// (In a name with signs "source" is `src`.)
 fn key(all: &[Atom]) -> String {
-    let signs = |a: &Atom| matches!(a.kind, Kind::Slash | Kind::Dot | Kind::Tilde);
-    let path = all.iter().any(signs);
     let mut key = String::new();
-    for (at, atom) in all.iter().enumerate() {
-        match atom.kind {
-            Kind::Word if path => key.push_str(in_path(&atom.word)),
-            // ("K one" is `k1`.)
-            Kind::Word if at > 0 && all[at - 1].letter() => match number(all, at) {
-                Some((digits, to)) if to == at + 1 => key.push_str(&digits),
-                _ => key.push_str(&atom.word),
-            },
-            Kind::Word | Kind::Letters | Kind::Number => key.push_str(&atom.word),
-            Kind::Hyphen => {}
-            kind => key.push(typed(kind)),
-        }
+    for at in 0..all.len() {
+        add(&mut key, all, 0, at);
     }
     key
+}
+
+/// The key of a path in which a folder was said that is written
+/// otherwise ("source" for `src`), if one was.
+fn key_with_folders(all: &[Atom]) -> Option<String> {
+    let slash = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Slash);
+    let mut mended = false;
+    let mut key = String::new();
+    for at in 0..all.len() {
+        let step = (at == 0 || slash(at - 1)) && (slash(at + 1) || at > 0 && at + 1 == all.len());
+        match folder(&all[at].word).filter(|_| step) {
+            Some(written) => {
+                key.push_str(written);
+                mended = true;
+            }
+            None => add(&mut key, all, 0, at),
+        }
+    }
+    mended.then_some(key)
 }
 
 impl Lexicon {
@@ -246,20 +323,21 @@ impl Lexicon {
         }
         all.extend(more);
         all.extend(FILES.iter().map(|word| Known::new(word, Source::BuiltIn)));
-        let mut lexicon = Self::default();
+        let mut lexicon = Self {
+            longest: LONGEST,
+            ..Self::default()
+        };
         let mut seen: HashMap<String, usize> = HashMap::new();
         for known in all {
+            let own = known.source == Source::Own;
             let written = known.written.trim_end_matches('/').to_owned();
-            if let Some(version) = version_of(&written) {
-                lexicon.versions.push(version);
-                continue;
-            }
             if let Some(flag) = written.strip_prefix("--") {
                 lexicon.flag_known(flag);
                 continue;
             }
-            let name = Name::new(&written, known.source);
-            if name.words.is_empty() {
+            let parted = parts(&written);
+            let name = Name::new(&written, known.source, &parted);
+            if name.words.is_empty() || !own && nobody_means(&written, &name) {
                 continue;
             }
             let at = *seen.entry(written.clone()).or_insert_with(|| {
@@ -267,13 +345,18 @@ impl Lexicon {
                 lexicon.names.len() - 1
             });
             lexicon.names[at].source = lexicon.names[at].source.max(known.source);
-            let mut keys = vec![key(&atoms(&written))];
+            let mut keys = vec![key(&parted)];
             // (Of `load_config` the sign need not be said.)
             if keys[0].contains('_') {
                 keys.push(keys[0].replace('_', ""));
             }
             // How the user says it, and nobody else would.
-            keys.extend(known.said.iter().map(|said| key(&atoms(said))));
+            let said = known.said.as_deref().map(parts);
+            if own {
+                let long = parted.len().max(said.as_ref().map_or(0, Vec::len));
+                lexicon.longest = lexicon.longest.max(long);
+            }
+            keys.extend(said.iter().map(|said| key(said)));
             for key in keys.into_iter().filter(|key| !key.is_empty()) {
                 let of = lexicon.keys.entry(key).or_default();
                 if !of.contains(&at) {
@@ -284,10 +367,16 @@ impl Lexicon {
         for flag in FLAGS {
             lexicon.flag_known(flag);
         }
-        let known_by_sound = |name: &Name| name.source >= Source::App && name.shape == Shape::Words;
-        lexicon.heard = (0..lexicon.names.len())
-            .filter(|at| known_by_sound(&lexicon.names[*at]))
-            .collect();
+        for (at, name) in lexicon.names.iter().enumerate() {
+            let known = name.source >= Source::App && name.shape == Shape::Words;
+            if !known || !name.words.iter().any(|part| part.made_up) {
+                continue;
+            }
+            for (place, part) in name.words.iter().enumerate() {
+                let of = lexicon.by_word.entry(part.word.clone()).or_default();
+                of.push((at, place));
+            }
+        }
         lexicon
     }
 
@@ -317,80 +406,89 @@ impl Lexicon {
             return None;
         }
         let mut best = None;
-        for to in from + 1..=all.len().min(from + LONGEST) {
+        let mut heard = String::new();
+        let mut folders = false;
+        for to in from + 1..=all.len().min(from + self.longest) {
             let atom = &all[to - 1];
-            if matches!(atom.kind, Kind::Stop | Kind::Comma | Kind::Dash) {
+            let dashes = atom.kind == Kind::Dash && (to == from + 1 || !all[to - 2].said());
+            if dashes || matches!(atom.kind, Kind::Stop | Kind::Comma | Kind::Address) {
                 break;
             }
+            add(&mut heard, all, from, to - 1);
+            folders |= folder(&atom.word).is_some();
             if !atom.said() || said.goes_on(to) {
                 continue;
             }
-            let heard = &all[from..to];
-            let names = self.keys.get(&key(heard)).into_iter().flatten();
-            for name in names.map(|at| &self.names[*at]) {
-                if let Some(strong) = meant(said, (from, to), name) {
-                    best = Some(Found {
-                        to,
-                        written: if said.same_word((from, to), name) {
-                            said.raw(from, to).to_owned()
-                        } else {
-                            name.written.clone()
-                        },
-                        strong,
-                    });
-                }
-            }
+            let names = self.keys.get(&heard).or_else(|| {
+                let key = key_with_folders(&all[from..to]).filter(|_| folders)?;
+                self.keys.get(&key)
+            });
+            let names = names.into_iter().flatten().map(|at| &self.names[*at]);
+            best = one_of(said, (from, to), names).or(best);
         }
         best
+    }
+
+    /// Whether a path is known, as it is written.
+    fn has(&self, path: &str) -> bool {
+        self.keys.contains_key(&key(&parts(path)))
     }
 
     // ---- known by its sound -------------------------------------------------------
 
     /// A name the app has, where what was heard is no English and sounds
     /// like it: "Kav Engine" is `kov-engine`. Every other word of it has
-    /// to be there to the letter.
+    /// to be there to the letter, and nothing after it that it could
+    /// belong with ("Kev API access"), nor anybody before it who could be
+    /// called so. Two that would both do, and it is neither.
     fn like(&self, said: &Said, from: usize) -> Option<Found> {
-        self.heard.iter().find_map(|at| {
-            let name = &self.names[*at];
-            let to = self.sounds_like(said, from, name)?;
-            found(to, name.written.clone())
-        })
+        let all = &said.atoms;
+        let mut names: Vec<usize> = Vec::new();
+        for (place, atom) in all[from..].iter().take(8).enumerate() {
+            let of = self.by_word.get(&atom.word).into_iter().flatten();
+            names.extend(of.filter(|(_, at)| *at == place).map(|(name, _)| *name));
+        }
+        names.sort_unstable();
+        names.dedup();
+        #[cfg(test)]
+        self.looked.set(self.looked.get() + names.len());
+        let mut fits = names.into_iter().filter_map(|at| {
+            let name = &self.names[at];
+            Some((self.sounds_like(said, from, name)?, name))
+        });
+        let (to, name) = fits.next()?;
+        fits.next().is_none().then(|| found(to, &name.written))?
     }
 
     /// Where a name that begins at `from` ends, if it sounds like `name`.
     fn sounds_like(&self, said: &Said, from: usize, name: &Name) -> Option<usize> {
         let (to, plain) = like_name(said, from, name)?;
-        // An English word is what it says, unless the recogniser took it
-        // for a name itself (it gave it a capital in the middle of a
-        // sentence, or at its start) and there is more to say it is one:
-        // the sentence is about folders, or has another name of the same
-        // family in it ("Cove API and Kav Engine"). And nothing it could
-        // belong with comes after it ("Cove API keys to them").
-        if !plain {
-            return Some(to);
-        }
         let all = &said.atoms;
-        let ends = all.get(to).is_none_or(|a| {
-            matches!(a.kind, Kind::Stop | Kind::Comma) || a.little || a.among(AFTER)
-        });
-        let places = all.iter().any(|a| a.among(PLACES));
+        let place = all
+            .get(to)
+            .is_some_and(|a| a.among(PLACES) || a.among(PLACES_TOO));
+        let someone = from > 0 && all[from - 1].among(TO_A_PERSON);
+        if !(said.ends(to) || place) || someone {
+            return None;
+        }
+        // An English word is what it says, unless the recogniser took it
+        // for a name itself (it gave it a capital) and there is more to
+        // say it is one: it is called a folder or a project, or another
+        // name of the same family is beside it ("Cove API and Kav
+        // Engine").
         let family = || {
-            self.heard.iter().map(|at| &self.names[*at]).any(|other| {
-                let same = |word: &(String, String, bool)| word.2 && name.words.contains(word);
-                let letters = |at: usize| {
-                    let words = all.get(at..at + other.words.len());
-                    words.is_some_and(|all| all.iter().zip(&other.words).all(|(a, w)| a.is(&w.0)))
-                };
-                other.written != name.written
-                    && other.words.iter().any(same)
-                    && (0..all.len()).any(|at| {
-                        let like = || like_name(said, at, other).is_some_and(|(_, plain)| !plain);
-                        (at < from || at >= to) && (letters(at) || like())
-                    })
+            name.words.iter().filter(|part| part.made_up).any(|part| {
+                let others = self.by_word.get(&part.word).into_iter().flatten();
+                others.map(|(at, _)| &self.names[*at]).any(|other| {
+                    other.written != name.written
+                        && (0..all.len()).any(|at| {
+                            let like = like_name(said, at, other).is_some_and(|(_, plain)| !plain);
+                            (at < from || at >= to) && (like || to_the_letter(all, at, other))
+                        })
+                })
             })
         };
-        let begins = said.begins(from);
-        (ends && (!begins && places || family())).then_some(to)
+        (!plain || place && !said.begins(from) || family()).then_some(to)
     }
 
     // ---- paths ----------------------------------------------------------------------
@@ -402,42 +500,45 @@ impl Lexicon {
         let mut text = String::new();
         let mut to = at;
         if all.get(at)?.kind == Kind::Dot {
-            // A folder or file whose name begins with a dot.
+            // A folder or file whose name begins with a dot, and there is
+            // one ("slash dot com" is none).
+            let word = &all.get(at + 1).filter(|a| a.said())?.word;
+            if !(DOTTED.contains(&word.as_str()) || self.has(&format!(".{word}"))) {
+                return None;
+            }
             text.push('.');
             to += 1;
         }
         // Several words that are one known name, after a slash; or before
-        // the first one, where one of them is no English ("Update docs
+        // the first one, where somebody made one of them up ("Update docs
         // slash guide" is not about `update-docs`).
         let after = at > 0 && all[at - 1].kind == Kind::Slash;
         let mut known = None;
-        if to == at {
-            for end in (at + 2..=all.len().min(at + 8)).rev() {
-                if !after && !all[at..end].iter().any(|a| a.odd)
-                    || !all[at..end]
-                        .iter()
-                        .all(|a| a.said() || a.kind == Kind::Hyphen)
-                    || said.goes_on(end) && all.get(end).is_none_or(|a| a.kind != Kind::Slash)
-                {
-                    continue;
-                }
-                let names = self.keys.get(&key(&all[at..end])).into_iter().flatten();
-                let name = names.map(|at| &self.names[*at]);
-                let fits = |name: &&Name| match name.shape {
-                    Shape::Path => false,
+        for end in (at + 2..=all.len().min(at + 8)).rev() {
+            let one = |a: &Atom| a.said() || a.kind == Kind::Hyphen;
+            if !after && !all[at..end].iter().any(Atom::made_up)
+                || !all[to..end].iter().all(one)
+                || said.goes_on(end) && all.get(end).is_none_or(|a| a.kind != Kind::Slash)
+            {
+                continue;
+            }
+            let names = self.keys.get(&key(&all[at..end])).into_iter().flatten();
+            let mut fits = names
+                .map(|at| &self.names[*at])
+                .filter(|name| match name.shape {
+                    Shape::Path => name.written.starts_with('.') && !name.written.contains('/'),
                     Shape::Code => after,
                     _ => true,
-                };
-                if let Some(name) = { name }.find(fits) {
-                    known = Some((end, name.written.clone()));
-                    break;
-                }
+                });
+            if let Some(name) = fits.next().filter(|_| fits.next().is_none()) {
+                known = Some((end, name.written.clone()));
+                break;
             }
         }
         let mut odd = false;
         if let Some((end, written)) = known {
-            odd = all[at..end].iter().any(|a| a.odd);
-            text.push_str(&written);
+            odd = all[at..end].iter().any(Atom::made_up);
+            text = written;
             to = end;
         } else {
             all.get(to).filter(|a| a.said() && !a.little)?;
@@ -451,33 +552,53 @@ impl Lexicon {
             if !sign.glued && signed(said, to) {
                 break;
             }
-            let next = all.get(to + 1).filter(|a| a.said());
-            match (sign.kind, next) {
-                (Kind::Under, Some(_)) => {
+            let Some(next) = all.get(to + 1).filter(|a| a.said()) else {
+                break;
+            };
+            match sign.kind {
+                Kind::Under => {
                     text.push('_');
-                    text.push_str(&all[to + 1].word);
+                    text.push_str(&said.word(to + 1, false));
                     to += 2;
                 }
-                (Kind::Hyphen, Some(_)) => {
+                Kind::Hyphen => {
                     text.push('-');
                     text.push_str(&said.word(to + 1, false));
                     to += 2;
                 }
-                (Kind::Dot, Some(next)) => {
-                    let Some((end, ending)) = said.ending(to + 1) else {
-                        // What was written as one is one.
-                        if next.glued && sign.glued {
-                            text.push('.');
-                            text.push_str(&next.word);
-                            to += 2;
-                            continue;
-                        }
+                Kind::Dot => {
+                    // ("a jpeg slash png dot gif"; and "dot env" is a
+                    // file by itself.)
+                    let spoken = !sign.glued;
+                    let stem = &all[to - 1];
+                    let by_itself =
+                        next.among(DOTTED) || stem.kind == Kind::Letters && stem.among(ENDINGS);
+                    // ("yes slash no.Go on": the next sentence.)
+                    let next_one = !spoken
+                        && next.capital
+                        && !said.shouted(to + 1)
+                        && !said.stem_of_json(to + 1);
+                    if spoken && by_itself || next_one {
                         break;
-                    };
-                    text.push('.');
-                    text.push_str(&ending);
-                    file = true;
-                    to = end;
+                    }
+                    if let Some((end, ending)) = said.ending(to + 1) {
+                        text.push('.');
+                        text.push_str(&ending);
+                        file = true;
+                        to = end;
+                    } else if after && next.among(ENDING_WORDS) && said.ends(to + 2) {
+                        // (After a slash, but no sign of a path by itself.)
+                        text.push('.');
+                        text.push_str(&next.word);
+                        to += 2;
+                    } else if next.glued && sign.glued {
+                        // What was written as one is one.
+                        text.push('.');
+                        text.push_str(said.raw(to + 1, to + 2));
+                        to += 2;
+                    } else {
+                        break;
+                    }
                 }
                 _ => break,
             }
@@ -499,17 +620,18 @@ impl Lexicon {
         if from > 0 && (slash(from - 1) || all[from - 1].kind == Kind::Tilde) {
             return None;
         }
-        let (mut out, mut at) = (String::new(), from);
-        let home = all[from].kind == Kind::Tilde && slash(from + 1);
         let until = self.until(said, from);
+        let home = until.is_some() || all[from].kind == Kind::Tilde && slash(from + 1);
+        // ("dot slash scripts slash deploy.sh", "dot dot slash")
+        let dot = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Dot);
+        let dots = 1 + usize::from(dot(from + 1));
+        let begins = !all[from].glued && (from == 0 || !dot(from - 1));
+        let here = begins && dot(from) && slash(from + dots);
         let opened = slash(from);
         let mut steps: Vec<Step> = Vec::new();
-        if home {
-            out.push('~');
-            at += 1;
-        } else if let Some(written) = until {
-            out.push_str(written);
-            at += 2;
+        let mut at = from;
+        if home || here {
+            at += if until.is_some() { 2 } else { dots };
         } else if !opened {
             // ("Run slash opt slash x": what is to be done is no folder.)
             let told = said.begins(from) || all[from - 1].among(&["and", "then", "to", "please"]);
@@ -520,7 +642,6 @@ impl Lexicon {
                 .step(said, from)
                 .or_else(|| self.misheard_step(said, from))?;
             at = step.to;
-            out.push_str(&step.text);
             steps.push(step);
         }
         let before = steps.len();
@@ -529,71 +650,106 @@ impl Lexicon {
                 break;
             };
             at = step.to;
-            out.push('/');
-            out.push_str(&step.text);
             steps.push(step);
         }
-        if let Some(first) = steps.first().filter(|_| home) {
-            let folder = HOME
-                .iter()
-                .find(|name| name.eq_ignore_ascii_case(&first.text));
-            if let Some(folder) = folder {
-                out = out.replacen(first.text.as_str(), folder, 1);
-            }
-        }
         let slashes = steps.len() - before;
-        if slashes == 0 {
+        // (All of it or none: not what a slash or a dash goes on from.)
+        if slashes == 0 || slash(at) || from > 0 && all[from - 1].kind == Kind::Dash {
             return None;
         }
-        if opened {
-            let first = &steps[0].text;
-            let top = TOP.iter().find(|top| top.eq_ignore_ascii_case(first))?;
+        // The folders that have a way of their own to be written.
+        let first = &mut steps[0].text;
+        if home {
+            let folder = HOME.iter().find(|name| name.eq_ignore_ascii_case(first));
+            if let Some(folder) = folder {
+                (*folder).clone_into(first);
+            }
+        } else if opened {
+            let word = match first.to_lowercase().as_str() {
+                "temp" => "tmp".to_owned(),
+                "etcetera" => "etc".to_owned(),
+                word => word.to_owned(),
+            };
+            let top = TOP.iter().find(|top| top.eq_ignore_ascii_case(&word))?;
+            (*top).clone_into(first);
+        }
+        let mut out = match (home, here) {
+            (true, _) => "~".to_owned(),
+            (_, true) => ".".repeat(dots),
+            _ => String::new(),
+        };
+        for (index, step) in steps.iter().enumerate() {
+            if index > 0 || home || here || opened {
+                out.push('/');
+            }
+            let heard = format!("{out}{}", step.text);
+            let mended = folder(&step.text.to_lowercase())
+                .filter(|_| !step.file)
+                .map(|written| format!("{out}{written}"))
+                .filter(|mended| !self.has(&heard) && self.has(mended));
+            out = mended.unwrap_or(heard);
+        }
+        let before = from.checked_sub(1).map(|at| &all[at]);
+        let fits = if here {
+            steps.iter().any(|step| step.file)
+        } else if home {
+            // (Tilda is somebody's name as well: "Ask Tilda slash Jane".)
+            all[from].kind != Kind::Tilde
+                || !all[from].is("tilda")
+                || slashes > 1
+                || self.has(&out)
+                || HOME.iter().any(|name| out[2..] == **name)
+                || before.is_some_and(|a| a.among(&["in", "cd", "into", "under", "open"]))
+        } else if opened {
+            let top = steps[0].text.as_str();
             let told = |a: &Atom| a.among(&["in", "to", "at", "from", "under", "into", "is"]);
-            let alone = TOP_ALONE.contains(top) && from > 0 && told(&all[from - 1]);
             // (Something with a slash after it is no beginning: "yes slash
             // home slash work".)
-            let begins = said.begins(from) || {
-                let before = &all[from - 1];
-                before.kind == Kind::Comma || before.little || before.among(DONE)
-            };
-            if !begins || slashes < 2 && !alone {
-                return None;
-            }
-            out = out.replacen(first.as_str(), top, 1);
-        }
-        if let Some(name) = self.near_path(said, from, at) {
-            out = name;
-        } else if !(home || until.is_some() || opened) && !self.is_path(said, from, &steps, &out) {
+            let begins = before.is_none_or(|a| {
+                let ends = matches!(a.kind, Kind::Stop | Kind::Comma);
+                ends || a.little && !a.is("a") || a.among(DONE)
+            });
+            let sure = TOP_ALONE.contains(&top)
+                || steps.iter().any(|step| step.file)
+                || self.has(&out)
+                || (steps.get(1)).is_some_and(|two| TOP_TWO.contains(&(top, two.text.as_str())));
+            begins && sure && (slashes > 1 || before.is_some_and(told))
+        } else {
+            self.is_path(said, (from, at), &steps, &out)
+        };
+        if !fits {
             return None;
         }
         let (to, line) = said.line(at);
+        let head = until.unwrap_or_default();
         Some(Found {
             to,
-            written: out + &line,
-            strong: home || until.is_some(),
+            written: format!("{head}{out}{line}"),
+            strong: home,
         })
     }
 
-    /// Whether some steps with slashes between them are a path: not what
-    /// "a writer slash director slash producer" is.
-    fn is_path(&self, said: &Said, from: usize, steps: &[Step], out: &str) -> bool {
-        let first = steps[0].text.to_lowercase();
-        let last = from.checked_sub(1).map(|at| &said.atoms[at]);
-        // ("switch to", "a branch called")
-        let last = match last {
-            Some(a) if a.is("to") || a.among(CALLED) => {
-                from.checked_sub(2).map(|at| &said.atoms[at])
-            }
-            last => last,
-        };
-        // A file at its end, or a known name in it that is no English.
+    /// Whether some steps with slashes between them are a path that is
+    /// not known as a whole: not what "a writer slash director slash
+    /// producer" is.
+    fn is_path(&self, said: &Said, (from, to): (usize, usize), steps: &[Step], out: &str) -> bool {
+        let first = out.split('/').next().unwrap_or(out);
+        let before = |back: usize| from.checked_sub(back).map(|at| &said.atoms[at]);
+        // A new branch: "a branch called fix slash scroll".
+        let called = before(1).is_some_and(|a| a.among(CALLED));
+        let branch = before(1 + usize::from(called))
+            .is_some_and(|a| a.is("branch") || !called && a.among(&["checkout", "b"]));
+        // A file at its end, or a known name in it that somebody made up;
+        // a folder whose dot was said; git's own "origin slash main".
         steps.iter().any(|step| step.file || step.odd)
-            // The start of a path that is known, or all of it.
-            || self.keys.contains_key(&key(&atoms(out)))
-            || steps.len() > 2 && FOLDERS.iter().any(|name| said.atoms[from].is(name))
-            || last.is_some_and(|a| a.is("cd"))
-            // A branch, right after what is done with one.
-            || KINDS.contains(&first.as_str()) && last.is_some_and(|a| a.among(TO_BRANCH))
+            || first.starts_with('.')
+            || steps.len() == 2
+                && first == "origin"
+                && TRUNKS.contains(&steps[1].text.as_str())
+                && said.ends(to)
+            || steps.len() > 2 && FOLDERS.contains(&first)
+            || before(1).is_some_and(|a| a.is("cd"))
+            || branch && steps.len() == 2 && KINDS.contains(&first) && said.ends(to)
     }
 
     /// "in tilde slash" is heard as "until the slash", and "tilde slash"
@@ -603,8 +759,8 @@ impl Lexicon {
     fn until(&self, said: &Said, from: usize) -> Option<&'static str> {
         let all = &said.atoms;
         let written = match all[from].word.as_str() {
-            "until" => "in ~",
-            "till" => "~",
+            "until" => "in ",
+            "till" => "",
             _ => return None,
         };
         let between = all.get(from + 1)?.among(&["the", "to", "just"]);
@@ -619,13 +775,17 @@ impl Lexicon {
         (between && known && all[from + 2].kind == Kind::Slash).then_some(written)
     }
 
-    /// The first step of a path, heard as a word that no folder is called
-    /// by ("off slash session.ts"), where all the rest is that of one
-    /// known path to the letter and the word sounds like what it lacks.
+    /// The first step of a path, heard as "off" ("offslash session.ts"
+    /// for `auth/…`): only where the two were run together, or after a
+    /// word that "off" cannot follow, where all the rest is that of one
+    /// known path to the letter, and of no other, and "off" is what its
+    /// first step sounds like.
     fn misheard_step(&self, said: &Said, from: usize) -> Option<Step> {
         let all = &said.atoms;
-        let heard = all[from].among(FOR_A_NAME).then(|| &all[from].word)?;
-        if all.get(from + 1)?.kind != Kind::Slash {
+        let sign = all.get(from + 1).filter(|a| a.kind == Kind::Slash)?;
+        let words = &["in", "at", "into", "from", "fix", "open", "edit", "update"];
+        let place = from > 0 && all[from - 1].among(words);
+        if !all[from].among(&["off", "of"]) || !(sign.glued || place) {
             return None;
         }
         let mut to = from + 2;
@@ -641,13 +801,12 @@ impl Lexicon {
             let (first, _) = name.written.split_once('/').unwrap_or_default();
             name.shape == Shape::Path
                 && !first.is_empty()
-                && key(&atoms(&name.written[first.len()..])) == rest
+                && key(&parts(&name.written[first.len()..])) == rest
         });
         let name = names.next().filter(|_| names.next().is_none())?;
         let first = name.written.split('/').next()?;
-        let (heard, wanted) = (sounds(heard), sounds(first));
-        let far = apart(heard.as_bytes(), wanted.as_bytes(), 2.0);
-        (far <= 0.65 * wanted.len() as f32).then(|| Step {
+        let (heard, wanted) = (sounds(&all[from].word), sounds(first));
+        (apart(heard.as_bytes(), wanted.as_bytes(), 1.0) <= 0.35).then(|| Step {
             to: from + 1,
             text: first.to_owned(),
             odd: false,
@@ -655,40 +814,126 @@ impl Lexicon {
         })
     }
 
-    /// A known path of which one step was heard as something that is no
-    /// word ("docs slash romack.md"), and all the others to the letter.
-    fn near_path(&self, said: &Said, from: usize, to: usize) -> Option<String> {
-        let all = &said.atoms[from..to];
-        let mut odd = all.iter().filter(|a| a.odd && a.kind == Kind::Word);
-        let word = odd.next().filter(|_| odd.next().is_none())?;
-        if word.word.len() < 5 {
+    /// A file by itself: a word, "dot", and an ending.
+    fn file(&self, said: &Said, from: usize) -> Option<Found> {
+        let all = &said.atoms;
+        let first = &all[from];
+        if !first.said() || from > 0 && first.glued && all[from - 1].kind == Kind::Hyphen {
             return None;
         }
-        let parts = |key: &str| -> Vec<String> {
-            key.split_inclusive(['/', '.']).map(str::to_owned).collect()
+        let step = self.step(said, from).filter(|step| step.file)?;
+        // (Only its ending is mended in one that was written as one.)
+        let spoken = |a: &Atom| a.kind == Kind::Dot && !a.glued;
+        let fits = if all[from..step.to].iter().any(spoken) {
+            said.new_file(from, step.to)
+        } else {
+            !said.raw(from, step.to).eq_ignore_ascii_case(&step.text)
         };
-        let heard = parts(&key(all));
-        if self.keys.contains_key(&heard.concat()) {
-            return None;
-        }
-        let near = |name: &&Name| {
-            let wanted = parts(&key(&atoms(&name.written)));
-            let differ: Vec<_> = heard.iter().zip(&wanted).filter(|(a, b)| a != b).collect();
-            wanted.len() == heard.len()
-                && differ.len() == 1
-                && differ[0].0.trim_end_matches(['/', '.']) == word.word
-                && {
-                    let wanted = sounds(differ[0].1.trim_end_matches(['/', '.']));
-                    let heard = sounds(&word.word);
-                    apart(heard.as_bytes(), wanted.as_bytes(), 3.0) <= 0.25 * wanted.len() as f32
-                }
-        };
-        let paths = self.names.iter().filter(|name| name.shape == Shape::Path);
-        paths.clone().find(near).map(|name| name.written.clone())
+        let (to, line) = said.line(step.to);
+        fits.then(|| found(to, step.text + &line))?
     }
 
-    // ---- options and versions -----------------------------------------------------
+    // ---- machines -------------------------------------------------------------------
 
+    /// A machine whose name begins at `from`, a letter and a number:
+    /// where that ends, and the name. (A letter that was heard as the
+    /// word it sounds like is one too: "tea four" for `t4`.)
+    fn machine(&self, said: &Said, from: usize) -> Option<(usize, &Name)> {
+        let atom = said.atoms.get(from)?;
+        let letter = match atom.word.as_str() {
+            "our" | "are" => "r",
+            "tea" | "tee" => "t",
+            "pea" | "pee" => "p",
+            "bee" => "b",
+            "jay" => "j",
+            "kay" => "k",
+            word if atom.kind == Kind::Letters && word.len() <= 2 => word,
+            _ => return None,
+        };
+        let (value, to) = number(&said.atoms, from + 1)?;
+        let names = self.keys.get(&format!("{letter}{value}"))?.iter();
+        let mut names = names.map(|at| &self.names[*at]);
+        let known = |name: &&Name| name.shape == Shape::Numbered && name.source >= Source::App;
+        Some((to, names.find(known)?))
+    }
+
+    /// A machine called by a letter and a number ("K one" for `k1`):
+    /// after "on", "to" or the like, and with nothing after it that could
+    /// be counted ("on R one hundred lines").
+    fn numbered(&self, said: &Said, from: usize) -> Option<Found> {
+        let all = &said.atoms;
+        let (to, name) = self.machine(said, from)?;
+        let before = |back: usize| from.checked_sub(back).map(|at| &all[at]);
+        let ssh = before(1).is_some_and(|a| a.is("ssh")) || before(2).is_some_and(|a| a.is("ssh"));
+        let on = before(1).is_some_and(|a| a.among(TO_MACHINE));
+        let fits = if all[from].kind == Kind::Letters {
+            // ("on K one and T four", "K one, or T four")
+            let comma = |back: usize| before(back).is_some_and(|a| a.kind == Kind::Comma);
+            let and = usize::from(before(1).is_some_and(|a| a.among(&["and", "or"])));
+            let gap = and + usize::from(comma(1 + and));
+            let one_more = gap > 0
+                && (2..=3).any(|long| {
+                    let one = from.checked_sub(gap + long);
+                    let found = one.and_then(|at| self.numbered(said, at));
+                    found.is_some_and(|found| found.to == from - gap)
+                });
+            on || one_more
+        } else {
+            let session = before(2).is_some_and(|a| a.among(&["session", "sessions"]));
+            let another = || {
+                (0..all.len()).any(|at| {
+                    let other = all[at].letter() && (at < from || at >= to);
+                    other && self.machine(said, at).is_some()
+                })
+            };
+            on && (ssh || session || another())
+        };
+        let fits = fits && !said.goes_on(to) && self.uncounted(said, from, to);
+        fits.then(|| found(to, &name.written))?
+    }
+
+    /// Whether the number of a machine's name that ends before `to` is no
+    /// count: it is the end of what is said, or a word comes that can
+    /// begin nothing that is counted.
+    fn uncounted(&self, said: &Said, from: usize, to: usize) -> bool {
+        let all = &said.atoms;
+        let before = |back: usize| from.checked_sub(back).map(|at| &all[at]);
+        let Some(after) = all.get(to) else {
+            return true;
+        };
+        let more = |at: usize| {
+            let counts = |a: &Atom| a.among(&["a", "an", "more", "half", "two", "three"]);
+            number(all, at).is_some() || all.get(at).is_some_and(counts)
+        };
+        match after.kind {
+            Kind::Stop => true,
+            Kind::Comma => !more(to + 1),
+            // ("from K one to T four")
+            _ if after.is("to") => {
+                before(1).is_some_and(|a| a.is("from"))
+                    && self
+                        .machine(said, to + 1)
+                        .is_some_and(|(end, _)| self.uncounted(said, to + 1, end))
+            }
+            // ("the session on K one is slow")
+            _ if after.among(&["is", "was", "has", "needs"]) => {
+                before(1).is_some_and(|a| a.is("on"))
+                    && before(2).is_some_and(|a| a.among(ON_MACHINE))
+            }
+            // ("on M1 and M2" is about what is in a Mac)
+            _ if after.among(&["and", "or"]) => {
+                let one = all.get(to + 1).is_some_and(|a| a.kind == Kind::Letters);
+                let other = one && number(all, to + 2).is_some();
+                !more(to + 1) && (!other || self.machine(said, to + 1).is_some())
+            }
+            _ => after.among(AFTER_MACHINE),
+        }
+    }
+
+    // ---- options and programs -------------------------------------------------------
+
+    /// An option of two dashes: one that is known, after a program or
+    /// what says that it is one ("with", "add"), and all of it.
     fn flag(&self, said: &Said, from: usize) -> Option<Found> {
         let all = &said.atoms;
         let dash = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Dash);
@@ -698,138 +943,80 @@ impl Lexicon {
         // (A breath between the two is no matter.)
         let second = from + 1 + usize::from(all.get(from + 1)?.kind == Kind::Comma);
         if !dash(second) {
-            return option(said, from).or_else(|| self.one_dash(said, from));
-        }
-        // An option is one of a program, or is spoken of as one. ("Take
-        // out the dash dash", "I was tired dash dash exhausted".)
-        let sentence = all[..from].iter().rposition(|a| a.kind == Kind::Stop);
-        let sentence = &all[sentence.map_or(0, |at| at + 1)..from];
-        let told = sentence.is_empty()
-            || (sentence.last()).is_some_and(|a| a.among(TO_OPTION) || a.among(PROGRAM_WORDS))
-            || sentence.iter().any(|a| a.among(PROGRAMS))
-            || sentence
-                .windows(2)
-                .any(|pair| pair[0].kind == Kind::Dash && pair[1].kind == Kind::Dash)
-            || sentence.windows(2).last().is_some_and(git_heard);
-        if !told || sentence.last().is_some_and(|a| a.among(OF_A_THING)) {
             return None;
         }
         let first = second + 1;
-        let word = (all.get(first)).filter(|a| a.said() && !a.among(NO_OPTION))?;
         let mut letters = String::new();
         let mut best = None;
-        for to in first + 1..=all.len().min(first + 6) {
+        for to in first + 1..=all.len().min(first + 9) {
             match all[to - 1].kind {
                 Kind::Hyphen => continue,
+                // ("dash dash dry dash run")
+                Kind::Dash if to > first + 1 && !dash(to - 2) && !dash(to) => continue,
                 _ if !all[to - 1].said() => break,
                 _ => letters.push_str(&all[to - 1].word),
             }
-            if let Some(flag) = self.flags.get(&letters) {
-                best = Some((to, flag.clone()));
+            if let Some(flag) = self.flags.get(&letters).filter(|_| !said.goes_on(to)) {
+                best = Some((to, flag));
             }
         }
-        // "no" is always half of one.
-        let no = || {
-            let next = all.get(first + 1).filter(|a| a.said() && !a.little)?;
-            word.is("no")
-                .then(|| (first + 2, format!("no-{}", next.word)))
-        };
-        let one =
-            || (!word.little && word.kind != Kind::Number).then(|| (first + 1, word.word.clone()));
-        let (to, flag) = best.or_else(no).or_else(one)?;
-        found(to, format!("--{flag}"))
-    }
-
-    /// An option of several words, after a program and with one of its two
-    /// dashes lost ("git log dash one line").
-    fn one_dash(&self, said: &Said, from: usize) -> Option<Found> {
-        let words = said.atoms.get(from + 1..from + 3)?;
-        let flag = (words.iter().all(Atom::said)).then(|| {
-            self.flags
-                .get(&format!("{}{}", words[0].word, words[1].word))
-        })??;
-        (program_before(said, from) && !said.goes_on(from + 3))
-            .then(|| found(from + 3, format!("--{flag}")))?
-    }
-
-    /// Two numbers run together that are a version: "version fifteen one"
-    /// is heard as "version 151". Only right after that word, and only of
-    /// a version that is about, or the next there will be.
-    fn run_together(&self, said: &Said, from: usize) -> Option<Found> {
-        let all = &said.atoms;
-        if from == 0 || !all[from - 1].among(VERSION) {
-            return None;
-        }
-        let atom = &all[from];
-        let (major, minor, to) = if atom.kind == Kind::Number && matches!(atom.word.len(), 3 | 4) {
-            let (major, minor) = atom.word.split_at(2);
-            (major.to_owned(), minor.to_owned(), from + 1)
-        } else {
-            let (major, next) = number(all, from)?;
-            let (minor, to) = number(all, next)?;
-            (major, minor, to)
-        };
-        let whole: u32 = format!("{major}{minor}").parse().ok()?;
-        if minor.starts_with('0') || (1900..2100).contains(&whole) || said.goes_on(to) {
-            return None;
-        }
-        // (Nor what is counted: "release 142 prisoners".)
-        let uncounted = all.get(to).is_none_or(|a| {
-            !a.said() || a.little && !a.is("of") || a.among(&["yet", "today", "tomorrow", "again"])
-        });
-        if !uncounted {
-            return None;
-        }
-        let said = [major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?];
-        let about = self.versions.iter().any(|version| {
-            // (Of 0.14.2 one says "fourteen two".)
-            let [major, minor] = match *version {
-                [0, minor, patch] => [minor, patch],
-                [major, minor, _] => [major, minor],
-            };
-            said == [major, minor] || said == [major, minor + 1] || said == [major + 1, 1]
-        });
-        about.then(|| found(to, format!("{major}.{minor}")))?
-    }
-
-    /// A machine called by a letter and a number, the letter heard as the
-    /// word it sounds like ("our two" for `k2`): only where another
-    /// machine is spoken of in the sentence, or a session on this one.
-    fn numbered(&self, said: &Said, from: usize) -> Option<Found> {
-        let all = &said.atoms;
-        let letter = match all[from].word.as_str() {
-            "our" | "are" => "r",
-            "tea" | "tee" => "t",
-            "pea" | "pee" => "p",
-            "bee" => "b",
-            "jay" => "j",
-            "kay" => "k",
-            _ => return None,
-        };
-        let (value, to) = number(all, from + 1)?;
-        let machine = |key: &str| {
-            let at = self.keys.get(key)?.iter().find(|at| {
-                self.names[**at].shape == Shape::Numbered && self.names[**at].source >= Source::App
-            })?;
-            Some(&self.names[*at])
-        };
-        let name = machine(&format!("{letter}{value}"))?;
-        // Nothing is counted: it is the end of what is said of it.
+        let (to, flag) = best?;
+        // Half of one is another: "dash dash force dash with dash" what?
+        let half =
+            dash(to) && !dash(to + 1) && all.get(to + 1).is_some_and(|a| a.kind == Kind::Word);
+        let sentence = &all[said.sentence(from)..from];
         let ends = all
             .get(to)
-            .is_none_or(|a| matches!(a.kind, Kind::Stop | Kind::Comma) || a.little && !a.is("of"));
-        let before = |back: usize| from.checked_sub(back).map(|at| &all[at]);
-        let on = before(1).is_some_and(|a| a.among(&["on", "to", "from", "into"]));
-        let session = before(2).is_some_and(|a| a.among(&["session", "sessions", "ssh"]));
-        let other = (0..all.len()).any(|at| {
-            (at < from || at >= to)
-                && all[at].letter()
-                && number(all, at + 1).is_some_and(|(value, _)| {
-                    machine(&format!("{}{value}", all[at].word)).is_some()
-                })
-        });
-        let told = before(1).is_some_and(|a| a.is("ssh")) || on && (session || other);
-        (ends && told).then(|| found(to, name.written.clone()))?
+            .is_none_or(|a| matches!(a.kind, Kind::Stop | Kind::Comma));
+        let told = match sentence.last() {
+            None => ends,
+            Some(last) => {
+                last.among(TO_OPTION)
+                    || program_before(said, from).is_some()
+                    || said.file_before(from)
+                    || (sentence.windows(2)).any(|pair| pair.iter().all(|a| a.kind == Kind::Dash))
+            }
+        };
+        let counted = all.get(to).is_some_and(|a| a.is("of"));
+        (told && !half && !counted).then(|| found(to, format!("--{flag}")))?
+    }
+
+    /// The name of a program, before what only a program is told: in small
+    /// letters, and mended where what was heard is no English.
+    fn program(&self, said: &Said, from: usize) -> Option<Found> {
+        let all = &said.atoms;
+        let atom = &all[from];
+        let next = all.get(from + 1)?;
+        let option = |at: usize| option(said, at).is_some() || self.flag(said, at).is_some();
+        match atom.word.as_str() {
+            // ("RunGit commit")
+            "git" if atom.glued && atom.capital && next.among(GIT) => found(from + 1, "git"),
+            "gid" | "geet" if next.among(GIT) => found(from + 1, "git"),
+            // "Run get" is no English, nor is "do a get".
+            "get" if next.among(GIT) => {
+                let after = all.get(from + 2);
+                let ends = after.is_none_or(|a| {
+                    matches!(a.kind, Kind::Stop | Kind::Comma)
+                        || a.among(&["and", "then", "on", "in"])
+                });
+                (option(from + 2) || told_to_run(all, from) && ends)
+                    .then(|| found(from + 1, "git"))?
+            }
+            "grab" | "grip" if option(from + 1) => found(from + 1, "grep"),
+            "npm" | "pnpm" if next.among(NPM) && begins_command(said, from) => {
+                found(from + 1, &atom.word)
+            }
+            "npx" if next.said() && !next.little && begins_command(said, from) => {
+                found(from + 1, "npx")
+            }
+            word if PROGRAMS.contains(&word) || PROGRAM_WORDS.contains(&word) => {
+                let told = (from + 1..from + 4)
+                    .take_while(|at| all.get(*at).is_some_and(|a| a.said() || option(*at)))
+                    .any(option);
+                (atom.capital && told).then(|| found(from + 1, word))?
+            }
+            _ => None,
+        }
     }
 
     // ---- all of it ------------------------------------------------------------------
@@ -837,33 +1024,33 @@ impl Lexicon {
     /// What is to be made of what begins at `from`, if anything is: the
     /// longest there is.
     fn made(&self, said: &Said, from: usize) -> Option<Found> {
+        let known = self.known(said, from).map(|found| {
+            let (to, line) = said.line(found.to);
+            let file = found.written.contains('.') && to > found.to;
+            if file {
+                Found {
+                    to,
+                    written: found.written + &line,
+                    ..found
+                }
+            } else {
+                found
+            }
+        });
         let all = [
             address(said, from),
-            self.known(said, from).map(|found| {
-                let (to, line) = said.line(found.to);
-                let file = found.written.contains('.') && to > found.to;
-                if file {
-                    Found {
-                        to,
-                        written: found.written + &line,
-                        ..found
-                    }
-                } else {
-                    found
-                }
-            }),
+            known,
             self.path(said, from),
             self.file(said, from),
+            self.numbered(said, from),
             identifier(said, from),
             self.flag(said, from),
+            option(said, from),
             version(said, from),
-            self.run_together(said, from),
-            self.numbered(said, from),
             command(said, from),
-            program(self, said, from),
-            read_me(said, from),
+            self.program(said, from),
+            read_me(self, said, from),
             self.like(said, from),
-            capitals(said, from),
         ];
         // (Of two as long the first: a known name before what is only
         // made of the signs.)
@@ -876,22 +1063,25 @@ impl Lexicon {
         best
     }
 
-    /// A file by itself: a word, "dot", and an ending.
-    fn file(&self, said: &Said, from: usize) -> Option<Found> {
-        let first = &said.atoms[from];
-        if !first.said() || from > 0 && first.glued && said.atoms[from - 1].kind == Kind::Hyphen {
-            return None;
-        }
-        let step = self.step(said, from).filter(|step| step.file)?;
-        let (to, line) = said.line(step.to);
-        found(to, step.text + &line)
-    }
-
     /// What was heard written as it is typed, and how many known names
-    /// there are in it.
-    fn read(&self, text: &str) -> (String, usize) {
+    /// there are in it. (`other` is where it is not the first reading.)
+    fn read(&self, text: &str, other: &[(usize, usize)]) -> (Written, usize) {
         let said = Said::new(text);
-        let mut out = String::with_capacity(text.len());
+        let mut out = Written {
+            text: String::with_capacity(text.len()),
+            changed: Vec::new(),
+        };
+        // What stays as it was heard, or as another reading has it.
+        let keep = |out: &mut Written, from: usize, to: usize| {
+            let at = out.text.len();
+            for (a, b) in other {
+                let (a, b) = ((*a).max(from), (*b).min(to));
+                if a < b {
+                    out.changed.push((at + a - from, at + b - from));
+                }
+            }
+            out.text.push_str(&text[from..to]);
+        };
         let (mut copied, mut at, mut strong) = (0, 0, 0);
         while at < said.atoms.len() {
             let Some(found) = self.made(&said, at) else {
@@ -899,44 +1089,57 @@ impl Lexicon {
                 continue;
             };
             strong += usize::from(found.strong);
-            if !said.raw(at, found.to).eq(&found.written) {
-                out.push_str(&text[copied..said.atoms[at].from]);
+            if said.raw(at, found.to) != found.written {
+                keep(&mut out, copied, said.atoms[at].from);
                 // A comma between a program and its option is a breath.
-                if found.written.starts_with("--")
-                    && out.ends_with(", ")
-                    && (out.trim_end_matches(", ").rsplit(' ').take(3))
-                        .any(|word| PROGRAMS.contains(&word))
-                {
-                    out.truncate(out.len() - 2);
-                    out.push(' ');
+                if found.written.starts_with("--") && out.text.ends_with(", ") {
+                    let before = out.text.trim_end_matches(", ").rsplit(' ').take(3);
+                    if { before }.any(|word| PROGRAMS.contains(&word)) {
+                        out.text.truncate(out.text.len() - 2);
+                        out.text.push(' ');
+                    }
                 }
                 // (What was run into the word before it is parted.)
-                if said.atoms[at].glued && out.ends_with(char::is_alphanumeric) {
-                    out.push(' ');
+                if said.atoms[at].glued && out.text.ends_with(char::is_alphanumeric) {
+                    out.text.push(' ');
                 }
-                out.push_str(&found.written);
+                let from = out.text.len();
+                out.text.push_str(&found.written);
+                out.changed.push((from, out.text.len()));
                 copied = said.atoms[found.to - 1].to;
                 if text[copied..].starts_with(char::is_alphanumeric) {
-                    out.push(' ');
+                    out.text.push(' ');
                 }
             }
             at = found.to;
         }
-        out.push_str(&text[copied..]);
+        keep(&mut out, copied, text.len());
         (out, strong)
     }
 
     /// What was heard, as it is typed: the first reading of each stretch,
     /// but where that has something in it that is no English and another
     /// has a known name in its place.
-    pub fn write(&self, stretches: &[Stretch]) -> String {
-        let mut chosen: Vec<usize> = vec![0; stretches.len()];
-        let text = |chosen: &[usize], from: usize, to: usize| {
-            let parts: Vec<&str> = (from..to)
-                .filter_map(|i| stretches[i].get(chosen[i]).map(|s| s.trim()))
-                .filter(|s| !s.is_empty())
-                .collect();
-            parts.join(" ")
+    pub fn write(&self, stretches: &[Stretch]) -> Written {
+        // The reading of each, and what of it is not in the first.
+        let mut chosen: Vec<(usize, (usize, usize))> = vec![(0, (0, 0)); stretches.len()];
+        let text = |chosen: &[(usize, (usize, usize))], from: usize, to: usize| {
+            let (mut text, mut other) = (String::new(), Vec::new());
+            for i in from..to {
+                let reading = stretches[i].get(chosen[i].0).map_or("", |s| s.trim());
+                if reading.is_empty() {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                let (a, b) = chosen[i].1;
+                if a < b {
+                    other.push((text.len() + a, text.len() + b));
+                }
+                text.push_str(reading);
+            }
+            (text, other)
         };
         for at in 0..stretches.len() {
             let Some(first) = stretches[at].first().filter(|_| stretches[at].len() > 1) else {
@@ -946,35 +1149,55 @@ impl Lexicon {
                 let atoms = stretches.get(i).and_then(|s| s.first()).map(|s| atoms(s));
                 atoms.is_some_and(|a| a.first().is_some_and(|a| a.kind == Kind::Slash))
             };
+            // (Most are plain English, and nothing stands in for that but
+            // "tilde", as whatever it was heard.)
+            let odd = atoms(first).iter().any(no_word);
             let before_slash = slash(at + 1);
             let mut had = None;
             for (option, reading) in stretches[at].iter().enumerate().take(READINGS).skip(1) {
-                if !stands_in(first, reading, before_slash) {
+                if !odd
+                    && !["til", "Til", "~"]
+                        .iter()
+                        .any(|sign| reading.contains(sign))
+                {
                     continue;
                 }
+                let Some(other) = stands_in(first.trim(), reading.trim(), before_slash) else {
+                    continue;
+                };
                 let (from, to) = (at.saturating_sub(3), stretches.len().min(at + 4));
-                let had = *had.get_or_insert_with(|| self.read(&text(&chosen, from, to)).1);
-                chosen[at] = option;
-                if self.read(&text(&chosen, from, to)).1 > had {
+                let names = |chosen: &[_]| self.read(&text(chosen, from, to).0, &[]).1;
+                let had = *had.get_or_insert_with(|| names(&chosen));
+                chosen[at] = (option, other);
+                if names(&chosen) > had {
                     break;
                 }
-                chosen[at] = 0;
+                chosen[at] = (0, (0, 0));
             }
         }
-        self.read(&text(&chosen, 0, stretches.len())).0
+        let (text, other) = text(&chosen, 0, stretches.len());
+        self.read(&text, &other).0
     }
 }
 
-/// Whether another reading may stand in for the first: all it has
-/// otherwise is where the first has something that is no English, or is
-/// what "tilde" is heard as. (`slash` is whether one comes after it.)
-fn stands_in(first: &str, other: &str, slash: bool) -> bool {
+/// Whether something that was heard is no English. (Two words run into
+/// one that nobody writes so are none either: "movedoc".)
+fn no_word(atom: &Atom) -> bool {
+    atom.odd || atom.kind == Kind::Word && !listed(&atom.word)
+}
+
+/// Where another reading may stand in for the first, and what of it is
+/// other than that (in bytes): all it has otherwise is where the first
+/// has something that is no English, or is what "tilde" is heard as.
+/// (`slash` is whether one comes after it.)
+fn stands_in(first: &str, other: &str, slash: bool) -> Option<(usize, usize)> {
     let words = |text: &str| -> Vec<Atom> {
         let heard = |a: &Atom| !matches!(a.kind, Kind::Stop | Kind::Comma);
         atoms(text).into_iter().filter(heard).collect()
     };
     let (first, other) = (words(first), words(other));
-    let same = |a: &Atom, b: &Atom| a.kind == b.kind && a.word == b.word;
+    // (A sign is the same whether it was written or its name was.)
+    let same = |a: &Atom, b: &Atom| a.kind == b.kind && (a.word == b.word || !a.said());
     let head = first
         .iter()
         .zip(&other)
@@ -994,23 +1217,30 @@ fn stands_in(first: &str, other: &str, slash: bool) -> bool {
                 .get(first.len() - tail)
                 .is_some_and(|a| a.kind == Kind::Slash))
         && was.iter().all(|a| a.little || a.is("till"));
-    // (Two words run into one that nobody writes so are no English either:
-    // "movedoc".)
-    let none = |a: &Atom| a.odd || a.kind == Kind::Word && !listed(&a.word);
-    !was.is_empty() && !is.is_empty() && (tilde || was.iter().all(none))
+    let fits = !was.is_empty() && (tilde || was.iter().all(no_word));
+    fits.then(|| Some((is.first()?.from, is.last()?.to)))?
+}
+
+/// What nobody says as a name, although it could be said: a number, a
+/// letter or two with dots between them ("a.m", "v1.2"), the address of
+/// a site; or a letter and a number that were read somewhere ("Q1").
+fn nobody_means(written: &str, name: &Name) -> bool {
+    let word = |part: &Part| part.word.len() > 1 && part.word.contains(char::is_alphabetic);
+    let numbered = name.shape == Shape::Numbered;
+    !written.contains(char::is_alphabetic)
+        || name.shape == Shape::Path && !name.words.iter().any(word)
+        || numbered && name.source < Source::App
+        || atoms(written).iter().any(|a| a.kind == Kind::Address)
 }
 
 impl Name {
-    fn new(written: &str, source: Source) -> Self {
-        let all = atoms(written);
-        let words: Vec<_> = (all.iter())
+    fn new(written: &str, source: Source, all: &[Atom]) -> Self {
+        let words: Vec<Part> = (all.iter())
             .filter(|a| a.said())
-            .map(|a| {
-                (
-                    a.word.clone(),
-                    sounds(&a.word),
-                    a.odd && a.kind == Kind::Word,
-                )
+            .map(|a| Part {
+                word: a.word.clone(),
+                sound: sounds(&a.word),
+                made_up: a.made_up(),
             })
             .collect();
         let has = |kinds: &[Kind]| all.iter().any(|a| kinds.contains(&a.kind));
@@ -1029,54 +1259,141 @@ impl Name {
         } else {
             Shape::Words
         };
+        let made_up = words.iter().any(|part| part.made_up);
+        let first = words.first().map_or("", |part| part.word.as_str());
+        let sure = match shape {
+            Shape::Path => {
+                made_up
+                    || written.starts_with('/')
+                    || written.contains(['.', '~'])
+                    || written.matches('/').count() > 1
+                    || FOLDERS.contains(&first)
+            }
+            _ => made_up && !DOING.contains(&first) && !DONE.contains(&first),
+        };
         Self {
             written: written.to_owned(),
             source,
             shape,
             words,
+            sure,
         }
     }
+}
+
+/// The one of some names with the same letters that is meant by what was
+/// heard: the user's own list before what they have, and that before what
+/// is built in. Where two would do as well ("user-card" and "usercard")
+/// it is none, but for one that was heard as it is written.
+fn one_of<'a>(
+    said: &Said,
+    (from, to): (usize, usize),
+    names: impl Iterator<Item = &'a Name>,
+) -> Option<Found> {
+    let rank = |name: &Name| match name.source {
+        Source::Own => 2,
+        Source::BuiltIn => 0,
+        _ => 1,
+    };
+    let mut fits: Vec<(&Name, bool)> = names
+        .filter_map(|name| Some((name, meant(said, (from, to), name)?)))
+        .collect();
+    let best = fits.iter().map(|(name, _)| rank(name)).max()?;
+    fits.retain(|(name, _)| rank(name) == best);
+    let raw = said.raw(from, to);
+    let (name, strong) = match fits[..] {
+        [one] => one,
+        _ => *fits.iter().find(|(name, _)| name.written == raw)?,
+    };
+    Some(Found {
+        to,
+        written: if said.same_word((from, to), name) {
+            raw.to_owned()
+        } else {
+            name.written.clone()
+        },
+        strong,
+    })
 }
 
 /// Whether a name that was heard to the letter is meant, and is one that
 /// another reading may be taken for. Here is the whole of when a name is
-/// written for what was heard.
+/// written for what was heard (but for the machines, see
+/// [`Lexicon::numbered`]).
 fn meant(said: &Said, (from, to): (usize, usize), name: &Name) -> Option<bool> {
     let heard = &said.atoms[from..to];
     let one = heard.iter().filter(|a| a.said()).count() == 1;
-    // The user listed it to have it written so.
-    if name.source == Source::Own {
+    // Its hyphens were said ("user dash card"): all of them, and nothing
+    // else was.
+    if heard.iter().any(|a| a.kind == Kind::Dash) {
+        let dash = |a: Option<&Atom>| a.is_some_and(|a| a.kind == Kind::Dash);
+        let whole = !dash(said.before(from, 1)) && !dash(said.atoms.get(to));
+        let same = hyphened(heard) == name.written.to_lowercase();
+        return (whole && same && !heard.iter().any(|a| a.little)).then_some(true);
+    }
+    // The user listed it to have it written so. (But "in R one line".)
+    if name.source == Source::Own && (name.shape != Shape::Numbered || heard[to - from - 1].glued) {
         return Some(false);
     }
     match name.shape {
-        // Its signs were said.
-        Shape::Path => Some(true),
-        // (Not "a one" or "i 2", nor "Server 2003 R2" or "vitamin K 2".)
-        Shape::Numbered => {
-            let before = from.checked_sub(1).map(|at| &said.atoms[at]);
-            let machine = |a: &Atom| a.among(MACHINES);
-            let after = said.atoms.get(to).is_some_and(machine);
-            let fits = said.begins(from)
-                || before.is_some_and(|a| {
-                    a.kind == Kind::Comma
-                        || machine(a)
-                        || if a.among(OF_A_THING) { after } else { a.little }
-                });
-            (fits && !heard[0].little).then_some(true)
+        Shape::Numbered => None,
+        // Its signs were said. ("Make the red dot go away" is about a dot,
+        // and so is "the red dot Jason drew".)
+        Shape::Path => {
+            let last = &heard[heard.len() - 1];
+            let red = !last.glued && (last.is("go") || last.is("jason") && !said.ends(to));
+            let sure = name.sure && name.source != Source::Branch;
+            (!red && (sure || said.placed(from, to) || said.path_here(from))).then_some(true)
         }
-        Shape::Code if heard.iter().any(|a| a.kind == Kind::Under) => Some(true),
-        Shape::Code => (!one && said.told(from, to, CODE_BEFORE, CODE_AFTER)).then_some(false),
+        // (`MAX_RETRIES` is another than `max_retries`.)
+        Shape::Code if heard.iter().any(|a| a.kind == Kind::Under) => {
+            let mut words = (from..to).filter(|at| said.atoms[*at].said());
+            let shouted = words.all(|at| said.shouted(at));
+            (!shouted || !name.written.contains(char::is_lowercase)).then_some(true)
+        }
+        Shape::Code => (!one && said.code(from, to)).then_some(false),
         // One word is that word already.
         Shape::Words if one => None,
-        // (What was only read somewhere may be named after what is spoken
-        // of: "the Kyiv office".)
-        Shape::Words if name.source >= Source::App && heard.iter().any(|a| a.odd) => Some(true),
-        Shape::Words => said.told(from, to, BEFORE, AFTER).then_some(false),
+        Shape::Words
+            if name.sure && name.source == Source::App && heard.iter().any(Atom::made_up) =>
+        {
+            Some(true)
+        }
+        Shape::Words => {
+            let branch = name.source == Source::Branch && said.merged(from, to);
+            (branch || said.placed(from, to)).then_some(false)
+        }
     }
 }
 
+/// Some atoms as a name has them, with a hyphen where there is no sign.
+fn hyphened(all: &[Atom]) -> String {
+    let mut out = String::new();
+    for (at, atom) in all.iter().enumerate() {
+        if atom.said() {
+            if at > 0 && all[at - 1].said() {
+                out.push('-');
+            }
+            out.push_str(&atom.word);
+        } else {
+            out.push(typed(atom.kind));
+        }
+    }
+    out
+}
+
+/// Whether the words of a name were heard to the letter from `from` on.
+fn to_the_letter(all: &[Atom], from: usize, name: &Name) -> bool {
+    let words = all.get(from..from + name.words.len());
+    words.is_some_and(|all| {
+        all.iter()
+            .zip(&name.words)
+            .all(|(a, part)| a.is(&part.word))
+    })
+}
+
 /// Where what was heard from `from` on ends if it sounds like `name`, and
-/// whether an English word was heard for one that is none.
+/// whether an English word was heard for one that somebody made up.
 fn like_name(said: &Said, from: usize, name: &Name) -> Option<(usize, bool)> {
     let all = &said.atoms;
     let to = from + name.words.len();
@@ -1084,53 +1401,41 @@ fn like_name(said: &Said, from: usize, name: &Name) -> Option<(usize, bool)> {
     if said.goes_on(to) || heard[0].glued && from > 0 {
         return None;
     }
-    let (mut off, mut long, mut equal, mut plain, mut odd) = (0.0, 0, 0, false, false);
-    for (at, (atom, (word, sound, name_odd))) in heard.iter().zip(&name.words).enumerate() {
+    let (mut equal, mut plain) = (0, false);
+    for (at, (atom, part)) in heard.iter().zip(&name.words).enumerate() {
         if !atom.said() || at > 0 && atom.glued {
             return None;
         }
-        long += sound.len();
-        if atom.word == *word {
+        if atom.is(&part.word) {
             equal += 1;
             continue;
         }
         // (A word with an apostrophe is a whole one.)
-        if atom.kind != Kind::Word || atom.word.contains(['\'', '’']) {
+        if atom.kind != Kind::Word || atom.word.contains(['\'', '’']) || !part.made_up {
             return None;
         }
         if !atom.odd {
-            if !atom.capital || !name_odd {
+            if !atom.capital {
                 return None;
             }
             plain = true;
         }
-        odd = true;
-        let heard = sounds(&atom.word);
-        let far = apart(heard.as_bytes(), sound.as_bytes(), 3.0);
-        // (What was heard for an English word would have been that word:
-        // it is one of several, and a long one, or it is not it.)
-        if !name_odd && (name.words.len() == 1 || word.len() < 5 || atom.word.len() < 5) {
+        let far = apart(sounds(&atom.word).as_bytes(), part.sound.as_bytes(), 3.0);
+        if far > NEAR * part.sound.len() as f32 {
             return None;
         }
-        let most = if *name_odd { 0.34 } else { 0.25 };
-        if far > most * sound.len() as f32 {
-            return None;
-        }
-        off += far;
     }
-    let near = if name.words.len() == 1 {
-        long >= 6 && !plain && off <= 0.1 * long as f32
-    } else {
-        equal > 0 && off <= 0.15 * long as f32
-    };
-    (odd && near).then_some((to, plain))
+    // (One word of it, and no more. A name of a single word has nothing
+    // beside it to say that it is the name.)
+    (equal > 0 && equal + 1 == name.words.len()).then_some((to, plain))
 }
 
 /// One step of a path.
 struct Step {
     to: usize,
     text: String,
-    /// It is a known name of several words, and not all of them English.
+    /// It is a known name of several words, and somebody made one of them
+    /// up.
     odd: bool,
     /// It has a file's ending.
     file: bool,
@@ -1155,6 +1460,16 @@ impl<'a> Said<'a> {
         &self.text[self.atoms[from].from..self.atoms[to - 1].to]
     }
 
+    /// Whether an atom was written with nothing but capitals.
+    fn shouted(&self, at: usize) -> bool {
+        !self.raw(at, at + 1).contains(char::is_lowercase)
+    }
+
+    /// The atom so many before another.
+    fn before(&self, at: usize, back: usize) -> Option<&Atom> {
+        at.checked_sub(back).map(|at| &self.atoms[at])
+    }
+
     /// Whether what was heard is a name already, but for its capitals:
     /// they alone are no reason to change a word. (But in a path and in a
     /// machine's name, which have their own; and where the user has listed
@@ -1170,9 +1485,22 @@ impl<'a> Said<'a> {
             && !matches!(name.shape, Shape::Path | Shape::Numbered)
     }
 
-    /// Whether a sentence begins with an atom.
+    /// Whether a sentence begins with an atom; and where the one it is in
+    /// does.
     fn begins(&self, at: usize) -> bool {
         at == 0 || self.atoms[at - 1].kind == Kind::Stop
+    }
+
+    fn sentence(&self, at: usize) -> usize {
+        let stop = self.atoms[..at].iter().rposition(|a| a.kind == Kind::Stop);
+        stop.map_or(0, |at| at + 1)
+    }
+
+    /// Whether what ends before `to` is the end of something: nothing
+    /// comes after it that it could belong with.
+    fn ends(&self, to: usize) -> bool {
+        let after = self.atoms.get(to);
+        after.is_none_or(|a| matches!(a.kind, Kind::Stop | Kind::Comma) || a.little)
     }
 
     /// Whether what ends before `to` goes on there with no space between:
@@ -1182,7 +1510,7 @@ impl<'a> Said<'a> {
             return false;
         };
         match next.kind {
-            Kind::Stop | Kind::Comma => false,
+            Kind::Stop | Kind::Comma | Kind::Address => false,
             Kind::Word | Kind::Letters | Kind::Number => next.glued,
             // (A slash or a dot, and what is after it.)
             Kind::Slash | Kind::Under | Kind::Dot => self
@@ -1197,14 +1525,12 @@ impl<'a> Said<'a> {
     /// the start of a sentence, and letters, which are small in one.
     fn word(&self, at: usize, begins: bool) -> String {
         let atom = &self.atoms[at];
-        let raw = &self.text[atom.from..atom.to];
-        let word = in_path(&atom.word);
         // (What is written as one with something is written so already.)
         let whole = atom.glued || self.atoms.get(at + 1).is_some_and(|a| a.glued);
-        if begins || atom.kind == Kind::Letters || word != atom.word || !whole {
-            word.to_owned()
+        if begins && !self.shouted(at) || atom.kind == Kind::Letters && !whole {
+            atom.word.clone()
         } else {
-            raw.to_owned()
+            self.raw(at, at + 1).to_owned()
         }
     }
 
@@ -1228,22 +1554,22 @@ impl<'a> Said<'a> {
             }
         }
         // (Those that are words too, and what is misheard, only where the
-        // recogniser wrote it as an ending itself.)
+        // recogniser wrote it as an ending itself, or what is before it is
+        // what such a file is called.)
         best.or_else(|| {
             let heard = HEARD_ENDINGS.iter().find(|(heard, _)| first.is(heard));
             let written = heard.map(|(_, written)| (*written).to_owned());
-            let json = first.is("jason").then(|| "json".to_owned());
+            let json = (first.is("jason") && self.stem_of_json(at)).then(|| "json".to_owned());
             let own = first.among(ENDING_WORDS).then(|| first.word.clone());
             let own = own.filter(|_| first.glued && !self.goes_on_word(at + 1));
-            let json = json.filter(|_| first.glued || self.stem_of_json(at));
             written.or(json).or(own).map(|written| (at + 1, written))
         })
     }
 
     /// Whether what is before "dot Jason" is what such a file is called.
     fn stem_of_json(&self, at: usize) -> bool {
-        at.checked_sub(2).is_some_and(|at| {
-            self.atoms[at].among(&[
+        self.before(at, 2).is_some_and(|a| {
+            a.among(&[
                 "package", "packages", "config", "tsconfig", "settings", "data",
             ])
         })
@@ -1251,6 +1577,34 @@ impl<'a> Said<'a> {
 
     fn goes_on_word(&self, to: usize) -> bool {
         self.atoms.get(to).is_some_and(|a| a.said() && a.glued)
+    }
+
+    /// Whether a file that nobody knows, and whose dot was said, may be
+    /// one: it comes after what is done with a file ("open parser dot P
+    /// Y"), or after another; and it is not a kind of file ("the old dot
+    /// PNG files", "every dot R S file") or what is done with one
+    /// ("export dot C S V").
+    fn new_file(&self, from: usize, to: usize) -> bool {
+        let first = &self.atoms[from];
+        let stem = first.kind != Kind::Number
+            && number(&self.atoms, from).is_none()
+            && !first.among(NO_STEM)
+            && !first.among(DONE)
+            && !first.among(DOING)
+            && !first.word.ends_with("ing")
+            && !first.word.ends_with("ed");
+        let kind = (self.atoms.get(to)).is_some_and(|a| a.among(KINDS_OF_FILE));
+        let after = self.before(from, 1).is_some_and(|a| {
+            let list = a.kind == Kind::Comma || a.among(&["and", "or", "to", "than", "with"]);
+            a.among(DONE) || a.among(BEFORE_FILE) || list && self.file_before(from - 1)
+        });
+        stem && !kind && after
+    }
+
+    /// Whether a file has just been named.
+    fn file_before(&self, at: usize) -> bool {
+        self.before(at, 1).is_some_and(|a| a.among(ENDINGS))
+            && self.before(at, 2).is_some_and(|a| a.kind == Kind::Dot)
     }
 
     /// The line in a file that is said after it: "colon forty two".
@@ -1262,67 +1616,143 @@ impl<'a> Said<'a> {
         }
     }
 
-    /// Whether the words beside some atoms say that they are a name.
-    fn told(&self, from: usize, to: usize, before: &[&str], after: &[&str]) -> bool {
-        let at = |back: usize| from.checked_sub(back).map(|at| &self.atoms[at]);
-        // ("delete the branch": something is done with it by its name; "the
-        // branch check in desk" is a bank's.)
-        let done = |a: &Atom| !before.contains(&"branch") || a.among(TO_BRANCH);
-        let done = at(2).is_some_and(|a| done(a) || a.is("the") && at(3).is_some_and(done));
-        at(1).is_some_and(|a| {
-            a.among(before) && (done || !a.among(BEFORE))
-                || a.among(CALLED) && at(2).is_some_and(|a| a.among(after) || a.among(before))
-        }) || self.atoms.get(to).is_some_and(|a| a.among(after))
+    /// Whether the words beside some atoms say that they are the name of
+    /// a folder, a project or a branch.
+    fn placed(&self, from: usize, to: usize) -> bool {
+        let before = |back: usize| self.before(from, back);
+        let is = |back: usize, words: &[&str]| before(back).is_some_and(|a| a.among(words));
+        // "delete the …", "switch to the …"
+        let done =
+            |back: usize| is(back, TO_PLACE) || is(back, &["to"]) && is(back + 1, &["switch"]);
+        let by_name = |back: usize| done(back) || is(back, &["the"]) && done(back + 1);
+        let after = |words: &[&str]| self.atoms.get(to).is_some_and(|a| a.among(words));
+        let place = |back: usize| is(back, PLACES) || is(back, PLACES_TOO);
+        // "the landing page folder", not "a home office folder"
+        after(PLACES) && (is(1, &["the", "in", "into", "from", "to", "of"]) || by_name(1) || is(1, DONE))
+            || after(PLACES_TOO) && by_name(1)
+            // "delete the branch landing page", not what "wants gone"
+            || self.ends(to) && place(1) && by_name(2)
+            // "the folder called landing page"
+            || self.ends(to) && is(1, CALLED) && (is(2, PLACES) || is(2, &["branch"]))
+    }
+
+    /// Whether a path whose slashes were said, and that is all English,
+    /// is one by what is before it: "open docs slash guide", "merge fix
+    /// slash login".
+    fn path_here(&self, from: usize) -> bool {
+        let is =
+            |back: usize, words: &[&str]| self.before(from, back).is_some_and(|a| a.among(words));
+        is(1, TO_BRANCH)
+            || is(1, &["cd", "ls", "open"])
+            || is(1, &["to"]) && is(2, &["switch"])
+            || is(1, &["in"]) && is(2, &["look"])
+            || is(1, &["out"]) && is(2, &["check"])
+    }
+
+    /// Whether a branch is merged by its name, with none of its signs
+    /// said: "merge dark mode into main", and not "merge dark mode and
+    /// light mode".
+    fn merged(&self, from: usize, to: usize) -> bool {
+        let is =
+            |back: usize, words: &[&str]| self.before(from, back).is_some_and(|a| a.among(words));
+        let git = is(1, TO_MERGE) || is(1, &["checkout"]) && is(2, &["git"]);
+        let into = |a: &Atom| {
+            let trunk = self.atoms.get(to + 1).is_some_and(|a| a.among(TRUNKS));
+            a.among(&["into", "onto", "in", "to"]) && trunk
+        };
+        let ends = |a: &Atom| a.kind == Kind::Stop || into(a);
+        git && self.atoms.get(to).is_none_or(ends)
+    }
+
+    /// Whether the words beside some atoms say that they are a name in a
+    /// program: "the function use session".
+    fn code(&self, from: usize, to: usize) -> bool {
+        let before = self.before(from, 1).is_some_and(|a| a.among(CODE_BEFORE));
+        before && self.ends(to) || self.atoms.get(to).is_some_and(|a| a.among(CODE_AFTER))
     }
 }
 
-/// A single dash and letters, after a program.
-fn option(said: &Said, from: usize) -> Option<Found> {
+/// Whether "get" at `at` is told to run: "run get status", "do a get
+/// pull".
+fn told_to_run(all: &[Atom], at: usize) -> bool {
+    let is = |back: usize, word: &str| at.checked_sub(back).is_some_and(|at| all[at].is(word));
+    is(1, "run") || is(1, "a") && is(2, "do")
+}
+
+/// Whether a command begins at `at`.
+fn begins_command(said: &Said, at: usize) -> bool {
+    said.begins(at)
+        || said.before(at, 1).is_some_and(|a| {
+            a.kind == Kind::Comma || a.among(TO_RUN) || a.is("a") && told_to_run(&said.atoms, at)
+        })
+}
+
+/// The program that is told something at `at`: it is named before that in
+/// the sentence. (One whose name is a word too, "docker" or "find", only
+/// where a command begins with it; and git also as it is misheard.)
+fn program_before(said: &Said, at: usize) -> Option<usize> {
     let all = &said.atoms;
-    let first = all.get(from + 1)?;
-    let mut letters = String::new();
-    let mut to = from + 1;
-    let capitals = said.raw(from + 1, from + 2).chars().all(char::is_uppercase);
-    if (first.kind == Kind::Letters || capitals) && first.word.len() <= 3 && !first.is("i") {
-        letters.push_str(&first.word);
-        to += 1;
-        // ("dash r f")
-        while first.letter() && all.get(to).is_some_and(|a| a.letter() && !a.is("i")) {
-            letters.push_str(&all[to].word);
-            to += 1;
-        }
-    }
-    // (An option by itself, and a word: "dash a lot".)
-    let article = letters == "a" && all.get(to).is_some_and(|a| a.said());
-    if letters.is_empty() || article || said.goes_on(to) {
+    (said.sentence(at)..at).rev().find(|i| {
+        let atom = &all[*i];
+        let git = all[i + 1].among(GIT);
+        atom.among(PROGRAMS)
+            || atom.among(PROGRAM_WORDS) && begins_command(said, *i)
+            || git && atom.among(&["gid", "geet"])
+            || git && atom.is("get") && (i + 2 == at || told_to_run(all, *i))
+    })
+}
+
+/// A dash at `at` and the letters said after it: where they end, and
+/// what they are.
+fn letters(said: &Said, at: usize) -> Option<(usize, String)> {
+    let all = &said.atoms;
+    if all.get(at)?.kind != Kind::Dash {
         return None;
     }
-    program_before(said, from).then(|| found(to, format!("-{letters}")))?
+    let first = all.get(at + 1)?;
+    if first.kind != Kind::Letters && !(first.kind == Kind::Word && said.shouted(at + 1)) {
+        return None;
+    }
+    let mut letters = first.word.clone();
+    let mut to = at + 2;
+    // ("dash R F"; but "dash M a word")
+    while first.letter() && all.get(to).is_some_and(|a| a.letter() && !a.glued) && said.shouted(to)
+    {
+        letters.push_str(&all[to].word);
+        to += 1;
+    }
+    (!said.goes_on(to)).then_some((to, letters))
 }
 
-/// Whether two words are git, misheard, and one of its commands. (With an
-/// option after them they are: see where this is asked.)
-fn git_heard(pair: &[Atom]) -> bool {
-    pair[0].among(&["get", "gid", "geet", "good"]) && pair[1].among(GIT)
-}
-
-/// Whether a program is named shortly before a dash, so that what comes
-/// after it is an option. (One that is an ordinary word, "tail" or
-/// "sort", right before it, and where a command begins.)
-fn program_before(said: &Said, from: usize) -> bool {
+/// A single dash and letters, after a program that has that option; and
+/// where there are several in a row, all of them.
+fn option(said: &Said, from: usize) -> Option<Found> {
     let all = &said.atoms;
-    let near = &all[from.saturating_sub(4)..from];
-    let parted = near.iter().rposition(|a| a.kind == Kind::Stop);
-    let near = &near[parted.map_or(0, |at| at + 1)..];
-    let begins = from < 2 || {
-        let before = &all[from - 2];
-        before.kind == Kind::Stop || before.among(&["run", "use", "and", "then", "do"])
+    let (to, heard) = letters(said, from)?;
+    let program = program_before(said, from).filter(|at| from - at <= 5)?;
+    let name = match all[program].word.as_str() {
+        "get" | "gid" | "geet" => "git",
+        "grab" | "grip" => "grep",
+        word => word,
     };
-    near.iter().any(|a| a.among(PROGRAMS))
-        || near.windows(2).any(git_heard)
-        || near
-            .last()
-            .is_some_and(|a| a.among(PROGRAM_WORDS) && begins || a.among(&["grab", "grip"]))
+    let told: Vec<&Atom> = (all[program + 1..].iter())
+        .take_while(|a| a.said() || a.kind == Kind::Hyphen)
+        .collect();
+    let known = |letters: &str| {
+        let of = OPTIONS.iter().filter(|(program, to, _)| {
+            *program == name && (to.is_empty() || told.iter().any(|a| a.is(to)))
+        });
+        let mut options = of.flat_map(|(_, _, options)| options.iter());
+        options.find(|option| option.eq_ignore_ascii_case(letters))
+    };
+    let mut at = program + 1 + told.len();
+    let mut all_known = true;
+    while let Some((end, letters)) = letters(said, at) {
+        all_known &= known(&letters).is_some();
+        at = end;
+    }
+    let option = known(&heard).filter(|_| all_known && from < at)?;
+    found(to, format!("-{option}"))
 }
 
 /// Whether an atom is a sign that the recogniser wrote as one, not the
@@ -1332,52 +1762,58 @@ fn signed(said: &Said, at: usize) -> bool {
 }
 
 /// Words with "underscore" between them, where they are one name: the
-/// sentence calls it one, or it has several of them, or a part of it is
-/// no English; and what "these findings underscore growing concerns" does
-/// is left to them.
+/// sentence calls it one, or it has several of them; and what "these
+/// findings underscore growing concerns" does is left to them. In the
+/// capitals they were heard in.
 fn identifier(said: &Said, from: usize) -> Option<Found> {
     let all = &said.atoms;
     let under = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Under);
     let part = |at: usize| all.get(at).filter(|a| a.said());
     part(from).filter(|_| under(from + 1) && (from == 0 || !under(from - 1)))?;
-    let mut parts = vec![from];
-    let mut at = from + 1;
-    while under(at) && part(at + 1).is_some() {
-        parts.push(at + 1);
-        at += 2;
+    let mut to = from + 1;
+    let mut parts = 1;
+    while under(to) && part(to + 1).is_some() {
+        parts += 1;
+        to += 2;
     }
-    if parts.len() < 2 {
+    if parts < 2 || said.goes_on(to) {
         return None;
     }
     let first = &all[from];
-    let before = |back: usize| from.checked_sub(back).map(|at| &all[at]);
+    let before = |back: usize| said.before(from, back);
     // "the variable max underscore retries", "the key is … underscore …",
-    // "rename … to … underscore …", "the check underscore status function"
+    // "rename … to … underscore …"
     let called = before(1).is_some_and(|a| {
         a.among(IDENTIFIERS)
             || a.is("is") && before(2).is_some_and(|a| a.among(IDENTIFIERS))
             || a.is("to") && all[..from].iter().any(|a| a.is("rename"))
-    }) || all.get(at).is_some_and(|a| a.among(CODE_AFTER));
+    });
     // (A plural underscores something, whatever is before it: "the key
     // findings underscore growing concerns". "A leading underscore on it"
-    // speaks of the sign.)
-    let does = first.word.ends_with('s') && !first.among(&["is", "has", "was"])
+    // speaks of the sign, and so does "call it underscore something".)
+    let is = first.among(&["is", "has", "was"]);
+    let does = first.word.ends_with('s') && !is
         || first.word.ends_with("ly")
         || first.among(UNDERSCORING)
-        || first.among(&["the", "a", "an", "this", "that", "to"]);
-    let one = match parts.len() {
+        || first.little && !is
+        || all[to - 1].little;
+    let one = match parts {
         2 => called && !does,
         _ => !first.little || called,
     };
-    let mut out = String::new();
-    for (index, at) in parts.iter().enumerate() {
-        if index > 0 {
-            out.push('_');
-        }
-        // (`HEXCODE_DARWIN` is written so where it was heard so.)
-        out.push_str(&all[*at].word);
+    // (A sentence begins with a capital, and no name for it.)
+    let small = said.begins(from) && !said.shouted(from);
+    let start = if small {
+        &first.word
+    } else {
+        said.raw(from, from + 1)
+    };
+    let mut out = start.to_owned();
+    for at in (from + 2..to).step_by(2) {
+        out.push('_');
+        out.push_str(said.raw(at, at + 1));
     }
-    one.then(|| found(at, out))?
+    one.then(|| found(to, out))?
 }
 
 /// Numbers with dots between them.
@@ -1387,41 +1823,43 @@ fn version(said: &Said, from: usize) -> Option<Found> {
     let v = all[from].is("v");
     at += usize::from(v);
     // (Not from the middle of one, nor what a dot is counted with.)
-    let dotted = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Dot);
-    if !v && from > 0 && (all[from].glued || dotted(from - 1)) {
+    let dotted = |a: &Atom| a.kind == Kind::Dot || a.is("point");
+    if !v && from > 0 && (all[from].glued || dotted(&all[from - 1])) {
         return None;
     }
     let (first, mut to) = number(all, at)?;
     let mut parts = vec![first];
     // (Whether "dot" was said, or written with a number in letters: no
     // number is written so.)
-    let (mut dots, mut mixed, mut point) = (0, false, false);
+    let (mut mixed, mut point) = (false, false);
     let mut letters = all[at].kind == Kind::Word;
-    while let Some(sign) = all.get(to) {
-        let dot = sign.kind == Kind::Dot;
-        if !dot && !sign.is("point") {
-            break;
-        }
+    while let Some(sign) = all.get(to).filter(|a| dotted(a)) {
         let Some((next, end)) = number(all, to + 1) else {
             break;
         };
+        // ("We have 15.One of them": the next sentence.)
+        if sign.glued && all[to + 1].capital {
+            return None;
+        }
         letters |= all[to + 1].kind == Kind::Word;
-        mixed |= dot && sign.glued && letters;
-        dots += usize::from(dot);
-        point |= !dot;
+        mixed |= sign.kind == Kind::Dot && sign.glued && letters;
+        point |= sign.kind != Kind::Dot;
         parts.push(next);
         to = end;
     }
-    if parts.iter().any(|part| part.len() > 4) || said.goes_on(to) {
+    let counted = all
+        .get(to)
+        .is_some_and(|a| a.among(&["of", "times", "dots", "points"]));
+    if parts.iter().any(|part| part.len() > 4) || said.goes_on(to) || counted {
         return None;
     }
-    let told = from > 0 && all[from - 1].among(VERSION);
+    let told = v || from > 0 && all[from - 1].among(VERSION);
     let sure = match parts.len() {
         0 | 1 => false,
         // ("15.one"; but "5 dot 5 miles")
-        2 => mixed || dots > 0 && told,
-        // ("two point three point zero")
-        _ => dots > 0 || point,
+        2 => mixed || told && !point,
+        // ("Section one point two point three" is typed so by nobody.)
+        _ => told || !point,
     };
     let v = if v { "v" } else { "" };
     sure.then(|| found(to, format!("{v}{}", parts.join("."))))?
@@ -1482,64 +1920,25 @@ fn command(said: &Said, from: usize) -> Option<Found> {
     let given = (from.checked_sub(1).map(|at| &all[at]))
         .is_some_and(|a| a.among(&["run", "use", "type", "try", "running"]));
     let named = after.is_some_and(|a| a.is("command"));
-    // (All there is, or told to run; and no more of a sentence than goes
-    // on after it: "slash cost by ten percent".)
-    let alone = said.begins(from) && after.is_none_or(|a| a.kind == Kind::Stop);
-    let fits = alone || named || given && (ends || after.is_some_and(|a| a.among(AFTER_COMMAND)));
+    // (No more of a sentence than goes on after it: "slash cost by ten
+    // percent". And see `command_alone`.)
+    let fits = named || given && (ends || after.is_some_and(|a| a.among(AFTER_COMMAND)));
     fits.then(|| found(from + 2, format!("/{}", name.word)))?
 }
 
-/// The name of a program, before what only a program is told: in small
-/// letters, and mended where what was heard is no English.
-fn program(names: &Lexicon, said: &Said, from: usize) -> Option<Found> {
-    let all = &said.atoms;
-    let atom = &all[from];
-    let next = all.get(from + 1)?;
-    let after = all.get(from + 2);
-    let word = |back: usize| {
-        from.checked_sub(back)
-            .map_or("", |at| all[at].word.as_str())
-    };
-    // An option after its command says that a program is meant.
-    let option = after.is_some_and(|a| a.kind == Kind::Dash)
-        && all
-            .get(from + 3)
-            .is_some_and(|a| a.kind == Kind::Dash || a.kind == Kind::Letters);
-    let ends = after.is_none_or(|a| {
-        matches!(a.kind, Kind::Stop | Kind::Comma) || a.among(&["and", "then", "on", "in"])
-    });
-    match atom.word.as_str() {
-        // ("RunGit commit")
-        "git" if atom.glued && atom.capital && next.among(GIT) => found(from + 1, "git"),
-        "gid" | "geet" if next.among(GIT) => found(from + 1, "git"),
-        // "Run get" is no English, nor is "do a get".
-        "get" if next.among(GIT) => {
-            let told = word(1) == "run" || word(1) == "a" && word(2) == "do";
-            (option || told && ends).then(|| found(from + 1, "git"))?
-        }
-        "good" if next.among(GIT) && option => found(from + 1, "git"),
-        "grab" | "grip"
-            if next.kind == Kind::Dash && after.is_some_and(|a| a.kind == Kind::Letters) =>
-        {
-            found(from + 1, "grep")
-        }
-        "npm" | "pnpm" if next.among(NPM) => found(from + 1, atom.word.clone()),
-        // (A breath after it is no matter: "NPM, run build".)
-        "npm" | "pnpm" if next.kind == Kind::Comma && after.is_some_and(|a| a.among(NPM)) => {
-            found(from + 3, format!("{} {}", atom.word, all[from + 2].word))
-        }
-        "npx" if next.said() && !next.little => found(from + 1, "npx"),
-        "ssh" => {
-            let to = from + 1 + usize::from(next.among(&["to", "into"]));
-            let machine = all.get(to).is_some() && names.known(said, to).is_some();
-            machine.then(|| found(from + 1, "ssh"))?
-        }
-        _ => None,
-    }
+/// One of those commands, where it is all that is said: it is given to
+/// Claude Code as it is, with no full stop after it.
+pub fn command_alone(text: &str) -> Option<String> {
+    let all = atoms(text);
+    let (command, after) = all.split_at_checked(2)?;
+    let ends = after.is_empty() || after.len() == 1 && after[0].kind == Kind::Stop;
+    let fits = command[0].kind == Kind::Slash && command[1].among(COMMANDS) && ends;
+    fits.then(|| format!("/{}", command[1].word))
 }
 
-/// "The read me": nobody says it of anything else.
-fn read_me(said: &Said, from: usize) -> Option<Found> {
+/// "The read me": nobody says it of anything else. And "the make file",
+/// where there is one.
+fn read_me(names: &Lexicon, said: &Said, from: usize) -> Option<Found> {
     let all = &said.atoms;
     let next = all.get(from + 1)?;
     if from == 0 || !all[from - 1].among(ARTICLES) {
@@ -1551,46 +1950,8 @@ fn read_me(said: &Said, from: usize) -> Option<Found> {
         let fits = ends || after.is_some_and(|a| a.among(AFTER_README));
         return fits.then(|| found(from + 2, "README"))?;
     }
-    (all[from].is("make") && next.is("file") && ends).then(|| found(from + 2, "Makefile"))?
-}
-
-/// A word that is written with capitals of its own, as it is: the same
-/// letters. And one of a few that is known by its sound, where what was
-/// heard is no word.
-fn capitals(said: &Said, from: usize) -> Option<Found> {
-    let all = &said.atoms;
-    if !all[from].said() || all[from].glued {
-        return None;
-    }
-    let mut to = from + 1;
-    while all.get(to).is_some_and(|a| a.said() && a.glued) {
-        to += 1;
-    }
-    if said.goes_on(to) || all[from..to].iter().any(|a| a.kind == Kind::Number) {
-        return None;
-    }
-    let heard: String = all[from..to].iter().map(|a| a.word.as_str()).collect();
-    if let Some(word) = CAPITALS
-        .iter()
-        .find(|word| word.eq_ignore_ascii_case(&heard))
-    {
-        return found(to, *word);
-    }
-    if heard.len() < 5 || !all[from..to].iter().any(|a| a.odd) || heard.contains(['\'', '’']) {
-        return None;
-    }
-    let like = |word: &&&str| {
-        let wanted = sounds(&word.to_lowercase());
-        apart(sounds(&heard).as_bytes(), wanted.as_bytes(), 2.0) <= 0.1 * wanted.len() as f32
-    };
-    BY_SOUND.iter().find(like).and_then(|word| found(to, *word))
-}
-
-/// The numbers of a version that is written out: three of them.
-fn version_of(text: &str) -> Option<[u32; 3]> {
-    let text = text.strip_prefix('v').unwrap_or(text);
-    let parts: Vec<u32> = (text.split('.').map(|p| p.parse().ok())).collect::<Option<_>>()?;
-    parts.try_into().ok()
+    let make = all[from].is("make") && next.is("file") && ends && names.has("Makefile");
+    make.then(|| found(from + 2, "Makefile"))?
 }
 
 #[cfg(test)]

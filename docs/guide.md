@@ -1008,7 +1008,8 @@ Start it in any of three ways, for the session that has the keyboard:
 While it listens, a small panel sits at the session's cursor: a red dot,
 the language, a meter that moves with your voice, and the words as they
 come, the ones that may still change dimmer than the ones that are
-settled. (With the terminal scrolled up, so that the cursor is out of
+settled, and the ones that are not written as they were heard with a line
+of dots under them. (With the terminal scrolled up, so that the cursor is out of
 sight, the panel is in the terminal's bottom left corner.) The tags turn red and say "● listening". Press the tag, the key
 or **Return** to stop: the last words are settled (a tenth of a second or
 so) and everything is typed into the session, with a space after it
@@ -1034,14 +1035,18 @@ send it when it says what you mean.
 
 **Paths, names and commands** are written the way they are typed, in
 English, where that is plainly what you said: the panel shows them so as
-you speak, and so they go in.
+you speak, with a line of dots under each, and so they go in. **Tab**, while
+there is one, has everything as it was heard instead (and Tab again has the
+names back); it is for this dictation only.
 
 | You say | It types |
 | --- | --- |
 | "look in tilde slash work slash app" | `look in ~/work/app` |
-| "open source slash main dot R S" | `open src/main.rs` |
+| "open source slash main dot R S" | `open src/main.rs`, if there is a folder `src` (`source/main.rs` if not) |
 | "update the package dot jason" | `update the package.json` |
+| "add dot env to dot git ignore" | `add .env to .gitignore` |
 | "run cargo test dash dash locked" | `run cargo test --locked` |
+| "git commit dash M" | `git commit -m` |
 | "rename load underscore config" | `rename load_config` |
 | "tag zero dot nine dot one" | `tag 0.9.1` |
 | "restart it on K one" | `restart it on k1`, if you have a machine `k1` |
@@ -1051,29 +1056,47 @@ Everything else is typed as it was heard. That comes first: a name it
 misses you will see, and a plain word changed behind your back you might
 send. So "a slash in the budget" and "a writer slash director" stay as they
 are; so does "the landing page is slow", whatever a folder is called, since
-nothing in it says that you mean the folder; and so do "Jason", "150" and
-"get checkout working".
+nothing in it says that you mean the folder; and so do "Jason", "150", "the
+old dot PNG files" and "get checkout working". An option is written where
+HexCode knows it, or has seen it on the session's screen, and a dash with a
+letter where only one of the small and the capital can be meant ("git
+branch dash D" could be either, and stays).
 
 HexCode knows the names it already has: your projects, repository folders,
 favorites and machines, the branches and files in the session's folder, the
-session's title, and what is written on its screen. A name is written where
-you said it to the letter ("kov API" for a project called `kov-api`), and,
-where it is one of your projects, branches or folders, also where what was
-heard is no English word and sounds like it ("Kav Engine" for
-`kov-engine`). A name made of everyday words is written only where a word
-beside it says that it is one: folder, file, branch, project, repository. (For a session on another
-machine it goes by the screen, the title and the names the app has;
-nothing is asked of that machine.) The names are gathered when you begin,
-kept in memory for as long as you dictate, and are not stored, logged or
-sent. What English is, it knows from the list of words that comes with
-macOS.
+session's title, and what is written on its screen. Whether one is written
+depends on what else it could be:
+
+- **A path or a file** where you said its slashes and dots, to the letter. (One
+  of two plain words, `client/server`, also needs "open", "look in" or the
+  like before it. And one guess is made: "offslash session.ts" is
+  `auth/session.ts` where that is the only file it can be.)
+- **A project or folder with a made-up word in it** (`kov-api`) wherever you
+  said it to the letter ("kov API"), and also where what was heard is no
+  English word and sounds like it ("Kav Engine" for `kov-engine`), unless
+  more comes after it ("Kav API access") or somebody could be called so.
+- **One named after everyday words, a brand or initials** (`landing-page`,
+  `linux-server`, `gdpr-policy`) only where a word beside it says that it is
+  one: "the landing page folder", "open the Linux server project".
+- **A branch** only beside "branch", or after git's own words: "delete the
+  dark mode branch", "merge dark mode into main".
+- **A machine** called by a letter and a number after "on", "to", "from" or the
+  like, with nothing after it that is counted: not "in R one can plot this".
+
+Of two names that would do as well (`user-card.tsx` and `usercard.tsx`)
+neither is written. For a session on another machine it goes by the screen,
+the title and the names the app has; nothing is asked of that machine. The
+names are gathered when you begin, kept in memory for as long as you
+dictate, and are not stored, logged or sent. What English is, it knows from
+the list of words that comes with macOS and one of its own.
 
 It will miss some. For a name it keeps getting wrong, add it in the
 settings under **Words dictation should know**: the word as it is typed,
 and beside it, if it is not said as it is written, how you say it
 (`kubectl`, said "cube cuttle"). Those are written as you have them
 whenever they are heard to the letter, everyday words too, so list one of
-those only if you want that. To have everything typed as it was heard, turn
+those only if you want that (and one with a made-up word in it also where it
+is heard as `kov-engine` is above). To have everything typed as it was heard, turn
 off "Written as typed" there.
 
 A dictation belongs to the session it was begun in. If the keyboard goes
@@ -1587,6 +1610,7 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+Shift+O | Take the focused session out into a window of its own (see [A session in a window of its own](#a-session-in-a-window-of-its-own)); in that window, bring it back |
 | Cmd+P | Canned prompts |
 | Cmd+L | Dictation: tap to start and to stop, or hold it and talk (see [Dictation](#dictation)); the key can be changed in the settings |
+| Tab, while one listens and words in its panel are underlined | Those words as they were heard, or as they are typed again |
 | Cmd+M | Machines: status and agent updates |
 | Cmd+B | The project's files and what has changed in it (see [A project's files and changes](#a-projects-files-and-changes)); again, or Esc, to close |
 | Cmd+R | Past conversations by project, to resume one; with the changes open, read them again |

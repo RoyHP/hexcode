@@ -51,8 +51,13 @@ fn sentences(text: &str) -> (Vec<Known>, Vec<Sentence<'_>>) {
         let (Some(kind), Some(said)) = (fields.next(), fields.next()) else {
             continue;
         };
-        if kind == "name" {
-            names.push(Known::new(said, Source::App));
+        let source = match kind {
+            "name" => Some(Source::App),
+            "branch" => Some(Source::Branch),
+            _ => None,
+        };
+        if let Some(source) = source {
+            names.push(Known::new(said, source));
             continue;
         }
         let typed = fields.next().unwrap_or("");

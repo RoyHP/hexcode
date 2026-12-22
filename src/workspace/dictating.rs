@@ -749,9 +749,16 @@ impl Workspace {
         }
         for slot in &self.slots {
             place.app.push(slot.project.clone());
-            // (The folder's name, which a worktree has of its own.)
+            // (The folder's name, which a worktree has of its own: it is
+            // called like a branch, after what is being done in it.)
             let name = slot.name.trim_end_matches(" (shell)");
-            place.app.push(name.to_owned());
+            let project = slot.project.trim_end_matches('/').rsplit('/').next();
+            let names = if project == Some(name) {
+                &mut place.app
+            } else {
+                &mut place.branches
+            };
+            names.push(name.to_owned());
         }
         let machines = config.machines.iter().map(|m| m.name.clone());
         let favorites = config.favorites.iter().map(|f| f.dir.clone());
@@ -1157,8 +1164,10 @@ impl Workspace {
 
     /// A key in a window, before it is anything else's: dictation's own
     /// key, and while a dictation is on in that window, Esc (which gives
-    /// it up) and Return (which stops it: what was heard is typed, and
-    /// the Return itself is not); and while words that could not be typed
+    /// it up), Return (which stops it: what was heard is typed, and the
+    /// Return itself is not) and, where some of the words are not as they
+    /// were heard, Tab (which has them all as they were, or the names
+    /// again); and while words that could not be typed
     /// are shown there, Esc (which drops them) and Cmd+C (which copies
     /// them). Whether the key was dictation's. One that was when it went
     /// down is until it is let go: its being held and its being let go
@@ -1269,6 +1278,14 @@ impl Workspace {
                 self.dictation_stop();
                 true
             }
+            // Tab types it as it was heard, or with the names again: only
+            // where the panel says so, for some of it is not as it was.
+            (Key::Tab, Phase::Listening)
+                if plain && (on.heard.as_heard() || !on.heard.changed().is_empty()) =>
+            {
+                self.dictation_as_heard();
+                true
+            }
             // While the last words are being settled nothing is typed
             // ahead of them: a key pressed in that moment is dropped. (A
             // key with Cmd is the app's, and is not typed anywhere.)
@@ -1279,6 +1296,17 @@ impl Workspace {
             self.dictation_took(input.key);
         }
         taken
+    }
+
+    /// Have the words typed as they were heard, those that come too; or
+    /// with the names again.
+    fn dictation_as_heard(&mut self) {
+        let Some(on) = &mut self.dictation.on else {
+            return;
+        };
+        let win = on.win;
+        on.heard.hear(!on.heard.as_heard());
+        self.dictation_touch(win);
     }
 
     /// A key was dictation's as it went down, and is until it is let go.
@@ -1315,6 +1343,8 @@ impl Workspace {
                 phase: Phase::Failed(why),
                 settled: held.text(),
                 open: String::new(),
+                changed: Vec::new(),
+                as_heard: false,
                 runs_on: false,
                 copied: held.copied,
                 bars: 0,
@@ -1330,6 +1360,8 @@ impl Workspace {
             phase: on.phase.clone(),
             settled: on.heard.settled(),
             open: on.heard.open(),
+            changed: on.heard.changed().to_vec(),
+            as_heard: on.heard.as_heard(),
             runs_on: on.heard.runs_on(),
             copied: false,
             bars: on.meter.shown,
@@ -1491,10 +1523,11 @@ impl Workspace {
                     Win::Pop(_) => " in its own window".to_owned(),
                 };
                 format!(
-                    "{phase} session {}{place} settled={:?} open={:?} meter={}/{} names={}{}",
+                    "{phase} session {}{place} settled={:?} open={:?} changed={:?} meter={}/{} names={}{}",
                     on.session,
                     on.heard.settled(),
                     on.heard.open(),
+                    on.heard.changed(),
                     on.meter.shown,
                     dictation::METER,
                     on.heard.known(),
@@ -2216,15 +2249,58 @@ pub(super) mod tests {
         w.say(&["stop", "done"]);
         assert_eq!(w.typed(), ["Go to K one. Then stop "]);
         // In another language, or with that put away, as it was heard.
-        let heard = "settle:Tilda slash work on T four.";
+        let heard = "settle:Look in Tilda slash work on T four.";
         w.say(&["start", "listening:de-DE", heard, "stop", "done"]);
-        assert_eq!(w.typed(), ["Tilda slash work on T four. "]);
+        assert_eq!(w.typed(), ["Look in Tilda slash work on T four. "]);
         w.options.config.dictation_tidy = false;
         w.say(&["start", "listening", heard, "stop", "done"]);
-        assert_eq!(w.typed(), ["Tilda slash work on T four. "]);
+        assert_eq!(w.typed(), ["Look in Tilda slash work on T four. "]);
         w.options.config.dictation_tidy = true;
         w.say(&["start", "listening", heard, "stop", "done"]);
-        assert_eq!(w.typed(), ["~/work on t4. "]);
+        assert_eq!(w.typed(), ["Look in ~/work on t4. "]);
+    }
+
+    #[test]
+    fn tab_has_the_words_as_they_were_heard_where_some_are_not() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let tab = |w: &mut Alone| {
+            let taken = w.down(Key::Tab, Mods::empty());
+            assert_eq!(w.up(Key::Tab), taken);
+            taken
+        };
+        // It is the session's where nothing was changed, and before.
+        w.say(&["start", "listening", "settle:Look there."]);
+        assert!(!tab(&mut w));
+        w.say(&["settle:Run cargo test dash dash locked."]);
+        let shown = w.panel_says().unwrap();
+        assert!(
+            shown.contains("--locked") && shown.contains("tab as heard"),
+            "{shown}"
+        );
+        assert!(tab(&mut w));
+        let shown = w.panel_says().unwrap();
+        assert!(shown.contains("dash dash locked"), "{shown}");
+        assert!(tab(&mut w) && w.panel_says().unwrap().contains("--locked"));
+        assert!(tab(&mut w));
+        w.say(&["hear:And dash dash release"]);
+        // (Nor with something held, which is the session's own.)
+        assert!(!w.down(Key::Tab, Mods::SHIFT));
+        w.say(&["stop", "done"]);
+        assert_eq!(
+            w.typed(),
+            ["Look there. Run cargo test dash dash locked. And dash dash release "]
+        );
+        // The next one has the names again.
+        w.say(&[
+            "start",
+            "listening",
+            "settle:Use dash dash release.",
+            "stop",
+            "done",
+        ]);
+        assert_eq!(w.typed(), ["Use --release. "]);
     }
 
     #[test]

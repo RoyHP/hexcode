@@ -4,7 +4,7 @@
 
 use super::{
     english::{english, listed},
-    lists::{GIT, INITIALS, LETTERS, LITTLE},
+    lists::{DOMAINS, GIT, INITIALS, LETTERS, LITTLE},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +21,9 @@ pub enum Kind {
     /// A hyphen inside a word.
     Hyphen,
     Comma,
+    /// The address of a site or of a letter box, whole: it is written
+    /// already, and nothing in it is anything else.
+    Address,
     /// Anything else that is written: it ends whatever came before.
     Stop,
 }
@@ -56,6 +59,12 @@ impl Atom {
 
     pub fn among(&self, words: &[&str]) -> bool {
         words.contains(&self.word.as_str())
+    }
+
+    /// A word somebody made up: what is said is a name, or was made of
+    /// one. (Letters are not: every trade has its own.)
+    pub fn made_up(&self) -> bool {
+        self.odd && self.kind == Kind::Word
     }
 
     /// One letter by itself ("K two").
@@ -103,12 +112,42 @@ fn humps(run: &str) -> Vec<(usize, usize)> {
     parts
 }
 
+/// How much of what is written with no space in it is an address, where
+/// it is one: "https://…", "someone@…", "example.com/About".
+fn address(written: &str) -> Option<usize> {
+    let whole = written.trim_end_matches(|c: char| !c.is_alphanumeric() && c != '/');
+    let host = whole.split(['/', ':', '?', '#']).next().unwrap_or(whole);
+    let mut parts = host.split('.').rev();
+    let label = |part: &str| {
+        !part.is_empty() && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let site = parts.next().is_some_and(|last| {
+        let last = last.to_ascii_lowercase();
+        DOMAINS.contains(&last.as_str())
+    }) && host.contains('.')
+        && parts.all(label);
+    let (at, colon) = (whole.find('@'), whole.find("://"));
+    let to_someone = at.is_some_and(|at| at > 0 && whole[at + 1..].contains('.'));
+    (site || to_someone || colon.is_some_and(|at| at > 0)).then_some(whole.len())
+}
+
 /// What a word in capitals may end in.
 fn ends(rest: &str) -> bool {
     matches!(rest, "s" | "es" | "ed" | "ing" | "er" | "’s" | "'s")
 }
 
+/// What was heard, parted.
 pub fn atoms(text: &str) -> Vec<Atom> {
+    all_of(text, true)
+}
+
+/// A name as it is written, parted the same way: there are no addresses
+/// in one.
+pub fn parts(name: &str) -> Vec<Atom> {
+    all_of(name, false)
+}
+
+fn all_of(text: &str, addresses: bool) -> Vec<Atom> {
     let mut all: Vec<Atom> = Vec::new();
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let end = |at: usize| chars.get(at).map_or(text.len(), |(i, _)| *i);
@@ -133,6 +172,17 @@ pub fn atoms(text: &str) -> Vec<Atom> {
         }
         let glued = !space;
         space = false;
+        if addresses && !glued {
+            let rest = &text[from..];
+            let written = rest.split(char::is_whitespace).next().unwrap_or(rest);
+            if let Some(long) = address(written) {
+                all.push(sign(Kind::Address, "", from, from + long, false));
+                while chars.get(at).is_some_and(|(i, _)| *i < from + long) {
+                    at += 1;
+                }
+                continue;
+            }
+        }
         if c.is_ascii_digit() {
             while chars.get(at).is_some_and(|(_, c)| c.is_ascii_digit()) {
                 at += 1;

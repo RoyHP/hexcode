@@ -2,6 +2,7 @@
 # and what came of it is in docs/development.md). Fields are parted by tabs.
 #
 #   name      a name the app would know when this is said
+#   branch    a branch there would be
 #   KIND      what is said (as `say` is to say it), and what should be typed:
 #             the technical words in braces, with a bar between spellings of
 #             which any will do. A `plain` sentence has none: it is there to
@@ -24,8 +25,8 @@ name	src/main.rs
 name	docs/roadmap.md
 name	src/render/atlas.rs
 name	src/panels/settings.rs
-name	fix/login-redirect
-name	feature/dark-mode
+branch	fix/login-redirect
+branch	feature/dark-mode
 name	parse_config
 name	load_config
 name	useSession
@@ -41,8 +42,8 @@ name	helper.swift
 name	listener.swift
 name	scripts/bundle.sh
 name	tests/parser_test.py
-name	main
-name	staging
+branch	main
+branch	staging
 name	0.14.2
 name	~/repos
 name	~/work/copperfield
@@ -58,7 +59,7 @@ name	pyproject.toml
 name	index.html
 name	style.css
 name	Makefile
-name	bugfix/slow-startup
+branch	bugfix/slow-startup
 name	max_retries
 name	getUserById
 name	0.17.3
@@ -72,7 +73,7 @@ name	brackenfield
 name	src/network/retry.rs
 name	config/default.yml
 name	server.py
-name	feature/quiet-mode
+branch	feature/quiet-mode
 name	retry_limit
 name	fetchRows
 name	0.21.1
@@ -244,6 +245,24 @@ name	Copy the build from H one to H two.	Copy the build from {h1} to {h2}.
 name	Is snowberry still using the old brackenfield code?	Is {snowberry} still using the old {brackenfield} code?
 name	Set retry underscore limit to ten.	Set {retry_limit} to ten.
 name	The method fetch rows should take a page number.	The method {fetchRows} should take a page number.
+
+# Named after what is being talked about, by brands and by initials; a
+# letter and a number; two with the same letters: none of these may be
+# written where it is not said to be one.
+name	linux-server
+name	gdpr-policy
+name	vue-app
+name	aws-costs
+name	c1
+name	c2
+name	b1
+name	new-design
+name	src/user-card.tsx
+name	src/usercard.tsx
+branch	add-oauth
+branch	upgrade-postgres
+branch	use-redis
+branch	client/server
 version	That was fixed in twenty one two.	That was fixed in {21.2|0.21.2}.
 version	Release one dot four dot zero today.	Release {1.4.0} today.
 version	Update python to three point twelve point one.	Update {Python} to {3.12.1}.
@@ -262,3 +281,20 @@ plain	A dot on the map is all that is left of the town.	A dot on the map is all 
 plain	Good status reports are short, and get to the point.	Good status reports are short, and get to the point.
 plain	Is it one or two that you need?	Is it one or two that you need?
 plain	Jason and Claude went out for a walk by the river.	Jason and Claude went out for a walk by the river.
+
+# And a fourth, of what those names are named after.
+plain	We need to add OAuth to the login page.
+plain	Can you upgrade Postgres to sixteen?
+plain	We could use Redis for that.
+plain	It's a Linux server in a cupboard.
+plain	Send me the GDPR policy.
+plain	What are the AWS costs this month?
+plain	It's a Vue app, not React.
+plain	In C one would need a pointer for that.
+plain	Go from A to B one step at a time.
+plain	The client slash server split makes no sense here.
+plain	Chrome version one forty two is broken.
+plain	That was a good commit dash a clean one.
+plain	Delete the old dot PNG files.
+plain	Convert every dot PNG to dot JPEG.
+plain	We start a new design project on Monday.

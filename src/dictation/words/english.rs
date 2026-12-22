@@ -8,7 +8,11 @@
 //! which has the words of every day and those that are younger than the
 //! list. Neither has every form of a word, so the endings are taken off
 //! ([`forms`]). Where a Mac has no such list every word counts as
-//! English, and next to nothing is changed.
+//! English, and next to nothing is changed. Where its list is another
+//! than here, a word may be English on one Mac and none on the next: what
+//! must stay as it was heard is tested with no list, with the everyday
+//! words only (every other word is then as good as made up) and with the
+//! Mac's own.
 
 use std::{collections::HashSet, fs, sync::OnceLock};
 
@@ -91,6 +95,11 @@ impl English {
 }
 
 fn lists() -> &'static English {
+    // (The tests are run with lists of their own: see `among`.)
+    #[cfg(test)]
+    if let Some(list) = tests::list() {
+        return list;
+    }
     static ENGLISH: OnceLock<English> = OnceLock::new();
     ENGLISH.get_or_init(English::read)
 }
@@ -151,48 +160,110 @@ fn forms(word: &str) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
+    use std::cell::Cell;
+
     use super::*;
+
+    /// The words a test is run with.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum List {
+        /// Those of `common.txt` only, which are the same on every Mac.
+        #[default]
+        Everyday,
+        /// None: every word is English.
+        None,
+        /// The Mac's own, where it has one.
+        TheMacs,
+    }
+
+    thread_local! {
+        static LIST: Cell<List> = const { Cell::new(List::Everyday) };
+    }
+
+    pub(super) fn list() -> Option<&'static English> {
+        static EVERYDAY: OnceLock<English> = OnceLock::new();
+        static NONE: OnceLock<English> = OnceLock::new();
+        match LIST.get() {
+            List::Everyday => Some(EVERYDAY.get_or_init(|| English::of(b"aardvark\n".to_vec()))),
+            List::None => Some(NONE.get_or_init(|| English::of(Vec::new()))),
+            List::TheMacs => None,
+        }
+    }
+
+    /// Run a test's part with one of the lists.
+    pub fn among<T>(list: List, run: impl FnOnce() -> T) -> T {
+        let before = LIST.replace(list);
+        let out = run();
+        LIST.set(before);
+        out
+    }
+
+    /// Run it with each of them.
+    pub fn whatever_the_list(run: impl Fn(List)) {
+        for list in [List::Everyday, List::None, List::TheMacs] {
+            among(list, || run(list));
+        }
+    }
 
     #[test]
     fn a_word_is_known_in_all_its_forms() {
-        for word in [
-            "sort",
-            "sorts",
-            "sorted",
-            "sorting",
-            "carried",
-            "stopped",
-            "making",
-            "bigger",
-            "nicest",
-            "email",
-            "emails",
-            "website",
-            "checkout",
-            "homepage",
-            "don't",
-            "nora's",
-            "panels",
-            "underscores",
-            "reopened",
-            "colours",
-            "organised",
-            "maine",
-            "jason",
-            "tilda",
-            "refund",
-            "screenshots",
-            "gave",
-            "engine",
-        ] {
-            assert!(english(word), "{word}");
+        // (All of it from the project's own list, whatever the Mac has.)
+        for list in [List::Everyday, List::TheMacs] {
+            among(list, || {
+                for word in [
+                    "sort",
+                    "sorts",
+                    "sorted",
+                    "sorting",
+                    "carried",
+                    "stopped",
+                    "making",
+                    "bigger",
+                    "nicest",
+                    "email",
+                    "emails",
+                    "website",
+                    "checkout",
+                    "homepage",
+                    "don't",
+                    "nora's",
+                    "panels",
+                    "reopened",
+                    "colours",
+                    "organised",
+                    "jason",
+                    "refund",
+                    "screenshots",
+                    "gave",
+                    "engine",
+                    // Brands, and what people are called for short.
+                    "redis",
+                    "oauth",
+                    "kubernetes",
+                    "kev",
+                ] {
+                    assert!(english(word), "{word} ({list:?})");
+                }
+                for word in [
+                    "kov", "kav", "kw", "bov", "tsx", "romack", "quilbox", "xyzzy",
+                ] {
+                    assert!(!english(word), "{word} ({list:?})");
+                }
+            });
         }
-        for word in [
-            "kov", "kav", "kw", "bov", "tsx", "romack", "kubectl", "quilbox", "npm", "xyzzy",
-        ] {
-            assert!(!english(word), "{word}");
-        }
+    }
+
+    #[test]
+    fn the_macs_own_list_is_read_where_it_has_one() {
+        among(List::TheMacs, || {
+            // (In neither of the other two.)
+            let known = english("pachyderm");
+            let list = fs::metadata("/usr/share/dict/web2");
+            let there = list.is_ok_and(|list| list.len() > 100_000);
+            assert!(known || !there);
+        });
+        assert!(!english("pachyderm"));
     }
 
     #[test]

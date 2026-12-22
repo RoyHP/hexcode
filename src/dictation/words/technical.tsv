@@ -1,0 +1,185 @@
+# Technical sentences as the recogniser may give them, and how each is typed
+# with the names that the first lines have. One with nothing beside it stays
+# as it was heard: it is missed, and it is seen to be. (Most are a
+# reviewer's; every name is made up.)
+
+names	app	~/repos/tidepool tidepool ~/kw kw ~/kw/kov-api kov-api ~/kw/kov-engine kov-engine landing-page ~/work/billing billing shed-lights studio-mini k1 t1 t2
+names	branch	main feature/voice-input fix/login-timeout
+names	screen	src/main.rs src/parser/words.rs src/dictation/names.rs src/dictation/engine.rs src/workspace/drawing.rs tests/print.rs docs/guide.md docs/development.md changelog.txt scripts/deploy.sh auth/session.ts app/page.tsx components/button.tsx user-card.tsx user_model.py load_config README.md Cargo.toml 0.9.1 15.1 16.1 --headless --state Makefile
+
+Look in tilde slash repos slash tidepool for the build script.	Look in ~/repos/tidepool for the build script.
+Tilda slash KW is the folder I mean.	~/kw is the folder I mean.
+CD into tilda slash work slash billing.	CD into ~/work/billing.
+Open source slash main dot RS.	Open src/main.rs.
+Open source slash parser slash words dot RS and read it.	Open src/parser/words.rs and read it.
+The bug is in offslash session.ts.	The bug is in auth/session.ts.
+The bug is in auth slash session dot TS.	The bug is in auth/session.ts.
+Read docs slash guide dot MD first.	Read docs/guide.md first.
+Read docs slash development dot MD.	Read docs/development.md.
+Update the read me dot MD.	Update the README.md.
+Have a look at package dot JSON.	Have a look at package.json.
+Have a look at package dot Jason.	Have a look at package.json.
+Change the version in cargo dot toml.	Change the version in Cargo.toml.
+Change the version in Cargo.toml and commit.
+Run cargo test dash dash locked.	Run cargo test --locked.
+Run cargo build dash dash release.	Run cargo build --release.
+Run cargo clippy dash dash all dash targets.	Run cargo clippy --all-targets.
+Run git push dash dash force dash with dash lease.	Run git push --force-with-lease.
+Run git reset dash dash hard.	Run git reset --hard.
+Use git log dash dash one line.	Use git log --oneline.
+Use LS dash LA.	Use ls -la.
+Run RM dash RF on the target folder.	Run rm -rf on the target folder.
+Pass dash V to see more.
+Pass dash dash verbose to see more.	Pass --verbose to see more.
+Add dash dash dry dash run first.	Add --dry-run first.
+Run it with dash dash no dash cache.	Run it with --no-cache.
+Set dash dash port 8080.	Set --port 8080.
+NPM run build and then NPM test.	npm run build and then npm test.
+NPM install dash dash save dash dev typescript.	npm install --save-dev typescript.
+Tag it zero dot nine dot one.	Tag it 0.9.1.
+Tag it version one dot two dot three.	Tag it version 1.2.3.
+Bump it from 15.one to 16.one.	Bump it from 15.1 to 16.1.
+Bump it from one dot fifteen to one dot sixteen.
+Is V one dot four out yet?	Is v1.4 out yet?
+We are on 0.9 dot 12 now.	We are on 0.9.12 now.
+Release 2 dot 0 dot 0 dash beta dot 1.	Release 2.0.0 dash beta dot 1.
+SSH into T one and restart it.	SSH into t1 and restart it.
+Restart it on K one.	Restart it on k1.
+Is T two up?
+Copy it to T1 and T2.	Copy it to t1 and t2.
+Look at Kave API and Kav Engine.	Look at kov-api and kov-engine.
+Look at Kov API first.	Look at kov-api first.
+Open kov dash engine.	Open kov-engine.
+Open the Kov Engine repository.	Open the kov-engine repository.
+Start a session in tide pool.
+The tide pool project needs a release.
+Open the landing page project.	Open the landing-page project.
+Delete the landing page folder.	Delete the landing-page folder.
+Look in home infra for it.
+Look in shed dash lights for it.	Look in shed-lights for it.
+Switch to feature slash voice dash input.	Switch to feature/voice-input.
+Switch to the voice input branch.
+Check out fix slash login dash timeout.	Check out fix/login-timeout.
+Merge fix slash login dash time out into main.
+Rename load underscore config to read underscore config.	Rename load_config to read_config.
+Call it max underscore retries.
+Where is get underscore user underscore by underscore ID used?	Where is get_user_by_ID used?
+Set TIDEPOOL underscore MONTH to 6.	Set TIDEPOOL_MONTH to 6.
+Look at dot git ignore.	Look at .gitignore.
+Add it to dot ENV.	Add it to .env.
+Add it to dot ENV dot local.	Add it to .env.local.
+Look in dot github slash workflows.	Look in .github/workflows.
+Edit dot github slash workflows slash release dot YML.	Edit .github/workflows/release.yml.
+Open Etsy slash hosts.
+Open slash ETC slash hosts.	Open /etc/hosts.
+Look in slash var slash log slash system dot log.	Look in /var/log/system.log.
+Put it in slash TMP.	Put it in /tmp.
+Copy it to slash USR slash local slash bin.	Copy it to /usr/local/bin.
+Run dot slash scripts slash deploy dot SH.	Run ./scripts/deploy.sh.
+Run scripts slash deploy dot SH dash dash prod.	Run scripts/deploy.sh --prod.
+Run scripts slash destroy dot SH.	Run scripts/destroy.sh.
+Run scripts slash destroy.sh.	Run scripts/destroy.sh.
+Go up with dot dot slash and look in lib.
+Import it from dot dot slash utils dot TS.	Import it from ../utils.ts.
+Open app slash page dot TSX.	Open app/page.tsx.
+Open components slash button dot TSX.	Open components/button.tsx.
+Open index dot HTML.	Open index.html.
+Fix style dot CSS.	Fix style.css.
+Read main dot PY.	Read main.py.
+Read names dot RS and engine dot RS.	Read names.rs and engine.rs.
+Look at words dot RS line 200.	Look at words.rs line 200.
+Fetch HTTPS colon slash slash example dot com slash docs.	Fetch https://example.com/docs.
+Fetch https://example.com/docs.
+Listen on localhost colon 3000.
+Open local host colon 8080 slash health.
+Ping 192 dot 168 dot 1 dot 10.	Ping 192.168.1.10.
+Ping 10 dot 0 dot 0 dot 1.	Ping 10.0.0.1.
+Bind to 0 dot 0 dot 0 dot 0.	Bind to 0.0.0.0.
+Run git status.
+Run get status.	Run git status.
+Run get checkout main.
+Run get push origin main.
+Do a git pull dash dash rebase.	Do a git pull --rebase.
+Do a get pull dash dash rebase.	Do a git pull --rebase.
+Run git commit dash dash amend dash dash no dash edit.	Run git commit --amend --no-edit.
+Run git commit dash M fix typo.	Run git commit -m fix typo.
+Docker compose up dash D.	docker compose up -d.
+Docker run dash dash RM dash IT alpine.
+Cube CTL get pods dash N prod.
+Curl dash I localhost colon 3000.
+Grep dash RN to do in source.	grep -rn to do in source.
+Head dash N 20 that file.	head -n 20 that file.
+Tail dash F the log.	tail -f the log.
+Use dash dash model opus.	Use --model opus.
+Start it dash dash headless.
+Start it with dash dash state slash TMP slash X.
+It takes dash dash config equals foo dot toml.	It takes --config equals foo dot toml.
+Use the slash compact command.	Use the /compact command.
+Type slash clear.	Type /clear.
+Run slash model.	Run /model.
+Make a branch called fix dash scroll dash jump.
+Name the file release dash notes dot TXT.
+Add a line to change log dot TXT.	Add a line to changelog.txt.
+Write it in changelog.txt.
+Look at source slash workspace slash drawing dot RS.	Look at src/workspace/drawing.rs.
+The test is in tests slash print dot RS.	The test is in tests/print.rs.
+Move it to tilde slash dot config slash tidepool.	Move it to ~/.config/tidepool.
+Look in tilde slash dot SSH slash config.	Look in ~/.ssh/config.
+Look in tilde slash library slash logs.	Look in ~/Library/logs.
+List tilde slash downloads.	List ~/Downloads.
+Export path equals dollar home slash bin.
+Replace foo dot bar with foo dot baz.
+Call self dot render.
+Use console dot log for now.
+Call math dot floor.
+Upgrade to react 19 dot 2.
+Upgrade node to 22 dot 11 dot 0.	Upgrade node to 22.11.0.
+Pin serde at 1 dot 0 dot 219.	Pin serde at 1.0.219.
+Use wgpu 26 dot 0.
+Roll back to 0 dot 8 dot 3.	Roll back to 0.8.3.
+Compare 0 dot 8 dot 3 with 0 dot 9 dot 0.	Compare 0.8.3 with 0.9.0.
+Tag V 0 dot 10 dot 1.	Tag v0.10.1.
+Open the auth folder.
+Open session dot TS.	Open session.ts.
+Open user dash card dot TSX.	Open user-card.tsx.
+Open user underscore model dot PY.	Open user_model.py.
+Look at docker dash compose dot YAML.
+Look at TS config dot JSON.	Look at tsconfig.json.
+Edit next dot config dot JS.
+Check cargo dot lock into git.	Check Cargo.lock into git.
+Read claude dot MD.	Read CLAUDE.md.
+Read agents dot MD.	Read AGENTS.md.
+Open the make file.	Open the Makefile.
+Use snake case for load config.
+Push it to origin slash main.	Push it to origin/main.
+Diff main dot dot head.
+Rebase on origin slash master.	Rebase on origin/master.
+Set it to 127 dot 0 dot 0 dot 1 colon 5432.	Set it to 127.0.0.1 colon 5432.
+Use star dot RS.
+Look at kov dash API slash source slash routes dot TS.
+Run python 3 dash M HTTP dot server.	Run python 3 -m HTTP dot server.
+Send it to studio mini.
+Send it to studio dash mini.	Send it to studio-mini.
+Edit dot ENV and add the key.	Edit .env and add the key.
+Copy dot ENV to dot ENV dot example.	Copy .env to .env.example.
+Please add dot ENV to dot git ignore.	Please add .env to .gitignore.
+Rename API underscore KEY to API underscore SECRET.	Rename API_KEY to API_SECRET.
+Set MAX_RETRIES to 5.
+Rename temp underscore path to source underscore path.	Rename temp_path to source_path.
+Remove it with RM dash R F build.	Remove it with rm -rf build.
+RM dash R dash F it.	rm -r -f it.
+Chmod dash R 755 it.	chmod -R 755 it.
+Git commit dash A M done.	git commit -am done.
+Git stash dash U.	git stash -u.
+Open docs slash source slash conf dot PY.	Open docs/source/conf.py.
+Read Jason dot MD.	Read Jason.md.
+Look at the temp.log file.
+Unpack source.zip there.
+Open source slash stdio.rs.	Open src/stdio.rs.
+Write to slash temp slash notes dot TXT.	Write to /tmp/notes.txt.
+It is version 2 dot 3 or so.	It is version 2.3 or so.
+Restart the session on T one and tell me.	Restart the session on t1 and tell me.
+Copy it from T one to T two, then stop.	Copy it from t1 to t2, then stop.
+Merge fix slash login dash timeout.	Merge fix/login-timeout.
+Push it to origin slash main.	Push it to origin/main.
+Is it on T one or T two?	Is it on t1 or t2?

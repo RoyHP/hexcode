@@ -24,7 +24,7 @@ pub mod words;
 
 use std::time::{Duration, Instant};
 
-use words::{Lexicon, Stretch};
+use words::{Lexicon, Stretch, Written};
 
 use crate::{
     compose,
@@ -544,16 +544,26 @@ pub struct Heard {
     /// The names it is written with, once they are gathered; none where
     /// it is to be typed as it was heard.
     names: Option<Lexicon>,
+    /// The user has asked for it as it was heard.
+    as_heard: bool,
     /// The sentences that are over: how many stretches they are, and
     /// what is typed for them. They are not gone over again.
-    over: (usize, String),
+    over: (usize, Written),
+    /// What is typed for all that is settled, over or not: it is written
+    /// when a stretch is settled, and not for every word that may still
+    /// change.
+    settled: Written,
     /// What is typed for all of it: the words that are settled, and
-    /// those that are not.
+    /// those that are not; and which of them, counted from the first, are
+    /// not as they were heard.
     typed: (String, String),
+    changed: Vec<usize>,
 }
 
 /// A sentence is over after so many stretches, whether or not it says so.
 const SENTENCE: usize = 24;
+/// The most stretches one of Claude Code's commands is heard in.
+const COMMAND: usize = 4;
 
 /// The languages written without spaces: Japanese, the Chinese ones, and
 /// those of South-East Asia a settings file may name. (Korean has them.)
@@ -580,6 +590,14 @@ fn tidy(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Which words of something written are not as they were heard.
+fn marked(written: &Written) -> Vec<usize> {
+    let words = written.words().enumerate();
+    words
+        .filter_map(|(at, (_, changed))| changed.then_some(at))
+        .collect()
+}
+
 impl Heard {
     /// The language it is in, as the helper names it.
     pub fn language(&mut self, language: &str) {
@@ -604,6 +622,24 @@ impl Heard {
         self.names.as_ref().map_or(0, Lexicon::len)
     }
 
+    /// Type it as it was heard from now on, all of it; or with the names
+    /// again.
+    pub fn hear(&mut self, as_heard: bool) {
+        self.as_heard = as_heard;
+        self.write_again();
+    }
+
+    /// Whether it is typed as it was heard because the user asked for it.
+    pub fn as_heard(&self) -> bool {
+        self.as_heard
+    }
+
+    /// The names, where it is to be written with them.
+    fn with(&self) -> Option<&Lexicon> {
+        let names = self.names.as_ref();
+        names.filter(|_| self.english && !self.as_heard)
+    }
+
     /// Two stretches one after the other, as the language has them.
     fn joined(&self, before: &str, after: &str) -> String {
         if before.is_empty() || after.is_empty() {
@@ -617,29 +653,39 @@ impl Heard {
         format!("{before}{gap}{after}")
     }
 
-    /// Some stretches as they are typed.
-    fn written(&self, stretches: &[Stretch]) -> String {
-        match &self.names {
-            Some(names) if self.english => names.write(stretches),
-            _ => stretches
-                .iter()
-                .filter_map(|readings| readings.first())
-                .fold(String::new(), |all, text| self.joined(&all, text)),
+    /// The sentences that are over, and then some stretches as they are
+    /// typed.
+    fn written(&self, stretches: &[Stretch]) -> Written {
+        let over = &self.over.1;
+        let now = match self.with() {
+            Some(names) => names.write(stretches),
+            None => Written {
+                text: (stretches.iter())
+                    .filter_map(|readings| readings.first())
+                    .fold(String::new(), |all, text| self.joined(&all, text)),
+                changed: Vec::new(),
+            },
+        };
+        let text = self.joined(&over.text, &now.text);
+        let at = text.len() - now.text.len().min(text.len());
+        let later = now.changed.iter().map(|(from, to)| (from + at, to + at));
+        Written {
+            changed: over.changed.iter().copied().chain(later).collect(),
+            text,
         }
     }
 
     /// A stretch has been settled: if the sentence it is in is over, that
     /// is written for good.
     fn close(&mut self, stretches: usize) {
-        let (from, text) = &self.over;
-        let sentence = &self.stretches[*from..stretches];
+        let from = self.over.0;
+        let sentence = &self.stretches[from..stretches];
         let ends = sentence
             .last()
             .and_then(|readings| readings.first())
             .is_some_and(|text| text.trim_end().ends_with(['.', '?', '!']));
         if ends || sentence.len() >= SENTENCE {
-            let text = self.joined(text, &self.written(sentence));
-            self.over = (stretches, text);
+            self.over = (stretches, self.written(sentence));
         }
     }
 
@@ -648,34 +694,46 @@ impl Heard {
         for stretches in 1..=self.stretches.len() {
             self.close(stretches);
         }
+        self.settled = self.written(&self.stretches[self.over.0..]);
         self.write();
     }
 
     /// Bring what is typed up to what has been heard.
     fn write(&mut self) {
-        let (from, over) = &self.over;
-        let settled = self.joined(over, &self.written(&self.stretches[*from..]));
-        let open = self.interim.first().map_or("", String::as_str);
-        let open = if self.names.is_none() || !self.english || open.trim().is_empty() {
-            tidy(open)
-        } else {
-            // What comes next may be the rest of a name, and change how
-            // what is settled is written: from there on it is all open.
-            let mut stretches = self.stretches[*from..].to_vec();
-            stretches.push(self.interim.clone());
-            let whole = self.joined(over, &self.written(&stretches));
-            let same = (whole.split_whitespace())
-                .zip(settled.split_whitespace())
-                .take_while(|(a, b)| a == b)
-                .count();
-            let part = |skip: usize, take: usize| {
-                let words: Vec<&str> = whole.split_whitespace().skip(skip).take(take).collect();
-                words.join(" ")
-            };
-            self.typed = (part(0, same), part(same, usize::MAX));
+        let open = self.interim.first().map_or("", String::as_str).trim();
+        // One of Claude Code's commands, and nothing else (yet).
+        let first = |readings: &Stretch| readings.first().cloned().unwrap_or_default();
+        if self.with().is_some() && self.stretches.len() <= COMMAND {
+            let heard: Vec<String> = (self.stretches.iter())
+                .map(first)
+                .chain([open.to_owned()])
+                .collect();
+            if let Some(command) = words::command_alone(&heard.join(" ")) {
+                self.typed = (String::new(), command);
+                self.changed = vec![0];
+                return;
+            }
+        }
+        if self.with().is_none() || open.is_empty() {
+            self.typed = (tidy(&self.settled.text), tidy(open));
+            self.changed = marked(&self.settled);
             return;
+        }
+        // What comes next may be the rest of a name, and change how what
+        // is settled is written: from there on it is all open.
+        let mut stretches = self.stretches[self.over.0..].to_vec();
+        stretches.push(self.interim.clone());
+        let whole = self.written(&stretches);
+        let same = (whole.text.split_whitespace())
+            .zip(self.settled.text.split_whitespace())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let part = |skip: usize, take: usize| {
+            let words: Vec<&str> = (whole.text.split_whitespace().skip(skip).take(take)).collect();
+            words.join(" ")
         };
-        self.typed = (tidy(&settled), open);
+        self.typed = (part(0, same), part(same, usize::MAX));
+        self.changed = marked(&whole);
     }
 
     /// Words that will not change, added to those before. (Whatever was
@@ -686,6 +744,7 @@ impl Heard {
         if readings.first().is_some_and(|text| !text.is_empty()) {
             self.stretches.push(readings.to_vec());
             self.close(self.stretches.len());
+            self.settled = self.written(&self.stretches[self.over.0..]);
         }
         self.write();
     }
@@ -714,6 +773,12 @@ impl Heard {
 
     pub fn open(&self) -> String {
         self.typed.1.clone()
+    }
+
+    /// Which of the words, the settled ones and then the open, are not as
+    /// they were heard.
+    pub fn changed(&self) -> &[usize] {
+        &self.changed
     }
 
     /// What is typed into the session: all that was heard, settled or
@@ -914,6 +979,11 @@ pub struct Look {
     pub phase: Phase,
     pub settled: String,
     pub open: String,
+    /// Which of those words, counted from the first settled one, are not
+    /// as they were heard: they are underlined.
+    pub changed: Vec<usize>,
+    /// They are all as they were heard, because the user asked for it.
+    pub as_heard: bool,
     /// The open words follow the settled ones with no space between (see
     /// `Heard::runs_on`).
     pub runs_on: bool,
@@ -931,6 +1001,8 @@ const FILL: [u8; 3] = [0x1b, 0x1e, 0x26];
 const TEXT: [u8; 3] = [0xe6, 0xe8, 0xec];
 const DIM: [u8; 3] = [0x7f, 0x87, 0x96];
 const INTERIM: [u8; 3] = [0x8e, 0x95, 0xa3];
+/// Under a word that is not as it was heard.
+const LINE: [u8; 3] = METER_ON;
 const LIVE: [u8; 3] = [0xff, 0x5f, 0x57];
 const WARN: [u8; 3] = [0xe0, 0xa4, 0x5a];
 const METER_ON: [u8; 3] = [0x4c, 0xe0, 0x82];
@@ -995,6 +1067,12 @@ impl Row {
 
     /// Write text, as much of it as there is room for.
     fn put(&mut self, text: &str, fg: [u8; 3], flags: u8) -> &mut Self {
+        self.lined(text, fg, flags, UnderlineStyle::None)
+    }
+
+    /// The same, with a line under it, in the colour of what is said by
+    /// the way.
+    fn lined(&mut self, text: &str, fg: [u8; 3], flags: u8, line: UnderlineStyle) -> &mut Self {
         for c in text.chars() {
             let wide = char_cells(c).max(1);
             if usize::from(wide) > self.room() {
@@ -1012,8 +1090,11 @@ impl Row {
                     fg,
                     bg: None,
                     flags,
-                    underline: UnderlineStyle::None,
-                    underline_color: fg,
+                    underline: line,
+                    underline_color: match line {
+                        UnderlineStyle::None => fg,
+                        _ => LINE,
+                    },
                 });
             }
             self.at += wide;
@@ -1028,13 +1109,15 @@ impl Row {
     }
 }
 
-/// A word in the panel: whether it is settled, and whether it runs on
-/// from the one before with no space between.
+/// A word in the panel: whether it is settled, whether it runs on from
+/// the one before with no space between, and whether it is other than it
+/// was heard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Word {
     text: String,
     settled: bool,
     runs_on: bool,
+    changed: bool,
 }
 
 /// The words of a text, all settled or none.
@@ -1044,6 +1127,7 @@ fn words(text: &str, settled: bool) -> Vec<Word> {
             text: word.to_owned(),
             settled,
             runs_on: false,
+            changed: false,
         })
         .collect()
 }
@@ -1067,6 +1151,7 @@ fn wrap(words: &[Word], cols: usize) -> Vec<Vec<Word>> {
                 text: text.to_owned(),
                 settled: word.settled,
                 runs_on,
+                changed: word.changed,
             };
             if used + gap + cells <= cols {
                 rows.last_mut()
@@ -1111,7 +1196,8 @@ fn wrap(words: &[Word], cols: usize) -> Vec<Vec<Word>> {
 /// The panel for a dictation, `cols` cells wide: a line that says how
 /// far it has got, with the meter while it listens; the words heard, the
 /// last of them where there are more than fit, those that may still
-/// change dimmer; and a line of what the keys do.
+/// change dimmer, and those that are not as they were heard underlined;
+/// and a line of what the keys do.
 pub fn panel(look: &Look, cols: u16) -> Panel {
     let cols = cols.max(PANEL_LEAST);
     let inner = usize::from(cols - 2);
@@ -1142,6 +1228,11 @@ pub fn panel(look: &Look, cols: u16) -> Panel {
         }
         Phase::Listening => {
             keys = format!("esc cancel · {} or return types it", look.key);
+            if look.as_heard {
+                keys.push_str(" · tab names and paths");
+            } else if !look.changed.is_empty() {
+                keys.push_str(" · tab as heard");
+            }
             head.put("● ", LIVE, 0).put("listening", TEXT, 0);
             if !look.language.is_empty() {
                 head.put("  ", DIM, 0).put(&look.language, DIM, 0);
@@ -1194,7 +1285,12 @@ pub fn panel(look: &Look, cols: u16) -> Panel {
         if let Some(first) = open.first_mut() {
             first.runs_on = look.runs_on;
         }
-        let words = [words(&look.settled, true), open].concat();
+        let mut words = [words(&look.settled, true), open].concat();
+        for at in &look.changed {
+            if let Some(word) = words.get_mut(*at) {
+                word.changed = true;
+            }
+        }
         let lines = if words.is_empty() {
             Vec::new()
         } else {
@@ -1210,12 +1306,17 @@ pub fn panel(look: &Look, cols: u16) -> Panel {
                 }
                 // Where earlier rows are out of sight, the first shown
                 // begins with the sign of that in place of a letter or two.
+                let line = if word.changed {
+                    UnderlineStyle::Dotted
+                } else {
+                    UnderlineStyle::None
+                };
                 if index == cut && cut > 0 && at == 0 {
                     row.put("…", DIM, 0);
                     let rest: String = word.text.chars().skip(1).collect();
-                    row.put(&rest, fg, 0);
+                    row.lined(&rest, fg, 0, line);
                 } else {
-                    row.put(&word.text, fg, 0);
+                    row.lined(&word.text, fg, 0, line);
                 }
             }
             rows.push(row.cells);
@@ -1631,6 +1732,53 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_as_it_was_heard_is_told_and_can_be_taken_back() {
+        let mut heard = Heard::default();
+        heard.language("en-US");
+        heard.know(names(&["~/kw", "bov-engine"]));
+        heard.settle(&one("Look in Tilda slash KW."));
+        heard.settle(&one("The slash is fine there."));
+        assert_eq!(heard.changed(), [2]);
+        heard.interim(&one("Then the bov engine now"));
+        assert_eq!(
+            heard.typed(),
+            "Look in ~/kw. The slash is fine there. Then the bov-engine now "
+        );
+        assert_eq!(heard.changed(), [2, 10]);
+        // All of it, what comes later too, until it is taken back.
+        heard.hear(true);
+        assert!(heard.as_heard() && heard.changed().is_empty());
+        heard.settle(&one("Then the bov engine."));
+        assert_eq!(
+            heard.typed(),
+            "Look in Tilda slash KW. The slash is fine there. Then the bov engine. "
+        );
+        heard.hear(false);
+        assert_eq!(
+            heard.typed(),
+            "Look in ~/kw. The slash is fine there. Then the bov-engine. "
+        );
+        assert_eq!(heard.changed(), [2, 10]);
+    }
+
+    #[test]
+    fn a_command_by_itself_is_typed_as_one_until_more_is_said() {
+        let mut heard = Heard::default();
+        heard.language("en-US");
+        heard.know(names(&[]));
+        heard.interim(&one("Slash usage"));
+        assert_eq!(heard.typed(), "/usage ");
+        heard.settle(&one("Slash usage."));
+        assert_eq!(heard.typed(), "/usage ");
+        assert_eq!((heard.settled().as_str(), heard.changed()), ("", &[0][..]));
+        // What was settled then stands as it was heard.
+        heard.interim(&one("That is what I said"));
+        assert_eq!(heard.typed(), "Slash usage. That is what I said ");
+        assert_eq!(heard.settled(), "Slash usage.");
+        assert!(heard.changed().is_empty());
+    }
+
+    #[test]
     fn only_english_is_written_with_the_names() {
         for language in ["de-DE", "ja-JP", "fr-FR"] {
             let mut heard = Heard::default();
@@ -1888,6 +2036,8 @@ mod tests {
             phase,
             settled: String::new(),
             open: String::new(),
+            changed: Vec::new(),
+            as_heard: false,
             runs_on: false,
             copied: false,
             bars: 0,
@@ -1950,6 +2100,30 @@ mod tests {
         };
         assert_eq!(ink('O'), TEXT);
         assert_eq!(ink('d'), INTERIM);
+        // What is not as it was heard has a line under it, all of it and
+        // nothing else; and the panel says how to have it back.
+        listening.changed = vec![2, 3];
+        let marked = panel(&listening, PANEL_COLS);
+        let lined: String = (marked.rows.iter().flatten())
+            .filter(|cell| cell.underline != UnderlineStyle::None)
+            .map(|cell| match cell.text {
+                CellText::Char(c) => c,
+                _ => ' ',
+            })
+            .collect();
+        assert_eq!(lined, "fileparser");
+        let foot = |panel: &Panel| -> String {
+            let rows = said(panel);
+            rows[2..].join("")
+        };
+        assert_eq!(foot(&with), " esc cancel · ⌘L or return types it");
+        assert_eq!(
+            foot(&marked),
+            " esc cancel · ⌘L or return types it tab as heard"
+        );
+        listening.changed.clear();
+        listening.as_heard = true;
+        assert!(foot(&panel(&listening, PANEL_COLS)).ends_with("tab names and paths"));
         // Every cell is inside the panel, a cell clear of either edge.
         for row in &with.rows {
             assert!(row.iter().all(|cell| cell.x >= 1 && cell.x < with.cols - 1));
