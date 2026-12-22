@@ -858,6 +858,11 @@ impl Viewer {
         });
     }
 
+    #[cfg(test)]
+    pub(super) fn shut_for_test(&mut self) {
+        self.open = None;
+    }
+
     /// Whether a picture is open, over whichever window.
     pub(super) fn is_open(&self) -> bool {
         self.open.is_some()

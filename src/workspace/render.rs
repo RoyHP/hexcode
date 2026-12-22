@@ -833,8 +833,7 @@ impl Workspace {
         if let Some(at) = drawn_anyway_at(self.last_drawn, !drawn, animating) {
             sooner(at);
         }
-        (self.gift.ground, self.gift.look) = (ground, present);
-        self.gift.survey = false;
+        self.presents_drawn(ground, present, now);
         self.perch_saw(perched);
 
         if pulsing && !animating {

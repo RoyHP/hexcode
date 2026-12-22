@@ -27,9 +27,12 @@
 //! them.
 //!
 //! It does not move in the air, as it opens or as it fades, nor where it
-//! cannot be seen; and for a moment (`HUSH`) after a key is typed into the
-//! session whose window it lies on it does not begin to: the move that was
-//! due then comes just after. One under way is not cut short for a key.
+//! cannot be seen; nor does it begin to for a while (`HUSH`) after a key is
+//! typed beside it, into the session whose window it lies on or, for one at
+//! the bottom, just under what is typed, into any: a move that falls due in
+//! that time does not come, and the next is due in its own time. So it lies
+//! still all through a sentence, the pauses in it too. A move under way is
+//! not cut short for a key.
 
 use std::time::{Duration, Instant};
 
@@ -42,11 +45,11 @@ pub const EVERY: (f64, f64) = (3.0, 5.0);
 /// And how long until the first, once it has come to rest or come into
 /// sight again.
 const FIRST: (f64, f64) = (0.8, 3.8);
-/// How long after a key typed into its session none begins; and how much
-/// later still, at the most, one begins that was due in that time (so that
-/// presents side by side do not all begin the moment the typing stops).
-pub const HUSH: Duration = Duration::from_millis(400);
-const AFTER_A_HUSH: f64 = 0.4;
+/// How long after a key typed beside it none begins: longer than the pauses
+/// between words are. One due in that time is let go by, and the next is as
+/// far off as it would be after one that came (so that presents side by side
+/// do not all begin the moment the typing stops).
+pub const HUSH: Duration = Duration::from_millis(1500);
 /// How far ahead of the clock a move is drawn, and how much later than the
 /// frame it starts with its beats are counted from: so a frame that comes
 /// for something else (the snow, another present) within a few thousandths
@@ -307,8 +310,7 @@ pub(super) struct Wiggle {
     under: Option<(Instant, Move)>,
     /// For a still: which it is kept in, and how far through it.
     held: Option<(Move, f32)>,
-    /// When a key was last typed into the session whose window it lies
-    /// on, if it lies on one and one has been.
+    /// When a key was last typed beside it, if one has been.
     typed: Option<Instant>,
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
@@ -387,12 +389,13 @@ impl Wiggle {
         }
         let first = now + between(FIRST, self.seed, self.nth, 0x3197);
         let mut next = self.next.unwrap_or(first);
-        if let Some(quiet) = self.typed.map(|typed| typed + HUSH)
-            && next < quiet
-        {
-            next = quiet + between((0.0, AFTER_A_HUSH), self.seed, self.nth, 0x3198);
-        } else if now > next + LATE {
+        if now > next + LATE {
             next = first;
+        }
+        // (By a key typed just now, or a moment before one falls due.)
+        while self.typed.is_some_and(|typed| next < typed + HUSH) {
+            self.nth += 1;
+            next += gap(self.seed, self.nth);
         }
         self.next = Some(next);
         let which = choose(self.seed, self.nth, self.last);
@@ -440,13 +443,15 @@ impl Wiggle {
 
 impl Present {
     /// A key was last typed at `at` into `session` (the focused one): a
-    /// present on that session's window does not begin a move for a moment
-    /// after it (see `HUSH`).
+    /// present on that session's window does not begin a move for a while
+    /// after it (see `HUSH`), and nor does one at the bottom, whichever
+    /// session it is: it lies just under the line that is typed at.
     pub fn heard(&mut self, session: Option<u64>, at: Option<Instant>) {
         for gift in &mut self.gifts {
             gift.wiggle.typed = match gift.home {
-                super::Home::Window(on) if Some(on) == session => at,
-                _ => None,
+                super::Home::Window(on) if Some(on) != session => None,
+                super::Home::Put(..) => None,
+                _ => at,
             };
         }
     }

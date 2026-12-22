@@ -387,19 +387,14 @@ fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
 }
 
 #[test]
-fn a_key_typed_where_it_lies_only_holds_a_move_up_for_a_moment() {
+fn beside_somebody_typing_none_begins_to_move_and_after_it_each_does_in_its_own_time() {
     let now = Instant::now();
-    // When its first move begins with nobody typing.
-    let first = {
-        let mut present = lying(now);
-        moves(&run(&mut present, now, ms(5000)), 0)[0].0
+    let on = |home: Home| {
+        let mut present = Present::default();
+        present.rest(now, WALL, 0, home, 0.5);
+        tend(&mut present, now, now);
+        present
     };
-    // A key a little before that: the move begins a moment after the key,
-    // not at its time, and not much later either.
-    let mut present = lying(now);
-    let key = first - ms(100);
-    tend(&mut present, now, now);
-    present.heard(Some(1), Some(key));
     let begins = |present: &mut Present, from: Instant| {
         let mut at = from;
         loop {
@@ -413,68 +408,104 @@ fn a_key_typed_where_it_lies_only_holds_a_move_up_for_a_moment() {
             at = due;
         }
     };
-    let began = begins(&mut present, key);
-    assert!((key + HUSH..=key + ms(800)).contains(&began));
-    // One under way when a key is typed goes on to its end.
-    let (_, which) = present.gifts[0].wiggle.under.unwrap();
-    let during = began + ms(200);
-    present.heard(Some(1), Some(during));
-    tend(&mut present, now, during + ms(20));
-    assert_ne!(look(&present, now, during + ms(20)).pose, Pose::STILL);
-    assert!(which.lasts() > ms(300));
-    // Typed into another session, it is not held up at all; nor is one at
-    // the bottom, which is on no session's window.
-    let mut present = lying(now);
-    tend(&mut present, now, now);
-    present.heard(Some(2), Some(key));
-    assert_eq!(begins(&mut present, key), first);
-    let mut floor = Present::default();
-    floor.rest(now, WALL, 0, Home::Floor, 0.5);
-    tend(&mut floor, now, now);
-    floor.heard(Some(1), Some(key));
-    assert_eq!(begins(&mut floor, key), first);
-
-    // Somebody at work in its session for ten minutes: a word of five keys
-    // and a space, a fifth of a second apart, and after every eighth word or
-    // so a second's thought. It is not still most of that time: it moves
-    // nearly as often as there is a pause to do it in, every few seconds,
-    // and never begins just after a key.
-    let mut present = lying(now);
-    let mut keys = Vec::new();
-    let mut at = now;
-    for nth in 0u64.. {
-        at += ms(if nth % 48 == 47 { 1200 } else { 200 });
-        if at > now + ms(600_000) {
-            break;
+    let (window, bottom) = (Home::Window(1), Home::Floor);
+    // When its first move begins with nobody typing.
+    let first = begins(&mut on(window), now);
+    assert_eq!(begins(&mut on(bottom), now), first);
+    // On the window that is typed in, or at the bottom, just under that,
+    // whichever session is typed in: a move due within a second and a half
+    // of a key does not come, and not the moment that is over either. The
+    // next is due as long after it as it would have been.
+    for (home, session) in [(window, 1), (bottom, 1), (bottom, 2)] {
+        for before in [0, 100, 1400] {
+            let key = first - ms(before);
+            let mut present = on(home);
+            present.heard(Some(session), Some(key));
+            let began = begins(&mut present, key);
+            assert!((first + ms(2990)..=first + ms(5010)).contains(&began));
         }
-        keys.push(at);
+        // A key longer ago than that is nothing to it.
+        let key = first - ms(1600);
+        let mut present = on(home);
+        present.heard(Some(session), Some(key));
+        assert_eq!(begins(&mut present, key), first);
+        // One under way when a key is typed goes on to its end.
+        let during = first + ms(200);
+        present.heard(Some(session), Some(during));
+        tend(&mut present, now, during + ms(20));
+        assert_ne!(look(&present, now, during + ms(20)).pose, Pose::STILL);
     }
-    let (mut moved, mut last) = (0, None);
-    let mut typed = keys.iter().peekable();
+    // Typed into another session than the one whose window it lies on, it is
+    // not held up at all.
+    let mut present = on(window);
+    present.heard(Some(2), Some(first - ms(100)));
+    assert_eq!(begins(&mut present, first - ms(100)), first);
+
+    // Five lie there, and somebody is at work in the session: words of five
+    // keys and a space, a fifth of a second apart, with a pause of up to
+    // 1.2 seconds after each, for a minute; then they stop to think for
+    // twelve seconds; and so on, ten times over. While they type nothing
+    // moves; while they think everything does.
+    let mut present = five(now);
+    let (mut keys, mut stops) = (Vec::new(), Vec::new());
     let mut at = now;
-    let mut heard = None;
-    while at < now + ms(600_000) {
+    for _ in 0..10 {
+        let begun = at;
+        let mut words = 0u64;
+        while at < begun + ms(60_000) {
+            keys.extend((0..6).map(|nth| at + ms(200 * nth)));
+            words += 1;
+            at += ms(1200 + words * 397 % 1000);
+        }
+        stops.push(*keys.last().unwrap());
+        at = stops.last().copied().unwrap() + ms(12_000);
+    }
+    let last = at;
+    let mut typed = keys.iter().peekable();
+    let (mut at, mut heard) = (now, None);
+    let mut starts: Vec<(Instant, usize)> = Vec::new();
+    while at < last {
         while typed.peek().is_some_and(|key| **key <= at) {
             heard = typed.next().copied();
         }
         present.heard(Some(1), heard);
+        let was: Vec<_> = present.gifts.iter().map(|gift| gift.wiggle.under).collect();
         let next = tend(&mut present, now, at);
-        let under = present.gifts[0].wiggle.under;
-        if let Some((began, _)) = under
-            && under != last
-        {
-            moved += 1;
-            assert!(heard.is_none_or(|key| began + EARLY >= key + HUSH));
+        for (index, (gift, was)) in present.gifts.iter().zip(was).enumerate() {
+            if let Some((began, _)) = gift.wiggle.under
+                && gift.wiggle.under != was
+            {
+                starts.push((began, index));
+            }
         }
-        last = under.or(last);
         let Next::At(due) = next else {
             panic!("{next:?}");
         };
         // (A key has the window drawn too.)
         at = typed.peek().map_or(due, |key| due.min(**key));
     }
-    // (The pauses come every eleven seconds.)
-    assert!((45..=60).contains(&moved), "{moved}");
+    for (began, _) in &starts {
+        let key = keys.iter().rfind(|key| **key <= *began);
+        assert!(key.is_none_or(|key| *began + EARLY >= *key + HUSH));
+        let since = stops.iter().rfind(|stop| **stop <= *began);
+        assert!(since.is_some_and(|stop| *began - *stop < ms(12_010)));
+    }
+    for stop in &stops {
+        let after: Vec<_> = starts
+            .iter()
+            .filter(|(at, _)| (*stop..*stop + ms(12_000)).contains(at))
+            .collect();
+        // Each of the five has moved again within five seconds and the wait,
+        // and they do not all begin at once.
+        for which in 0..MOST {
+            let first = after.iter().find(|(_, one)| *one == which).unwrap().0;
+            assert!((HUSH - ms(10)..=ms(6600)).contains(&(first - *stop)));
+        }
+        let firsts = after
+            .iter()
+            .take_while(|(at, _)| *at < after[0].0 + ms(200));
+        assert!(firsts.count() < MOST);
+    }
 }
 
 #[test]

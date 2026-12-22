@@ -2699,7 +2699,7 @@ mod tests {
                 ],
                 lain_on: vec![],
                 sessions: vec![1],
-                sinks: 0.0,
+                ..Default::default()
             },
             passing: vec![],
             covers: vec![WINDOW, PREVIEW],
@@ -2743,7 +2743,7 @@ mod tests {
                 ],
                 lain_on: vec![],
                 sessions: vec![1],
-                sinks: 0.0,
+                ..Default::default()
             },
             passing: vec![],
             covers: vec![Cover {

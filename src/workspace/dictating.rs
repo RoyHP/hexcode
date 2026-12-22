@@ -1690,6 +1690,15 @@ pub(super) mod tests {
             down.at = down.at.checked_sub(dictation::HOLD).unwrap();
         }
 
+        /// The shortcut tapped, however long this machine takes over it.
+        fn tap(&mut self) -> bool {
+            let went = self.down(Key::L, Mods::SUPER);
+            if let Some(down) = &mut self.dictation.key_down {
+                down.at = Instant::now() + Duration::from_secs(600);
+            }
+            went && self.up(Key::L)
+        }
+
         /// Time goes by for the dictation that is on.
         fn later(&mut self, by: Duration) {
             self.tend_dictating(Instant::now());
@@ -1859,7 +1868,7 @@ pub(super) mod tests {
         w.say(&["done"]);
         assert_eq!(w.typed(), ["run the tests "]);
         // A tap goes on listening.
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         w.say(&["listening"]);
         assert_eq!(w.phase(), Some(Phase::Listening));
     }
@@ -1908,12 +1917,12 @@ pub(super) mod tests {
         w.set_window_focused(true);
         assert!(w.panel_says().is_some());
         // Tried again too early: still kept. Return is the session's.
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         assert!(w.panel_says().unwrap().contains("run the tests"));
         assert!(!w.down(Key::Enter, Mods::empty()));
         w.restarting(false);
         assert!(w.panel_says().unwrap().contains("can be typed into again"));
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         assert_eq!(w.typed(), ["run the tests "]);
         assert_eq!((w.panel_says(), w.phase()), (None, None));
         // Copied, without the space that parts it from what is typed next,
@@ -1924,7 +1933,7 @@ pub(super) mod tests {
         let says = w.panel_says().unwrap();
         assert!(says.contains("copy me") && says.contains("copied"));
         w.restarting(false);
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         assert_eq!(w.typed(), ["copy me "]);
         assert!(!w.down(Key::C, Mods::SUPER));
         // Dropped.
@@ -2090,7 +2099,7 @@ pub(super) mod tests {
             ]
         );
         w.restarting(false);
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         assert_eq!(w.typed(), ["spoken ", "pasted\nlines"]);
         // The session goes: what was for it goes to no other.
         w.say(&["start", "listening", "hear:spoken", "stop"]);
@@ -2282,7 +2291,7 @@ pub(super) mod tests {
         assert_eq!(w.dictation_tag(Win::Main), TagWords::default());
         assert!(!w.dictation_live());
         assert!(w.dictation_lacks().is_some());
-        assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
+        assert!(w.tap());
         assert!(w.panel_says().unwrap().contains("macOS 26"));
         assert!(w.down(Key::Escape, Mods::empty()));
         w.dictation_from_menu();

@@ -157,6 +157,10 @@ fn snowy(month: u32) -> bool {
 
 /// Whether it is the season for snow, by this Mac's own calendar.
 pub fn in_season() -> bool {
+    #[cfg(test)]
+    if tests::WINTER.get() {
+        return true;
+    }
     // For looking at the other seasons.
     if cfg!(debug_assertions)
         && let Some(month) = std::env::var("HEXCODE_MONTH")
@@ -1477,8 +1481,29 @@ pub fn describe(clock: &Clock, sky: Sky) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    thread_local! {
+        pub(super) static WINTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// For as long as it is kept it is the season for snow in this thread,
+    /// whatever the month: for tests of what only comes then.
+    pub(crate) struct Winter(());
+
+    impl Winter {
+        pub(crate) fn come() -> Winter {
+            WINTER.set(true);
+            Winter(())
+        }
+    }
+
+    impl Drop for Winter {
+        fn drop(&mut self) {
+            WINTER.set(false);
+        }
+    }
 
     /// A seed whose first storm comes late: for its first fifty minutes or
     /// so the fall is an ordinary one.

@@ -19,14 +19,14 @@
 //! place near (see `opening::Room::clear_of`), and it stays there: it does
 //! not jump aside for a line typed at only later.
 //!
-//! Once the gift is out of the box (as a click on it may send it away:
-//! `opening::CLICKABLE`, 1.75 seconds after the click), it counts as
-//! opened, and is written to the settings file there and then (see
-//! `config::achievements`); if the file had no record of it before, its
-//! tag says "NEW" (the tag first shows at `opening::NAMED_AT`, after). While a toy for
-//! a dog is on show and the pet is the shepherd, he is thrilled by it
-//! (see `pet::Pet::thrilled`) from when its name comes up until it starts
-//! to go, by itself or clicked away.
+//! The gift counts as had from the click on, and is written to the settings
+//! file there and then (see `config::achievements`): whatever comes between
+//! before it is out of its box (another session shown, the window hidden,
+//! the app closed), it is not lost, and the record says what it was. If the
+//! file had no record of it before, its tag says "NEW" (the tag first shows
+//! at `opening::NAMED_AT`). While a toy for a dog is on show and the pet is
+//! the shepherd, he is thrilled by it (see `pet::Pet::thrilled`) from when
+//! its name comes up until it starts to go, by itself or clicked away.
 //!
 //! Frames: every frame while something of it moves; while the gift waits,
 //! one each time it bobs, glints or twinkles; none once it is gone. It is
@@ -63,10 +63,9 @@ pub(super) struct Opened {
     sent: Option<Instant>,
     /// Whether the pet has been told what it was.
     told: bool,
-    /// Whether the file had no record of it before it came out, and so
-    /// its tag has "NEW"; and whether it has been counted.
+    /// Whether the file had no record of it before this, and so its tag
+    /// has "NEW".
     new: bool,
-    counted: bool,
     canvas: TileGpu,
     canvas_pixels: wgpu::Texture,
     tag: TileGpu,
@@ -119,6 +118,66 @@ impl Opened {
     }
 }
 
+/// The tag with a gift's name, as it is to be placed: where the middle of
+/// its plate's top edge would best be, how large it is, how wide the plate
+/// is (with "NEW" beside it on its right, if it has that) and how large its
+/// pixels are, all in physical pixels.
+#[derive(Clone, Copy, Debug)]
+struct Tag {
+    at: Vec2,
+    size: Vec2,
+    plate: f32,
+    pixel: f32,
+}
+
+/// Where the tags go in a window of that size, the top-left corner of each,
+/// in their order. (Gifts opened side by side come to rest clear of each
+/// other, their tags too, where there is a place near for that: see
+/// `opening::Room::clear_of`. This is for where there is none.) Under its
+/// gift, on whole pixels and all of it in the
+/// window (at its bottom edge, one with no room under the gift comes up over
+/// the gift's foot), and never over one before it. Where two presents were
+/// opened side by side the later is as near as it can be to where it would
+/// be: under the other, or, at the bottom of the window, where there is no
+/// under, beside it; and over it, which is over the gifts, only where that
+/// is a good deal nearer.
+fn tags_placed(tags: &[Tag], view: Vec2) -> Vec<Vec2> {
+    let mut placed: Vec<(Vec2, Vec2)> = Vec::new();
+    for tag in tags {
+        let most = (view - tag.size).max(Vec2::ZERO);
+        let wanted = Vec2::new(tag.at.x - tag.plate / 2.0, tag.at.y).round();
+        let wanted = wanted.clamp(Vec2::ZERO, most);
+        let clear = |corner: &Vec2| {
+            let (from, to) = (*corner, *corner + tag.size);
+            let meets =
+                |(a, b): &(Vec2, Vec2)| from.x < b.x && a.x < to.x && from.y < b.y && a.y < to.y;
+            from.cmpge(Vec2::ZERO).all() && from.cmple(most).all() && !placed.iter().any(meets)
+        };
+        let beside = |before: fn(Vec2) -> f32, own: f32| {
+            let ends = placed.iter().flat_map(move |(from, to)| {
+                [before(*from) - own - tag.pixel, before(*to) + tag.pixel]
+            });
+            ends.collect::<Vec<f32>>()
+        };
+        let mut across = beside(|at| at.x, tag.size.x);
+        let mut down = beside(|at| at.y, tag.size.y);
+        across.push(wanted.x);
+        down.push(wanted.y);
+        let far = |corner: &Vec2| {
+            let off = *corner - wanted;
+            off.x.abs() + off.y.max(0.0) / 2.0 + (-off.y).max(0.0) * 3.0
+        };
+        let corner = across
+            .iter()
+            .flat_map(|x| down.iter().map(|y| Vec2::new(*x, *y)))
+            .filter(clear)
+            .min_by(|a, b| far(a).total_cmp(&far(b)))
+            .unwrap_or(wanted);
+        placed.push((corner, corner + tag.size));
+    }
+    placed.into_iter().map(|(corner, _)| corner).collect()
+}
+
 impl Workspace {
     /// A present that was clicked has opened (`look` is how it was
     /// drawn): what is in it is chosen now, from a seed of its own, and
@@ -149,7 +208,8 @@ impl Workspace {
         let foot = (look.x + look.size().0 / 2.0, look.y + look.size().1);
         let least = |length: f32| (length / size).floor() as i32;
         let most = |length: f32| (length / size).ceil() as i32;
-        let taken = self.gift.ground.taken.iter().map(|block| {
+        let ground = &self.gift.ground;
+        let taken = ground.taken.iter().chain(&ground.passing).map(|block| {
             let (from, to) = (block.from, block.to);
             let (x0, y0) = (least(from.0 - foot.0), least(from.1 - foot.1));
             (x0, y0, most(to.0 - foot.0), most(to.1 - foot.1))
@@ -204,7 +264,6 @@ impl Workspace {
             sent: None,
             told: false,
             new: false,
-            counted: false,
             canvas,
             canvas_pixels,
             tag,
@@ -216,6 +275,7 @@ impl Workspace {
             tag_at: None,
             gift_at: None,
         });
+        self.had_gift(look.of, chosen);
     }
 
     /// Let the openings' time pass: put what each shows now in its
@@ -238,7 +298,6 @@ impl Workspace {
         state.opened.retain(|_| kept.next().unwrap_or(false));
         let mut next = santa::Next::Nothing;
         let mut told = Vec::new();
-        let mut had = Vec::new();
         let gpu = &self.gpu;
         state.opened.retain_mut(|opened| {
             // (A frame asked for at the moment the picture changes may come
@@ -250,11 +309,6 @@ impl Workspace {
                 None => time + EARLY,
             };
             let (since, sent) = (ahead(opened.since(now)), opened.sent(now).map(ahead));
-            // (Counted even if no frame came while it was on show.)
-            if since >= opening::CLICKABLE && !opened.counted {
-                opened.counted = true;
-                had.push((opened.of, opened.plan.gift));
-            }
             let Some(moment) = opening::moment(since, sent) else {
                 return false;
             };
@@ -315,9 +369,6 @@ impl Workspace {
                 })
         });
         self.thrill(thrilled);
-        if !had.is_empty() {
-            self.had_gifts(&had);
-        }
         next
     }
 
@@ -333,73 +384,64 @@ impl Workspace {
         }
     }
 
-    /// Gifts have come out of their boxes (these presents', holding these
-    /// gifts): each is counted in the settings file there and then, added
-    /// to what the file says at that moment (another copy of the app open
-    /// at once may have written to it since it was read), which is then
-    /// read back; and one the file had no record of has "NEW" put on its
-    /// tag. The file is written unasked, so not where it is not the app's
-    /// to write (see `may_count_in`): then, and when writing it fails, the
-    /// count is kept for this run only. The settings, if open, show it.
-    fn had_gifts(&mut self, presents: &[(u64, usize)]) {
-        for (of, gift) in presents {
-            let number = u64::from(GIFTS[*gift].number);
-            let change = crate::config::Change::Opened {
-                number,
-                at: crate::config::achievements::now(),
-            };
-            let mut new = !self.options.config.achievements.has(number);
-            let path = self
-                .options
-                .config_path
-                .clone()
-                .filter(|path| may_count_in(path));
-            let saved = path.is_some_and(|path| {
-                let (before, problem) = Config::load(&path);
-                if problem.is_none() {
-                    new = !before.achievements.has(number);
-                }
-                match Config::save(&path, &change) {
-                    Ok(()) => match Config::load(&path) {
-                        (read, None) => {
-                            self.options.config.achievements = read.achievements;
-                            true
-                        }
-                        (_, Some(problem)) => {
-                            log::warn!("could not read the settings back: {problem}");
-                            false
-                        }
-                    },
-                    Err(e) => {
-                        log::warn!("could not count the gift in the settings: {e:#}");
+    /// A present (`of`) has been opened, holding this gift: it is counted in
+    /// the settings file there and then, added to what the file says at that
+    /// moment (another copy of the app open at once may have written to it
+    /// since it was read), which is then read back; and one the file had no
+    /// record of has "NEW" put on its tag. The file is written unasked, so
+    /// not where it is not the app's to write (see `may_count_in`): then, and
+    /// when writing it fails, the count is kept for this run only. The
+    /// settings, if open, show it.
+    fn had_gift(&mut self, of: u64, gift: usize) {
+        let number = u64::from(GIFTS[gift].number);
+        let change = crate::config::Change::Opened {
+            number,
+            at: crate::config::achievements::now(),
+        };
+        let mut new = !self.options.config.achievements.has(number);
+        let path = self
+            .options
+            .config_path
+            .clone()
+            .filter(|path| may_count_in(path));
+        let saved = path.is_some_and(|path| {
+            let (before, problem) = Config::load(&path);
+            if problem.is_none() {
+                new = !before.achievements.has(number);
+            }
+            match Config::save(&path, &change) {
+                Ok(()) => match Config::load(&path) {
+                    (read, None) => {
+                        self.options.config.achievements = read.achievements;
+                        true
+                    }
+                    (_, Some(problem)) => {
+                        log::warn!("could not read the settings back: {problem}");
                         false
                     }
+                },
+                Err(e) => {
+                    log::warn!("could not count the gift in the settings: {e:#}");
+                    false
                 }
-            });
-            if !saved {
-                self.options.config.apply(&change);
             }
-            if new {
-                let label = opening::tag(*gift, Some(0));
-                let (tag, pixels) =
-                    self.scene
-                        .create_pixels(&self.gpu, label.wide as u32, label.high as u32);
-                Scene::write_pixels(&self.gpu, &pixels, &label.rgba);
-                if let Some(opened) = self
-                    .gift
-                    .unwrapping
-                    .opened
-                    .iter_mut()
-                    .find(|opened| opened.of == *of)
-                {
-                    opened.new = true;
-                    opened.tag = tag;
-                    opened.tag_pixels = pixels;
-                    opened.tag_glint = 0;
-                    opened.tag_size = (label.wide, label.high, label.plate);
-                    // (Drawn again, with its glint where it is now.)
-                    opened.drawn = None;
-                }
+        });
+        if !saved {
+            self.options.config.apply(&change);
+        }
+        if new {
+            let label = opening::tag(gift, Some(0));
+            let (tag, pixels) =
+                self.scene
+                    .create_pixels(&self.gpu, label.wide as u32, label.high as u32);
+            Scene::write_pixels(&self.gpu, &pixels, &label.rgba);
+            let mut opened = self.gift.unwrapping.opened.iter_mut();
+            if let Some(opened) = opened.find(|opened| opened.of == of) {
+                opened.new = true;
+                opened.tag = tag;
+                opened.tag_pixels = pixels;
+                opened.tag_glint = 0;
+                opened.tag_size = (label.wide, label.high, label.plate);
             }
         }
         if let Some(panel) = &mut self.settings {
@@ -433,9 +475,8 @@ impl Workspace {
     }
 
     /// The openings' tiles: each opening's picture, in the order they
-    /// were opened, and then the tags over them all. A tag that would
-    /// cover one before it (presents opened side by side) goes under that
-    /// one instead.
+    /// were opened, and then the tags over them all, each where it can be
+    /// read (see `tags_placed`).
     pub(super) fn unwrapping_tiles(&self) -> Vec<(&TileGpu, TileParams)> {
         let shown: Vec<&Opened> = (self.gift.unwrapping.opened.iter())
             .filter(|opened| opened.shown)
@@ -450,40 +491,24 @@ impl Workspace {
                 TileParams::plain(center.extend(0.0), canvas),
             ));
         }
-        let mut placed: Vec<(Vec2, Vec2)> = Vec::new();
-        for opened in &shown {
-            let Some(at) = opened.tag_at else {
-                continue;
-            };
-            let (wide, high, plate) = opened.tag_size;
-            let pixel = opened.pixel as f32;
-            let tag = Vec2::new(wide as f32, high as f32) * pixel;
-            // The plate in the middle, on whole pixels, and all of it
-            // within the window's width.
-            let most = (self.viewport.0 as f32 - tag.x).max(0.0);
-            let left = (at.x - plate as f32 * pixel / 2.0).round().clamp(0.0, most);
-            let mut corner = Vec2::new(left, at.y.round());
-            // (Each move is down, past one there already: at most as many
-            // moves as there are.)
-            for _ in 0..placed.len() {
-                let Some((_, below)) = placed.iter().find(|(from, to)| {
-                    corner.x < to.x
-                        && from.x < corner.x + tag.x
-                        && corner.y < to.y
-                        && from.y < corner.y + tag.y
-                }) else {
-                    break;
+        let (tags, wanted): (Vec<&TileGpu>, Vec<Tag>) = shown
+            .iter()
+            .filter_map(|opened| {
+                let (wide, high, plate) = opened.tag_size;
+                let pixel = opened.pixel as f32;
+                let tag = Tag {
+                    at: opened.tag_at?,
+                    size: Vec2::new(wide as f32, high as f32) * pixel,
+                    plate: plate as f32 * pixel,
+                    pixel,
                 };
-                corner.y = below.y + pixel;
-            }
-            // Within the window's height too: at its bottom edge, a tag
-            // with no room under the gift comes up over the gift's foot.
-            corner.y = corner.y.min(self.viewport.1 as f32 - tag.y).max(0.0);
-            placed.push((corner, corner + tag));
-            tiles.push((
-                &opened.tag,
-                TileParams::plain((corner + tag / 2.0).extend(0.0), tag),
-            ));
+                Some((&opened.tag, tag))
+            })
+            .unzip();
+        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        for ((tile, tag), corner) in tags.iter().zip(&wanted).zip(tags_placed(&wanted, view)) {
+            let center = corner + tag.size / 2.0;
+            tiles.push((tile, TileParams::plain(center.extend(0.0), tag.size)));
         }
         tiles
     }
@@ -506,7 +531,7 @@ impl Workspace {
     /// Whether the pointer is on a gift that a click sends away, to be
     /// shown as a pointing hand.
     pub(super) fn over_gift(&self) -> bool {
-        self.mouse_inside && !self.panel_open() && self.gift_under(self.mouse).is_some()
+        self.pointer_on_window() && self.gift_under(self.mouse).is_some()
     }
 
     /// A press of a mouse button where the pointer is: if it is on a gift
@@ -521,6 +546,22 @@ impl Workspace {
             self.send_gift(Some(of));
         }
         true
+    }
+
+    /// For tests: how far from its place over the box the gift opened last
+    /// comes to rest.
+    #[cfg(test)]
+    pub(super) fn gift_aside(&self) -> Option<(i32, i32)> {
+        let last = self.gift.unwrapping.opened.last();
+        last.map(|opened| opened.room.aside)
+    }
+
+    /// For tests: so much time goes by for the presents opened.
+    #[cfg(test)]
+    pub(super) fn unwrapping_goes_by(&mut self, long: Duration) {
+        for opened in &mut self.gift.unwrapping.opened {
+            opened.opened = opened.opened.checked_sub(long).unwrap();
+        }
     }
 
     /// Send a gift away now: that one, or for a test the newest that can
@@ -642,4 +683,182 @@ const EARLY: Duration = Duration::from_millis(4);
 fn gift_seed(of: u64) -> u64 {
     let wall = santa::present::wall();
     (wall * 1000.0) as u64 ^ of.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEW: Vec2 = Vec2::new(2600.0, 1600.0);
+
+    /// A tag two or three words long, on one line or two, with "NEW" beside
+    /// it, for a gift with its middle there.
+    fn tag(x: f32, y: f32, letters: usize, lines: usize) -> Tag {
+        let (plate, high) = (letters * 4 + 3, 3 + lines * 6);
+        Tag {
+            at: Vec2::new(x, y),
+            size: Vec2::new((plate + 14) as f32, high as f32) * 4.0,
+            plate: plate as f32 * 4.0,
+            pixel: 4.0,
+        }
+    }
+
+    /// Where they are placed, each in the window and none over another.
+    fn placed(tags: &[Tag], view: Vec2) -> Vec<Vec2> {
+        let corners = tags_placed(tags, view);
+        assert_eq!(corners.len(), tags.len());
+        for (index, (tag, from)) in tags.iter().zip(&corners).enumerate() {
+            let to = *from + tag.size;
+            assert_eq!(from.fract(), Vec2::ZERO);
+            assert!(from.cmpge(Vec2::ZERO).all() && to.cmple(view).all());
+            for (other, at) in tags.iter().zip(&corners).skip(index + 1) {
+                let apart = at.cmpge(to).any() || (*at + other.size).cmple(*from).any();
+                assert!(apart, "{corners:?}");
+            }
+        }
+        corners
+    }
+
+    /// Presents that lay side by side at the bottom of a window 1300 by 800
+    /// points, or of a small one, and were all opened at once: where their
+    /// gifts come to rest is chosen as `unwrap_present` chooses it, clear of
+    /// the line typed at over them and of each other where there is room for
+    /// that near. In a window of an ordinary size there nearly always is, and
+    /// in the smallest there hardly ever is: there the names are kept off one
+    /// another all the same.
+    #[test]
+    fn however_many_are_opened_at_the_bottom_no_name_hides_another() {
+        use crate::santa::gift::GIFTS;
+        const PIXEL: f32 = 4.0;
+        let shift = |(x0, y0, x1, y1): opening::Area, dx: i32, dy: i32| {
+            (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
+        };
+        let meets =
+            |a: &opening::Area, b: &opening::Area| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
+        for (view, typed) in [
+            (Vec2::new(2600.0, 1600.0), (420.0, 1423.0, 2540.0, 1451.0)),
+            (Vec2::new(1056.0, 300.0), (356.0, 170.0, 1010.0, 198.0)),
+        ] {
+            for count in 2..=5usize {
+                let (mut hidden, mut all) = (0, 0);
+                for seed in 0..60u64 {
+                    // (As close as two boxes of the usual width lie.)
+                    let first = view.x / 2.0 - 52.0 * (count as f32 - 1.0);
+                    let mut rest: Vec<(opening::Plan, opening::Room, f32)> = Vec::new();
+                    for nth in 0..count {
+                        let gift = (seed as usize * 7 + nth * 11) % GIFTS.len();
+                        let plan = opening::Plan::new(seed + nth as u64, nth, gift, None);
+                        let foot = first + 104.0 * nth as f32;
+                        let least = |length: f32| (length / PIXEL).floor() as i32;
+                        let (x0, y0, x1, y1) = typed;
+                        let line = (
+                            least(x0 - foot),
+                            least(y0 - view.y),
+                            least(x1 - foot) + 1,
+                            least(y1 - view.y) + 1,
+                        );
+                        let others = rest.iter().flat_map(|(plan, room, at)| {
+                            let dx = least(at - foot);
+                            opening::resting(plan, *room).map(|area| shift(area, dx, 0))
+                        });
+                        let off: Vec<opening::Area> = others.chain([line]).collect();
+                        let room = opening::Room {
+                            up: least(view.y - 56.0),
+                            down: 0,
+                            left: least(foot),
+                            right: least(view.x - foot),
+                            aside: (0, 0),
+                        };
+                        rest.push((plan, room.clear_of(&plan, &off), foot));
+                    }
+                    // The tags as those places alone would have them.
+                    let tags: Vec<Tag> = rest
+                        .iter()
+                        .map(|(plan, room, foot)| {
+                            let [_, (x0, y0, x1, y1)] = opening::resting(plan, *room);
+                            let (plate, high) = opening::tag_size(plan.gift);
+                            assert!(y1 > y0);
+                            Tag {
+                                at: Vec2::new(
+                                    foot + (x0 as f32 + plate as f32 / 2.0) * PIXEL,
+                                    view.y + (y0 + 1) as f32 * PIXEL,
+                                ),
+                                size: Vec2::new((x1 - x0) as f32, high as f32) * PIXEL,
+                                plate: plate as f32 * PIXEL,
+                                pixel: PIXEL,
+                            }
+                        })
+                        .collect();
+                    let least = |length: f32| (length / PIXEL).floor() as i32;
+                    let areas: Vec<opening::Area> = (rest.iter())
+                        .map(|(plan, room, foot)| {
+                            shift(opening::resting(plan, *room)[1], least(*foot), 0)
+                        })
+                        .collect();
+                    all += 1;
+                    hidden += usize::from(
+                        (0..count).any(|a| (0..a).any(|b| meets(&areas[a], &areas[b]))),
+                    );
+                    placed(&tags, view);
+                }
+                let small = view.x < 2000.0;
+                assert!(
+                    small || hidden * 10 <= all,
+                    "{view:?} {count}: {hidden} of {all}"
+                );
+                assert_eq!(
+                    small,
+                    hidden * 2 > all,
+                    "{view:?} {count}: {hidden} of {all}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_names_of_gifts_side_by_side_can_all_be_read_at_the_bottom_too() {
+        // One alone is right under its gift, the plate in the middle; at the
+        // bottom of the window it comes up as far as it takes.
+        let alone = tag(1300.0, 700.0, 9, 1);
+        let right_under = Vec2::new(1300.0 - alone.plate / 2.0, 700.0);
+        assert_eq!(placed(&[alone], VIEW), [right_under]);
+        let low = tag(1300.0, 1590.0, 9, 1);
+        assert_eq!(placed(&[low], VIEW)[0].y, 1600.0 - low.size.y);
+        // Side by side on a window: the later goes under the other.
+        let two = [tag(1300.0, 300.0, 9, 1), tag(1400.0, 300.0, 8, 2)];
+        let at = placed(&two, VIEW);
+        assert_eq!(at[1].x, 1400.0 - two[1].plate / 2.0);
+        assert_eq!(at[1].y, 300.0 + two[0].size.y + 4.0);
+        // Side by side at the bottom, where there is no under: beside it, as
+        // near as can be, and as low. (They lay one over the other.)
+        let two = [tag(1160.0, 1560.0, 8, 2), tag(1290.0, 1560.0, 9, 1)];
+        let at = placed(&two, VIEW);
+        assert_eq!(at[1].x, at[0].x + two[0].size.x + 4.0);
+        assert_eq!(at[1].y, 1560.0);
+        // In the corner, where there is no room on that side either, on the
+        // other or over it.
+        for x in [2500.0, 2560.0] {
+            placed(&[tag(x, 1560.0, 8, 2), tag(x + 30.0, 1560.0, 9, 1)], VIEW);
+        }
+        // Five, as many as there may be, anywhere along the bottom or on a
+        // window, in a large window and in the smallest there are any in.
+        for view in [VIEW, Vec2::new(1056.0, 300.0)] {
+            for seed in 0..400usize {
+                let tags: Vec<Tag> = (0..5)
+                    .map(|nth| {
+                        let roll =
+                            |salt: usize| (seed * 7919 + nth * 104_729 + salt * 1_299_709) % 997;
+                        let x = 60.0 + roll(1) as f32 / 997.0 * (view.x - 120.0);
+                        let y = if roll(2) % 2 == 0 {
+                            view.y - 40.0
+                        } else {
+                            120.0
+                        };
+                        tag(x, y, 3 + roll(3) % 8, 1 + roll(4) % 2)
+                    })
+                    .collect();
+                placed(&tags, view);
+            }
+        }
+    }
 }

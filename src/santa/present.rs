@@ -82,6 +82,16 @@ const COST_OF_THE_BOTTOM: f32 = 0.28;
 /// How far two presents side by side keep from each other, in their
 /// pixels: so that their glows do not run together.
 const APART: f32 = 4.0;
+/// How much of a thing it is never over a present may reach into all the
+/// same, by its height, in its pixels: less than can be read any the worse
+/// for. It is not moved for so little.
+const LETS_BE: f32 = 1.5;
+/// How much lower than the bottom edge one at the bottom may stand, in its
+/// pixels, where it would otherwise reach up over what is written in a
+/// session's window: its outline and a row of it are out of sight then.
+/// (With small text the strip under the windows is lower than a present is
+/// high, and at the bottom of a session is what is typed or asked there.)
+const LOWERS: f32 = 2.0;
 /// How far above the higher of where it leaves and where it lands one
 /// goes that is tossed onto a window, in its art pixels, and how fast it
 /// falls, in points a second each second.
@@ -279,10 +289,12 @@ pub struct Ledge {
 /// now, it waits out of sight).
 ///
 /// What there is in the window is of two kinds. A few things a present is
-/// never over (`taken`): the other presents, the line being typed at in a
-/// session's window, a question Claude is asking there, a dialog or a bar
-/// open over it, the window's own buttons, and whoever stands or sits
-/// where it would. Everything else it may lie over (`lain_on`), in front
+/// never over: the other presents, the window's own buttons, and whoever
+/// stands or sits where it would (`taken`); and, only there for a while
+/// (`passing`), the line being typed at in a session's window, a question
+/// Claude is asking there, a dialog or a bar open over it. One that lies
+/// where such a thing comes to be moves aside for as long as it is there,
+/// and is then back where it lay. Everything else it may lie over (`lain_on`), in front
 /// of it; but it lands where it covers least of that, and once it lies
 /// somewhere it is not moved for it. (Visitors, who are not to be clicked
 /// away, keep clear of all of it.)
@@ -290,6 +302,7 @@ pub struct Ledge {
 pub struct Ground {
     pub ledges: Vec<Ledge>,
     pub taken: Vec<Block>,
+    pub passing: Vec<Block>,
     pub lain_on: Vec<Block>,
     pub sessions: Vec<u64>,
     /// How far below a window's top edge the foot of one on it may be: no
@@ -298,15 +311,20 @@ pub struct Ground {
     /// above, and lower only by what is wanting (the app's window fills the
     /// screen and has no title bar).
     pub sinks: f32,
+    /// How far down the window what is written in the sessions' windows
+    /// goes: one at the bottom stands a little lower than the bottom edge
+    /// if it would reach up over that (see `LOWERS`).
+    pub written_to: f32,
 }
 
 /// How large one of the presents is, in physical pixels: half its width
-/// (each is as wide either side of the middle of its foot), and its
-/// height.
+/// (each is as wide either side of the middle of its foot), its height, and
+/// each of its own pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Size {
     half: f32,
     high: f32,
+    pixel: f32,
 }
 
 impl Size {
@@ -315,6 +333,7 @@ impl Size {
         Size {
             half: ((right - left) as u32 * pixel) as f32 / 2.0,
             high: ((bottom - top) as u32 * pixel) as f32,
+            pixel: pixel as f32,
         }
     }
 }
@@ -329,6 +348,14 @@ impl Ground {
         ground
     }
 
+    /// The same, without what is only there for a while.
+    fn lasting(&self) -> Ground {
+        Ground {
+            passing: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     fn ledge(&self, home: Home) -> Option<&Ledge> {
         self.ledges.iter().find(|ledge| ledge.home == home)
     }
@@ -340,23 +367,28 @@ impl Ground {
 
     /// How far down the foot of one so large is that stands on an edge: at
     /// the edge, or on a window as much lower as it takes to have all of it
-    /// in sight. Nowhere if that is too low (see `sinks`).
+    /// in sight, nowhere if that is too low (see `sinks`); or at the bottom
+    /// as much lower as it takes to be clear of what is written over it, if
+    /// that is no more than `LOWERS`.
     fn foot(&self, ledge: &Ledge, size: Size) -> Option<f32> {
+        if ledge.home == Home::Floor {
+            let over = self.written_to - (ledge.y - size.high);
+            return Some(ledge.y + over.ceil().clamp(0.0, LOWERS * size.pixel));
+        }
         let foot = ledge.y.max(size.high);
-        let sinks = if ledge.home == Home::Floor {
-            0.0
-        } else {
-            self.sinks
-        };
-        (foot - ledge.y <= sinks).then_some(foot)
+        (foot - ledge.y <= self.sinks).then_some(foot)
     }
 
     /// The things among `of` that one so large with its foot so far down
     /// may be over, and the height of each that it then covers.
-    fn beside(of: &[Block], foot: f32, size: Size) -> impl Iterator<Item = (&Block, f32)> {
+    fn beside<'a>(
+        of: impl IntoIterator<Item = &'a Block>,
+        foot: f32,
+        size: Size,
+    ) -> impl Iterator<Item = (&'a Block, f32)> {
         let top = foot - size.high;
         // (Half a pixel of slack: two that only meet are clear.)
-        of.iter().filter_map(move |block| {
+        of.into_iter().filter_map(move |block| {
             let high = block.to.1.min(foot) - block.from.1.max(top);
             (high > 0.5).then_some((block, high))
         })
@@ -370,7 +402,8 @@ impl Ground {
             (ledge.from + size.half).ceil(),
             (ledge.to - size.half).floor(),
         );
-        let shut = Self::beside(&self.taken, foot, size)
+        let shut = Self::beside(self.taken.iter().chain(&self.passing), foot, size)
+            .filter(|(_, high)| *high > LETS_BE * size.pixel)
             .map(|(block, _)| (block.from.0 - size.half, block.to.0 + size.half))
             .collect();
         Open { within, shut }
@@ -390,9 +423,8 @@ impl Ground {
 
     /// Where a present that rests so far along its edge stands now: the
     /// top-left corner of its picture. That is where it came to rest, or
-    /// if something has since come to be there that it is never over (the
-    /// line being typed at), the nearest place on its edge with room.
-    /// Nowhere, if its edge is not there or has no room at all.
+    /// while something is there that it is never over (the line being typed
+    /// at), the nearest place on its edge with room. Nowhere, if its edge is not there or has no room at all.
     pub fn place(&self, home: Home, share: f32, design: usize, pixel: u32) -> Option<(f32, f32)> {
         if let Home::Put(x, y) = home {
             return Some(corner(x as f32, y as f32, pixel));
@@ -1040,9 +1072,13 @@ impl Present {
         let places = seen.map(|pixel| self.places(ground, pixel));
         // One pushed along its edge by one there before it is from then on
         // where it was pushed to, so that it does not jump back the moment
-        // that one goes.
-        if let (Some(pixel), Some(places)) = (seen, &places) {
-            for (gift, place) in self.gifts.iter_mut().zip(places).skip(1) {
+        // that one goes. (But not for what is only there for a while, nor
+        // where another only is because of that: each is where it was once
+        // that is gone.)
+        if let Some(pixel) = seen.filter(|_| self.gifts.len() > 1) {
+            let ground = ground.lasting();
+            let places = self.places(&ground, pixel);
+            for (gift, place) in self.gifts.iter_mut().zip(&places).skip(1) {
                 let (Some(place), Some(ledge)) = (place, ground.ledge(gift.home)) else {
                     continue;
                 };
@@ -1449,12 +1485,11 @@ mod tests {
                 block((64.0, 1480.0), (380.0, 1548.0)),
                 UNDER,
             ],
-            taken: vec![
-                block((0.0, 0.0), (144.0, 56.0)),
-                block((400.0, 1423.0), (2560.0, 1451.0)),
-            ],
+            taken: vec![block((0.0, 0.0), (144.0, 56.0))],
+            passing: vec![block((400.0, 1423.0), (2560.0, 1451.0))],
             sessions: vec![1],
             sinks: 19.0,
+            written_to: 1517.0,
         }
     }
 
@@ -1474,7 +1509,7 @@ mod tests {
     fn no_window() -> Ground {
         let mut ground = one_window();
         ground.ledges.remove(0);
-        ground.taken.truncate(1);
+        ground.passing.clear();
         ground.lain_on = vec![block((64.0, 140.0), (380.0, 208.0))];
         ground.sessions.clear();
         ground
@@ -1644,10 +1679,13 @@ mod tests {
         present.tend(at, clock(at), None, ground, Some(PIXEL), 2.0)
     }
 
-    /// Whether a present standing there is over anything it is never over.
+    /// Whether a present standing there is over anything it is never over,
+    /// by more than is let be.
     fn over(ground: &Ground, design: usize, stands: (f32, f32)) -> bool {
-        let stands = stands_in(design, stands);
-        ground.taken.iter().any(|taken| meet(taken, &stands))
+        let mut stands = stands_in(design, stands);
+        stands.from.1 += LETS_BE * PIXEL as f32;
+        let mut never = ground.taken.iter().chain(&ground.passing);
+        never.any(|taken| meet(taken, &stands))
     }
 
     /// Where the foot of one is on the window's edge, and at the bottom.
@@ -2020,6 +2058,99 @@ mod tests {
     }
 
     #[test]
+    fn one_moved_aside_for_a_while_is_back_where_it_lay_and_so_is_one_it_pushed() {
+        let now = Instant::now();
+        let ground = one_window();
+        for home in [Home::Window(1), Home::Floor] {
+            // Three side by side, the first where the others would be if it
+            // were not, as when the window was made smaller.
+            let mut present = Present::default();
+            present.rest(now, clock(now), 0, home, 0.50);
+            present.lay(now, clock(now), 2, home, 0.51);
+            present.lay(now, clock(now), 4, home, 0.53);
+            let looks = |present: &Present, ground: &Ground| -> Vec<(f32, f32)> {
+                let looks = present.looks(now, clock(now), ground, Some(PIXEL), 2.0);
+                looks.iter().map(foot).collect()
+            };
+            tended(&mut present, &ground, now);
+            let lay = looks(&present, &ground);
+            assert_eq!(lay.len(), 3);
+            // Something they are never over comes to be where they lie, for a
+            // while: a question, what a dictation has heard. They move aside,
+            // each clear of it and of the others, and stay so frame after
+            // frame.
+            let foot = lay[0].1;
+            let (from, to) = (lay[0].0 - 300.0, lay[0].0 + 420.0);
+            let mut asked = ground.clone();
+            asked.passing.push(block((from, foot - 60.0), (to, foot)));
+            let mut aside = looks(&present, &asked);
+            for _ in 0..4 {
+                tended(&mut present, &asked, now);
+                assert_eq!(looks(&present, &asked), aside);
+                all_clear(
+                    &asked,
+                    &present.looks(now, clock(now), &asked, Some(PIXEL), 2.0),
+                );
+            }
+            aside.retain(|at| !lay.contains(at));
+            assert_eq!(aside.len(), 3, "{aside:?}");
+            // It goes, and each is where it was, to the pixel.
+            tended(&mut present, &ground, now);
+            assert_eq!(looks(&present, &ground), lay);
+            // One that gave way to another that lies there is from then on
+            // where it is: it does not jump when that one goes.
+            present.gifts.remove(0);
+            tended(&mut present, &ground, now);
+            assert_eq!(looks(&present, &ground), lay[1..]);
+        }
+    }
+
+    #[test]
+    fn a_strip_a_little_too_low_for_it_does_not_have_it_over_the_text_nor_jump_for_a_question() {
+        let now = Instant::now();
+        let floor = Home::Floor;
+        // The strip under the windows with no writing in it, from as high as
+        // a present and more down to half that, and the first of them, the
+        // highest there is, at the bottom.
+        let (mut lowered, mut let_be, mut moved) = (0, 0, 0);
+        for free in (40..=90).rev() {
+            let free = free as f32;
+            let mut ground = one_window();
+            ground.written_to = BOTTOM - free;
+            let mut present = Present::default();
+            present.rest(now, clock(now), 0, floor, 0.5);
+            let lies = seen(&present, &ground, now).unwrap();
+            let (_, stands) = foot(&lies);
+            // It stands on the bottom edge while it is clear of the writing
+            // there, and otherwise lower by just as much as that takes, but
+            // no more than two of its pixels.
+            let wants = (80.0 - free).max(0.0);
+            assert_eq!(stands, BOTTOM + wants.min(8.0), "{free}");
+            lowered += usize::from(stands > BOTTOM);
+            // A question comes, all over the window's text. Reaching over it
+            // by no more than a pixel and a half of its own, it stays where
+            // it is; only where it is more is it moved aside, and then it is
+            // back when the question has gone.
+            let mut asked = ground.clone();
+            let question = block((400.0, 137.0), (2560.0, ground.written_to));
+            asked.passing.push(question);
+            let is = seen(&present, &asked, now).unwrap();
+            let reaches = question.to.1 - is.bounds().from.1;
+            if wants <= 8.0 + LETS_BE * PIXEL as f32 {
+                assert_eq!(is, lies, "{free}");
+                assert!(reaches <= 6.0, "{free}: {reaches}");
+                let_be += usize::from(reaches > 0.0);
+            } else {
+                assert!(!meet(&question, &is.bounds()), "{free}");
+                moved += 1;
+            }
+            tended(&mut present, &asked, now);
+            assert_eq!(seen(&present, &ground, now), Some(lies));
+        }
+        assert!(lowered > 20 && let_be >= 5 && moved > 5);
+    }
+
+    #[test]
     fn it_stays_on_the_window_of_a_session_that_is_started_again() {
         let now = Instant::now();
         let mut ground = one_window();
@@ -2297,6 +2428,7 @@ mod tests {
             lain_on: vec![block((edge.0 - 1.0, 137.0), (edge.1 + 1.0, 1517.0))],
             sessions: vec![1],
             sinks: 19.0,
+            ..Ground::default()
         }
     }
 

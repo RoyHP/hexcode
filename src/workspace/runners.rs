@@ -5,8 +5,9 @@
 //! the bank along the bottom as the last frame drew it (following it up
 //! and down smoothly, see `runners::Glide`), in front of it, and are drawn
 //! with the settled snow: over the windows' shadows, over the bottom of a
-//! window, the tag or a present that one taller than the strip under the
-//! windows reaches up to, and under a panel that is open. Where the bank
+//! window or the tag that one taller than the strip under the windows
+//! reaches up to, and under the presents that lie there (which they pass
+//! behind, and do not stop at) and a panel that is open. Where the bank
 //! is deeper than a figure may stand high, a little of its snow is drawn
 //! again over the figure's feet, so that it wades in the bank and does
 //! not float in front of it (see `snow::drift::lip`). Nothing here is
@@ -310,6 +311,7 @@ impl Workspace {
                 }))
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
             button,
+            presents: self.presents_at_the_bottom(),
             snow: self.snowfall(),
         }
     }
@@ -639,8 +641,8 @@ impl Workspace {
 
     /// The figures of the visit under way, to draw with the settled snow,
     /// in front of it and of whatever they reach up over: the bottom of a
-    /// window, the tag under it, a present. (A panel that is open is drawn
-    /// over them.) They are there only for a few seconds. After each that
+    /// window, the tag under it. (A present that lies there is drawn over
+    /// them, and so is a panel that is open.) They are there only for a few seconds. After each that
     /// wades comes the snow before its feet, a tile of its own: nothing
     /// is in the frame twice for it. (A note that fades shows less.)
     pub(super) fn runner_tiles(&self, now: Instant) -> Vec<(&TileGpu, TileParams)> {

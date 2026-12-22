@@ -11,6 +11,7 @@ const BAND: Band = Band {
     tag: Some((434.0, 616.0)),
     snowman: None,
     button: None,
+    presents: [None; PRESENTS],
     snow: Some(SNOWFALL),
 };
 /// Snow as it lies after it has snowed a while: enough for a snowball.
@@ -874,6 +875,7 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             tag: Some((217.0, 308.0)),
             snowman: None,
             button: None,
+            presents: [None; PRESENTS],
             snow: BAND.snow,
         },
         Band {
@@ -883,6 +885,7 @@ fn every_figure_comes_in_out_of_sight_and_goes_out_out_of_sight() {
             tag: None,
             snowman: None,
             button: None,
+            presents: [None; PRESENTS],
             snow: BAND.snow,
         },
     ] {
@@ -942,6 +945,7 @@ fn however_wide_the_window_no_visit_is_longer_than_its_kind_allows() {
                 tag: Some((0.3 * points as f32 * scale, 0.45 * points as f32 * scale)),
                 snowman: None,
                 button: None,
+                presents: [None; PRESENTS],
                 snow: BAND.snow,
             };
             for seed in 0..30 {
@@ -1047,6 +1051,7 @@ fn the_reindeer_stops_in_the_first_half_clear_of_the_tag_and_looks_up_at_the_pet
         tag: Some((40.0, 260.0)),
         snowman: None,
         button: None,
+        presents: [None; PRESENTS],
         snow: BAND.snow,
     };
     let plan = Plan::new(Kind::Reindeer, 1, &narrow).unwrap();
@@ -1363,6 +1368,7 @@ fn every_kind_comes_to_every_window_at_the_pets_size_however_deep_the_snow() {
             tag: Some((0.25 * width as f32 * scale, 0.32 * width as f32 * scale)),
             snowman: None,
             button: None,
+            presents: [None; PRESENTS],
             snow: BAND.snow,
         };
         // Two points to each of their pixels, as the pet's, and never
@@ -2159,6 +2165,7 @@ fn the_carol_singers_walk_in_stop_about_the_middle_clear_of_the_tag_sing_and_wal
         tag: Some((40.0, 260.0)),
         snowman: None,
         button: None,
+        presents: [None; PRESENTS],
         snow: BAND.snow,
     };
     let plan = Plan::new(Kind::Carols, 1, &narrow).unwrap();
@@ -2327,6 +2334,107 @@ fn those_that_stop_keep_clear_of_the_snowman_as_of_the_tag() {
             }
             assert!(stopped > 0, "{kind:?} never stopped");
         }
+    }
+}
+
+#[test]
+fn whoever_stops_does_not_stop_behind_a_present_and_goes_on_if_one_comes_down_there() {
+    let width = BAND.viewport.0 as f32;
+    let p = BAND.pixel().unwrap() as f32;
+    // Presents at the bottom, one or as many as there may be, where those
+    // that stop would like to: about the middle and in the first half.
+    let wide = 88.0;
+    let at = |shares: &[f32]| {
+        let mut presents = [None; PRESENTS];
+        for (place, share) in presents.iter_mut().zip(shares) {
+            *place = Some((share * width, share * width + wide));
+        }
+        presents
+    };
+    let kinds = [Kind::Reindeer, Kind::Carols, Kind::Fox, Kind::Penguins];
+    for presents in [at(&[0.48]), at(&[0.3, 0.36, 0.42, 0.5, 0.64])] {
+        let band = Band { presents, ..BAND };
+        for kind in kinds {
+            let mut stopped = 0;
+            for seed in 0..200 {
+                let Some(plan) = Plan::new(kind, seed, &band) else {
+                    continue;
+                };
+                for (since, figures) in crossing(&plan) {
+                    for figure in figures.iter().filter(|figure| figure.stopped()) {
+                        stopped += 1;
+                        let across = figure.shape.size().0 as f32 * p;
+                        for (from, to) in presents.into_iter().flatten() {
+                            assert!(
+                                figure.x + across <= from || figure.x >= to,
+                                "{kind:?} {seed} {since}: {figure:?} behind {from}"
+                            );
+                        }
+                    }
+                }
+            }
+            assert!(stopped > 0, "{kind:?} never stopped");
+        }
+    }
+    // A window so narrow that there is no clear place left between them:
+    // they come, and pass through without stopping. (The fox, which comes
+    // only to dive, does not come.)
+    let narrow = Band {
+        viewport: (1056, 900),
+        tag: None,
+        presents: {
+            let mut presents = [None; PRESENTS];
+            for (nth, place) in presents.iter_mut().enumerate() {
+                let from = 60.0 + 200.0 * nth as f32;
+                *place = Some((from, from + wide));
+            }
+            presents
+        },
+        ..BAND
+    };
+    for seed in 0..60 {
+        for kind in [Kind::Reindeer, Kind::Carols] {
+            let plan = Plan::new(kind, seed, &narrow).unwrap();
+            let mut seen = 0;
+            for (_, figures) in crossing(&plan) {
+                seen += figures.len();
+                assert!(!figures.iter().any(Figure::stopped), "{kind:?} {seed}");
+            }
+            assert!(seen > 0);
+        }
+        assert!(Plan::new(Kind::Fox, seed, &narrow).is_none());
+    }
+    // One that has stopped where a present then comes down goes on at once;
+    // where one comes down elsewhere it stays.
+    for (hit, kind) in [
+        (true, Kind::Reindeer),
+        (false, Kind::Reindeer),
+        (true, Kind::Carols),
+    ] {
+        let start = Instant::now();
+        let mut runners = Runners::new(SEED, false);
+        assert!(runners.start(start, kind, 3, &BAND, None));
+        let mut now = start;
+        let figures = loop {
+            now += Duration::from_millis(50);
+            runners.tend(now, None, None, &stage(Some(BAND)));
+            let look = runners.look(now).expect("it is under way");
+            if look.figures.iter().any(Figure::stopped) {
+                break look.figures;
+            }
+        };
+        let stood = figures.iter().find(|figure| figure.stopped()).unwrap();
+        let x = if hit { stood.x + 8.0 } else { 20.0 };
+        let mut presents = [None; PRESENTS];
+        presents[1] = Some((x, x + wide));
+        let band = Band { presents, ..BAND };
+        now += Duration::from_millis(50);
+        runners.tend(now, None, None, &stage(Some(band)));
+        let cut = runners
+            .visit
+            .as_ref()
+            .is_some_and(|visit| visit.plan.cut.is_some());
+        assert_eq!(cut, hit, "{kind:?}");
     }
 }
 

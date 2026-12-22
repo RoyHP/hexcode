@@ -969,9 +969,15 @@ pub struct Band {
     /// it comes down into the band (in a small window): one that stops
     /// keeps clear of it too.
     pub button: Option<(f32, f32)>,
+    /// The presents that lie at the bottom, from the left edge of each to its
+    /// right: whoever comes by passes behind them, and does not stop there.
+    pub presents: [Option<(f32, f32)>; PRESENTS],
     /// The snow along the bottom, while it snows.
     pub snow: Option<Snowfall>,
 }
+
+/// How many presents there may be at the bottom.
+pub const PRESENTS: usize = crate::santa::present::MOST;
 
 /// The snow along the bottom, as a visit has it: which weather it is,
 /// how far it has snowed (in seconds of an ordinary fall), and whether
@@ -1038,13 +1044,14 @@ impl Band {
     }
 
     /// What one that stops is to keep clear of along the bottom: the tag,
-    /// the snowman and the button below the stack, those of them there
-    /// are.
+    /// the snowman, the button below the stack and the presents, those of
+    /// them there are.
     fn keep(&self) -> Vec<(f32, f32)> {
         self.tag
             .into_iter()
             .chain(self.snowman)
             .chain(self.button)
+            .chain(self.presents.into_iter().flatten())
             .collect()
     }
 }
@@ -1448,10 +1455,10 @@ impl Plan {
 
     /// How far along its way a figure `wide` of its pixels wide is to
     /// stop: with its middle so much of the way across the window from
-    /// the side it came in at, or if that is on the tag or the snowman (or
-    /// too near either), as near there as it can be and clear of them.
-    /// None if it cannot be anywhere wholly in the window and clear of
-    /// them.
+    /// the side it came in at, or if that is on something it is to keep clear
+    /// of (or too near it: see `Band::keep`), as near there as it can be and
+    /// clear of them all. None if it cannot be anywhere wholly in the window
+    /// and clear of them.
     fn spot(&self, share: f32, wide: usize, keep: &[(f32, f32)]) -> Option<f32> {
         let p = self.p();
         let (width, wide) = (self.width(), wide as f32 * p);
@@ -2213,7 +2220,8 @@ impl Visit {
     }
 
     /// If something of it has stopped where the tag under the window now
-    /// is (the tag moved under it), it goes on at once.
+    /// is (the tag moved under it), or anything else it does not stop at,
+    /// it goes on at once.
     fn move_off(&mut self, now: Instant, tag: Option<(f32, f32)>) {
         if self.held.is_some() || self.plan.cut.is_some() {
             return;
@@ -2539,9 +2547,13 @@ impl Runners {
             self.cut_short(now);
             return Next::Nothing;
         }
-        // (And if it is the tag at the other end that has come under it.)
+        // (And if it is the tag at the other end that has come under it, or
+        // a present that has come down before it.)
         visit.move_off(now, stage.band.and_then(|band| band.tag));
         visit.move_off(now, stage.band.and_then(|band| band.snowman));
+        for present in stage.band.into_iter().flat_map(|band| band.presents) {
+            visit.move_off(now, present);
+        }
         let given = visit.plan.cues();
         let since = visit.since(now);
         // A snowball's track reaches as far as it has rolled.

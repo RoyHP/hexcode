@@ -1789,9 +1789,12 @@ one, on the line being typed at in a session, on a question Claude is asking, on
 find bar, what a dictation has heard, the notice that holds typing back) or on the window's red, yellow and green
 buttons; an open panel, such as the settings, is in front of it. So that it is noticed it glows
 faintly, and every three to five seconds it makes a small move, less than a second long: it rocks and gives a hop, its lid lifts with a
-sparkle, it bounces with its bow bobbing, or a glint runs across it. One on the window of the session you are typing in waits
-with that until you have paused for a moment (about half a second).
-Click it to open it; left alone, it is gone after twenty minutes. Up to five can be
+sparkle, it bounces with its bow bobbing, or a glint runs across it. Beside your typing it keeps still: one on the window of
+the session you type in, and every one at the bottom, begins no move until a second and a half after the last key, and
+then moves when its next is due. Where a question or a panel in the session comes up under one, it moves aside, and is back
+when that has gone.
+Click it to open it (a click in the first third of a second after it has come to be there still goes to what is under
+it); left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
@@ -1820,7 +1823,8 @@ the next. One that falls due meanwhile is not lost: it waits for its turn (what 
 that would clear their bank, then the rest in the order they fell due), so one may come a minute or so after its time, now and then as much as three minutes. A bird that has
 landed holds nothing up while it sits. One that falls due
 while the window is covered is not made up later. One may reach a little over the bottom edge of a session's window or
-over the "prompts" tag for the few seconds it is there. What lands on a window's edge leaves when the pointer comes near. The pet has more
+over the "prompts" tag for the few seconds it is there, and passes behind what lies there to be clicked, without stopping
+behind it. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
 days leading up to Christmas what flies across comes more often: every twenty minutes on 21 December, every fifteen on the
 22nd, every ten on the 23rd and every five on the 24th, by the Mac's own calendar. While the app runs in those months with the winter theme on, its icon
@@ -1839,8 +1843,9 @@ gift has a place there, in an order that never changes. One not opened yet is a 
 nothing away; one opened shows its picture. Point at one, or move to it with the arrow keys, to see it larger
 with its name, the day it first came out and how many times it has. The page is there all year, though presents
 only come in the snowy months. It is kept in the settings file as one string (`achievements`): the gifts opened,
-each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts as it
-comes out of its box, and is written there and then; two copies of the app open at once each add to what the
+each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts from
+the click that opens its present, and is written there and then, so none is lost if you turn to something else before
+it is out of its box; two copies of the app open at once each add to what the
 other wrote.
 
 ## Not built yet

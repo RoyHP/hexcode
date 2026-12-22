@@ -45,6 +45,7 @@ const BAND: Band = Band {
     tag: Some((434.0, 616.0)),
     snowman: None,
     button: None,
+    presents: [None; crate::runners::PRESENTS],
     snow: Some(runners::Snowfall {
         seed: 1,
         fallen: 2000.0,
