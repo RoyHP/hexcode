@@ -4,14 +4,18 @@
 //! (`remote/link/stand_in_ssh.pl`), and one for the agent there
 //! (`stand_in_agent.pl`) that writes down what it is asked.
 
-use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    fs,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::Path,
+    process::{Child, Command, Stdio},
+};
 
 use super::*;
 use crate::workspace::dictating::tests::{Alone, workspace};
 
-/// (What takes this long does not come: no test is to fail for a Mac that
-/// has much else to do.)
-const LONG: Duration = Duration::from_secs(600);
+/// (What takes this long does not come.)
+const LONG: Duration = Duration::from_secs(60);
 
 fn program(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
@@ -20,11 +24,32 @@ fn program(path: &Path, text: &str) {
 
 /// Two machines that are folders, each the home folder there too, and one ssh
 /// for both.
-struct Far(PathBuf);
+struct Far(PathBuf, Child);
+
+/// What takes the folder away when the test cannot, having been ended: it
+/// waits for the end of a pipe that only the test holds open, however that
+/// comes about, and is in no group of processes with it.
+const TIDY: &str = r#"
+use File::Path 'remove_tree';
+$SIG{$_} = 'IGNORE' for qw(INT TERM HUP);
+1 while <STDIN>;
+my ($dir) = @ARGV;
+exit if $dir !~ m{^/tmp/hexcode-folders-\d+-[a-z]+$};
+for (1 .. 100) { remove_tree($dir); last if !-e $dir; select undef, undef, undef, 0.05 }
+"#;
 
 impl Drop for Far {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        // (Somebody who was asked may be writing in it still.)
+        for _ in 0..100 {
+            if fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                let _ = self.1.kill();
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        drop(self.1.stdin.take());
+        let _ = self.1.wait();
     }
 }
 
@@ -49,7 +74,16 @@ impl Far {
             PathBuf::from("/tmp").join(format!("hexcode-folders-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let version = remote::agent_version().unwrap();
-        let far = Self(dir);
+        let tidy = Command::new("/usr/bin/perl")
+            .args(["-e", TIDY])
+            .arg(&dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let far = Self(dir, tidy);
         for name in ["mini", "studio"] {
             let home = far.0.join(name);
             let agents = home.join(".local/share/hexcode");
@@ -132,6 +166,63 @@ fn says(w: &Alone, what: &str) -> bool {
         .any(|line| line.contains("under the field") && line.contains(what))
 }
 
+/// Until nothing more is on its way to the panel: it has all that a machine
+/// says as it is chosen.
+fn until_quiet(w: &mut Alone, name: &str) {
+    let listed = format!("list: {name} ~: empty");
+    until(w, "the conversations at home", |w| {
+        let lines = w.launcher.as_ref().unwrap().describe();
+        lines.iter().any(|line| line.ends_with(&listed))
+    });
+    w.text("~/work/");
+    until(w, "what it listed", |w| says(w, "(1): of-"));
+}
+
+#[test]
+fn a_test_that_is_ended_leaves_no_folder() {
+    let mut far = Far::new("tidy");
+    assert!(far.0.join("mini/ssh").exists());
+    // As the system closes it for a program that is no more. (One that was
+    // started at the same instant may have it too, for as long as it runs.)
+    drop(far.1.stdin.take());
+    let began = Instant::now();
+    while far.0.exists() {
+        assert!(began.elapsed() < LONG, "it is there still");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_long_answer_is_read_to_its_end_and_drawn_as_it_comes() {
+    let far = Far::new("long");
+    let Some(mut w) = open(&far) else { return };
+    // (More than a pipe holds at a time, several times over.)
+    let names = (0..5000).map(|i| format!("a-folder-with-a-long-enough-name-{i:04}"));
+    let (names, cut) = (names.collect(), true);
+    let all = Inside::Folders { names, cut }.to_json();
+    assert!(all.len() > 150 * 1024);
+    far.set("mini/one", &all);
+    choose(&mut w, "mini");
+    until_quiet(&mut w, "mini");
+    w.text("shop/");
+    // Nothing but the answer has the panel drawn again, and that does.
+    let began = Instant::now();
+    loop {
+        w.launcher_dirty = false;
+        let changed = w.pump();
+        if says(&w, "under the field") {
+            assert!(changed && w.launcher_dirty, "it is not drawn");
+            break;
+        }
+        assert!(began.elapsed() < LONG, "it does not come");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(says(
+        &w,
+        "(5000, not all looked at): a-folder-with-a-long-enough-name-0000,"
+    ));
+}
+
 #[test]
 fn the_folder_typed_is_the_one_asked_about_and_its_own_machine_answers() {
     let far = Far::new("wires");
@@ -177,14 +268,7 @@ fn only_a_few_folders_are_asked_about_at_once_and_none_for_a_panel_that_is_shut(
     far.set("mini/one", &has(&["i9"]).to_json());
     choose(&mut w, "mini");
     // (No other answer is on its way, for which it would look what to ask.)
-    until(&mut w, "the conversations at home", |w| {
-        let lines = w.launcher.as_ref().unwrap().describe();
-        lines
-            .iter()
-            .any(|line| line.ends_with("list: mini ~: empty"))
-    });
-    w.text("~/work/");
-    until(&mut w, "what it listed", |w| says(w, "of-mini"));
+    until_quiet(&mut w, "mini");
     far.set("mini/hold", "");
     let path = "a1/b2/c3/d4/e5/f6/g7/h8/";
     for c in path.chars() {

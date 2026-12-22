@@ -1052,8 +1052,19 @@ hundredths of a second, those on their way out are counted, and no more than
 three are out at a time. Names are kept while the panel is open. What came to
 nothing, a missing folder as well as a machine that did not answer, stays as
 long as its folder is in the field, and is asked again when that is gone back
-to. The line under the field says how it stands (`Launcher::folder_news`), that
-the machine is being asked only after a third of a second.
+to or Tab is pressed. The line under the field says how it stands
+(`Launcher::folder_news`), that the machine is being asked only after a third
+of a second. The app waits 45 seconds for an answer; the agent ends by itself
+a little after that, should the disk it looks at never answer.
+
+When more names come while one of those shown is marked, the mark goes with the
+name, and the row with the mark. A start reads the folder again, and goes to
+what was marked before that or nowhere: a name that has gone is said to have.
+
+A directory's name may end in a space. `dirs::expand_path` keeps it, so what a
+person types is trimmed where it is typed. In the field a known path like that
+is written with a slash after it, which tells it from one with a space typed
+after it.
 
 ## How a project's changes are read
 

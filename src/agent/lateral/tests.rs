@@ -496,6 +496,12 @@ fn the_folder_asked_for_is_read_as_a_person_writes_one() {
     assert_eq!(folder(&format!("{text}/")).unwrap(), real);
     assert_eq!(folder(&format!("  {text}  ")).unwrap(), real);
     assert_eq!(folder(&format!("{text}/../my store/.")).unwrap(), real);
+    // One whose name ends in a space is another, where there is one.
+    let spaced = scratch.0.join("my store ");
+    fs::create_dir_all(&spaced).unwrap();
+    assert_eq!(folder(&format!("{text} ")).unwrap(), spaced);
+    assert_eq!(folder(text).unwrap(), real);
+    assert_eq!(folder(&format!("{text}  ")).unwrap(), real);
     // A link is the folder it points at: that is where Claude Code finds
     // itself, and files its conversations.
     let link = scratch.0.join("link");

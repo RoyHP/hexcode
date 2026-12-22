@@ -237,6 +237,9 @@ pub fn main() {
         // What there is to start a session in or, asked about one folder by
         // itself, what is in that.
         Some("list-dirs") => {
+            // A disk that is not there any more, as a server's, may have
+            // whoever looks at it wait for good.
+            end_after(crate::remote::ANSWER_DEADLINE + Duration::from_secs(15));
             // (Nobody may be there any more to be told.)
             let _ = writeln!(io::stdout(), "{}", list_dirs(&args[1..]));
             0
@@ -297,6 +300,23 @@ pub fn main() {
         }
     };
     exit(code);
+}
+
+/// Have this process end by itself once so long has gone by, whatever it is
+/// at then: for what is asked by someone who does not wait for longer.
+fn end_after(limit: Duration) {
+    let seconds = libc::c_uint::try_from(limit.as_secs()).unwrap_or(libc::c_uint::MAX);
+    // SAFETY: the signal is given back what it does by itself, which is to
+    // end the process, whatever whoever started this had it do; and the
+    // system is asked to send it.
+    unsafe {
+        let mut alarm = std::mem::zeroed();
+        libc::sigemptyset(&mut alarm);
+        libc::sigaddset(&mut alarm, libc::SIGALRM);
+        libc::sigprocmask(libc::SIG_UNBLOCK, &alarm, std::ptr::null_mut());
+        libc::signal(libc::SIGALRM, libc::SIG_DFL);
+        libc::alarm(seconds);
+    }
 }
 
 /// What `list-dirs` says: what this machine has to offer in the folders it is
@@ -3207,6 +3227,49 @@ mod tests {
         );
         assert!(!state.join("shell.env").exists() && !copier_dir("shell", &state).exists());
         let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_session_is_started_in_the_folder_it_names_to_the_last_space() {
+        let state = scratch("spaced");
+        for name in ["my dir", "my dir "] {
+            fs::create_dir_all(state.join(name)).unwrap();
+        }
+        for (dir, name) in [
+            ("my dir", "my dir"),
+            ("my dir ", "my dir "),
+            ("my dir /", "my dir "),
+        ] {
+            let spec = RemoteSpec {
+                dir: format!("{}/{dir}", state.display()),
+                shell: true,
+                ..RemoteSpec::default()
+            };
+            let command = build_command("spaced", &state, &spec).unwrap();
+            let cwd = PathBuf::from(command.get_cwd().unwrap());
+            assert_eq!(cwd.file_name(), Some(OsStr::new(name)), "{dir:?}");
+        }
+        let _ = fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_program_that_is_to_end_by_itself_does_whatever_it_waits_for() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        let mut waits = Command::new("/bin/sleep");
+        waits.arg("20");
+        // SAFETY: nothing is done but to ask the system for signals.
+        unsafe {
+            waits.pre_exec(|| {
+                // (Whoever starts it may have it take no notice of this.)
+                libc::signal(libc::SIGALRM, libc::SIG_IGN);
+                end_after(Duration::from_secs(1));
+                Ok(())
+            });
+        }
+        let began = Instant::now();
+        let ended = waits.spawn().unwrap().wait().unwrap();
+        assert_eq!(ended.signal(), Some(libc::SIGALRM));
+        assert!(began.elapsed() >= Duration::from_millis(900));
     }
 
     /// Have a file last changed long ago.

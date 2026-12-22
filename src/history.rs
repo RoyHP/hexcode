@@ -923,6 +923,32 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_whose_name_ends_in_a_space_has_conversations_of_its_own() {
+        let scratch = Scratch::new("spaced");
+        let base = fs::canonicalize(&scratch.0).unwrap();
+        for (name, id, title) in [("my dir", "one", "Plain"), ("my dir ", "two", "Spaced")] {
+            fs::create_dir_all(base.join(name).join("api")).unwrap();
+            let dir = base.join(name).to_str().unwrap().to_owned();
+            scratch.transcript(
+                &dir,
+                id,
+                &[user(&dir, "x"), note("ai-title", "aiTitle", title)],
+            );
+        }
+        for (name, id, title) in [("my dir", "one", "Plain"), ("my dir ", "two", "Spaced")] {
+            let dir = base.join(name).to_str().unwrap().to_owned();
+            let list = described_in(&scratch.folders(), &dir, LISTED);
+            let titles: Vec<&str> = (list.iter().map(|c| c.conversation.title.as_str())).collect();
+            assert_eq!(titles, [title]);
+            assert_eq!(newest_in(&scratch.folders(), &dir).as_deref(), Some(id));
+        }
+        // (What is typed in the settings may have a space after it.)
+        let typed = base.join("my dir").to_str().unwrap().to_owned();
+        let list = dirs::Listing::local(&[format!(" {typed}  ")]);
+        assert_eq!(list.roots, [(typed, vec!["api".to_owned()])]);
+    }
+
+    #[test]
     fn a_directory_called_the_same_in_other_capitals_since_has_what_it_had() {
         let scratch = Scratch::new("renamed");
         let base = fs::canonicalize(&scratch.0).unwrap();

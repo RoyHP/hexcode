@@ -98,7 +98,7 @@ pub fn gather(place: Place) -> Lexicon {
         }
     }
     for root in &place.roots {
-        if let Some(root) = may(&dirs::expand_path(root)) {
+        if let Some(root) = may(&dirs::expand_path(root.trim())) {
             app.extend(dirs::list_root(&root.to_string_lossy()));
         }
     }

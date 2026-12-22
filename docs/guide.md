@@ -468,7 +468,8 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   Folders whose names begin with a dot are offered once you type the dot. On
   another machine it is that machine which is asked what is in the folder, so
   the names may take a moment, and a path is always used as typed. Where
-  there are no names to offer, the line under the field says why: the
+  none of them goes with what you have typed, the line under the field stays
+  empty until you press Tab. Where there are none at all it says why: the
   machine is still being asked, or could not be; there is no such folder, or
   no folder in it; or it may not be looked into. The last is so of Desktop,
   Documents and Downloads on most Macs: macOS keeps them from what comes over

@@ -326,7 +326,7 @@ fn ssh_command(ssh: &Path, host: &str) -> Command {
 }
 
 /// Longest a question put to another machine may go unanswered.
-const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
+pub const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
 
 /// Run a command to its end, with something for it to read, and collect
 /// what it printed, giving up on one that has not finished in time: a

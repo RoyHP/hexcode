@@ -47,6 +47,8 @@ const FAVORITE_ROWS: usize = 3;
 const RECENT_ROWS: usize = 2;
 const REPO_COLUMNS: usize = 4;
 const REPO_ROWS: usize = 3;
+/// How many cells of the row under the field there are for something said.
+const SAID: usize = 94;
 /// How long another machine may take to say what is in a folder before the
 /// panel says that it is being asked: most do sooner, and a line that is
 /// there for a blink is worse than none.
@@ -727,6 +729,16 @@ fn folder_name(path: &str) -> &str {
     }
 }
 
+/// A directory that is known, as it is put in the field. A space at the end of
+/// what is there is taken for one typed after it: a slash behind it says that
+/// it is part of the name.
+fn in_field(dir: String) -> String {
+    match dir.ends_with(char::is_whitespace) {
+        true => dir + "/",
+        false => dir,
+    }
+}
+
 /// The folder being typed in on another machine.
 struct Wanted {
     machine: Machine,
@@ -844,9 +856,14 @@ pub struct Launcher {
     wanted: Option<Wanted>,
     out: Vec<Question>,
     visited: Vec<Visited>,
-    /// The directory last taken from the lists. As long as that is what the
-    /// field says, nobody is typing in the folder it is in.
-    taken: Option<String>,
+    /// The field holds a directory taken from the lists, and nobody is typing
+    /// in the folder that is in.
+    taken: bool,
+    /// The first of the matches shown, when the one with the focus is too far
+    /// on to be on the row with the first of all; and when the one that had
+    /// the focus was last found not to be there any more.
+    top: usize,
+    lost: Option<Instant>,
     /// When a click last completed the path.
     accepted: Option<Instant>,
     /// The add-machine form, when open.
@@ -893,6 +910,21 @@ pub(crate) fn fit_head(text: &str, width: usize) -> String {
     }
     kept.push('…');
     kept
+}
+
+/// Shorten a sentence to `width` cells by dropping its end: after a whole
+/// word, if there is one not far back.
+fn fit_words(text: &str, width: usize) -> String {
+    let cut = fit_head(text, width);
+    let Some(kept) = cut.strip_suffix('…').filter(|_| cut != text) else {
+        return cut;
+    };
+    let word = match text[kept.len()..].starts_with(' ') {
+        true => None,
+        false => kept.rfind(' ').filter(|at| at * 3 > kept.len() * 2),
+    };
+    let kept = &kept[..word.unwrap_or(kept.len())];
+    format!("{}…", kept.trim_end_matches([' ', ',', ':', ';']))
 }
 
 /// A row with a box to tick.
@@ -1175,7 +1207,7 @@ impl Launcher {
             local.recent.insert(0, dir.clone());
         }
         let dir = initial.clone().or_else(|| local.recent.first().cloned());
-        let dir = dir.unwrap_or_else(|| "~".to_owned());
+        let dir = in_field(dir.unwrap_or_else(|| "~".to_owned()));
         let mut known = vec![Known::Ready(local)];
         known.extend(machines.iter().map(|_| Known::NotAsked));
         let mut panel = Self {
@@ -1196,7 +1228,9 @@ impl Launcher {
             wanted: None,
             out: Vec::new(),
             visited: Vec::new(),
-            taken: None,
+            taken: false,
+            top: 0,
+            lost: None,
             accepted: None,
             form: None,
             favorites: Vec::new(),
@@ -1229,15 +1263,30 @@ impl Launcher {
         let before = std::mem::take(&mut self.matches);
         self.rematch();
         // Matches are known by their place in the list. Once the list has
-        // changed, the one that was focused or pointed at may be another.
-        if let Item::Match(i) = self.focus
-            && self.matches.get(i) != before.get(i)
-        {
-            self.focus = Item::Dir;
+        // changed, the one pointed at may be another; the focus goes where
+        // the one that had it has gone.
+        if let Item::Match(i) = self.focus {
+            let had = before.get(i);
+            let now = had.and_then(|had| self.matches.iter().position(|name| name == had));
+            self.focus = now.map_or(Item::Dir, Item::Match);
+            if let (Some(had), None) = (had, now) {
+                self.lose(had);
+            }
         }
         if matches!(self.hover, Some(Item::Match(_))) && self.matches != before {
             self.hover = None;
         }
+    }
+
+    /// A match that was marked is not there any more. That is said, and what
+    /// was about to be started in it is not started in something else.
+    fn lose(&mut self, name: &str) {
+        self.note = Some((
+            format!("{} is not there any more", fit_head(name, 60)),
+            true,
+        ));
+        self.focus = Item::Dir;
+        self.lost = Some(Instant::now());
     }
 
     fn rematch(&mut self) {
@@ -1311,7 +1360,7 @@ impl Launcher {
         if matches.len() == 1 && matches[0] == typed {
             matches.clear();
         }
-        self.exists = remote || typed.is_empty() || expand_path(&self.dir).exists();
+        self.exists = remote || typed.is_empty() || expand_path(self.dir.trim()).exists();
         self.prefixed = prefixed.min(matches.len());
         self.matches = matches;
     }
@@ -1323,9 +1372,10 @@ impl Launcher {
         self.note.clone().or_else(news)
     }
 
-    /// Whether the matches are on show under the field.
+    /// Whether the matches are on show under the field, or were but for word
+    /// of one that is gone: the way down from the field is to them.
     fn offering(&self) -> bool {
-        self.note.is_none() && !self.matches.is_empty()
+        (self.note.is_none() || self.lost.is_some()) && !self.matches.is_empty()
     }
 
     /// Whether Enter starts in the first match rather than in the path as
@@ -1343,11 +1393,22 @@ impl Launcher {
             && self.item_dir(focus).is_none()
     }
 
+    /// The match that a start goes to now, if it goes to one: it is drawn as
+    /// marked.
+    fn marked_match(&self) -> Option<&String> {
+        match self.focus {
+            Item::Match(i) => self.matches.get(i),
+            _ if self.takes_match() => self.matches.first(),
+            _ => None,
+        }
+    }
+
     /// Complete the path being typed to one of its matches, ready for the
     /// next part to be typed.
     fn accept(&mut self, name: &str) {
         if let Some((parent, _)) = self.typing() {
             self.dir = format!("{parent}{name}/");
+            self.taken = false;
             self.note = None;
             self.focus = Item::Dir;
             self.refresh();
@@ -1460,8 +1521,8 @@ impl Launcher {
         } else {
             self.select_machine(machine)
         };
-        self.taken = Some(favorite.dir.clone());
-        self.dir = favorite.dir;
+        self.taken = true;
+        self.dir = in_field(favorite.dir);
         self.pristine = false;
         self.note = None;
         self.focus = Item::Dir;
@@ -1535,7 +1596,7 @@ impl Launcher {
         self.focus = Item::Machine(index);
         self.note = None;
         self.pristine = true;
-        self.taken = None;
+        self.taken = false;
         // Each machine has its own directories; start from a sensible one.
         self.dir = if index == 0 {
             self.initial.clone()
@@ -1592,7 +1653,7 @@ impl Launcher {
     fn folder_typed(&self) -> Option<(&Machine, &str)> {
         let machine = self.remote()?;
         let (parent, _) = self.typing()?;
-        (self.taken.as_ref() != Some(&self.dir)).then(|| (machine, folder_name(parent)))
+        (!self.taken).then(|| (machine, folder_name(parent)))
     }
 
     /// The field may say another folder now. What is being asked about the
@@ -1638,10 +1699,15 @@ impl Launcher {
     fn folder_news(&self) -> Option<(String, bool)> {
         let wanted = self.wanted.as_ref()?;
         let name = fit_head(&wanted.machine.name, 20);
-        let folder = fit_tail(&wanted.folder, 36);
+        // The folder has what the words about it leave of the row.
+        let of_folder = |before: &str, after: &str| {
+            let room = SAID.saturating_sub(text_cells(before) + text_cells(after));
+            format!("{before}{}{after}", fit_tail(&wanted.folder, room))
+        };
         let told = match self.standing()? {
             Standing::Waiting if wanted.slow => {
-                return Some((format!("asking {name} what is in {folder}…"), false));
+                let asking = of_folder(&format!("asking {name} what is in "), "…");
+                return Some((asking, false));
             }
             Standing::Waiting | Standing::Listed => return None,
             Standing::Told(told) => told,
@@ -1654,27 +1720,28 @@ impl Launcher {
         let wrong = |said: String| Some((said, true));
         match inside {
             Inside::Folders { names, cut } if names.is_empty() && !cut => {
-                Some((format!("no folders found in {folder}"), false))
+                Some((of_folder("no folders found in ", ""), false))
             }
-            Inside::Folders { cut: true, .. } if !self.names_typed() => Some((
-                format!(
-                    "none among the first {} things in {folder}: type the rest yourself",
-                    dirs::SCANNED
-                ),
-                false,
-            )),
-            Inside::Folders { .. } if typed.is_empty() => Some((
-                format!("only hidden folders in {folder}: type a dot to see them"),
-                false,
-            )),
+            Inside::Folders { cut: true, .. } if !self.names_typed() => {
+                let first = format!("none among the first {} things in ", dirs::SCANNED);
+                Some((of_folder(&first, ": type the rest yourself"), false))
+            }
+            Inside::Folders { .. } if typed.is_empty() => {
+                let hidden = of_folder("only hidden folders in ", ": type a dot to see them");
+                Some((hidden, false))
+            }
             Inside::Folders { .. } => None,
-            Inside::Missing => wrong(format!("no such folder on {name}: {folder}")),
-            Inside::File => wrong(format!("a file on {name}, not a folder: {folder}")),
-            Inside::Kept => wrong(format!(
-                "macOS on {name} keeps {folder} from what comes over ssh: type the rest yourself"
+            Inside::Missing => wrong(of_folder(&format!("no such folder on {name}: "), "")),
+            Inside::File => wrong(of_folder(&format!("a file on {name}, not a folder: "), "")),
+            Inside::Kept => wrong(of_folder(
+                &format!("macOS on {name} keeps "),
+                " from ssh: type the rest yourself",
             )),
-            Inside::Shut => wrong(format!("you may not look into {folder} on {name}")),
-            Inside::Unread(why) => wrong(format!("{folder} on {name} could not be read: {why}")),
+            Inside::Shut => wrong(of_folder("you may not look into ", &format!(" on {name}"))),
+            Inside::Unread(why) => {
+                let folder = fit_tail(&wanted.folder, 30);
+                wrong(format!("{folder} on {name} could not be read: {why}"))
+            }
         }
     }
 
@@ -1738,8 +1805,13 @@ impl Launcher {
         let wanted = self.wanted.as_ref();
         let here = wanted.is_some_and(|wanted| wanted.is(&told.machine, &told.folder));
         // Names are good to have for going back to them; that there are none
-        // is asked again then.
-        if !here && told.names().is_none() {
+        // is asked again then. And those there are stay when it could not be
+        // asked again, or not say.
+        let none = matches!(told.answer, Ok(Inside::Missing | Inside::File));
+        let had = self.visited.iter().any(|had| {
+            had.machine == told.machine && had.folder == told.folder && had.names().is_some()
+        });
+        if told.names().is_none() && (!here || (had && !none)) {
             return false;
         }
         self.visited
@@ -1834,6 +1906,7 @@ impl Launcher {
     /// Show a message under the directory field.
     pub fn set_note(&mut self, text: String, is_error: bool) {
         self.note = Some((text, is_error));
+        self.lost = None;
     }
 
     /// The selected machine, if its directories have not been asked for
@@ -1899,8 +1972,8 @@ impl Launcher {
                 // Choosing fills the field; the lists go back to showing
                 // everything.
                 if let Some(dir) = self.item_dir(item) {
-                    self.taken = Some(dir.clone());
-                    self.dir = dir;
+                    self.taken = true;
+                    self.dir = in_field(dir);
                     self.pristine = false;
                     self.note = None;
                 }
@@ -1953,6 +2026,7 @@ impl Launcher {
 
     fn fail(&mut self, message: String) -> Action {
         self.note = Some((message, true));
+        self.lost = None;
         self.focus = Item::Dir;
         Action::None
     }
@@ -1987,6 +2061,10 @@ impl Launcher {
     }
 
     fn start(&mut self, shell: bool) -> Action {
+        // (It was aimed at a match that has only just gone.)
+        if self.lost.is_some_and(|at| at.elapsed() < CLICK_GUARD) {
+            return Action::None;
+        }
         // ("Open a shell" has nothing to do with conversations.)
         let mut last = false;
         if !shell {
@@ -2001,6 +2079,7 @@ impl Launcher {
                 Plan::New => {}
             }
         }
+        let mut marked = Some(self.marked_match().cloned());
         // A favorite on another machine is started there: the one the
         // focus is on, or the one a search came down to.
         let picked = match self.focus {
@@ -2017,14 +2096,27 @@ impl Launcher {
             && machine != self.machine
         {
             self.machine = machine;
-            self.dir = favorite.dir;
+            self.taken = true;
+            self.dir = in_field(favorite.dir);
             self.pristine = false;
             self.note = None;
             self.focus = Item::Dir;
+            marked = None;
         }
-        // Look again: the disk may have changed since the last key.
+        // Look again: the disk may have changed since the last key. If
+        // something else is marked now than was, that is to be seen first.
         self.scan = None;
         self.refresh();
+        if let Some(marked) = marked
+            && self.marked_match() != marked.as_ref()
+        {
+            if let Some(gone) = marked.filter(|name| !self.matches.contains(name))
+                && self.matches.is_empty()
+            {
+                self.lose(&gone);
+            }
+            return Action::None;
+        }
         // Nothing is at the path as typed, and nothing begins that way, but
         // some names have it in them. Starting in one of those unasked
         // would be a guess, so go to the first of them instead: Enter again
@@ -2079,6 +2171,7 @@ impl Launcher {
     /// takes the suggestion once there is nothing more they agree on.
     fn complete(&mut self, whole: bool) {
         self.pristine = false;
+        self.taken = false;
         self.scan = None;
         self.refresh();
         if self.dir.trim() == "~" {
@@ -2125,10 +2218,15 @@ impl Launcher {
         }
         if self.remote().is_some() {
             // What there is to say of the folder is said there already (see
-            // `folder_news`), or is now.
+            // `folder_news`), or is now. If nothing came of asking about it,
+            // it is asked about again.
             self.note = None;
             if let Some(wanted) = &mut self.wanted {
                 wanted.slow = true;
+                let nothing = |told: &Visited| {
+                    wanted.is(&told.machine, &told.folder) && told.names().is_none()
+                };
+                self.visited.retain(|told| !nothing(told));
             }
             let known = match self.standing() {
                 Some(Standing::Listed) => true,
@@ -2166,6 +2264,7 @@ impl Launcher {
 
     fn typed(&mut self, text: &str) {
         self.note = None;
+        self.lost = None;
         // In the list of past conversations, typing narrows it down: the
         // folder above is not what is being typed.
         if self.filtering() {
@@ -2177,6 +2276,7 @@ impl Launcher {
         }
         if !self.editing_form() {
             self.focus = Item::Dir;
+            self.taken = false;
             if self.pristine {
                 self.dir.clear();
                 self.pristine = false;
@@ -2198,7 +2298,8 @@ impl Launcher {
         self.note = None;
         self.focus = Item::Dir;
         self.pristine = false;
-        self.dir = dir.chars().filter(|c| !c.is_control()).collect();
+        self.taken = false;
+        self.dir = in_field(dir.chars().filter(|c| !c.is_control()).collect());
         self.refresh();
         self.settle_again();
     }
@@ -2341,9 +2442,19 @@ impl Launcher {
             // Between the field and its matches, the first match is the
             // way in and out, wherever the others happen to be drawn.
             Key::ArrowDown if self.focus == Item::Dir && self.offering() => {
+                (self.note, self.lost) = (None, None);
                 self.focus = Item::Match(0);
             }
             Key::ArrowUp if matches!(self.focus, Item::Match(_)) => self.focus = Item::Dir,
+            // Along them, and on to those there is no room for.
+            Key::ArrowRight | Key::ArrowLeft if let Item::Match(at) = self.focus => {
+                let last = self.matches.len().saturating_sub(1);
+                let next = match input.key {
+                    Key::ArrowRight => (at + 1).min(last),
+                    _ => at.saturating_sub(1),
+                };
+                self.focus = Item::Match(next);
+            }
             Key::ArrowDown => self.navigate(0, 1),
             Key::ArrowUp => self.navigate(0, -1),
             Key::Tab if self.focus == Item::Dir && !shift => self.complete(false),
@@ -2373,6 +2484,8 @@ impl Launcher {
                 if !self.editing_form() {
                     self.focus = Item::Dir;
                     self.pristine = false;
+                    self.taken = false;
+                    self.lost = None;
                 }
                 self.note = None;
                 if input.mods.contains(Mods::SUPER) {
@@ -2388,6 +2501,8 @@ impl Launcher {
                 if !self.editing_form() {
                     self.focus = Item::Dir;
                     self.pristine = false;
+                    self.taken = false;
+                    self.lost = None;
                 }
                 self.field().clear();
                 if !self.editing_form() {
@@ -2492,6 +2607,7 @@ impl Launcher {
     /// Lay the panel out as terminal cells.
     pub fn frame(&mut self) -> Frame {
         let room = self.past_room();
+        self.top = self.top_match();
         let (canvas, cursor) = self.build_with(room);
         self.hits = canvas.hits;
         self.pads = canvas.pads;
@@ -2509,6 +2625,51 @@ impl Launcher {
             cursor,
             composing: None,
         }
+    }
+
+    /// How many cells of the row of matches are kept to say that there are
+    /// others after those shown, and that there may be some not known of.
+    fn match_tail(&self, others: bool) -> u16 {
+        let cut = self.scan.as_ref().is_some_and(|scan| scan.cut);
+        let (others, cut) = (u16::from(others), u16::from(cut));
+        others * 8 + cut * 20
+    }
+
+    /// The matches there is room for on their row, from the one at `top` on:
+    /// where each is, and what it is drawn as.
+    fn match_row(&self, top: usize) -> Vec<(usize, std::ops::Range<u16>, String)> {
+        let mut row = Vec::new();
+        // (With a mark before them if they are not the first.)
+        let mut x = if top > 0 { 6 } else { 4 };
+        for (i, name) in self.matches.iter().enumerate().skip(top) {
+            let label = fit_head(name, 30);
+            let end = x + text_cells(&label) as u16 + 2;
+            let others = top > 0 || i + 1 < self.matches.len();
+            if end + self.match_tail(others) > COLS - 2 {
+                break;
+            }
+            row.push((i, x..end, label));
+            x = end + 1;
+        }
+        row
+    }
+
+    /// The first match to show: the first there is, unless the one with the
+    /// focus is not on the row then. The row moves no more than it has to.
+    fn top_match(&self) -> usize {
+        let Item::Match(focus) = self.focus else {
+            return 0;
+        };
+        let shows = |top: usize| self.match_row(top).iter().any(|(i, ..)| *i == focus);
+        if let Some(top) = [0, self.top.min(focus)].into_iter().find(|top| shows(*top)) {
+            return top;
+        }
+        // (Back from the one with the focus, as far as that is still there.)
+        let mut top = focus;
+        while top > 0 && shows(top - 1) {
+            top -= 1;
+        }
+        top
     }
 
     fn highlight(&self, item: Item) -> Option<[u8; 3]> {
@@ -2725,7 +2886,7 @@ impl Launcher {
         if let Some((note, is_error)) = &self.said() {
             c.put(
                 5,
-                &fit_head(note, 94),
+                &fit_words(note, SAID),
                 if *is_error { WARN } else { DIM },
                 0,
             );
@@ -2733,19 +2894,15 @@ impl Launcher {
             // What the path being typed could be completed to, as many as
             // fit. The first is marked when Enter would start in it: when
             // nothing is at the path as typed and that name begins with it.
-            let mut x = 4;
-            let mut shown = 0;
             let cut = self.scan.as_ref().is_some_and(|scan| scan.cut);
-            for (i, name) in self.matches.iter().enumerate() {
-                let label = fit_head(name, 30);
-                let end = x + text_cells(&label) as u16 + 2;
-                let rest = self.matches.len() - i - 1;
-                // Leave room to say how many more there are, and that there
-                // may be others.
-                let more = if rest > 0 { 8 } else { 0 } + if cut { 20 } else { 0 };
-                if end + more > right {
-                    break;
-                }
+            let top = self.top_match();
+            let row = self.match_row(top);
+            let shown = row.len();
+            let mut x = row.last().map_or(4, |(_, cols, _)| cols.end + 1);
+            if top > 0 {
+                c.put(4, "…", DIM, 0);
+            }
+            for (i, cols, label) in row {
                 let item = Item::Match(i);
                 let first = i == 0 && matches!(self.focus, Item::Dir | Item::Start | Item::Shell);
                 // Marked whenever Enter would start there.
@@ -2763,7 +2920,7 @@ impl Launcher {
                             | Item::Cancel
                     );
                 c.put(
-                    x + 1,
+                    cols.start + 1,
                     &label,
                     if marked {
                         ACCENT
@@ -2775,11 +2932,9 @@ impl Launcher {
                     if marked { cell_flags::BOLD } else { 0 },
                 );
                 if let Some(bg) = self.highlight(item).or(marked.then_some(HOVER_BG)) {
-                    c.band(x, end, bg);
+                    c.band(cols.start, cols.end, bg);
                 }
-                c.hit(x..end, item);
-                x = end + 1;
-                shown += 1;
+                c.hit(cols, item);
             }
             if shown < self.matches.len() {
                 let more = format!("+{}", self.matches.len() - shown);
@@ -2862,7 +3017,7 @@ impl Launcher {
                             x,
                             width as u16 - 1,
                             &fit_tail(dir, width - 3),
-                            *dir == self.dir,
+                            in_field(dir.clone()) == self.dir,
                             Item::Recent(i),
                         );
                     }
@@ -2890,7 +3045,7 @@ impl Launcher {
                             x,
                             width as u16 - 1,
                             &fit_head(name, width - 3),
-                            path == self.dir,
+                            in_field(path) == self.dir,
                             Item::Repo(r, i),
                         );
                     }
@@ -3086,7 +3241,8 @@ impl Launcher {
     /// machine: on this Mac its real path, on another the text tidied; and
     /// a worktree Claude Code made stands for its whole project.
     fn key_of(&self, machine: usize, dir: &str) -> Result<PastKey, String> {
-        let text = dir.trim();
+        // (It may be one that is known, whose name ends in a space.)
+        let text = dir.trim_start();
         if machine == 0 {
             let Ok(path) = expand_path(text).canonicalize() else {
                 return Err(format!("no such folder on this Mac: {text}"));
@@ -3652,8 +3808,13 @@ impl Launcher {
             self.scan = None;
         }
         if self.dir.trim() != dir {
-            self.dir = dir;
+            self.taken = true;
+            self.dir = in_field(dir);
             self.pristine = false;
+        }
+        // (The folder of a match is in the field now.)
+        if matches!(self.focus, Item::Match(_)) {
+            self.focus = Item::Dir;
         }
         self.refresh();
         self.settle_again();
@@ -3891,7 +4052,9 @@ impl Launcher {
         } else if !self.matches.is_empty() {
             let first = &self.matches[..self.matches.len().min(12)];
             let (count, first) = (self.matches.len(), first.join(", "));
-            lines.push(format!("  offered under the field ({count}): {first}"));
+            let cut = self.scan.as_ref().is_some_and(|scan| scan.cut);
+            let cut = if cut { ", not all looked at" } else { "" };
+            lines.push(format!("  offered under the field ({count}{cut}): {first}"));
         }
         let marked = self.marked_row();
         let flags = |item: Item| {
@@ -5231,7 +5394,261 @@ mod tests {
         l.set_folder(&gone, Ok(Inside::Missing));
         assert_eq!(under(&mut l), "The settings file cannot be read");
         l.key(&press(Key::Tab));
-        assert_eq!(under(&mut l), "no such folder on mini: ~/gone");
+        assert_eq!(under(&mut l), "asking mini what is in ~/gone…");
+    }
+
+    #[test]
+    fn tab_asks_again_about_a_folder_that_nothing_came_of() {
+        for (answer, said) in [
+            (
+                Err("no answer".to_owned()),
+                "mini could not be asked: no answer",
+            ),
+            (Ok(Inside::Missing), "no such folder on mini: ~/new"),
+        ] {
+            let (mut l, _) = on_mini();
+            let first = ask(&mut l, "~/new/").unwrap();
+            l.set_folder(&first, answer);
+            assert_eq!(under(&mut l), said);
+            // Once for each time it is pressed; held down is once.
+            l.key(&press(Key::Tab));
+            assert_eq!(under(&mut l), "asking mini what is in ~/new…");
+            let again = l.pending_folder().unwrap();
+            assert_eq!(again.folder, "~/new");
+            assert!(l.pending_folder().is_none());
+            l.key(&press(Key::Tab));
+            assert!(l.pending_folder().is_none() && !given_up(&again));
+            l.set_folder(&again, folders(&["till"]));
+            assert_eq!(under(&mut l), "till");
+            // What there is stays.
+            l.key(&press(Key::U).with_ctrl());
+            l.text("~/new/x");
+            l.key(&press(Key::Tab));
+            assert!(l.pending_folder().is_none());
+        }
+    }
+
+    /// The match that is drawn with the focus on it.
+    fn lit(l: &mut Launcher) -> String {
+        let (_, field) = find(l, "❯");
+        let frame = l.frame();
+        let cells = &frame.changed[usize::from(field) + 2].1;
+        let mut text = String::new();
+        for cell in cells.iter().filter(|cell| cell.bg == Some(FOCUS_BG)) {
+            text.extend(match cell.text {
+                CellText::Char(c) => Some(c),
+                _ => None,
+            });
+        }
+        text.trim().to_owned()
+    }
+
+    fn starts_in(action: Action) -> Option<String> {
+        match action {
+            Action::Start(Launch::Remote { dir, .. }) => Some(dir),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_match_that_is_marked_stays_so_wherever_it_is_among_more_names() {
+        let many = |range: std::ops::Range<usize>| -> Vec<String> {
+            range.map(|i| format!("d{i:03}")).collect()
+        };
+        let listed = many(300..300 + dirs::ROOT_LIMIT);
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let marked_one = |second: bool| {
+            let (mut l, mini) = on_mini();
+            l.set_listing(&mini, Ok(offers(&[("~/many", &listed)])));
+            let asked = ask(&mut l, "~/many/").unwrap();
+            l.key(&press(Key::ArrowDown));
+            if second {
+                l.key(&press(Key::ArrowRight));
+            }
+            (l, asked)
+        };
+        // Three hundred come before it now, and it is on the row all the same.
+        let (mut l, asked) = marked_one(true);
+        assert_eq!(lit(&mut l), "d301");
+        let all = many(0..700);
+        let all: Vec<&str> = all.iter().map(String::as_str).collect();
+        assert!(l.set_folder(&asked, folders(&all)));
+        assert_eq!(lit(&mut l), "d301");
+        let row = under(&mut l);
+        assert!(row.starts_with("… ") && row.contains(" +"), "{row}");
+        // From there the arrows go on, and back to the first, all in sight.
+        for (key, times, there) in [
+            (Key::ArrowRight, 20, "d321"),
+            (Key::ArrowLeft, 23, "d298"),
+            (Key::ArrowLeft, 400, "d000"),
+            (Key::ArrowRight, 1, "d001"),
+        ] {
+            for _ in 0..times {
+                l.key(&press(key));
+                assert!(!lit(&mut l).is_empty());
+            }
+            assert_eq!(lit(&mut l), there);
+        }
+        assert!(under(&mut l).starts_with("d000 "));
+        for _ in 0..800 {
+            l.key(&press(Key::ArrowRight));
+        }
+        assert_eq!(lit(&mut l), "d699");
+        // Back at the field the first of them are shown.
+        l.key(&press(Key::ArrowUp));
+        assert_eq!((l.focus, lit(&mut l).as_str()), (Item::Dir, ""));
+        assert!(under(&mut l).starts_with("d000 "));
+        // What is started is the one that is marked.
+        let (mut l, asked) = marked_one(true);
+        l.set_folder(&asked, folders(&all));
+        let dir = starts_in(l.key(&press(Key::Enter)));
+        assert_eq!(dir.as_deref(), Some("~/many/d301"));
+        // It is not there any more: that is said, and neither the folder it
+        // was in nor its neighbour is started in for it.
+        let (mut l, asked) = marked_one(false);
+        l.set_folder(&asked, folders(&all[301..]));
+        assert_eq!(under(&mut l), "d300 is not there any more");
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(l.activate(Item::Start), Action::None);
+        // (Pressed again once that has been seen, it is another start.)
+        let seen = Instant::now().checked_sub(CLICK_GUARD).unwrap();
+        l.lost = Some(seen);
+        // The names are there to choose from.
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(lit(&mut l), "d301");
+        l.key(&press(Key::ArrowUp));
+        let dir = starts_in(l.key(&press(Key::Enter)));
+        assert_eq!(dir.as_deref(), Some("~/many/"));
+    }
+
+    #[test]
+    fn what_enter_starts_is_what_was_seen_marked_though_the_disk_has_changed() {
+        let folder = Folder::new("changed", &["shop", "store-a", "store-b", "tool"]);
+        let mut l = launcher();
+        // One gone to, and gone since.
+        l.text(&folder.path(""));
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(lit(&mut l), "shop");
+        fs::remove_dir(folder.0.join("shop")).unwrap();
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(under(&mut l), "shop is not there any more");
+        // One with others before it by now.
+        let seen = || Instant::now().checked_sub(CLICK_GUARD);
+        l.lost = seen();
+        l.key(&press(Key::ArrowDown));
+        assert_eq!(lit(&mut l), "store-a");
+        fs::create_dir(folder.0.join("a-new-one")).unwrap();
+        let Action::Start(Launch::Claude { cwd: Some(cwd), .. }) = l.key(&press(Key::Enter)) else {
+            panic!("nothing was started")
+        };
+        assert!(cwd.ends_with("store-a"));
+        // The first that begins as typed is marked, and is another now: that
+        // is shown, and started in when Enter is pressed again.
+        let mut l = launcher();
+        l.text(&folder.path("sto"));
+        fs::remove_dir(folder.0.join("store-a")).unwrap();
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(under(&mut l), "store-b");
+        let Action::Start(Launch::Claude { cwd: Some(cwd), .. }) = l.key(&press(Key::Enter)) else {
+            panic!("nothing was started")
+        };
+        assert!(cwd.ends_with("store-b"));
+        // And there is none.
+        let mut l = launcher();
+        l.text(&folder.path("too"));
+        fs::remove_dir(folder.0.join("tool")).unwrap();
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(under(&mut l), "tool is not there any more");
+        l.lost = seen();
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert!(under(&mut l).starts_with("No such directory: "));
+    }
+
+    #[test]
+    fn a_folder_whose_name_ends_in_a_space_is_that_one_wherever_it_is_taken_from() {
+        let folder = Folder::new("spaced", &["my dir/plain", "my dir /spaced"]);
+        let real = folder.0.canonicalize().unwrap();
+        let (plain, spaced) = (real.join("my dir"), real.join("my dir "));
+        let (plain, spaced) = (plain.to_str().unwrap(), spaced.to_str().unwrap());
+        // (Whose conversations are listed, and where a start goes.)
+        let goes = |l: &mut Launcher| {
+            l.settle();
+            let key = l.list_key().unwrap().dir.clone();
+            match l.key(&press(Key::Enter)) {
+                Action::Start(Launch::Claude { cwd: Some(cwd), .. }) => {
+                    assert_eq!(cwd.to_str(), Some(key.as_str()));
+                }
+                Action::Start(Launch::Remote { dir, .. }) => {
+                    assert_eq!(dir.trim_end_matches('/'), key);
+                }
+                other => panic!("nothing was started: {other:?}"),
+            }
+            key
+        };
+        // Offered as the panel opens, and among the recent ones.
+        for dir in [plain, spaced] {
+            let local = Listing {
+                recent: vec!["/usr".into(), dir.to_owned()],
+                roots: Vec::new(),
+            };
+            let choices = Choices::default;
+            let here = Some(Path::new(dir));
+            let mut l = Launcher::new(machines(), local.clone(), here, choices());
+            assert_eq!(goes(&mut l), dir);
+            let mut l = Launcher::new(machines(), local, None, choices());
+            l.activate(Item::Recent(1));
+            assert_eq!(goes(&mut l), dir);
+            let mut l = launcher();
+            l.dropped(dir);
+            assert_eq!(goes(&mut l), dir);
+            // On another machine, as a favorite there.
+            let (l, _) = on_mini();
+            let mut l = l.with_favorites(vec![Favorite {
+                machine: Some("mini".into()),
+                dir: dir.to_owned(),
+            }]);
+            l.activate(Item::Favorite(0));
+            assert_eq!(goes(&mut l), dir);
+        }
+        // Typed, a space after it is only that, and a slash says otherwise.
+        for (typed, dir) in [("my dir", plain), ("my dir  ", plain), ("my dir /", spaced)] {
+            let mut l = launcher();
+            l.text(&format!("  {}", folder.path(typed)));
+            assert!(l.exists && l.marked_match().is_none());
+            assert_eq!(goes(&mut l), dir, "{typed:?}");
+        }
+        // The last conversation of one is not gone on with in the other.
+        let mut l = launcher();
+        l.text(&folder.path("my dir"));
+        l.settle();
+        answer(&mut l, Ok(talks(plain)));
+        for (at, dir) in [plain, spaced].into_iter().enumerate() {
+            (l.focus, l.past.mark) = (Item::Match(at), Mark::Last);
+            match l.plan() {
+                Plan::Last => assert_eq!(dir, plain),
+                Plan::Show(0, shown) => {
+                    assert_eq!(dir, spaced);
+                    assert!(shown.ends_with("/my dir "));
+                }
+                _ => panic!("it is neither gone on with nor shown"),
+            }
+        }
+        let (mut l, _) = on_mini();
+        ask(&mut l, "~/my dir ");
+        assert_eq!(goes(&mut l), "~/my dir");
+        ask(&mut l, "~/my dir /");
+        assert_eq!(goes(&mut l), "~/my dir ");
+        // Gone to among the names under the field.
+        let mut l = launcher();
+        l.text(&folder.path("my"));
+        l.key(&press(Key::ArrowDown));
+        l.key(&press(Key::ArrowRight));
+        match l.key(&press(Key::Enter)) {
+            Action::Start(Launch::Claude { cwd: Some(cwd), .. }) => {
+                assert_eq!(cwd.to_str(), Some(spaced));
+            }
+            other => panic!("nothing was started: {other:?}"),
+        }
     }
 
     #[test]
@@ -5264,7 +5681,7 @@ mod tests {
             (Ok(Inside::File), "a file on mini, not a folder: ~/odd"),
             (
                 Ok(Inside::Kept),
-                "macOS on mini keeps ~/odd from what comes over ssh: type the rest yourself",
+                "macOS on mini keeps ~/odd from ssh: type the rest yourself",
             ),
             (Ok(Inside::Shut), "you may not look into ~/odd on mini"),
             (
@@ -5291,17 +5708,75 @@ mod tests {
         let rows = l.rows();
         ask(&mut l, "~/shop/");
         assert_eq!(l.rows(), rows);
-        // However long the names are, it stays on it.
-        let long = format!("~/{}/", "long-name-".repeat(30));
-        let odd = ask(&mut l, &long).unwrap();
-        l.set_folder(&odd, Ok(Inside::Kept));
-        assert!(under(&mut l).starts_with("macOS on mini keeps …"));
         // On a machine that could not say what it has, a folder may still be
         // asked about.
         let mini = machines().remove(0);
         l.set_listing(&mini, Err("no answer".into()));
         l.visited.clear();
         assert!(ask(&mut l, "~/shop/").is_some());
+    }
+
+    #[test]
+    fn what_is_said_of_a_folder_fits_its_row_however_long_the_names_are() {
+        let hidden = folders(&[".git"]);
+        let cut = Ok(Inside::Folders {
+            names: Vec::new(),
+            cut: true,
+        });
+        for name in ["mini", "the-mini-in-the-attic-upstairs"] {
+            for folder in ["~/Documents", &format!("~/{}end", "long-name-".repeat(30))] {
+                let say = |answer: Option<Result<Inside, String>>| {
+                    let mut l = launcher();
+                    l.machines[0].name = name.into();
+                    let machine = l.machines[0].clone();
+                    l.on_machine(&machine);
+                    l.set_listing(&machine, Ok(offers(&[])));
+                    let asked = ask(&mut l, &format!("{folder}/")).unwrap();
+                    match answer {
+                        Some(answer) => l.set_folder(&asked, answer),
+                        None => l.tick(Instant::now() + SLOW).0,
+                    };
+                    under(&mut l)
+                };
+                // (Of the folder its end is what tells it from others.)
+                let end = &folder[folder.len() - 3..];
+                for (answer, last) in [
+                    (None, format!("{end}…")),
+                    (Some(folders(&[])), end.to_owned()),
+                    (Some(hidden.clone()), "a dot to see them".into()),
+                    (Some(cut.clone()), "type the rest yourself".into()),
+                    (Some(Ok(Inside::Missing)), end.to_owned()),
+                    (Some(Ok(Inside::File)), end.to_owned()),
+                    (
+                        Some(Ok(Inside::Kept)),
+                        format!("{end} from ssh: type the rest yourself"),
+                    ),
+                    (Some(Ok(Inside::Shut)), " on ".into()),
+                ] {
+                    let said = say(answer);
+                    assert!(text_cells(&said) <= SAID && said.contains(&last), "{said}");
+                    assert!(said.contains(end), "{said}");
+                }
+                // A reason there is no room for ends after one of its words.
+                let why = "ssh: Could not resolve hostname the-mini-in-the-attic: nodename nor \
+                           servname provided, or not known, whatever else there is to say of it";
+                for answer in [Err(why.to_owned()), Ok(Inside::Unread(why.to_owned()))] {
+                    let said = say(Some(answer));
+                    let kept = said.strip_suffix('…').expect("it is too long");
+                    let last = kept.rsplit(' ').next().unwrap();
+                    assert!(text_cells(&said) <= SAID, "{said}");
+                    assert!(
+                        why.split([' ', ',', ':']).any(|word| word == last),
+                        "{said}"
+                    );
+                }
+            }
+        }
+        assert_eq!(fit_words("one two three", 13), "one two three");
+        assert_eq!(fit_words("one two, three", 12), "one two…");
+        assert_eq!(fit_words("one two three", 8), "one two…");
+        assert_eq!(fit_words("a-word-with-no-end", 8), "a-word-…");
+        assert_eq!(fit_words("a word-with-no-end", 12), "a word-with…");
     }
 
     #[test]
@@ -5316,7 +5791,6 @@ mod tests {
                     assert!(l.pending_folder().is_none());
                     l.text(text);
                 }
-                l.key(&press(Key::Tab));
                 l.tick(Instant::now() + SLOW * 2);
                 assert!(l.pending_folder().is_none());
             };
@@ -5496,6 +5970,30 @@ mod tests {
     }
 
     #[test]
+    fn names_there_are_stay_when_a_later_question_fails() {
+        for (answer, kept) in [
+            (Err("no answer".to_owned()), true),
+            (Ok(Inside::Kept), true),
+            (Ok(Inside::Unread("Input/output error".into())), true),
+            // But not when it is gone.
+            (Ok(Inside::Missing), false),
+            (Ok(Inside::File), false),
+            (folders(&["drawer"]), false),
+        ] {
+            let (mut l, _) = on_mini();
+            // (Given up and answered all the same, with the next one out.)
+            let first = ask(&mut l, "~/shop/").unwrap();
+            ask(&mut l, "~/work/");
+            let second = ask(&mut l, "~/shop/").unwrap();
+            assert!(l.set_folder(&first, folders(&["till"])));
+            assert_eq!(l.matches, ["till"]);
+            assert_eq!(l.set_folder(&second, answer), !kept);
+            assert_eq!(l.matches == ["till"], kept);
+            assert_eq!(under(&mut l) == "till", kept);
+        }
+    }
+
+    #[test]
     fn a_directory_taken_from_the_lists_is_not_one_being_typed() {
         let (mut l, mini) = on_mini();
         l.activate(Item::Recent(0));
@@ -5513,6 +6011,56 @@ mod tests {
         l.activate(Item::Favorite(0));
         assert_eq!(l.dir, "~/shop/till");
         assert!(l.pending_folder().is_none() && l.wanted.is_none());
+        // Typed again to the letter, whichever way it was taken away, it is.
+        for clear in [press(Key::U).with_ctrl(), press(Key::Backspace)] {
+            l.activate(Item::Favorite(0));
+            while !l.dir.is_empty() {
+                l.key(&clear);
+            }
+            let mut out = Vec::new();
+            for c in "~/shop/till".chars() {
+                l.text(&c.to_string());
+                out.extend(l.pending_folder());
+                // (Those given up are through at once.)
+                out.retain(|asked| {
+                    let over = given_up(asked);
+                    if over {
+                        l.set_folder(asked, Err("no longer wanted".into()));
+                    }
+                    !over
+                });
+            }
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0].folder, "~/shop");
+            assert!(l.set_folder(&out[0], folders(&["till", "till-2"])));
+            assert_eq!(l.matches, ["till", "till-2"]);
+            // One of those beside a pick is gone into, as from any path.
+            l.activate(Item::Favorite(0));
+            assert!(l.pending_folder().is_none());
+            l.activate(Item::Match(1));
+            assert_eq!(l.pending_folder().unwrap().folder, "~/shop/till-2");
+            l.out.clear();
+            l.visited.clear();
+        }
+        // So it is when Tab is pressed on it, or one letter is changed.
+        l.activate(Item::Favorite(0));
+        l.key(&press(Key::Tab));
+        assert_eq!(under(&mut l), "asking mini what is in ~/shop…");
+        let asked = l.pending_folder().unwrap();
+        assert_eq!(asked.folder, "~/shop");
+        l.set_folder(&asked, Err("no answer".into()));
+        l.activate(Item::Favorite(0));
+        assert_eq!(under(&mut l), "");
+        l.text("x");
+        let asked = l.pending_folder().unwrap();
+        assert_eq!(asked.folder, "~/shop");
+        l.set_folder(&asked, Err("no answer".into()));
+        l.activate(Item::Favorite(0));
+        l.key(&press(Key::Backspace));
+        let asked = l.pending_folder().unwrap();
+        l.text("l");
+        assert!(!given_up(&asked) && l.wanted.is_some());
+        l.set_folder(&asked, Err("no answer".into()));
         // Typed to the letter after the machine was chosen again, it is.
         l.on_machine(&mini);
         assert!(l.out.iter().all(Question::given_up));

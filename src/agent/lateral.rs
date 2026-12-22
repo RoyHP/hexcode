@@ -691,8 +691,9 @@ fn name_for(dir: &Path, taken: &[&str]) -> String {
 /// the command was run, a link is what it points at, and a slash at the
 /// end is nothing. It must be there, and be a folder.
 fn folder(given: &str) -> Result<PathBuf, Refusal> {
-    let wanted = dirs::expand_path(given);
-    let Ok(found) = fs::canonicalize(&wanted) else {
+    // (As it is given, if that is there: a name may end in a space.)
+    let there = |given: &str| fs::canonicalize(dirs::expand_path(given));
+    let Ok(found) = there(given).or_else(|_| there(given.trim())) else {
         return Err(Refusal::new(
             3,
             format!("no such folder on this machine: {}", given.trim()),

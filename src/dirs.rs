@@ -59,9 +59,11 @@ fn from_home(path: &Path, homes: impl Iterator<Item = PathBuf>) -> Option<String
     })
 }
 
-/// Turn typed text into a path, expanding a leading `~`.
+/// Turn a path as a person writes it into one, expanding a leading `~`. It
+/// may be one that is known, and a name may end in a space: whoever has it
+/// from someone who typed it takes off what was typed after it.
 pub fn expand_path(text: &str) -> PathBuf {
-    let text = text.trim();
+    let text = text.trim_start();
     if text == "~" {
         return home().unwrap_or_else(|| PathBuf::from("/"));
     }
@@ -243,6 +245,11 @@ impl Inside {
 
     /// Look into a folder of this machine's.
     pub fn look(folder: &Path) -> Self {
+        Self::look_at(folder, SCANNED)
+    }
+
+    /// The same, at no more than so many of its entries.
+    fn look_at(folder: &Path, most: usize) -> Self {
         let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(e) => return Self::why(&e),
@@ -250,7 +257,7 @@ impl Inside {
         let (mut names, mut cut) = (Vec::new(), false);
         for (at, entry) in entries.enumerate() {
             let entry = match entry {
-                Ok(entry) if at < SCANNED => entry,
+                Ok(entry) if at < most => entry,
                 // (It may be opened and still not be read.)
                 Err(e) if at == 0 => return Self::why(&e),
                 _ => {
@@ -364,6 +371,8 @@ impl Listing {
     /// Look at this machine.
     pub fn local(roots: &[String]) -> Self {
         let slashless = |name: &str| name.trim_end_matches('/').to_owned();
+        // (They are typed in the settings.)
+        let roots = roots.iter().map(|root| root.trim());
         Self {
             recent: recent_directories()
                 .iter()
@@ -372,14 +381,13 @@ impl Listing {
                 .collect(),
             roots: Self::once(
                 roots
-                    .iter()
                     .map(|root| {
                         // (By the name it has here, however it is written
                         // in the settings.)
                         let written = expand_path(root);
                         let real = as_spelled(&written);
                         let name = if real == written {
-                            root.clone()
+                            root.to_owned()
                         } else {
                             display_path(&real)
                         };
@@ -470,6 +478,16 @@ mod tests {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let dir = std::env::temp_dir().join(format!("hexcode-inside-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
+        /// (Taken away however the test ends.)
+        struct Tidy(PathBuf);
+        impl Drop for Tidy {
+            fn drop(&mut self) {
+                let open = fs::Permissions::from_mode(0o700);
+                let _ = fs::set_permissions(self.0.join("shut"), open);
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _tidy = Tidy(dir.clone());
         for name in ["alpha", ".hidden", "my dir ", "shut", "none"] {
             fs::create_dir_all(dir.join(name)).unwrap();
         }
@@ -488,6 +506,16 @@ mod tests {
             [".hidden", "alpha", "linked", "my dir ", "none", "shut"]
         );
         assert!(!cut);
+        // One with more in it than is looked at says so, and one with just as
+        // much does not.
+        let there = fs::read_dir(&dir).unwrap().count();
+        let looked = |most| match Inside::look_at(&dir, most) {
+            Inside::Folders { names, cut } => (names.len() <= most, cut),
+            other => panic!("it was not read: {other:?}"),
+        };
+        assert_eq!(looked(there), (true, false));
+        assert_eq!(looked(there - 1), (true, true));
+        assert_eq!(looked(1), (true, true));
         let empty = Inside::Folders {
             names: Vec::new(),
             cut: false,
@@ -500,8 +528,6 @@ mod tests {
         if fs::read_dir(dir.join("shut")).is_err() {
             assert_eq!(look("shut"), Inside::Shut);
         }
-        fs::set_permissions(dir.join("shut"), fs::Permissions::from_mode(0o700)).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
         // What macOS keeps to itself is told from what the folder's mode says.
         let why = |number| Inside::why(&io::Error::from_raw_os_error(number));
         assert_eq!(why(libc::EPERM), Inside::Kept);
@@ -554,6 +580,19 @@ mod tests {
             said(vec![("~/work".into(), many.clone())]),
             inside(&many, true)
         );
+    }
+
+    #[test]
+    fn a_space_at_the_end_of_a_known_path_is_part_of_it() {
+        let ends = |text: &str, with: &str| {
+            let path = expand_path(text);
+            assert!(path.to_str().unwrap().ends_with(with), "{text:?} {path:?}");
+        };
+        ends("~/my dir ", "/my dir ");
+        ends("/srv/my dir ", "/my dir ");
+        ends("  ~/work", "/work");
+        assert_eq!(expand_path(" /srv/a"), Path::new("/srv/a"));
+        assert_eq!(expand_path("~"), expand_path(" ~"));
     }
 
     #[test]
