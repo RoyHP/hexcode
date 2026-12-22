@@ -31,8 +31,19 @@ fn main() {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
-    // `target/<profile>/build/hexcode-<hash>/out`: the program is three up.
-    let Some(beside) = out.ancestors().nth(3).map(Path::to_path_buf) else {
+    // `target/<profile>/build/hexcode-<hash>/out`, or since Rust 1.100
+    // `target/<profile>/build/hexcode/<hash>/out`: the program is beside
+    // `build`, however deep under it this is.
+    let Some(beside) = out
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+    else {
+        warn(&format!(
+            "there is no telling where the program goes from {}",
+            out.display()
+        ));
         return;
     };
     let placed = beside.join(NAME);
