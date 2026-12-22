@@ -709,6 +709,19 @@ struct Form {
     host: String,
 }
 
+/// A folder on another machine that was typed and is none of those it
+/// listed: that machine is asked what is in it.
+struct Visited {
+    machine: Machine,
+    /// As it was typed, without the slash at its end.
+    folder: String,
+    /// The directories in it; none while they are on their way. (Nothing in
+    /// it, or no such folder: an empty list. So too if it could not be
+    /// asked: it is asked again when the panel is next opened, and not at
+    /// every key.)
+    names: Option<Vec<String>>,
+}
+
 /// The directories in a folder, as read for completing a path.
 struct Scan {
     machine: usize,
@@ -746,6 +759,8 @@ pub struct Launcher {
     /// The folder whose directories were last read for `matches`, so that
     /// typing within one folder reads it once.
     scan: Option<Scan>,
+    /// What other machines were asked besides.
+    visited: Vec<Visited>,
     /// When a click last completed the path.
     accepted: Option<Instant>,
     /// The add-machine form, when open.
@@ -1092,6 +1107,7 @@ impl Launcher {
             prefixed: 0,
             exists: true,
             scan: None,
+            visited: Vec::new(),
             accepted: None,
             form: None,
             favorites: Vec::new(),
@@ -1117,7 +1133,8 @@ impl Launcher {
 
     /// Work out afresh what the path being typed could be completed to.
     /// On this Mac that is read from the disk; on another machine it is
-    /// what that machine listed, so only inside the folders shown below.
+    /// what that machine listed, or says when it is asked for a folder it
+    /// did not (see `pending_folder`).
     fn refresh(&mut self) {
         let focused = match self.focus {
             Item::Match(i) => self.matches.get(i).cloned(),
@@ -1165,6 +1182,7 @@ impl Launcher {
                             })
                     })
                     .map(|(_, names)| names.clone())
+                    .or_else(|| self.visited(folder)?.names.clone())
                     .unwrap_or_default()
             } else {
                 fs::read_dir(expand_path(&parent))
@@ -1473,6 +1491,57 @@ impl Launcher {
         self.focus = Item::Dir;
         self.note = note;
         action
+    }
+
+    /// What the machine chosen was asked of a folder.
+    fn visited(&self, folder: &str) -> Option<&Visited> {
+        let machine = self.remote()?;
+        let mut asked = self.visited.iter();
+        asked.find(|asked| asked.machine == *machine && asked.folder == folder)
+    }
+
+    /// The folder being typed in on another machine, if that is to be asked
+    /// what directories are in it: it is none of those it listed, and has
+    /// not been asked about. It counts as asked from here on; the answer goes
+    /// to [`Launcher::set_folder`].
+    pub fn pending_folder(&mut self) -> Option<(Machine, String)> {
+        let machine = self.remote()?.clone();
+        let (parent, _) = self.typing()?;
+        // (The folder at the root of the disk has no name but its slash.)
+        let folder = match parent.trim_end_matches('/') {
+            "" => "/".to_owned(),
+            folder => folder.to_owned(),
+        };
+        let known = |listing: &Listing| {
+            let mut roots = listing.roots.iter();
+            roots.any(|(root, _)| same_but_for_capitals(root, &folder))
+        };
+        // (Until it has listed what it has, that may be one of them.)
+        if self.listing().is_none_or(known) || self.visited(&folder).is_some() {
+            return None;
+        }
+        self.visited.push(Visited {
+            machine: machine.clone(),
+            folder: folder.clone(),
+            names: None,
+        });
+        Some((machine, folder))
+    }
+
+    /// The answer to what [`Launcher::pending_folder`] asked.
+    pub fn set_folder(&mut self, machine: &Machine, folder: &str, result: Result<Listing, String>) {
+        // (It was asked for that one alone. It gives it by the name it has
+        // there, which may be another but for its capitals.)
+        let roots = result.map_or_else(|_| Vec::new(), |listing| listing.roots);
+        let names = roots.into_iter().next().map(|(_, names)| names);
+        let mut asked = self.visited.iter_mut();
+        let Some(asked) = asked.find(|asked| asked.machine == *machine && asked.folder == folder)
+        else {
+            return;
+        };
+        asked.names = Some(names.unwrap_or_default());
+        self.scan = None;
+        self.refresh();
     }
 
     /// The answer to [`Action::LoadListing`].
@@ -4767,6 +4836,66 @@ mod tests {
         l.focus = Item::Match(2);
         l.text("pi.");
         assert_eq!(l.focus, Item::Dir);
+    }
+
+    #[test]
+    fn a_folder_typed_on_another_mac_that_it_did_not_list_is_asked_about_once() {
+        let inside = |folder: &str, names: &[&str]| Listing {
+            recent: Vec::new(),
+            roots: vec![(
+                folder.to_owned(),
+                names.iter().map(|name| (*name).to_owned()).collect(),
+            )],
+        };
+        let mini = machines().remove(0);
+        let mut l = launcher();
+        l.on_machine(&mini);
+        // Not before it has said what it has: that may be one of them.
+        l.text("~/shop/");
+        assert_eq!(l.pending_folder(), None);
+        l.set_listing(&mini, Ok(inside("~/work", &["storefront"])));
+        // Then once, however many keys come after; and nothing is offered
+        // until it has answered.
+        assert_eq!(l.pending_folder(), Some((mini.clone(), "~/shop".into())));
+        l.text("bi");
+        assert_eq!(l.pending_folder(), None);
+        assert!(l.matches.is_empty());
+        // (It has it with other capitals.)
+        let found = inside("~/Shop", &["billing-api", "big-one", "till"]);
+        l.set_folder(&mini, "~/shop", Ok(found));
+        assert_eq!(l.matches, ["big-one", "billing-api"]);
+        assert_eq!(l.pending_folder(), None);
+        // One further in is another folder, and so is home itself; what it
+        // listed is not asked about, however it is written.
+        l.text("lling-api/");
+        let deeper = Some((mini.clone(), "~/shop/billing-api".into()));
+        assert_eq!(l.pending_folder(), deeper);
+        let typed = |l: &mut Launcher, text: &str| {
+            l.on_machine(&mini);
+            l.text(text);
+            l.pending_folder().map(|(_, folder)| folder)
+        };
+        assert_eq!(typed(&mut l, "~/").as_deref(), Some("~"));
+        assert_eq!(typed(&mut l, "/").as_deref(), Some("/"));
+        assert_eq!(typed(&mut l, "~/WORK/"), None);
+        assert_eq!(l.matches, ["storefront"]);
+        // What is known of a folder is there at once the next time.
+        assert_eq!(typed(&mut l, "~/shop/"), None);
+        assert_eq!(l.matches.len(), 3);
+        // One it could not be asked about has nothing to offer, and is not
+        // asked about again at every key.
+        assert_eq!(typed(&mut l, "~/gone/").as_deref(), Some("~/gone"));
+        l.set_folder(&mini, "~/gone", Err("no answer".into()));
+        assert_eq!(typed(&mut l, "~/gone/a"), None);
+        assert!(l.matches.is_empty() && l.note.is_none());
+        // A search is no folder; and this Mac's are read from its disk.
+        assert_eq!(typed(&mut l, "shop"), None);
+        l.select_machine(0);
+        l.text("~/shop/");
+        assert_eq!(l.pending_folder(), None);
+        // An answer about what nobody asked changes nothing.
+        l.set_folder(&mini, "~/other", Ok(inside("~/other", &["x"])));
+        assert!(l.visited("~/other").is_none());
     }
 
     #[test]

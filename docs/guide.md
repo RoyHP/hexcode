@@ -465,8 +465,9 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   typed part of the way starts in the folder that is marked, which is one
   whose name begins with what you typed; if no name begins that way, Enter
   moves to the first that contains it and a second Enter starts there. On
-  another machine only the folders listed below are completed, and a path
-  is always used as typed.
+  another machine it is that machine which is asked what is in the folder, so
+  the names may take a moment (up to 200 of them, the last changed first, and
+  none that begin with a dot), and a path is always used as typed.
 - **Favorites**, in gold: the projects you have starred in the stack (or
   listed in Settings), whichever machine they are on. One on another
   machine has that machine's name before it, and choosing it switches to

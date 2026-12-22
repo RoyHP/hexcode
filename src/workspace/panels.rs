@@ -24,7 +24,9 @@ use crate::{dirs::Listing, launcher::Choices};
 pub(super) type HistoryReply = (browser::Query, Result<browser::Reply, String>);
 
 /// A machine's answer to being asked for its directories.
-pub(super) type ListingReply = (Machine, Result<Listing, String>);
+/// What a machine has to offer, or what is in the one folder there it was
+/// asked for.
+pub(super) type ListingReply = (Machine, Option<String>, Result<Listing, String>);
 
 /// The time now, in seconds since the epoch: what "how long ago" is
 /// said against.
@@ -756,17 +758,20 @@ impl Workspace {
         }
     }
 
-    /// Ask a machine for its directories in the background; the answer
-    /// comes back through `pump`.
-    fn load_listing(&self, machine: Machine) {
+    /// Ask a machine for its directories in the background, or for those
+    /// in one folder there; the answer comes back through `pump`.
+    fn load_listing(&self, machine: Machine, folder: Option<String>) {
         let ssh = self.options.ssh.clone();
-        let roots = self.options.config.repo_roots.clone();
+        let roots = match &folder {
+            Some(folder) => vec![folder.clone()],
+            None => self.options.config.repo_roots.clone(),
+        };
         let reply = self.listings.0.clone();
         let waker = self.waker.clone();
         thread::spawn(move || {
             let result =
                 remote::list_directories(&ssh, &machine.host, &roots).map_err(|e| format!("{e:#}"));
-            if reply.send((machine, result)).is_ok() {
+            if reply.send((machine, folder, result)).is_ok() {
                 waker();
             }
         });
@@ -790,7 +795,13 @@ impl Workspace {
         // a start on a favorite there does when it keeps the panel open
         // to pick a conversation: they are asked for now.)
         if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
-            self.load_listing(machine);
+            self.load_listing(machine, None);
+        }
+        // (And what is in a folder typed there that is none of those it
+        // has listed.)
+        let folder = self.launcher.as_mut().and_then(Launcher::pending_folder);
+        if let Some((machine, folder)) = folder {
+            self.load_listing(machine, Some(folder));
         }
         let Some(request) = self
             .launcher
@@ -831,7 +842,7 @@ impl Workspace {
         match action {
             launcher::Action::None => {}
             launcher::Action::Close => self.launcher = None,
-            launcher::Action::LoadListing(machine) => self.load_listing(machine),
+            launcher::Action::LoadListing(machine) => self.load_listing(machine, None),
             launcher::Action::AddMachine(machine) => {
                 self.options.config.machines.push(machine.clone());
                 let saved = match &self.options.config_path {
@@ -840,7 +851,7 @@ impl Workspace {
                 };
                 self.machine_saved(saved);
                 if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
-                    self.load_listing(machine);
+                    self.load_listing(machine, None);
                 }
             }
             launcher::Action::RemoveMachine(name) => {

@@ -423,9 +423,12 @@ impl Workspace {
         }
         // What had arrived for a session that took no typing then.
         changed |= self.tend_arrived();
-        while let Ok((machine, result)) = self.listings.1.try_recv() {
+        while let Ok((machine, folder, result)) = self.listings.1.try_recv() {
             if let Some(panel) = &mut self.launcher {
-                panel.set_listing(&machine, result);
+                match folder {
+                    Some(folder) => panel.set_folder(&machine, &folder, result),
+                    None => panel.set_listing(&machine, result),
+                }
                 self.launcher_dirty = true;
                 changed = true;
                 self.ask_past();

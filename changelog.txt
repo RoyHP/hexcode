@@ -4,10 +4,11 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
-0.15.4 (2026-12-22)
+0.15.5 (2026-12-22)
   - New, in the winter theme: click the sleigh as it flies by and it drops a present there and then, whether or not it was going to. One present a flight at the most.
   - Changed, in the winter theme: on Christmas Eve every flight drops a present, where one in two did, and Christmas Day is now as the Eve is: the sleigh comes every five minutes, drops a present every time, and the first reindeer's nose glows.
   - Changed: HexCode looks for an update every two hours instead of every three.
+  - Fixed: in the new-session panel, a folder typed on another Mac showed what is in it only if it was one of the repository folders in Settings. Now any folder does.
 
 0.15.2 (2026-12-22)
   - Changed, in the winter theme: the jigsaw puzzle among the gifts is drawn anew. The tabs and holes of its pieces ran into one another; now each piece has its own, and the three that are joined make one picture.
