@@ -52,6 +52,10 @@ pub struct SavedState {
     pub sessions: Vec<Saved>,
     /// Two full-size windows side by side.
     pub split: bool,
+    /// Projects' folders on other machines whose disk tells capitals from
+    /// small letters, each by its machine's host and in any capitals (see
+    /// `workspace::spelling`).
+    pub apart: Vec<(String, String)>,
 }
 
 /// Arguments for `claude` without the ones that pick a conversation or make
@@ -235,11 +239,19 @@ impl Saved {
 
 impl SavedState {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut state = json!({
             "version": 1,
             "split": self.split,
             "sessions": self.sessions.iter().filter_map(Saved::to_json).collect::<Vec<_>>(),
-        })
+        });
+        // (Said only where there is one, which is hardly anywhere.)
+        if !self.apart.is_empty() {
+            let apart = self.apart.iter();
+            state["capitals_apart"] = apart
+                .map(|(host, dir)| json!({ "host": host, "dir": dir }))
+                .collect();
+        }
+        state
     }
 
     pub fn from_json(value: &Value) -> Self {
@@ -250,6 +262,14 @@ impl SavedState {
                 .and_then(Value::as_array)
                 .map(|list| list.iter().filter_map(Saved::from_json).collect())
                 .unwrap_or_default(),
+            apart: (value.get("capitals_apart").and_then(Value::as_array))
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let text = |name: &str| entry.get(name)?.as_str().map(str::to_owned);
+                    Some((text("host")?, text("dir")?))
+                })
+                .collect(),
         }
     }
 
@@ -662,6 +682,7 @@ mod tests {
     fn the_session_list_survives_a_round_trip() {
         let state = SavedState {
             split: true,
+            apart: vec![("dev@mini.local".into(), "~/work/api".into())],
             sessions: vec![
                 claude(&["--remote-control"]),
                 Saved {
@@ -713,6 +734,7 @@ mod tests {
         };
         let state = SavedState {
             split: false,
+            apart: Vec::new(),
             sessions: vec![waiting.clone()],
         };
         let json = state.to_json();
@@ -755,6 +777,7 @@ mod tests {
     fn arbitrary_commands_are_not_saved() {
         let state = SavedState {
             split: false,
+            apart: Vec::new(),
             sessions: vec![Saved {
                 launch: Launch::Command {
                     argv: strings(&["sh", "-c", "sleep 9"]),
@@ -882,6 +905,7 @@ mod tests {
         assert_eq!(SavedState::load(&file), (SavedState::default(), false));
         let state = SavedState {
             split: false,
+            apart: Vec::new(),
             sessions: vec![claude(&[])],
         };
         state.save(&file).unwrap();

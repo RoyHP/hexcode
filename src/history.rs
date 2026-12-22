@@ -409,8 +409,13 @@ fn projects_in(config: &Path, folders: &Path, wanted: impl Fn(&str) -> bool) -> 
                 .collect(),
         };
         for (dir, modified) in dirs {
-            let project = project_of(&dir);
-            if !wanted(project) || !Path::new(project).is_dir() {
+            // (One it was in when it was called the same in other capitals
+            // is still that one.)
+            let project = dirs::as_spelled(Path::new(project_of(&dir)));
+            let Some(project) = project.to_str().filter(|dir| wanted(dir)) else {
+                continue;
+            };
+            if !Path::new(project).is_dir() {
                 continue;
             }
             let entry = found.entry(project.to_owned()).or_insert_with(|| Project {
@@ -449,7 +454,7 @@ pub fn newest(dir: &str) -> Option<String> {
 }
 
 fn newest_in(folders: &Path, dir: &str) -> Option<String> {
-    let dir = dirs::as_spelled(&expand_path(dir));
+    let dir = dirs::really(&expand_path(dir));
     let folder = folders.join(folder_name(dir.to_str()?));
     transcripts(&folder)
         .into_iter()
@@ -473,46 +478,56 @@ pub fn described_most(project: &str, most: usize) -> Vec<Described> {
 }
 
 fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
-    let project = dirs::as_spelled(&expand_path(project));
+    // (Where Claude Code finds itself when it is started there, which is
+    // what it keeps the conversations under.)
+    let project = dirs::really(&expand_path(project));
     let Some(project) = project.to_str() else {
         return Vec::new();
     };
     let own = folder_name(project);
     let worktrees = folder_name(&format!("{project}{WORKTREES}"));
+    // (The folder may be from when the directory was called the same in
+    // other capitals: on most disks it is then the only one there is.)
+    let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
+    let is_project = |dir: &str| {
+        dir == project
+            || (dirs::same_but_for_capitals(dir, project)
+                && dirs::really(Path::new(dir)) == Path::new(project))
+    };
     let Ok(entries) = fs::read_dir(folders) else {
         return Vec::new();
     };
     // Everything that could be listed, newest first, before any is opened:
     // only as many as will be shown are read.
-    let mut files: Vec<(String, PathBuf, u64, Option<String>)> = Vec::new();
+    let mut files: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
     for entry in entries.flatten() {
         let Ok(folder) = entry.file_name().into_string() else {
             continue;
         };
-        let in_worktree = folder.starts_with(&worktrees);
-        if folder != own && !in_worktree {
+        let in_worktree = (folder.get(..worktrees.len())).is_some_and(|f| same(f, &worktrees));
+        if !same(&folder, &own) && !in_worktree {
             continue;
         }
         // For a worktree, the folder: it says where in the worktree.
         files.extend(
             transcripts(&entry.path())
                 .into_iter()
-                .map(|(id, path, at)| (id, path, at, in_worktree.then(|| folder.clone()))),
+                .map(|(id, path, at)| (id, path, at, folder.clone(), in_worktree)),
         );
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
 
     let mut list = Vec::new();
-    for (id, path, modified, worktree_folder) in files {
+    for (id, path, modified, folder, in_worktree) in files {
         if list.len() >= most {
             break;
         }
         let Some(found) = scan(&path) else { continue };
         // A worktree's conversation resumes in the worktree, if that is
         // still there; the folder's name alone does not say where it was.
-        let (dir, worktree) = if let Some(folder) = worktree_folder {
+        let (dir, worktree) = if in_worktree {
             let Some(cwd) = found.cwd.clone().filter(|cwd| {
-                project_of(cwd) == project && worktree_of(cwd).is_some() && Path::new(cwd).is_dir()
+                is_project(project_of(cwd)) && worktree_of(cwd).is_some() && Path::new(cwd).is_dir()
             }) else {
                 continue;
             };
@@ -529,11 +544,11 @@ fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
         } else {
             // Another directory spelt the same way keeps its conversations
             // in this folder too: those are not this project's.
-            if found
-                .cwd
-                .as_deref()
-                .is_some_and(|cwd| cwd != project && folder_name(cwd) == own)
-            {
+            let elsewhere = match found.cwd.as_deref() {
+                Some(cwd) => !is_project(cwd) && same(&folder_name(cwd), &own),
+                None => folder != own,
+            };
+            if elsewhere {
                 continue;
             }
             (project.to_owned(), None)
@@ -638,7 +653,9 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(dir.join("projects")).unwrap();
-            Self(dir)
+            // Where it really is, as Claude Code finds itself: the system's
+            // temporary folder is reached through a link.
+            Self(fs::canonicalize(dir).unwrap())
         }
 
         fn folders(&self) -> PathBuf {
@@ -895,14 +912,72 @@ mod tests {
         std::os::unix::fs::symlink(base.join("work"), base.join("link")).unwrap();
         let linked = base.join("link/api");
         assert_eq!(dirs::as_spelled(&linked), linked);
-        // The folders of the settings are named as they are here.
+        // The folders of the settings are named as they are here, and are
+        // there once.
         let list = dirs::Listing::local(&[
             base.join("WORK").to_str().unwrap().to_owned(),
             base.join("work").to_str().unwrap().to_owned() + "/",
         ]);
         let work = base.join("work").to_str().unwrap().to_owned();
-        assert_eq!(list.roots[0], (work.clone(), vec!["api".to_owned()]));
-        assert_eq!(list.roots[1].0, work + "/");
+        assert_eq!(list.roots, [(work, vec!["api".to_owned()])]);
+    }
+
+    #[test]
+    fn a_directory_called_the_same_in_other_capitals_since_has_what_it_had() {
+        let scratch = Scratch::new("renamed");
+        let base = fs::canonicalize(&scratch.0).unwrap();
+        fs::create_dir_all(base.join("work/api")).unwrap();
+        let was = base.join("WORK/api").to_str().unwrap().to_owned();
+        let now = base.join("work/api").to_str().unwrap().to_owned();
+        scratch.transcript(
+            &was,
+            "one",
+            &[user(&was, "x"), note("ai-title", "aiTitle", "Mine")],
+        );
+        let apart = !Path::new(&was).exists();
+        let list = conversations_in(&scratch.folders(), &now);
+        // (Where the disk tells the two apart they are two.)
+        assert_eq!(list.len(), usize::from(!apart));
+        let projects = projects_in(&base.join("none"), &scratch.folders(), |_| true);
+        let dirs: Vec<&str> = projects
+            .iter()
+            .map(|project| project.dir.as_str())
+            .collect();
+        assert_eq!(dirs, if apart { vec![] } else { vec![now.as_str()] });
+    }
+
+    #[test]
+    fn a_directory_has_its_conversations_whichever_way_it_is_written() {
+        let scratch = Scratch::new("ways");
+        let base = fs::canonicalize(&scratch.0).unwrap();
+        // (An accent as its own character, as an older disk has it.)
+        let name = "Cafe\u{301}";
+        fs::create_dir_all(base.join("work").join(name)).unwrap();
+        std::os::unix::fs::symlink(base.join("work"), base.join("link")).unwrap();
+        let real = fs::canonicalize(base.join("work").join(name)).unwrap();
+        let real = real.to_str().unwrap();
+        scratch.transcript(
+            real,
+            "one",
+            &[user(real, "x"), note("ai-title", "aiTitle", "Mine")],
+        );
+        let base = base.to_str().unwrap();
+        for dir in [
+            format!("{base}/work/{name}"),
+            format!("{base}/work//{name}"),
+            format!("{base}/work/{name}/"),
+            format!("{base}/work/./{name}"),
+            format!("{base}/link/{name}"),
+            format!("{base}/work/Caf\u{e9}"),
+        ] {
+            // (A disk that tells the two forms apart has no such directory.)
+            if !Path::new(&dir).exists() {
+                continue;
+            }
+            let list = conversations_in(&scratch.folders(), &dir);
+            assert_eq!(list.len(), 1, "{dir}");
+            assert_eq!(newest_in(&scratch.folders(), &dir).as_deref(), Some("one"));
+        }
     }
 
     #[test]

@@ -9,6 +9,8 @@ use std::{
     cell::{Cell as StdCell, RefCell},
     path::PathBuf,
     rc::Rc,
+    sync::mpsc,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -52,6 +54,25 @@ const FILE_SEEN_MOST: usize = 4;
 /// A path looked for on disk: as it was written, when it was looked
 /// for, and what was found, with whether that is a file.
 type Seen = (String, Instant, Option<(PathBuf, bool)>);
+
+/// How many of the paths that something may be missing of are remembered at
+/// once.
+const CUT_OFF_MOST: usize = 32;
+
+/// A picture's path that is not all on the screen (see `pictures::gaps`),
+/// and what came of looking for its file: that takes going through folders,
+/// and is done in a thread of its own.
+struct CutOff {
+    path: String,
+    /// When it was last asked for, and whether the answer is still to come.
+    asked: Instant,
+    waiting: bool,
+    /// The file it is, as it was last found.
+    found: Option<PathBuf>,
+}
+
+/// Word of such a path from the thread that looked for it.
+type Sought = (String, Option<PathBuf>);
 
 enum Backend {
     /// On this machine, on a PTY we own.
@@ -378,6 +399,9 @@ pub struct PumpResult {
     pub more: bool,
     pub bell: bool,
     pub title_changed: bool,
+    /// The path the pointer came to a moment ago has turned out to be a
+    /// link: its file has been found.
+    pub pointed_out: bool,
     /// Text the running program asked to put on the clipboard (OSC 52).
     pub clipboard: Option<String>,
     /// Remote sessions: hook events, each with how long ago it happened.
@@ -426,6 +450,9 @@ pub struct Session {
     /// clicked, and the link there. The link is underlined.
     pointer_cell: Option<(u16, u16)>,
     pointer_link: Option<Link>,
+    /// The pointer came to that cell, and nothing has been printed since:
+    /// what is there is what it was pointed at.
+    pointer_came: bool,
     /// The folders a path written in this terminal may be in, the
     /// likeliest first. With none, no path in it is a link: its files are
     /// on another machine.
@@ -434,6 +461,11 @@ pub struct Session {
     /// to be: the pointer resting on a path asks again and again, and the
     /// disk is not asked each time.
     file_seen: RefCell<Vec<Seen>>,
+    /// The paths that were cut off on the screen, and how word of them
+    /// comes: with the waker, for a session on this Mac.
+    cut_off: RefCell<Vec<CutOff>>,
+    sought: (mpsc::Sender<Sought>, mpsc::Receiver<Sought>),
+    waker: Option<Waker>,
     shared: Rc<Shared>,
     grid: Grid,
     title: String,
@@ -632,8 +664,12 @@ impl Session {
         theme: &Theme,
         waker: Waker,
     ) -> Result<Self> {
-        let backend = Backend::Local(Pty::spawn(spec, grid.pty_size(), waker)?);
-        Self::new(id, backend, grid, option_as_alt, theme)
+        let pty = Pty::spawn(spec, grid.pty_size(), waker.clone())?;
+        let session = Self::new(id, Backend::Local(pty), grid, option_as_alt, theme)?;
+        Ok(Self {
+            waker: Some(waker),
+            ..session
+        })
     }
 
     /// A session whose program runs on another machine.
@@ -744,8 +780,12 @@ impl Session {
             selected_text: None,
             pointer_cell: None,
             pointer_link: None,
+            pointer_came: false,
             file_bases: Vec::new(),
             file_seen: RefCell::new(Vec::new()),
+            cut_off: RefCell::new(Vec::new()),
+            sought: mpsc::channel(),
+            waker: None,
             shared,
             grid,
             title: String::new(),
@@ -1044,6 +1084,12 @@ impl Session {
             }
         }
         self.flush_replies();
+        // (A path that was cut off has been found to be a file's, or none.)
+        self.pointer_came &= total == 0;
+        if self.sought_out() && self.refresh_link() {
+            result.changed = true;
+            result.pointed_out = self.pointer_came && self.pointer_link.is_some();
+        }
 
         if self.shared.title_changed.replace(false) {
             self.title = self.term.title().unwrap_or("").to_owned();
@@ -1854,9 +1900,24 @@ impl Session {
         if !remote && self.file_bases.is_empty() {
             return None;
         }
-        let text = crate::pictures::find(usize::from(y), usize::from(x), |row| self.row_text(row))?;
+        // (With the rows that have scrolled off the top, as far as a path
+        // may go back: the end of one at the top is not one by itself.)
+        let (top, _) = viewport(&self.term);
+        let above = top.min(crate::pictures::ROWS_BACK);
+        let mut text =
+            crate::pictures::find(above + usize::from(y), usize::from(x), |row| match row {
+                row if row < above => self.kept_row_text(top - above + row),
+                row => self.row_text(row - above),
+            })?;
+        text.spans.retain_mut(|span| {
+            let shown = usize::from(span.row).checked_sub(above);
+            span.row = shown.unwrap_or(0) as u16;
+            shown.is_some_and(|row| row < usize::from(self.grid.rows))
+        });
         let path = if remote {
             text.path
+        } else if crate::pictures::gaps::any(&text.path) {
+            self.sought(&text.path)?.to_str()?.to_owned()
         } else {
             // (A file: a folder named as a picture is shown in the
             // Finder like any other, by the link a path is.)
@@ -1891,6 +1952,14 @@ impl Session {
         }
         let home = crate::dirs::home();
         let found = near.iter().filter_map(|path| {
+            if crate::pictures::gaps::any(path) {
+                // (One that has not been looked for is, when it is stepped
+                // to: see `workspace::viewer`.)
+                let cut_off = self.cut_off.borrow();
+                let known = cut_off.iter().find(|one| one.path == *path && !one.waiting);
+                let whole = path.starts_with(['/', '~']).then(|| PathBuf::from(path));
+                return known.map_or(whole, |known| known.found.clone());
+            }
             links::path_candidates(path, home.as_deref(), &self.file_bases)
                 .into_iter()
                 .find(|path| path.is_file())
@@ -1968,6 +2037,7 @@ impl Session {
         if bases != self.file_bases {
             self.file_bases = bases;
             self.file_seen.borrow_mut().clear();
+            self.cut_off.borrow_mut().clear();
         }
     }
 
@@ -1996,6 +2066,57 @@ impl Session {
         }
         seen.push((written.to_owned(), Instant::now(), found.clone()));
         found
+    }
+
+    /// The file on this Mac that a picture's path is, of which something may
+    /// be missing on the screen: as it was last found. It is looked for in a
+    /// thread, again if that was a moment ago, and until there is word of it
+    /// (see `sought_out`) it is none.
+    fn sought(&self, path: &str) -> Option<PathBuf> {
+        let mut cut_off = self.cut_off.borrow_mut();
+        let at = cut_off.iter().position(|one| one.path == path);
+        let found = at.and_then(|at| cut_off[at].found.clone());
+        if at.is_some_and(|at| cut_off[at].waiting || cut_off[at].asked.elapsed() < FILE_SEEN_FOR) {
+            return found;
+        }
+        let waker = self.waker.clone()?;
+        let (tell, bases) = (self.sought.0.clone(), self.file_bases.clone());
+        let sought = path.to_owned();
+        let work = move || {
+            let home = crate::dirs::home();
+            let found = crate::pictures::gaps::find(&sought, home.as_deref(), &bases);
+            let _ = tell.send((sought, found.ok()));
+            waker();
+        };
+        let begun = thread::Builder::new().name("picture path".into());
+        let waiting = begun.spawn(work).is_ok();
+        if let Some(at) = at {
+            cut_off.remove(at);
+        }
+        if cut_off.len() >= CUT_OFF_MOST {
+            cut_off.remove(0);
+        }
+        cut_off.push(CutOff {
+            path: path.to_owned(),
+            asked: Instant::now(),
+            waiting,
+            found: found.clone(),
+        });
+        found
+    }
+
+    /// Take in word of the paths that were looked for. Returns whether what
+    /// is known of any is another than it was.
+    fn sought_out(&self) -> bool {
+        let mut changed = false;
+        while let Ok((path, found)) = self.sought.1.try_recv() {
+            let mut cut_off = self.cut_off.borrow_mut();
+            if let Some(one) = cut_off.iter_mut().find(|one| one.path == path) {
+                changed |= one.found != found;
+                (one.found, one.waiting) = (found, false);
+            }
+        }
+        changed
     }
 
     /// The file a path written at a cell names, if the words there are the
@@ -2041,6 +2162,7 @@ impl Session {
         if cell == self.pointer_cell && !(fresh && cell.is_some()) {
             return false;
         }
+        self.pointer_came = cell.is_some() && (self.pointer_came || cell != self.pointer_cell);
         self.pointer_cell = cell;
         self.refresh_link()
     }
@@ -3532,6 +3654,56 @@ mod tests {
         };
         let grid = Grid::fit(8 * 40 + 12, 16 * 6 + 12, 8, 16, 6);
         Session::spawn(1, &spec, grid, false, theme, std::sync::Arc::new(|| {})).unwrap()
+    }
+
+    #[test]
+    fn a_picture_whose_path_was_cut_off_is_a_link_once_its_file_has_been_found() {
+        let dir = std::env::temp_dir().join(format!("hexcode-sought-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shots")).unwrap();
+        let file = dir.join("shots/tag-under-the-window.png");
+        std::fs::write(&file, b"x").unwrap();
+        let mut session = quiet_session(theme::named(None));
+        session.set_file_bases(vec![dir.clone()]);
+        // (The last letter of the first row is under the size. It has gone
+        // up out of sight, all but the end of it.)
+        let lines = "\u{203a} [image] shots/tag-under (3KB)\r\n          the-window.png\r\n\r\n\r\n\r\n\r\n";
+        session.term.vt_write(lines.as_bytes());
+        let at = |x: u16, y: u16| Some((f32::from(x) * 8.0 + 10.0, f32::from(y) * 16.0 + 10.0));
+        session.point_at(at(12, 0), true);
+        assert!(session.pointer_link().is_none(), "not before it is known");
+        let began = Instant::now();
+        while session.pointer_link().is_none() {
+            assert!(began.elapsed() < Duration::from_secs(20), "no word of it");
+            thread::sleep(Duration::from_millis(2));
+            // (Said once, for a preview to begin with.)
+            assert_eq!(session.pump().pointed_out, session.pointer_link().is_some());
+        }
+        assert!(!session.pump().pointed_out);
+        let link = session.pointer_link().unwrap().clone();
+        assert_eq!(
+            crate::pictures::from_target(&link.target),
+            Some(file.to_str().unwrap())
+        );
+        // Only the row that is in sight is underlined.
+        assert_eq!(link.spans.len(), 1);
+        assert_eq!((link.spans[0].row, link.spans[0].start), (0, 10));
+        assert_eq!(
+            session.pictures_near_pointer(file.to_str().unwrap()),
+            [file.to_str().unwrap()]
+        );
+        // One there is no file for is none.
+        session.term.vt_write(
+            b"\x1b[2J\x1b[H\xe2\x80\xba [image] shots/tag-over (3KB)\r\n          the-window.png",
+        );
+        session.point_at(at(12, 1), true);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(300) {
+            session.pump();
+            assert!(session.pointer_link().is_none());
+            thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn cell_of(frame: &Frame, x: u16, y: u16) -> Option<&Cell> {

@@ -166,6 +166,7 @@ impl Workspace {
         let mut retry = Vec::new();
         let mut ended = false;
         let mut turns = Vec::new();
+        let mut pointed_out = Vec::new();
         // What the dictation helper has said, if a dictation is on.
         changed |= self.pump_dictation();
         self.share_plan();
@@ -194,6 +195,9 @@ impl Workspace {
                 .pops
                 .output(slot.session.id, result.changed, retitled, hidden);
             changed |= drawn || result.link_changed;
+            if result.pointed_out {
+                pointed_out.push(slot.session.id);
+            }
             more |= result.more;
             // What the session's program copied on another machine comes
             // with its events, and is taken out from among them first.
@@ -470,6 +474,17 @@ impl Workspace {
         }
         // What was asked of a project's files has been answered.
         changed |= self.pump_changes();
+        // A path the pointer is on is a picture's after all: as if it had
+        // come to it now.
+        for id in pointed_out {
+            if self.pops.has(id) {
+                if self.viewer_stirred(crate::popout::Win::Pop(id)) {
+                    self.pops.touch(id);
+                }
+            } else if self.active == Some(id) {
+                changed |= self.viewer_stirred(crate::popout::Win::Main);
+            }
+        }
         // A picture that was asked for has come, or is not coming.
         changed |= self.viewer_pump();
         self.save_state(false);

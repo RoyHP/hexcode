@@ -406,6 +406,8 @@ impl Slot {
             self.regroup = true;
             changed = true;
         }
+        // (What it says of the folder may make it one with another, or two.)
+        self.regroup |= status.capitals_apart != self.status.capitals_apart;
         changed |= status.name != self.status.name || status.dir != self.status.dir;
         let asked = cap::asked_in(self.args());
         let doubt = self.meter.take(

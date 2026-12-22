@@ -132,6 +132,16 @@ impl Workspace {
         SavedState {
             sessions,
             split: self.split,
+            // (Of the projects there are sessions in.)
+            apart: (self.spellings.apart().into_iter())
+                .filter(|(host, dir)| {
+                    self.slots.iter().any(|slot| {
+                        let machine = slot.machine();
+                        let on_it = machine.is_some_and(|m| remote::same_host(&m.host, host));
+                        on_it && crate::dirs::folded(&slot.project) == *dir
+                    })
+                })
+                .collect(),
         }
     }
 
@@ -261,6 +271,7 @@ impl Workspace {
             self.state_dirty = true;
             return 0;
         }
+        self.spellings.remember_apart(&state.apart);
         let (mut active, mut second) = (None, None);
         for saved in &state.sessions {
             // A directory that is not there (a removed worktree, a disk
@@ -411,11 +422,13 @@ impl Workspace {
         if self.dictation_leave() {
             thread::sleep(PARTING);
         }
-        self.viewer.clean_up();
-        // (What is on its way first, or it would be written there again.)
+        // (What is on its way first, or it would be written there again;
+        // and what reads for the panel, which decodes pictures by the copy
+        // of the program that the viewer clears away.)
         self.drop_coming();
         self.pasting.clean_up();
         self.end_changes();
+        self.viewer.clean_up();
         self.state_dirty = true;
         self.save_state(true);
         self.save_pet(true);
@@ -463,10 +476,12 @@ mod tests {
         let read = SavedState {
             sessions: vec![on_mini(&["--effort", "low"], None)],
             split: false,
+            apart: Vec::new(),
         };
         let open = SavedState {
             sessions: vec![on_mini(&["--effort", "low"], Some("18ee3da9b2229280"))],
             split: false,
+            apart: Vec::new(),
         };
         let held = held_after_restore(read.clone(), false);
         assert!(unsaved(held.as_ref(), &open));
@@ -504,6 +519,7 @@ mod tests {
         let state = SavedState {
             sessions: vec![waiting.clone()],
             split: false,
+            apart: Vec::new(),
         };
         let read = SavedState::from_json(&state.to_json());
         assert_eq!(read, state);

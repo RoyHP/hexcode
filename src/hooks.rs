@@ -89,8 +89,12 @@ pub struct StatusInfo {
     /// The directory the session works in.
     pub dir: Option<String>,
     /// The project it belongs to: where it was started, or where its
-    /// worktree was made.
+    /// worktree was made. As the session's disk has it spelled, if the next
+    /// is known.
     pub project: Option<String>,
+    /// Whether that disk tells a folder from one written with other
+    /// capitals. A helper from before it was asked says nothing of it.
+    pub capitals_apart: Option<bool>,
     /// How the usage is paid for, as far as the reports give it away,
     /// once they do.
     pub billing: Option<Billing>,
@@ -192,6 +196,7 @@ impl StatusInfo {
                 .map(|v| v.clamp(0.0, protocol::CACHE_LEFT_MAX as f64) as u64),
             dir: text("dir"),
             project: text("project").filter(|p| !p.trim().is_empty()),
+            capitals_apart: payload.get("capitals_apart").and_then(Value::as_bool),
             billing: match payload.get("billing").and_then(Value::as_str) {
                 Some(protocol::BILLING_PLAN) => Some(Billing::Plan),
                 Some(protocol::BILLING_CREDITS) => Some(Billing::Credits),
@@ -537,6 +542,7 @@ mod tests {
                 cache_left: Some(3000),
                 dir: Some("/w".into()),
                 project: Some("~/w".into()),
+                capitals_apart: None,
                 billing: Some(Billing::Credits),
                 auth: Some(Auth::Subscription),
                 subscribed_before: false,

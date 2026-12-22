@@ -12,7 +12,10 @@
 //! in a folder of the app's own that goes when the app does.
 //!
 //! One viewer is open at a time, in the window its picture was clicked
-//! in, and it has that window's keys and clicks while it is. Nothing
+//! in, and it has that window's keys and clicks while it is. It goes with
+//! what it was opened from ([`Over`]): the terminal of a session, or the
+//! panel of a project's files, whose pictures are fetched over the
+//! connection of any session there is on the project's Mac. Nothing
 //! here asks for a frame while nothing changes: a frame is asked for
 //! when the pointer has rested long enough and when a picture arrives.
 
@@ -30,12 +33,13 @@ use std::{
 use glam::Vec2;
 
 use crate::{
+    dirs,
     gpu::{Gpu, Icon, Scene, TermRenderer, TileParams, scene::TileGpu},
     links,
     pictures::{self, Kept, Pixels, Refusal, Stamp},
     popout::Win,
     pty::Waker,
-    remote::{LinkState, fetch},
+    remote::{LinkState, Machine, fetch, same_host},
     session::{Grid, Key, KeyAction, KeyInput, Mods, MouseButton, Session, SessionId},
 };
 
@@ -404,9 +408,23 @@ impl Reads {
     }
 }
 
+/// What a picture was opened from, and is open for as long as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    /// The terminal of the session that fetches it: with another there in
+    /// its place, the picture goes.
+    Terminal,
+    /// The panel of a project's files, whichever session is under it: the
+    /// picture goes with the panel.
+    Panel,
+}
+
 /// The viewer, open over a window.
 struct Open {
     win: Win,
+    over: Over,
+    /// The session whose connection the pictures are had by. (Those on
+    /// this Mac need none, and for them it may be no session there is.)
     session: SessionId,
     /// The name of the machine the pictures are on, if not this one.
     machine: Option<String>,
@@ -420,6 +438,18 @@ struct Open {
     caption: Option<Label>,
     /// How many cells across the longest line under it takes.
     caption_cells: usize,
+}
+
+impl Open {
+    /// What the picture is called: as its file is, if not all of its path was
+    /// on the screen and that has been found.
+    fn name(&self) -> String {
+        let path = &self.list[self.index].path;
+        match &self.state {
+            State::Ready(picture) if pictures::gaps::any(path) => pictures::name_of(&picture.at),
+            _ => pictures::name_of(path),
+        }
+    }
 }
 
 /// The preview by a path the pointer rests on.
@@ -672,7 +702,6 @@ fn copy_forms(picture: &Picture, file: Option<Vec<u8>>) -> Vec<(&'static str, Ve
 /// The lines under an open picture: its name, what there is to say of
 /// it, and the keys. `cols` is how many cells there are for them.
 fn caption_lines(open: &Open, cols: usize) -> Vec<(String, NoteStyle)> {
-    let named = &open.list[open.index];
     let mut about: Vec<String> = Vec::new();
     let mut style = NoteStyle::plain(TITLE_COLOR);
     match &open.state {
@@ -732,7 +761,7 @@ fn caption_lines(open: &Open, cols: usize) -> Vec<(String, NoteStyle)> {
     .collect();
     let keys = fitting_form(&keys, cols).unwrap_or("").to_owned();
     vec![
-        (pictures::name_of(&named.path), NoteStyle::bold(LABEL_COLOR)),
+        (open.name(), NoteStyle::bold(LABEL_COLOR)),
         (about.join("  \u{b7}  "), style),
         (keys, NoteStyle::plain(CAP_COLOR)),
     ]
@@ -841,6 +870,7 @@ impl Viewer {
     pub(super) fn open_for_test(&mut self, win: Win, session: SessionId) {
         self.open = Some(Open {
             win,
+            over: Over::Terminal,
             session,
             machine: None,
             list: vec![Named {
@@ -871,6 +901,18 @@ impl Viewer {
     /// Whether the viewer is open over a window.
     pub(super) fn open_in(&self, win: Win) -> bool {
         self.open.as_ref().is_some_and(|open| open.win == win)
+    }
+
+    /// The session the open picture is had by.
+    #[cfg(test)]
+    pub(super) fn lent_by(&self) -> Option<SessionId> {
+        self.open.as_ref().map(|open| open.session)
+    }
+
+    /// As if something had been written for Preview, to a folder.
+    #[cfg(test)]
+    pub(super) fn temp_for_test(&mut self, dir: PathBuf) {
+        self.temp = Some(dir);
     }
 
     /// Where a picture has got to, asking for it if it is not kept; and
@@ -952,11 +994,18 @@ impl Viewer {
             let path = named.path.clone();
             let owed = Owed::new(named, tell);
             let work = move || {
-                let file = [PathBuf::from(&path)];
+                // (One of those near the one that was clicked may have been
+                // cut off on the screen: its file is found first.)
+                let file = match pictures::gaps::any(&path) {
+                    true => pictures::gaps::find(&path, dirs::home().as_deref(), &[]),
+                    false => Ok(PathBuf::from(&path)),
+                };
                 // (For a preview, lightly: nothing is downloaded for a
                 // look nobody clicked for.)
                 let most = pictures::MAX_BYTES;
-                let read = pictures::read_checked(&path, &file, most, have, small);
+                let path = pictures::gaps::plain(&path);
+                let read =
+                    file.and_then(|file| pictures::read_checked(&path, &[file], most, have, small));
                 owed.done(read.map_err(|why| (why, None)).and_then(|whole| {
                     let Some(whole) = whole else { return Ok(None) };
                     let at = whole.path.to_string_lossy().into_owned();
@@ -1162,13 +1211,15 @@ impl Viewer {
     }
 
     /// Open the viewer on what was clicked.
-    fn open_now(&mut self, pending: Pending, session: &Session, now: Instant) {
-        let by = (pending.session, Some(session));
+    fn open_now(&mut self, pending: Pending, over: Over, session: Option<&Session>, now: Instant) {
+        let by = (pending.session, session);
         let (state, ask_at) = self.want(&pending.list[pending.index], by, now);
         self.preview = None;
-        self.hushed = Some((pending.win, pending.list[pending.index].clone()));
+        self.hushed =
+            (over == Over::Terminal).then(|| (pending.win, pending.list[pending.index].clone()));
         self.open = Some(Open {
             win: pending.win,
+            over,
             session: pending.session,
             machine: pending.machine,
             list: pending.list,
@@ -1179,6 +1230,44 @@ impl Viewer {
             caption: None,
             caption_cells: 0,
         });
+    }
+
+    /// Open the viewer over the main window on a picture chosen in the
+    /// panel of a project's files, by its whole path on `machine` (none
+    /// for this Mac): at once, since nothing there is a click that may be
+    /// the first of two. `by` is a session on that machine, which it is
+    /// fetched by. Returns the window the viewer was open over until now,
+    /// if another.
+    fn look(
+        &mut self,
+        machine: Option<&Machine>,
+        by: Option<&Session>,
+        path: &str,
+        now: Instant,
+    ) -> Option<Win> {
+        let elsewhere = (self.open.as_ref().map(|open| open.win)).filter(|at| *at != Win::Main);
+        let pending = Pending {
+            win: Win::Main,
+            session: by.map_or(0, |session| session.id),
+            machine: machine.map(|machine| machine.name.clone()),
+            list: vec![Named {
+                host: machine.map(|machine| machine.host.clone()),
+                path: path.to_owned(),
+                bases: Vec::new(),
+                small: false,
+            }],
+            index: 0,
+            due: now,
+        };
+        self.pending = None;
+        self.open_now(pending, Over::Panel, by, now);
+        elsewhere
+    }
+
+    /// The panel of a project's files has closed, and a picture opened
+    /// from it goes with it.
+    pub(super) fn panel_gone(&mut self) {
+        self.open.take_if(|open| open.over == Over::Panel);
     }
 
     /// Close the viewer, if it is open over `win`.
@@ -1263,6 +1352,19 @@ impl Viewer {
         corner: Vec2,
         now: Instant,
     ) -> Option<Instant> {
+        self.tend_by(win, slot, None, corner, now)
+    }
+
+    /// The same, where the picture that is open may be had by another
+    /// session than `slot`: by `lender`, for one opened from the panel.
+    fn tend_by(
+        &mut self,
+        win: Win,
+        slot: Option<&Slot>,
+        lender: Option<&Session>,
+        corner: Vec2,
+        now: Instant,
+    ) -> Option<Instant> {
         let mut due: Option<Instant> = None;
         match self.pending.take() {
             Some(pending) if pending.win != win => self.pending = Some(pending),
@@ -1274,7 +1376,7 @@ impl Viewer {
             // this window: nothing opens.)
             Some(pending) => {
                 if let Some(slot) = slot.filter(|slot| slot.session.id == pending.session) {
-                    self.open_now(pending, &slot.session, now);
+                    self.open_now(pending, Over::Terminal, Some(&slot.session), now);
                 }
             }
             None => {}
@@ -1287,9 +1389,11 @@ impl Viewer {
             }
             None => false,
         };
-        // An open viewer goes with the session it was opened from.
+        // An open viewer goes with the session it was opened from. (With
+        // the panel, one that was opened from that: see `panel_gone`.)
         if let Some(open) = &self.open
             && open.win == win
+            && open.over == Over::Terminal
             && !slot.is_some_and(|slot| slot.session.id == open.session)
         {
             self.open = None;
@@ -1375,8 +1479,10 @@ impl Viewer {
         // beginning whenever the file has changed. A file that was still
         // being written when it was read is so shown whole in the end.
         let session = |id: SessionId| {
-            let slot = slot.filter(|slot| slot.session.id == id);
-            slot.map(|slot| &slot.session)
+            let own = slot.map(|slot| &slot.session);
+            own.into_iter()
+                .chain(lender)
+                .find(|session| session.id == id)
         };
         if let Some(at) = self.ask_again(win, now, session) {
             due = Some(due.map_or(at, |due| due.min(at)));
@@ -1823,10 +1929,7 @@ impl Viewer {
             return;
         };
         let (news, waker) = (self.news.0.clone(), self.waker.clone());
-        let (picture, name) = (
-            picture.clone(),
-            pictures::name_of(&open.list[open.index].path),
-        );
+        let (picture, name) = (picture.clone(), open.name());
         let work = move || {
             let file = match &picture.file {
                 Some(file) => Some(file.to_vec()),
@@ -2123,6 +2226,22 @@ fn named(slot: &Slot, path: &str) -> Named {
     }
 }
 
+/// A session by whose connection a picture on a machine can be had (given
+/// none, any session on this Mac): one that has not ended, and of those one
+/// whose connection is up, if there is one.
+fn lending<'a>(slots: &'a [Slot], host: Option<&str>) -> Option<&'a Slot> {
+    let there = |slot: &&Slot| {
+        let on_it = match (slot.machine(), host) {
+            (Some(machine), Some(host)) => same_host(&machine.host, host),
+            (machine, host) => machine.is_none() && host.is_none(),
+        };
+        on_it && !slot.exited && !slot.missing
+    };
+    let up = |slot: &&Slot| slot.restart.is_none() && !slot.offline();
+    let first = || slots.iter().find(there);
+    slots.iter().filter(there).find(up).or_else(first)
+}
+
 impl Workspace {
     /// A window as the viewer draws over it, if there is such a window.
     fn viewer_canvas(&self, win: Win) -> Option<Canvas> {
@@ -2228,7 +2347,19 @@ impl Workspace {
             (Some(slot), Some(corner)) => (Some(slot), corner),
             _ => (None, Vec2::ZERO),
         };
-        viewer.tend(Win::Main, slot, corner, now)
+        // (A picture opened from the panel is had by any session on its
+        // Mac. The one it was asked for by may have been closed since:
+        // then by another there.)
+        let from_panel = |open: &&mut Open| open.over == Over::Panel;
+        let lender = viewer.open.as_mut().filter(from_panel).and_then(|open| {
+            let own = slots.iter().find(|slot| slot.session.id == open.session);
+            let host = open.list[open.index].host.as_deref();
+            let live = own.filter(|slot| !slot.exited);
+            let slot = live.or_else(|| lending(slots, host)).or(own)?;
+            open.session = slot.session.id;
+            Some(&slot.session)
+        });
+        viewer.tend_by(Win::Main, slot, lender, corner, now)
     }
 
     /// A press was let go on a link, which was then clicked: if it is a
@@ -2262,13 +2393,22 @@ impl Workspace {
     }
 
     /// Open the viewer over the main window on one picture, by its whole
-    /// path on the Mac session `id` is on, which is how it is had from
-    /// there: as a click on that path in the session does.
-    pub(super) fn viewer_look(&mut self, id: SessionId, path: &str) {
+    /// path on a Mac (`machine`, or none for this one), whichever session
+    /// has the focus. One on another Mac is had by the connection of a
+    /// session there: false if there is none, and nothing is opened.
+    pub(super) fn viewer_look(&mut self, machine: Option<&Machine>, path: &str) -> bool {
         let Self { viewer, slots, .. } = self;
-        if let Some(slot) = slots.iter().find(|slot| slot.session.id == id) {
-            viewer.clicked(Win::Main, slot, path, Vec::new(), Instant::now());
+        let by = lending(slots, machine.map(|machine| machine.host.as_str()));
+        if machine.is_some() && by.is_none() {
+            return false;
         }
+        let by = by.map(|slot| &slot.session);
+        // (Open over another window until now: that one shows it no
+        // longer, and is drawn to say so.)
+        if viewer.look(machine, by, path, Instant::now()).is_some() {
+            self.pops.redraw_all();
+        }
+        true
     }
 
     /// A key in a window, for the viewer if it is open there. None if
@@ -2500,6 +2640,7 @@ mod tests {
     fn open_on(list: &[&str], index: usize, machine: Option<&str>, state: State) -> Open {
         Open {
             win: Win::Main,
+            over: Over::Terminal,
             session: 1,
             machine: machine.map(str::to_owned),
             list: list
@@ -2548,6 +2689,15 @@ mod tests {
                 "Left/Right: the others  \u{b7}  Return: open in Preview  \u{b7}  Cmd+C: copy  \u{b7}  Esc: close"
             ]
         );
+        // One whose path was cut off on the screen goes by what is there of
+        // it, and by its file's name once that is known.
+        let rows = ["/tmp/shots/compare".to_owned(), "normal.png".to_owned()];
+        let cut = pictures::gaps::joined(&rows, true, "478.1KB");
+        let coming = State::Loading { got: 0, of: 0 };
+        let coming = open_on(&[&cut], 0, None, coming);
+        assert_eq!(said(&coming, 100)[0], "comparenormal.png");
+        let found = open_on(&[&cut], 0, None, State::Ready(picture.clone()));
+        assert_eq!(said(&found, 100)[0], "compare-normal.png");
         // One alone, on this Mac: nothing to step to, and no machine.
         let alone = open_on(&list[..1], 0, None, State::Ready(picture));
         assert_eq!(
@@ -2765,6 +2915,21 @@ mod tests {
             assert_eq!(drawn.is_empty(), after.at.is_none(), "{asked:?}");
         }
         panic!("it is asked after for ever: {asked:?}");
+    }
+
+    #[test]
+    fn a_picture_whose_path_was_cut_off_is_found_as_it_is_read() {
+        let dir = scratch("cut");
+        std::fs::write(dir.join("tag-under.png"), png(5, 4, [9, 9, 9, 255])).unwrap();
+        let rows = [format!("{}/tag-", dir.display()), "nder.png".to_owned()];
+        let mut viewer = viewer();
+        let now = Instant::now();
+        let cut = pictures::gaps::joined(&rows, true, "");
+        assert_eq!(viewer.look(None, None, &cut, now), None);
+        settle(&mut viewer, now);
+        assert_eq!(shown(&viewer), Some((5, 4)));
+        assert_eq!(viewer.open.as_ref().unwrap().name(), "tag-under.png");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

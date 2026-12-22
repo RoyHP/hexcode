@@ -180,10 +180,11 @@ impl Workspace {
             self.listed.clone_from(&self.options.config.machines);
             self.state_dirty |= !self.slots.is_empty();
         }
+        self.learn_spellings();
         let entries: Vec<(SessionId, ProjectKey)> = self
             .stack
             .iter()
-            .filter_map(|&id| Some((id, self.slot(id)?.project_key())))
+            .filter_map(|&id| Some((id, self.spelled(self.slot(id)?))))
             .collect();
         let groups = sections::grouped(entries, lead, &self.listed);
         self.stack = groups

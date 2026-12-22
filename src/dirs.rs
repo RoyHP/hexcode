@@ -5,10 +5,12 @@
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::Mutex,
     time::SystemTime,
 };
 
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
 
 /// Most entries listed for one parent folder.
 const ROOT_LIMIT: usize = 200;
@@ -18,18 +20,41 @@ pub fn home() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// The home folder by the name it has on the disk, which is what the system
+/// calls it wherever it is asked for a real path: `HOME` may have it with
+/// other capitals, or by way of a link. (Looked up once.)
+fn real_home() -> Option<PathBuf> {
+    real_of(home()?)
+}
+
+fn real_of(home: PathBuf) -> Option<PathBuf> {
+    static KNOWN: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().ok()?;
+    match &*known {
+        Some((of, real)) if *of == home => Some(real.clone()),
+        _ => {
+            let real = fs::canonicalize(&home).ok()?;
+            *known = Some((home, real.clone()));
+            Some(real)
+        }
+    }
+}
+
 /// Show a path the way a person would type it, with `~` for home.
 pub fn display_path(path: &Path) -> String {
-    if let Some(home) = home()
-        && let Ok(rest) = path.strip_prefix(&home)
-    {
-        return if rest.as_os_str().is_empty() {
-            "~".to_owned()
-        } else {
-            format!("~/{}", rest.display())
-        };
-    }
-    path.display().to_string()
+    // (The second only for a path that is not in the first as it is written.)
+    let homes = [home, real_home].into_iter().filter_map(|home| home());
+    from_home(path, homes).unwrap_or_else(|| path.display().to_string())
+}
+
+/// A path written from the home folder, by whichever of its names it is in.
+fn from_home(path: &Path, homes: impl Iterator<Item = PathBuf>) -> Option<String> {
+    let mut homes = homes;
+    let rest = homes.find_map(|home| path.strip_prefix(home).ok().map(Path::to_owned))?;
+    Some(match rest.as_os_str().is_empty() {
+        true => "~".to_owned(),
+        false => format!("~/{}", rest.display()),
+    })
 }
 
 /// Turn typed text into a path, expanding a leading `~`.
@@ -48,24 +73,59 @@ pub fn expand_path(text: &str) -> PathBuf {
 }
 
 /// A directory by the name it has on the disk, where it was written with
-/// other capitals: the disk of a Mac finds `~/Work` by `~/work` as well,
-/// but what Claude Code keeps of a directory is under the name it really
-/// has. Anything else about the path is left as it was written: a link
-/// on the way is not followed, and one that is not there stays.
+/// other capitals (or an accent in the other of its two forms): the disk of
+/// a Mac finds `~/Work` by `~/work` as well, but what Claude Code keeps of a
+/// directory is under the name it really has. Anything else about the path
+/// is left as it was written, but for slashes that say nothing: a link on
+/// the way is not followed, and one that is not there stays.
 pub fn as_spelled(path: &Path) -> PathBuf {
     let written: PathBuf = path.components().collect();
-    let lower = |path: &Path| path.to_str().map(str::to_lowercase);
+    let folded = |path: &Path| path.to_str().map(folded);
     match fs::canonicalize(&written) {
-        Ok(real) if real != written && lower(&real) == lower(&written) => real,
-        _ => path.to_owned(),
+        Ok(real) if folded(&real) == folded(&written) => real,
+        _ => written,
     }
 }
 
-/// Whether two directories, as they are written, are one on a disk that
-/// does not tell capitals from small letters, as a Mac's does not.
+/// The directory a path leads to, whatever links there are on the way: what
+/// a program that is started there is told it is in.
+pub fn really(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.components().collect())
+}
+
+/// Whether the disk a directory is on tells capitals from small letters. A
+/// Mac's does not, unless it was made to; none, if there is no telling (it
+/// is not there).
+pub fn tells_capitals_apart(path: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: a path that ends in a nul, which is only read.
+    match unsafe { libc::pathconf(path.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// What all the ways of writing one directory come to on a disk that does
+/// not tell capitals from small letters, nor the two forms an accented
+/// letter has: as a Mac's does not.
+pub fn folded(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.nfc().flat_map(char::to_lowercase) {
+        if !(c == '/' && plain.ends_with('/')) {
+            plain.push(c);
+        }
+    }
+    if plain.len() > 1 && plain.ends_with('/') {
+        plain.pop();
+    }
+    plain
+}
+
+/// Whether two directories, as they are written, are one on such a disk.
 pub fn same_but_for_capitals(one: &str, other: &str) -> bool {
-    let plain = |text: &str| text.trim_end_matches('/').to_lowercase();
-    plain(one) == plain(other)
+    folded(one) == folded(other)
 }
 
 /// Where Claude Code keeps what it remembers: the file listing the
@@ -156,30 +216,49 @@ pub struct Listing {
 }
 
 impl Listing {
+    /// Leave out each parent folder that was there already, written in
+    /// another way (`~/WORK` beside `~/work`): `same` says of two whether
+    /// they are one.
+    fn once(
+        roots: impl Iterator<Item = (String, Vec<String>)>,
+        same: impl Fn(&(String, Vec<String>), &(String, Vec<String>)) -> bool,
+    ) -> Vec<(String, Vec<String>)> {
+        let mut found: Vec<(String, Vec<String>)> = Vec::new();
+        for root in roots {
+            if !found.iter().any(|other| same(other, &root)) {
+                found.push(root);
+            }
+        }
+        found
+    }
+
     /// Look at this machine.
     pub fn local(roots: &[String]) -> Self {
+        let slashless = |name: &str| name.trim_end_matches('/').to_owned();
         Self {
             recent: recent_directories()
                 .iter()
                 .take(RECENT_LIMIT)
                 .map(|p| display_path(p))
                 .collect(),
-            roots: roots
-                .iter()
-                .map(|root| {
-                    // (By the name it has here, however it is written in
-                    // the settings.)
-                    let written = expand_path(root);
-                    let real = as_spelled(&written);
-                    let name = if real == written {
-                        root.clone()
-                    } else {
-                        display_path(&real)
-                    };
-                    (name, list_root(root))
-                })
-                .filter(|(_, dirs)| !dirs.is_empty())
-                .collect(),
+            roots: Self::once(
+                roots
+                    .iter()
+                    .map(|root| {
+                        // (By the name it has here, however it is written
+                        // in the settings.)
+                        let written = expand_path(root);
+                        let real = as_spelled(&written);
+                        let name = if real == written {
+                            root.clone()
+                        } else {
+                            display_path(&real)
+                        };
+                        (name, list_root(root))
+                    })
+                    .filter(|(_, dirs)| !dirs.is_empty()),
+                |one, other| slashless(&one.0) == slashless(&other.0),
+            ),
         }
     }
 
@@ -204,20 +283,25 @@ impl Listing {
                 })
                 .unwrap_or_default()
         };
+        let roots = v.get("roots").and_then(Value::as_array);
+        let roots = roots.into_iter().flatten().filter_map(|root| {
+            let path = root.get("path")?.as_str()?.to_owned();
+            Some((path, strings(root.get("dirs"))))
+        });
+        // (An agent from before they were given once each gives one that is
+        // in the settings with other capitals as well twice, with the same
+        // in both. Two that are really two have not the same in them.)
+        let one = |one: &(String, Vec<String>), other: &(String, Vec<String>)| {
+            let sorted = |dirs: &[String]| {
+                let mut dirs = dirs.to_vec();
+                dirs.sort();
+                dirs
+            };
+            same_but_for_capitals(&one.0, &other.0) && sorted(&one.1) == sorted(&other.1)
+        };
         Some(Self {
             recent: strings(v.get("recent")),
-            roots: v
-                .get("roots")
-                .and_then(Value::as_array)
-                .map(|roots| {
-                    roots
-                        .iter()
-                        .filter_map(|r| {
-                            Some((r.get("path")?.as_str()?.to_owned(), strings(r.get("dirs"))))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            roots: Self::once(roots, one),
         })
     }
 }
@@ -250,5 +334,63 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(listed, ["alpha"]);
         assert!(list_root("/definitely/not/here").is_empty());
+    }
+
+    #[test]
+    fn a_folder_in_the_settings_in_two_ways_is_listed_once() {
+        // From an agent of before, which gives each as it is written: one
+        // folder, if there is the same in both.
+        let listing = |roots: &str| {
+            let text = format!(r#"{{"recent":[],"roots":[{roots}]}}"#);
+            Listing::from_json(text.as_bytes()).unwrap().roots
+        };
+        let one = r#"{"path":"~/WORK","dirs":["api","web"]}"#;
+        let same = r#"{"path":"~/work/","dirs":["web","api"]}"#;
+        let other = r#"{"path":"~/work","dirs":["web"]}"#;
+        assert_eq!(listing(&format!("{one},{same}")).len(), 1);
+        assert_eq!(listing(&format!("{one},{other}")).len(), 2);
+        assert_eq!(listing(&format!("{one},{one}")).len(), 1);
+    }
+
+    #[test]
+    fn a_folder_at_home_is_written_from_there_whatever_home_is_called() {
+        let dir = std::env::temp_dir().join(format!("hexcode-home-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("people/dev/work")).unwrap();
+        let dir = fs::canonicalize(&dir).unwrap();
+        std::os::unix::fs::symlink(dir.join("people"), dir.join("users")).unwrap();
+        let work = dir.join("people/dev/work");
+        // By way of a link, and in other capitals where the disk takes them.
+        for home in [dir.join("users/dev"), dir.join("people/Dev")] {
+            if !home.exists() {
+                continue;
+            }
+            let homes = || {
+                [Some(home.clone()), real_of(home.clone())]
+                    .into_iter()
+                    .flatten()
+            };
+            assert_eq!(from_home(&work, homes()).as_deref(), Some("~/work"));
+            assert_eq!(
+                from_home(&home.join("work"), homes()).as_deref(),
+                Some("~/work")
+            );
+            assert_eq!(from_home(&home, homes()).as_deref(), Some("~"));
+            assert_eq!(from_home(&dir, homes()), None);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn all_the_ways_of_writing_a_folder_come_to_one() {
+        for (one, other) in [
+            ("~/WORK/Billing-API", "~/work/billing-api"),
+            ("~/work//api/", "~/work/api"),
+            ("~/work/Caf\u{e9}", "~/work/cafe\u{301}"),
+        ] {
+            assert!(same_but_for_capitals(one, other), "{one} {other}");
+        }
+        assert!(!same_but_for_capitals("~/work/api", "~/work/api2"));
+        assert_eq!((folded("/"), folded("~")), ("/".into(), "~".into()));
     }
 }

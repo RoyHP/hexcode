@@ -518,7 +518,10 @@ fn pipe(
         }
     };
     // What this end can be asked, before anything of the session.
-    say(Frame::Can(Can { pictures: true }));
+    say(Frame::Can(Can {
+        pictures: true,
+        joins: true,
+    }));
     let gate = Arc::new(Gate::default());
     let hold = Arc::new(Hold::default());
     let (over, ended) = mpsc::channel::<()>();
@@ -837,7 +840,11 @@ mod tests {
                 ended,
             };
             // What the pipe can be asked comes first of all.
-            assert_eq!(rig.app_reads(), Frame::Can(Can { pictures: true }));
+            let can = Can {
+                pictures: true,
+                joins: true,
+            };
+            assert_eq!(rig.app_reads(), Frame::Can(can));
             rig
         }
 

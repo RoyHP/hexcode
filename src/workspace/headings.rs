@@ -185,10 +185,11 @@ impl Workspace {
             .clamp(4.0, 200.0) as usize
     }
 
-    /// The project a session is grouped under in the stack: its own, on
-    /// its machine as that is listed now (see `sections::settled`).
+    /// The project a session is grouped under in the stack: its own, by
+    /// the one name its folder goes by (see `spelling`), on its machine as
+    /// that is listed now (see `sections::settled`).
     pub(super) fn project_of(&self, slot: &Slot) -> ProjectKey {
-        sections::settled(slot.project_key(), &self.listed)
+        sections::settled(self.spelled(slot), &self.listed)
     }
 
     /// Where a heading goes: where it is now or, for `settled`, where it
@@ -296,7 +297,8 @@ impl Workspace {
             return None;
         }
         // (Worked out once: it is asked for every frame, for every heading.)
-        let favorite = self.favorite_of(heading.project()?)?;
+        let project = heading.project()?;
+        let favorite = self.favorite_of(project)?;
         let side = self.layout.heading_h;
         let y = if settled {
             heading.y.target().y
@@ -306,7 +308,8 @@ impl Workspace {
         let center = Vec2::new(self.layout.preview_left + side / 2.0, y).round();
         let pointed = self.hover == Hover::HeadingStar(index);
         let [r, g, b] = STAR_GOLD.map(|c| f32::from(c) / 255.0);
-        let chosen = self.options.config.favorites.contains(&favorite);
+        let machine = project.machine.as_ref();
+        let chosen = !self.favorites_like(machine, &favorite).is_empty();
         let (icon, fill) = match (chosen, pointed) {
             (true, true) => (Icon::StarFilled, [1.0, 0.88, 0.45, 1.0]),
             (true, false) => (Icon::StarFilled, [r, g, b, 1.0]),
@@ -331,27 +334,36 @@ impl Workspace {
         let Some(now) = self.favorite_of(&project).map(Favorite::settled) else {
             return;
         };
-        let was = self.options.config.favorites.contains(&now);
-        let change = if was {
-            Change::Favorite {
-                was: Some(now),
-                now: None,
-            }
-        } else {
-            Change::Favorite {
+        // (Taken away as it was saved, in whichever way it was written; and
+        // every one of them, if it was saved in several. Of those that may
+        // be another folder after all, one at a time.)
+        let like = self.favorites_like(project.machine.as_ref(), &now);
+        let sure = like.iter().filter(|(_, sure)| *sure).count();
+        let gone = like.into_iter().filter(|(_, known)| *known || sure == 0);
+        let was: Vec<Favorite> = gone.take(sure.max(1)).map(|(one, _)| one).collect();
+        let changes: Vec<Change> = if was.is_empty() {
+            vec![Change::Favorite {
                 was: None,
                 now: Some(now),
-            }
+            }]
+        } else {
+            let gone = |was| Change::Favorite {
+                was: Some(was),
+                now: None,
+            };
+            was.into_iter().map(gone).collect()
         };
         let saved = match self.options.config_path.clone() {
-            Some(path) => Config::save(&path, &change),
+            Some(path) => (changes.iter()).try_for_each(|change| Config::save(&path, change)),
             None => Ok(()),
         };
         match saved {
             Ok(()) => {
                 // What the file says now, or failing that what was asked.
                 if self.options.config_path.is_none() || self.reload_config().is_some() {
-                    self.options.config.apply(&change);
+                    for change in &changes {
+                        self.options.config.apply(change);
+                    }
                 }
             }
             // The settings panel is where a file that cannot be changed

@@ -2286,7 +2286,7 @@ impl Launcher {
     fn favorite_entry(&self, c: &mut Canvas, x: u16, width: u16, favorite: &Favorite, item: Item) {
         let here = self.machine_of(favorite) == Some(self.machine);
         let best = self.focus == Item::Dir && self.best_match() == Some(item);
-        let chosen = best || (here && favorite.dir == self.dir.trim().trim_end_matches('/'));
+        let chosen = best || (here && same_but_for_capitals(&favorite.dir, self.dir.trim()));
         let mut at = x + 1;
         let mut room = usize::from(width).saturating_sub(3);
         if let Some(name) = &favorite.machine {

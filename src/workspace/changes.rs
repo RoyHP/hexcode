@@ -393,10 +393,10 @@ impl Workspace {
 
     fn project_looked_at(&self, id: SessionId) -> Option<ProjectKey> {
         let slot = self.slot(id).filter(|slot| !slot.missing)?;
-        Some(ProjectKey {
+        Some(self.spellings.of(ProjectKey {
             machine: slot.machine().cloned(),
             dir: folder_of(slot),
-        })
+        }))
     }
 
     /// The projects that have a session open, as the stack has them.
@@ -479,6 +479,7 @@ impl Workspace {
         let Some(open) = self.changes.open.take() else {
             return;
         };
+        self.viewer.panel_gone();
         for (_, lane) in &mut self.changes.lanes {
             lane.keep(|job| job.of.is_none());
         }
@@ -604,14 +605,7 @@ impl Workspace {
                     });
                 }
             }
-            Action::Look(path) => {
-                let session = self.session_for_changes();
-                let path = self.path_on_disk(&path);
-                if let (Some(id), Some(path)) = (session, path.as_deref().and_then(|p| p.to_str()))
-                {
-                    self.viewer_look(id, path);
-                }
-            }
+            Action::Look(path) => self.look_at_picture(&path),
         }
         self.ask_changes();
     }
@@ -631,17 +625,27 @@ impl Workspace {
         Some(top.join(std::ffi::OsStr::from_bytes(path.bytes())))
     }
 
-    /// A session on the Mac of the project that is looked at: by its
-    /// connection a picture there is had.
-    fn session_for_changes(&self) -> Option<SessionId> {
-        let open = self.changes.open.as_ref()?;
-        let machine = open.projects.get(open.view.at)?.machine.as_ref();
-        let on_it = |slot: &&Slot| same_machine(slot.machine(), machine) && !slot.exited;
-        self.slots
-            .iter()
-            .filter(on_it)
-            .map(|slot| slot.session.id)
-            .next()
+    /// Open a picture of the project that is looked at by itself, over the
+    /// panel, whichever session has the focus; or say why it cannot be.
+    fn look_at_picture(&mut self, path: &Name) {
+        let machine = (self.changes.open.as_ref())
+            .and_then(|open| open.projects.get(open.view.at)?.machine.clone());
+        let path = self.path_on_disk(path);
+        let why = match path.as_deref().map(std::path::Path::to_str) {
+            Some(Some(path)) if self.viewer_look(machine.as_ref(), path) => None,
+            Some(Some(_)) => machine.map(|machine| {
+                let name = machine.name;
+                format!("no session on {name} any more to fetch it by: open one there first")
+            }),
+            _ => Some("its name is not one it can be opened by".to_owned()),
+        };
+        if let Some(open) = &mut self.changes.open {
+            // (The button that opened it is let go over the picture.)
+            open.view.release();
+            if let Some(why) = why {
+                open.view.say(why);
+            }
+        }
     }
 
     fn go_to_project(&mut self, at: usize) {
@@ -1306,5 +1310,261 @@ mod tests {
         lane.keep(|job| job.of != Some(1));
         assert!(lane.waiting.is_empty());
         assert!(lane.going.iter().all(|job| job.stop.load(Ordering::SeqCst)));
+    }
+
+    // ---- a picture looked at from the panel --------------------------------------
+
+    use crate::{
+        popout::Win,
+        workspace::dictating::tests::{Alone, workspace},
+    };
+
+    /// A folder for one test, gone when it is done.
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let at = format!("hx-panel-{name}-{}", std::process::id());
+            let at = std::env::temp_dir().join(at);
+            let _ = std::fs::remove_dir_all(&at);
+            std::fs::create_dir_all(&at).unwrap();
+            // (`/var` is a link to `/private/var`.)
+            Self(std::fs::canonicalize(at).unwrap())
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mini() -> Machine {
+        Machine {
+            name: "mini".to_owned(),
+            host: "dev@mini.local".to_owned(),
+        }
+    }
+
+    impl Workspace {
+        /// One more session, at work in a folder; on another Mac, as far as
+        /// the workspace can tell, if one is given.
+        fn one_in(&mut self, dir: &str, machine: Option<Machine>) -> SessionId {
+            let cat = vec!["/bin/cat".to_owned(), "-".to_owned()];
+            let launch = Launch::Command {
+                argv: cat,
+                cwd: None,
+            };
+            let id = self.spawn(launch).unwrap();
+            let slot = self.slot_mut(id).unwrap();
+            slot.project = dir.to_owned();
+            if let Some(machine) = machine {
+                slot.launch = Launch::Remote {
+                    machine,
+                    dir: dir.to_owned(),
+                    args: Vec::new(),
+                    shell: false,
+                };
+            }
+            self.arrange();
+            id
+        }
+
+        /// The panel on a session's project, with its picture chosen.
+        fn chosen_in_panel(&mut self, id: SessionId, name: &str) {
+            self.open_changes_of(id);
+            let began = Instant::now();
+            while !(self.changes.open.as_mut()).is_some_and(|open| open.view.choose_path(name))
+                || self.changes_reading()
+            {
+                self.pump();
+                self.apply_changes(Action::None);
+                assert!(began.elapsed() < Duration::from_secs(60), "not listed");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        fn pressed(&mut self, key: Key) {
+            let input = |action| KeyInput {
+                key,
+                mods: Mods::empty(),
+                action,
+                text: None,
+                unshifted: None,
+                consumed_mods: Mods::empty(),
+            };
+            self.key(&input(KeyAction::Press));
+            self.key(&input(KeyAction::Release));
+        }
+
+        /// What frames do for the viewer, for a while longer than a click
+        /// waits to be seen not to be the first of two.
+        fn a_while_on(&mut self) {
+            let now = Instant::now();
+            for after in [0, 200, 400, 2_000] {
+                self.viewer_tend(now + Duration::from_millis(after));
+            }
+        }
+
+        fn changes_say(&mut self) -> String {
+            let open = self.changes.open.as_mut().unwrap();
+            open.view.lines(Instant::now()).join("\n")
+        }
+    }
+
+    /// A folder with a picture in it, and how it is written.
+    fn pictured(name: &str) -> (Scratch, String) {
+        let scratch = Scratch::new(name);
+        let png = include_bytes!("../pictures/samples/sample.png");
+        std::fs::write(scratch.0.join("shot.png"), png).unwrap();
+        let dir = display_path(&scratch.0);
+        (scratch, dir)
+    }
+
+    fn in_panel(name: &str) -> Option<(Alone, Scratch, String)> {
+        let (scratch, dir) = pictured(name);
+        Some((workspace()?, scratch, dir))
+    }
+
+    #[test]
+    fn a_picture_opens_from_the_panel_whichever_session_has_the_focus() {
+        let Some((mut w, _scratch, dir)) = in_panel("look") else {
+            return;
+        };
+        // Two sessions in the project, one on another Mac, one elsewhere.
+        let one = w.one_in(&dir, None);
+        let two = w.one_in(&dir, None);
+        let far = w.one_in("~/work/billing-api", Some(mini()));
+        for focused in [one, two, far] {
+            w.activate(focused);
+            w.chosen_in_panel(one, "shot.png");
+            w.pressed(Key::Enter);
+            // At once: nothing here is the first of two clicks.
+            assert!(w.viewer_over(Win::Main), "{focused}");
+            w.a_while_on();
+            assert!(w.viewer_over(Win::Main), "{focused}: it stays");
+            // Esc is the picture's first, and then the panel's.
+            w.pressed(Key::Escape);
+            assert!(!w.viewer_over(Win::Main) && w.changes.is_open());
+            w.pressed(Key::Escape);
+            assert!(!w.changes.is_open());
+            // And nothing comes up after.
+            w.a_while_on();
+            assert!(!w.viewer_over(Win::Main));
+        }
+        // With no session left on this Mac but the panel still open: a
+        // picture here needs none.
+        w.activate(far);
+        w.chosen_in_panel(one, "shot.png");
+        let here: Vec<SessionId> = (w.slots.iter())
+            .filter(|slot| slot.machine().is_none())
+            .map(|slot| slot.session.id)
+            .collect();
+        for id in here {
+            w.remove(id);
+        }
+        w.pressed(Key::Enter);
+        w.a_while_on();
+        assert!(w.viewer_over(Win::Main));
+        // It goes with the panel, however that is closed.
+        w.shut_changes();
+        assert!(!w.viewer_over(Win::Main));
+    }
+
+    #[test]
+    fn a_picture_on_another_mac_opens_by_any_session_there_or_the_panel_says_why_not() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let here = w.active.unwrap();
+        let far = w.one_in("~/work/billing-api", Some(mini()));
+        let other = w.one_in("~/work/web", Some(mini()));
+        w.activate(here);
+        w.open_changes_of(far);
+        w.look_at_picture(&Name::new("shot.png"));
+        assert!(w.viewer_over(Win::Main));
+        w.a_while_on();
+        assert!(w.viewer_over(Win::Main));
+        assert_eq!(w.viewer.lent_by(), Some(far));
+        // The session it was asked for by is closed: another there has it.
+        w.remove(far);
+        w.a_while_on();
+        assert!(w.viewer_over(Win::Main));
+        assert_eq!(w.viewer.lent_by(), Some(other));
+        assert!(w.viewer.close(Win::Main));
+        // None is left there: that is said, and nothing opens.
+        w.remove(other);
+        w.look_at_picture(&Name::new("shot.png"));
+        w.a_while_on();
+        assert!(!w.viewer_over(Win::Main));
+        let says = w.changes_say();
+        assert!(says.contains("no session on mini any more"), "{says}");
+    }
+
+    #[test]
+    fn a_picture_opens_over_the_panel_and_leaves_a_window_of_its_own_that_showed_one() {
+        let Some((mut w, _scratch, dir)) = in_panel("pop") else {
+            return;
+        };
+        let main = w.active.unwrap();
+        // The project's session is in a window of its own, with a picture
+        // open there.
+        let one = w.one_in(&dir, None);
+        assert!(w.pop_out(one, (700, 500), 1.0, 0.0).unwrap());
+        w.activate(main);
+        w.viewer.open_for_test(Win::Pop(one), one);
+        w.pops.drawn_for_test(one);
+        w.chosen_in_panel(one, "shot.png");
+        w.pressed(Key::Enter);
+        w.a_while_on();
+        assert!(w.viewer_over(Win::Main) && !w.viewer_over(Win::Pop(one)));
+        assert!(w.pops.redraws(one), "its window is drawn without it");
+    }
+
+    #[test]
+    fn what_reads_for_the_panel_is_ended_before_the_viewer_clears_away_its_files() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let scratch = Scratch::new("ending");
+        std::fs::create_dir(scratch.0.join("copy")).unwrap();
+        w.viewer.temp_for_test(scratch.0.join("copy"));
+        let read = job(Some(1), "~/work/web", page("shot.png"));
+        w.changes.lane(None).going.push(read.clone());
+        let (reply, copy) = (w.changes.replies.0.clone(), scratch.0.join("copy"));
+        // A reader that is told to stop, and has the copy until it has.
+        let reader = thread::spawn(move || {
+            while !read.stop.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            thread::sleep(Duration::from_millis(20));
+            let there = copy.is_dir();
+            let came = Err(Trouble::Why(Why::Missing));
+            let _ = reply.send(Reply { job: read, came });
+            there
+        });
+        w.shutdown();
+        assert!(reader.join().unwrap(), "the copy went under the reader");
+        assert!(!scratch.0.join("copy").exists());
+    }
+
+    #[test]
+    fn a_folder_written_with_other_capitals_is_one_project_in_the_panel() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let one = w.one_in("~/WORK/billing-api", Some(mini()));
+        let two = w.one_in("~/work/billing-api", Some(mini()));
+        let key = w.project_looked_at(one).unwrap();
+        assert_eq!(w.project_looked_at(two).as_ref(), Some(&key));
+        w.changes.known(&key).brief = Some(brief(7, 182, 46));
+        let projects = w.projects_open();
+        let there = projects.iter().filter(|key| key.machine.is_some());
+        assert_eq!(there.count(), 1);
+        // The tag has the figures of either.
+        for id in [one, two] {
+            w.activate(id);
+            assert!(w.changes_tag().contains(" 7 "), "{:?}", w.changes_tag());
+        }
     }
 }

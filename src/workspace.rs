@@ -101,6 +101,7 @@ mod signs;
 mod sky;
 mod slot;
 mod snowman;
+mod spelling;
 mod stack;
 mod strand;
 mod tags;
@@ -219,6 +220,9 @@ pub struct Workspace {
     /// The machines as they were listed when the stack was last put in
     /// order: their sections are in that order.
     listed: Vec<Machine>,
+    /// How the folders of projects are written, where one is written in
+    /// several ways (see `spelling`).
+    spellings: spelling::Spellings,
     /// How far a stack too tall to be seen whole has been scrolled, and
     /// what shows and tells of that.
     scroll: StackScroll,
@@ -493,6 +497,7 @@ impl Workspace {
             headings: Vec::new(),
             placed: Vec::new(),
             listed: Vec::new(),
+            spellings: spelling::Spellings::default(),
             scroll,
             viewport,
             scale,

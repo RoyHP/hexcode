@@ -24,7 +24,7 @@ use std::{
 };
 
 use crate::{
-    pictures::{MAX_BYTES, Refusal, Stamp},
+    pictures::{MAX_BYTES, Refusal, Stamp, gaps},
     protocol::{FETCH_BASES_MAX, FETCH_PATH_MAX, Fetch, Frame, Part, Piece},
 };
 
@@ -121,6 +121,9 @@ pub enum Line {
     Down,
     /// Its agent is from before pictures could be asked of it.
     Old,
+    /// Its agent is from before it could find the file of a path that has
+    /// something missing (see `pictures::gaps`).
+    Whole,
     Ready,
 }
 
@@ -160,11 +163,18 @@ impl Fetches {
         }
         ask.bases.retain(|base| base.len() <= FETCH_PATH_MAX);
         ask.bases.truncate(FETCH_BASES_MAX);
+        // (As it stands the path may be another file's, or none's.)
+        if line == Line::Whole && gaps::any(&ask.path) {
+            ask.reply.end(News::Not(Refusal::OldAgent));
+            return None;
+        }
         match line {
             Line::Down => ask.reply.end(News::Not(Refusal::Offline)),
             Line::Old => ask.reply.end(News::Not(Refusal::OldAgent)),
-            Line::Ready if self.going.len() < AT_ONCE => return Some(self.send(ask, now)),
-            Line::Ready => {
+            Line::Whole | Line::Ready if self.going.len() < AT_ONCE => {
+                return Some(self.send(ask, now));
+            }
+            Line::Whole | Line::Ready => {
                 self.waiting.push(ask);
                 if self.waiting.len() > WAITING_MOST {
                     let longest = self.waiting.remove(0);
@@ -518,6 +528,32 @@ mod tests {
         assert_eq!(heard(&told), [News::Not(Refusal::OldAgent)]);
         // Nothing is left waiting for either.
         assert!(fetches.overdue(now + QUIET_MOST * 2).is_empty());
+    }
+
+    #[test]
+    fn an_agent_that_cannot_find_a_path_cut_off_is_not_asked_for_one() {
+        let cut = |covered| gaps::joined(&["shots/a".to_owned(), "b.png".to_owned()], covered, "");
+        let mut fetches = Fetches::default();
+        let now = Instant::now();
+        let mut asked_as = |path: &str, line: Line| {
+            let (mut asked, told) = ask("a.png");
+            asked.path = path.to_owned();
+            match fetches.ask(asked, line, now) {
+                Some(Frame::Fetch(fetch)) => {
+                    let ends = Part::Ends;
+                    let _ = fetches.piece(piece(fetch.id, ends), now);
+                    Ok(fetch.path)
+                }
+                _ => Err(heard(&told)),
+            }
+        };
+        assert_eq!(asked_as(&cut(true), Line::Ready), Ok(cut(true)));
+        for covered in [true, false] {
+            let old = Err(vec![News::Not(Refusal::OldAgent)]);
+            assert_eq!(asked_as(&cut(covered), Line::Whole), old);
+        }
+        let whole = "shots/ab.png";
+        assert_eq!(asked_as(whole, Line::Whole), Ok(whole.into()));
     }
 
     #[test]

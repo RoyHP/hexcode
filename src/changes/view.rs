@@ -1630,6 +1630,11 @@ impl View {
         self.held = Held::Nothing;
     }
 
+    /// Say why what was asked for did not come about.
+    pub fn say(&mut self, why: String) {
+        self.note = Some(why);
+    }
+
     pub fn is_dragged(&self) -> bool {
         self.held != Held::Nothing
     }

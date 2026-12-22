@@ -13,7 +13,9 @@ has a heading, with its sessions under it (a session in one of Claude Code's
 worktrees belongs to the project the worktree was made in). The star before
 a heading makes that project a favorite: click it and it fills in gold, and
 the project is offered first whenever you start a session; click it again
-to take it off the list. Within that the
+to take it off the list. A directory is one project however it is written:
+`~/Work/app` and `~/work/app` have one heading and one star, on this Mac and
+on another, unless they are on a disk that tells capitals apart. Within that the
 stack keeps the order things were opened in, so a session is always where
 you left it; drag a preview up or down to move it, and past another project
 to move its whole project.
@@ -632,7 +634,9 @@ opens. Beside the list is the diff of the file that is chosen: the line's
 number before and now, what was taken out and what was put in, and within a
 line that became another, the words that changed. What has not changed is
 folded away; click a fold to open it, or press Cmd+Return for all of them.
-A picture is shown as one (Return, or a double click, shows it by itself).
+A picture is shown as one. Return, or a double click, shows it by itself over
+the panel; one on another Mac is fetched by a session there, and if you have
+closed the last of them the panel says so.
 
 **All files** (press Tab, and Tab again to go back) is the whole project as a
 tree, read a folder at a time as you open it: what has changed is marked, and
@@ -768,9 +772,14 @@ after `[image]` with no size at the end, a path ends at a space, as it
 does for any file, and in something like
 `src/app.rs:12:shots/after.png` it is the part named as a picture. A path
 the terminal wrapped onto the next row is followed, and so is one in an
-`[image]` line that Claude Code itself broke over two or three rows (if it
-broke it at a space the space is lost, and the path with it). A web
-address that ends in `.png` stays a web address.
+`[image]` line that Claude Code itself broke over rows, as it does in a
+narrow window. A space at which it was broken is then gone from the screen,
+and the last letter of a row can be, under the size beside it: so the file is
+looked for, with and without a letter or a space where the rows meet, and
+the path is a link to the one it can be. Of several it is the one as large as
+the size says; if that does not settle it there is no link (on another Mac
+the picture says `its path is cut off on the screen, and several files could
+be it`). A web address that ends in `.png` stays a web address.
 
 Left and Right step through the other pictures named near that one in the
 session: whatever is on screen and within 200 rows above and below it,
@@ -1715,7 +1724,8 @@ connections made from then on.
 `same_plan` says a machine is signed in to this Mac's Claude plan (see
 [Plan usage](#plan-usage)). `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or
 `user@host`). `repo_roots` are the folders whose subdirectories the panel
-offers, on whichever machine is selected. `favorites` are the folders
+offers, on whichever machine is selected; one that is there twice, in other
+capitals, is offered once. `favorites` are the folders
 offered first: a path for one on this Mac, or a machine's name and a path
 for one elsewhere.
 

@@ -680,7 +680,7 @@ impl Workspace {
                 current.as_deref(),
                 choices,
             )
-            .with_favorites(self.options.config.favorites.clone())
+            .with_favorites(self.favorites_once())
             .with_open(open, now_seconds()),
         );
         if let (Some(problem), Some(panel)) = (problem, &mut self.launcher) {

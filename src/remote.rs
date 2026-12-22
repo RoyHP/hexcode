@@ -2249,7 +2249,7 @@ impl Worker {
         let mut sees_out = false;
         // Whether the agent at the other end of this connection has said
         // that pictures can be asked of it (see `Frame::Can`).
-        let mut pictures = false;
+        let mut can = protocol::Can::default();
         let mut outcome = Outcome::Lost;
         // Whether ssh was found to have gone with nothing said of it.
         let mut gone = false;
@@ -2333,10 +2333,11 @@ impl Worker {
                 // Only of an agent that has said it can be asked: one
                 // from before would say nothing, and nothing is sent it.
                 Message::Picture(ask) => {
-                    let line = match (welcomed, pictures) {
-                        (false, _) => fetch::Line::Down,
-                        (true, false) => fetch::Line::Old,
-                        (true, true) => fetch::Line::Ready,
+                    let line = match (welcomed, can.pictures, can.joins) {
+                        (false, ..) => fetch::Line::Down,
+                        (true, false, _) => fetch::Line::Old,
+                        (true, true, false) => fetch::Line::Whole,
+                        (true, true, true) => fetch::Line::Ready,
                     };
                     if let Some(frame) = self.fetches.ask(ask, line, Instant::now()) {
                         let _ = outgoing.send(frame);
@@ -2355,7 +2356,7 @@ impl Worker {
                 Message::Frame(from, _) | Message::Ended(from) if from != connection => {}
                 Message::Ended(_) => break,
                 Message::Frame(_, frame) => match frame {
-                    Frame::Can(can) => pictures = can.pictures,
+                    Frame::Can(said) => can = said,
                     Frame::Picture(piece) => {
                         for frame in self.fetches.piece(piece, Instant::now()) {
                             let _ = outgoing.send(frame);

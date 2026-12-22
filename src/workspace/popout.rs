@@ -273,6 +273,20 @@ impl Pops {
         }
     }
 
+    /// As if a session's own window had been drawn as it is now; and
+    /// whether it is to be drawn again.
+    #[cfg(test)]
+    pub(super) fn drawn_for_test(&mut self, id: SessionId) {
+        for pop in self.list.iter_mut().filter(|pop| pop.session == id) {
+            pop.redraw = false;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn redraws(&self, id: SessionId) -> bool {
+        self.list.iter().any(|pop| pop.session == id && pop.redraw)
+    }
+
     /// Whether a session's own window has the keyboard.
     pub(super) fn focused(&self, id: SessionId) -> bool {
         self.get(id).is_some_and(|pop| pop.focused)

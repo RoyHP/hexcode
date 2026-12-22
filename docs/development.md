@@ -447,8 +447,10 @@ connection the session has. Three frames were added to the wire format
 for that:
 
 - `C` (`Frame::Can`), agent to app, JSON: what the connection can be
-  asked besides the session itself, now `{"pictures":true}`. It is the
-  first frame of a connection, before the daemon's welcome.
+  asked besides the session itself, now `{"pictures":true,"joins":true}`
+  (`joins`: it finds the file of a path that was cut off on the app's
+  screen, see below). It is the first frame of a connection, before the
+  daemon's welcome.
 - `F` (`Frame::Fetch`), app to agent, JSON: a number of the app's
   choosing, the path as written, the folders the session works in there
   (where Claude Code reports, then where it was started), the most bytes
@@ -626,14 +628,33 @@ given. The refusal says so.
 Where a path is in a terminal's text is `pictures::find`'s to say: all
 there is between `[image]` and the size on a line Claude Code writes of
 a picture, over the rows the terminal wrapped it onto and over the rows
-the program broke it onto itself (`marked_over`: the mark and what begins
-as a path, with a slash before any space, but no whole path on one row,
-the size at the end of one of the next two); elsewhere, and after an
+the program broke it onto itself (below); elsewhere, and after an
 `[image]` with no size and more than one word after it,
 a run of a path's characters, and of a run with colons in it
 (`src/app.rs:12:shots/a.png`, `label:shots/a.png`) the first part named
 as a picture, with nothing taken from an address (`//`). A web address
 is found before any of this (`Session::find_link`).
+
+Claude Code sets the line out in columns (the mark, the path, the size, or
+two of them as one text), and in a narrow window each goes on below itself.
+`src/pictures/broken.rs` reads the rows back: the path goes on in every row
+from the same cell, with what there is of the size taken off its end, until
+it has a picture's name. The rows under an unfinished marked row are part of
+it and of nothing else: when no path comes of them there is no link, and
+never one to the end of a path. Neighbouring columns can overlap by a cell,
+so that the last letter of a row is under the size, and a space at which a
+row was broken is gone in any case; the screen does not show either. Such a
+path therefore has a mark at each place where the rows meet
+(`src/pictures/gaps.rs`), and is a file's only once that has been found:
+`gaps::find` goes through the folders for names that are the same but for a
+letter or a space there, no more than so many of them, and takes the only
+one there is, or the only one as large as the size says. In a session on this
+Mac that is done in a thread when the pointer comes to the path, and there is
+a link when there is a file (`Session::sought`). On another machine the path
+is sent marks and all, and the agent looks when the picture is asked for. An
+agent that does not say `joins` is not asked for such a path. `src/pictures/laid_out.rs` lays such lines out in all the ways
+Ink has, in windows of every width, and holds the reader to giving the
+picture's own path or none.
 
 Return in the viewer hands the file to what opens any clicked file
 (`links::open_command`: Preview, by name). For a fetched picture that is
@@ -650,6 +671,13 @@ The bytes copied are the fetched ones where the picture was fetched; a
 picture on this Mac is read again for it, off the main thread, by the
 same checked read and only if the file is still the one shown (its size
 and time of change), and failing that the TIFF alone is copied.
+
+A picture can also be opened from the panel of a project's files
+(`Workspace::viewer_look`): at once, over the main window, whichever session
+has the focus. What it is open over is kept apart from who fetches it (`Over`
+and `Open::session`): one opened from a terminal goes when another session
+takes that terminal's place, one from the panel goes with the panel, and is
+fetched by any session on its Mac (`lending`), another if that one is closed.
 
 The viewer asks for a frame when a click has waited long enough, when the
 pointer has rested long enough, and when a picture arrives
@@ -1521,12 +1549,13 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
-| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`broken.rs`) and finding its file (`gaps.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |
 | `src/workspace/changes.rs`, `src/remote/changes.rs` | Which project each session is of, asking about it and when, the tag, and the panel in the window; asking on another Mac |
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
+| `src/workspace/spelling.rs` | One name for each project's folder, however it is written: what is known of the disks it is on, and the favorites found by it |
 | `src/workspace/sections.rs` | The machines' sections of the stack: which section a session is in, what its machine is called and where a remembered one is looked for once the list of machines has changed, how far a preview is dragged |
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
@@ -1677,7 +1706,7 @@ half seconds. `dictate:file:PATH` runs the real helper on a sound file.
 `dump` has a `dictation:` line (whether there is any, the key, how far
 the one that is on has got, in which session, what was heard, the
 meter, how many names it is written with), a `dictation panel:` line with what the panel says and where it
-is, `dictation button:` and `dictation mark:` lines with the tags' places
+is, a `dictation button:` line with the tag's place
 in points (for `click:`), a `dictation kept:` line for words that could
 not be typed, and a `dictated:` line for what was typed since the last
 `dump`. All of it is as things are at the `dump`; what no frame has drawn

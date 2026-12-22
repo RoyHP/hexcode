@@ -223,6 +223,10 @@ pub struct Can {
     /// Pictures on the session's machine can be fetched
     /// ([`Frame::Fetch`]).
     pub pictures: bool,
+    /// And of a path that has marks where something may be missing (see
+    /// `pictures::gaps`) the file is found. An agent that has not said so
+    /// is only asked for paths as they stand.
+    pub joins: bool,
 }
 
 /// Word of how fast a session's output is to be sent (see
@@ -269,7 +273,8 @@ pub struct Fetch {
     pub preview: u32,
     /// The path as it was written in the session's terminal: a full one,
     /// one from the home folder (`~/…`), or one to be looked for in
-    /// `bases`.
+    /// `bases`. With marks in it where something may be missing, for an
+    /// agent that can make that out ([`Can::joins`]).
     pub path: String,
     /// The folders the session works in on its machine, the likeliest
     /// first.
@@ -389,7 +394,10 @@ impl Frame {
             Frame::Kill => (b'K', Vec::new()),
             Frame::Ask => (b'Q', Vec::new()),
             Frame::About(said) => (b'A', said.clone().into_bytes()),
-            Frame::Can(can) => (b'C', json(json!({ "pictures": can.pictures }))),
+            Frame::Can(can) => (
+                b'C',
+                json(json!({ "pictures": can.pictures, "joins": can.joins })),
+            ),
             Frame::Fetch(fetch) if fetch.cancel => {
                 (b'F', json(json!({ "id": fetch.id, "cancel": true })))
             }
@@ -507,6 +515,7 @@ impl Frame {
                 let v = parse(&payload)?;
                 Frame::Can(Can {
                     pictures: v.get("pictures").and_then(Value::as_bool).unwrap_or(false),
+                    joins: v.get("joins").and_then(Value::as_bool).unwrap_or(false),
                 })
             }
             b'F' => {
@@ -1716,11 +1725,15 @@ fn slim_status_at(payload: &[u8], now: u64, known: Known) -> Option<String> {
         .or_else(|| at(&["workspace", "project_dir"]))
         .and_then(|dir| dir.as_str().map(str::to_owned));
     if let Some(dir) = project {
-        let project = crate::history::project_of(&dir);
-        slim.insert(
-            "project".into(),
-            json!(crate::dirs::display_path(std::path::Path::new(project))),
-        );
+        let project = std::path::Path::new(crate::history::project_of(&dir));
+        // (By the name it has on this disk, and whether the disk would take
+        // it written with other capitals for the same: another Mac's app
+        // has no other way to know which folders are one.)
+        let real = crate::dirs::as_spelled(project);
+        slim.insert("project".into(), json!(crate::dirs::display_path(&real)));
+        if let Some(apart) = crate::dirs::tells_capitals_apart(&real) {
+            slim.insert("capitals_apart".into(), json!(apart));
+        }
     }
     // Who pays. Claude Code does not say outright, but two things give it
     // away. Usage windows are reported only to someone signed in with a
@@ -2551,7 +2564,10 @@ mod tests {
         const KNOWN_BEFORE: &[u8] = b"HWOIREXKQA!";
         let longest = "p".repeat(FETCH_PATH_MAX);
         let new = [
-            Frame::Can(Can { pictures: true }),
+            Frame::Can(Can {
+                pictures: true,
+                joins: true,
+            }),
             Frame::Fetch(Fetch {
                 id: u64::MAX,
                 cancel: false,
@@ -2629,11 +2645,17 @@ mod tests {
         };
         assert_eq!(
             read(b'C', br#"{"pictures":true,"films":true}"#).unwrap(),
-            Some(Frame::Can(Can { pictures: true }))
+            Some(Frame::Can(Can {
+                pictures: true,
+                joins: false,
+            }))
         );
         assert_eq!(
             read(b'C', br#"{"films":true}"#).unwrap(),
-            Some(Frame::Can(Can { pictures: false }))
+            Some(Frame::Can(Can {
+                pictures: false,
+                joins: false,
+            }))
         );
         assert_eq!(
             read(b'F', br#"{"id":4}"#).unwrap(),
@@ -2709,7 +2731,10 @@ mod tests {
             }))
         );
         round_trip(Frame::Output(vec![0, 27, b'[', 255, b'\n']));
-        round_trip(Frame::Can(Can { pictures: true }));
+        round_trip(Frame::Can(Can {
+            pictures: true,
+            joins: true,
+        }));
         round_trip(Frame::Fetch(Fetch {
             id: 9,
             cancel: false,
@@ -3173,6 +3198,24 @@ mod status_tests {
         .unwrap();
         assert_eq!(slim["dir"], "/w/.claude/worktrees/x");
         assert_eq!(slim["project"], "/w");
+        // (Nothing is said of a disk that has no such folder.)
+        assert_eq!(slim.get("capitals_apart"), None);
+        // The folder is called what its disk calls it, however the session
+        // was started in it; and whether that tells capitals apart is said.
+        let dir = std::env::temp_dir().join(format!("hexcode-slim-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("work")).unwrap();
+        let dir = std::fs::canonicalize(&dir).unwrap();
+        let apart = !dir.join("WORK").is_dir();
+        let written = if apart { "work" } else { "WORK" };
+        let status = json!({ "workspace": { "project_dir": dir.join(written) } }).to_string();
+        let slim: Value = serde_json::from_str(
+            &slim_status(status.as_bytes(), &Files::default(), unasked, unread, false).unwrap(),
+        )
+        .unwrap();
+        let named = crate::dirs::display_path(&dir.join("work"));
+        assert_eq!(slim["project"], named);
+        assert_eq!(slim["capitals_apart"], apart);
+        std::fs::remove_dir_all(&dir).unwrap();
         // Started again inside the worktree, it still belongs to the
         // project the worktree was made in.
         let inside = br#"{"workspace":{"project_dir":"/w/.claude/worktrees/x"}}"#;

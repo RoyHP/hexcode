@@ -23,7 +23,7 @@ use crate::{
     protocol::{Fetch, Frame, Part, Piece},
 };
 
-use super::{MAX_BYTES, PIECE, Refusal, WINDOW, apart, open_checked};
+use super::{MAX_BYTES, PIECE, Refusal, WINDOW, apart, gaps, open_checked};
 
 /// The most pictures read at once for one connection. More are refused:
 /// the app asks for two at a time at the most.
@@ -132,13 +132,22 @@ fn serve_within(
         .collect();
     let candidates = if fetch.path.is_empty() || fetch.path.contains('\0') {
         Vec::new()
+    } else if gaps::any(&fetch.path) {
+        // (Not all of it was on the app's screen.)
+        match gaps::find(&fetch.path, home, &bases) {
+            Ok(path) => vec![path],
+            Err(why) => {
+                say(Part::Refused(why.code()));
+                return;
+            }
+        }
     } else {
         links::path_candidates(&fetch.path, home, &bases)
     };
     // (A preview is a look nobody clicked for: see `open_checked`.)
     let lightly = fetch.preview > 0;
     let most = fetch.most.min(MAX_BYTES);
-    let opened = match open_checked(&fetch.path, &candidates, most, lightly) {
+    let opened = match open_checked(&gaps::plain(&fetch.path), &candidates, most, lightly) {
         Ok(opened) => opened,
         Err(why) => {
             say(Part::Refused(why.code()));
@@ -400,6 +409,41 @@ mod tests {
             got: None,
             preview: 0,
         }
+    }
+
+    #[test]
+    fn a_path_that_was_cut_off_on_the_apps_screen_is_answered_with_its_file() {
+        let dir = std::env::temp_dir().join(format!("hexcode-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("shots")).unwrap();
+        let png = include_bytes!("samples/sample.png");
+        let file = dir.join("shots/tag-under-the-window.png");
+        std::fs::write(&file, png).unwrap();
+        let cut = |rows: [&str; 2]| gaps::joined(&rows.map(str::to_owned), true, "");
+        let path = cut(["shots/tag-under", "the-window.png"]);
+        for (path, bases, home) in [
+            (path.clone(), &[dir.as_path()][..], None),
+            (format!("~/{path}"), &[], Some(dir.as_path())),
+        ] {
+            let parts = answer(&ask(&path, bases), home);
+            let Some(Part::Begins { path, .. }) = parts.first() else {
+                panic!("{parts:?}");
+            };
+            assert_eq!(Path::new(path), file);
+            assert_eq!(parts.last(), Some(&Part::Ends));
+        }
+        // Two it may be are neither.
+        std::fs::write(dir.join("shots/tag-under_the-window.png"), png).unwrap();
+        assert_eq!(
+            answer(&ask(&path, &[&dir]), None),
+            [Part::Refused(Refusal::Unsure.code())]
+        );
+        let gone = cut(["shots/tag-over", "the-window.png"]);
+        assert_eq!(
+            answer(&ask(&gone, &[&dir]), None),
+            [Part::Refused(Refusal::Missing.code())]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Everything said in answer to a request, by an app that says of
