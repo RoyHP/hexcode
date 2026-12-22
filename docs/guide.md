@@ -782,13 +782,16 @@ does for any file, and in something like
 `src/app.rs:12:shots/after.png` it is the part named as a picture. A path
 the terminal wrapped onto the next row is followed, and so is one in an
 `[image]` line that Claude Code itself broke over rows, as it does in a
-narrow window. A space at which it was broken is then gone from the screen,
-and the last letter of a row can be, under the size beside it: so the file is
-looked for, with and without a letter or a space where the rows meet, and
-the path is a link to the one it can be. Of several it is the one as large as
-the size says; if that does not settle it there is no link (on another Mac
-the picture says `its path is cut off on the screen, and several files could
-be it`). A web address that ends in `.png` stays a web address.
+narrow window, and in a window made narrower or wider since. A space at which
+it was broken is then gone from the screen, and the last letter of a row can
+be, under the size beside it: so when the pointer rests on such a path (or you
+click it) the file is looked for, with and without a letter or a space where
+the rows meet, and the path becomes a link to the one it can be. Of several it
+is the one as large as the size says, and one that takes a letter which is not
+on the screen has to be that large. If that does not settle it there is no
+link (on another Mac the picture says `its path is cut off on the screen, and
+several files could be it`), nor is any part of such a path a link to a file
+that happens to be called so. A web address that ends in `.png` stays a web address.
 
 Left and Right step through the other pictures named near that one in the
 session: whatever is on screen and within 200 rows above and below it,

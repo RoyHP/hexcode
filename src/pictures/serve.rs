@@ -134,7 +134,7 @@ fn serve_within(
         Vec::new()
     } else if gaps::any(&fetch.path) {
         // (Not all of it was on the app's screen.)
-        match gaps::find(&fetch.path, home, &bases) {
+        match gaps::find(&fetch.path, home, &bases, &|| !flow.stopped()) {
             Ok(path) => vec![path],
             Err(why) => {
                 say(Part::Refused(why.code()));

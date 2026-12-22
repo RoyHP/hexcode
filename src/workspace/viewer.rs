@@ -50,7 +50,7 @@ use super::{
 
 /// How long the pointer rests on a picture's path before the preview of
 /// it is asked for.
-const HOVER_AFTER: Duration = Duration::from_millis(350);
+const HOVER_AFTER: Duration = pictures::sought::REST;
 /// The most room a preview takes, in points.
 const PREVIEW_ROOM: Vec2 = Vec2::new(320.0, 220.0);
 /// How many pictures are kept in memory, and how many bytes of them:
@@ -83,7 +83,8 @@ const MARGIN: f32 = 28.0;
 
 /// Which picture: the machine it is on, if not this one (as `ssh` is
 /// given it), its path, and the folders it is looked for in there. On
-/// this Mac the path is a full one, found already.
+/// this Mac the path is a full one, found already; but for one that was cut
+/// off on the screen, which has its folders too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Named {
     host: Option<String>,
@@ -992,12 +993,14 @@ impl Viewer {
         let small = named.small;
         if named.host.is_none() {
             let path = named.path.clone();
+            let bases: Vec<PathBuf> = named.bases.iter().map(PathBuf::from).collect();
             let owed = Owed::new(named, tell);
             let work = move || {
                 // (One of those near the one that was clicked may have been
                 // cut off on the screen: its file is found first.)
+                let wanted = || !stop.load(Ordering::SeqCst);
                 let file = match pictures::gaps::any(&path) {
-                    true => pictures::gaps::find(&path, dirs::home().as_deref(), &[]),
+                    true => pictures::gaps::find(&path, dirs::home().as_deref(), &bases, &wanted),
                     false => Ok(PathBuf::from(&path)),
                 };
                 // (For a preview, lightly: nothing is downloaded for a
@@ -1443,7 +1446,9 @@ impl Viewer {
                     machine: slot.machine().map(|machine| machine.name.clone()),
                     named,
                     spot,
-                    since: now,
+                    // (It has rested there since before the picture was
+                    // found, if that had to be looked for.)
+                    since: slot.session.pointed_since().unwrap_or(now),
                     state: None,
                     after: After::default(),
                     texture: None,
@@ -2217,12 +2222,18 @@ fn named(slot: &Slot, path: &str) -> Named {
                 small: false,
             }
         }
-        _ => Named {
-            host: None,
-            path: path.to_owned(),
-            bases: Vec::new(),
-            small: false,
-        },
+        _ => {
+            let cut_off = pictures::gaps::any(path);
+            let bases = slot.file_bases().into_iter().filter(|_| cut_off);
+            Named {
+                host: None,
+                path: path.to_owned(),
+                bases: bases
+                    .filter_map(|base| Some(base.to_str()?.to_owned()))
+                    .collect(),
+                small: false,
+            }
+        }
     }
 }
 
@@ -2311,10 +2322,14 @@ impl Workspace {
             Win::Main => self.active,
             Win::Pop(id) => Some(id),
         };
-        let pointed = id
-            .and_then(|id| self.slot(id))
-            .and_then(|slot| slot.session.pointer_link())
-            .is_some_and(|link| pictures::from_target(&link.target).is_some());
+        let slot = id.and_then(|id| self.slot(id));
+        // (Or to one that may be a picture's: the frame sees to when it is
+        // looked for.)
+        let pointed = slot.is_some_and(|slot| {
+            let link = slot.session.pointer_link();
+            slot.session.is_seeking()
+                || link.is_some_and(|link| pictures::from_target(&link.target).is_some())
+        });
         self.viewer.stirred(win, pointed)
     }
 
@@ -2331,6 +2346,10 @@ impl Workspace {
             }
         }
         let corner = self.active_corner();
+        // (A path the pointer has rested on may have to be looked for.)
+        let id = self.active.filter(|id| !self.pops.has(*id));
+        let slot = id.and_then(|id| self.slot_mut(id));
+        let seek = slot.and_then(|slot| slot.session.seek(now));
         let Self {
             viewer,
             slots,
@@ -2359,7 +2378,8 @@ impl Workspace {
             open.session = slot.session.id;
             Some(&slot.session)
         });
-        viewer.tend_by(Win::Main, slot, lender, corner, now)
+        let next = viewer.tend_by(Win::Main, slot, lender, corner, now);
+        next.into_iter().chain(seek).min()
     }
 
     /// A press was let go on a link, which was then clicked: if it is a
@@ -3608,5 +3628,232 @@ mod tests {
         assert_eq!(safe_name("a\nb.png"), "a_b.png");
         assert_eq!(safe_name(""), "picture.png");
         assert_eq!(safe_name("..png"), "picture.png");
+    }
+
+    // ---- in a workspace, with sessions and windows -------------------------
+
+    use crate::workspace::dictating::tests::{Alone, workspace};
+
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// A session whose program has written the lines of some pictures, their
+    /// paths cut off: `(first row, second row)`, each file three kilobytes.
+    fn writing(w: &mut Alone, dir: &std::path::Path, cut_off: &[(&str, &str)]) -> SessionId {
+        let lines = cut_off.iter().map(|(first, second)| {
+            format!("\u{203a} [image] {first} (3KB)\\r\\n          {second}\\r\\n")
+        });
+        let print = format!("printf '{}'; cat", lines.collect::<String>());
+        let launch = Launch::Command {
+            argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), print],
+            cwd: Some(dir.to_owned()),
+        };
+        let id = w.spawn(launch).unwrap();
+        let last = cut_off.last().unwrap().1;
+        let began = Instant::now();
+        while w.slot(id).unwrap().session.text_cell(last).is_none() {
+            assert!(began.elapsed() < LONG, "nothing written");
+            w.pump();
+            thread::sleep(Duration::from_millis(5));
+        }
+        id
+    }
+
+    /// A picture of three kilobytes: what is after its end says nothing.
+    fn three_kilobytes(path: &std::path::Path) {
+        let mut file = png(6, 5, [20, 30, 40, 255]);
+        file.resize(3 * 1024, 0);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, file).unwrap();
+    }
+
+    /// Something to draw a window on.
+    fn target(w: &Alone) -> wgpu::TextureView {
+        crate::headless::offscreen_target(&w.gpu, (800, 600)).1
+    }
+
+    /// Where some text is in a window, once its session is in place there.
+    fn at_rest(w: &mut Alone, win: Win, view: &wgpu::TextureView, text: &str) -> (f32, f32) {
+        let began = Instant::now();
+        loop {
+            w.render_in(win, view).unwrap();
+            if let Some(spot) = w.picture_spot(win, text) {
+                return spot;
+            }
+            assert!(began.elapsed() < LONG, "{text} is not in sight");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The pointer comes to a path that was cut off and stays: its file is
+    /// found, and its preview comes, with no more doing of the pointer's.
+    fn a_late_preview(own_window: bool) {
+        let Some(mut w) = workspace() else { return };
+        let dir = scratch(if own_window { "late-own" } else { "late" });
+        three_kilobytes(&dir.join("shots/tag-under.png"));
+        let id = writing(&mut w, &dir, &[("shots/tag-", "nder.png")]);
+        let win = match own_window {
+            true => {
+                assert!(w.pop_out(id, (700, 500), 1.0, 0.0).unwrap());
+                Win::Pop(id)
+            }
+            false => {
+                w.activate(id);
+                Win::Main
+            }
+        };
+        let view = target(&w);
+        let (x, y) = at_rest(&mut w, win, &view, "nder.png");
+        let came = Instant::now();
+        w.mouse_move_in(win, x, y);
+        w.render_in(win, &view).unwrap();
+        assert!(w.slot(id).unwrap().session.is_seeking(), "not at once");
+        let ready = |w: &Workspace| {
+            let state = w.viewer.preview.as_ref().and_then(|p| p.state.as_ref());
+            matches!(state, Some(State::Ready(_)))
+        };
+        while !ready(&w) {
+            assert!(
+                came.elapsed() < LONG,
+                "no preview: {:?}",
+                w.describe_viewer()
+            );
+            w.pump();
+            w.render_in(win, &view).unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        // (It has not waited twice: the pointer has rested since it came.)
+        let preview = w.viewer.preview.as_ref().unwrap();
+        assert!(preview.win == win && preview.since < came + HOVER_AFTER);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_preview_of_a_picture_that_had_to_be_looked_for_comes_by_itself() {
+        a_late_preview(false);
+    }
+
+    #[test]
+    fn so_does_that_in_a_window_of_a_sessions_own() {
+        a_late_preview(true);
+    }
+
+    #[test]
+    fn a_click_on_a_path_that_was_cut_off_opens_the_picture_with_no_wait_before_it() {
+        for own_window in [false, true] {
+            let Some(mut w) = workspace() else { return };
+            let dir = scratch("click");
+            three_kilobytes(&dir.join("shots/tag-under.png"));
+            let id = writing(&mut w, &dir, &[("shots/tag-", "nder.png")]);
+            let win = match own_window {
+                true => {
+                    assert!(w.pop_out(id, (700, 500), 1.0, 0.0).unwrap());
+                    Win::Pop(id)
+                }
+                false => {
+                    w.activate(id);
+                    Win::Main
+                }
+            };
+            let view = target(&w);
+            let (x, y) = at_rest(&mut w, win, &view, "nder.png");
+            let began = Instant::now();
+            // (A press waits a moment for the file to be found. That may be
+            // too short on a busy day, and then the next one has it.)
+            while w.viewer.pending.is_none() && !w.viewer.is_open() {
+                assert!(began.elapsed() < LONG, "nothing opened, {own_window}");
+                w.mouse_move_in(win, x, 590.0);
+                w.mouse_move_in(win, x, y);
+                w.mouse_button_in(win, MouseButton::Left, true);
+                w.mouse_button_in(win, MouseButton::Left, false);
+                // (Not the second of two clicks.)
+                thread::sleep(Duration::from_millis(550));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_picture_with_a_path_from_the_sessions_folder_that_was_cut_off_is_stepped_to() {
+        let Some(mut w) = workspace() else { return };
+        let dir = scratch("step");
+        for name in ["shots/tag-under.png", "shots/tag-over-it.png"] {
+            three_kilobytes(&dir.join(name));
+        }
+        // (Nobody has pointed at the second.)
+        let id = writing(
+            &mut w,
+            &dir,
+            &[("shots/tag-", "nder.png"), ("shots/tag-over", "it.png")],
+        );
+        w.activate(id);
+        let view = target(&w);
+        at_rest(&mut w, Win::Main, &view, "nder.png");
+        let clicked = dir.join("shots/tag-under.png");
+        let clicked = clicked.to_str().unwrap();
+        let slot = w.slot_mut(id).unwrap();
+        let bases = slot.file_bases();
+        slot.session.set_file_bases(bases);
+        slot.session.point_at(Some((90.0, 24.0)), true);
+        slot.session.seek_at_press();
+        let near = slot.session.pictures_near_pointer(clicked);
+        assert_eq!(near.len(), 2, "{near:?}");
+        let now = Instant::now();
+        let Workspace { viewer, slots, .. } = &mut *w;
+        let slot = slots.iter().find(|slot| slot.session.id == id).unwrap();
+        viewer.clicked(Win::Main, slot, clicked, near, now);
+        w.viewer_tend(now + FILE_OPEN_AFTER);
+        let settled = |w: &mut Alone| {
+            let began = Instant::now();
+            while shown(&w.viewer).is_none() {
+                assert!(began.elapsed() < LONG, "{:?}", w.describe_viewer());
+                w.viewer_pump();
+                thread::sleep(Duration::from_millis(5));
+            }
+            w.viewer.open.as_ref().unwrap().name()
+        };
+        assert_eq!(settled(&mut w), "tag-under.png");
+        w.viewer.step(true, None, Instant::now());
+        assert_eq!(settled(&mut w), "tag-over-it.png");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_is_had_by_a_session_that_is_there_and_reached() {
+        let Some(mut w) = workspace() else { return };
+        let mini = Machine {
+            name: "mini".to_owned(),
+            host: "dev@mini.local".to_owned(),
+        };
+        let on_mini = |w: &mut Alone| {
+            let argv = vec!["/bin/cat".to_owned(), "-".to_owned()];
+            let id = w.spawn(Launch::Command { argv, cwd: None }).unwrap();
+            w.slot_mut(id).unwrap().launch = Launch::Remote {
+                machine: mini.clone(),
+                dir: "~/work/api".to_owned(),
+                args: Vec::new(),
+                shell: false,
+            };
+            id
+        };
+        let all: Vec<SessionId> = (0..4).map(|_| on_mini(&mut w)).collect();
+        let lent = |w: &Alone, host: &str| {
+            let slot = lending(&w.slots, Some(host));
+            slot.map(|slot| slot.session.id)
+        };
+        assert_eq!(lent(&w, "dev@MINI.local"), Some(all[0]));
+        assert_eq!(lent(&w, "studio"), None);
+        // One that has ended has no connection to lend, nor has one that never
+        // was; one that is being started again has none now.
+        w.slot_mut(all[0]).unwrap().exited = true;
+        w.slot_mut(all[1]).unwrap().missing = true;
+        let saved = w.remembered(w.slot(all[2]).unwrap());
+        let restart = crate::workspace::Restart::new(saved, Instant::now());
+        w.slot_mut(all[2]).unwrap().restart = Some(restart);
+        assert_eq!(lent(&w, "dev@mini.local"), Some(all[3]));
+        // Which is better than none, if there is no other: it will be back.
+        w.slot_mut(all[3]).unwrap().exited = true;
+        assert_eq!(lent(&w, "dev@mini.local"), Some(all[2]));
+        w.slot_mut(all[2]).unwrap().exited = true;
+        assert_eq!(lent(&w, "dev@mini.local"), None);
     }
 }

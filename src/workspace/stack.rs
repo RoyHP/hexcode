@@ -669,6 +669,8 @@ impl Workspace {
         let drag = self.drag.take()?;
         if drag.moved {
             self.state_dirty = true;
+            // (The order is the user's own now.)
+            self.saved_order.clear();
             // Entries are still sliding into place under the pointer.
             self.last_swap = Some(Instant::now());
             // Wherever it has come to rest, it is in sight.

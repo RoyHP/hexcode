@@ -20,9 +20,11 @@ mod decode;
 pub mod decode;
 pub mod gaps;
 #[cfg(test)]
-mod laid_out;
+pub mod laid_out;
+mod lines;
 pub mod pasteboard;
 pub mod serve;
+pub mod sought;
 
 use std::{
     collections::VecDeque,
@@ -31,11 +33,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::links::{self, PathText, Row, SPACER, Span};
+use crate::links::{self, PathText, Row, Span};
 
 use broken::Broken;
-/// How many rows above one a path may begin that goes on over it.
-pub const ROWS_BACK: usize = broken::ROWS;
+pub use lines::ROWS_BACK;
+use lines::{Line, Lines};
 
 /// The largest file that is read as a picture, in bytes.
 pub const MAX_BYTES: u64 = 25 * 1024 * 1024;
@@ -67,8 +69,6 @@ pub const NEAR_ROWS: usize = 200;
 pub const NEAR_MOST: usize = 200;
 /// The longest path that is taken for a picture's, in characters.
 const MAX_PATH: usize = 1024;
-/// How many rows of one wrapped line are followed each way.
-const MAX_ROWS: usize = 64;
 
 /// How a link to a picture begins, as the target of a [`links::Link`]:
 /// not a web or mail address, so no program can declare one (see
@@ -713,178 +713,121 @@ pub fn in_line(line: &[char]) -> Vec<Found> {
     found
 }
 
-/// One character of a logical line, and the cell it is in.
-#[derive(Clone, Copy)]
-struct Piece {
-    c: char,
-    row: usize,
-    col: usize,
-}
-
-/// A logical line: the rows the terminal wrapped it over, as one.
-struct Line {
-    pieces: Vec<Piece>,
-}
-
-impl Line {
-    fn chars(&self) -> Vec<char> {
-        self.pieces.iter().map(|piece| piece.c).collect()
-    }
-
-    /// The logical line a row is part of: the row, and the rows the
-    /// terminal wrapped it from and onto. None if it goes on where it
-    /// cannot be read: what is seen of it may not be all of it.
-    fn around(row: usize, read: &mut impl FnMut(usize) -> Option<Row>) -> Option<Self> {
-        let here = read(row)?;
-        let mut rows = VecDeque::from([(row, here)]);
-        while rows.len() < MAX_ROWS {
-            let first = rows.front()?.0;
-            match first.checked_sub(1).and_then(&mut *read) {
-                Some(above) if above.wrapped => rows.push_front((first - 1, above)),
-                _ => break,
-            }
-        }
-        while rows.back()?.1.wrapped && rows.len() < 2 * MAX_ROWS {
-            let last = rows.back()?.0;
-            let below = read(last + 1)?;
-            rows.push_back((last + 1, below));
-        }
-        let pieces = rows
-            .iter()
-            .flat_map(|(row, text)| {
-                text.cells
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| **c != SPACER)
-                    .map(|(col, &c)| Piece { c, row: *row, col })
-            })
-            .collect();
-        Some(Self { pieces })
-    }
-}
-
-/// The cells of some pieces, a span to each row.
-fn spans_of<'a>(pieces: impl Iterator<Item = &'a Piece>) -> Vec<Span> {
-    let mut spans: Vec<Span> = Vec::new();
-    for piece in pieces {
-        let (row, col) = (piece.row as u16, piece.col as u16);
-        match spans.last_mut() {
-            Some(span) if span.row == row => span.end = col + 1,
-            _ => spans.push(Span {
-                row,
-                start: col,
-                end: col + 1,
-            }),
-        }
-    }
-    spans
-}
-
 /// Rows read once each, however often they are asked for.
 fn once(mut read: impl FnMut(usize) -> Option<Row>) -> impl FnMut(usize) -> Option<Row> {
     let mut rows: std::collections::HashMap<usize, Option<Row>> = Default::default();
     move |at| rows.entry(at).or_insert_with(|| read(at)).clone()
 }
 
-/// The picture's path written at a cell, if one is: see [`in_line`]. As
-/// with [`links::find_path`], one logical line is read, the row and the
-/// rows the terminal wrapped it from and onto, and lines a program
-/// broke itself are not joined; but for the marked line of a picture
-/// that Claude Code broke over rows of its own, which is read as the
-/// one path it is (see [`broken`]), so that the end of such a path is
-/// never taken for a path by itself. What was put together so has marks in
-/// it where something may be missing (see [`gaps`]). Whether there is such a
-/// file is for the caller to find out.
-pub fn find(
-    row: usize,
-    col: usize,
-    mut read: impl FnMut(usize) -> Option<Row>,
-) -> Option<PathText> {
-    let here = read(row)?.cells;
-    let pointed = here.get(col).copied()?;
+/// What is written at a cell, as far as pictures go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    /// A picture's path in the line Claude Code writes of one. All of it is
+    /// that path: no part of it is any other.
+    Marked(PathText),
+    /// A run of characters that is named as a picture, in any other text.
+    Run(PathText),
+    /// Part of such a line of Claude Code's that was broken over rows, and
+    /// of no path that can be made out: what it may look like by itself, it
+    /// is not.
+    Part,
+    Nothing,
+}
+
+/// What is written at a cell. A run is read as [`links::find_path`] reads
+/// one: in one line, the row and the rows the terminal wrapped it from and
+/// onto; lines a program broke itself are not joined. But for the marked
+/// line of a picture that Claude Code broke over rows of its own, which is
+/// read as the one path it is (see [`broken`]), so that the end of such a
+/// path is never taken for a path by itself. What was put together so has
+/// marks in it where something may be missing (see [`gaps`]). Whether there
+/// is such a file is for the caller to find out.
+///
+/// `row` 0 is the first row the terminal has kept: what is there may be the
+/// rest of a line whose beginning is gone.
+pub fn written(row: usize, col: usize, mut read: impl FnMut(usize) -> Option<Row>) -> Written {
+    let Some(here) = read(row).map(|row| row.cells) else {
+        return Written::Nothing;
+    };
     // (A space may be part of a path Claude Code names. One with nothing
     // either side of it is room, and there is no more to read for it.)
     let blank = |at: Option<usize>| at.and_then(|at| here.get(at)).is_none_or(|c| *c == ' ');
-    if pointed == ' ' && (blank(col.checked_sub(1)) || blank(Some(col + 1))) {
-        return None;
+    let room = blank(Some(col)) && (blank(col.checked_sub(1)) || blank(Some(col + 1)));
+    if room || col >= here.len() {
+        return Written::Nothing;
     }
     let read = &mut once(read);
     if let Some(broken) = Broken::around(row, read) {
         let on = |span: &Span| span.contains(row as u16, col as u16);
-        let path = broken.path.filter(|_| broken.spans.iter().any(on))?;
-        return Some(PathText {
-            shown: gaps::plain(&path),
-            path,
-            line: None,
-            column: None,
-            spans: broken.spans,
+        let path = broken.path.filter(|_| broken.spans.iter().any(on));
+        return path.map_or(Written::Part, |path| {
+            Written::Marked(PathText {
+                shown: gaps::plain(&path),
+                path,
+                line: None,
+                column: None,
+                spans: broken.spans,
+            })
         });
     }
-    if !(links::path_char(pointed) || pointed == ' ') {
-        return None;
-    }
-    find_in(&Line::around(row, read)?, row, col)
-}
-
-/// The picture's path at a cell of one logical line.
-fn find_in(line: &Line, row: usize, col: usize) -> Option<PathText> {
-    let pointer = (line.pieces.iter()).position(|p| p.row == row && p.col == col)?;
-    let chars = line.chars();
-    let found = in_line(&chars)
-        .into_iter()
-        .find(|found| (found.start..found.end).contains(&pointer))?;
-    Some(PathText {
-        shown: chars[found.start..found.end].iter().collect(),
-        path: found.path,
-        line: None,
-        column: None,
-        spans: spans_of(line.pieces[found.start..found.end].iter()),
-    })
+    let found = Line::around(row, read).and_then(|line| {
+        let (chars, cells) = line.chars();
+        let pointed = line.cell_at(row, col)?;
+        let of_mark = marked(&chars).is_some();
+        let found = in_line(&chars).into_iter().find(|found| {
+            let (from, to) = (cells[found.start], cells[found.end - 1]);
+            (from..=to).contains(&pointed)
+        })?;
+        let text = PathText {
+            shown: chars[found.start..found.end].iter().collect(),
+            path: found.path,
+            line: None,
+            column: None,
+            spans: line.spans(cells[found.start]..=cells[found.end - 1]),
+        };
+        Some(match of_mark {
+            true => Written::Marked(text),
+            false => Written::Run(text),
+        })
+    });
+    found.unwrap_or(Written::Nothing)
 }
 
 /// The pictures' paths written within `reach` rows of `row`, above and
 /// below, in the order they are written and each once: what there is to
-/// step to from the one at `row`. (As [`find`] gives them.) No more than [`NEAR_MOST`] of them,
+/// step to from the one at `row`. (As [`written`] gives them.) No more than [`NEAR_MOST`] of them,
 /// the nearest to `row` kept.
-pub fn near(row: usize, reach: usize, mut read: impl FnMut(usize) -> Option<Row>) -> Vec<String> {
-    let mut first = row.saturating_sub(reach);
-    // (From where a line begins: the end of a path is not a path.)
-    let mut back = 0;
-    while first > 0 && back < MAX_ROWS && read(first - 1).is_some_and(|above| above.wrapped) {
-        first -= 1;
-        back += 1;
-    }
+pub fn near(row: usize, reach: usize, read: impl FnMut(usize) -> Option<Row>) -> Vec<String> {
     // Each path with the row its line began on.
     let mut paths: Vec<(usize, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let last = row.saturating_add(reach);
-    let mut read = once(read);
-    let mut at = first;
-    while at <= last {
+    let (first, last) = (row.saturating_sub(reach), row.saturating_add(reach));
+    let read = &mut once(read);
+    // (From above where a broken line would begin: the end of a path is not
+    // a path.)
+    let mut lines = Lines::about(first, read);
+    let mut at = 0;
+    while let Some(line) = lines.get(at, read) {
+        let began = line.rows.0;
+        if began > last {
+            break;
+        }
         // (A marked line the program broke is one path, and the rows it
         // runs over are nothing more.)
-        let (began, found) = if let Some(broken) = Broken::at(at, &mut read) {
-            at += broken.rows;
-            (broken.first, broken.path.into_iter().collect())
-        } else {
-            // A line that goes on past where is looked is read to its end,
-            // within reason.
-            let began = at;
-            let mut line: Vec<char> = Vec::new();
-            while let Some(text) = read(at) {
-                line.extend(text.cells.iter().filter(|c| **c != SPACER));
+        let found: Vec<String> = match Broken::at(at, &mut lines, read) {
+            Some(broken) => {
+                at += broken.lines;
+                broken.path.into_iter().collect()
+            }
+            None => {
+                let line = lines.get(at, read).map(Line::chars);
                 at += 1;
-                if !text.wrapped || (at > last && at - began > MAX_ROWS) {
-                    break;
-                }
+                let found = in_line(&line.unwrap_or_default().0).into_iter();
+                found.map(|found| found.path).collect()
             }
-            if at == began {
-                break;
-            }
-            let found = in_line(&line).into_iter().map(|found| found.path);
-            (began, found.collect::<Vec<String>>())
         };
-        for path in found {
+        let ended = lines.get(at - 1, read).map_or(began, |line| line.rows.1);
+        for path in found.into_iter().filter(|_| ended >= first) {
             if seen.insert(path.clone()) {
                 paths.push((began, path));
             }
@@ -1203,16 +1146,40 @@ mod tests {
         lines.iter().map(|line| row(line, 100, false)).collect()
     }
 
-    /// One long line as a terminal `cols` wide wraps it.
+    /// How many cells a text takes up.
+    fn wide(text: &str) -> usize {
+        text.chars().map(|c| usize::from(char_cells(c))).sum()
+    }
+
+    /// One long line as a terminal `cols` wide wraps it: where a wide
+    /// character does not fit at the end of a row, a cell is left over.
     fn wrap(text: &str, cols: usize) -> Vec<Row> {
-        let all: Vec<char> = text.chars().collect();
-        let chunks: Vec<String> = all.chunks(cols).map(|c| c.iter().collect()).collect();
+        let mut chunks = vec![String::new()];
+        for c in text.chars() {
+            if wide(chunks.last().unwrap()) + wide(&c.to_string()) > cols {
+                chunks.push(String::new());
+            }
+            chunks.last_mut().unwrap().push(c);
+        }
         let last = chunks.len() - 1;
-        chunks
-            .iter()
-            .enumerate()
-            .map(|(i, chunk)| row(chunk, cols, i < last))
-            .collect()
+        let rows = chunks.iter().enumerate().map(|(i, chunk)| {
+            let mut row = row(chunk, cols, i < last);
+            if i < last && wide(chunk) < cols {
+                row.cells[cols - 1] = SPACER;
+            }
+            row
+        });
+        rows.collect()
+    }
+
+    use crate::links::SPACER;
+
+    /// The path written at a cell, if one is.
+    fn find(row: usize, col: usize, read: impl FnMut(usize) -> Option<Row>) -> Option<PathText> {
+        match written(row, col, read) {
+            Written::Marked(text) | Written::Run(text) => Some(text),
+            Written::Part | Written::Nothing => None,
+        }
     }
 
     /// The path at a cell, as it stands on the screen.
@@ -1498,7 +1465,7 @@ mod tests {
             assert_eq!(about(0, &prose), ["a.jpg", "b/c.png"], "{words}");
         }
         // (A path with a space in it is still one, broken past it.)
-        let spaced = screen(&["[image] ~/My Shots/compare wi", "  de view.png (25KB)"]);
+        let spaced = screen(&["[image] ~/My Shots/compare wi", "de view.png (25KB)"]);
         assert_eq!(
             at(&spaced, 1, 4).map(|f| f.path).as_deref(),
             Some("~/My Shots/compare wide view.png")
@@ -1613,9 +1580,340 @@ mod tests {
             assert_eq!(found.as_deref(), Some("logo.png"), "{marked}");
             assert_eq!(about(0, &screen), ["logo.png"], "{marked}");
         }
-        // Nor two that each have a size of their own.
-        let screen = screen(&["[image] shots/ (3KB)", "        a.png (1KB)"]);
-        assert_eq!(at(&screen, 1, 9).map(|f| f.path).as_deref(), Some("a.png"));
+    }
+
+    #[test]
+    fn rows_of_a_broken_line_that_no_path_comes_of_are_part_of_it_and_nothing_else() {
+        let part =
+            |rows: &[Row], row, col| written(row, col, |r| rows.get(r).cloned()) == Written::Part;
+        // Its name is broken off, or in no way a picture's; the rows go on
+        // from where it began.
+        let rows = screen(&[
+            "\u{203a} [image] /tmp/work/the-wi (532.6KB)",
+            "          ndow.pn",
+            "          at/last.png and more",
+            "docs/other.png",
+            "\u{203a} [image] /tmp/next.png (2KB)",
+        ]);
+        for (row, col) in [(0, 12), (0, 30), (1, 12), (2, 11), (2, 20)] {
+            assert!(part(&rows, row, col), "{row},{col}");
+        }
+        assert_eq!(about(0, &rows), ["docs/other.png", "/tmp/next.png"]);
+        // Nor is the size, the mark or the room of one there is a path of.
+        let rows = screen(&[
+            "\u{203a} [image] /tmp/work/the-wi (532.6K",
+            "          ndow.png         B)",
+        ]);
+        assert!(at(&rows, 1, 12).is_some());
+        for (row, col) in [(0, 3), (0, 28), (1, 28)] {
+            assert!(part(&rows, row, col), "{row},{col}");
+        }
+    }
+
+    #[test]
+    fn a_path_whose_last_letter_is_covered_is_no_link_to_the_folder_it_begins_with() {
+        let part =
+            |rows: &[Row], row, col| written(row, col, |r| rows.get(r).cloned()) == Written::Part;
+        for marked in [
+            "\u{203a} [image] ~/My Shots/tag-under.pn (3KB)",
+            "[image]/tmp/My Shots/tag-under.jp (178KB)",
+        ] {
+            for under in [
+                "docs/other.png",
+                "  docs/other.png",
+                "[image] docs/other.png (2KB)",
+            ] {
+                let rows = screen(&[marked, under]);
+                for text in ["My", "Shots", "under", "KB"] {
+                    assert!(
+                        part(&rows, 0, marked.find(text).unwrap()),
+                        "{marked} {text}"
+                    );
+                }
+                let found = at(&rows, 1, under.find("other").unwrap()).map(|f| f.path);
+                assert_eq!(found.as_deref(), Some("docs/other.png"), "{marked} {under}");
+            }
+        }
+        // One with no space in it is read as it stands.
+        let rows = screen(&["[image] ~/notes (3KB)"]);
+        assert!(!part(&rows, 0, 10));
+    }
+
+    #[test]
+    fn the_size_is_known_whole_where_its_letters_cannot_be_the_paths() {
+        // The rest of it begins in the cell before its bracket, or in the
+        // same one: `KB)`, or `B)` beside a path that ends in `K`.
+        for (second, said) in [
+            ("          b.c.jpeg        KB)", Some("450KB)")),
+            ("          b.c.jpeg         KB)", Some("450KB)")),
+            ("          ndow-of-a-house-KB)", None),
+        ] {
+            let rows = screen(&[
+                "\u{203a} [image] ../assets/img/a. (450",
+                second,
+                "          .png",
+            ]);
+            let Written::Marked(text) = written(1, 12, |r| rows.get(r).cloned()) else {
+                panic!("{second}");
+            };
+            let size = text.path.split_once('\u{3}').unwrap().1;
+            assert_eq!(size.ends_with(')').then_some(size), said, "{second}");
+        }
+    }
+
+    #[test]
+    fn a_mark_in_a_column_of_its_own_may_have_a_letter_covered_in_each_row() {
+        for (rows, path) in [
+            (
+                &[
+                    "  \u{23bf}  [shots/2 (603",
+                    "  mage26/tall.5KB)",
+                    "      ow.png",
+                ][..],
+                "shots/226/tallow.png",
+            ),
+            (
+                &["\u{203a} [i/tmp/cl (84", "age]aude/x 5KB)", "    .png"],
+                "/tmp/claude/x.png",
+            ),
+        ] {
+            let rows = screen(rows);
+            let last = rows.len() - 1;
+            let col = rows[last].cells.iter().position(|c| *c != ' ').unwrap();
+            for row in 0..rows.len() {
+                let found = at(&rows, row, col).map(|f| f.path);
+                assert_eq!(found.as_deref(), Some(path), "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_space_may_have_a_row_to_itself_where_a_path_was_broken_at_it() {
+        let rows = screen(&[
+            "  \u{203a} [image] ~/Desktop/My",
+            "",
+            "    Shots/button-3-tag-u",
+            "    nder-the-window.heic",
+            "     (343.7KB)",
+        ]);
+        let path = "~/Desktop/MyShots/button-3-tag-under-the-window.heic";
+        for (row, col) in [(0, 14), (2, 5), (3, 5)] {
+            let found = at(&rows, row, col).map(|f| f.path);
+            assert_eq!(found.as_deref(), Some(path), "{row},{col}");
+        }
+        // So may the one before the size.
+        let rows = screen(&[
+            "\u{203a} [image] shots/at",
+            "          3.02.1 AM",
+            "          noon.webp",
+            "",
+            "          (851.7KB)",
+        ]);
+        for (row, col) in [(0, 12), (1, 12), (2, 12)] {
+            let found = at(&rows, row, col).map(|f| f.path);
+            assert_eq!(
+                found.as_deref(),
+                Some("shots/at3.02.1 AMnoon.webp"),
+                "{row}"
+            );
+        }
+        // Not where there was room for more.
+        let rows = screen(&["\u{203a} [image] a/b", "", "  docs/other.png (3KB)"]);
+        assert!(at(&rows, 0, 11).is_none());
+        let found = at(&rows, 2, 5).map(|f| f.path);
+        assert_eq!(found.as_deref(), Some("docs/other.png"));
+    }
+
+    #[test]
+    fn a_box_whose_side_a_wide_character_moved_is_the_same_box() {
+        // (Its second cell is under the size: the terminal gives it both, and
+        // what is after it is a cell further on.)
+        let whole = "\u{2502} [image] a/\u{7a93}\u{306e} (3K  \u{2502}";
+        let moved = "\u{2502} [image] a/\u{7a93}\u{306e} (3K   \u{2502}";
+        let below = "\u{2502}         \u{7a93}.png  B)  \u{2502}";
+        let short = "\u{2502}         \u{7a93}.png  B) \u{2502}";
+        for (first, second) in [(whole, below), (moved, below), (whole, short)] {
+            let rows = screen(&[first, second]);
+            for (row, col) in [(0, 10), (1, 10), (1, 13)] {
+                let found = at(&rows, row, col).map(|f| f.path);
+                let path = "a/\u{7a93}\u{306e}\u{7a93}.png";
+                assert_eq!(
+                    found.as_deref(),
+                    Some(path),
+                    "{first}\n{second} {row},{col}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_marked_line_that_is_not_broken_leaves_the_rows_under_it_alone() {
+        for (marked, under) in [
+            ("[image] shots/", "docs/other.png is the one (3KB)"),
+            ("[image] shots/", "  see docs/other.png"),
+            ("\u{203a} [image] a/b", "src/main.rs and docs/other.png"),
+            ("[image] saved in shots/", "docs/other.png (3KB)"),
+        ] {
+            let rows = screen(&[marked, under, "docs/last.png"]);
+            let col = under.find("docs/").unwrap() + 2;
+            let found = at(&rows, 1, col).map(|f| f.path);
+            assert_eq!(found.as_deref(), Some("docs/other.png"), "{marked}");
+            assert_eq!(about(0, &rows), ["docs/other.png", "docs/last.png"]);
+        }
+    }
+
+    #[test]
+    fn rows_that_need_not_have_been_broken_are_not_one_text() {
+        // There was room on the first for what the second begins with.
+        let rows = screen(&["[image] a/b", "x.png (812 bytes)"]);
+        assert!(at(&rows, 0, 9).is_none());
+        assert_eq!(at(&rows, 1, 2).map(|f| f.path).as_deref(), Some("x.png"));
+        // Here there was none.
+        let rows = screen(&["[image] shots/tag", "-under-the-window.png", "(812 bytes)"]);
+        let found = at(&rows, 1, 2).map(|f| f.path);
+        assert_eq!(found.as_deref(), Some("shots/tag-under-the-window.png"));
+    }
+
+    #[test]
+    fn an_ending_that_goes_on_below_is_not_a_shorter_one() {
+        // `.tif`, with the last `f` on the next row, in all the places it can
+        // be: under a path that is whole but for that, and under the end of
+        // one.
+        for lines in [
+            &["\u{203a} [image] shots/map.tif (3KB)", "          f"][..],
+            &["\u{203a} [image] shots/map.tif", "          f (3KB)"],
+            &[
+                "\u{203a} [image] shots/ (3KB)",
+                "          map.tif",
+                "          f",
+            ],
+        ] {
+            let rows = screen(lines);
+            for row in 0..lines.len() {
+                let found = at(&rows, row, 10).map(|f| f.path);
+                assert_eq!(found.as_deref(), Some("shots/map.tiff"), "{lines:?} {row}");
+            }
+        }
+        let rows = screen(&["\u{203a} [image] shots/map.tif (3KB)", "for you"]);
+        assert_eq!(
+            at(&rows, 0, 12).map(|f| f.path).as_deref(),
+            Some("shots/map.tif")
+        );
+    }
+
+    /// Rows as a terminal wraps them that was made narrower.
+    fn narrowed(lines: &[&str], cols: usize) -> Vec<Row> {
+        lines.iter().flat_map(|line| wrap(line, cols)).collect()
+    }
+
+    #[test]
+    fn a_broken_line_is_the_same_in_a_window_made_narrower() {
+        let lines = [
+            "\u{203a} [image] shots/tag-under-the-wind (3KB)",
+            "          ow.png",
+            "and docs/other.png",
+        ];
+        let path = "shots/tag-under-the-window.png";
+        for cols in [36, 30, 17, 9] {
+            let rows = narrowed(&lines, cols);
+            let mut found = Vec::new();
+            for (row, text) in rows.iter().enumerate() {
+                for col in 0..text.cells.len() {
+                    let Some(text) = at(&rows, row, col).filter(|f| f.path == path) else {
+                        continue;
+                    };
+                    // Its cells are where they are now.
+                    assert!(
+                        text.spans
+                            .iter()
+                            .any(|s| s.contains(row as u16, col as u16))
+                    );
+                    let cells = text.spans.iter().flat_map(|span| {
+                        let row = &rows[usize::from(span.row)].cells;
+                        row[usize::from(span.start)..usize::from(span.end)].iter()
+                    });
+                    assert_eq!(cells.collect::<String>(), path, "{cols}");
+                    found.push((row, col));
+                }
+            }
+            assert_eq!(found.len(), path.len(), "{cols}: every cell of it");
+            assert_eq!(about(0, &rows), [path, "docs/other.png"], "{cols}");
+        }
+        // A wide character that does not fit at the end of a row leaves a
+        // cell there that is no part of the line; here the size would be a
+        // cell further in for every one.
+        let lines = [
+            "\u{203a} [image] a/\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93} (3K",
+            "          -window.png          B)",
+        ];
+        let path =
+            "a/\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93}\u{306e}\u{7a93}-window.png";
+        for cols in 9..40 {
+            let rows = narrowed(&lines, cols);
+            let cells = (0..rows.len()).flat_map(|row| (0..cols).map(move |col| (row, col)));
+            let found =
+                cells.filter(|&(row, col)| at(&rows, row, col).is_some_and(|f| f.path == path));
+            assert_eq!(found.count(), wide(path), "{cols}: every cell of it");
+        }
+    }
+
+    #[test]
+    fn what_is_at_the_top_of_what_was_kept_may_be_the_end_of_a_line_that_is_gone() {
+        for lines in [
+            &["          the-window.png"][..],
+            &["          -under-the-", "          window.png          B)"],
+            &["    the window.png (3KB)"],
+            &["    the window.png (812 bytes)"],
+            &["          ndow.p", "          ng"],
+            &["the-window.png (3KB)"],
+            &["  the-window.png", "  (3KB)"],
+        ] {
+            let last = lines.iter().rposition(|line| line.contains("ng")).unwrap();
+            let col = lines[last].find("ng").unwrap();
+            let top = screen(lines);
+            let written_at = |rows: &[Row], row| written(row, col, |r| rows.get(r).cloned());
+            assert_eq!(written_at(&top, last), Written::Part, "{lines:?}");
+            assert!(about(0, &top).is_empty(), "{lines:?}");
+            // With anything kept above it, it is what it is.
+            let below = screen(&[&["and"][..], lines].concat());
+            assert_ne!(written_at(&below, last + 1), Written::Part, "{lines:?}");
+        }
+        // Not what is there in so many words, nor in a list, nor a marked
+        // line that is whole.
+        for line in [
+            "  docs/other.png",
+            "  see docs/other.png",
+            "- docs/other.png",
+            "\u{203a} [image] docs/other.png (3KB)",
+        ] {
+            let top = screen(&[line, "more"]);
+            let found = at(&top, 0, line.find("other").unwrap()).map(|f| f.path);
+            assert_eq!(found.as_deref(), Some("docs/other.png"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_broken_path_is_not_stepped_to_where_the_look_begins_inside_it() {
+        let mut lines = vec!["words"; 40];
+        lines[10] = "\u{203a} [image] /tmp/work/a-name-that- (3KB)";
+        lines[11] = "          goes-on-and-";
+        lines[12] = "          on.png";
+        lines[30] = "docs/other.png";
+        let rows = screen(&lines);
+        // From every row of it, and from below, where only its last is within
+        // reach.
+        for (row, reach) in [(30, 18), (30, 19), (30, 20), (12, 0), (11, 40)] {
+            let near = near(row, reach, |r| rows.get(r).cloned());
+            let near: Vec<String> = near.iter().map(|path| gaps::plain(path)).collect();
+            assert!(
+                near.iter().all(|path| path != "on.png"),
+                "{row} {reach}: {near:?}"
+            );
+            assert_eq!(near[0], "/tmp/work/a-name-that-goes-on-and-on.png");
+        }
+        // (Out of reach is out of reach.)
+        let near = near(30, 17, |r| rows.get(r).cloned());
+        assert_eq!(near, ["docs/other.png"]);
     }
 
     #[test]
@@ -1671,7 +1969,11 @@ mod tests {
         };
         let files = gaps::Files {
             names: &files,
-            size: &|_| Some(489_574),
+            size: &|path| {
+                path.ends_with("tall one of the window.png")
+                    .then_some(489_574)
+            },
+            within: gaps::LONG,
         };
         assert_eq!(
             gaps::find_among(&files, &found.path, None, &[]),
@@ -1727,7 +2029,7 @@ mod tests {
         }
         // Rows a program broke itself are not joined, but for the
         // marked line of a picture (see the test of those below).
-        let broken = screen(&["see /private/tmp/work/sho", "ts/broken.png (1KB)"]);
+        let broken = screen(&["see /private/tmp/work/sho", "ts/broken.png is it"]);
         assert!(at(&broken, 0, 12).is_none());
         assert_eq!(
             at(&broken, 1, 4).map(|f| f.path).as_deref(),

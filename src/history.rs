@@ -947,6 +947,30 @@ mod tests {
     }
 
     #[test]
+    fn a_worktree_from_when_the_directory_had_other_capitals_is_still_its_own() {
+        let scratch = Scratch::new("trees");
+        let tree = |dir: &str| scratch.0.join(dir).join(".claude/worktrees/fix");
+        fs::create_dir_all(tree("work/api")).unwrap();
+        let was = tree("WORK/api").to_str().unwrap().to_owned();
+        // (Where the disk tells the two apart there is no such directory.)
+        if !Path::new(&was).exists() {
+            return;
+        }
+        scratch.transcript(
+            &was,
+            "one",
+            &[user(&was, "x"), note("ai-title", "aiTitle", "In a tree")],
+        );
+        let now = scratch.0.join("work/api");
+        let list = conversations_in(&scratch.folders(), now.to_str().unwrap());
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].title.as_str(), list[0].worktree.as_deref()),
+            ("In a tree", Some("fix"))
+        );
+    }
+
+    #[test]
     fn a_directory_has_its_conversations_whichever_way_it_is_written() {
         let scratch = Scratch::new("ways");
         let base = fs::canonicalize(&scratch.0).unwrap();

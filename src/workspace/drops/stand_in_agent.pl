@@ -7,7 +7,9 @@
 # holds what its agent says was asked in that (nothing, for an agent from
 # before that was said). What it had printed before it was joined, and is
 # still held, is in a file `late`: it is sent once there is a file `flow`.
-# Asked to end, it does not for as long as there is a file `stay`.
+# Asked to end, it does not for as long as there is a file `stay`. What it
+# is to say it can do is in `can`, if it is to say anything; and what
+# pictures it is asked for goes in `asked`.
 use strict; use warnings; use IO::Select;
 binmode STDIN; binmode STDOUT;
 exit 2 if ($ARGV[0] // '') ne 'attach';
@@ -15,6 +17,7 @@ my $home = $ENV{HOME};
 sub frame { my ($kind, $body) = @_; syswrite STDOUT, $kind . pack('N', length $body) . $body }
 sub take { my ($n, $all) = ($_[0], ''); while (length $all < $n) { sysread(STDIN, $all, $n - length $all, length $all) or exit 0 } $all }
 syswrite STDOUT, "\x1eHEXCODE-AGENT-1\x1e\n";
+if (open my $can, '<:raw', "$home/can") { local $/; frame('C', <$can>) }
 my ($in, $at, $asked, $late) = (IO::Select->new(\*STDIN), 0, 0, '');
 while (1) {
     if ($at && -e "$home/say" && rename "$home/say", "$home/said.$$") {
@@ -41,6 +44,7 @@ while (1) {
         $at = 1;
     }
     elsif ($kind eq 'I') { open my $typed, '>>:raw', "$home/typed" or die; syswrite $typed, $body }
+    elsif ($kind eq 'F') { open my $asked, '>>:raw', "$home/asked" or die; syswrite $asked, "$body\n" }
     elsif ($kind eq 'G' && $body =~ /"ping":(\d+)/) { frame('G', qq({"pong":$1})) }
     elsif ($kind eq 'K') { $asked = 1 }
 }

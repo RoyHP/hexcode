@@ -109,7 +109,7 @@ impl Workspace {
     }
 
     /// The open sessions, as they would be brought back.
-    fn saved_state(&self) -> SavedState {
+    pub(super) fn saved_state(&self) -> SavedState {
         // In the order of the stack, which is the order they come back in.
         let sessions = self
             .stack
@@ -273,6 +273,7 @@ impl Workspace {
         }
         self.spellings.remember_apart(&state.apart);
         let (mut active, mut second) = (None, None);
+        let mut came: Vec<SessionId> = Vec::new();
         for saved in &state.sessions {
             // A directory that is not there (a removed worktree, a disk
             // not plugged in): never start the session somewhere else
@@ -292,6 +293,7 @@ impl Workspace {
             };
             match self.spawn_as(launch, Some(saved)) {
                 Ok(id) => {
+                    came.push(id);
                     if missing.is_some()
                         && let Some(slot) = self.slot_mut(id)
                     {
@@ -321,6 +323,7 @@ impl Workspace {
                 Err(e) => {
                     log::error!("could not bring a session back: {e:#}");
                     if let Some(id) = self.stand_in(&saved.launch, Some(saved), &format!("{e:#}")) {
+                        came.push(id);
                         if saved.active {
                             active = Some(id);
                         }
@@ -332,6 +335,7 @@ impl Workspace {
             }
         }
         let count = self.slots.len();
+        self.saved_order = came;
         if let Some(id) = active {
             self.activate(id);
         }

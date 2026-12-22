@@ -1235,6 +1235,7 @@ impl PopOut {
             .focused_at
             .is_some_and(|at| now.duration_since(at) < FOCUS_GUARD);
         self.point_link(slot, true);
+        slot.session.seek_at_press();
         let link = slot.session.pointer_link().cloned().filter(|_| !arriving);
         let shift = self.mods.contains(Mods::SHIFT);
         let slop = links::CLICK_SLOP * self.scale;
@@ -2001,6 +2002,9 @@ impl PopOut {
             top_inset: self.top_inset,
         };
         let corner = self.center() - self.tile_size() / 2.0;
+        if let Some(at) = slot.session.seek(now) {
+            sooner(at);
+        }
         if let Some(at) = ctx.viewer.tend(canvas.win, Some(&*slot), corner, now) {
             sooner(at);
         }

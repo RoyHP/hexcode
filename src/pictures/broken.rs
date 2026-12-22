@@ -4,9 +4,11 @@
 //! It sets such a line out with the mark, the path and the size side by
 //! side, each in a column that goes on below itself when it is too narrow,
 //! or with two or all of them as one text. The terminal knows nothing of
-//! that: to it each row is a line that ended. So the rows are read here as
-//! what they were made from: where the path began, every row that goes on
-//! from the same cell, and what of the size is beside it ([`Broken::at`]).
+//! that: to it each row is a line that ended (and one that it may itself
+//! have wrapped since, in a window made narrower: see [`super::lines`]). So
+//! the lines are read here as what they were made from: where the path
+//! began, every line that goes on from the same cell, and what of the size
+//! is beside it ([`Broken::at`]).
 //!
 //! Neighbouring columns can overlap by a cell. The space after the mark is
 //! then gone, or the last letter of a row of the path; and a space at
@@ -20,11 +22,15 @@
 
 use crate::links::{Row, SPACER, Span, path_char};
 
-use super::{MARK, begins_path, gaps, named_as_picture};
+use super::{
+    MARK, begins_path, gaps,
+    lines::{Line, Lines},
+    named_as_picture,
+};
 
-/// How many rows a path may be broken over, the first with them.
-pub(super) const ROWS: usize = 16;
-/// How a row of a list may begin, before a mark that is not on the row.
+/// How many lines a path may be broken over, the first with them.
+pub(super) const LINES: usize = 64;
+/// How a line of a list may begin, before a mark that is not on the row.
 const POINTERS: &str = "\u{203a}\u{276f}>\u{2022}\u{25cf}\u{23fa}\u{23bf}*-+";
 /// The sides of a box that text may be in.
 const SIDES: &str = "\u{2502}\u{2503}\u{2551}|";
@@ -32,12 +38,11 @@ const SIDES: &str = "\u{2502}\u{2503}\u{2551}|";
 /// whole, and what is under it is another.
 const OTHERS: [&str; 8] = ["svg", "avif", "ico", "icns", "pdf", "psd", "jxl", "jp2"];
 
-/// A marked line that was broken over rows, as it is on the screen.
+/// A marked line that was broken over several, as it is on the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Broken {
-    /// Its first row, and how many it takes.
-    pub first: usize,
-    pub rows: usize,
+    /// How many lines it takes.
+    pub lines: usize,
     /// The picture's path, with marks where something may be missing (see
     /// `gaps`); none if no picture's path comes of it.
     pub path: Option<String>,
@@ -45,20 +50,21 @@ pub(super) struct Broken {
     pub spans: Vec<Span>,
 }
 
-/// The part of a row there is text in: within the sides of a box, if it is
+/// The part of a line there is text in: within the sides of a box, if it is
 /// in one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Room {
     from: usize,
+    /// (Without a box, as far as the line goes.)
     to: usize,
     boxed: bool,
 }
 
 impl Room {
-    fn of(row: &[char]) -> Option<Self> {
-        let from = row.iter().position(|c| *c != ' ')?;
-        let last = row.iter().rposition(|c| *c != ' ')?;
-        let boxed = last > from && SIDES.contains(row[from]) && row[last] == row[from];
+    fn of(line: &[char]) -> Option<Self> {
+        let from = line.iter().position(|c| *c != ' ')?;
+        let last = line.iter().rposition(|c| *c != ' ')?;
+        let boxed = last > from && SIDES.contains(line[from]) && line[last] == line[from];
         Some(match boxed {
             true => Self {
                 from: from + 1,
@@ -67,31 +73,34 @@ impl Room {
             },
             false => Self {
                 from: 0,
-                to: row.len(),
+                to: usize::MAX,
                 boxed,
             },
         })
     }
 
-    /// The cells of another row, to where text ends in it; none if it is not
-    /// in the same box.
-    fn cells<'a>(&self, row: &'a [char]) -> Option<&'a [char]> {
-        let side = |at: usize| row.get(at).is_some_and(|c| SIDES.contains(*c));
-        if self.boxed && !(side(self.from - 1) && side(self.to)) {
-            return None;
+    /// The cells of another line, to where text ends in it; none if it is
+    /// not in the same box.
+    fn cells<'a>(&self, line: &'a [char]) -> Option<&'a [char]> {
+        if !self.boxed {
+            return Some(line);
         }
-        row.get(..self.to.min(row.len()))
+        let side = |at: &usize| line.get(*at).is_some_and(|c| SIDES.contains(*c));
+        // (A wide character that is half covered moves the other side of its
+        // line along by a cell.)
+        let to = [self.to, self.to + 1, self.to - 1].into_iter().find(side)?;
+        side(&(self.from - 1)).then(|| &line[..to])
     }
 }
 
 /// The first cell with anything in it, from one on.
-fn next(row: &[char], from: usize) -> Option<usize> {
-    (from..row.len()).find(|at| row[*at] != ' ')
+fn next(cells: &[char], from: usize) -> Option<usize> {
+    (from..cells.len()).find(|at| cells[*at] != ' ')
 }
 
-/// Where the text of a row ends, that begins at one cell.
-fn end(row: &[char], from: usize) -> usize {
-    let last = row.iter().rposition(|c| *c != ' ').map_or(0, |at| at + 1);
+/// Where the text of a line ends, that begins at one cell.
+fn end(cells: &[char], from: usize) -> usize {
+    let last = cells.iter().rposition(|c| *c != ' ').map_or(0, |at| at + 1);
     last.max(from)
 }
 
@@ -102,106 +111,135 @@ fn text(cells: &[char]) -> String {
 /// How a marked line begins.
 struct Begins {
     /// The first cell of its text, and that of the mark; and where the
-    /// path begins, unless the row has nothing after the mark.
+    /// path begins, unless the line has nothing after the mark.
     base: usize,
     mark: usize,
     left: Option<usize>,
-    /// How much of the mark is on the row: all of it, unless its column is
-    /// narrower than it is, and it goes on below itself.
-    marked: usize,
+    /// The mark is not all on it: its column is narrower than it is, and it
+    /// goes on below itself. `lead`: none of it is, and it begins below.
+    slim: bool,
+    lead: bool,
 }
 
 /// How much of the mark is written from a cell on.
-fn mark_at(row: &[char], at: usize) -> usize {
+fn mark_at(cells: &[char], at: usize) -> usize {
     let same = |(c, m): &(&char, char)| c.eq_ignore_ascii_case(m);
-    row[at..].iter().zip(MARK.chars()).take_while(same).count()
+    let cells = cells.get(at..).unwrap_or_default();
+    cells.iter().zip(MARK.chars()).take_while(same).count()
 }
 
-/// Whether the rows of the mark's column come to the mark, put together: the
-/// last letter of each may be covered.
-fn is_mark(rows: &str) -> bool {
-    let mut rest = rows.chars().map(|c| c.to_ascii_lowercase()).peekable();
+fn has_mark(cells: &[char]) -> bool {
+    (0..cells.len()).any(|at| mark_at(cells, at) == MARK.len())
+}
+
+/// Whether the rows of the mark's column, so many, come to the mark, put
+/// together: the last letter of each may be covered.
+fn is_mark(text: &str, rows: usize) -> bool {
+    let mut rest = text.chars().map(|c| c.to_ascii_lowercase()).peekable();
     let there = (MARK.chars())
         .filter(|m| rest.next_if_eq(m).is_some())
         .count();
-    rest.peek().is_none() && (there >= 6 || (there >= 4 && rows.ends_with(']')))
+    let covered = MARK.len() - there;
+    rest.peek().is_none() && there >= 4 && (covered <= rows || text.ends_with(']'))
 }
 
 impl Begins {
-    /// The line that begins on a row, given the row and those after it.
-    fn on(row: &[char], room: Room, below: &[Vec<char>]) -> Option<Self> {
-        let base = next(row, room.from).filter(|at| *at < room.to)?;
-        let whole = MARK.chars().count();
-        let pointed = POINTERS.contains(row[base]);
-        if let Some(mark) = (base..room.to).find(|at| mark_at(row, *at) == whole) {
+    /// The first cell of the `n`th line under this one that has anything in
+    /// it, but for the rest of the mark in its own column.
+    fn next(&self, n: usize, cells: &[char], room: Room) -> Option<usize> {
+        let first = next(cells, room.from)?;
+        let Some(left) = self.left.filter(|left| self.slim && first < *left) else {
+            return Some(first);
+        };
+        let margin = text(cells.get(first..left.min(cells.len()))?).to_ascii_lowercase();
+        // (With its beginning on it, it is the mark of another line.)
+        let another = margin.contains('[') && !(self.lead && n == 1);
+        match MARK.contains(margin.trim()) && !another {
+            true => next(cells, left),
+            false => Some(first),
+        }
+    }
+
+    /// The marked line that begins with one, given that and those after it.
+    fn on(cells: &[char], room: Room, below: &[&[char]]) -> Option<Self> {
+        let base = next(cells, room.from)?;
+        let pointed = POINTERS.contains(cells[base]);
+        if let Some(mark) = (base..cells.len()).find(|at| mark_at(cells, *at) == MARK.len()) {
             // (After a pointer or the like, at the most: not in a sentence.)
-            if row[base..mark].iter().any(|c| c.is_alphanumeric()) {
+            if cells[base..mark].iter().any(|c| c.is_alphanumeric()) {
                 return None;
             }
-            let left = next(row, mark + whole).filter(|at| *at < room.to);
+            let after = mark + MARK.len();
+            let left = next(cells, after);
             // (Right after it, nothing but a path.)
-            let close = left == Some(mark + whole);
-            if close && !row[mark + whole].is_alphanumeric() && !"/~._".contains(row[mark + whole])
-            {
+            let close = cells.get(after).filter(|c| **c != ' ');
+            if close.is_some_and(|c| !c.is_alphanumeric() && !"/~._".contains(*c)) {
                 return None;
             }
             return Some(Self {
                 base,
                 mark,
                 left,
-                marked: whole,
+                slim: false,
+                lead: false,
             });
         }
-        // Not all of it is here: what is on the rows below is to complete
+        // Not all of it is here: what is on the lines below is to complete
         // it, before the cell the path begins in.
         let mark = match pointed {
-            true => next(row, base + 1).unwrap_or(base + 1),
+            true => next(cells, base + 1)?,
             false => base,
         };
-        let marked = match mark < room.to {
-            true => mark_at(row, mark),
-            false => 0,
-        };
+        let marked = mark_at(cells, mark);
         let left = match marked {
             0 if pointed => mark,
+            1 if pointed => next(cells, mark + 1)?,
             0 | 1 => return None,
-            _ => next(row, mark + marked)?,
+            _ => next(cells, mark + marked)?,
         };
-        if left >= room.to || left < base + 2 {
+        if left < base + 2 {
             return None;
         }
         // (Close to a mark that is cut there can only be a path.)
-        let mut first = row[left..room.to].split(|c| " (".contains(*c));
-        if !first.next()?.iter().all(|c| path_char(*c) || *c == SPACER) {
+        let mut first = cells[left..].split(|c| " (".contains(*c));
+        let first = first.next()?;
+        let plain = |c: &char| path_char(*c) || *c == SPACER || !c.is_ascii();
+        if !first.iter().all(plain) && !text(first).starts_with(['/', '~', '.']) {
             return None;
         }
-        let mut margin = text(row.get(mark..left.min(mark + marked))?);
+        let mut margin = text(cells.get(mark..left.min(mark + marked))?);
         let mut below = below.iter().take(3);
-        while !is_mark(&margin) {
+        let mut rows = usize::from(!margin.is_empty());
+        while !is_mark(&margin, rows) {
             let cells = room.cells(below.next()?)?;
             if next(cells, room.from)? < base {
                 return None;
             }
-            margin.extend(cells.get(base..left)?.iter().filter(|c| **c != ' '));
+            let part = cells.get(base..left.min(cells.len()))?;
+            rows += usize::from(part.iter().any(|c| *c != ' '));
+            margin.extend(part.iter().filter(|c| **c != ' '));
         }
         Some(Self {
             base,
             mark: base,
             left: Some(left),
-            marked,
+            slim: true,
+            lead: marked == 0,
         })
     }
 }
 
-/// What of the size is seen beside the path, in a column of its own.
-#[derive(Default)]
+/// What there is of the size so far.
+#[derive(Clone, Default)]
 struct Size {
     /// The cell its bracket is in.
     at: Option<usize>,
     /// It, as far as it has been read: `(478.1K`.
     said: String,
-    /// Whether it was ever beside the path, and not at its end.
-    beside: bool,
+    /// Its end has been seen. (Which of the last cells are its own and which
+    /// the path's is not always to be told, and then it is not all in what
+    /// it says.)
+    over: bool,
 }
 
 /// Whether some text may be a size in brackets, or the beginning of one.
@@ -211,6 +249,9 @@ fn size_so_far(said: &str) -> bool {
     };
     let digits = |c: char| c.is_ascii_digit() || ".,".contains(c);
     let unit = inside.trim_start_matches(digits).trim_start();
+    if inside.matches(['.', ',']).count() > 1 {
+        return false;
+    }
     if inside.len() > 16 || (!unit.is_empty() && !inside.starts_with(|c: char| digits(c))) {
         return false;
     }
@@ -232,30 +273,27 @@ fn size_so_far(said: &str) -> bool {
 }
 
 impl Size {
-    fn is_whole(&self) -> bool {
-        self.said.ends_with(')')
-    }
-
-    /// Take what there is of it at the end of a row whose path begins at
+    /// Take what there is of it at the end of a line whose path begins at
     /// `left`. Returns where the path's own text ends; none if there is
-    /// something else on the row.
-    fn take(&mut self, row: &[char], left: usize, to: usize) -> Option<usize> {
-        let row = &row[..to];
-        let stop = end(row, left);
+    /// something else on the line.
+    fn take(&mut self, cells: &[char], left: usize) -> Option<usize> {
+        let stop = end(cells, left);
         let trimmed = |stop: usize| {
-            let last = row[left..stop].iter().rposition(|c| *c != ' ');
+            let last = cells[left..stop].iter().rposition(|c| *c != ' ');
             last.map_or(left, |at| left + at + 1)
+        };
+        let begins = |open: usize| {
+            let said = text(&cells[open..stop]);
+            size_so_far(&said).then_some(said)
         };
         match self.at {
             // Its beginning: a bracket, and all that follows it.
             None => {
-                let Some(open) = (left..stop).rev().find(|at| row[*at] == '(') else {
+                let open = (left..stop).rev().find(|at| cells[*at] == '(');
+                let Some((open, said)) = open.and_then(|open| Some((open, begins(open)?))) else {
                     return Some(stop);
                 };
-                let said = text(&row[open..stop]);
-                if !size_so_far(&said) {
-                    return Some(stop);
-                }
+                self.over = said.ends_with(')');
                 (self.at, self.said) = (Some(open), said);
                 Some(trimmed(open))
             }
@@ -265,16 +303,26 @@ impl Size {
                 if stop <= at.saturating_sub(1) {
                     return Some(stop);
                 }
-                for from in [at.saturating_sub(1), at] {
-                    let from = from.max(left);
-                    if from >= stop || row[from] == ' ' {
-                        continue;
-                    }
-                    let said = format!("{}{}", self.said, text(&row[from..stop]));
-                    if !self.is_whole() && size_so_far(&said) {
+                let rest = |from: usize| {
+                    let begins = from >= left && from < stop && cells[from] != ' ';
+                    let said = begins.then(|| self.said.clone() + &text(&cells[from..stop]));
+                    said.filter(|said| !self.over && size_so_far(said))
+                };
+                // (Or one further, after the space it was broken at.)
+                let kept = || rest(at + 1).filter(|_| cells[at] == ' ');
+                let (before, below) = (rest(at.saturating_sub(1)), rest(at).or_else(kept));
+                // (With room before it, what is in the cell before is not the
+                // last letter of the path.)
+                let room = left.max(at.saturating_sub(3))..at.saturating_sub(1);
+                let apart = room.len() == 2 && cells[room].iter().all(|c| *c == ' ');
+                let below = below.filter(|_| before.is_none() || !apart);
+                let from = at - usize::from(before.is_some());
+                if let Some(said) = before.clone().or(below.clone()) {
+                    self.over = said.ends_with(')');
+                    if before.is_none() || below.is_none() {
                         self.said = said;
-                        return Some(trimmed(from));
                     }
+                    return Some(trimmed(from));
                 }
                 // (A row of the path that is a cell wider than one with
                 // something beside it.)
@@ -285,7 +333,7 @@ impl Size {
 }
 
 /// Whether what there is of a path is a picture's name that ends here: with
-/// what follows on the next row, if anything does.
+/// what follows on the next line, if anything does.
 fn is_done(path: &str, after: Option<&str>) -> bool {
     // (`.tif`, which may be `.tiff`.)
     let more = after.is_some_and(|after| {
@@ -301,203 +349,437 @@ fn is_other(path: &str) -> bool {
     kind.is_some_and(|kind| OTHERS.contains(&kind.to_ascii_lowercase().as_str()))
 }
 
+/// One row of a path: the line it is on, its cells there and its text; and
+/// where the line ends, with what may be beside it.
+struct Part {
+    line: usize,
+    from: usize,
+    to: usize,
+    text: String,
+    end: usize,
+}
+
+/// A path being put together, row by row.
+struct Reading {
+    parts: Vec<Part>,
+    /// How many of them are before each row with nothing on it: there the
+    /// space is that they were broken at.
+    blanks: Vec<usize>,
+    size: Size,
+}
+
+impl Reading {
+    fn so_far(&self) -> String {
+        self.parts.iter().map(|part| part.text.as_str()).collect()
+    }
+
+    /// What was taken for the size was part of the name (`app (3KB) old.png`).
+    fn put_back(&mut self, lines: &[&[char]]) {
+        if let Some(last) = self.parts.last_mut() {
+            (last.to, last.text) = (last.end, text(&lines[last.line][last.from..last.end]));
+        }
+        self.size = Size::default();
+    }
+
+    /// Whether its rows are as a text is broken that has no room for its
+    /// next word, or for all of a long one: none could have been longer.
+    fn is_one_text(&self, lines: &[&[char]]) -> bool {
+        let wide = self.parts.iter().map(|part| part.end).max().unwrap_or(0);
+        // (A space has a row to itself between two that are full.)
+        let full = |at: usize| self.parts.get(at).is_some_and(|part| part.end == wide);
+        if (self.blanks.iter()).any(|at| *at == 0 || !full(at - 1) || !full(*at)) {
+            return false;
+        }
+        self.parts.windows(2).all(|two| {
+            let next = lines[two[1].line][two[1].from..two[1].end].iter();
+            let word = next.skip_while(|c| **c == ' ').take_while(|c| **c != ' ');
+            two[0].end + word.count() + 1 > wide
+        })
+    }
+}
+
 impl Broken {
-    /// The marked line that begins on a row, if it is one that was broken;
-    /// one that is whole on its row is not, nor is one the terminal itself
-    /// wrapped.
-    pub(super) fn at(first: usize, read: &mut impl FnMut(usize) -> Option<Row>) -> Option<Self> {
-        // (Nearly every row is none, and the rest is not read for it.)
-        let row = read(first).filter(|row| !row.wrapped)?.cells;
-        let room = Room::of(&row)?;
-        let base = next(&row, room.from)?;
-        let marked = |row: &[char]| {
-            let mut twos = row.windows(2);
+    /// The marked line that begins with one of `lines`, if it is one that was
+    /// broken. One that is whole is not, unless there is a space in its path.
+    pub(super) fn at(
+        n: usize,
+        lines: &mut Lines,
+        read: &mut impl FnMut(usize) -> Option<Row>,
+    ) -> Option<Self> {
+        let top = n == 0 && lines.are_from_top();
+        // (Nearly every line is none, and the rest is not read for it.)
+        let marked = |line: &Line| {
+            let mut twos = line.cells.windows(2);
             twos.any(|two| two[0] == '[' && matches!(two[1], 'i' | 'I'))
         };
-        if !marked(&row) {
+        let here = lines.get(n, read)?;
+        let begins = next(&here.cells, 0)?;
+        let (mark, begins) = (marked(here), here.cells[begins]);
+        if !mark && !top {
             // (The mark may be on the next, below its pointer.)
-            let next = read(first + 1).filter(|_| POINTERS.contains(row[base]))?;
-            if !marked(&next.cells) {
+            let is_lead = |c: char| POINTERS.contains(c) || SIDES.contains(c);
+            let mut after = here.cells.iter().filter(|c| **c != ' ' && !is_lead(**c));
+            // (Or all of it but its bracket is.)
+            let bracket = after.next() == Some(&'[');
+            if !is_lead(begins) || !(bracket || lines.get(n + 1, read).is_some_and(marked)) {
                 return None;
             }
         }
-        let mut below: Vec<Vec<char>> = Vec::new();
-        for at in first + 1..first + ROWS {
-            match read(at) {
-                Some(row) if !row.wrapped && next(&row.cells, 0).is_some() => below.push(row.cells),
-                _ => break,
-            }
+        for at in n + 1..n + LINES {
+            lines.get(at, read);
         }
-        let begins = Begins::on(&row, room, &below)?;
-        Self::read(first, &row, room, &below, &begins)
+        let all: Vec<&Line> = (n..n + LINES).map_while(|at| lines.known(at)).collect();
+        let cells: Vec<&[char]> = all.iter().map(|line| line.cells.as_slice()).collect();
+        let room = Room::of(cells[0])?;
+        let first = room.cells(cells[0])?;
+        let begins = Begins::on(first, room, &cells[1..]);
+        let read = begins
+            .as_ref()
+            .and_then(|begins| Self::read(&cells, room, begins));
+        let Some((reading, done, lost)) = read else {
+            let left = begins.and_then(|begins| begins.left);
+            return (top && (left.is_some() || !mark))
+                .then(|| Self::cut(&cells, room, left))
+                .flatten();
+        };
+        // (In a column of its own a letter may be covered; and that it is in
+        // none is only seen where its rows go back under the mark.)
+        let left = begins.and_then(|begins| begins.left);
+        let covered = reading.parts.iter().all(|part| Some(part.from) == left);
+        let taken = reading.parts.last().map_or(0, |part| part.line) + 1;
+        let spans = (reading.parts.iter())
+            .flat_map(|part| all[part.line].spans(part.from..part.to))
+            .collect();
+        let texts: Vec<String> = reading.parts.into_iter().map(|part| part.text).collect();
+        let path = done.then(|| gaps::joined(&texts, covered, &reading.size.said));
+        Some(Self {
+            lines: taken.max(lost),
+            path: path.filter(|path| super::may_be_path(&gaps::plain(path))),
+            spans,
+        })
     }
 
-    fn read(
-        first: usize,
-        row: &[char],
-        room: Room,
-        below: &[Vec<char>],
-        begins: &Begins,
-    ) -> Option<Self> {
-        let whole = MARK.chars().count();
-        let slim = begins.marked < whole;
-        let mut size = Size::default();
-        // (What a row says, if it is one of these.)
+    /// Put a path together. Returns it as far as it goes, whether that is all
+    /// of it, and how many lines are its own whether or not it is.
+    fn read(cells: &[&[char]], room: Room, begins: &Begins) -> Option<(Reading, bool, usize)> {
         let says = |n: usize| {
-            let cells = below.get(n).and_then(|row| room.cells(row));
-            let said = cells.and_then(|cells| cells.get(room.from..)).map(text);
+            let line = cells.get(n).and_then(|line| room.cells(line));
+            let said = line.and_then(|cells| cells.get(room.from..)).map(text);
             said.map_or(String::new(), |said| said.trim().to_owned())
         };
-        // Each row of the path: the row, its cells and its text.
-        let mut parts: Vec<(usize, usize, usize, String)> = Vec::new();
+        let mut reading = Reading {
+            parts: Vec::new(),
+            blanks: Vec::new(),
+            size: Size::default(),
+        };
+        // Where its rows begin, once that is known; and whether that is a
+        // column of its own, in which there is nothing else.
+        let mut from: Option<usize> = None;
+        let mut column = false;
+        let mut alone = false;
         if let Some(left) = begins.left {
-            let stop = size.take(row, left, room.to)?;
-            let path = text(&row[left..stop]);
+            let first = room.cells(cells[0])?;
+            let to = reading.size.take(first, left)?;
+            let path = text(&first[left..to]);
             if path.contains("  ") {
                 return None;
             }
-            size.beside = size.at.is_some();
-            if is_done(&path, None) && !slim {
-                // Whole: read as any other text is, unless there is a space
-                // in it, of which a size after it is the end.
-                let sized = size.beside || size_so_far(&says(0));
-                let spaced = sized && path.contains(' ');
-                return spaced.then(|| Self::of(first, vec![(0, left, stop, path)], &size, true));
-            }
             // Another kind of file, or words, or a picture and words.
-            let first_word = path.split(' ').next().unwrap_or_default();
-            if is_other(&path)
-                || (named_as_picture(first_word) && first_word != path)
-                || !(begins_path(first_word) || (size.beside && first_word == path))
+            let word = path.split(' ').next().unwrap_or_default();
+            let sized = reading.size.at.is_some();
+            let below = room.cells(cells.get(1).copied().unwrap_or_default());
+            let goes_on = below.is_some_and(|below| next(below, room.from) == Some(left));
+            let done = is_done(&path, goes_on.then(|| says(1)).as_deref());
+            // Whole, and read as any other text is, unless there is a space
+            // in it, of which a size after it is the end.
+            if done && !begins.slim {
+                let sized = sized || size_so_far(&says(1));
+                if !(sized && path.contains(' ')) {
+                    return None;
+                }
+            } else if !done
+                && (is_other(&path)
+                    || (named_as_picture(word) && word != path)
+                    || !(begins_path(word) || (sized && word == path)))
             {
                 return None;
             }
-            let done = is_done(&path, None);
-            parts.push((0, left, stop, path));
-            if done {
-                return Some(Self::of(first, parts, &size, true));
-            }
-        }
-        // Where the rows that follow begin, once the first of them has.
-        let mut from: Option<usize> = begins.left.filter(|_| size.beside || slim);
-        let mut done = false;
-        for (n, row) in below.iter().enumerate() {
-            let Some(cells) = room.cells(row) else { break };
-            let mut starts = match next(cells, room.from) {
-                Some(at) => at,
-                None => break,
+            // (A size a space after it may be at its end, and part of the
+            // name: that is seen by where the next row begins.)
+            let beside = sized && reading.size.at != Some(to + 1);
+            (from, column) = match beside || begins.slim {
+                true => (Some(left), true),
+                false => (None, false),
             };
-            // (The rest of the mark, in its own column.)
-            if slim && let Some(left) = begins.left.filter(|left| starts < *left) {
-                starts = match next(cells, left) {
-                    Some(at) => at,
-                    None => break,
-                };
-            } else if (room.from..room.to.min(cells.len())).any(|at| mark_at(cells, at) == whole) {
+            let end = end(first, left);
+            reading.parts.push(Part {
+                line: 0,
+                from: left,
+                to,
+                text: path,
+                end,
+            });
+            if done {
+                return Some((reading, true, 1));
+            }
+            // (With all of its size after it, it is one path up to there,
+            // whatever it may be the path of: the last letter of its name can
+            // be covered.)
+            alone = reading.size.over && reading.parts[0].text.contains(' ');
+        }
+        let mut done = false;
+        // The cells its rows may go on from.
+        let left = begins.left.unwrap_or(usize::MAX - 1);
+        let known = [left, begins.mark, begins.base];
+        for (n, line) in cells.iter().enumerate().skip(1) {
+            let Some(cells_of) = room.cells(line) else {
+                break;
+            };
+            let starts = begins.next(n, cells_of, room);
+            // (The mark may be on the second row of a line that is so narrow.)
+            if has_mark(cells_of) && !(begins.slim && starts >= begins.left) {
                 break;
             }
+            // (A row of nothing but the space it was broken at, and maybe the
+            // rest of the size beside it.)
+            let mut rest = reading.size.clone();
+            let empty = match (starts, rest.at) {
+                (None, _) => true,
+                (Some(at), Some(size)) if at > 0 && at + 1 >= size && !rest.over => {
+                    rest.take(cells_of, at - 1) == Some(at - 1)
+                }
+                _ => false,
+            };
+            if empty {
+                let after = cells.get(n + 1).and_then(|line| room.cells(line));
+                let after = after.and_then(|cells| begins.next(n + 1, cells, room));
+                let goes_on = after.is_some_and(|after| match from {
+                    Some(from) => after == from,
+                    None => known.contains(&after),
+                });
+                let so_far = reading.parts.len();
+                if !goes_on || reading.blanks.last() == Some(&so_far) {
+                    break;
+                }
+                reading.size = rest;
+                reading.blanks.push(so_far);
+                continue;
+            }
+            let Some(starts) = starts else { break };
             // From the cell the others do, or one further in, where the row
             // was broken at a space and has kept it.
             let at = match from {
                 Some(at) if starts == at || starts == at + 1 => at,
                 Some(_) => break,
-                None => match begins.left {
-                    Some(left) if starts == left + 1 => left,
-                    _ if starts == begins.mark + 1 => begins.mark,
-                    _ if starts == begins.base + 1 => begins.base,
-                    _ => starts,
-                },
+                None => {
+                    let Some(&at) = known.iter().find(|at| starts == **at || starts == **at + 1)
+                    else {
+                        break;
+                    };
+                    at
+                }
             };
-            let had = size.at;
-            let was_whole = size.is_whole();
-            let Some(stop) = size.take(cells, at, room.to.min(cells.len())) else {
-                break;
-            };
-            // (A size of its own, below one that was whole: another line.)
-            if was_whole && end(cells, at) > stop {
-                break;
+            let sized = reading.size.at.is_some();
+            if sized && !column {
+                // (Beside a column after all; or at the end of a text that
+                // goes on, and then it was no size.)
+                match begins.left == Some(at) {
+                    true => column = true,
+                    false => reading.put_back(cells),
+                }
             }
-            let path = text(&cells[at..stop]);
+            let whole = reading.size.over;
+            let mut to = reading.size.take(cells_of, at);
+            let line_end = end(cells_of, at);
+            if whole && to.is_none_or(|to| line_end > to) {
+                // (A second size: the first was part of the name.)
+                reading.put_back(cells);
+                to = reading.size.take(cells_of, at);
+            }
+            if !sized && to.is_some_and(|to| to <= starts) {
+                // (Nothing but a size, before there is a picture's name: it is
+                // part of that.)
+                (reading.size, to) = (Size::default(), Some(line_end));
+            }
+            let path = to.map(|to| text(&cells_of[at..to]));
             // (With nothing of the path on it, or with more on it than that.)
-            if path.trim().is_empty() || path.trim().contains("  ") {
+            let Some((to, path)) = (to.zip(path))
+                .filter(|(_, path)| !path.trim().is_empty() && !path.trim().contains("  "))
+            else {
                 break;
-            }
-            if begins.left.is_none() && parts.is_empty() && !begins_path(path.trim()) {
+            };
+            if begins.left.is_none() && reading.parts.is_empty() && !begins_path(path.trim()) {
                 break;
             }
             from = Some(at);
-            parts.push((n + 1, at, stop, path));
-            let so_far: String = parts.iter().map(|part| part.3.as_str()).collect();
-            if is_done(&so_far, Some(&says(n + 1))) {
-                // A size a space after the path is at its end; anywhere
-                // else it is in a column of its own.
-                size.beside |= size
-                    .at
-                    .is_some_and(|size| had.is_none() && size != stop + 1);
-                done = true;
+            reading.parts.push(Part {
+                line: n,
+                from: at,
+                to,
+                text: path,
+                end: line_end,
+            });
+            done = is_done(&reading.so_far(), Some(&says(n + 1)));
+            // A size a space after the path is at its end; anywhere else it
+            // is in a column of its own, and so is the path.
+            let open = reading.size.at.filter(|_| !sized);
+            if open.is_some_and(|open| open != to + 1) {
+                if begins.left != Some(at) {
+                    return None;
+                }
+                column = true;
+            }
+            if done {
                 break;
             }
-            size.beside |= size.at.is_some();
         }
-        // With no size anywhere it is not such a line, unless it goes on
-        // from the very cell it began in.
-        if done && size.at.is_none() {
-            let said = says(parts.last().map_or(0, |part| part.0));
+        let last = reading.parts.last().map_or(0, |part| part.line);
+        // The size may be on a row of its own, under a path that is done.
+        if done && reading.size.at.is_none() {
+            let mut said = says(last + 1);
+            if said.is_empty() {
+                // (Under the row of the space between them, where the size
+                // fills its own as the path does.)
+                let wide = reading.parts.iter().map(|part| part.end).max();
+                let under = cells.get(last + 2).and_then(|line| room.cells(line));
+                let full = under.is_some_and(|under| {
+                    let starts = next(under, room.from);
+                    starts.is_some() && starts == from && Some(end(under, 0)) == wide
+                });
+                if full {
+                    said = says(last + 2);
+                }
+            }
             if size_so_far(&said) {
-                size.said = said;
+                reading.size.said = said;
             }
         }
-        let aligned = begins.left.is_some_and(|left| {
-            parts.len() > 1
-                && parts
-                    .iter()
-                    .all(|part| part.1 == left && !part.3.contains(' '))
-        });
-        if size.said.is_empty() && !aligned && !slim {
-            return None;
+        // With no size anywhere it is not such a line, unless it goes on from
+        // the very cell it began in.
+        let left = begins.left;
+        let aligned = reading.parts.len() > 1
+            && (reading.parts.iter())
+                .all(|part| Some(part.from) == left && !part.text.contains(' '));
+        let sized = !reading.size.said.is_empty();
+        column |= aligned;
+        if done && sized && (column || reading.is_one_text(cells)) {
+            return Some((reading, true, 0));
         }
-        done &= !size.said.is_empty();
-        // (Nothing goes on from it: read as it stands, unless it was cut.)
-        if !done && parts.len() < 2 && !size.beside && !slim {
-            return None;
+        if !column {
+            reading.parts.truncate(1);
+            return alone.then_some((reading, false, 1));
         }
-        Some(Self::of(first, parts, &size, done))
+        // Not all of it is to be seen, or not as it was: whatever goes on
+        // from there is still its own.
+        let at = from.or(left)?;
+        let goes_on = |(n, line): &(usize, &&[char])| {
+            let cells = room
+                .cells(line)
+                .filter(|cells| begins.slim || !has_mark(cells));
+            let starts = cells.and_then(|cells| begins.next(*n, cells, room));
+            starts == Some(at) || starts == Some(at + 1)
+        };
+        let more = cells.iter().enumerate().skip(last + 1);
+        let more = more.take_while(goes_on).count();
+        Some((reading, false, last + 1 + more))
     }
 
-    fn of(
-        first: usize,
-        parts: Vec<(usize, usize, usize, String)>,
-        size: &Size,
-        done: bool,
-    ) -> Self {
-        let rows = parts.last().map_or(0, |part| part.0) + 1;
-        let spans = (parts.iter())
-            .map(|(row, from, to, _)| Span {
-                row: (first + row) as u16,
-                start: *from as u16,
-                end: *to as u16,
-            })
-            .collect();
-        let texts: Vec<String> = parts.into_iter().map(|part| part.3).collect();
-        let said = size.said.trim_matches(['(', ')']);
-        Self {
-            first,
-            rows,
-            path: done
-                .then(|| gaps::joined(&texts, size.beside, said))
-                .filter(|path| super::may_be_path(&gaps::plain(path))),
-            spans,
+    /// What is at the very top of what is kept, if it may be the rest of a
+    /// broken line whose beginning is gone: rows that all begin at one cell
+    /// and come to a picture's name, with a size or a good way in, as they
+    /// are in a column. (`left`: where they do, if the first of them has the
+    /// mark.)
+    fn cut(cells: &[&[char]], room: Room, left: Option<usize>) -> Option<Self> {
+        let first = room.cells(cells[0])?;
+        let begins = next(first, room.from)?;
+        // (The end of the mark may be before them, in its own column.)
+        let word = text(first[begins..].split(|c| *c == ' ').next()?);
+        let rest_of_mark = word.ends_with(']') && MARK.ends_with(&word.to_ascii_lowercase());
+        // (A marked line that is whole is what it says, if it has its size
+        // where it belongs.)
+        let is_marked = left.is_some();
+        let left = match left {
+            Some(left) => left,
+            None if rest_of_mark => next(first, begins + word.len())?,
+            None if POINTERS.contains(first[begins]) && word.chars().count() == 1 => return None,
+            None => begins,
+        };
+        let set_in = left - room.from;
+        let mut path = String::new();
+        let (mut sized, mut apart) = (false, false);
+        let mut rows: Vec<(usize, usize)> = Vec::new();
+        for (n, line) in cells.iter().enumerate() {
+            let line = room
+                .cells(line)
+                .filter(|cells| n == 0 || !has_mark(cells))?;
+            let Some(starts) = next(line, if n == 0 { left } else { room.from }) else {
+                // (See `read`.)
+                let after = cells.get(n + 1).and_then(|line| room.cells(line));
+                match after.and_then(|after| next(after, room.from)) {
+                    Some(at) if at == left && n > 0 => continue,
+                    _ => return None,
+                }
+            };
+            if starts != left && starts != left + 1 {
+                return None;
+            }
+            let row = text(&line[left..]);
+            let row = row.trim_end();
+            // (Without what there is of a size at its end: the beginning of
+            // one, or the rest.)
+            let whole = row.rfind('(').map(|at| &row[at..]);
+            let rest = row.rfind(' ').map(|at| row[at..].trim());
+            let is_rest = |tail: &&str| tail.ends_with(')') && !tail.contains(['/', '(']);
+            let tail = (whole.filter(|tail| size_so_far(tail))).or(rest.filter(is_rest));
+            sized |= tail.is_some();
+            let before = &row[..row.len() - tail.map_or(0, str::len)];
+            // (Further from a path that is whole than it would be put.)
+            apart |= tail.is_some_and(|tail| !tail.starts_with('(')) || before.ends_with("  ");
+            if is_marked && !apart {
+                return None;
+            }
+            path.push_str(before.trim_end());
+            // (Where it ends, and how long its first word is.)
+            let word = before.trim_start().split(' ').next().unwrap_or_default();
+            let wide = |text: &str| crate::session::text_cells(text);
+            // (With the size, where that is no more than a space away.)
+            let all = match before.trim_end().len() + 1 == before.len() {
+                true => row,
+                false => before.trim_end(),
+            };
+            rows.push((starts + wide(all), wide(word)));
+            let after = cells.get(n + 1).and_then(|line| room.cells(line));
+            let after = after.filter(|after| next(after, room.from) == Some(left));
+            if is_done(&path, after.map(text).as_deref().map(str::trim)) {
+                let below = cells.get(n + 1).and_then(|line| room.cells(line));
+                let below = below.map(text).unwrap_or_default();
+                sized |= size_so_far(below.trim());
+                let wide = rows.iter().map(|row| row.0).max().unwrap_or(0);
+                let one = rows.windows(2).all(|two| two[0].0 + two[1].1 + 1 > wide);
+                return (one && (sized || set_in >= 5)).then_some(Self {
+                    lines: n + 1,
+                    path: None,
+                    spans: Vec::new(),
+                });
+            }
         }
+        None
     }
 
     /// The broken line a row is part of, if it is of one. (From above: a
     /// row may have the mark on it, and the line have begun before it.)
     pub(super) fn around(row: usize, read: &mut impl FnMut(usize) -> Option<Row>) -> Option<Self> {
-        let mut at = row.saturating_sub(ROWS - 1);
-        while at <= row {
-            at += match Self::at(at, read) {
-                Some(broken) if row < at + broken.rows => return Some(broken),
-                Some(broken) => broken.rows,
+        let mut lines = Lines::about(row, read);
+        let mut at = 0;
+        while lines.get(at, read).is_some_and(|line| line.rows.0 <= row) {
+            at += match Self::at(at, &mut lines, read) {
+                Some(broken) => {
+                    let last = lines.get(at + broken.lines - 1, read);
+                    if last.is_none_or(|last| row <= last.rows.1) {
+                        return Some(broken);
+                    }
+                    broken.lines
+                }
                 None => 1,
             };
         }

@@ -4306,6 +4306,23 @@ mod tests {
         };
         assert_eq!((cell(col), cell(col + 5)), (REMOTE, GOLD));
 
+        // The one the field has is marked, however that is written.
+        for (typed, marked) in [
+            ("~/srv/site", true),
+            ("~/SRV//Site/", true),
+            ("~/srv/site2", false),
+        ] {
+            let mut l = launcher().with_favorites(favorites());
+            l.select_machine(1);
+            l.dir = typed.to_owned();
+            l.pristine = false;
+            let (col, row) = find(&mut l, "mini ~/srv/site");
+            let frame = l.frame();
+            let cells = &frame.changed[usize::from(row)].1;
+            let cell = cells.iter().find(|c| c.x == col + 5).unwrap().fg;
+            assert_eq!(cell == GOLD_CHOSEN, marked, "{typed}");
+        }
+
         // From the field, down reaches the list of conversations, and past
         // that the favorites before the recent ones.
         l.key(&press(Key::ArrowDown));

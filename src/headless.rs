@@ -161,7 +161,7 @@ fn hook_payload(name: &str, detail: Option<&str>) -> String {
 }
 
 /// Something to draw a window into, in place of a window.
-fn offscreen_target(gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::TextureView) {
+pub fn offscreen_target(gpu: &Gpu, size: (u32, u32)) -> (wgpu::Texture, wgpu::TextureView) {
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("headless target"),
         size: wgpu::Extent3d {

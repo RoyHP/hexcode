@@ -278,7 +278,7 @@ impl Workspace {
     /// known by where it is as well as by its name, so that a session
     /// opened before its machine was renamed still belongs to it (as the
     /// stack has it: `Machine::listed_at`).
-    fn favorite_of(&self, project: &ProjectKey) -> Option<Favorite> {
+    pub(super) fn favorite_of(&self, project: &ProjectKey) -> Option<Favorite> {
         let machines = &self.options.config.machines;
         let machine = match &project.machine {
             None => None,
@@ -296,9 +296,7 @@ impl Workspace {
         if self.heading_inset() == 0.0 {
             return None;
         }
-        // (Worked out once: it is asked for every frame, for every heading.)
-        let project = heading.project()?;
-        let favorite = self.favorite_of(project)?;
+        let chosen = self.is_starred(heading.project()?)?;
         let side = self.layout.heading_h;
         let y = if settled {
             heading.y.target().y
@@ -308,8 +306,6 @@ impl Workspace {
         let center = Vec2::new(self.layout.preview_left + side / 2.0, y).round();
         let pointed = self.hover == Hover::HeadingStar(index);
         let [r, g, b] = STAR_GOLD.map(|c| f32::from(c) / 255.0);
-        let machine = project.machine.as_ref();
-        let chosen = !self.favorites_like(machine, &favorite).is_empty();
         let (icon, fill) = match (chosen, pointed) {
             (true, true) => (Icon::StarFilled, [1.0, 0.88, 0.45, 1.0]),
             (true, false) => (Icon::StarFilled, [r, g, b, 1.0]),

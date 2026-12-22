@@ -259,6 +259,52 @@ fn picture() -> Vec<u8> {
 }
 
 #[test]
+fn an_agent_is_asked_for_a_path_that_was_cut_off_if_it_said_it_can_find_it() {
+    use crate::{
+        pictures::{Refusal, gaps},
+        remote::fetch::{Ask, News, Reply},
+    };
+    let Some(mut w) = workspace() else { return };
+    let rows = ["shots/tag-under".to_owned(), "the-window.png".to_owned()];
+    let path = gaps::joined(&rows, true, "(3KB)");
+    for (name, can, asked) in [
+        ("joins", r#"{"pictures":true,"joins":true}"#, true),
+        ("whole", r#"{"pictures":true}"#, false),
+    ] {
+        let far = Far::new(name);
+        far.set("can", can);
+        let id = w.session_on(&far, true);
+        let (tell, told) = mpsc::channel();
+        w.slot(id).unwrap().session.fetch_picture(Ask {
+            path: path.clone(),
+            bases: vec!["~/work".to_owned()],
+            unless: None,
+            preview: 0,
+            stop: Default::default(),
+            reply: Reply::new(move |news| tell.send(news).unwrap()),
+        });
+        let mut said = String::new();
+        let mut refused = None;
+        w.until("asked, or refused", |_| {
+            said = fs::read_to_string(far.dir.join("asked")).unwrap_or_default();
+            refused = told.try_recv().ok();
+            !said.is_empty() || refused.is_some()
+        });
+        if asked {
+            // (Marks and all: they are how the agent knows where to look.)
+            let said: serde_json::Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(said["path"], path);
+        } else {
+            assert_eq!(
+                (said, refused),
+                (String::new(), Some(News::Not(Refusal::OldAgent)))
+            );
+        }
+        w.remove(id);
+    }
+}
+
+#[test]
 fn a_path_is_parted_from_what_was_typed_and_never_by_a_key() {
     let Some(mut w) = workspace() else { return };
     let far = Far::new("parted");

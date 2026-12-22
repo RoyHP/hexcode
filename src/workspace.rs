@@ -223,6 +223,12 @@ pub struct Workspace {
     /// How the folders of projects are written, where one is written in
     /// several ways (see `spelling`).
     spellings: spelling::Spellings,
+    /// Which projects are favourites, as it was last worked out.
+    stars: std::cell::RefCell<spelling::Stars>,
+    /// The sessions in the order they were saved in by the last run, for as
+    /// long as some of them are under one heading that may be two folders'
+    /// (see `spelling`).
+    saved_order: Vec<SessionId>,
     /// How far a stack too tall to be seen whole has been scrolled, and
     /// what shows and tells of that.
     scroll: StackScroll,
@@ -498,6 +504,8 @@ impl Workspace {
             placed: Vec::new(),
             listed: Vec::new(),
             spellings: spelling::Spellings::default(),
+            stars: Default::default(),
+            saved_order: Vec::new(),
             scroll,
             viewport,
             scale,

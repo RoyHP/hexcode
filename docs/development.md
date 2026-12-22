@@ -732,22 +732,50 @@ Claude Code sets the line out in columns (the mark, the path, the size, or
 two of them as one text), and in a narrow window each goes on below itself.
 `src/pictures/broken.rs` reads the rows back: the path goes on in every row
 from the same cell, with what there is of the size taken off its end, until
-it has a picture's name. The rows under an unfinished marked row are part of
-it and of nothing else: when no path comes of them there is no link, and
-never one to the end of a path. Neighbouring columns can overlap by a cell,
-so that the last letter of a row is under the size, and a space at which a
-row was broken is gone in any case; the screen does not show either. Such a
-path therefore has a mark at each place where the rows meet
-(`src/pictures/gaps.rs`), and is a file's only once that has been found:
-`gaps::find` goes through the folders for names that are the same but for a
-letter or a space there, no more than so many of them, and takes the only
-one there is, or the only one as large as the size says. In a session on this
-Mac that is done in a thread when the pointer comes to the path, and there is
-a link when there is a file (`Session::sought`). On another machine the path
-is sent marks and all, and the agent looks when the picture is asked for. An
-agent that does not say `joins` is not asked for such a path. `src/pictures/laid_out.rs` lays such lines out in all the ways
-Ink has, in windows of every width, and holds the reader to giving the
-picture's own path or none.
+it has a picture's name. A window made narrower since wraps those rows, so
+they are first put together as they were written (`src/pictures/lines.rs`),
+and the cells of what is found are mapped back to where they are now.
+
+What is written at a cell is then one of four things (`pictures::Written`): a
+path in such a line, a run of text named as a picture, *part* of a broken line
+of which no path comes there, or nothing of a picture. Only of the second and
+the last is it asked whether it is some other file's path (`Session::look_at`).
+So the rows under an unfinished marked row are part of it and of nothing else,
+and there is never a link to the end of a broken path, not even to a file that
+is called so: not when no path comes of the rows, not when there is no such
+picture, and not before that is known. The one thing that cannot always be
+told is the first row the terminal has kept, as the rest of a line whose
+beginning is gone. It is taken for that if it ends in a picture's name with
+something of a size after it, or is set in like a column
+(`Broken::cut`); a bare name at the very edge is read as what it says.
+
+Neighbouring columns can overlap by a cell, so that the last letter of a row is
+under the size, and a space at which a row was broken is gone in any case; the
+screen does not show either. Such a path therefore has a mark at each place
+where the rows meet (`src/pictures/gaps.rs`), and is a file's only once that
+has been found: `gaps::find` goes through the folders for names that are the
+same but for a letter or a space there, no more than so many of them and for
+two seconds at the most, and takes the only one there is, or the only one as
+large as the size says. One that takes a letter nobody saw has to be as large
+as that, as far as the size can be read. (One with nothing missing need not
+be: a picture is often written again after its line was.)
+
+In a session on this Mac the looking is `src/pictures/sought.rs`'s: in a
+thread, once the pointer has rested on the path for as long as a preview waits
+(it lists folders, and macOS may ask the user about some), or at a press, which
+waits for it for up to 40 ms. Nothing is looked for because it is on the
+screen. A session has one search at a time; when the pointer has gone on it is
+told to stop, and the path the pointer is on then is the next. The app has four
+at the most, so that a disk that does not answer costs no more than those. On
+another machine the path is sent marks and all, and the agent looks when the
+picture is asked for. An agent that does not say `joins` is not asked for such
+a path.
+
+`src/pictures/laid_out.rs` lays such lines out in all the ways Ink has, in
+windows of every width, with files called nearly as the pictures are and as
+every row of their paths, and holds the reader to the picture's own file or
+none. `src/session/picture_lines.rs` puts them through a session, with a
+terminal, files on the disk, and a window made narrower, wider and shorter.
 
 Return in the viewer hands the file to what opens any clicked file
 (`links::open_command`: Preview, by name). For a fetched picture that is
@@ -1884,7 +1912,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/modes.rs` | What a program asked of its terminal once and for all, followed in the output the agent lets go of, for an app that joins late |
 | `src/agent/single.rs` | One daemon to a session: the locks round its start and for its life, and a socket that is seen only once it answers |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
-| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`broken.rs`) and finding its file (`gaps.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`lines.rs`, `broken.rs`), finding its file (`gaps.rs`) and when (`sought.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`, with the group of processes it is run in, `group.rs`, and the settings it is given, `settings.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`; `read/lfs.rs` for files kept with git-lfs), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |

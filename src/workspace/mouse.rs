@@ -490,7 +490,11 @@ impl Workspace {
         let arriving = self
             .focused_at
             .is_some_and(|at| now.duration_since(at) < FOCUS_GUARD);
-        let link = self.link_under_pointer(true).filter(|_| !arriving);
+        self.link_under_pointer(true);
+        if let Some(slot) = self.active_slot_mut() {
+            slot.session.seek_at_press();
+        }
+        let link = self.pointer_link().cloned().filter(|_| !arriving);
         let shift = self.mods.contains(Mods::SHIFT);
         let slop = links::CLICK_SLOP * self.scale;
         let press = self

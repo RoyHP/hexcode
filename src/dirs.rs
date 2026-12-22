@@ -112,7 +112,15 @@ pub fn tells_capitals_apart(path: &Path) -> Option<bool> {
 /// letter has: as a Mac's does not.
 pub fn folded(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
-    for c in text.nfc().flat_map(char::to_lowercase) {
+    // (A letter by way of its capital, as the disk has it: `ß` is `SS`, and
+    // both forms of a small sigma are one. But a dotless `ı` is no `i`.)
+    let fold = |c: char| {
+        let same = (c == 'ı').then_some(c);
+        let other = (c != 'ı').then(|| c.to_lowercase().flat_map(char::to_uppercase));
+        let other = other.into_iter().flatten().flat_map(char::to_lowercase);
+        same.into_iter().chain(other)
+    };
+    for c in text.nfd().flat_map(fold).nfc() {
         if !(c == '/' && plain.ends_with('/')) {
             plain.push(c);
         }
@@ -387,10 +395,41 @@ mod tests {
             ("~/WORK/Billing-API", "~/work/billing-api"),
             ("~/work//api/", "~/work/api"),
             ("~/work/Caf\u{e9}", "~/work/cafe\u{301}"),
+            ("~/work/Stra\u{df}e", "~/work/STRASSE"),
+            ("~/work/\u{1e9e}", "~/work/ss"),
+            (
+                "~/\u{39f}\u{394}\u{39f}\u{3a3}",
+                "~/\u{3bf}\u{3b4}\u{3bf}\u{3c2}",
+            ),
+            ("~/work/\u{fb01}les", "~/work/FILES"),
+            ("~/work/\u{b5}", "~/work/\u{3bc}"),
         ] {
             assert!(same_but_for_capitals(one, other), "{one} {other}");
         }
         assert!(!same_but_for_capitals("~/work/api", "~/work/api2"));
+        assert!(!same_but_for_capitals("~/work/\u{131}", "~/work/i"));
+        // As this Mac's own disk has it, where that takes capitals for small
+        // letters.
+        let dir = std::env::temp_dir().join(format!("hexcode-fold-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        if tells_capitals_apart(&dir) == Some(false) {
+            for name in [
+                "\u{df}", "\u{3a3}", "\u{fb03}", "\u{b5}", "\u{131}", "\u{130}", "\u{17f}",
+                "\u{e9}",
+            ] {
+                fs::write(dir.join(name), b"").unwrap();
+                for other in [
+                    "SS", "\u{1e9e}", "\u{3c2}", "\u{3c3}", "FFI", "\u{3bc}", "i", "I", "s",
+                    "e\u{301}",
+                ] {
+                    let one = dir.join(other).exists();
+                    assert_eq!(same_but_for_capitals(name, other), one, "{name} {other}");
+                }
+                fs::remove_file(dir.join(name)).unwrap();
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
         assert_eq!((folded("/"), folded("~")), ("/".into(), "~".into()));
     }
 }

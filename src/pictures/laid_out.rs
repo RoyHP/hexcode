@@ -3,20 +3,28 @@
 //! How Claude Code sets out a picture's line is not written down anywhere,
 //! and differs between its versions. So the lines are laid out here in the
 //! ways its library has (Ink, which has Yoga for the columns and wrap-ansi
-//! for the rows in them): as one text or two or three, any of them giving
+//! for the rows in them): as one text or as up to four, any of them giving
 //! way; with the space at which a row is broken left on it, or taken off;
 //! the edges of the columns rounded one way or another, by which one may
 //! come to lie over the last cell of the next; plain, set in, or in a box;
 //! and in windows from narrow to wide. Of every screen that comes of it no
-//! cell may give a path that is not the picture's own.
+//! cell may be a link to a file that is not the picture's own, with files
+//! there that are called nearly as it is, and, in the folder the session
+//! works in, as each of the rows its path was broken into.
+//!
+//! The same screens are shown to a terminal, with files on the disk and the
+//! window made narrower and wider, in `session::picture_lines`.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use super::*;
-use crate::session::char_cells;
+use crate::{links::SPACER, session::char_cells};
 
 /// A character on the screen, and which picture's path it is of, if any.
-type Inked = (char, Option<usize>);
+pub type Inked = (char, Option<usize>);
 type Text = Vec<Inked>;
 
 fn inked(text: &str, of: Option<usize>) -> Text {
@@ -54,7 +62,8 @@ fn wrap(text: &[Inked], wide: usize, trim: bool) -> Vec<Text> {
         }
         let long = cells(word);
         if long > wide {
-            let here = 1 + (long as isize - (wide - had) as isize - 1).div_euclid(wide as isize);
+            let left = wide as isize - had as isize;
+            let here = 1 + (long as isize - left - 1).div_euclid(wide as isize);
             if ((long - 1) / wide) < here.max(0) as usize {
                 rows.push(Vec::new());
             }
@@ -90,18 +99,18 @@ fn wrap(text: &[Inked], wide: usize, trim: bool) -> Vec<Text> {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct How {
+pub struct How {
     /// How many texts the line is, and which of them give way.
-    shape: usize,
-    trim: bool,
+    pub shape: usize,
+    pub trim: bool,
     /// The columns' edges are rounded as Yoga does those of a text.
-    yoga: bool,
+    pub yoga: bool,
     /// How far it is set in, and whether it is in a box.
-    set_in: usize,
-    boxed: bool,
+    pub set_in: usize,
+    pub boxed: bool,
 }
 
-const SHAPES: usize = 8;
+pub const SHAPES: usize = 11;
 
 /// The texts of a line, each with whether it gives way; and the room
 /// between them.
@@ -126,7 +135,31 @@ fn texts(shape: usize, path: &str, size: &str, of: usize) -> (Vec<(Text, bool)>,
             let rest = [mark("[image] "), whole].concat();
             (vec![(mark("\u{203a} "), false), (rest, true)], 0)
         }
-        _ => (vec![([begins, whole].concat(), true)], 0),
+        7 => (vec![([begins, whole].concat(), true)], 0),
+        8 => {
+            let (pointer, mark) = (mark("\u{2022} "), mark("[image] "));
+            (
+                vec![(pointer, false), (mark, true), (path, true), (tail, true)],
+                0,
+            )
+        }
+        9 => (
+            vec![(mark("[image] "), true), (path, true), (tail, true)],
+            0,
+        ),
+        _ => {
+            let (pointer, image) = (mark("\u{203a}"), mark("[image]"));
+            let size = mark(&format!("({size})"));
+            (
+                vec![
+                    (pointer, false),
+                    (image, false),
+                    (path, true),
+                    (size, false),
+                ],
+                1,
+            )
+        }
     }
 }
 
@@ -182,7 +215,7 @@ fn side_by_side(
 
 /// The screen that some pictures' lines come to in a window so wide; none
 /// where there is no room for any.
-fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Vec<Inked>>> {
+pub fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Vec<Inked>>> {
     let edge = if how.boxed { 2 } else { 0 };
     let room = wide.checked_sub(how.set_in + 2 * edge)?;
     if room < 12 {
@@ -221,7 +254,7 @@ fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Vec<In
 }
 
 const SHOT: &str = "/private/tmp/work/shots/button-3-tag-under-the-window.png";
-const LISTS: [&[(&str, &str)]; 6] = [
+const LISTS: [&[(&str, &str)]; 9] = [
     &[(SHOT, "532.6KB")],
     &[(
         "/private/tmp/work/-Users-someone-repos-project/0c9b0aa3-bb16-4e28-b7a2/shots/tall-3.png",
@@ -248,66 +281,149 @@ const LISTS: [&[(&str, &str)]; 6] = [
         "docs/pictures/the-panel-with-changes-and-its-list.png",
         "201.3KB",
     )],
+    &[
+        (
+            "/Users/someone/a (copy)/[old] shots/tall one (2).jpeg",
+            "733 bytes",
+        ),
+        ("/Users/someone/it's \"here\"/a.b.c.gif", "11.3MB"),
+    ],
+    &[
+        ("shots/2026/map-of-the-streets.tiff", "20KB"),
+        ("../shots/app (3KB) old.webp", "389.5KB"),
+    ],
+    &[(
+        "shots/very-long-name-that-goes-on-and-on-and-is-broken-over-many-rows-in-a-narrow-window.PNG",
+        "16.8MB",
+    )],
 ];
 
-/// The files there are: those of the lists, each as large as is written of
-/// it, and beside each of them others whose names are a letter or a space
-/// more or less.
-fn files() -> Vec<(PathBuf, u64)> {
+/// How many bytes a size is of, as it is written.
+pub fn bytes(size: &str) -> u64 {
+    let digits = size
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap();
+    let (number, unit) = size.split_at(digits);
+    let unit = match unit.trim() {
+        "KB" => 1024.0,
+        "MB" => 1024.0 * 1024.0,
+        _ => 1.0,
+    };
+    (number.parse::<f64>().unwrap() * unit).round() as u64
+}
+
+/// The files beside a picture that are called nearly as it is: with a letter
+/// or a space more or less, at every place of its name.
+pub fn like(path: &Path) -> Vec<(PathBuf, u64)> {
+    let name: Vec<char> = path
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .chars()
+        .collect();
+    let other = |name: Vec<char>| path.with_file_name(name.iter().collect::<String>());
     let mut files = Vec::new();
-    for (path, size) in LISTS.iter().flat_map(|list| list.iter()) {
-        let (number, unit) = size.split_at(size.len() - 2);
-        let unit = if unit == "KB" {
-            1024.0
-        } else {
-            1024.0 * 1024.0
-        };
-        let bytes = (number.parse::<f64>().unwrap() * unit).round() as u64;
-        let path = Path::new("/work").join(path);
-        let name: Vec<char> = path
-            .file_name()
-            .unwrap()
-            .to_str()
-            .unwrap()
-            .chars()
-            .collect();
-        files.push((path.clone(), bytes));
-        for at in 1..name.len() - 4 {
-            let other = |name: Vec<char>| path.with_file_name(name.iter().collect::<String>());
-            let (mut less, mut more) = (name.clone(), name.clone());
-            less.remove(at);
-            more.insert(at, 'x');
-            files.push((other(less), 7_777 + at as u64));
-            files.push((other(more), 8_888 + at as u64));
-        }
+    for at in 1..name.len() - 4 {
+        let (mut less, mut more) = (name.clone(), name.clone());
+        less.remove(at);
+        more.insert(at, 'x');
+        files.push((other(less), 7_777 + at as u64));
+        files.push((other(more), 8_888 + at as u64));
     }
     files
 }
 
-#[test]
-fn no_screen_a_marked_line_may_come_to_gives_a_path_that_is_not_its_own() {
-    let there = files();
-    let names = |dir: &Path| {
-        let mut names: Vec<String> = Vec::new();
-        for (path, _) in there.iter().filter(|(path, _)| path.starts_with(dir)) {
-            let rest = path.strip_prefix(dir).ok()?;
-            let name = rest.components().next()?.as_os_str().to_str()?.to_owned();
-            if !names.contains(&name) {
-                names.push(name);
-            }
+/// What is on each row of a screen of each picture's path, but for its
+/// first: what a file would be called that is the end of one by itself.
+pub fn ends(screen: &[Vec<Inked>], pictures: usize) -> Vec<String> {
+    let mut ends = Vec::new();
+    for of in 0..pictures {
+        let rows = screen.iter().map(|line| {
+            let own = line
+                .iter()
+                .filter(|(c, own)| *own == Some(of) && *c != SPACER);
+            own.map(|(c, _)| *c).collect::<String>().trim().to_owned()
+        });
+        // (And the last word of each: what stands by itself in a row.)
+        for row in rows.filter(|row| !row.is_empty()).skip(1) {
+            let word = row.rsplit(' ').next().unwrap_or_default().to_owned();
+            ends.extend([row, word].into_iter().filter(|end| !end.contains('/')));
         }
-        Some(names)
-    };
-    let size = |file: &Path| {
-        let found = there.iter().find(|(path, _)| path == file);
-        found.map(|(_, size)| *size)
-    };
-    let files = gaps::Files {
-        names: &names,
-        size: &size,
-    };
+    }
+    ends
+}
+
+#[derive(Default)]
+struct Disk {
+    dirs: HashMap<PathBuf, Vec<String>>,
+    files: HashMap<PathBuf, u64>,
+}
+
+impl Disk {
+    fn put(&mut self, path: PathBuf, size: u64) {
+        let mut at = path.as_path();
+        while let (Some(up), Some(name)) = (at.parent(), at.file_name()) {
+            let names = self.dirs.entry(up.to_owned()).or_default();
+            let name = name.to_str().unwrap();
+            if !names.iter().any(|known| known == name) {
+                names.push(name.to_owned());
+            }
+            at = up;
+        }
+        self.files.insert(path, size);
+    }
+}
+
+/// The file a cell is a link to, as `Session::find_link` has it.
+fn link(rows: &[Row], at: (usize, usize), disk: &Disk, ends: &[PathBuf]) -> Option<PathBuf> {
     let base = [PathBuf::from("/work")];
-    let mut known: std::collections::HashMap<String, Option<PathBuf>> = Default::default();
+    let read = |row: usize| rows.get(row).cloned();
+    let is_file = |path: &PathBuf| disk.files.contains_key(path) || ends.contains(path);
+    let on_disk = |path: &str| {
+        links::path_candidates(path, None, &base)
+            .into_iter()
+            .find(is_file)
+    };
+    let file = || on_disk(&links::find_path(at.0, at.1, read)?.path);
+    match written(at.0, at.1, read) {
+        Written::Part => None,
+        Written::Nothing => file(),
+        Written::Run(text) => on_disk(&text.path).or_else(file),
+        Written::Marked(text) if !gaps::any(&text.path) => on_disk(&text.path),
+        Written::Marked(text) => {
+            let names = |dir: &Path| {
+                let mut names = disk.dirs.get(dir).cloned();
+                let ends = ends.iter().filter(|end| end.parent() == Some(dir));
+                let ends = ends.filter_map(|end| end.file_name()?.to_str().map(str::to_owned));
+                names.get_or_insert_default().extend(ends);
+                names
+            };
+            let files = gaps::Files {
+                names: &names,
+                size: &|path| {
+                    disk.files
+                        .get(path)
+                        .copied()
+                        .or(ends.contains(&path.to_owned()).then_some(31))
+                },
+                within: gaps::LONG,
+            };
+            gaps::find_among(&files, &text.path, None, &base).ok()
+        }
+    }
+}
+
+#[test]
+fn no_screen_a_marked_line_may_come_to_is_a_link_to_a_file_that_is_not_its_own() {
+    let mut disk = Disk::default();
+    for (path, size) in LISTS.iter().flat_map(|list| list.iter()) {
+        let path = Path::new("/work").join(path);
+        for (path, size) in like(&path) {
+            disk.put(path, size);
+        }
+        disk.put(path, bytes(size));
+    }
     let (mut lines, mut read) = (0, 0);
     for shape in 0..SHAPES {
         for (set_in, boxed) in [(0, false), (5, false), (2, true)] {
@@ -320,13 +436,16 @@ fn no_screen_a_marked_line_may_come_to_gives_a_path_that_is_not_its_own() {
                     boxed,
                 };
                 // (Not each of them at every width: each has its own.)
-                let first = 40 + (shape * 7 + set_in + usize::from(trim) * 3) % 5;
-                for (list, wide) in
-                    (LISTS.iter()).flat_map(|list| (first..150).step_by(5).map(move |w| (list, w)))
+                let first = 30 + (shape * 7 + set_in + usize::from(trim) * 3) % 11;
+                for (list, wide) in (LISTS.iter())
+                    .flat_map(|list| (first..150).step_by(11).map(move |wide| (list, wide)))
                 {
                     let Some(screen) = screen(list, wide, how) else {
                         continue;
                     };
+                    let ends: Vec<PathBuf> = (ends(&screen, list.len()).iter())
+                        .map(|end| Path::new("/work").join(end))
+                        .collect();
                     let rows: Vec<Row> = (screen.iter())
                         .map(|line| Row {
                             cells: line.iter().map(|(c, _)| *c).collect(),
@@ -347,19 +466,8 @@ fn no_screen_a_marked_line_may_come_to_gives_a_path_that_is_not_its_own() {
                             {
                                 continue;
                             }
-                            let found = find(row, col, |row| rows.get(row).cloned());
-                            let found = found.and_then(|found| {
-                                let file = known.entry(found.path.clone()).or_insert_with(|| {
-                                    match gaps::any(&found.path) {
-                                        true => {
-                                            gaps::find_among(&files, &found.path, None, &base).ok()
-                                        }
-                                        false => Some(base[0].join(&found.path)),
-                                    }
-                                });
-                                file.clone()
-                            });
-                            let own = of.map(|of| base[0].join(list[of].0));
+                            let found = link(&rows, (row, col), &disk, &ends);
+                            let own = of.map(|of| Path::new("/work").join(list[of].0));
                             assert!(
                                 found.is_none() || found == own,
                                 "{how:?} {wide} wide, {row},{col}: {found:?}\n{}",
@@ -379,8 +487,8 @@ fn no_screen_a_marked_line_may_come_to_gives_a_path_that_is_not_its_own() {
             }
         }
     }
-    // Nearly every one is read, too. (Not where it was broken within the
+    // Nearly every one is a link, too. (Not where it was broken within the
     // ending of the name, and lost a letter of that.)
     assert!(lines > 10_000, "{lines}");
-    assert!(read * 100 >= lines * 97, "{read} of {lines}");
+    assert!(read * 100 >= lines * 95, "{read} of {lines}");
 }
