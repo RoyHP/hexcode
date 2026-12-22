@@ -1788,13 +1788,15 @@ Click it to open it; left alone, it is gone after twenty minutes. Up to five can
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
-things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Its name comes
+things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Each is as large
+as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after
 the opening, over whatever is under it (but under an open panel, such as the settings), and then goes, some twelve
-seconds after the click in all. A left click on the gift sends it away at once; a press of another button on it
-does nothing; and a click anywhere else goes where it always would. In the same
-months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+seconds after the click in all. As a present does, it keeps off the line being typed at, and off another gift: if
+either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near.
+A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere
+else goes where it always would. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. After dark,

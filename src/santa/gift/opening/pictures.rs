@@ -13,8 +13,8 @@ const BACKGROUND: [u8; 3] = [11, 12, 15];
 const WINDOW: [u8; 3] = [0x16, 0x18, 0x1e];
 const WRITING: [u8; 3] = [0x4a, 0x4f, 0x5a];
 const LABEL: [u8; 3] = [0xc8, 0xcc, 0xd4];
-/// How far down the canvas the edge the present stands on is, in units.
-const STANDS: i64 = FOOT as i64 * GIFTS_OWN as i64;
+/// How far down the canvas the edge the present stands on is.
+const STANDS: i64 = FOOT as i64;
 
 struct Image {
     wide: usize,
@@ -105,16 +105,11 @@ impl Image {
 
 /// Every gift on a sheet, each `zoom` to its pixel with its name under
 /// it, the dog toys after the rest under a heading of their own; with
-/// `tags`, the names on their tags as the app shows them, at two thirds
-/// of the zoom (as the tag's pixels are of the gift's).
+/// `tags`, the names on their tags as the app shows them.
 fn gifts_sheet(zoom: i64, columns: usize, tags: bool) -> Image {
     let cell = (
-        if tags {
-            (zoom * 2 / 3) * 72
-        } else {
-            (WIDEST as i64 + 4) * zoom
-        },
-        (TALLEST as i64 + 2) * zoom + if tags { zoom * 9 } else { zoom * 4 } + 16,
+        (WIDEST as i64 + if tags { 16 } else { 4 }) * zoom,
+        (TALLEST as i64 + 2) * zoom + if tags { zoom * 16 } else { 16 } + 16,
     );
     let groups: [Vec<usize>; 2] = [
         (0..GIFTS.len())
@@ -153,21 +148,15 @@ fn gifts_sheet(zoom: i64, columns: usize, tags: bool) -> Image {
                 zoom,
             );
             if tags {
-                let small = zoom * 2 / 3;
                 let (tag_wide, _) = tag_size(*gift);
                 sheet.blit(
                     &tag(*gift, None).rgba,
                     tag_wide,
-                    (middle - tag_wide as i64 * small / 2, bottom + zoom),
-                    small,
+                    (middle - tag_wide as i64 * zoom / 2, bottom + zoom),
+                    zoom,
                 );
             } else {
-                sheet.text(
-                    gift_.name,
-                    (middle, bottom + zoom),
-                    (zoom / 2).max(2),
-                    LABEL,
-                );
+                sheet.text(gift_.name, (middle, bottom + zoom), 2, LABEL);
             }
         }
         y += group.len().div_ceil(columns) as i64 * cell.1;
@@ -175,7 +164,7 @@ fn gifts_sheet(zoom: i64, columns: usize, tags: bool) -> Image {
     sheet
 }
 
-/// A sheet of canvases, `zoom` to the unit: one row for each of
+/// A sheet of canvases, `zoom` to the pixel: one row for each of
 /// `plans`, one column for each of `times`, under a heading for each row.
 fn canvases(plans: &[(String, Plan, Option<u64>)], times: &[u64], zoom: i64) -> Image {
     let cell = (WIDTH as i64 * zoom + 8, HEIGHT as i64 * zoom + 8);
@@ -201,16 +190,15 @@ fn canvases(plans: &[(String, Plan, Option<u64>)], times: &[u64], zoom: i64) -> 
             if let Some(frame) = frame(plan, Room::default(), since, sent) {
                 sheet.blit(&frame.rgba, WIDTH, corner, zoom);
                 if let Some((x, y)) = frame.tag {
-                    let (small, own) = (zoom * PRESENTS as i64, zoom * GIFTS_OWN as i64);
                     let (wide, _) = tag_size(plan.gift);
                     sheet.blit(
                         &tag(plan.gift, None).rgba,
                         wide,
                         (
-                            corner.0 + (x as i64) * own - wide as i64 * small / 2,
-                            corner.1 + (y as i64) * own,
+                            corner.0 + (x as i64) * zoom - wide as i64 * zoom / 2,
+                            corner.1 + (y as i64) * zoom,
                         ),
-                        small,
+                        zoom,
                     );
                 }
             }
@@ -221,15 +209,14 @@ fn canvases(plans: &[(String, Plan, Option<u64>)], times: &[u64], zoom: i64) -> 
 }
 
 /// A film of an opening, thirty frames a second, at the size it is drawn
-/// at one pixel to a point (three to the gift's pixel, two to the
-/// present's, the tag's and the pet's), over the top edge of a window with writing in it
+/// at one pixel to a point (two to every pixel of it), over the top edge of a window with writing in it
 /// and a label beside the present; `up` how much room there is above it,
 /// `sent` when it is clicked away, and `pet` whether the shepherd stands
 /// beside it. Raw RGB.
 fn film(plan: &Plan, up: i32, sent: Option<u64>, pet: bool, path: &std::path::Path) {
-    let (wide, high) = (WIDTH as i64, HEIGHT as i64);
-    let foot = STANDS;
-    let top = (foot - up as i64 * GIFTS_OWN as i64).max(0);
+    let (wide, high) = (WIDTH as i64 * 2, HEIGHT as i64 * 2);
+    let foot = STANDS * 2;
+    let top = (foot - up as i64 * 2).max(0);
     let room = Room {
         up,
         ..Room::default()
@@ -263,13 +250,13 @@ fn film(plan: &Plan, up: i32, sent: Option<u64>, pet: bool, path: &std::path::Pa
             image.blit(&rgba, pet::WIDTH, (wide - 24 * 2 - 6, foot - 24 * 2), 2);
         }
         if let Some(frame) = frame(plan, room, since, ago) {
-            image.blit(&frame.rgba, WIDTH, (0, 0), 1);
+            image.blit(&frame.rgba, WIDTH, (0, 0), 2);
             if let Some((x, y)) = frame.tag {
                 let (tag_wide, _) = tag_size(plan.gift);
                 image.blit(
                     &tag(plan.gift, None).rgba,
                     tag_wide,
-                    ((x * 3.0) as i64 - tag_wide as i64, (y * 3.0) as i64),
+                    ((x * 2.0) as i64 - tag_wide as i64, (y * 2.0) as i64),
                     2,
                 );
             }
@@ -284,8 +271,8 @@ fn film(plan: &Plan, up: i32, sent: Option<u64>, pet: bool, path: &std::path::Pa
 
 #[test]
 fn the_gifts_and_the_opening_can_be_looked_at() {
-    let big = gifts_sheet(7, 7, false);
-    let actual = gifts_sheet(6, 5, true);
+    let big = gifts_sheet(6, 7, false);
+    let actual = gifts_sheet(4, 7, true);
     let named = |gift: &str| super::super::named(gift).unwrap();
     let plan = |seed: u64, design: usize, gift: &str, burst: Burst| {
         Plan::new(seed, design, named(gift), Some(burst))
@@ -302,7 +289,7 @@ fn the_gifts_and_the_opening_can_be_looked_at() {
             )
         })
         .collect();
-    let parts = canvases(&parts, &[0, 160, 450, 720, 800, 900, 1050, 1300], 1);
+    let parts = canvases(&parts, &[0, 160, 450, 720, 800, 900, 1050, 1300], 2);
     let bursts: Vec<(String, Plan, Option<u64>)> = Burst::ALL
         .iter()
         .enumerate()
@@ -312,7 +299,7 @@ fn the_gifts_and_the_opening_can_be_looked_at() {
             (burst.name().to_owned(), plan, None)
         })
         .collect();
-    let bursts = canvases(&bursts, &[780, 850, 950, 1100, 1300, 1550, 1800, 2100], 1);
+    let bursts = canvases(&bursts, &[780, 850, 950, 1100, 1300, 1550, 1800, 2100], 2);
     let mut rest: Vec<(String, Plan, Option<u64>)> = Vec::new();
     for (index, rise) in [Rise::Overshoot, Rise::Bounce, Rise::Turning]
         .into_iter()
@@ -333,12 +320,12 @@ fn the_gifts_and_the_opening_can_be_looked_at() {
     let comes = canvases(
         &rest[..3],
         &[820, 950, 1100, 1250, 1400, 1550, 1700, 2000, 2300],
-        1,
+        2,
     );
     let then = canvases(
         &rest[3..],
         &[2600, 2700, 2800, 2900, 3000, 3350, 3450, 4800],
-        1,
+        2,
     );
     let mut goes: Vec<(String, Plan, Option<u64>)> = Vec::new();
     for (index, going) in [Going::Twinkle, Going::FloatUp, Going::Puff]
@@ -354,7 +341,7 @@ fn the_gifts_and_the_opening_can_be_looked_at() {
         &[
             11_400, 11_550, 11_650, 11_750, 11_850, 11_950, 12_100, 12_250,
         ],
-        1,
+        2,
     );
     let Some(folder) = std::env::var_os("HEXCODE_GIFT_PICTURES") else {
         return;
@@ -376,7 +363,7 @@ fn the_gifts_and_the_opening_can_be_looked_at() {
     (rocket.rise, rocket.flourish, rocket.going) = (Rise::Bounce, Flourish::Shine, Going::Puff);
     film(
         &rocket,
-        19,
+        14,
         None,
         false,
         &folder.join("film-rocket-under-the-title-bar.rgb"),

@@ -49,16 +49,17 @@ pub struct Gift {
     /// Whether it is one to hug: a heart or two may come out with it.
     pub cuddly: bool,
     /// Its picture: rows of characters, all as long as each other, at
-    /// most `WIDEST` across and `TALLEST` high, standing on the last.
+    /// most `WIDEST` across and `TALLEST` high, standing on the last. Its
+    /// pixels are as large as the presents' (two points), and it has the
+    /// size it needs: a bone is not as tall as a guitar.
     pub rows: &'static [&'static str],
 }
 
-/// How large a gift's picture may be, in its pixels: the opening's
-/// canvas has room for that (see `opening`).
-#[cfg(test)]
-pub const WIDEST: usize = 20;
-#[cfg(test)]
-pub const TALLEST: usize = 18;
+/// How large a gift's picture may be, in its pixels: a little larger than
+/// the widest of the presents and half as tall again. The opening's canvas
+/// has room for that (see `opening`).
+pub const WIDEST: usize = 32;
+pub const TALLEST: usize = 30;
 
 const fn gift(
     number: u16,
@@ -295,6 +296,85 @@ pub fn remarks(gift: usize, seed: u64, dog: bool) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whether a gift's picture has something at a place.
+    fn at(gift: &Gift, x: i32, y: i32) -> Option<char> {
+        let row = gift.rows.get(usize::try_from(y).ok()?)?;
+        let key = *row.as_bytes().get(usize::try_from(x).ok()?)?;
+        (key != b'.').then_some(char::from(key))
+    }
+
+    #[test]
+    fn every_gift_has_the_dark_outline_all_round_it_and_is_lit_from_the_upper_left() {
+        let mut lit = 0;
+        for gift in GIFTS {
+            let (wide, high) = gift.size();
+            let (wide, high) = (wide as i32, high as i32);
+            for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+                let Some(key) = at(gift, x, y) else { continue };
+                let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+                let edge = beside
+                    .iter()
+                    .any(|(dx, dy)| at(gift, x + dx, y + dy).is_none());
+                // What is none of a thing itself has no outline: the steam
+                // from the cocoa, and the air the Frisbee flies through.
+                let air = match gift.name {
+                    "mug of cocoa" => y < 8,
+                    "Frisbee" => x < 7,
+                    _ => false,
+                };
+                if edge && !(air && (key == 'w' || key == 'c')) {
+                    assert_eq!(colour(key), Some(OUTLINE), "{} at {x},{y}", gift.name);
+                }
+            }
+            // Its upper left half is the lighter.
+            let light = |upper: bool| {
+                let (mut sum, mut count) = (0u64, 0u64);
+                for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+                    let Some(rgb) = at(gift, x, y).and_then(colour) else {
+                        continue;
+                    };
+                    if rgb != OUTLINE && (x * high + y * wide < wide * high) == upper {
+                        sum += rgb.iter().map(|part| u64::from(*part)).sum::<u64>();
+                        count += 1;
+                    }
+                }
+                sum as f64 / count.max(1) as f64
+            };
+            lit += usize::from(light(true) > light(false));
+        }
+        // (Not all: a robot's feet are red, whatever the light.)
+        assert!(lit * 10 >= GIFTS.len() * 8, "{lit} of {}", GIFTS.len());
+    }
+
+    #[test]
+    fn no_two_gifts_have_the_same_shape() {
+        // The pixels two pictures do not share, standing on the same place,
+        // against those they have between them.
+        let apart = |a: &Gift, b: &Gift| {
+            let (mut both, mut one) = (0, 0);
+            for y in 0..TALLEST as i32 {
+                for x in -(WIDEST as i32)..WIDEST as i32 {
+                    let solid = |gift: &Gift| {
+                        let (wide, high) = gift.size();
+                        at(gift, x + wide as i32 / 2, high as i32 - 1 - y).is_some()
+                    };
+                    match (solid(a), solid(b)) {
+                        (true, true) => both += 1,
+                        (false, false) => {}
+                        _ => one += 1,
+                    }
+                }
+            }
+            f64::from(one) / f64::from(both + one)
+        };
+        for (index, a) in GIFTS.iter().enumerate() {
+            for b in &GIFTS[..index] {
+                let apart = apart(a, b);
+                assert!(apart > 0.12, "{} and {}: {apart:.2}", a.name, b.name);
+            }
+        }
+    }
 
     #[test]
     fn there_are_thirty_odd_gifts_and_eight_dog_toys_each_drawn_whole_and_within_bounds() {

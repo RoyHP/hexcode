@@ -13,7 +13,11 @@
 //! on the gift once it is out sends it away at once, and a press of
 //! another button there does nothing; a click anywhere else goes where it
 //! would have gone. An opening is the user's doing, not a visit: it is
-//! in no queue, and it may overlap anything.
+//! in no queue, and it may lie over nearly anything. Where its gift comes
+//! to rest is chosen at the click, clear of what a present is never over
+//! (the line being typed at above all) and of other gifts if there is a
+//! place near (see `opening::Room::clear_of`), and it stays there: it does
+//! not jump aside for a line typed at only later.
 //!
 //! Once the gift is out of the box (as a click on it may send it away:
 //! `opening::CLICKABLE`, 1.75 seconds after the click), it counts as
@@ -41,8 +45,8 @@ pub(super) struct Opened {
     of: u64,
     plan: opening::Plan,
     /// Where the present's picture stood when it was clicked, and how
-    /// large its pixels were, in physical pixels. (The gift's are half as
-    /// large again: see `gift_pixel`.)
+    /// large its pixels were, in physical pixels. (The gift's and the
+    /// tag's are as large.)
     corner: (f32, f32),
     pixel: u32,
     room: opening::Room,
@@ -111,25 +115,8 @@ impl Opened {
     /// Where the canvas's top-left corner is.
     fn origin(&self) -> Vec2 {
         let (x, y) = opening::PRESENT_AT;
-        Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.unit()
+        Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.pixel as f32
     }
-
-    /// How large the canvas's units are, in physical pixels.
-    fn unit(&self) -> f32 {
-        self.pixel as f32 / opening::PRESENTS as f32
-    }
-
-    /// How large the gift's pixels are, in the same. (The tag's are as
-    /// large as the present's.)
-    fn gift_pixel(&self) -> f32 {
-        gift_pixel(self.pixel)
-    }
-}
-
-/// How large a gift's pixels are that comes out of a present whose own are
-/// so large, in physical pixels.
-fn gift_pixel(presents: u32) -> f32 {
-    (presents as usize * opening::GIFTS_OWN) as f32 / opening::PRESENTS as f32
 }
 
 impl Workspace {
@@ -153,15 +140,36 @@ impl Workspace {
         state.lately.drain(..excess);
         let plan = opening::Plan::new(seed, look.design, chosen, burst);
         let pixel = look.pixel;
-        let size = gift_pixel(pixel);
+        let size = pixel as f32;
         // The middle of its foot, and how far that is from the window's
-        // edges (the title bar's lower edge above), in the gift's pixels.
+        // edges (the title bar's lower edge above), in its pixels; and
+        // from there, what the gift is to keep off: what a present is never
+        // over (see `santa::present::Ground`), and the other gifts there
+        // are, or are about to be.
         let foot = (look.x + look.size().0 / 2.0, look.y + look.size().1);
+        let least = |length: f32| (length / size).floor() as i32;
+        let most = |length: f32| (length / size).ceil() as i32;
+        let taken = self.gift.ground.taken.iter().map(|block| {
+            let (from, to) = (block.from, block.to);
+            let (x0, y0) = (least(from.0 - foot.0), least(from.1 - foot.1));
+            (x0, y0, most(to.0 - foot.0), most(to.1 - foot.1))
+        });
+        let others = (self.gift.unwrapping.opened.iter())
+            .filter(|opened| opened.of != look.of)
+            .flat_map(|opened| {
+                let (dx, dy) = (least(opened.foot.0 - foot.0), least(opened.foot.1 - foot.1));
+                opening::resting(&opened.plan, opened.room)
+                    .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
+            });
+        let off: Vec<opening::Area> = taken.chain(others).collect();
         let room = opening::Room {
-            up: ((foot.1 - self.top_inset) / size).floor() as i32,
-            left: (foot.0 / size).floor() as i32,
-            right: ((self.viewport.0 as f32 - foot.0) / size).floor() as i32,
-        };
+            up: least(foot.1 - self.top_inset),
+            down: least(self.viewport.1 as f32 - foot.1),
+            left: least(foot.0),
+            right: least(self.viewport.0 as f32 - foot.0),
+            aside: (0, 0),
+        }
+        .clear_of(&plan, &off);
         let ledges = &self.gift.ground.ledges;
         let on = ledges.iter().find_map(|ledge| match ledge.home {
             santa::present::Home::Window(session) if ledge.home == look.home => {
@@ -269,7 +277,7 @@ impl Workspace {
                 }
             }
             let origin = opened.origin();
-            let size = opened.gift_pixel();
+            let size = opened.pixel as f32;
             opened.shown = true;
             opened.tag_at = frame.tag.map(|(x, y)| origin + Vec2::new(x, y) * size);
             opened.gift_at = frame.gift.map(|(x0, y0, x1, y1)| santa::present::Block {
@@ -434,7 +442,8 @@ impl Workspace {
             .collect();
         let mut tiles = Vec::new();
         for opened in &shown {
-            let canvas = Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * opened.unit();
+            let canvas =
+                Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * opened.pixel as f32;
             let center = opened.origin() + canvas / 2.0;
             tiles.push((
                 &opened.canvas,

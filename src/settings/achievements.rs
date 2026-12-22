@@ -20,7 +20,7 @@
 use super::*;
 use crate::{
     config::achievements::{self, Achievements},
-    santa::gift::GIFTS,
+    santa::gift::{GIFTS, TALLEST, WIDEST},
 };
 
 /// Which page of the panel is shown.
@@ -455,50 +455,93 @@ impl Picture {
     }
 
     /// Rows of characters drawn `size` to a pixel, their middle at `mid`.
+    /// Drawn at a size that is not a whole number, a pixel of this picture
+    /// that takes in several of theirs has the mean of them.
     fn art(
         &mut self,
         rows: &[&str],
         colour: impl Fn(char) -> Option<[u8; 3]>,
-        size: i64,
+        size: f64,
         mid: (i64, i64),
     ) {
-        let wide = rows.first().map_or(0, |row| row.len()) as i64;
-        let high = rows.len() as i64;
-        let (left, top) = (mid.0 - wide * size / 2, mid.1 - high * size / 2);
-        for (y, row) in rows.iter().enumerate() {
-            for (x, key) in row.chars().enumerate() {
-                if let Some(rgb) = colour(key) {
-                    for dy in 0..size {
-                        for dx in 0..size {
-                            self.put(left + x as i64 * size + dx, top + y as i64 * size + dy, rgb);
+        let art: Vec<Vec<Option<[u8; 3]>>> = rows
+            .iter()
+            .map(|row| row.chars().map(&colour).collect())
+            .collect();
+        let long = |pixels: usize| (pixels as f64 * size).round() as i64;
+        let (wide, high) = (long(art.first().map_or(0, Vec::len)), long(art.len()));
+        let (left, top) = (mid.0 - wide / 2, mid.1 - high / 2);
+        // (Which of theirs one of these takes in, and how much of each.)
+        let taken = |at: i64| {
+            let (from, to) = (at as f64 / size, (at + 1) as f64 / size);
+            (from as usize..to.ceil() as usize)
+                .map(move |own| (own, to.min(own as f64 + 1.0) - from.max(own as f64)))
+                .filter(|(_, share)| *share > 1e-6)
+        };
+        for (x, y) in (0..high).flat_map(|y| (0..wide).map(move |x| (x, y))) {
+            let (mut sum, mut all) = ([0.0; 3], 0.0);
+            for (row, down) in taken(y) {
+                for (column, across) in taken(x) {
+                    let own = art.get(row).and_then(|row| row.get(column));
+                    if let Some(Some(rgb)) = own {
+                        let share = down * across * size * size;
+                        all += share;
+                        for (sum, part) in sum.iter_mut().zip(rgb) {
+                            *sum += f64::from(*part) * share;
                         }
                     }
                 }
             }
+            if all > 0.0 {
+                self.blend(left + x, top + y, sum, all);
+            }
         }
+    }
+
+    /// Lay a colour over a pixel: so much of it (`all`, up to 1), its parts
+    /// times that already.
+    fn blend(&mut self, x: i64, y: i64, sum: [f64; 3], all: f64) {
+        if !((0..i64::from(self.wide)).contains(&x) && (0..i64::from(self.high)).contains(&y)) {
+            return;
+        }
+        let at = ((y as u32 * self.wide + x as u32) * 4) as usize;
+        let behind: [u8; 3] = self.rgba[at..at + 3].try_into().unwrap_or_default();
+        let over = |part: usize| (sum[part] + f64::from(behind[part]) * (1.0 - all)).round() as u8;
+        self.put(x, y, [over(0), over(1), over(2)]);
     }
 }
 
-/// How large the pixels of a picture of `rows` are drawn to fill so much
-/// of a box (`room` across and down) at most: whole pixels, one at least.
-fn fitted(rows: &[&str], room: (i64, i64), share: (i64, i64)) -> i64 {
-    let wide = rows.first().map_or(1, |row| row.len()) as i64;
-    let high = rows.len().max(1) as i64;
-    ((room.0 * share.0 / share.1) / wide)
-        .min((room.1 * share.0 / share.1) / high)
-        .max(1)
+/// How large the pixels of a picture so many across and down are drawn to
+/// fill a room at most: a whole number, so that they are crisp, unless that
+/// would leave it much smaller than there is room for (which it is with
+/// small letters), and then what fits. The outermost pixels, so many on
+/// each side (`edge`), may be out of the room.
+fn fitted((wide, high): (usize, usize), edge: usize, room: (i64, i64)) -> f64 {
+    let fits = |edge: usize| {
+        let across = |long: i64, of: usize| long as f64 / of.saturating_sub(2 * edge).max(1) as f64;
+        across(room.0, wide).min(across(room.1, high))
+    };
+    let whole = fits(edge).floor();
+    if whole >= fits(edge) * 0.62 {
+        whole
+    } else {
+        fits(0)
+    }
 }
 
-/// A place's picture, its middle at `mid`: the gift, filling most of the
-/// room; or for one not had a question mark half as high as the room.
+/// A place's picture, its middle at `mid`: the gift, or for one not had a
+/// question mark half as high as the room. All the gifts are drawn with
+/// pixels of one size, the largest at which any of them would fit but for
+/// its dark outline.
 fn in_place(picture: &mut Picture, gift: Option<usize>, room: (i64, i64), mid: (i64, i64)) {
     match gift.and_then(|index| GIFTS.get(index)) {
         Some(gift) => {
-            let size = fitted(gift.rows, room, (9, 10));
+            let size = fitted((WIDEST, TALLEST), 1, room);
             picture.art(gift.rows, crate::santa::gift::colour, size, mid);
         }
         None => {
-            let size = fitted(&QUESTION, room, (1, 2));
+            let half = (room.0 / 2, room.1 / 2);
+            let size = fitted((QUESTION[0].len(), QUESTION.len()), 0, half);
             picture.art(&QUESTION, question, size, mid);
         }
     }
@@ -643,6 +686,62 @@ mod tests {
         assert_eq!(s.focus, Item::Page(Page::Settings));
         assert_eq!(enter(&mut s), Action::None);
         assert!(s.shelf().is_none());
+    }
+
+    #[test]
+    fn a_gift_fills_its_place_and_is_wholly_in_it_whatever_the_letters_size() {
+        // (A place is five cells by two. Cells from those of small letters
+        // on a plain display to those of large ones on a fine one.)
+        for cell in [
+            (6, 11),
+            (7, 13),
+            (8, 15),
+            (12, 24),
+            (13, 26),
+            (16, 30),
+            (17, 32),
+            (24, 46),
+        ] {
+            let room = (5 * cell.0, 2 * cell.1);
+            let size = fitted((WIDEST, TALLEST), 1, room);
+            let (wide, high) = (WIDEST as f64 * size, TALLEST as f64 * size);
+            // Nothing of it but its outline is out of the place, and it is
+            // more than half as large as the place would hold.
+            let edge = 2.0 * size + 1e-6;
+            assert!(wide <= room.0 as f64 + edge && high <= room.1 as f64 + edge);
+            assert!(
+                wide >= room.0 as f64 * 0.55 || high >= room.1 as f64 * 0.55,
+                "{cell:?}"
+            );
+            for gift in 0..GIFTS.len() {
+                let mut picture = Picture::new(room.0 as u32 + 40, room.1 as u32 + 40);
+                let mid = (room.0 / 2 + 20, room.1 / 2 + 20);
+                in_place(&mut picture, Some(gift), room, mid);
+                let mut any = false;
+                for (at, px) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    if px[3] != 0 {
+                        any = true;
+                        let (x, y) = (at as i64 % (room.0 + 40), at as i64 / (room.0 + 40));
+                        let over = 21.0 - size - 1.0;
+                        assert!(x as f64 >= over && y as f64 >= over);
+                        assert!((room.0 + 40 - x) as f64 >= over);
+                        assert!((room.1 + 40 - y) as f64 >= over);
+                    }
+                }
+                assert!(any);
+            }
+        }
+        // At the usual size its pixels are whole, two and one to a point.
+        assert_eq!(fitted((WIDEST, TALLEST), 1, (80, 60)), 2.0);
+        assert_eq!(fitted((WIDEST, TALLEST), 1, (40, 30)), 1.0);
+        // Drawn so, it is its picture to the pixel.
+        for gift in GIFTS {
+            let (wide, high) = gift.size();
+            let mut picture = Picture::new(wide as u32, high as u32);
+            let mid = (wide as i64 / 2, high as i64 / 2);
+            picture.art(gift.rows, crate::santa::gift::colour, 1.0, mid);
+            assert!(picture.rgba == gift.picture(), "{}", gift.name);
+        }
     }
 
     #[test]
