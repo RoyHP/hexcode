@@ -211,12 +211,22 @@ impl Favorite {
         self
     }
 
+    /// The folder as the file has it: with a slash behind a name that ends in
+    /// a space, so that it can be told from a space after the name.
+    fn written(&self) -> String {
+        if self.dir.ends_with(char::is_whitespace) {
+            format!("{}/", self.dir)
+        } else {
+            self.dir.clone()
+        }
+    }
+
     /// As it is written in the file: a folder on this Mac is just its
     /// path.
     fn to_json(&self) -> Value {
         match &self.machine {
-            Some(machine) => json!({ "machine": machine, "dir": self.dir }),
-            None => json!(self.dir),
+            Some(machine) => json!({ "machine": machine, "dir": self.written() }),
+            None => json!(self.written()),
         }
     }
 
@@ -227,7 +237,7 @@ impl Favorite {
             *old = self.to_json();
             return;
         };
-        entry.insert("dir".into(), json!(self.dir));
+        entry.insert("dir".into(), json!(self.written()));
         match &self.machine {
             Some(machine) => {
                 entry.insert("machine".into(), json!(machine));
@@ -250,7 +260,9 @@ impl Favorite {
                 other.get("dir").and_then(Value::as_str)?,
             ),
         };
-        let favorite = Self::new(machine, dir).settled();
+        // (Written by hand it may have a space after it, which is no part of
+        // it. One that does end in a space has a slash behind that.)
+        let favorite = Self::new(machine, dir.trim()).settled();
         favorite.problem().is_none().then_some(favorite)
     }
 
@@ -1891,13 +1903,31 @@ mod tests {
         assert_eq!(Favorite::new(Some("mini"), &whole).dir, whole);
         assert_eq!(Favorite::new(Some(""), "/").machine, None);
         // A machine that is not a name, or a folder that is not text, is
-        // not a favorite; nor is one taken for another by its spaces.
+        // not a favorite; a space after the name is no part of it.
         let odd = Config::from_json(&json!({
             "favorites": [{ "machine": 5, "dir": "~/odd" }, { "machine": null, "dir": "~/fine " }],
         }));
-        assert_eq!(odd.favorites, [Favorite::new(None, "~/fine ")]);
+        assert_eq!(odd.favorites, [Favorite::new(None, "~/fine")]);
         assert!(machine_problem("this mac", "h", |_| false).is_some());
         assert_eq!(Favorite::new(None, "/").dir, "/");
+    }
+
+    #[test]
+    fn a_space_after_a_favorite_is_no_part_of_it_unless_a_slash_follows() {
+        for (value, dir) in [
+            (json!("/srv/app "), "/srv/app"),
+            (json!({ "machine": "mini", "dir": " ~/app " }), "~/app"),
+            (json!("/srv/my dir /"), "/srv/my dir "),
+            (
+                json!({ "machine": "mini", "dir": "~/my dir /" }),
+                "~/my dir ",
+            ),
+        ] {
+            let favorite = Favorite::from_json(&value).unwrap();
+            assert_eq!(favorite.dir, dir, "{value}");
+            // And it is the same one when it has been saved and read again.
+            assert_eq!(Favorite::from_json(&favorite.to_json()), Some(favorite));
+        }
     }
 
     #[test]

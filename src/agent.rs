@@ -1288,7 +1288,12 @@ fn login_shell() -> String {
 
 fn build_command(id: &str, state: &Path, spec: &RemoteSpec) -> io::Result<CommandBuilder> {
     let shell = login_shell();
-    let dir = dirs::expand_path(&spec.dir);
+    let mut dir = dirs::expand_path(&spec.dir);
+    if !dir.is_dir() {
+        // (As an earlier version of the app may have kept it: with a space
+        // after it that is no part of the name.)
+        dir = dirs::expand_path(spec.dir.trim());
+    }
     let mut command = CommandBuilder::new(&shell);
     if !dir.is_dir() {
         // Say why instead of failing silently; the app keeps a tile that
@@ -3232,13 +3237,15 @@ mod tests {
     #[test]
     fn a_session_is_started_in_the_folder_it_names_to_the_last_space() {
         let state = scratch("spaced");
-        for name in ["my dir", "my dir "] {
+        for name in ["my dir", "my dir ", "plain"] {
             fs::create_dir_all(state.join(name)).unwrap();
         }
         for (dir, name) in [
             ("my dir", "my dir"),
             ("my dir ", "my dir "),
             ("my dir /", "my dir "),
+            // (Of one that is not there with the space, the one without.)
+            ("plain ", "plain"),
         ] {
             let spec = RemoteSpec {
                 dir: format!("{}/{dir}", state.display()),

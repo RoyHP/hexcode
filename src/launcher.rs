@@ -2065,6 +2065,12 @@ impl Launcher {
         if self.lost.is_some_and(|at| at.elapsed() < CLICK_GUARD) {
             return Action::None;
         }
+        // (What is said is drawn where the matches are: one that is marked
+        // there is out of sight, and is shown before it is started in.)
+        if self.note.is_some() && self.marked_match().is_some() {
+            (self.note, self.lost) = (None, None);
+            return Action::None;
+        }
         // ("Open a shell" has nothing to do with conversations.)
         let mut last = false;
         if !shell {
@@ -2114,6 +2120,8 @@ impl Launcher {
                 && self.matches.is_empty()
             {
                 self.lose(&gone);
+            } else if self.lost.is_none() {
+                self.note = None;
             }
             return Action::None;
         }
@@ -5519,6 +5527,26 @@ mod tests {
         l.key(&press(Key::ArrowUp));
         let dir = starts_in(l.key(&press(Key::Enter)));
         assert_eq!(dir.as_deref(), Some("~/many/"));
+    }
+
+    #[test]
+    fn the_neighbour_of_a_folder_that_has_gone_is_seen_before_it_is_started_in() {
+        let folder = Folder::new("neighbour", &["bet", "beta"]);
+        let mut l = launcher();
+        l.text(&folder.path("be"));
+        l.key(&press(Key::ArrowDown));
+        fs::remove_dir(folder.0.join("bet")).unwrap();
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        l.lost = Instant::now().checked_sub(CLICK_GUARD);
+        // The other is what is marked now, and nobody has seen that: Enter
+        // shows it, and the next one starts there.
+        assert_eq!(l.key(&press(Key::Enter)), Action::None);
+        assert_eq!(under(&mut l), "beta");
+        let Action::Start(start) = l.key(&press(Key::Enter)) else {
+            panic!("it is not started in");
+        };
+        assert!(format!("{start:?}").contains("neighbour"), "{start:?}");
+        assert!(format!("{start:?}").contains("/beta"), "{start:?}");
     }
 
     #[test]
