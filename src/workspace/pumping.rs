@@ -414,8 +414,8 @@ impl Workspace {
                 self.check_machines(vec![machine]);
             }
         }
-        while let Ok(reply) = self.drops.1.try_recv() {
-            changed |= self.arrived(reply);
+        while let Ok(news) = self.drops.1.try_recv() {
+            changed |= self.lot_news(news);
         }
         // What had arrived for a session that took no typing then.
         changed |= self.tend_arrived();

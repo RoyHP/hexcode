@@ -5,7 +5,7 @@
 //!
 //! Those above the window share a row with the window's own label, which
 //! comes first: in a narrow window they are cut down to their shortcuts,
-//! and then go (see `tag_text`), but for the offer of an update. A tag is
+//! and then go (see `tags_form`), but for the offer of an update. A tag is
 //! known by a number, its place in `Workspace::tags`. What a click on one
 //! does is in `mouse`, and what the figures of the readout are in `usage`.
 
@@ -102,6 +102,19 @@ pub(super) const CHANGES_TAG: usize = 9;
 pub(super) const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 pub(super) const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
+/// How much the everyday tags above the focused window say: all, no more
+/// than their shortcuts, or nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Form {
+    Full,
+    Short,
+    Gone,
+}
+
+impl Form {
+    const ALL: [Self; 3] = [Self::Full, Self::Short, Self::Gone];
+}
+
 impl Workspace {
     /// Where the usage readout may go: the title bar's row, between the
     /// window's own buttons at its left and the version at its right.
@@ -155,119 +168,157 @@ impl Workspace {
             .flatten()
     }
 
-    /// How many cells of the line above the focused window its label is
-    /// to have before the tags have any: what it always has, or all it
-    /// takes while it says something that is to be read to its end (see
-    /// `Slot::to_be_read`), `margin` being what is kept clear between the
-    /// two.
-    fn label_wants(&self, margin: usize) -> usize {
-        use crate::session::text_cells;
-        // Enough for a name and some of a title.
-        const LABEL: usize = 30;
-        let Some(slot) = self.active.and_then(|id| self.slot(id)) else {
-            return LABEL;
-        };
-        let Some(said) = slot.to_be_read() else {
-            return LABEL;
-        };
-        let text = slot.label_text();
-        let chip = (text.chip.as_ref()).map_or(0, |(machine, ..)| text_cells(machine) + 3);
-        let meter = text.meter().map_or(0, |(meter, _)| text_cells(&meter) + 2);
-        let name = text_cells(&text.name) + 3;
-        LABEL.max(chip + name + text_cells(said) + meter + margin)
+    /// Whether a tag is on the line above the focused window, which its
+    /// label is on too: not those under the window, nor the version where
+    /// the title bar has it.
+    fn on_the_line(&self, index: usize) -> bool {
+        TAG_ORDER.contains(&index) && !(index == VERSION_TAG && self.top_inset > 0.0)
     }
 
-    /// The text of a tag above the focused window. In a narrow window the
-    /// tags shrink to their shortcuts, and in a very narrow one they go
-    /// (empty text), so the window's own label always has room; and so
-    /// they do for as long as the label has something to say that is to be
-    /// read whole. The tag
-    /// under the window has its strip to itself, and is only cut short
-    /// under a window hardly wider than it is.
-    pub(super) fn tag_text(&self, index: usize) -> String {
-        // Cells across the focused window, less what the label needs.
+    /// How wide the tags are on the line above the focused window, each
+    /// with the gap beside it, saying as much as `form`.
+    fn tags_width(&self, form: Form) -> f32 {
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        (TAG_ORDER.into_iter())
+            .filter(|index| self.on_the_line(*index))
+            .map(|index| self.tag_words(index, form).chars().count())
+            .filter(|cells| *cells > 0)
+            .map(|cells| cells as f32 * cell + 6.0 * self.scale)
+            .sum()
+    }
+
+    /// How many cells the label of the focused window has on the line
+    /// above it, beside tags that say as much as `form`.
+    fn label_room(&self, form: Form) -> u16 {
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let margin = 48.0 * self.scale;
+        let room = self.layout.tile.0 - self.tags_width(form) - margin;
+        (room / cell).floor().clamp(4.0, 200.0) as u16
+    }
+
+    /// The same, beside the tags as they are.
+    pub(super) fn focused_label_cols(&self) -> u16 {
+        self.label_room(self.tags_form())
+    }
+
+    /// How much the tags above the focused window say. In a narrow window
+    /// they shrink to their shortcuts, and in a very narrow one they go, so
+    /// the window's own label always has room. While the label says
+    /// something that is to be read to its end (`Slot::to_be_read`), they
+    /// make way for as much of it as there is.
+    fn tags_form(&self) -> Form {
+        // Cells across the focused window: what the label needs, and what
+        // the tags take.
         const LABEL: usize = 30;
         const FULL: usize = 62;
         const SHORT: usize = 25;
-        // And what the tag under the window needs for itself.
-        const ALONE: (usize, usize) = (16, 6);
         // What the tag for a session's options adds to the row, in full
         // and cut short, where the focused session has options.
         const OPTIONS: (usize, usize) = (13, 5);
         let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
         let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
-        // An update is said whenever there is one, cut short if the window
-        // is too narrow for all of it; the everyday tags make way for it.
+        let room = room.saturating_sub(self.update_words().chars().count());
+        // (Only where a session has options do the others make room for
+        // that tag.)
+        let (full, short) = match self.options_offered() {
+            Some(_) => (FULL + OPTIONS.0, SHORT + OPTIONS.1),
+            None => (FULL, SHORT),
+        };
+        let usual = if room >= LABEL + full {
+            Form::Full
+        } else if room >= LABEL + short {
+            Form::Short
+        } else {
+            Form::Gone
+        };
+        let slot = self.active.and_then(|id| self.slot(id));
+        let Some(slot) = slot.filter(|slot| slot.to_be_read().is_some()) else {
+            return usual;
+        };
+        let text = slot.label_text();
+        let said = text.title.as_deref().unwrap_or_default();
+        let forms = Form::ALL.into_iter().skip_while(|form| *form != usual);
+        let mut fitting =
+            forms.filter(|form| labels::says_all(&text, self.label_room(*form), said));
+        fitting.next().unwrap_or(Form::Gone)
+    }
+
+    /// What the tag that offers an update says, if there is one. It is said
+    /// whenever there is one, cut short if the window is too narrow for all
+    /// of it; the everyday tags make way for it.
+    fn update_words(&self) -> String {
+        const LABEL: usize = 30;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let room = (self.layout.tile.0 / cell.max(1.0)) as usize;
         let label = self.updater.as_ref().and_then(Updater::label);
         // (A development build can be told what to say here, to picture a
         // download without there being one.)
         #[cfg(debug_assertions)]
         let label = label.or_else(|| std::env::var("HEXCODE_UPDATE_LABEL").ok());
-        let update: String = label
-            .map(|label| {
-                let most = room.saturating_sub(LABEL).max(12);
-                if label.chars().count() <= most {
-                    label
-                } else {
-                    let kept: String = label.trim_end().chars().take(most - 2).collect();
-                    format!("{kept}… ")
-                }
-            })
-            .unwrap_or_default();
-        if index == UPDATE_TAG {
-            return update;
-        }
-        let room = room.saturating_sub(update.chars().count());
-        if index == VERSION_TAG {
-            return format!(" v{} ", crate::update::VERSION);
-        }
-        if index == PROMPTS_TAG {
-            let across = (self.layout.tile.0 / cell.max(1.0)) as usize;
-            return match across {
-                n if n >= ALONE.0 => " prompts ⌘P ",
-                n if n >= ALONE.1 => " ⌘P ",
-                _ => "",
-            }
-            .to_owned();
-        }
-        // The tag for dictation shares that strip: in full where both
-        // fit in full, and cut short before the one for the prompts is.
-        if index == DICTATE_TAG {
-            let across = (self.layout.tile.0 / cell.max(1.0)) as usize;
-            let words = self.dictation_tag(crate::popout::Win::Main);
-            let full = ALONE.0 + words.full.chars().count() + 4;
-            return dictating::celled(words.fit(across, full, ALONE.0 + 10));
-        }
-        // And the one for the changes has what those two leave.
-        if index == CHANGES_TAG {
-            return self.changes_tag();
-        }
-        // A session's options are offered only where it has some, and
-        // only then do the others make room for that tag.
-        let offered = self.options_offered().is_some();
-        if index == OPTIONS_TAG && !offered {
+        let Some(label) = label else {
             return String::new();
-        }
-        let (full_cells, short_cells) = if offered {
-            (FULL + OPTIONS.0, SHORT + OPTIONS.1)
-        } else {
-            (FULL, SHORT)
         };
-        let label = self.label_wants((48.0 * self.scale / cell.max(1.0)).ceil() as usize);
+        let most = room.saturating_sub(LABEL).max(12);
+        if label.chars().count() <= most {
+            label
+        } else {
+            let kept: String = label.trim_end().chars().take(most - 2).collect();
+            format!("{kept}… ")
+        }
+    }
+
+    /// The text of a tag, as it is: see `tags_form` for those above the
+    /// window. Those under it have their strip to themselves, and are only
+    /// cut short under a window hardly wider than they are.
+    pub(super) fn tag_text(&self, index: usize) -> String {
+        match index {
+            UPDATE_TAG | VERSION_TAG | PROMPTS_TAG | DICTATE_TAG | CHANGES_TAG => {
+                self.tag_words(index, Form::Full)
+            }
+            _ => self.tag_words(index, self.tags_form()),
+        }
+    }
+
+    /// The text of a tag that says as much as `form`; those that are not
+    /// of the everyday ones above the window go by the room alone.
+    fn tag_words(&self, index: usize, form: Form) -> String {
+        // What the tag under the window needs for itself.
+        const ALONE: (usize, usize) = (16, 6);
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let across = (self.layout.tile.0 / cell.max(1.0)) as usize;
         let (full, short) = match index {
+            UPDATE_TAG => return self.update_words(),
+            VERSION_TAG => return format!(" v{} ", crate::update::VERSION),
+            PROMPTS_TAG => {
+                let words = match across {
+                    n if n >= ALONE.0 => " prompts ⌘P ",
+                    n if n >= ALONE.1 => " ⌘P ",
+                    _ => "",
+                };
+                return words.to_owned();
+            }
+            // The tag for dictation shares that strip: in full where both
+            // fit in full, and cut short before the one for the prompts is.
+            DICTATE_TAG => {
+                let words = self.dictation_tag(crate::popout::Win::Main);
+                let full = ALONE.0 + words.full.chars().count() + 4;
+                return dictating::celled(words.fit(across, full, ALONE.0 + 10));
+            }
+            // And the one for the changes has what those two leave.
+            CHANGES_TAG => return self.changes_tag(),
+            // A session's options are offered only where it has some.
+            OPTIONS_TAG if self.options_offered().is_none() => return String::new(),
+            OPTIONS_TAG => (" options ⌘I ", " ⌘I "),
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
             2 => (" machines ⌘M ", " ⌘M "),
             SETTINGS_TAG => (" settings ⌘, ", " ⌘, "),
-            OPTIONS_TAG => (" options ⌘I ", " ⌘I "),
             _ => (" history ⌘R ", " ⌘R "),
         };
-        if room >= label + full_cells {
-            full.to_owned()
-        } else if room >= label + short_cells {
-            short.to_owned()
-        } else {
-            String::new()
+        match form {
+            Form::Full => full.to_owned(),
+            Form::Short => short.to_owned(),
+            Form::Gone => String::new(),
         }
     }
 
@@ -384,6 +435,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workspace::dictating::tests::workspace;
     use crate::workspace::labels::tests::read;
 
     #[test]
@@ -439,5 +491,41 @@ mod tests {
             let (lit, dim) = (lit(ink), usage_color(ink, true));
             assert!(lit.iter().zip(dim).all(|(lit, dim)| dim < *lit), "{ink:?}");
         }
+    }
+
+    #[test]
+    fn what_is_to_be_read_is_not_cut_short_for_the_tags_at_any_width() {
+        let Some(mut w) = workspace() else { return };
+        let id = w.active.unwrap();
+        let said = "not pasted: it is not a picture that can be read";
+        let (mut full, mut short, mut gone) = (0, 0, 0);
+        for inset in [0.0, 28.0] {
+            for width in (400..1800).step_by(7) {
+                w.set_viewport((width, 600), 1.0, inset).unwrap();
+                w.slot_mut(id).unwrap().note = None;
+                let usual = w.tags_form();
+                w.slot_mut(id).unwrap().note = Some(problem_note(said.to_owned()));
+                let form = w.tags_form();
+                let text = w.slot(id).unwrap().label_text();
+                let all = |form| labels::says_all(&text, w.label_room(form), said);
+                // The tags say as much as they may beside it, and never
+                // more than they would without it.
+                let more = Form::ALL.into_iter().skip_while(|f| *f != usual);
+                for wider in more.take_while(|f| *f != form) {
+                    assert!(!all(wider), "{width}: {wider:?} would have done");
+                }
+                match form {
+                    Form::Full => full += 1,
+                    Form::Short => short += 1,
+                    Form::Gone => gone += 1,
+                }
+                assert!(form == Form::Gone || all(form), "{width}: cut by {form:?}");
+                // Those that are not there take nothing from it.
+                if form == Form::Gone && w.update_words().is_empty() && inset > 0.0 {
+                    assert_eq!(w.tags_width(form), 0.0);
+                }
+            }
+        }
+        assert!(full > 0 && short > 0 && gone > 0, "{full} {short} {gone}");
     }
 }

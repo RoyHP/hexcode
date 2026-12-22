@@ -885,14 +885,19 @@ something new is dropped. A folder is not copied, nor a file over 200 MB,
 and if one of several dropped together is either, none of them is. A copy
 cut off part way leaves nothing behind.
 
+No more than 100 files are copied to another Mac at once, and no more than
+1,000 paths typed on this one: of more than that none is, and the title says
+so. For the whole of a folder, give Claude the folder's own path.
+
 You can go on typing while a copy is on its way: what you type goes in at
-once, and the path comes after it, in one piece and with a space before it
-where one is needed. If the session takes no typing when the copy is done
-(it is being restarted, Claude Code in it is still starting, its connection
-is down, typing is held back from it: see [Billing](#billing)), the title
-says what the path waits for, and it is typed as soon as that is over. If
-the session is closed first, nothing is typed, and what had not been begun
-is not copied.
+once, and the path comes after it, in one piece (in a shell with a space
+before it, where one is needed). If the session takes no typing when the
+copy is done, the title says what the path waits for, and it is typed as
+soon as that is over: Claude is asking you something, or is still starting
+(its first question, whether to trust the folder, is part of that), the
+connection is down, or typing is held back (see [Billing](#billing)). While
+the session is being restarted it waits too. If the session is closed
+first, nothing is typed, and the copying stops where it is.
 
 A folder dropped on the new-session panel becomes the directory to start
 in, in place of what the field held; a file dropped there puts in the
@@ -908,14 +913,16 @@ keyboard, in either window or in a session's own. Nothing is sent until you
 press Enter.
 
 **Text** is pasted as text, also when there is a picture beside it on the
-clipboard, as there is when cells are copied in a spreadsheet. (A browser
-may put a picture's address beside the picture as text. If that address is
-all the text there is, a session on another Mac is given the picture; one
-on this Mac is given the address, and Ctrl+V gives Claude the picture.)
+clipboard, as there is when cells are copied in a spreadsheet. A link you
+copied is pasted as a link. (A browser may put a picture's own address
+beside the picture as text. If that is all the text there is, and plainly a
+picture's, a session on another Mac is given the picture; one on this Mac is
+given the address, and Ctrl+V gives Claude the picture.)
 
 **Files copied in the Finder** are pasted as if you had dropped them: their
-paths are typed, and for a session on another Mac they are copied there
-first (see [Dropping files](#dropping-files)).
+paths are typed, not their names as in versions before this, and for a
+session on another Mac they are copied there first (see
+[Dropping files](#dropping-files)).
 
 **A picture** (a screenshot taken to the clipboard, "Copy Image" in a
 browser, a picture copied in HexCode's own viewer) is attached by Claude
@@ -923,7 +930,10 @@ Code:
 
 - In a Claude session on this Mac, HexCode tells Claude Code that something
   was pasted that is no text, and Claude Code reads the picture from the
-  clipboard itself, as it does on Ctrl+V.
+  clipboard itself, as it does on Ctrl+V. (Not while you have its prompt in
+  an editor, with Ctrl+G. And in a shell session where you started `claude`
+  yourself, Cmd+V with a picture does nothing: HexCode sees a shell. Ctrl+V
+  works there.)
 - In a session on another Mac there is nothing on that Mac's clipboard to
   read. The picture is sent there, and its path is typed when it has
   arrived, as a dropped file's is; Claude Code attaches a picture given to
@@ -946,6 +956,13 @@ on the other Mac with the dropped files, for a week. On this Mac it is
 written to a folder of the app's own under the system's temporary folder,
 which only you can read, and is removed as soon as it has been sent; if the
 app was ended meanwhile and did not quit, when it next starts.
+
+What is on the clipboard need not be there yet: a picture or a file copied
+on an iPhone, or on another Mac beside this one, is fetched as you paste it.
+Nothing stands still meanwhile (`reading clipboard…` in the title, or
+`sending picture…`), and it is given up after 30 seconds. What is pasted is
+what was on the clipboard when you pressed Cmd+V: if you copy something else
+before it has been read, the title says so, and nothing is pasted.
 
 The clipboard is looked at when you press Cmd+V and never otherwise. In a
 panel's field and in the find bar only text is pasted, and nothing is while

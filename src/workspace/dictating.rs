@@ -171,6 +171,10 @@ impl On {
     }
 }
 
+/// How long an empty paste may wait for a dictation's last words: they are
+/// settled in a tenth of a second or so.
+const EMPTY_FOR: Duration = Duration::from_secs(1);
+
 /// Something that goes into a session as a whole, and the way it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Piece {
@@ -179,8 +183,9 @@ pub(super) enum Piece {
     /// As a paste.
     Pasted(String),
     /// A paste with nothing in it, at which Claude Code looks at the
-    /// clipboard itself, for a picture.
-    Empty,
+    /// clipboard itself, for a picture; and when that was wanted. (It is
+    /// kept for no time to speak of: see `EMPTY_FOR`.)
+    Empty(Instant),
     /// A canned prompt (see `Session::insert`).
     Prompt(String),
 }
@@ -189,7 +194,7 @@ impl Piece {
     fn words(&self) -> &str {
         match self {
             Self::Text(text) | Self::Pasted(text) | Self::Prompt(text) => text,
-            Self::Empty => "",
+            Self::Empty(_) => "",
         }
     }
 
@@ -197,7 +202,7 @@ impl Piece {
         match self {
             Self::Text(text) => session.text(text, leave),
             Self::Pasted(text) => session.paste(text, leave),
-            Self::Empty => session.paste_nothing(leave),
+            Self::Empty(_) => session.paste_nothing(leave),
             Self::Prompt(text) => session.insert(text, leave),
         }
     }
@@ -912,7 +917,15 @@ impl Workspace {
     /// into a panel. Where the session takes no typing now, it is kept,
     /// and shown there with why.
     fn dictated(&mut self, session: SessionId, piece: Piece) {
-        if piece.words().is_empty() && piece != Piece::Empty {
+        let empty = matches!(piece, Piece::Empty(_));
+        if piece.words().is_empty() && !empty {
+            return;
+        }
+        // An empty paste has Claude Code read what is on the clipboard
+        // then, which later on is something else.
+        if let Piece::Empty(at) = &piece
+            && at.elapsed() > EMPTY_FOR
+        {
             return;
         }
         self.disarm();
@@ -930,6 +943,9 @@ impl Workspace {
         let leave = (!slot.offline())
             .then(|| slot.leave(guard_on, Sent::Typed))
             .flatten();
+        if empty && leave.is_none() {
+            return;
+        }
         let Some(leave) = leave else {
             match (self.dictation.held.iter_mut()).find(|held| held.session == session) {
                 Some(held) => {
@@ -1707,6 +1723,28 @@ pub(super) mod tests {
             assert_eq!(self.phase(), None);
             assert!(self.typed().is_empty());
         }
+    }
+
+    #[test]
+    fn an_empty_paste_is_never_kept_to_read_what_is_copied_later() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let id = w.active.unwrap();
+        // It waits for the last words, as anything does that is put in
+        // then; but where those cannot be typed they are kept without it.
+        w.say(&["start", "listening", "hear:words", "stop"]);
+        assert_eq!(w.phase(), Some(Phase::Finishing));
+        assert!(w.put_in(id, Piece::Empty(Instant::now())));
+        assert!(w.put_in(id, Piece::Pasted("pasted".to_owned())));
+        w.restarting(true);
+        w.say(&["done"]);
+        let held: Vec<&str> = w.dictation.held[0]
+            .pieces
+            .iter()
+            .map(Piece::words)
+            .collect();
+        assert_eq!(held, ["words ", "pasted"]);
     }
 
     #[test]

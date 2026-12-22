@@ -154,7 +154,7 @@ use crate::{
 // What the modules have of one another's: it is named here once, and each
 // finds it with `use super::*`.
 use dictating::Piece;
-use drops::{DropReply, Upload};
+use drops::{News, Upload};
 use find::{FIND_INSET, FIND_PAD, Find};
 use headings::{HEADING_BUTTON_CELLS, Heading, HeadingKey, HeadingText, ProjectKey, heading_cells};
 use keys::{KEYS_QUIET, KEYS_QUIET_MOST};
@@ -179,7 +179,8 @@ use signs::{
 };
 use sky::{SantaView, heed_sleigh, sleigh_grounded};
 use slot::{
-    Fate, Note, Slot, calls_for, coming_note, copied_note, fate, problem_note, shows_working,
+    Fate, Note, Slot, calls_for, coming_note, copied_note, fate, problem_note, reading_note,
+    shows_working,
 };
 use stack::{
     BAR_FADES, BAR_STAYS, DRAG_SCROLL_SPEED, DRAG_SCROLL_ZONE, Placed, StackDrag, StackScroll,
@@ -389,10 +390,10 @@ pub struct Workspace {
     past: (mpsc::Sender<PastReply>, mpsc::Receiver<PastReply>),
     /// What was dropped on sessions on other machines or pasted into
     /// them, once it is there.
-    drops: (mpsc::Sender<DropReply>, mpsc::Receiver<DropReply>),
-    /// The thread that copies it, once there has been one, and the number
-    /// of the last lot it was given.
-    uploads: Option<mpsc::Sender<Upload>>,
+    drops: (mpsc::Sender<News>, mpsc::Receiver<News>),
+    /// The threads that copy it, one for each machine there has been
+    /// something to copy to, and the number of the last lot there was.
+    uploads: Vec<(String, mpsc::Sender<Upload>)>,
     last_lot: u64,
     /// Pictures pasted into sessions on other machines (see `pasting`).
     pasting: pasting::Pasting,
@@ -573,7 +574,7 @@ impl Workspace {
             listings: mpsc::channel(),
             past: mpsc::channel(),
             drops: mpsc::channel(),
-            uploads: None,
+            uploads: Vec::new(),
             last_lot: 0,
             pasting: pasting::Pasting::new(),
             file_pending: None,

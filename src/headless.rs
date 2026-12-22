@@ -428,6 +428,7 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             }
         };
 
+    let mut slow = Duration::ZERO;
     for step in &config.steps {
         let (verb, arg) = step.split_once(':').unwrap_or((step.as_str(), ""));
         // The window the steps that type, point and drop are for (see
@@ -468,12 +469,19 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     board.address = Some(address.to_owned());
                 }
                 beside.trim_start_matches('@').clone_into(&mut board.text);
+                board.slow = slow;
                 workspace.paste_from(aim, &board);
             }
             "paste-files" => {
                 let files = arg.split('|').map(std::path::PathBuf::from).collect();
-                workspace.paste_from(aim, &clipboard::Made::files(files));
+                let mut board = clipboard::Made::files(files);
+                board.slow = slow;
+                workspace.paste_from(aim, &board);
             }
+            // paste-slow:MS has what those two put on the clipboard take
+            // that long to be there, from then on: as what was copied on
+            // another Mac does.
+            "paste-slow" => slow = Duration::from_millis(arg.parse()?),
             "find" => workspace.find_in(aim, arg),
             // view:PATH is a click on a picture's path where it is written
             // in the terminal of the session that has the keyboard in the

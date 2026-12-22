@@ -305,20 +305,19 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
 /// what it printed, giving up on one that has not finished in time: a
 /// machine that accepts the connection and then says nothing must not
 /// hold a thread, and what waits on it, for ever.
-fn output_fed(command: Command, input: Stdio, limit: Duration) -> Result<std::process::Output> {
-    output_most(command, input, limit, u64::MAX)
-}
-
-/// The same, keeping no more than `most` bytes of what the command
-/// prints, on either of its outputs: what comes after is read and let go,
-/// so that the command is not held up and nothing here grows with it.
-fn output_most(
+///
+/// No more is kept than `most` bytes of what the command prints, on either
+/// of its outputs: what comes after is read and let go, so that the
+/// command is not held up and nothing here grows with it. It is ended as
+/// soon as it is no longer `wanted`.
+fn output_fed(
     command: Command,
     input: Stdio,
     limit: Duration,
     most: u64,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<std::process::Output> {
-    match output_over(command, input, &[], limit, most, None)? {
+    match output_over(command, input, &[], limit, most, None, wanted)? {
         Ran::Ended(output) => Ok(output),
         Ran::Silent => bail!("no answer"),
     }
@@ -340,7 +339,7 @@ enum Ran {
 /// The same, with `feed` for the command to read first if its input is a
 /// pipe; and, where it goes over a link, watched for its first word (see
 /// [`UNDER_WAY`]), which with all that came before it is not part of what
-/// it printed.
+/// it printed. It is ended as soon as it is no longer `wanted`.
 fn output_over(
     mut command: Command,
     input: Stdio,
@@ -348,6 +347,7 @@ fn output_over(
     limit: Duration,
     most: u64,
     lease: Option<&link::Lease>,
+    wanted: &dyn Fn() -> bool,
 ) -> Result<Ran> {
     let mut child = command
         .stdin(input)
@@ -406,6 +406,11 @@ fn output_over(
                 let _ = child.kill();
                 let _ = child.wait();
                 bail!("no answer in {} seconds", limit.as_secs());
+            }
+            None if !wanted() => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("no longer wanted");
             }
             None => thread::sleep(Duration::from_millis(20)),
         }
@@ -481,7 +486,8 @@ fn errand(
         let script = format!("echo {}; {script}", word.trim_end());
         let mut command = lease.command(ssh, host);
         command.arg(sh_c(&script));
-        let output = match output_over(command, input(), feed, left(), most, Some(&lease))? {
+        let ran = output_over(command, input(), feed, left(), most, Some(&lease), &|| true);
+        let output = match ran? {
             Ran::Ended(output) => output,
             Ran::Silent => continue,
         };
@@ -498,7 +504,7 @@ fn errand(
         }
     }
     let command = remote_sh(ssh, host, script);
-    match output_over(command, input(), feed, left(), most, None)? {
+    match output_over(command, input(), feed, left(), most, None, &|| true)? {
         Ran::Ended(output) => Ok(output),
         Ran::Silent => bail!("no answer from {host}"),
     }
@@ -573,8 +579,9 @@ pub fn upload_refused(file: &Path) -> Option<&'static str> {
 /// Copy a file to another machine, for a session there to read: into a
 /// folder of its own under that machine's home, where files older than a
 /// week are cleared out as new ones arrive. Returns the file's full path
-/// there.
-pub fn upload(ssh: &Path, host: &str, file: &Path) -> Result<String> {
+/// there. Once it is no longer `wanted` the copying is ended, and leaves
+/// nothing there, as one that is cut off does.
+pub fn upload(ssh: &Path, host: &str, file: &Path, wanted: &dyn Fn() -> bool) -> Result<String> {
     if let Some(why) = upload_refused(file) {
         bail!("it {why}");
     }
@@ -596,7 +603,8 @@ pub fn upload(ssh: &Path, host: &str, file: &Path) -> Result<String> {
          mv \"$f.part\" \"$f\" && printf '%s\\n' \"$f\" || {{ rm -f \"$f.part\"; exit 9; }}; }}"
     );
     let deadline = UPLOAD_DEADLINE + Duration::from_secs(size / UPLOAD_SLOWEST);
-    let output = output_fed(remote_sh(ssh, host, &script), input.into(), deadline)?;
+    let command = remote_sh(ssh, host, &script);
+    let output = output_fed(command, input.into(), deadline, u64::MAX, wanted)?;
     if !output.status.success() {
         if output.status.code() == Some(9) {
             bail!("cut off part way");
@@ -3163,15 +3171,22 @@ mod tests {
         // same, and only so much of it is held.
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "head -c 3000000 /dev/zero; echo done >&2"]);
-        let output =
-            output_most(command, Stdio::null(), Duration::from_secs(20), 64 * 1024).unwrap();
+        let output = output_fed(
+            command,
+            Stdio::null(),
+            Duration::from_secs(20),
+            64 * 1024,
+            &|| true,
+        )
+        .unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 64 * 1024);
         assert_eq!(output.stderr, b"done\n");
         // And all of it where no limit is set, as before.
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "head -c 300000 /dev/zero"]);
-        let output = output_fed(command, Stdio::null(), Duration::from_secs(20)).unwrap();
+        let long = Duration::from_secs(20);
+        let output = output_fed(command, Stdio::null(), long, u64::MAX, &|| true).unwrap();
         assert_eq!(output.stdout.len(), 300_000);
     }
 

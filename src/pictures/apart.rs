@@ -50,7 +50,7 @@ use super::{MAX_PIXELS, MAX_SIDE, PREVIEW_SIDE, Pixels, Refusal, decode::Decoded
 use wire::{Answer, Ask, Hello};
 
 pub use child::{asked, run};
-pub use program::{clean_up, prepare};
+pub use program::{clean_up, itself, prepare};
 
 /// How long a picture may take, from starting the child to the last of
 /// its pixels. (The largest that are decoded take two seconds or three.)

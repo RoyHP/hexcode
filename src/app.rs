@@ -872,7 +872,7 @@ impl State {
                 let input = keymap::key_input(&event, pop.mods);
                 match self.workspace.key_in(win, &input) {
                     KeyOutcome::Quit => event_loop.exit(),
-                    KeyOutcome::Paste => self.workspace.paste_from(win, &clipboard::System),
+                    KeyOutcome::Paste => self.workspace.paste_from(win, &clipboard::System::now()),
                     KeyOutcome::Handled => {}
                 }
                 pop.window.request_redraw();
@@ -1379,7 +1379,9 @@ impl ApplicationHandler<UserEvent> for App {
                 match state.workspace.key(&input) {
                     KeyOutcome::Quit => event_loop.exit(),
                     KeyOutcome::Paste => {
-                        state.workspace.paste_from(Win::Main, &clipboard::System);
+                        state
+                            .workspace
+                            .paste_from(Win::Main, &clipboard::System::now());
                     }
                     KeyOutcome::Handled => {}
                 }

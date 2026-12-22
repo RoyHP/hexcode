@@ -2,11 +2,10 @@
 //! under the system's name for its kind: the file itself where it is of
 //! a kind apps take from the clipboard, and its pixels as a TIFF, which
 //! every app that takes pictures takes. And what is on the clipboard read
-//! from it ([`Board`]), for a paste: which kinds of thing, and of those
-//! the files named there or a picture's bytes. (What is made of that is
-//! in `crate::clipboard`; text is not read here.)
+//! from it ([`Board`]), for a paste. (What is made of that is in
+//! `crate::clipboard`.)
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use objc2::{
     msg_send,
@@ -15,8 +14,10 @@ use objc2::{
 };
 use objc2_foundation::{NSArray, NSData, NSString};
 
-/// The kind a file on the clipboard is under, and the kind an address is
-/// (of a page, or of the picture that was copied from one).
+use crate::clipboard::{File, Files};
+
+/// The kind a file on the clipboard is under, the kind an address is (of a
+/// page, or of the picture that was copied from one), and text.
 const FILE: &str = "public.file-url";
 const ADDRESS: &str = "public.url";
 const TEXT: &str = "public.utf8-plain-text";
@@ -49,14 +50,39 @@ pub enum Held {
 
 /// A pasteboard, to read what is on it.
 ///
-/// Asking for the kinds reads nothing of what is there. All else does,
-/// and is what macOS may ask the user about (see `crate::clipboard`).
+/// Asking for the kinds, and how many times it was written to, reads
+/// nothing of what is there. All else does: it is what macOS may ask the
+/// user about, and what is waited for until whoever put it there has it
+/// ready. So it is only done in a process of its own (see
+/// `clipboard::apart`), which has the one other reason that AppKit does
+/// not say a pasteboard may be used by two threads at once, as it would be
+/// if one were left waiting while the window asked for the kinds.
 pub struct Board(Retained<AnyObject>);
 
 impl Board {
     /// The clipboard.
     pub fn general() -> Option<Self> {
         general().map(Self)
+    }
+
+    /// A pasteboard of a test's own, by its name.
+    #[cfg(test)]
+    pub fn named(name: &str) -> Option<Self> {
+        let class = AnyClass::get(c"NSPasteboard")?;
+        let name = NSString::from_str(name);
+        // SAFETY: the class has the method, which takes a name and gives
+        // the pasteboard of that name.
+        let board: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class, pasteboardWithName: &*name] };
+        board.map(Self)
+    }
+
+    /// How many times something was put on it: another number, and what is
+    /// on it is not what was.
+    pub fn count(&self) -> isize {
+        // SAFETY: a pasteboard has the method: it takes nothing and gives
+        // a whole number.
+        unsafe { msg_send![&*self.0, changeCount] }
     }
 
     /// The kinds of what is on it, by the system's names for them.
@@ -102,29 +128,84 @@ impl Board {
         self.string(ADDRESS)
     }
 
-    /// The files on it, in their order, by their paths; and the text that
-    /// is there beside them (the Finder puts their names).
-    pub fn files(&self) -> (Vec<PathBuf>, String) {
+    /// The text on it, if there is any.
+    pub fn text(&self) -> Option<String> {
+        self.string(TEXT)
+    }
+
+    /// The files on it, in their order, each with the text that is there
+    /// for it (the Finder puts its name), and the text of what is there and
+    /// is no file. If there are more than `most`, only how many.
+    pub fn files(&self, most: usize) -> Files {
         // SAFETY: a pasteboard has the method: it takes nothing, and
         // gives a list of the things on it, or nothing.
         let items: Option<Retained<NSArray<AnyObject>>> =
             unsafe { msg_send![&*self.0, pasteboardItems] };
-        let kind = NSString::from_str(FILE);
-        let files = items.map_or_else(Vec::new, |items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    // SAFETY: each is a thing on a pasteboard, which gives
-                    // what it holds of a kind as text by this method, or
-                    // nothing.
-                    let url: Option<Retained<NSString>> =
-                        unsafe { msg_send![&*item, stringForType: &*kind] };
-                    file_path(&*url?)
-                })
-                .collect()
-        });
-        (files, self.string(TEXT).unwrap_or_default())
+        let Some(items) = items else {
+            return Files::default();
+        };
+        let count = items.len();
+        if count > most {
+            return Files {
+                count,
+                ..Files::default()
+            };
+        }
+        let mut found = Files {
+            count,
+            ..Files::default()
+        };
+        let (file, text) = (NSString::from_str(FILE), NSString::from_str(TEXT));
+        for item in items.iter() {
+            let string = |kind: &NSString| {
+                // SAFETY: each is a thing on a pasteboard, which gives
+                // what it holds of a kind as text by this method, or
+                // nothing.
+                let held: Option<Retained<NSString>> =
+                    unsafe { msg_send![&*item, stringForType: kind] };
+                held
+            };
+            let beside = string(&text).map(|text| text.to_string());
+            let beside = beside.unwrap_or_default();
+            match string(&file).and_then(|url| file_path(&url)) {
+                Some(path) => {
+                    // (Asked only where the text is not its name: it is
+                    // another look at the disk.)
+                    let own = (path.file_name()).is_some_and(|n| n.to_string_lossy() == beside);
+                    let asked = !own && !beside.is_empty();
+                    found.files.push(File {
+                        shown: asked.then(|| shown(&path)).flatten(),
+                        path,
+                        beside,
+                    });
+                }
+                None if !beside.is_empty() => {
+                    found.other.push_str(&beside);
+                    found.other.push('\n');
+                }
+                None => {}
+            }
+        }
+        found
     }
+}
+
+/// What the Finder calls a file, where that is not its name.
+fn shown(path: &Path) -> Option<String> {
+    let class = AnyClass::get(c"NSFileManager")?;
+    let whole = NSString::from_str(path.to_str()?);
+    // SAFETY: the class has the one method, which takes nothing and gives
+    // the one there is; and that has the other, which takes a path and
+    // gives the name it is shown under.
+    let name: Option<Retained<NSString>> = unsafe {
+        let files: Option<Retained<AnyObject>> = msg_send![class, defaultManager];
+        msg_send![&*files?, displayNameAtPath: &*whole]
+    };
+    let name = name?.to_string();
+    let same = path
+        .file_name()
+        .is_some_and(|own| own.to_string_lossy() == name);
+    (!same).then_some(name)
 }
 
 /// The path of the file an address is of; none if it is not a file's.
@@ -168,57 +249,38 @@ fn put_on(board: &AnyObject, forms: &[(&str, Vec<u8>)]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    #[test]
-    fn a_picture_put_on_a_pasteboard_is_there_as_a_tiff() {
-        // A pasteboard of the test's own, never the clipboard: made
-        // under a name nothing else has, and let go at the end.
-        let class = AnyClass::get(c"NSPasteboard").expect("the pasteboard class");
-        // SAFETY: the class has the method, which takes nothing and
-        // gives a pasteboard.
-        let board: Retained<AnyObject> = unsafe { msg_send![class, pasteboardWithUniqueName] };
-        let png = b"\x89PNG\r\n\x1a\n and what would be the rest of a picture".to_vec();
-        let tiff = b"II*\0 and what would be the rest of another".to_vec();
-        assert!(put_on(
-            &board,
-            &[("public.png", png.clone()), ("public.tiff", tiff.clone())]
-        ));
-        let held = |kind: &str| -> Option<Vec<u8>> {
-            let kind = NSString::from_str(kind);
-            // SAFETY: a pasteboard gives the data it holds of a kind, or
-            // nothing.
-            let held: Option<Retained<NSData>> = unsafe { msg_send![&*board, dataForType: &*kind] };
-            held.map(|data| data.to_vec())
-        };
-        assert_eq!(held("public.png"), Some(png));
-        assert_eq!(held("public.tiff"), Some(tiff));
-        // Another put takes the place of all that was there.
-        assert!(put_on(&board, &[("public.tiff", b"II*\0".to_vec())]));
-        assert_eq!(held("public.tiff"), Some(b"II*\0".to_vec()));
-        assert_eq!(held("public.png"), None);
-        // (Nothing to put is nothing put.)
-        assert!(!put_on(&board, &[]));
-        // SAFETY: a pasteboard is let go by this method, which takes
-        // nothing and gives nothing.
-        let () = unsafe { msg_send![&*board, releaseGlobally] };
-    }
-
-    /// A pasteboard of the test's own, never the clipboard, let go at
-    /// the end.
-    struct Own(Board);
+    /// A pasteboard of a test's own, never the clipboard: made under a
+    /// name nothing else has, and let go at the end.
+    pub(crate) struct Own(Board);
 
     impl Own {
-        fn new() -> Self {
+        pub(crate) fn new() -> Self {
             let class = AnyClass::get(c"NSPasteboard").expect("the pasteboard class");
             // SAFETY: the class has the method, which takes nothing and
             // gives a pasteboard.
             Self(Board(unsafe { msg_send![class, pasteboardWithUniqueName] }))
         }
 
+        pub(crate) fn board(&self) -> &Board {
+            &self.0
+        }
+
+        /// What another process finds it by.
+        pub(crate) fn name(&self) -> String {
+            // SAFETY: a pasteboard has a name, which this method gives.
+            let name: Retained<NSString> = unsafe { msg_send![&*self.0.0, name] };
+            name.to_string()
+        }
+
+        pub(crate) fn put(&self, forms: &[(&str, Vec<u8>)]) {
+            assert!(put_on(&self.0.0, forms));
+        }
+
         /// Put things on it, each of so many kinds with text for each.
-        fn hold(&self, things: &[&[(&str, &str)]]) {
+        pub(crate) fn hold(&self, things: &[&[(&str, &str)]]) {
             let class = AnyClass::get(c"NSPasteboardItem").expect("the class of a thing on one");
             let items: Vec<Retained<AnyObject>> = things
                 .iter()
@@ -256,14 +318,35 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_put_on_a_pasteboard_is_there_as_a_tiff() {
+        let own = Own::new();
+        let png = b"\x89PNG\r\n\x1a\n and what would be the rest of a picture".to_vec();
+        let tiff = b"II*\0 and what would be the rest of another".to_vec();
+        own.put(&[("public.png", png.clone()), ("public.tiff", tiff.clone())]);
+        let held = |kind: &str| own.0.held(kind, 1000);
+        assert_eq!(held("public.png"), Held::Bytes(png));
+        assert_eq!(held("public.tiff"), Held::Bytes(tiff));
+        // Another put takes the place of all that was there.
+        own.put(&[("public.tiff", b"II*\0".to_vec())]);
+        assert_eq!(held("public.tiff"), Held::Bytes(b"II*\0".to_vec()));
+        assert_eq!(held("public.png"), Held::Nothing);
+        // (Nothing to put is nothing put.)
+        assert!(!put_on(&own.0.0, &[]));
+    }
+
+    #[test]
     fn what_is_on_a_pasteboard_is_read_by_kind_and_no_more_than_was_asked_for() {
         let own = Own::new();
         assert!(own.0.kinds().is_empty());
         assert_eq!(own.0.held("public.png", 100), Held::Nothing);
-        assert_eq!(own.0.files(), (Vec::new(), String::new()));
-        assert_eq!(own.0.address(), None);
+        assert_eq!(own.0.files(10), Files::default());
+        assert_eq!((own.0.address(), own.0.text()), (None, None));
+        let count = own.0.count();
         let png = b"\x89PNG\r\n\x1a\n and the rest".to_vec();
-        assert!(put_on(&own.0.0, &[("public.png", png.clone())]));
+        own.put(&[("public.png", png.clone())]);
+        // (What was on it once is known from what is by the count.)
+        assert_ne!(own.0.count(), count);
+        assert_eq!(own.0.count(), Board::named(&own.name()).unwrap().count());
         assert!(own.0.kinds().iter().any(|kind| kind == "public.png"));
         assert!(!own.0.kinds().iter().any(|kind| kind == TEXT));
         let long = png.len() as u64;
@@ -280,11 +363,11 @@ mod tests {
         // (As the system itself names it: the temporary folder is reached
         // by a link.)
         let dir = dir.canonicalize().unwrap();
-        let (one, two) = (dir.join("a chart.png"), dir.join("caf\u{e9}.txt"));
+        let (one, two) = (dir.join("a chart.png"), dir.join("two\nlines .txt"));
         for file in [&one, &two] {
             std::fs::write(file, b"x").unwrap();
         }
-        let url = |path: &std::path::Path, by_number: bool| -> String {
+        let url = |path: &Path, by_number: bool| -> String {
             let class = AnyClass::get(c"NSURL").unwrap();
             let path = NSString::from_str(path.to_str().unwrap());
             // SAFETY: the class makes a file's address of a path by this
@@ -305,29 +388,40 @@ mod tests {
         let own = Own::new();
         own.hold(&[
             &[(FILE, &plain), (TEXT, "a chart.png")],
-            &[(FILE, &numbered), (TEXT, "caf\u{e9}.txt")],
+            &[(FILE, &numbered), (TEXT, "two\nlines .txt")],
             // (Something that is no file is no file.)
-            &[(ADDRESS, "https://example.com/a.png")],
+            &[(ADDRESS, "https://example.com/a.png"), (TEXT, "a page")],
         ]);
-        let (files, text) = own.0.files();
-        let same = |a: &std::path::Path, b: &std::path::Path| {
-            // (One letter may be written two ways in a file's name.)
-            assert_eq!(a.canonicalize().unwrap(), b.canonicalize().unwrap());
-        };
-        assert_eq!(files.len(), 2);
-        same(&files[0], &one);
-        same(&files[1], &two);
-        assert!(
-            text.contains("a chart.png") && text.contains("caf\u{e9}.txt"),
-            "{text:?}"
-        );
+        let found = own.0.files(3);
+        // (What the system shows a line break as is its own affair.)
+        let read = |file: &File| (file.path.clone(), file.beside.clone());
+        let both = [
+            (one, "a chart.png".to_owned()),
+            (two, "two\nlines .txt".to_owned()),
+        ];
+        assert_eq!(found.count, 3);
+        assert_eq!(found.files.iter().map(read).collect::<Vec<_>>(), both);
+        assert_eq!(found.other, "a page\n");
+        // More than are asked for: how many, and no more is read.
+        let many = own.0.files(2);
+        assert_eq!((many.count, many.files.len()), (3, 0));
         // An address is read as one, and is not a file.
         own.hold(&[&[(ADDRESS, "https://example.com/a.png")]]);
-        assert_eq!(
-            own.0.address().as_deref(),
-            Some("https://example.com/a.png")
-        );
-        assert!(own.0.files().0.is_empty());
+        let address = own.0.address();
+        assert_eq!(address.as_deref(), Some("https://example.com/a.png"));
+        assert!(own.0.files(10).files.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_is_known_by_what_the_finder_calls_it_too() {
+        // (A package's ending is hidden, whatever the language.)
+        let dir = std::env::temp_dir().join(format!("hexcode-shown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        assert_eq!(shown(&dir.join("plain")), None);
+        // One that is not there is called by its name.
+        assert_eq!(shown(&dir.join("gone.png")), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

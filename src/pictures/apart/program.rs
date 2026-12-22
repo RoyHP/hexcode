@@ -228,19 +228,40 @@ fn own() -> Option<&'static Own> {
     OWN.get_or_init(find).as_ref()
 }
 
+static ITSELF: OnceLock<Option<Own>> = OnceLock::new();
+
+/// This very program, and not the copy of it that stands alone: what
+/// macOS asks the user about, it asks in the app's name.
+fn app() -> Option<&'static Own> {
+    let find = || {
+        let path = std::env::current_exe().ok()?;
+        Own::hold(&fs::canonicalize(&path).unwrap_or(path), build()?)
+    };
+    ITSELF.get_or_init(find).as_ref()
+}
+
 /// Hold this program's file, to be started again later. To be called as
 /// the process starts, before the file can have been replaced.
 pub fn prepare() {
-    let _ = own();
+    let _ = (own(), app());
 }
 
 /// Clear away the copy made of it, if one was: the process is ending.
 pub fn clean_up() {
-    let copy = OWN.get().and_then(Option::as_ref);
-    let copy = copy.and_then(|own| own.copy.lock().ok()?.take());
-    if let Some(dir) = copy.as_deref().and_then(Path::parent) {
-        let _ = fs::remove_dir_all(dir);
+    for held in [&OWN, &ITSELF] {
+        let copy = held.get().and_then(Option::as_ref);
+        let copy = copy.and_then(|own| own.copy.lock().ok()?.take());
+        if let Some(dir) = copy.as_deref().and_then(Path::parent) {
+            let _ = fs::remove_dir_all(dir);
+        }
     }
+}
+
+/// The path to start this very program from, as this build of it.
+pub fn itself() -> Result<PathBuf, String> {
+    let build = build().ok_or("this build of HexCode has no number")?;
+    let app = app().ok_or("this build of HexCode could not be found again")?;
+    app.find(build)
 }
 
 /// The path to start this build from.

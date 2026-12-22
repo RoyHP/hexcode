@@ -18,7 +18,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | T5 | Clear the screen and the scrollback | planned | Cmd+K. |
 | T6 | Colour themes | done, in 0.11.1 | 354 dark themes since 0.11.2 built in, picked and previewed in the settings; nothing read from Ghostty. Light themes wait for the rest of the window to follow. |
 | T7 | Secure keyboard entry | planned | Keep other apps from reading the keys while a password is typed. |
-| T8 | Pictures pasted into sessions on remote Macs | built, for 0.15.1 | Cmd+V with a picture on the clipboard (a screenshot, "Copy Image" in a browser) sends it to the session's Mac and types its path there, as for a dropped file (T2), and Claude Code attaches it. Files copied in the Finder are pasted as if dropped, on any Mac. In a Claude session on this Mac, Cmd+V with a picture now has Claude Code read it, as Ctrl+V does. |
+| T8 | Pictures pasted into sessions on remote Macs | built, for 0.15.1 | Cmd+V with a picture on the clipboard (a screenshot, "Copy Image" in a browser) sends it to the session's Mac and types its path there, as for a dropped file (T2), and Claude Code attaches it. Files copied in the Finder are pasted as if dropped, on any Mac. In a Claude session on this Mac, Cmd+V with a picture now has Claude Code read it, as Ctrl+V does. What is slow to come (copied on an iPhone) holds nothing up. |
 | T9 | Stroke weight like Ghostty's | planned | The same font comes out a little lighter here: HexCode draws glyphs itself, Ghostty with the system's text renderer. |
 | T10 | Pictures in the terminal | planned | The kitty graphics protocol. Low priority: Claude Code does not use it. |
 | T11 | Ligatures | planned | Low priority. |

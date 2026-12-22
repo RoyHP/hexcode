@@ -26,6 +26,36 @@ pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// Unread output beyond which the reader stops reading from the child.
 const HIGH_WATER: usize = 1024 * 1024;
+
+/// The editors that run in a terminal, by the names of their processes.
+/// (Not every one there is: one that is not known is taken for the
+/// program that started it.)
+fn is_editor(name: &str) -> bool {
+    const EDITORS: [&str; 18] = [
+        "vi",
+        "vim",
+        "nvim",
+        "view",
+        "ex",
+        "nano",
+        "pico",
+        "emacs",
+        "emacsclient",
+        "mg",
+        "micro",
+        "hx",
+        "helix",
+        "kak",
+        "joe",
+        "ne",
+        "ed",
+        "zee",
+    ];
+    // (Some are built under a longer name: `emacs-30.1`, `vim.basic`.)
+    let name = name.to_ascii_lowercase();
+    let plain = name.split(['-', '.']).next().unwrap_or_default();
+    EDITORS.contains(&plain)
+}
 /// Input the child has not read yet beyond which the terminal's answers to
 /// its queries are dropped (what the user types or pastes never is).
 const ANSWERS_WAITING: usize = 256 * 1024;
@@ -396,6 +426,33 @@ impl Pty {
         }
     }
 
+    /// Whether an editor has the terminal: one of the programs that share
+    /// it now is known for one. (An editor started by the program that was
+    /// started here, to have some text edited, is in its group and not one
+    /// of its own.)
+    pub fn editing(&self) -> bool {
+        const MOST: usize = 64;
+        let front = (self.master.as_ref()).and_then(|master| master.process_group_leader());
+        let Some(group) = front.filter(|group| *group > 1) else {
+            return false;
+        };
+        let mut pids = [0 as libc::pid_t; MOST];
+        // SAFETY: the system writes as many numbers of processes as there
+        // is room for, and says how many it wrote; and of each a name of
+        // the length it is told, ending in a zero within what was zeroed.
+        unsafe {
+            let room = std::mem::size_of_val(&pids) as libc::c_int;
+            let got = libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), room);
+            let got = usize::try_from(got).unwrap_or(0).min(MOST);
+            pids[..got].iter().filter(|pid| **pid > 1).any(|pid| {
+                let mut name = [0u8; 64];
+                let length = libc::proc_name(*pid, name.as_mut_ptr().cast(), 63);
+                let length = usize::try_from(length).unwrap_or(0).min(63);
+                std::str::from_utf8(&name[..length]).is_ok_and(is_editor)
+            })
+        }
+    }
+
     pub fn resize(&self, size: PtySize) {
         if let Some(master) = &self.master
             && let Err(e) = master.resize(size)
@@ -545,6 +602,24 @@ mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
+
+    #[test]
+    fn an_editor_that_has_the_terminal_is_known_for_one_by_its_name() {
+        for editor in ["vim", "nvim", "Emacs-30.1", "vim.basic", "nano", "hx"] {
+            assert!(is_editor(editor), "{editor}");
+        }
+        for other in [
+            "claude",
+            "node",
+            "zsh",
+            "2.1.354",
+            "edit-something",
+            "view_all",
+            "",
+        ] {
+            assert!(!is_editor(other), "{other}");
+        }
+    }
 
     #[test]
     fn a_program_has_gone_when_nothing_is_left_in_the_groups_noted_of_it() {

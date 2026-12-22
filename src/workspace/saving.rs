@@ -412,6 +412,8 @@ impl Workspace {
             thread::sleep(PARTING);
         }
         self.viewer.clean_up();
+        // (What is on its way first, or it would be written there again.)
+        self.drop_coming();
         self.pasting.clean_up();
         self.end_changes();
         self.state_dirty = true;

@@ -1,7 +1,8 @@
 //! Cmd+V: what is on the clipboard goes where the keyboard is. What a
 //! paste is of (text, files, a picture) is worked out in
-//! `crate::clipboard`; here is where it goes, and how a picture gets to a
-//! session on another machine.
+//! `crate::clipboard`; here is where it goes, and how a picture is made
+//! ready for a session on another machine. How it gets there, and into the
+//! session, is in `drops`.
 //!
 //! In a panel's field, in the find bar and under an open picture a paste
 //! is of text, as it always was: a picture is no use there, and is not
@@ -11,7 +12,9 @@
 //! - Text is pasted. Files are dropped (see `drops`).
 //! - A picture, in Claude Code on this Mac, is Claude Code's to read: it
 //!   is sent an empty paste, which is how a terminal says that something
-//!   was pasted that is no text.
+//!   was pasted that is no text. (Not while it has its prompt in an editor,
+//!   to which an empty paste may be anything: in vim it deletes what is
+//!   selected.)
 //! - A picture, in a session on another machine (Claude Code's or a
 //!   shell's), is read here, written to a file, copied to the machine as
 //!   a dropped file is, and its path typed. Claude Code attaches a
@@ -19,9 +22,9 @@
 //!
 //! The picture's own file goes as it is if it is of a kind Claude Code
 //! takes (`clipboard::taken_as`), and otherwise as one made of it
-//! (`pictures::convert`). That, the writing and the sending are done on the
-//! thread that sends dropped files, one after another; the user sees at
-//! once, on the session's label, that it is on its way.
+//! (`pictures::convert`). None of it, from reading the clipboard on, is
+//! done on the window's thread; the user sees at once, on the session's
+//! label, that a picture is on its way.
 //!
 //! On this Mac the file is in a folder of this run's alone, under the
 //! system's temporary one, that only the user can read. It is removed as
@@ -30,11 +33,14 @@
 //! away as the next one starts. On the other machine it is with the
 //! dropped files, and kept as long as they are (see `remote::upload`).
 
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Condvar, Mutex, PoisonError},
+};
 
 use super::*;
 use crate::{
-    clipboard::{self, Clipboard, Paste, Picture, Taker},
+    clipboard::{self, Front, Look, Picture, Taker},
     pictures::{Refusal, convert},
     popout::Win,
 };
@@ -68,17 +74,23 @@ impl Pasting {
         }
     }
 
-    /// The folder to write a picture to, and a name for it, which says
-    /// nothing but which one of this run's it is. (On the other machine
-    /// there is the time before it, as there is for every file: two runs
-    /// do not take each other's names.)
-    fn next(&mut self) -> Option<(PathBuf, String)> {
-        let dir = match &self.dir {
-            Some(dir) => dir.clone(),
-            None => self.dir.insert(viewer::temp_dir(FOLDER)?).clone(),
-        };
+    /// A name for the next picture, which says nothing but which one of
+    /// this run's it is. (On the other machine there is the time before
+    /// it, as there is for every file: two runs do not take each other's
+    /// names.)
+    pub(super) fn called(&mut self) -> String {
         self.count += 1;
-        Some((dir, format!("pasted-{}", self.count)))
+        format!("pasted-{}", self.count)
+    }
+
+    /// The folder to write a picture to.
+    ///
+    /// The system clears out what has lain in its temporary folder for some
+    /// days, and an app may be open for longer: gone, it is made again.
+    pub(super) fn folder(&mut self) -> Option<PathBuf> {
+        let there = self.dir.take().filter(|dir| dir.is_dir());
+        self.dir = there.or_else(|| viewer::temp_dir(FOLDER));
+        self.dir.clone()
     }
 }
 
@@ -103,7 +115,131 @@ fn unmade_words(why: Refusal) -> String {
         Refusal::TooManyPixels(width, height) => {
             format!("it has too many pixels: {width} \u{d7} {height}")
         }
+        Refusal::TooLarge(bytes) => {
+            format!("it is too large: {}", crate::pictures::bytes_words(bytes))
+        }
+        // (In the words of whoever did not get anywhere with it.)
+        Refusal::Undecoded(how) if !how.is_empty() => how,
+        Refusal::Failed(how) if !how.is_empty() => format!("it could not be read: {how}"),
+        Refusal::Lost => UNWANTED.to_owned(),
         _ => "it is broken, or not a picture".to_owned(),
+    }
+}
+
+/// Why Claude Code is not told to read the clipboard: what it would be told
+/// is a key to an editor, and in vim one that deletes what is selected.
+pub(super) const EDITING: &str = "an editor has Claude's prompt";
+
+/// (Said of a lot whose session has closed, and so never seen.)
+const UNWANTED: &str = "it is no longer wanted";
+
+/// A pasted picture made ready to be sent (see [`ready`]), if it is
+/// `wanted` still, and there is something to be seen in it.
+pub(super) fn prepared(
+    picture: Picture,
+    dir: &Path,
+    name: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<PathBuf, String> {
+    if !wanted() {
+        return Err(UNWANTED.to_owned());
+    }
+    let made = clipboard::taken_as(picture.kind).is_none();
+    let file = ready(picture, dir, name)?;
+    let why = if !wanted() {
+        UNWANTED
+    } else if made && nothing_in(&file) {
+        "it is broken: there is nothing in it"
+    } else {
+        return Ok(file);
+    };
+    let _ = std::fs::remove_file(&file);
+    Err(why.to_owned())
+}
+
+/// Whether a PNG that was made here is see-through all over. The system
+/// makes one like that of a picture whose pixels are not there, and says
+/// nothing of it. (One that was see-through all over to begin with is no
+/// loss: there is nothing to see in it either.)
+fn nothing_in(file: &Path) -> bool {
+    let Ok(file) = std::fs::File::open(file) else {
+        return false;
+    };
+    let file = std::io::BufReader::new(file);
+    let Ok(mut reader) = png::Decoder::new(file).read_info() else {
+        return false;
+    };
+    let (colour, depth) = reader.output_color_type();
+    // Each pixel, and where in it is how solid it is: its last number.
+    let bytes = if depth == png::BitDepth::Sixteen {
+        2
+    } else {
+        1
+    };
+    let (each, solid) = match colour {
+        png::ColorType::Rgba => (4 * bytes, 3 * bytes),
+        png::ColorType::GrayscaleAlpha => (2 * bytes, bytes),
+        _ => return false,
+    };
+    // (Nearly always it is the first pixel that has something in it, and
+    // no more is read.)
+    while let Ok(Some(row)) = reader.next_row() {
+        let pixels = row.data().chunks_exact(each);
+        if pixels
+            .into_iter()
+            .any(|p| p[solid..].iter().any(|byte| *byte != 0))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// An answer that may come soon enough to be waited for, or else later:
+/// whoever has it is told whether anybody still waits.
+pub(super) struct Soon<T>(Arc<(Mutex<Came<T>>, Condvar)>);
+
+pub(super) struct Answer<T>(Arc<(Mutex<Came<T>>, Condvar)>);
+
+enum Came<T> {
+    NotYet,
+    Here(T),
+    /// Nobody waits any more.
+    TooLate,
+}
+
+impl<T> Soon<T> {
+    pub(super) fn new() -> (Self, Answer<T>) {
+        let both = Arc::new((Mutex::new(Came::NotYet), Condvar::new()));
+        (Self(both.clone()), Answer(both))
+    }
+
+    /// Give the answer to whoever waits; back it comes, if nobody does.
+    pub(super) fn tell(self, answer: T) -> Option<T> {
+        let mut came = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(*came, Came::TooLate) {
+            return Some(answer);
+        }
+        *came = Came::Here(answer);
+        self.0.1.notify_all();
+        None
+    }
+}
+
+impl<T> Answer<T> {
+    /// The answer, if it comes within this long. After that it is too late
+    /// for it.
+    pub(super) fn within(self, wait: Duration) -> Option<T> {
+        let came = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let waiting = |came: &mut Came<T>| matches!(came, Came::NotYet);
+        let mut came = match self.0.1.wait_timeout_while(came, wait, waiting) {
+            Ok((came, _)) => came,
+            Err(poisoned) => poisoned.into_inner().0,
+        };
+        match std::mem::replace(&mut *came, Came::TooLate) {
+            Came::Here(answer) => Some(answer),
+            _ => None,
+        }
     }
 }
 
@@ -125,7 +261,7 @@ impl Workspace {
     /// The user pressed Cmd+V in a window, with this on the clipboard.
     /// This is the one place that looks at it, and it is looked at for
     /// nothing else.
-    pub fn paste_from(&mut self, win: Win, board: &dyn Clipboard) {
+    pub fn paste_from(&mut self, win: Win, front: &dyn Front) {
         self.pops.news();
         // (Nothing is pasted under an open picture.)
         if self.viewer_over(win) {
@@ -134,7 +270,7 @@ impl Workspace {
         // A field takes text, and so does what is left of a session that
         // has ended.
         let Some(id) = self.typing_target(win) else {
-            return self.paste_in(win, &board.text());
+            return self.paste_in(win, &front.text());
         };
         // The session these keys were meant for has just gone: a paste is
         // dropped with the rest of the typing.
@@ -147,52 +283,39 @@ impl Workspace {
         };
         if slot.missing {
             // (A notice, in the place of a session that is not there.)
-            return self.paste_in(win, &board.text());
+            return self.paste_in(win, &front.text());
         }
         // Where nothing can be typed the clipboard is not read either. (The
         // sign of what holds typing back stands out, as for a key.)
         if slot.leave(guard_on, Sent::Typed).is_none() {
             return self.pops.touch(id);
         }
-        let machine = slot.machine().cloned();
-        let taker = match &machine {
+        let taker = match slot.machine() {
             Some(_) => Taker::There,
             None if slot.is_claude() => Taker::ClaudeHere,
             None => Taker::ShellHere,
         };
-        let pasted = match clipboard::paste(board, taker) {
+        let look = match clipboard::look(front, taker) {
             // As it always was.
-            Paste::Text(text) => return self.paste_in(win, &text),
-            pasted => pasted,
+            Look::Text(text) => return self.paste_in(win, &text),
+            look => look,
         };
+        let editing = slot.session.editing();
         self.disarm();
         self.pet_input();
         self.last_key = Some(Instant::now());
-        match (pasted, machine) {
-            (Paste::Files(files), _) => self.drop_on(id, files),
-            (Paste::Picture(picture), Some(machine)) => self.paste_picture(id, machine, picture),
-            (Paste::Unsendable(why), _) => self.not_pasted(id, &format!("it {why}")),
+        match look {
+            Look::Read { picture } => self.read_for(id, front, taker, picture),
+            _ if editing => self.not_pasted(id, EDITING),
             _ => {
-                self.put_in(id, Piece::Empty);
+                self.put_in(id, Piece::Empty(Instant::now()));
             }
         }
         self.pops.touch(id);
     }
 
-    /// Send a picture to a session's machine, to have its path typed there.
-    fn paste_picture(&mut self, id: SessionId, machine: Machine, picture: Picture) {
-        if !self.room_for(picture.bytes.len() as u64) {
-            return self.not_pasted(id, "wait for the pictures on their way");
-        }
-        let Some((dir, name)) = self.pasting.next() else {
-            return self.not_pasted(id, "there is nowhere here to write it");
-        };
-        let what = drops::What::Picture { picture, dir, name };
-        self.send_there(id, machine.host, what);
-    }
-
     /// Say on a session's label why a picture was not pasted into it.
-    fn not_pasted(&mut self, id: SessionId, why: &str) {
+    pub(super) fn not_pasted(&mut self, id: SessionId, why: &str) {
         if let Some(slot) = self.slot_mut(id) {
             slot.note = Some(problem_note(format!("not pasted: {why}")));
         }
@@ -200,15 +323,18 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::dictating::tests::workspace;
     use super::*;
     use crate::clipboard::Made;
-    use std::{os::unix::fs::PermissionsExt, sync::Mutex};
+    use std::{os::unix::fs::PermissionsExt, sync::MutexGuard};
 
     /// A run has one folder for pasted pictures, and the tests are all in
     /// one run: those that have it made take turns.
-    static FOLDER_TURN: Mutex<()> = Mutex::new(());
+    pub(in crate::workspace) fn folder_turn() -> MutexGuard<'static, ()> {
+        static TURN: Mutex<()> = Mutex::new(());
+        TURN.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 
     fn folder(test: &str) -> PathBuf {
         let dir =
@@ -269,30 +395,36 @@ mod tests {
 
     #[test]
     fn each_picture_has_a_number_and_the_folder_goes_with_the_run() {
-        let _turn = FOLDER_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = folder_turn();
         let mut pasting = Pasting {
             dir: None,
             count: 0,
         };
-        let (dir, one) = pasting.next().unwrap();
-        let (same, two) = pasting.next().unwrap();
-        assert_eq!((one.as_str(), two.as_str()), ("pasted-1", "pasted-2"));
-        assert_eq!(dir, same);
+        let names = [pasting.called(), pasting.called()];
+        assert_eq!(names, ["pasted-1", "pasted-2"]);
+        let dir = pasting.folder().unwrap();
+        assert_eq!(pasting.folder().as_ref(), Some(&dir));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o700);
         std::fs::write(dir.join("pasted-1.png"), b"x").unwrap();
         pasting.clean_up();
         assert!(!dir.exists());
         // (An update that could not be put in place goes on running.)
-        let (dir, three) = pasting.next().unwrap();
-        assert!(dir.is_dir() && three == "pasted-3");
+        let dir = pasting.folder().unwrap();
+        assert!(dir.is_dir() && pasting.called() == "pasted-3");
+        // The system has cleared its temporary folder out since: it is made
+        // again, as it was.
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(pasting.folder().as_ref() == Some(&dir) && dir.is_dir());
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
         pasting.clean_up();
         assert!(!dir.exists());
     }
 
     /// What was read from a clipboard made up, in order.
     fn asked(board: &Made) -> Vec<String> {
-        board.asked.borrow().clone()
+        board.asked.lock().unwrap().clone()
     }
 
     #[test]
@@ -334,7 +466,7 @@ mod tests {
 
     #[test]
     fn a_picture_for_another_machine_is_on_its_way_at_once_and_says_if_it_did_not_get_there() {
-        let _turn = FOLDER_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = folder_turn();
         let Some(mut w) = workspace() else {
             return;
         };
@@ -374,11 +506,25 @@ mod tests {
         assert!(problem && text.starts_with("not pasted: "), "{text}");
         let dir = w.pasting.dir.clone().unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        // What cannot be sent is said at once.
+        // What cannot be sent is said too.
         w.paste_from(Win::Main, &Made::picture(b"no picture".to_vec()));
+        while w.slot(id).unwrap().coming.any() {
+            assert!(Instant::now() < by, "nothing came of what is no picture");
+            thread::sleep(Duration::from_millis(5));
+            w.pump();
+        }
         let (text, _) = said(&w).unwrap();
         assert_eq!(text, "not pasted: it is not a picture that can be read");
-        assert!(!w.slot(id).unwrap().coming.any());
+        // No more than so many are on their way at once.
+        let slow = Made {
+            slow: Duration::from_secs(60),
+            ..Made::picture(png())
+        };
+        for _ in 0..9 {
+            w.paste_from(Win::Main, &slow);
+        }
+        let (text, _) = said(&w).unwrap();
+        assert_eq!(text, "not pasted: wait for the pictures on their way");
         // Closed with one on its way, nothing is made of it.
         w.paste_from(Win::Main, &Made::picture(png()));
         w.remove(id);
@@ -398,5 +544,89 @@ mod tests {
         for why in [Refusal::Broken, Refusal::NotPicture] {
             assert_eq!(unmade_words(why), "it is broken, or not a picture");
         }
+        // Whoever makes them says it in its own words, where it has some.
+        let slow = Refusal::Undecoded("it takes too long".to_owned());
+        assert_eq!(unmade_words(slow), "it takes too long");
+        let unread = Refusal::Failed("the decoder could not be started".to_owned());
+        assert_eq!(
+            unmade_words(unread),
+            "it could not be read: the decoder could not be started"
+        );
+        for why in [
+            Refusal::Undecoded(String::new()),
+            Refusal::Failed(String::new()),
+        ] {
+            assert_eq!(unmade_words(why), "it is broken, or not a picture");
+        }
+    }
+
+    #[test]
+    fn a_picture_with_nothing_in_it_is_known_for_that() {
+        let dir = folder("nothing");
+        let write = |name: &str, colour: png::ColorType, pixels: &[u8]| {
+            let file = dir.join(name);
+            let out = std::fs::File::create(&file).unwrap();
+            let mut encoder = png::Encoder::new(out, 2, 2);
+            encoder.set_color(colour);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(pixels).unwrap();
+            writer.finish().unwrap();
+            file
+        };
+        let (rgba, grey) = (png::ColorType::Rgba, png::ColorType::GrayscaleAlpha);
+        assert!(nothing_in(&write("blank", rgba, &[0; 16])));
+        assert!(nothing_in(&write(
+            "white",
+            grey,
+            &[255, 0, 255, 0, 255, 0, 255, 0]
+        )));
+        // One pixel that can be seen is something, wherever it is.
+        let mut last = [0; 16];
+        last[15] = 1;
+        assert!(!nothing_in(&write("last", rgba, &last)));
+        assert!(!nothing_in(&write("solid", png::ColorType::Rgb, &[0; 12])));
+        assert!(!nothing_in(&dir.join("gone")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_picture_whose_session_has_closed_is_not_made_ready_and_leaves_nothing() {
+        let dir = folder("unwanted");
+        let picture = || Picture {
+            bytes: png(),
+            kind: "public.png",
+        };
+        let left = || std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(
+            prepared(picture(), &dir, "pasted-1", &|| false),
+            Err(UNWANTED.to_owned())
+        );
+        // Closed while it was made.
+        let asked = std::cell::Cell::new(0);
+        let once = || asked.replace(asked.get() + 1) == 0;
+        assert!(prepared(picture(), &dir, "pasted-1", &once).is_err());
+        assert_eq!(left(), 0);
+        let file = prepared(picture(), &dir, "pasted-1", &|| true).unwrap();
+        assert!(file.is_file() && left() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_answer_is_given_to_whoever_waits_or_comes_back() {
+        let (soon, answer) = Soon::new();
+        let teller = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            soon.tell(1)
+        });
+        assert_eq!(answer.within(Duration::from_secs(20)), Some(1));
+        assert_eq!(teller.join().unwrap(), None);
+        // Nobody waits, or no longer.
+        let (soon, answer) = Soon::new();
+        assert_eq!(answer.within(Duration::ZERO), None);
+        assert_eq!(soon.tell(2), Some(2));
+        // It was there before anybody did.
+        let (soon, answer) = Soon::new();
+        assert_eq!(soon.tell(3), None);
+        assert_eq!(answer.within(Duration::ZERO), Some(3));
     }
 }

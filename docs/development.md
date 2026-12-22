@@ -894,6 +894,40 @@ seconds, the list half a second (a plain `git status` there takes a third), the
 counts after it 1.3 to 1.6, and every name half. (`cargo test -- --ignored
 --nocapture ordinary`, and `large`, which first makes one that size.)
 
+## Reading the clipboard in a process apart
+
+Cmd+V with text on the clipboard and nothing else runs `pbpaste`, as it
+always did. Anything else that has to be read (files; a picture for a
+session on another Mac) is read by this program started once more, as
+`hexcode read-clipboard TAKER COUNT` (`src/clipboard/apart.rs`), which works
+out what the paste comes to (`clipboard::paste`), says it over a socket and
+ends. The app itself asks only for the kinds of what is there and for how
+often it was written to (`changeCount`), which reads nothing.
+
+The reason is that reading may wait. What was copied on an iPhone or
+another Mac is fetched when it is asked for, and an app may make its
+picture only then; `dataForType:` returns when that is done, and cannot be
+told to give up. On the window's thread the window would stand still. On
+another thread it would hold the pasteboard for as long: Apple's guide to
+threads lists `NSPasteboard` neither among what is safe nor among what is
+for the main thread, and says of the rest of AppKit that a class may be used
+from any thread but by one at a time, which cannot be had while one waits
+and the window asks for the kinds at the next Cmd+V. A process can be ended,
+and is: after thirty seconds, or once its session is closed; and it ends by
+itself if the app goes.
+
+It is told how often the clipboard had been written to when Cmd+V was
+pressed. If that is another number when it begins, or when it has read,
+something else was copied meanwhile, and nothing is pasted. The window
+waits for it no longer than 0.3 seconds, and only where files are pasted, so
+that a path is typed ahead of the next key; what takes longer goes in when
+it comes. Everything after that (a picture made ready, files copied) is on
+threads too, and each session has what it is sent in the order it was pasted
+or dropped in (`Coming` in `src/workspace/drops.rs`).
+
+The tests read pasteboards of their own by the same way, by name; the
+process that reads is then the tests' program (`the_reader`).
+
 ## How a session started on the machine reaches the app
 
 `hexcode-agent start` (`src/agent/lateral.rs`) is run on a machine by a
@@ -1440,7 +1474,9 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/labels.rs`, `src/workspace/tags.rs` | The labels of the sessions, and drawing every label; the tags about the focused window, and the usage readout |
 | `src/workspace/signs.rs` | What is laid over a session's picture: subagents, a connection that is down, billing, typing held back |
 | `src/workspace/mouse.rs`, `src/workspace/keys.rs` | The pointer, clicks, the wheel and links; the keyboard and text |
-| `src/clipboard.rs`, `src/workspace/pasting.rs`, `src/workspace/drops.rs` | What Cmd+V finds on the clipboard and what is made of it; where that goes, and a picture made ready to be sent; files dropped on a session, and how they and pasted pictures get to its machine and are typed there |
+| `src/clipboard.rs`, `src/clipboard/apart.rs` | What Cmd+V finds on the clipboard and what is made of it; reading it, in a process apart |
+| `src/workspace/pasting.rs`, `src/workspace/drops.rs` | Where a paste goes, and a picture made ready to be sent; files dropped on a session, and how they and what was pasted get to its machine, in their order, and are typed there |
+| `src/workspace/drops/whole.rs` | Tests of all of that at once, with stand-ins for ssh, for the agent (`stand_in_agent.pl`) and for Claude Code that write down what they are sent |
 | `src/workspace/find.rs` | The find bar in the main window |
 | `src/workspace/panels.rs` | Opening the panels, doing what they ask, and drawing them |
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
@@ -1531,12 +1567,16 @@ else on the clipboard: `paste-picture:FILE` with that file's picture
 (`paste-picture:FILE|TEXT` with this text beside it, and
 `paste-picture:FILE|@ADDRESS` with the address it was copied from, as
 Safari leaves it), and `paste-files:PATH` with that file copied in the
-Finder (several with `|` between them). The clipboard they paste from is
+Finder (several with `|` between them). `paste-slow:MS` has what they put
+there take that long to be read, from then on. The clipboard they paste from is
 made up (`clipboard::Made`); the real one is read by the app's windows
 alone, and never offscreen or by a test. What is on its way to another
 machine, or waits to be typed there, is the `note=` of the session's line
 in `dump`; a stand-in for `ssh` that sleeps before it runs a script with
-`.cache/hexcode/drops` in it has it be on its way for as long.
+`.cache/hexcode/drops` in it has it be on its way for as long. (A path for
+Claude Code waits until it has been heard of: a stand-in for it is to run
+the `SessionStart` hook in the settings it is given, as Claude Code does, or
+the test is to do it with `hook:ID:SessionStart`.)
 `changes:` steps are the panel with a project's changes: `changes:open`,
 `changes:file:PATH` (a click on that file or folder in its list),
 `changes:settle` (wait until nothing is being read) and `changes:print`, which

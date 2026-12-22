@@ -523,10 +523,18 @@ impl Slot {
     /// What its label says in the title's place that is to be read to its
     /// end, if it says such a thing: why something could not be done, or
     /// what something that has arrived waits for. All else that is on the
-    /// line makes way for it (see `tag_text`).
+    /// line makes way for it (see `tags_form`).
     pub(super) fn to_be_read(&self) -> Option<&str> {
         let note = self.note.as_ref()?;
         (note.problem || self.coming.waits()).then_some(note.text.as_str())
+    }
+
+    /// Whether Claude Code has said anything of itself in the session: that
+    /// it has started, that it is at work, what it has used. It has not
+    /// while it asks its first question, whether the folder is to be
+    /// trusted; and never does where its hooks are turned off.
+    pub(super) fn heard(&self) -> bool {
+        self.live || self.reported || self.tracker.status() != Status::Unknown
     }
 
     /// The project this session is grouped under in the stack.
@@ -618,8 +626,9 @@ impl Slot {
                     "reconnecting"
                 };
                 text.chip = Some((machine.name.clone(), Some(doing), CHIP_OFFLINE));
-                // While the connection is down, say why if known.
-                if let Some(problem) = problem {
+                // While the connection is down, say why if known; or what
+                // waits for it to be back. (Why is said on its window too.)
+                if let Some(problem) = problem.filter(|_| !self.coming.waits()) {
                     text.title = Some(problem.to_lowercase());
                     text.problem = true;
                 }
@@ -653,6 +662,16 @@ pub(super) fn coming_note(pictures: usize, files: usize) -> Note {
     };
     Note {
         text,
+        problem: false,
+        until: None,
+    }
+}
+
+/// The note on a session while the clipboard is read for a paste into it,
+/// where that takes longer than a moment.
+pub(super) fn reading_note() -> Note {
+    Note {
+        text: "reading clipboard\u{2026}".to_owned(),
         problem: false,
         until: None,
     }

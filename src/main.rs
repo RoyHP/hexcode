@@ -259,7 +259,8 @@ Testing (no window):
                        paste-files:PATH[|PATH...] (Cmd+V with that
                        picture on the clipboard, or those files copied in
                        the Finder: a clipboard made up, never the real
-                       one) |
+                       one) | paste-slow:MS (which takes that long to be
+                       read from then on) |
                        view:PATH (click a picture's path where it is
                        written on screen) | hover:PATH (rest the pointer
                        on it) | view:next | view:prev | view:open |
@@ -294,6 +295,10 @@ fn main() -> Result<()> {
     // more: before anything else, and with nothing else set up.
     if pictures::apart::asked() {
         pictures::apart::run();
+    }
+    // Or by the app, to read the clipboard for one paste.
+    if clipboard::asked() {
+        clipboard::run();
     }
     // Copied to another machine under the agent's name, this program is
     // the agent.

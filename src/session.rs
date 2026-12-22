@@ -558,13 +558,20 @@ fn size_report(grid: Grid) -> SizeReportSize {
 /// one.
 const EMPTY_PASTE: &[u8] = b"\x1b[200~\x1b[201~";
 
+/// Whether text that was put into a session ends in something that what
+/// comes next would be run together with: not in a space or a new line,
+/// and not in nothing.
+fn ends_in_a_word(text: &str) -> bool {
+    (text.chars().next_back()).is_some_and(|c| !c.is_whitespace() && !c.is_control())
+}
+
 /// Whether what is typed after this key would be run together with what
-/// it typed: not after a space, a new line, or Return.
+/// it typed. A key that types nothing (an arrow, a shortcut, Backspace)
+/// has nothing it could be run together with: where the cursor is then,
+/// nobody here knows.
 fn key_types_up_to(input: &KeyInput) -> bool {
-    match input.key {
-        Key::Enter | Key::NumpadEnter | Key::Space => false,
-        _ => !(input.text.as_deref()).is_some_and(|text| text.ends_with(char::is_whitespace)),
-    }
+    let types = !(input.mods).intersects(Mods::CTRL | Mods::SUPER);
+    types && input.text.as_deref().is_some_and(ends_in_a_word)
 }
 
 /// Have a terminal keep what its program asks to put on the clipboard.
@@ -828,6 +835,22 @@ impl Session {
             Backend::Local(pty) => pty.front(),
             Backend::Remote(_) => None,
         }
+    }
+
+    /// Whether an editor that runs in a terminal has this one now, started
+    /// by the program in it (Claude Code's own prompt, taken into an
+    /// editor with Ctrl+G). Only known for a session on this machine.
+    pub fn editing(&self) -> bool {
+        match &self.backend {
+            Backend::Local(pty) => pty.editing(),
+            Backend::Remote(_) => false,
+        }
+    }
+
+    /// How long this has been a session of the app's: since its program
+    /// was started, or it was joined.
+    pub fn age(&self) -> Duration {
+        self.started.elapsed()
     }
 
     /// Whether the program was started by this session, as opposed to
@@ -1419,7 +1442,7 @@ impl Session {
 
     /// Committed text from an input method.
     pub fn text(&mut self, text: &str, _leave: Leave) {
-        self.typed_up_to = !text.ends_with(char::is_whitespace);
+        self.typed_up_to = ends_in_a_word(text);
         self.clear_selection();
         self.scroll_to_bottom();
         self.backend.write(text.as_bytes());
@@ -1445,7 +1468,7 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        self.typed_up_to = !text.ends_with(char::is_whitespace);
+        self.typed_up_to = ends_in_a_word(text);
         self.clear_selection();
         let bracketed = self.mode(Mode::BRACKETED_PASTE);
         let mut data = text.as_bytes().to_vec();
@@ -1476,7 +1499,7 @@ impl Session {
         if !self.marks_pastes() {
             return;
         }
-        self.typed_up_to = true;
+        self.typed_up_to = false;
         self.clear_selection();
         self.scroll_to_bottom();
         self.backend.write(EMPTY_PASTE);
@@ -1484,14 +1507,19 @@ impl Session {
 
     /// Whether the program has asked for what is pasted to be marked as
     /// that (bracketed paste).
+    ///
+    /// Nothing that arrives by itself is ever sent to such a program
+    /// outside those marks: what is not a paste is a key to it, and a
+    /// space chooses in a menu.
     pub fn marks_pastes(&self) -> bool {
         self.mode(Mode::BRACKETED_PASTE)
     }
 
-    /// Whether something was typed, pasted or composed into it, since
-    /// `forget_typed`, that what comes next would be run together with:
-    /// it did not end in a space or a new line. (A key that types nothing
-    /// may have moved the cursor, to nobody knows what: that counts.)
+    /// Whether the last that was typed, pasted or composed into it, since
+    /// `forget_typed`, is something that what comes next would be run
+    /// together with: it did not end in a space or a new line. (After a
+    /// key that types nothing it is not: that may have moved the cursor,
+    /// or been for a menu.)
     pub fn typed_up_to(&self) -> bool {
         self.typed_up_to
     }
@@ -2751,9 +2779,20 @@ mod tests {
             consumed_mods: Mods::empty(),
         };
         assert!(key_types_up_to(&key(Key::A, Some("a"))));
-        // One that types nothing may have moved the cursor anywhere.
-        for other in [Key::ArrowLeft, Key::Backspace, Key::Tab] {
-            assert!(key_types_up_to(&key(other, None)));
+        assert!(key_types_up_to(&key(Key::A, Some("\u{e9}"))));
+        // One that types nothing is no word: it may have been for a menu.
+        for other in [Key::ArrowLeft, Key::ArrowDown, Key::Backspace, Key::Tab] {
+            assert!(!key_types_up_to(&key(other, None)));
+        }
+        for shortcut in [Mods::CTRL, Mods::SUPER] {
+            let input = KeyInput {
+                mods: shortcut,
+                ..key(Key::A, Some("a"))
+            };
+            assert!(!key_types_up_to(&input));
+        }
+        for control in ["\u{1b}", "\u{7f}", "\t", ""] {
+            assert!(!key_types_up_to(&key(Key::A, Some(control))));
         }
         for (blank, text) in [
             (Key::Space, Some(" ")),

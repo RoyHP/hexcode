@@ -459,6 +459,23 @@ pub(super) struct Label {
     pub(super) tile: TileGpu,
 }
 
+/// Whether the label above a window says `said`, which is in the place of
+/// its title, to the end, in so many cells.
+pub(super) fn says_all(text: &LabelText, cols: u16, said: &str) -> bool {
+    let rows = label_rows(text, usize::from(cols), false);
+    let mut line = vec![' '; usize::from(cols) + 1];
+    for cell in rows.iter().flatten() {
+        if let (CellText::Char(c), Some(at)) = (&cell.text, line.get_mut(usize::from(cell.x))) {
+            *at = *c;
+        }
+    }
+    // (A letter two cells wide has a blank after it.)
+    let plain = |text: &mut dyn Iterator<Item = char>| -> String {
+        text.filter(|c| !c.is_whitespace()).collect()
+    };
+    plain(&mut line.into_iter()).contains(&plain(&mut said.chars()))
+}
+
 /// Draw a session's label into a texture of its own.
 pub(super) fn session_label(
     term: &mut TermRenderer,
@@ -532,16 +549,12 @@ impl Workspace {
         };
         // A full-size window has room for the whole title: its width, less
         // the tags that share the strip above the focused one.
-        let tags: f32 = (0..self.tags.len())
-            .filter(|i| !matches!(*i, PROMPTS_TAG | DICTATE_TAG | CHANGES_TAG))
-            .map(|i| self.tag_text(i).chars().count() as f32 * cell_w + 6.0 * self.scale)
-            .sum();
         let margin = 48.0 * self.scale;
         let (active, second) = (self.active, self.second);
         let guard_on = self.options.config.billing_guard;
         let note_cols = self.billing_note_cols();
         let tile_w = self.layout.tile.0;
-        let focused_cols = columns(tile_w - tags - margin);
+        let focused_cols = self.focused_label_cols();
         let beside_cols = columns(tile_w - margin);
         let preview = Vec2::new(tile_w, self.layout.tile.1) * self.layout.stack_scale;
         let mark_cell = Vec2::new(cell.width as f32, cell.height as f32) * AGENTS_MARK_SCALE;
