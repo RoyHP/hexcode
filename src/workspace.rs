@@ -178,7 +178,7 @@ use stack::{
     WAITING_COLOR, edge_mark_cells, stack_home,
 };
 use tags::{
-    DICTATE_TAG, MIC_TAG, OPTIONS_TAG, PROMPTS_TAG, Readout, SETTINGS_TAG, TAG_FACE, TITLE_BUTTONS,
+    DICTATE_TAG, OPTIONS_TAG, PROMPTS_TAG, Readout, SETTINGS_TAG, TAG_FACE, TITLE_BUTTONS,
     UPDATE_FACE, UPDATE_TAG, UPDATE_TRACK, VERSION_TAG, usage_cells,
 };
 
@@ -328,7 +328,7 @@ pub struct Workspace {
     adopting: adopt::Adopting,
     /// The clickable tags about the active window: the layout and the
     /// panels above it, the prompts under it.
-    tags: [Option<Label>; 10],
+    tags: [Option<Label>; 9],
     /// How much of each machine's subscription is used, as its sessions
     /// report it, and the readout of it at the top right.
     usage: Usage,

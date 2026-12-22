@@ -796,11 +796,10 @@ HexCode has dictation of its own: say what you want typed into a session.
 It needs macOS 26 or later, and nothing depends on the Mac's microphone
 key or on dictation being turned on in System Settings.
 
-Start it in any of four ways, for the session that has the keyboard:
+Start it in any of three ways, for the session that has the keyboard:
 
 - the **🎙 dictate ⌘L** tag under the focused window, beside "prompts ⌘P"
   (in a session's own window it is there too, after the other tags);
-- the small **🎙** tag on the focused window's title line;
 - **Cmd+L**. Tap it to start and tap it again to stop; or hold it down,
   talk, and let go (held for a third of a second or longer, letting go
   stops it);

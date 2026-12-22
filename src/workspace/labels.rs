@@ -929,7 +929,7 @@ impl Workspace {
             let (fg, face) = match index {
                 UPDATE_TAG => (CHIP_TEXT, Some(UPDATE_FACE)),
                 VERSION_TAG => (LABEL_COLOR, None),
-                DICTATE_TAG | MIC_TAG if self.dictation_live() => {
+                DICTATE_TAG if self.dictation_live() => {
                     (dictating::LIVE_TEXT, Some(dictating::LIVE_FACE))
                 }
                 _ => (LABEL_COLOR, Some(TAG_FACE)),

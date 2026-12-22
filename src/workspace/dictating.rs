@@ -3,9 +3,8 @@
 //!
 //! A dictation belongs to the session that had the keyboard in the
 //! window it was begun in, and to no other. It is begun and stopped by
-//! its buttons (the tag beside the one for the prompts under a window,
-//! and the small one on the focused window's title line), by its key
-//! (tapped; or held, and then letting go stops it), and by Start
+//! its button (the tag beside the one for the prompts under a window), by
+//! its key (tapped; or held, and then letting go stops it), and by Start
 //! Dictation… in the Edit menu. While it is on, a small panel at that
 //! session's cursor shows how far it has got, how loud it is, and the
 //! words as they come.
@@ -408,13 +407,9 @@ pub(super) struct TagWords {
     pub(super) live: bool,
 }
 
-/// The microphone on dictation's tags: the one character the fonts have
-/// for it, two cells wide. And the tag that is nothing else, a
-/// character to a cell (see `celled`), with what it is while a dictation
-/// is on.
+/// The microphone on dictation's tag: the one character the fonts have
+/// for it, two cells wide.
 pub(super) const MIC: char = '🎙';
-const MIC_MARK: &str = " 🎙  ";
-const LIVE_MARK: &str = " ● ";
 
 /// A tag's words as the main window's tags are drawn, a character to a
 /// cell: the microphone, which takes two, has a space after it for its
@@ -457,10 +452,14 @@ impl Workspace {
         Chord::chosen(self.options.config.dictation_key.as_deref())
     }
 
-    /// Whether a dictation is on in the main window, as its tags show
+    /// Whether a dictation is on in the main window, as its tag shows
     /// it: listening, or about to.
     pub(super) fn dictation_live(&self) -> bool {
-        self.dictation_mark_live().1
+        self.dictation_offered()
+            && self.dictation.support != Support::Old
+            && self.dictation.on.as_ref().is_some_and(|on| {
+                on.win == Win::Main && !matches!(on.phase, Phase::Failed(_) | Phase::Finishing)
+            })
     }
 
     fn dictation_offered(&self) -> bool {
@@ -567,22 +566,6 @@ impl Workspace {
                 live: false,
             },
         }
-    }
-
-    /// The small tag on the focused window's title line: a dot, lit
-    /// while a dictation is on. Nothing where there is no dictation.
-    fn dictation_mark_live(&self) -> (&'static str, bool) {
-        if !self.dictation_offered() || self.dictation.support == Support::Old {
-            return ("", false);
-        }
-        let live = self.dictation.on.as_ref().is_some_and(|on| {
-            on.win == Win::Main && !matches!(on.phase, Phase::Failed(_) | Phase::Finishing)
-        });
-        (if live { LIVE_MARK } else { MIC_MARK }, live)
-    }
-
-    pub(super) fn dictation_mark(&self) -> &'static str {
-        self.dictation_mark_live().0
     }
 
     /// One of dictation's buttons was pressed in a window, or its key, or
@@ -1395,19 +1378,17 @@ impl Workspace {
             lines.push(format!("dictation panel: {said}"));
         }
         let s = self.scale;
-        for (name, index) in [("button", DICTATE_TAG), ("mark", MIC_TAG)] {
-            if let Some((tag, params)) = self.tag_params(index) {
-                let said = self.tag_text(index);
-                let drawn = matches!(&tag.text, LabelKey::Tag(text) if *text == said);
-                lines.push(format!(
-                    "dictation {name}: {said:?} at={:.0},{:.0} size={:.0}x{:.0}{}",
-                    (params.center.x - params.size.x / 2.0) / s,
-                    (params.center.y - params.size.y / 2.0) / s,
-                    params.size.x / s,
-                    params.size.y / s,
-                    if drawn { "" } else { " (not drawn yet)" }
-                ));
-            }
+        if let Some((tag, params)) = self.tag_params(DICTATE_TAG) {
+            let said = self.tag_text(DICTATE_TAG);
+            let drawn = matches!(&tag.text, LabelKey::Tag(text) if *text == said);
+            lines.push(format!(
+                "dictation button: {said:?} at={:.0},{:.0} size={:.0}x{:.0}{}",
+                (params.center.x - params.size.x / 2.0) / s,
+                (params.center.y - params.size.y / 2.0) / s,
+                params.size.x / s,
+                params.size.y / s,
+                if drawn { "" } else { " (not drawn yet)" }
+            ));
         }
         for id in self.popouts() {
             let shown = self.dictation_shown(Win::Pop(id));
@@ -1447,8 +1428,6 @@ mod tests {
         assert_eq!(drawn.chars().count(), crate::session::text_cells(&words));
         // Words without it are as they were.
         assert_eq!(celled(" ● listening ⌘L "), " ● listening ⌘L ");
-        // The tag that is only the microphone is written so already.
-        assert_eq!(MIC_MARK, celled(&format!(" {MIC} ")));
     }
 
     #[test]
@@ -2058,7 +2037,7 @@ mod tests {
         };
         w.dictation.support = Support::Old;
         assert_eq!(w.dictation_tag(Win::Main), TagWords::default());
-        assert_eq!(w.dictation_mark(), "");
+        assert!(!w.dictation_live());
         assert!(w.dictation_lacks().is_some());
         assert!(w.down(Key::L, Mods::SUPER) && w.up(Key::L));
         assert!(w.panel_says().unwrap().contains("macOS 26"));

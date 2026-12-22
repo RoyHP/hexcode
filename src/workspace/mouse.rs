@@ -619,7 +619,7 @@ impl Workspace {
             Hover::Tag(3) => self.open_browser(None),
             Hover::Tag(SETTINGS_TAG) => self.open_settings(),
             Hover::Tag(OPTIONS_TAG) => self.open_session_options(),
-            Hover::Tag(DICTATE_TAG | MIC_TAG) => {
+            Hover::Tag(DICTATE_TAG) => {
                 self.dictation_pressed(crate::popout::Win::Main);
             }
             // The update: fetch it, or stop waiting and restart.

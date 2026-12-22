@@ -667,8 +667,8 @@ goes through `put_in`, which has it wait), the panel's
 picture (drawn with the fonts of the window it is in, at the place
 `ime_spot_in` gives for the session's cursor, or in the terminal's corner
 where that is out of sight), the tags, and what `dump`
-says. The main window's tags are two more of its `tags` (`DICTATE_TAG`
-under the window, `MIC_TAG` on the title line); a session's own window
+says. The main window's tag is one more of its `tags` (`DICTATE_TAG`,
+under the window beside the one for the prompts); a session's own window
 has one after its other two. No timer runs for it: a window is drawn
 again when what it shows of the dictation changes, and the two things
 only time brings about (a helper that does not answer `stop`, a fault

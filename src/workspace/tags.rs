@@ -86,16 +86,7 @@ pub(super) const VERSION_TAG: usize = 5;
 /// The tags above the window in the order they are laid out, leftwards
 /// from the corner: the version outermost (unless it is in the title bar),
 /// an update beside it, then the everyday ones.
-const TAG_ORDER: [usize; 8] = [
-    VERSION_TAG,
-    UPDATE_TAG,
-    1,
-    2,
-    3,
-    SETTINGS_TAG,
-    OPTIONS_TAG,
-    MIC_TAG,
-];
+const TAG_ORDER: [usize; 7] = [VERSION_TAG, UPDATE_TAG, 1, 2, 3, SETTINGS_TAG, OPTIONS_TAG];
 /// The tag that opens the settings: the innermost of the everyday ones.
 pub(super) const SETTINGS_TAG: usize = 6;
 /// The tag that opens the focused session's options. It is there only
@@ -104,9 +95,6 @@ pub(super) const OPTIONS_TAG: usize = 7;
 /// The tag that starts and stops dictation (see `dictating`): under the
 /// focused window, after the one for the prompts.
 pub(super) const DICTATE_TAG: usize = 8;
-/// And the small one for the same on the focused window's title line,
-/// nearest its label.
-pub(super) const MIC_TAG: usize = 9;
 pub(super) const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 pub(super) const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -222,10 +210,6 @@ impl Workspace {
             let full = ALONE.0 + words.full.chars().count() + 4;
             return dictating::celled(words.fit(across, full, ALONE.0 + 10));
         }
-        // And the small one on the title line is there with the others,
-        // which make room for it.
-        let mark = self.dictation_mark();
-        let room = room.saturating_sub(mark.chars().count() + 1);
         // A session's options are offered only where it has some, and
         // only then do the others make room for that tag.
         let offered = self.options_offered().is_some();
@@ -237,13 +221,6 @@ impl Workspace {
         } else {
             (FULL, SHORT)
         };
-        if index == MIC_TAG {
-            return if room >= LABEL + short_cells {
-                mark.to_owned()
-            } else {
-                String::new()
-            };
-        }
         let (full, short) = match index {
             1 if self.split => (" one window ⌘D ", " ⌘D "),
             1 => (" two windows ⌘D ", " ⌘D "),
