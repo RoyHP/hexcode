@@ -270,8 +270,9 @@ impl Ground {
     /// (`BEHIND`). If there is none there either, it is the place ahead that
     /// covers least near where it aims. If there is no place ahead at all, one
     /// that is `sure` to come has the one so little behind that covers least,
-    /// and if there is none there, the best there is however far behind.
-    pub(super) fn in_the_air(&self, leaving: &Leaving, pixel: u32) -> Option<Home> {
+    /// and if there is none there and it may go `far`, the best there is however
+    /// far behind.
+    pub(super) fn in_the_air(&self, leaving: &Leaving, pixel: u32, far: bool) -> Option<Home> {
         let berth = Berth::of(leaving.design, pixel);
         let within = berth.within(self.view)?;
         let (from, aim) = (leaving.from, leaving.aim);
@@ -294,7 +295,8 @@ impl Ground {
         let ahead = best(from.0, f32::MAX);
         let place = ahead.filter(empty).or_else(|| {
             let behind = best(from.0 - BEHIND * pixel as f32, from.0);
-            let sure = || behind.or_else(|| best(f32::MIN, from.0));
+            let further = || far.then(|| best(f32::MIN, from.0)).flatten();
+            let sure = || behind.or_else(further);
             (behind.filter(empty).or(ahead)).or_else(|| leaving.sure.then(sure).flatten())
         });
         let (_, at) = place?;

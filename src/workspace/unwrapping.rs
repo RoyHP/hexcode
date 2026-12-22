@@ -371,7 +371,20 @@ impl Workspace {
 
     /// Find the tag with the name of the gift out of that present its place,
     /// clear of the names there are and of `never` (see `tag_placed`).
+    ///
+    /// Not of what the gift itself lies on, though, with a good part of it: a present
+    /// that a question has come under is opened there, and the name belongs with
+    /// the gift, not by itself at the foot of the window.
     fn place_tag(&mut self, of: u64, never: &[Stretch]) {
+        let at = (self.gift.unwrapping.opened.iter()).position(|opened| opened.of == of);
+        let gift = at.and_then(|at| Some(self.gifts_rest().get(at)?[0]));
+        let lies_on = |(from, to): &Stretch| {
+            gift.is_some_and(|gift| {
+                let shared = (to.min(gift.1) - from.max(gift.0)).max(Vec2::ZERO);
+                shared.element_product() > (gift.1 - gift.0).element_product() / 5.0
+            })
+        };
+        let never: Vec<Stretch> = never.iter().filter(|one| !lies_on(one)).copied().collect();
         let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
         let opened = &mut self.gift.unwrapping.opened;
         let names: Vec<Stretch> = (opened.iter())
@@ -379,7 +392,7 @@ impl Workspace {
             .map(Opened::name)
             .collect();
         if let Some(opened) = opened.iter_mut().find(|opened| opened.of == of) {
-            opened.tag_home = tag_placed(&opened.tag_wanted(), &names, never, view);
+            opened.tag_home = tag_placed(&opened.tag_wanted(), &names, &never, view);
         }
     }
 

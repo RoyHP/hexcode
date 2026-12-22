@@ -3062,6 +3062,13 @@ mod tests {
         t.frame();
     }
 
+    fn block_of((from, to): (Vec2, Vec2)) -> Block {
+        Block {
+            from: from.into(),
+            to: to.into(),
+        }
+    }
+
     #[test]
     fn a_question_that_comes_under_one_does_not_move_it_and_can_be_answered_or_uncovered() {
         let Some(mut t) = Wintry::new() else { return };
@@ -3196,6 +3203,105 @@ mod tests {
             t.w.mouse_move(point.x, point.y);
             assert!(!t.w.over_gift());
         }
+    }
+
+    #[test]
+    fn a_gift_opened_over_a_question_has_its_name_right_under_it() {
+        for at in ["560,420", "900,80", "640,300"] {
+            let Some(mut t) = Wintry::new() else { return };
+            t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+            t.resize();
+            let id = t.w.active.unwrap();
+            t.present(&format!("rest:air:{at}:1"));
+            asks(&mut t, id, true);
+            t.stood(ITS_OWN);
+            t.click();
+            t.frame();
+            let [gift, name] = t.w.gifts_rest()[0];
+            let asked = t.w.gift.ground.passing.iter();
+            let on = |one: &Block| meet(one, &block_of(gift));
+            assert!(asked.clone().any(on), "{at}: {gift:?}");
+            // Beside the question it would be at the foot of the window.
+            let (below, aside) = (name.0.y - gift.1.y, name.0.x - gift.1.x);
+            assert!((0.0..40.0).contains(&below), "{at}: {gift:?} {name:?}");
+            assert!(
+                aside < 0.0 && name.1.x > gift.0.x,
+                "{at}: {gift:?} {name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_click_on_the_notice_that_holds_typing_back_is_not_the_presents_under_it() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+        t.resize();
+        t.frame();
+        t.w.options.config.billing_guard = true;
+        let id = t.w.active.unwrap();
+        let hears = |t: &mut Wintry, auth: &str| {
+            let payload = format!(r#"{{"hook_event_name":"StatusLine","auth":"{auth}"}}"#);
+            let event = crate::hooks::HookEvent::from_payload(id, payload.as_bytes()).unwrap();
+            t.w.apply_hook(&event);
+            t.frame();
+        };
+        let face = |t: &Wintry| {
+            let slot = t.w.slot(id).unwrap();
+            let guard = t.w.guard_pane_params(slot, t.w.shown_pose(slot)?)?;
+            Some((guard.face.center.truncate(), guard.face.size))
+        };
+        hears(&mut t, "api_key");
+        let (middle, size) = face(&t).expect("typing is held back");
+        assert!(t.w.accept_guard(id));
+        t.frame();
+        assert!(face(&t).is_none());
+        // One floats near the notice's top edge, clear of its button.
+        let at = Vec2::new(middle.x - size.x / 4.0, middle.y - size.y / 2.0 + 50.0);
+        t.present(&format!("rest:air:{},{}:1", at.x, at.y));
+        t.stood(ITS_OWN);
+        let float = all_of(&t)[0];
+        let on = (Vec2::from(float.from) + Vec2::from(float.to)) / 2.0;
+        t.w.mouse_move(on.x, on.y);
+        assert!(t.w.over_present());
+        // The notice comes up over it.
+        t.w.slot_mut(id).unwrap().guard = Default::default();
+        t.frame();
+        let (middle, size) = face(&t).expect("typing is held back");
+        assert!((on - middle).abs().cmplt(size / 2.0).all());
+        t.w.mouse_move(on.x, on.y);
+        assert!(!t.w.over_present());
+        t.click();
+        t.frame();
+        assert_eq!(all_of(&t).len(), 1);
+        assert_eq!(t.w.describe_unwrapping(), "opened: none");
+    }
+
+    #[test]
+    fn where_a_link_goes_is_told_over_a_present_that_lies_there() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.present("rest:air:500,300:1");
+        // (What is typed at its program comes back, as links.)
+        let link = "\u{1b}]8;;https://example.com/a/page\u{1b}\\a page of words\u{1b}]8;;\u{1b}\\ ";
+        let id = t.w.active.unwrap();
+        let guard_on = t.w.options.config.billing_guard;
+        let slot = t.w.slot_mut(id).unwrap();
+        let leave = slot.leave(guard_on, Sent::Passing).unwrap();
+        slot.session
+            .text(&(link.repeat(3) + "\n").repeat(40), leave);
+        let middle = t.w.active_pose();
+        let began = Instant::now();
+        let mut row = 0.0;
+        while t.w.link_note_params().is_none() {
+            assert!(began.elapsed() < Duration::from_secs(60), "no link there");
+            row = (row + 7.0) % 90.0;
+            t.w.mouse_move(middle.x - 60.0 + row, middle.y + 60.0 + row);
+            thread::sleep(Duration::from_millis(5));
+            t.frame();
+        }
+        let look = t.w.gift.look[0];
+        let (note, params) = t.w.link_note_params().unwrap();
+        let [window, opened] = t.w.opened_apart(vec![(&note.tile, params)], &[look]);
+        assert_eq!((window.len(), opened.len()), (0, 1));
     }
 
     #[test]

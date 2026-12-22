@@ -254,7 +254,7 @@ fn across(ground: &Ground, design: usize, at: (f32, f32)) -> bool {
 }
 
 fn stops(ground: &Ground, leaving: &Leaving) -> Option<(f32, f32)> {
-    let Home::Air(across, down) = ground.in_the_air(leaving, PIXEL)? else {
+    let Home::Air(across, down) = ground.in_the_air(leaving, PIXEL, true)? else {
         panic!("it floats");
     };
     let at = ground.hovers((across, down), leaving.design, PIXEL)?;
@@ -513,6 +513,18 @@ fn one_sure_to_come_finds_a_place_behind_or_on_an_edge_or_in_the_air() {
     shut.passing.push(block((1000.0, 0.0), VIEW));
     let at = stops(&shut, &sure).unwrap();
     assert!(at.0 < 1000.0 && covers(&shut, 0, at) <= NOTHING, "{at:?}");
+    // But not before an edge ahead of it: it lands there, rather than fly all
+    // the way back.
+    let mut edge = full(VIEW);
+    edge.passing = vec![block((700.0, 0.0), (VIEW.0, VIEW.1 - 100.0))];
+    let early = Leaving {
+        sure: true,
+        ..floats(0, (1500.0, 700.0), now)
+    };
+    let (home, _) = edge.landing(&early, PIXEL).unwrap();
+    assert_eq!(home, Home::Floor);
+    let at = stops(&edge, &early).unwrap();
+    assert!(at.0 < 700.0, "{at:?}");
     let ground = usual(VIEW);
     // No place in the air at all, for a question over everything but the
     // bottom: on an edge, if it is sure to come, and else not at all.
@@ -538,7 +550,7 @@ fn one_sure_to_come_finds_a_place_behind_or_on_an_edge_or_in_the_air() {
     assert!(!matches!(home, Home::Air(..)));
     // From nowhere that is a place, nothing comes.
     let nowhere = floats(0, (f32::NAN, 500.0), now);
-    assert_eq!(ground.in_the_air(&nowhere, PIXEL), None);
+    assert_eq!(ground.in_the_air(&nowhere, PIXEL, true), None);
 }
 
 /// One floating, stopped there.
@@ -547,6 +559,31 @@ fn floating(ground: &Ground, now: Instant, at: (f32, f32), design: usize) -> Pre
     let home = ground.air(at, design, PIXEL).unwrap();
     present.rest(now, WALL, design, home, 0.0);
     present
+}
+
+#[test]
+fn one_that_is_opened_does_not_stir_the_one_right_above_it() {
+    let now = Instant::now();
+    let ground = window(VIEW, 0, |_| 0.0);
+    let mut present = floating(&ground, now, (1300.0, 900.0), 0);
+    // The other has the nearest place there is above it.
+    let high = Berth::of(0, PIXEL).at((1300.0, 900.0));
+    let home = ground.air((1300.0, high.from.1), 1, PIXEL).unwrap();
+    assert!(present.rest_another(now, WALL, (1, home, 0.0), &ground, PIXEL));
+    let was = places(&present, &ground);
+    let mut up = 0;
+    for step in 0..60 {
+        let at = now + secs(1.0 + f64::from(step) * 0.1);
+        tend(&mut present, &ground, now, at);
+        let look = looks(&present, &ground, now, at)[0];
+        let before = present.gifts.clone();
+        assert!(present.open(at, &look, None));
+        assert_eq!(places(&present, &ground)[1], was[1], "{step}");
+        present.gifts = before;
+        up += usize::from(stands_at((look.x, look.y), PIXEL).1 < was[0].unwrap().1);
+    }
+    // (It was opened as it was up as well.)
+    assert!(up > 5, "{up}");
 }
 
 #[test]

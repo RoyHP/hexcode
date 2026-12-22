@@ -519,15 +519,20 @@ impl Ground {
 
     /// Where a present comes to rest that the sleigh lets go there: what it
     /// rests on, and how far along. It floats or lands as its aim has it; if
-    /// there is no place for that, one that is `sure` to come does the other.
+    /// there is no place for that, one that is `sure` to come does the other. (It
+    /// goes to an edge ahead rather than fly far back to float.)
     pub fn landing(&self, leaving: &Leaving, pixel: u32) -> Option<(Home, f32)> {
-        let floats = || Some((self.in_the_air(leaving, pixel)?, 0.0));
+        let floats = |far| Some((self.in_the_air(leaving, pixel, far)?, 0.0));
         let lands = || self.on_an_edge(leaving, pixel);
+        let sure = false;
+        let lands_ahead = || self.on_an_edge(&Leaving { sure, ..*leaving }, pixel);
         match (leaving.aim.floats, leaving.sure) {
-            (true, false) => floats(),
-            (true, true) => floats().or_else(lands),
+            (true, false) => floats(false),
+            (true, true) => (floats(false).or_else(lands_ahead))
+                .or_else(|| floats(true))
+                .or_else(lands),
             (false, false) => lands(),
-            (false, true) => lands().or_else(floats),
+            (false, true) => lands().or_else(|| floats(true)),
         }
     }
 
@@ -930,9 +935,11 @@ enum Stage {
     Resting { since: Instant, wall: f64 },
     /// Clicked: since when, and where its picture was. For a still, how
     /// far into its opening it is kept.
+    /// (`up` is how high over its place it hovered just then.)
     Opening {
         since: Instant,
         at: (f32, f32),
+        up: f32,
         held: Option<Duration>,
     },
 }
@@ -1049,17 +1056,22 @@ impl Present {
         let mut around: Option<Ground> = None;
         let mut places = Vec::with_capacity(self.gifts.len());
         for gift in &self.gifts {
-            let place = match gift.stage {
-                Stage::Opening { at, .. } => Some(at),
-                _ => gift.place(around.as_ref().unwrap_or(ground), pixel),
+            // (What one that opens keeps clear is what it kept as it hovered:
+            // none beside it is to stir for its opening.)
+            let (place, keeps_at) = match gift.stage {
+                Stage::Opening { at, up, .. } => (Some(at), Some((at.0, at.1 + up))),
+                _ => {
+                    let place = gift.place(around.as_ref().unwrap_or(ground), pixel);
+                    (place, place)
+                }
             };
-            if let Some(place) = place
+            if let Some(kept) = keeps_at
                 && self.gifts.len() > 1
             {
                 around
                     .get_or_insert_with(|| ground.clone())
                     .taken
-                    .push(keeps(place, gift, pixel));
+                    .push(keeps(kept, gift, pixel));
             }
             places.push(place);
         }
@@ -1333,6 +1345,11 @@ impl Present {
                 gift.stage = Stage::Opening {
                     since: now,
                     at: (look.x, look.y),
+                    up: if look.floats() {
+                        gift.hover.up(look.pixel)
+                    } else {
+                        0.0
+                    },
                     held,
                 };
                 true

@@ -1867,8 +1867,8 @@ has been opened what was under it is there again. Neither comes to rest on anoth
 one, on a gift, on the line being typed at in a session, on a question Claude is asking, on something open over a session's window (the
 find bar, what a dictation has heard, the notice that holds typing back) or on the window's red, yellow and green
 buttons. Once it has its place it stays there, though, and does not make way for what comes to be under it later, a question
-or the line you type included: one click takes it off, and the keyboard goes to the session all the while, so you can
-answer a question with one lying over it. What HexCode itself opens (the settings and the other panels, a picture, the find
+or the line you type included: a click opens it and another puts the gift away, and the keyboard goes to the session all
+the while, so you can answer a question with one lying over it. What HexCode itself opens (the settings and the other panels, a picture, the find
 bar, what a dictation has heard, the notice that holds typing back) is in front of it, and is clicked and not the present. In a
 window made too small for all of them they stay inside it and clear of one another, and are back in their places when it is
 larger again. So that it is noticed it glows
