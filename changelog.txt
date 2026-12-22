@@ -4,6 +4,10 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.14.2 (2026-12-21)
+  - Changed, in the winter theme: a present nobody opens stays twenty minutes, where it was ten, so more of them gather: up to five at once on Christmas Eve.
+  - Fixed: an update that was ready could restart HexCode while a picture was open over the window. It now waits until the picture is closed.
+
 0.14.1 (2026-12-21)
   - New: dictation of HexCode's own. Press Cmd+L, or click "dictate" under the window or the microphone on its title line, and talk; press it again and the words are typed into the session. Or hold Cmd+L, talk, and let go. The words show in a panel at the cursor as they are heard; Esc cancels. Return is never pressed for you. Speech is turned into text on this Mac by macOS, nothing you say leaves it, and it works in sessions on your other Macs too. It needs macOS 26; the first time, macOS asks whether HexCode may use the microphone. The key, the language and an off switch are in Settings (Cmd+,).
   - New: look at pictures without leaving HexCode. Click the path of a picture in a session, such as those Claude Code lists as "[image] ...", and it opens over the window; Left and Right go to the others named nearby, Return opens it in Preview, Cmd+C copies it, Esc closes it. Rest the pointer on a path for a small preview. Pictures on your other Macs come over the connection the session has already, for sessions running now as well. macOS keeps a remote Mac's Desktop, Documents and Downloads from being read this way unless "Allow full disk access for remote users" is on there.
