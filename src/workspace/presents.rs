@@ -582,6 +582,19 @@ impl Workspace {
         )
     }
 
+    /// When something was last typed in this window, of which presents take
+    /// notice (see `santa::present::wiggle`): a key, held down as well, what
+    /// an input method composes, and all the while something is dictated.
+    /// What is typed in another window, one of the app's own as well, is not
+    /// typed beside them.
+    fn typed_beside_presents(&self, now: Instant) -> Option<Instant> {
+        if !self.window_focused {
+            return None;
+        }
+        let dictating = self.dictating_in(crate::popout::Win::Main);
+        dictating.then_some(now).or(self.last_key)
+    }
+
     /// Let the present's time pass: take one the sleigh lets go, and have
     /// its picture ready while there is one. Returns what it needs next:
     /// frames while it is in the air, opening or fading, a frame when
@@ -593,16 +606,15 @@ impl Workspace {
         let pixel = self.present_pixel();
         let wall = santa::present::wall();
         self.follow_lines(now);
+        let typed = self.typed_beside_presents(now);
         let gift = &mut self.gift;
         // (Where it can land is as the last frame had it; which sessions
         // there are, as they are now: one closed since takes its present
         // with it.)
         if gift.present.lies() {
             gift.ground.sessions = self.slots.iter().map(|slot| slot.session.id).collect();
-            // (Keys go to the focused session: one on its window, and those
-            // at the bottom, begin no move for a while after each. Those
-            // typed in another window are not typed beside them.)
-            let typed = self.last_key.filter(|_| self.window_focused);
+            // (What is typed goes to the focused session: one on its window,
+            // and those at the bottom, begin no move for a while after.)
             gift.present.heard(self.active, typed);
             gift.present.snowed(gift.flakes);
         }
@@ -1555,11 +1567,38 @@ mod tests {
             self.w.mouse_move(at.x, at.y);
         }
 
-        /// So long goes by for the presents that lie there.
+        /// The presents that lie there have been where they are for so long.
         fn stood(&mut self, long: Duration) {
             for one in &mut self.w.gift.stands {
-                one.since = one.since.checked_sub(long).unwrap();
+                one.since = Instant::now().checked_sub(long).unwrap();
             }
+        }
+
+        /// They have only just come to be there, however long this machine
+        /// takes over the rest.
+        fn just_come(&mut self) {
+            for one in &mut self.w.gift.stands {
+                one.since = Instant::now() + Duration::from_secs(600);
+            }
+        }
+
+        /// Whatever was opened is over and gone.
+        fn emptied(&mut self) {
+            self.w.unwrapping_goes_by(Duration::from_secs(20));
+            self.frame();
+            assert_eq!(self.w.describe_unwrapping(), "opened: none");
+        }
+
+        /// The line being typed at, all across the window so far above its
+        /// bottom, as the next click finds it.
+        fn typed_at(&mut self, above: (f32, f32)) -> (Vec2, Vec2) {
+            let (wide, high) = (self.w.viewport.0 as f32, self.w.viewport.1 as f32);
+            let line = Block {
+                from: (0.0, high - above.0),
+                to: (wide, high - above.1),
+            };
+            self.w.gift.ground.passing = vec![line];
+            (line.from.into(), line.to.into())
         }
 
         fn click(&mut self) {
@@ -1577,9 +1616,10 @@ mod tests {
         let (_, tag) = t.w.tag_params(PROMPTS_TAG).unwrap();
         let foot = tag.center.y + 15.0;
         t.present(&format!("rest:at:{},{foot}:1", tag.center.x));
-        t.w.mouse_move(tag.center.x, tag.center.y);
         // It has only just come to be there: the pointer is on the tag, and
         // the click is the tag's.
+        t.just_come();
+        t.w.mouse_move(tag.center.x, tag.center.y);
         assert!(t.w.present_under(t.w.mouse).is_none() && !t.w.over_present());
         assert_eq!(t.w.hover, Hover::Tag(PROMPTS_TAG));
         t.click();
@@ -1645,24 +1685,211 @@ mod tests {
     }
 
     #[test]
+    fn a_gift_is_written_to_the_settings_file_at_the_click_and_it_is_new_by_the_file() {
+        let Some(mut t) = Wintry::new() else { return };
+        let name = format!("hexcode-gift-had-{}.json", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "{ \"pet\": true }\n").unwrap();
+        t.w.options.config_path = Some(path.clone());
+        let written = |number: u64| {
+            let (read, problem) = Config::load(&path);
+            assert_eq!(problem, None);
+            let records = read.achievements.records().to_vec();
+            let one = records.into_iter().find(|record| record.number == number);
+            one.map(|record| record.count)
+        };
+        let open = |t: &mut Wintry, gift: &str| {
+            t.w.present_command(&format!("gift:{gift}")).unwrap();
+            t.present("rest:bottom:1");
+            t.stood(ITS_OWN);
+            t.click();
+            let new = t.w.gift_is_new().unwrap();
+            t.emptied();
+            new
+        };
+        // At the click, before a frame has come of it: in the file, which
+        // holds what it held besides.
+        t.w.present_command("gift:teddy-bear").unwrap();
+        t.present("rest:bottom:1");
+        assert_eq!(written(2), None);
+        t.stood(ITS_OWN);
+        t.click();
+        assert_eq!(written(2), Some(1));
+        assert_eq!(t.w.gift_is_new(), Some(true));
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"pet\""));
+        t.emptied();
+        // Had once more, it is counted, and is not new.
+        assert!(!open(&mut t, "teddy-bear"));
+        assert_eq!(written(2), Some(2));
+        // Another copy of the app has written one there of which this one
+        // knows nothing: that is not new either, and is counted after it.
+        let elsewhere = crate::config::Change::Opened {
+            number: 4,
+            at: 1_796_515_200,
+        };
+        Config::save(&path, &elsewhere).unwrap();
+        assert!(!t.w.options.config.achievements.has(4));
+        assert!(!open(&mut t, "rocket"));
+        assert_eq!(written(4), Some(2));
+        // And one this copy remembers, but which the file does not say was
+        // had (it has been put back as it was): new.
+        let kite = crate::config::Change::Opened {
+            number: 6,
+            at: 1_796_515_200,
+        };
+        t.w.options.config.apply(&kite);
+        assert!(open(&mut t, "kite"));
+        assert_eq!(written(6), Some(1));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// Whether two stretches of the window have anything in common.
+    fn share(a: &(Vec2, Vec2), b: &(Vec2, Vec2)) -> bool {
+        a.0.cmplt(b.1).all() && b.0.cmplt(a.1).all()
+    }
+
+    #[test]
     fn a_gift_comes_to_rest_off_the_line_that_is_typed_at() {
         let Some(mut t) = Wintry::new() else { return };
         // Opened at the bottom, the gift is over its box; with the line being
         // typed at just there, or a question, it is not.
-        for typed in [false, true] {
+        for typed in [false, true, false] {
             t.w.present_command("gift:teddy-bear").unwrap();
             t.present("rest:bottom:1");
             t.stood(ITS_OWN);
-            let foot = t.w.viewport.1 as f32;
-            let line = Block {
-                from: (0.0, foot - 60.0),
-                to: (t.w.viewport.0 as f32, foot - 45.0),
-            };
-            t.w.gift.ground.passing = if typed { vec![line] } else { Vec::new() };
+            t.w.gift.ground.passing = Vec::new();
+            let line = typed.then(|| t.typed_at((60.0, 45.0)));
             t.click();
             let aside = t.w.gift_aside().unwrap();
             assert_eq!(aside == (0, 0), !typed, "{aside:?}");
+            let [gift, name] = t.w.gifts_rest()[0];
+            assert!(line.is_none_or(|line| !share(&gift, &line) && !share(&name, &line)));
+            // (Nothing of it is there when the next is opened, which it
+            // would keep off as well.)
+            t.emptied();
         }
+    }
+
+    #[test]
+    fn gifts_opened_side_by_side_keep_off_one_another_and_all_of_them_off_the_line() {
+        let Some(mut t) = Wintry::new() else { return };
+        let mut crowded = 0;
+        for (count, typed) in [(2, false), (2, true), (3, true), (5, true)] {
+            t.w.gift.present.clear();
+            t.present("rest:bottom:2");
+            for _ in 1..count {
+                t.frame();
+                t.w.present_command("add:bottom:2").unwrap();
+            }
+            t.frame();
+            let line = t.typed_at((60.0, 45.0));
+            if !typed {
+                t.w.gift.ground.passing = Vec::new();
+            }
+            for gift in ["bicycle", "rocking-horse", "camera", "drum", "sled"] {
+                if t.w.gift.present.lies() && !t.w.gift.look.is_empty() {
+                    t.w.present_command(&format!("gift:{gift}")).unwrap();
+                    t.w.present_command("open").unwrap();
+                }
+            }
+            let rest = t.w.gifts_rest();
+            assert_eq!(rest.len(), count);
+            for (index, [gift, name]) in rest.iter().enumerate() {
+                assert!(!typed || !share(gift, &line), "{count}: gift {index}");
+                assert!(!typed || !share(name, &line), "{count}: name {index}");
+                for [other, its_name] in &rest[..index] {
+                    assert!(!share(name, its_name), "{count}: {index}");
+                    let over = share(gift, other);
+                    assert!(count > 2 || !over, "{count} {typed}: {index}");
+                    crowded += usize::from(over);
+                }
+            }
+            // And there they stay, whatever each does over its name.
+            let names = |t: &Wintry| t.w.gifts_rest().into_iter().map(|[_, name]| name);
+            let places: Vec<(Vec2, Vec2)> = names(&t).collect();
+            t.w.unwrapping_goes_by(santa::gift::opening::NAMED_AT + Duration::from_millis(200));
+            for _ in 0..12 {
+                t.w.unwrapping_goes_by(Duration::from_millis(97));
+                t.frame();
+                let tiles = t.w.unwrapping_tiles();
+                let shown: Vec<(Vec2, Vec2)> = (tiles.iter().skip(count))
+                    .map(|(_, p)| {
+                        let (middle, half) = (p.center.truncate(), p.size / 2.0);
+                        (middle - half, middle + half)
+                    })
+                    .collect();
+                assert_eq!(shown, places);
+            }
+            t.emptied();
+        }
+        // (With as many as there may be there is not room for all.)
+        assert!(crowded > 0);
+    }
+
+    #[test]
+    fn a_key_held_down_and_what_is_composed_or_dictated_is_typing_beside_a_present() {
+        use crate::popout::Win;
+        let Some(mut t) = Wintry::new() else { return };
+        t.present("rest:bottom:1");
+        let key = |key: Key, action: KeyAction| KeyInput {
+            key,
+            mods: Mods::empty(),
+            action,
+            text: None,
+            unshifted: None,
+            consumed_mods: Mods::empty(),
+        };
+        // What the present is told, by the next frame, of what was done.
+        fn told(t: &mut Wintry, what: impl FnOnce(&mut Workspace)) -> bool {
+            t.w.last_key = None;
+            t.frame();
+            assert_eq!(t.w.gift.present.typed(), [None]);
+            what(&mut t.w);
+            t.frame();
+            t.w.gift.present.typed()[0].is_some()
+        }
+        // A key that goes down, and one held down; not one let go, nor a
+        // modifier alone, however long it is held.
+        for (which, action, typing) in [
+            (Key::A, KeyAction::Press, true),
+            (Key::A, KeyAction::Repeat, true),
+            (Key::ArrowDown, KeyAction::Repeat, true),
+            (Key::A, KeyAction::Release, false),
+            (Key::ShiftLeft, KeyAction::Press, false),
+            (Key::MetaLeft, KeyAction::Repeat, false),
+            (Key::ControlLeft, KeyAction::Release, false),
+        ] {
+            let told = told(&mut t, |w| {
+                w.key(&key(which, action));
+            });
+            assert_eq!(told, typing, "{which:?} {action:?}");
+        }
+        // What an input method composes, before any of it is typed; not its
+        // letting go of it.
+        assert!(told(&mut t, |w| w.compose_in(Win::Main, "e", None)));
+        assert!(!told(&mut t, |w| w.compose_in(Win::Main, "", None)));
+        // A dictation while it listens, words or none, and until its last are
+        // settled; not one that is still on its way.
+        let step =
+            |step: &'static str| move |w: &mut Workspace| w.dictate_step(Win::Main, step).unwrap();
+        assert!(!told(&mut t, step("start")));
+        t.w.dictate_step(Win::Main, "listening").unwrap();
+        t.w.last_key = None;
+        t.frame();
+        assert!(t.w.gift.present.typed()[0].is_some());
+        t.w.dictate_step(Win::Main, "hear:and then").unwrap();
+        t.frame();
+        assert!(t.w.gift.present.typed()[0].is_some());
+        t.w.dictation_cancel();
+        assert!(!told(&mut t, |_| ()));
+        // With the keyboard in another window, what is typed there is not
+        // typed here.
+        assert!(!told(&mut t, |w| {
+            w.set_window_focused(false);
+            w.last_key = Some(Instant::now());
+        }));
+        t.w.set_window_focused(true);
+        assert!(told(&mut t, |w| w.last_key = Some(Instant::now())));
     }
 
     #[test]
@@ -1697,6 +1924,8 @@ mod tests {
         let told = t.w.presents_at_the_bottom();
         assert_eq!(told[0], Some((bounds.from.0, bounds.to.0)));
         assert!(told[1..].iter().all(Option::is_none));
+        // And it is they who are told: the band they come along has it.
+        assert_eq!(t.w.runner_band().presents, told);
     }
 
     /// Who a press at a point goes to. The present is asked as

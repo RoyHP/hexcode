@@ -194,7 +194,7 @@ impl Workspace {
 
     /// A key while a panel is open.
     pub(super) fn panel_key(&mut self, input: &KeyInput) -> KeyOutcome {
-        if input.action == KeyAction::Press {
+        if is_typing(input) {
             self.last_key = Some(Instant::now());
         }
         if self.session_options.is_some() {

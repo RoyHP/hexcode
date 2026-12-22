@@ -87,7 +87,7 @@ impl Workspace {
     /// A key while a session's options are open in its own window.
     pub(super) fn pop_options_key(&mut self, id: SessionId, input: &KeyInput) -> KeyOutcome {
         let pressed = input.action == KeyAction::Press;
-        if pressed {
+        if is_typing(input) {
             self.last_key = Some(Instant::now());
         }
         if input.mods.contains(Mods::SUPER) && pressed {

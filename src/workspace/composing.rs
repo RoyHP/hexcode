@@ -73,6 +73,8 @@ impl Workspace {
             self.end_composing(win);
             return;
         }
+        // (Typing, though no key of it comes to the session yet.)
+        self.last_key = Some(Instant::now());
         let shown = self.typing_target(win);
         self.composition = Some(Composition {
             win,

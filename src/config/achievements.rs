@@ -26,10 +26,10 @@
 //! version may add (another `v`, other fields, numbers this one has no name
 //! for) is read as far as it has that shape, and kept.
 //!
-//! Written, which is the moment a gift is out of its box, the document is
-//! what the file says at that moment (another copy of the app open at once
-//! may have written to it since it was read), and only the one record is
-//! changed: found, it is counted once more and first had at the earlier of
+//! Written, which is at the click that opens a gift's present, the document
+//! is what the file says at that moment (another copy of the app open at
+//! once may have written to it since it was read), and only the one record
+//! is changed: found, it is counted once more and first had at the earlier of
 //! the moment it says and now, and keeps whatever else it holds; not, it
 //! is made, had now, once. Everything else in the document, and in the
 //! file, is written back as it was. The one thing not kept is a string

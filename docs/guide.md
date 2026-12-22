@@ -1840,9 +1840,9 @@ find bar, what a dictation has heard, the notice that holds typing back) or on t
 buttons; an open panel, such as the settings, is in front of it. So that it is noticed it glows
 faintly, and every three to five seconds it makes a small move, less than a second long: it rocks and gives a hop, its lid lifts with a
 sparkle, it bounces with its bow bobbing, or a glint runs across it. Beside your typing it keeps still: one on the window of
-the session you type in, and every one at the bottom, begins no move until a second and a half after the last key, and
-then moves when its next is due. Where a question or a panel in the session comes up under one, it moves aside, and is back
-when that has gone.
+the session you type in, and every one at the bottom, begins no move until a second and a half after the last key (a key
+held down, what an input method composes and what you dictate are typing too), and then moves when its next is due.
+Where a question or a panel in the session comes up under one, it moves aside, and is back when that has gone.
 Click it to open it (a click in the first third of a second after it has come to be there still goes to what is under
 it); left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
@@ -1854,7 +1854,8 @@ up under it, "NEW" beside the name the first time that gift comes out, and the p
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after
 the opening, over whatever is under it (but under an open panel, such as the settings), and then goes, some twelve
 seconds after the click in all. As a present does, it keeps off the line being typed at, and off another gift: if
-either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near.
+either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near; and
+where several come out at once and there is not room for all, they lie over one another rather than on that line.
 A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere
 else goes where it always would. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a

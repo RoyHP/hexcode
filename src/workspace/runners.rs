@@ -273,7 +273,7 @@ impl Workspace {
     /// The bottom of the window as a visit has it: the band under the
     /// sessions' windows (and under the button below the stack, where that
     /// is lower), and the tag under the focused window.
-    fn runner_band(&self) -> runners::Band {
+    pub(super) fn runner_band(&self) -> runners::Band {
         let l = &self.layout;
         let plus = self.new_button_params();
         let button = plus.center.y + plus.size.y / 2.0;

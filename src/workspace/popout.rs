@@ -2846,9 +2846,9 @@ impl Workspace {
         }
         if let Some(picker) = &mut pop.prompts {
             // The picker takes the keyboard while it is open.
-            self.last_key = (input.action == KeyAction::Press)
-                .then(Instant::now)
-                .or(self.last_key);
+            if is_typing(input) {
+                self.last_key = Some(Instant::now());
+            }
             if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
                 match input.key {
                     Key::Q => return KeyOutcome::Quit,
@@ -2976,11 +2976,11 @@ impl Workspace {
         // A session whose own window had the keyboard has just gone: what
         // is typed is dropped here too until the typing pauses, whichever
         // window the keyboard came to.
-        let typing = input.action != KeyAction::Release && !modifier_only;
+        let typing = is_typing(input);
         if popout::quiet_drops(&mut self.pops.quiet, now, typing, KEYS_QUIET) {
             return;
         }
-        if pressed {
+        if typing {
             self.last_key = Some(now);
             self.letters_come(id, input.typed());
         }

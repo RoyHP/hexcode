@@ -233,7 +233,7 @@ impl Workspace {
                 Key::F | Key::A | Key::E | Key::W | Key::V => {}
                 _ => return None,
             }
-            if pressed {
+            if is_typing(input) {
                 self.last_key = Some(Instant::now());
             }
             return Some(KeyOutcome::Handled);

@@ -164,6 +164,13 @@ fn gifts_sheet(zoom: i64, columns: usize, tags: bool) -> Image {
     sheet
 }
 
+/// Where on the canvas the tag of a gift alone is, so far below its place.
+fn tag_at(plan: &Plan, room: Room, down: f32) -> (i64, i64) {
+    let [_, (x, y, ..)] = resting(plan, room);
+    let y = (y + 1 + FOOT) as f32 + down;
+    (i64::from(x + MIDDLE), y as i64)
+}
+
 /// A sheet of canvases, `zoom` to the pixel: one row for each of
 /// `plans`, one column for each of `times`, under a heading for each row.
 fn canvases(plans: &[(String, Plan, Option<u64>)], times: &[u64], zoom: i64) -> Image {
@@ -189,15 +196,13 @@ fn canvases(plans: &[(String, Plan, Option<u64>)], times: &[u64], zoom: i64) -> 
             let sent = sent.map(|at| Duration::from_millis(ms.saturating_sub(at)));
             if let Some(frame) = frame(plan, Room::default(), since, sent) {
                 sheet.blit(&frame.rgba, WIDTH, corner, zoom);
-                if let Some((x, y)) = frame.tag {
+                if let Some(down) = frame.tag {
                     let (wide, _) = tag_size(plan.gift);
+                    let (x, y) = tag_at(plan, Room::default(), down);
                     sheet.blit(
                         &tag(plan.gift, None).rgba,
                         wide,
-                        (
-                            corner.0 + (x as i64) * zoom - wide as i64 * zoom / 2,
-                            corner.1 + (y as i64) * zoom,
-                        ),
+                        (corner.0 + x * zoom, corner.1 + y * zoom),
                         zoom,
                     );
                 }
@@ -251,14 +256,11 @@ fn film(plan: &Plan, up: i32, sent: Option<u64>, pet: bool, path: &std::path::Pa
         }
         if let Some(frame) = frame(plan, room, since, ago) {
             image.blit(&frame.rgba, WIDTH, (0, 0), 2);
-            if let Some((x, y)) = frame.tag {
+            if let Some(down) = frame.tag {
                 let (tag_wide, _) = tag_size(plan.gift);
-                image.blit(
-                    &tag(plan.gift, None).rgba,
-                    tag_wide,
-                    ((x * 2.0) as i64 - tag_wide as i64, (y * 2.0) as i64),
-                    2,
-                );
+                let (x, y) = tag_at(plan, room, down);
+                let rgba = tag(plan.gift, None).rgba;
+                image.blit(&rgba, tag_wide, (x * 2, y * 2), 2);
             }
         } else if ms < 100 {
             // (Nothing before the click: the present as it lay.)

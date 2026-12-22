@@ -297,29 +297,52 @@ const ASIDE: (i32, i32, i32) = (24, 60, 60);
 
 impl Room {
     /// The same room, with the gift's resting place moved as little as
-    /// will have it and its tag clear of all of `off`. If nowhere near is
-    /// clear of them it is not moved.
-    pub fn clear_of(mut self, plan: &Plan, off: &[Area]) -> Room {
+    /// will have it and its tag clear of all of `never` (what a present is
+    /// never over, the line being typed at above all) and of `gifts` (the
+    /// other gifts there are and their tags). Where no place near is clear
+    /// of both, it is clear of `never` at least, and over the other gifts as
+    /// little as can be. If nowhere near is clear even of `never`, only the
+    /// other gifts count.
+    pub fn clear_of(mut self, plan: &Plan, never: &[Area], gifts: &[Area]) -> Room {
         self.aside = (0, 0);
         let rests = resting(plan, self);
-        let meets = |a: &Area, b: &Area| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
-        let clear = |(dx, dy): &(i32, i32)| {
-            let [gift, tag] = rests.map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy));
-            // (Moved, it is still wholly in the window, its tag too, and
-            // on the canvas, with room above it for its bounces.)
-            let within = gift.0 > -self.left
-                && gift.2 < self.right
-                && gift.1 > -self.up.min(FOOT - BOUNCES)
-                && gift.3 <= HEIGHT as i32 - FOOT
-                && tag.3 <= self.down;
-            ((*dx, *dy) == (0, 0) || within)
-                && !(off.iter()).any(|off| meets(&gift, off) || meets(&tag, off))
+        let at = |(dx, dy): (i32, i32)| {
+            rests.map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
+        };
+        // (Moved, it is still wholly in the window, its tag too, and on the
+        // canvas, with room above it for its bounces.)
+        let within = |place: &(i32, i32)| {
+            let [gift, tag] = at(*place);
+            *place == (0, 0)
+                || gift.0 > -self.left
+                    && gift.2 < self.right
+                    && gift.1 > -self.up.min(FOOT - BOUNCES)
+                    && gift.3 <= HEIGHT as i32 - FOOT
+                    && tag.3 <= self.down
+        };
+        // How much of what there is it would lie over, in pixels.
+        let over = |place: (i32, i32), there: &[Area]| -> i32 {
+            let shared = |a: &Area, b: &Area| {
+                let (wide, high) = (a.2.min(b.2) - a.0.max(b.0), a.3.min(b.3) - a.1.max(b.1));
+                wide.max(0) * high.max(0)
+            };
+            let own = at(place);
+            (there.iter())
+                .map(|there| own.iter().map(|own| shared(own, there)).sum::<i32>())
+                .sum()
         };
         let (across, up, down) = ASIDE;
         self.aside = (-across..=across)
             .flat_map(|dx| (-up..=down).map(move |dy| (dx, dy)))
-            .filter(clear)
-            .min_by_key(|(dx, dy)| dx * dx + dy * dy)
+            .filter(within)
+            .min_by_key(|place| {
+                let (dx, dy) = *place;
+                (
+                    over(*place, never) > 0,
+                    over(*place, gifts),
+                    dx * dx + dy * dy,
+                )
+            })
             .unwrap_or((0, 0));
         self
     }
@@ -450,14 +473,14 @@ pub fn wants(since: Duration, sent: Option<Duration>) -> Wants {
     Wants::At(Duration::from_millis(next.unwrap_or(end)))
 }
 
-/// One picture of an opening: the canvas, `WIDTH` by `HEIGHT` RGBA; where
-/// the tag with the gift's name goes, if it is shown (the middle of its
-/// top edge, from the canvas's corner); and where the gift is, if a click
-/// on it now sends it away (its first column and row, and those after its
-/// last).
+/// One picture of an opening: the canvas, `WIDTH` by `HEIGHT` RGBA; how far
+/// below its place the tag with the gift's name is, if it is shown (it
+/// comes up into its place and stays there, however the gift hops over it:
+/// see `resting`); and where the gift is, if a click on it now sends it
+/// away (its first column and row, and those after its last).
 pub struct Frame {
     pub rgba: Vec<u8>,
-    pub tag: Option<(f32, f32)>,
+    pub tag: Option<f32>,
     pub gift: Option<(i32, i32, i32, i32)>,
 }
 
@@ -1376,14 +1399,8 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
             }
         }
     }
-    let shown = pose.as_ref().filter(|_| t >= NAMED && t < going);
-    let tag = shown.map(|pose| {
-        let pops =
-            in_span(t, (NAMED, NAMED + 150)).map_or(0.0, |at| 3.0 * (1.0 - at as f64 / 150.0));
-        (
-            (pose.x + gift_wide / 2) as f32,
-            (pose.bottom + 1) as f32 + pops as f32,
-        )
+    let tag = (t >= NAMED && t < going).then(|| {
+        in_span(t, (NAMED, NAMED + 150)).map_or(0.0, |at| 3.0 * (1.0 - at as f32 / 150.0))
     });
     let clickable = pose.as_ref().filter(|_| t >= OUT && t < going).map(|pose| {
         (
@@ -1792,7 +1809,10 @@ mod tests {
                         let (x0, y0, x1, y1) = shown.gift.unwrap();
                         assert!(y0 > FOOT - up && y1 <= HEIGHT as i32, "{gift} {up}");
                         assert!(x0 > MIDDLE - left && x1 < MIDDLE + right, "{gift}");
-                        assert!(shown.tag.unwrap().1 > y1 as f32);
+                        // Its name is under it, whatever it does over that.
+                        let [_, name] = resting(&plan, room);
+                        assert_eq!(shown.tag, Some(0.0));
+                        assert!(name.1 + 1 + FOOT > y1, "{gift} {up}");
                         let (canvas, _) = alone(&plan, room, ms);
                         assert_eq!(lit_in(&canvas.rgba), solid);
                     }
@@ -1846,7 +1866,7 @@ mod tests {
                 let lines = lines.chain((2..40).step_by(8).map(|line| (edge, line)));
                 for (room, line) in lines {
                     let line = (-300, line, 300, line + 8);
-                    let moved = room.clear_of(&plan, &[line]);
+                    let moved = room.clear_of(&plan, &[line], &[]);
                     assert!(
                         resting(&plan, moved).iter().all(|part| !meets(part, &line)),
                         "{gift} {design} {line:?} {:?}",
@@ -1862,16 +1882,54 @@ mod tests {
                 // Beside another gift it goes aside of that one.
                 let other = resting(&plan, Room::default())
                     .map(|(x0, y0, x1, y1)| (x0 + 20, y0, x1 + 20, y1));
-                let moved = Room::default().clear_of(&plan, &other);
+                let moved = Room::default().clear_of(&plan, &[], &other);
                 assert!(moved.aside != (0, 0));
                 let rests = resting(&plan, moved);
                 assert!(!rests.iter().any(|a| other.iter().any(|b| meets(a, b))));
                 // Where all there is about it is to be kept off (a question
                 // that fills the window), it comes out where it would have.
-                let all = (-300, -300, 300, 300);
-                assert_eq!(Room::default().clear_of(&plan, &[all]), Room::default());
+                let all = [(-300, -300, 300, 300)];
+                let there = Room::default().clear_of(&plan, &all, &[]);
+                assert_eq!(there, Room::default());
+                // With others about it wherever it could go, it is over one
+                // of them and not over the line.
+                let line = (-300, -40, 300, -32);
+                let above = floor.clear_of(&plan, &[line], &[]);
+                let crowd: Vec<Area> = (-3..=3)
+                    .flat_map(|nth| {
+                        resting(&plan, above)
+                            .map(|(x0, y0, x1, y1)| (x0 + 22 * nth, y0 - 60, x1 + 22 * nth, y1 + 4))
+                    })
+                    .collect();
+                let moved = floor.clear_of(&plan, &[line], &crowd);
+                let rests = resting(&plan, moved);
+                assert!(rests.iter().any(|a| crowd.iter().any(|b| meets(a, b))));
+                assert!(!rests.iter().any(|part| meets(part, &line)), "{moved:?}");
             }
         }
+    }
+
+    #[test]
+    fn the_name_stays_where_it_is_while_the_gift_turns_hops_and_bobs() {
+        for seed in 0..40 {
+            let plan = Plan::new(seed, seed as usize % 6, seed as usize, None);
+            let (mut highest, mut lowest) = (i32::MAX, i32::MIN);
+            for ms in (NAMED..OPENING_MS + STAY_MS).step_by(20) {
+                let shown = frame(&plan, Room::default(), at(ms), None).unwrap();
+                let down = shown.tag.unwrap();
+                assert!((0.0..=3.0).contains(&down));
+                assert!(down == 0.0 || ms < NAMED + 150, "{ms}: {down}");
+                let (_, y0, ..) = shown.gift.unwrap();
+                (highest, lowest) = (highest.min(y0), lowest.max(y0));
+            }
+            let hops = plan.flourish == Flourish::Hop;
+            assert_eq!(lowest - highest, if hops { 6 } else { BOBS });
+        }
+        // It is not there before it is named, nor once the gift goes.
+        let plan = Plan::new(3, 0, 0, None);
+        let tag = |ms: u64| frame(&plan, Room::default(), at(ms), None).unwrap().tag;
+        assert_eq!(tag(NAMED - 1), None);
+        assert_eq!(tag(OPENING_MS + STAY_MS + 10), None);
     }
 
     #[test]

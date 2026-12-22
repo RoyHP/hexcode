@@ -499,6 +499,15 @@ impl Workspace {
         self.dictation.on.is_some() || !self.dictation.held.is_empty()
     }
 
+    /// Whether somebody is talking into a window: a dictation there
+    /// listens, or has its last words settled.
+    pub(super) fn dictating_in(&self, win: Win) -> bool {
+        let on = self.dictation.on.as_ref();
+        on.is_some_and(|on| {
+            on.win == win && matches!(on.phase, Phase::Listening | Phase::Finishing)
+        })
+    }
+
     /// The session a panel can be shown for in a window: the one that has
     /// the keyboard there, while the window is in sight. The one thing
     /// everything about a dictation goes by (see the top of this file).

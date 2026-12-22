@@ -319,6 +319,12 @@ pub fn text_cells(text: &str) -> usize {
     text.chars().map(|c| usize::from(char_cells(c))).sum()
 }
 
+/// Whether a key is somebody typing: one that goes down or is held down, and
+/// not one let go nor a modifier by itself.
+pub fn is_typing(input: &KeyInput) -> bool {
+    input.action != KeyAction::Release && !is_modifier(input.key)
+}
+
 /// Whether a key is a modifier (Shift, Control, Option, Command, …).
 pub fn is_modifier(key: Key) -> bool {
     matches!(

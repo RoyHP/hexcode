@@ -16,8 +16,9 @@
 //! in no queue, and it may lie over nearly anything. Where its gift comes
 //! to rest is chosen at the click, clear of what a present is never over
 //! (the line being typed at above all) and of other gifts if there is a
-//! place near (see `opening::Room::clear_of`), and it stays there: it does
-//! not jump aside for a line typed at only later.
+//! place near (see `opening::Room::clear_of`), and so is where its name
+//! goes (see `tag_placed`). Both stay there: they do not jump aside for a
+//! line typed at only later, nor for one another.
 //!
 //! The gift counts as had from the click on, and is written to the settings
 //! file there and then (see `config::achievements`): whatever comes between
@@ -76,11 +77,13 @@ pub(super) struct Opened {
     tag_size: (usize, usize, usize),
     /// What is in the canvas's picture now (see `opening::moment`).
     drawn: Option<u64>,
-    /// What the last frame drew of it: the opening's picture and the
-    /// tag, where the tag is, and where the gift is if a click on it now
-    /// sends it away.
+    /// Where the tag goes: its top-left corner, in physical pixels.
+    tag_home: Vec2,
+    /// What the last frame drew of it: the opening's picture, how far below
+    /// its place the tag is (in the same) if it is shown, and where the gift
+    /// is if a click on it now sends it away.
     shown: bool,
-    tag_at: Option<Vec2>,
+    tag_down: Option<f32>,
     gift_at: Option<santa::present::Block>,
 }
 
@@ -111,12 +114,38 @@ impl Opened {
         Some(since_sent.min(self.since(now)))
     }
 
+    /// Its tag as it would best be, under the gift where that rests.
+    fn tag_wanted(&self) -> Tag {
+        let pixel = self.pixel as f32;
+        let [_, (left, top, ..)] = opening::resting(&self.plan, self.room);
+        let (wide, high, plate) = self.tag_size;
+        let plate = plate as f32 * pixel;
+        let foot = Vec2::from(self.foot);
+        // (Its place begins with a row to spare under the gift.)
+        let corner = foot + Vec2::new(left as f32, (top + 1) as f32) * pixel;
+        Tag {
+            at: corner + Vec2::new(plate / 2.0, 0.0),
+            size: Vec2::new(wide as f32, high as f32) * pixel,
+            plate,
+            pixel,
+        }
+    }
+
+    /// Where its tag is, or will be.
+    fn name(&self) -> Stretch {
+        (self.tag_home, self.tag_home + self.tag_wanted().size)
+    }
+
     /// Where the canvas's top-left corner is.
     fn origin(&self) -> Vec2 {
         let (x, y) = opening::PRESENT_AT;
         Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.pixel as f32
     }
 }
+
+/// A stretch of the window, from its top-left corner to the opposite one, in
+/// physical pixels.
+type Stretch = (Vec2, Vec2);
 
 /// The tag with a gift's name, as it is to be placed: where the middle of
 /// its plate's top edge would best be, how large it is, how wide the plate
@@ -130,52 +159,55 @@ struct Tag {
     pixel: f32,
 }
 
-/// Where the tags go in a window of that size, the top-left corner of each,
-/// in their order. (Gifts opened side by side come to rest clear of each
-/// other, their tags too, where there is a place near for that: see
-/// `opening::Room::clear_of`. This is for where there is none.) Under its
-/// gift, on whole pixels and all of it in the
-/// window (at its bottom edge, one with no room under the gift comes up over
-/// the gift's foot), and never over one before it. Where two presents were
-/// opened side by side the later is as near as it can be to where it would
-/// be: under the other, or, at the bottom of the window, where there is no
-/// under, beside it; and over it, which is over the gifts, only where that
-/// is a good deal nearer.
-fn tags_placed(tags: &[Tag], view: Vec2) -> Vec<Vec2> {
-    let mut placed: Vec<(Vec2, Vec2)> = Vec::new();
-    for tag in tags {
-        let most = (view - tag.size).max(Vec2::ZERO);
-        let wanted = Vec2::new(tag.at.x - tag.plate / 2.0, tag.at.y).round();
-        let wanted = wanted.clamp(Vec2::ZERO, most);
-        let clear = |corner: &Vec2| {
-            let (from, to) = (*corner, *corner + tag.size);
-            let meets =
-                |(a, b): &(Vec2, Vec2)| from.x < b.x && a.x < to.x && from.y < b.y && a.y < to.y;
-            from.cmpge(Vec2::ZERO).all() && from.cmple(most).all() && !placed.iter().any(meets)
+/// Where a tag goes in a window of that size, its top-left corner, with the
+/// tags in `names` there already, and never over what is in `never` (as a
+/// present is not: the line being typed at above all).
+///
+/// Under its gift, on whole pixels and all of it in the window (at its
+/// bottom edge, one with no room under the gift comes up over the gift's
+/// foot). The gift came to rest where that is clear if there was such a
+/// place near (see `opening::Room::clear_of`). Where there was none, as
+/// near as can be to where it would be: under the other name, or, at the
+/// bottom of the window, where there is no under, beside it; and over it,
+/// which is over the gifts, only where that is a good deal nearer. If there
+/// is no place clear of both, it is clear of `never` and over the other
+/// names as little as can be; and only if there is none of that either is
+/// it over something of `never`.
+fn tag_placed(tag: &Tag, names: &[Stretch], never: &[Stretch], view: Vec2) -> Vec2 {
+    let most = (view - tag.size).max(Vec2::ZERO).floor();
+    let wanted = Vec2::new(tag.at.x - tag.plate / 2.0, tag.at.y).round();
+    let wanted = wanted.clamp(Vec2::ZERO, most);
+    // Where it would be, and beside each of what is there, on either side.
+    let beside = |of: fn(Vec2) -> f32| {
+        let ends = names.iter().chain(never).flat_map(move |(from, to)| {
+            let before = of(*from) - of(tag.size) - tag.pixel;
+            [before.floor(), (of(*to) + tag.pixel).ceil()]
+        });
+        let mut places: Vec<f32> = ends.collect();
+        places.push(of(wanted));
+        places
+    };
+    let (across, down) = (beside(|at| at.x), beside(|at| at.y));
+    let over = |corner: Vec2, there: &[Stretch]| -> f32 {
+        let shared = |(from, to): &Stretch| {
+            let both = to.min(corner + tag.size) - from.max(corner);
+            both.x.max(0.0) * both.y.max(0.0)
         };
-        let beside = |before: fn(Vec2) -> f32, own: f32| {
-            let ends = placed.iter().flat_map(move |(from, to)| {
-                [before(*from) - own - tag.pixel, before(*to) + tag.pixel]
-            });
-            ends.collect::<Vec<f32>>()
-        };
-        let mut across = beside(|at| at.x, tag.size.x);
-        let mut down = beside(|at| at.y, tag.size.y);
-        across.push(wanted.x);
-        down.push(wanted.y);
-        let far = |corner: &Vec2| {
-            let off = *corner - wanted;
-            off.x.abs() + off.y.max(0.0) / 2.0 + (-off.y).max(0.0) * 3.0
-        };
-        let corner = across
-            .iter()
-            .flat_map(|x| down.iter().map(|y| Vec2::new(*x, *y)))
-            .filter(clear)
-            .min_by(|a, b| far(a).total_cmp(&far(b)))
-            .unwrap_or(wanted);
-        placed.push((corner, corner + tag.size));
-    }
-    placed.into_iter().map(|(corner, _)| corner).collect()
+        there.iter().map(shared).sum()
+    };
+    let cost = |corner: Vec2| {
+        let off = corner - wanted;
+        let far = off.x.abs() + off.y.max(0.0) / 2.0 + (-off.y).max(0.0) * 3.0;
+        (over(corner, never) > 0.0, over(corner, names), far)
+    };
+    let in_view = |corner: &Vec2| corner.cmpge(Vec2::ZERO).all() && corner.cmple(most).all();
+    across
+        .iter()
+        .flat_map(|x| down.iter().map(|y| Vec2::new(*x, *y)))
+        .filter(in_view)
+        .map(|corner| (cost(corner), corner))
+        .min_by(|((a, b, c), _), ((x, y, z), _)| a.cmp(x).then(b.total_cmp(y)).then(c.total_cmp(z)))
+        .map_or(wanted, |(_, corner)| corner)
 }
 
 impl Workspace {
@@ -209,10 +241,12 @@ impl Workspace {
         let least = |length: f32| (length / size).floor() as i32;
         let most = |length: f32| (length / size).ceil() as i32;
         let ground = &self.gift.ground;
-        let taken = ground.taken.iter().chain(&ground.passing).map(|block| {
-            let (from, to) = (block.from, block.to);
-            let (x0, y0) = (least(from.0 - foot.0), least(from.1 - foot.1));
-            (x0, y0, most(to.0 - foot.0), most(to.1 - foot.1))
+        let never: Vec<Stretch> = (ground.taken.iter().chain(&ground.passing))
+            .map(|block| (block.from.into(), block.to.into()))
+            .collect();
+        let taken = never.iter().map(|(from, to)| {
+            let (x0, y0) = (least(from.x - foot.0), least(from.y - foot.1));
+            (x0, y0, most(to.x - foot.0), most(to.y - foot.1))
         });
         let others = (self.gift.unwrapping.opened.iter())
             .filter(|opened| opened.of != look.of)
@@ -221,7 +255,8 @@ impl Workspace {
                 opening::resting(&opened.plan, opened.room)
                     .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
             });
-        let off: Vec<opening::Area> = taken.chain(others).collect();
+        let (taken, others): (Vec<opening::Area>, Vec<opening::Area>) =
+            (taken.collect(), others.collect());
         let room = opening::Room {
             up: least(foot.1 - self.top_inset),
             down: least(self.viewport.1 as f32 - foot.1),
@@ -229,7 +264,7 @@ impl Workspace {
             right: least(self.viewport.0 as f32 - foot.0),
             aside: (0, 0),
         }
-        .clear_of(&plan, &off);
+        .clear_of(&plan, &taken, &others);
         let ledges = &self.gift.ground.ledges;
         let on = ledges.iter().find_map(|ledge| match ledge.home {
             santa::present::Home::Window(session) if ledge.home == look.home => {
@@ -271,11 +306,28 @@ impl Workspace {
             tag_glint: 0,
             tag_size: (label.wide, label.high, label.plate),
             drawn: None,
+            tag_home: Vec2::ZERO,
             shown: false,
-            tag_at: None,
+            tag_down: None,
             gift_at: None,
         });
         self.had_gift(look.of, chosen);
+        // (Now that it is known whether "NEW" is beside it.)
+        self.place_tag(look.of, &never);
+    }
+
+    /// Find the tag with the name of the gift out of that present its place,
+    /// clear of the names there are and of `never` (see `tag_placed`).
+    fn place_tag(&mut self, of: u64, never: &[Stretch]) {
+        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
+        let opened = &mut self.gift.unwrapping.opened;
+        let names: Vec<Stretch> = (opened.iter())
+            .filter(|other| other.of != of)
+            .map(Opened::name)
+            .collect();
+        if let Some(opened) = opened.iter_mut().find(|opened| opened.of == of) {
+            opened.tag_home = tag_placed(&opened.tag_wanted(), &names, never, view);
+        }
     }
 
     /// Let the openings' time pass: put what each shows now in its
@@ -333,7 +385,7 @@ impl Workspace {
             let origin = opened.origin();
             let size = opened.pixel as f32;
             opened.shown = true;
-            opened.tag_at = frame.tag.map(|(x, y)| origin + Vec2::new(x, y) * size);
+            opened.tag_down = frame.tag.map(|down| (down * size).round());
             opened.gift_at = frame.gift.map(|(x0, y0, x1, y1)| santa::present::Block {
                 from: (origin.x + x0 as f32 * size, origin.y + y0 as f32 * size),
                 to: (origin.x + x1 as f32 * size, origin.y + y1 as f32 * size),
@@ -475,8 +527,7 @@ impl Workspace {
     }
 
     /// The openings' tiles: each opening's picture, in the order they
-    /// were opened, and then the tags over them all, each where it can be
-    /// read (see `tags_placed`).
+    /// were opened, and then the tags over them all, each in its place.
     pub(super) fn unwrapping_tiles(&self) -> Vec<(&TileGpu, TileParams)> {
         let shown: Vec<&Opened> = (self.gift.unwrapping.opened.iter())
             .filter(|opened| opened.shown)
@@ -491,24 +542,16 @@ impl Workspace {
                 TileParams::plain(center.extend(0.0), canvas),
             ));
         }
-        let (tags, wanted): (Vec<&TileGpu>, Vec<Tag>) = shown
-            .iter()
-            .filter_map(|opened| {
-                let (wide, high, plate) = opened.tag_size;
-                let pixel = opened.pixel as f32;
-                let tag = Tag {
-                    at: opened.tag_at?,
-                    size: Vec2::new(wide as f32, high as f32) * pixel,
-                    plate: plate as f32 * pixel,
-                    pixel,
-                };
-                Some((&opened.tag, tag))
-            })
-            .unzip();
-        let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
-        for ((tile, tag), corner) in tags.iter().zip(&wanted).zip(tags_placed(&wanted, view)) {
-            let center = corner + tag.size / 2.0;
-            tiles.push((tile, TileParams::plain(center.extend(0.0), tag.size)));
+        for opened in &shown {
+            let Some(down) = opened.tag_down else {
+                continue;
+            };
+            let (from, to) = opened.name();
+            let center = (from + to) / 2.0 + Vec2::new(0.0, down);
+            tiles.push((
+                &opened.tag,
+                TileParams::plain(center.extend(0.0), to - from),
+            ));
         }
         tiles
     }
@@ -554,6 +597,29 @@ impl Workspace {
     pub(super) fn gift_aside(&self) -> Option<(i32, i32)> {
         let last = self.gift.unwrapping.opened.last();
         last.map(|opened| opened.room.aside)
+    }
+
+    /// For tests: whether the name of the gift opened last has "NEW".
+    #[cfg(test)]
+    pub(super) fn gift_is_new(&self) -> Option<bool> {
+        let last = self.gift.unwrapping.opened.last();
+        last.map(|opened| opened.new)
+    }
+
+    /// For tests: where each gift rests, and where its name is, in physical
+    /// pixels.
+    #[cfg(test)]
+    pub(super) fn gifts_rest(&self) -> Vec<[(Vec2, Vec2); 2]> {
+        let opened = self.gift.unwrapping.opened.iter();
+        opened
+            .map(|opened| {
+                let [(x0, y0, x1, y1), _] = opening::resting(&opened.plan, opened.room);
+                let at = |x: i32, y: i32| {
+                    Vec2::from(opened.foot) + Vec2::new(x as f32, y as f32) * opened.pixel as f32
+                };
+                [(at(x0, y0), at(x1, y1)), opened.name()]
+            })
+            .collect()
     }
 
     /// For tests: so much time goes by for the presents opened.
@@ -629,7 +695,8 @@ impl Workspace {
 
     /// The openings, for diagnostics: how many, and for each what it
     /// holds, how it goes, what part of it is under way and, while a
-    /// click on the gift sends it away, where to click (in points).
+    /// click on the gift sends it away, where to click; and where its name
+    /// is, while that is shown (its corner and size; all in points).
     pub(super) fn describe_unwrapping(&self) -> String {
         let now = Instant::now();
         let each: Vec<String> = self
@@ -651,6 +718,14 @@ impl Workspace {
                         " middle={:.0},{:.0}",
                         (block.from.0 + block.to.0) / 2.0 / self.scale,
                         (block.from.1 + block.to.1) / 2.0 / self.scale,
+                    ));
+                }
+                if opened.tag_down.is_some() {
+                    let (from, to) = opened.name();
+                    let (at, size) = (from / self.scale, (to - from) / self.scale);
+                    line.push_str(&format!(
+                        " name={:.0},{:.0} {:.0}x{:.0}",
+                        at.x, at.y, size.x, size.y
                     ));
                 }
                 line
@@ -703,9 +778,24 @@ mod tests {
         }
     }
 
+    /// Where they are placed one after another, off `never`.
+    fn one_by_one(tags: &[Tag], never: &[Stretch], view: Vec2) -> Vec<Stretch> {
+        let mut names: Vec<Stretch> = Vec::new();
+        for tag in tags {
+            let corner = tag_placed(tag, &names, never, view);
+            names.push((corner, corner + tag.size));
+        }
+        names
+    }
+
+    fn meet(a: &Stretch, b: &Stretch) -> bool {
+        a.0.cmplt(b.1).all() && b.0.cmplt(a.1).all()
+    }
+
     /// Where they are placed, each in the window and none over another.
     fn placed(tags: &[Tag], view: Vec2) -> Vec<Vec2> {
-        let corners = tags_placed(tags, view);
+        let names = one_by_one(tags, &[], view);
+        let corners: Vec<Vec2> = names.iter().map(|(from, _)| *from).collect();
         assert_eq!(corners.len(), tags.len());
         for (index, (tag, from)) in tags.iter().zip(&corners).enumerate() {
             let to = *from + tag.size;
@@ -723,24 +813,25 @@ mod tests {
     /// points, or of a small one, and were all opened at once: where their
     /// gifts come to rest is chosen as `unwrap_present` chooses it, clear of
     /// the line typed at over them and of each other where there is room for
-    /// that near. In a window of an ordinary size there nearly always is, and
-    /// in the smallest there hardly ever is: there the names are kept off one
-    /// another all the same.
+    /// that near, and clear of the line at least where there is not. In a
+    /// window of an ordinary size no gift is on the line and no name, and no
+    /// name hides another; in the smallest, where a gift has no room but on
+    /// the line, the names are off it all the same.
     #[test]
-    fn however_many_are_opened_at_the_bottom_no_name_hides_another() {
+    fn however_many_are_opened_at_the_bottom_none_is_on_the_line_and_no_name_hides_another() {
         use crate::santa::gift::GIFTS;
         const PIXEL: f32 = 4.0;
         let shift = |(x0, y0, x1, y1): opening::Area, dx: i32, dy: i32| {
             (x0 + dx, y0 + dy, x1 + dx, y1 + dy)
         };
-        let meets =
-            |a: &opening::Area, b: &opening::Area| a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3;
         for (view, typed) in [
             (Vec2::new(2600.0, 1600.0), (420.0, 1423.0, 2540.0, 1451.0)),
             (Vec2::new(1056.0, 300.0), (356.0, 170.0, 1010.0, 198.0)),
         ] {
+            let small = view.x < 2000.0;
+            let never = [(Vec2::new(typed.0, typed.1), Vec2::new(typed.2, typed.3))];
             for count in 2..=5usize {
-                let (mut hidden, mut all) = (0, 0);
+                let (mut hidden, mut on_the_line) = (0, 0);
                 for seed in 0..60u64 {
                     // (As close as two boxes of the usual width lie.)
                     let first = view.x / 2.0 - 52.0 * (count as f32 - 1.0);
@@ -761,7 +852,7 @@ mod tests {
                             let dx = least(at - foot);
                             opening::resting(plan, *room).map(|area| shift(area, dx, 0))
                         });
-                        let off: Vec<opening::Area> = others.chain([line]).collect();
+                        let others: Vec<opening::Area> = others.collect();
                         let room = opening::Room {
                             up: least(view.y - 56.0),
                             down: 0,
@@ -769,7 +860,7 @@ mod tests {
                             right: least(view.x - foot),
                             aside: (0, 0),
                         };
-                        rest.push((plan, room.clear_of(&plan, &off), foot));
+                        rest.push((plan, room.clear_of(&plan, &[line], &others), foot));
                     }
                     // The tags as those places alone would have them.
                     let tags: Vec<Tag> = rest
@@ -789,30 +880,54 @@ mod tests {
                             }
                         })
                         .collect();
-                    let least = |length: f32| (length / PIXEL).floor() as i32;
-                    let areas: Vec<opening::Area> = (rest.iter())
-                        .map(|(plan, room, foot)| {
-                            shift(opening::resting(plan, *room)[1], least(*foot), 0)
+                    let names = one_by_one(&tags, &never, view);
+                    for (index, name) in names.iter().enumerate() {
+                        assert!(!meet(name, &never[0]), "{view:?} {count} {seed}: {name:?}");
+                        assert!(name.0.cmpge(Vec2::ZERO).all() && name.1.cmple(view).all());
+                        hidden += usize::from(names[..index].iter().any(|other| meet(name, other)));
+                    }
+                    on_the_line += (rest.iter())
+                        .filter(|(plan, room, foot)| {
+                            let [(x0, y0, x1, y1), _] = opening::resting(plan, *room);
+                            let at = |x: i32, y: i32| {
+                                Vec2::new(*foot, view.y) + Vec2::new(x as f32, y as f32) * PIXEL
+                            };
+                            meet(&(at(x0, y0), at(x1, y1)), &never[0])
                         })
-                        .collect();
-                    all += 1;
-                    hidden += usize::from(
-                        (0..count).any(|a| (0..a).any(|b| meets(&areas[a], &areas[b]))),
-                    );
+                        .count();
+                    // (With no line there, none hides another anywhere.)
                     placed(&tags, view);
                 }
-                let small = view.x < 2000.0;
-                assert!(
-                    small || hidden * 10 <= all,
-                    "{view:?} {count}: {hidden} of {all}"
-                );
-                assert_eq!(
-                    small,
-                    hidden * 2 > all,
-                    "{view:?} {count}: {hidden} of {all}"
-                );
+                assert_eq!(hidden, 0, "{view:?} {count}");
+                assert_eq!(on_the_line > 0, small, "{view:?} {count}: {on_the_line}");
             }
         }
+    }
+
+    #[test]
+    fn a_name_is_off_the_line_even_where_it_is_over_another_for_it() {
+        // A window hardly higher than two names, the line through its middle
+        // and a name above it and below it, all across.
+        let view = Vec2::new(500.0, 200.0);
+        let line = (Vec2::new(0.0, 90.0), Vec2::new(500.0, 110.0));
+        let names = [
+            (Vec2::new(0.0, 20.0), Vec2::new(500.0, 76.0)),
+            (Vec2::new(0.0, 130.0), Vec2::new(500.0, 200.0)),
+        ];
+        let one = tag(250.0, 90.0, 9, 1);
+        let corner = tag_placed(&one, &names, &[line], view);
+        let there = (corner, corner + one.size);
+        assert!(!meet(&there, &line), "{there:?}");
+        assert!(names.iter().any(|name| meet(&there, name)));
+        // With all of the window to be kept off, it keeps off the names.
+        let all = (Vec2::ZERO, view);
+        let corner = tag_placed(&one, &names, &[all], view);
+        let there = (corner, corner + one.size);
+        assert!(!names.iter().any(|name| meet(&there, name)), "{there:?}");
+        // With the line where it would be and nothing else, it is just under
+        // it or just over it.
+        let corner = tag_placed(&one, &[], &[line], view);
+        assert_eq!(corner.y, 110.0 + one.pixel);
     }
 
     #[test]

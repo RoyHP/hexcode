@@ -239,33 +239,23 @@ impl Workspace {
             return KeyOutcome::Handled;
         }
 
-        let modifier_only = matches!(
-            input.key,
-            Key::ShiftLeft
-                | Key::ShiftRight
-                | Key::ControlLeft
-                | Key::ControlRight
-                | Key::AltLeft
-                | Key::AltRight
-                | Key::MetaLeft
-                | Key::MetaRight
-                | Key::CapsLock
-                | Key::Fn
-        );
+        let modifier_only = is_modifier(input.key);
+        // (A key held down is typing too.)
+        let typing = is_typing(input);
         let pressed = input.action == KeyAction::Press && !modifier_only;
         let now = Instant::now();
         // The session these keys were meant for has just gone: they are
-        // dropped until the typing pauses. A key held down is typing too.
+        // dropped until the typing pauses.
         if let Some((until, most)) = self.keys_quiet {
             if now < until && now < most {
-                if input.action != KeyAction::Release && !modifier_only {
+                if typing {
                     self.keys_quiet = Some((now + KEYS_QUIET, most));
                 }
                 return KeyOutcome::Handled;
             }
             self.keys_quiet = None;
         }
-        if pressed {
+        if typing {
             self.last_key = Some(now);
             if let Some(id) = self.active {
                 self.letters_come(id, input.typed());
@@ -305,7 +295,7 @@ impl Workspace {
             || (input.key == Key::C && held == Mods::CTRL);
         let what = if interrupts {
             Sent::Interrupt
-        } else if input.action != KeyAction::Release && !modifier_only {
+        } else if typing {
             Sent::Typed
         } else {
             Sent::Passing

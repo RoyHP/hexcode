@@ -27,9 +27,10 @@
 //! them.
 //!
 //! It does not move in the air, as it opens or as it fades, nor where it
-//! cannot be seen; nor does it begin to for a while (`HUSH`) after a key is
-//! typed beside it, into the session whose window it lies on or, for one at
-//! the bottom, just under what is typed, into any: a move that falls due in
+//! cannot be seen; nor does it begin to for a while (`HUSH`) after something
+//! is typed beside it (a key, one held down, text being composed or
+//! dictated), into the session whose window it lies on or, for one at the
+//! bottom, just under what is typed, into any: a move that falls due in
 //! that time does not come, and the next is due in its own time. So it lies
 //! still all through a sentence, the pauses in it too. A move under way is
 //! not cut short for a key.
@@ -442,7 +443,7 @@ impl Wiggle {
 }
 
 impl Present {
-    /// A key was last typed at `at` into `session` (the focused one): a
+    /// Something was last typed at `at` into `session` (the focused one): a
     /// present on that session's window does not begin a move for a while
     /// after it (see `HUSH`), and nor does one at the bottom, whichever
     /// session it is: it lies just under the line that is typed at.
@@ -454,6 +455,12 @@ impl Present {
                 _ => at,
             };
         }
+    }
+
+    /// For tests: when something was last typed beside each there is.
+    #[cfg(test)]
+    pub fn typed(&self) -> Vec<Option<Instant>> {
+        self.gifts.iter().map(|gift| gift.wiggle.typed).collect()
     }
 
     /// Whether the snow falls, for which the window is drawn a good many

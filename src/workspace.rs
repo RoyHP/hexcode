@@ -140,7 +140,7 @@ use crate::{
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Grid, Key, KeyAction, KeyInput, Mods,
         MouseAction, MouseButton, MouseInput, Session, SessionId, UnderlineStyle, cell_flags,
-        char_cells, is_modifier,
+        char_cells, is_modifier, is_typing,
     },
     session_options::{self, Restart, SessionOptions},
     settings::{self, Settings},
