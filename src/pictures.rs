@@ -637,6 +637,9 @@ fn begins_path(text: &str) -> bool {
 /// and the path put together. (A row broken at a space has lost the
 /// space, and the path is then not the file's: nothing here can tell.)
 fn marked_over(lines: &[&[char]]) -> Option<(Vec<(usize, usize)>, String)> {
+    if let Some(found) = marked_in_column(lines) {
+        return Some(found);
+    }
     let first = after_mark(lines.first()?)?;
     let mut path: String = lines[0][first.start..first.end].iter().collect();
     // (Whole on its own line: not broken, and nothing to join. Nor are
@@ -673,21 +676,91 @@ fn marked_over(lines: &[&[char]]) -> Option<(Vec<(usize, usize)>, String)> {
     None
 }
 
+/// The first stretch of a marked line's path where the path has a column
+/// of its own: Claude Code sets out the mark, the path and the size side
+/// by side, and in a window a little too narrow for all three the path
+/// goes on below itself, with the size (or as much of it as its own
+/// column holds) still beside its first row. The path is then one run,
+/// not whole, with nothing after it but a size or the beginning of one.
+fn first_in_column(line: &[char]) -> Option<(usize, usize)> {
+    let Marked { start, end, sized } = after_mark(line)?;
+    let stop = (start..end).find(|at| line[*at] == ' ').unwrap_or(end);
+    let beside = (stop..end).find(|at| line[*at] != ' ');
+    let size = match beside {
+        None => sized,
+        Some(at) => !sized && begins_size(&line[at..end]),
+    };
+    let path: String = line[start..stop].iter().collect();
+    (size && !named_as_picture(&path) && begins_path(&path)).then_some((start, stop))
+}
+
+/// Whether some text may be the beginning of a size in brackets, cut
+/// short by the edge of its column: `(478.`, `(478.1K`.
+fn begins_size(text: &[char]) -> bool {
+    text.first() == Some(&'(')
+        && text.len() <= 10
+        && (text[1..].iter()).all(|c| c.is_ascii_alphanumeric() || ".,".contains(*c))
+}
+
+/// Whether there is nothing in some text, or no more than the end of a
+/// size whose beginning is on the row above: `B)`, `.6KB)`.
+fn ends_size(text: &[char]) -> bool {
+    let text: String = text.iter().collect();
+    let text = text.trim();
+    text.is_empty() || (text.len() <= 6 && !text.contains([' ', '(', '/']) && text.ends_with(')'))
+}
+
+/// The path of a marked line that has a column of its own (see
+/// [`first_in_column`]): it goes on in the rows below from the very cell
+/// it began in, until it has a picture's name. As [`marked_over`] gives
+/// it.
+fn marked_in_column(lines: &[&[char]]) -> Option<(Vec<(usize, usize)>, String)> {
+    let (left, stop) = first_in_column(lines.first()?)?;
+    let mut path: String = lines[0][left..stop].iter().collect();
+    let mut stretches = vec![(left, stop)];
+    for line in lines.iter().skip(1).take(BROKEN_ROWS) {
+        let begins = line.iter().position(|c| *c != ' ')?;
+        if begins != left {
+            return None;
+        }
+        let end = (left..line.len())
+            .find(|at| line[*at] == ' ')
+            .unwrap_or(line.len());
+        // (No row of a column is wider than its first; and beside the
+        // path there is nothing but the rest of the size.)
+        if end > stop || !ends_size(&line[end..]) {
+            return None;
+        }
+        path.extend(&line[left..end]);
+        stretches.push((left, end));
+        if may_be_path(&path) {
+            return Some((stretches, path));
+        }
+    }
+    None
+}
+
 /// Whether a line is one run of characters and nothing more, but for
-/// the room before and after it: what the middle of a path broken over
-/// three rows is.
+/// the room before and after it and the end of a size beside it: what
+/// the middle of a path broken over three rows is.
 fn is_one_run(line: &[char]) -> bool {
-    let mut words = line.split(|c| *c == ' ').filter(|word| !word.is_empty());
-    words.next().is_some() && words.next().is_none()
+    let Some(start) = line.iter().position(|c| *c != ' ') else {
+        return false;
+    };
+    let end = (start..line.len())
+        .find(|at| line[*at] == ' ')
+        .unwrap_or(line.len());
+    ends_size(&line[end..])
 }
 
 /// Whether a line has the mark and no whole path after it: the path
 /// may go on over the next rows (see [`marked_over`]).
 fn unfinished(line: &[char]) -> bool {
-    after_mark(line).is_some_and(|after| {
-        let path: String = line[after.start..after.end].iter().collect();
-        !after.sized && !named_as_picture(&path) && begins_path(&path)
-    })
+    first_in_column(line).is_some()
+        || after_mark(line).is_some_and(|after| {
+            let path: String = line[after.start..after.end].iter().collect();
+            !after.sized && !named_as_picture(&path) && begins_path(&path)
+        })
 }
 
 /// The pictures' paths written in a line of text, in the order they are
@@ -1611,6 +1684,73 @@ mod tests {
             near(0, 20, |r| loose.get(r).cloned()),
             ["ts/broken.png", "/tmp/whole.png", "shots/next.png"]
         );
+    }
+
+    #[test]
+    fn a_marked_path_in_a_column_of_its_own_is_the_one_path_it_is() {
+        let path = "/private/tmp/work/shots/button-3-tag-under-the-window.png";
+        let mark = "\u{203a} [image] ";
+        let room = " ".repeat(10);
+        // The window too narrow by one cell, by a few, and by so much
+        // that the path takes three rows; the size whole beside it, or
+        // broken in a column of its own as well.
+        for (wide, size, rest) in [
+            (path.len() - 1, "(532.6KB)", ""),
+            (path.len() - 5, "(532.6KB)", ""),
+            (path.len() - 5, "(532.6K", "B)"),
+            (path.len() / 2 + 1, "(532.6KB)", ""),
+            (path.len().div_ceil(3), "(532", ".6KB)"),
+        ] {
+            let rows: Vec<String> = (path.as_bytes().chunks(wide).enumerate())
+                .map(|(row, part)| {
+                    let part = std::str::from_utf8(part).unwrap();
+                    let (before, beside) = match row {
+                        0 => (mark, size),
+                        1 => (room.as_str(), rest),
+                        _ => (room.as_str(), ""),
+                    };
+                    format!("{before}{part:wide$} {beside}")
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            let mut lines: Vec<&str> = rows.iter().map(String::as_str).collect();
+            lines.push("\u{203a} [image] /tmp/next.png (2KB)");
+            let screen = screen(&lines);
+            for (row, text) in rows.iter().enumerate() {
+                let end = 10 + wide.min(path.len() - row * wide);
+                for col in [10, (10 + end) / 2, end - 1] {
+                    let found = at(&screen, row, col).expect("a path");
+                    assert_eq!(found.path, path, "{wide}: {row},{col} of {text:?}");
+                    assert_eq!(found.spans.len(), rows.len());
+                    assert!(found.spans.iter().all(|span| span.start == 10));
+                }
+                // Not on the mark, the room under it, or the size.
+                for col in [0, 4, 8, end + 2] {
+                    assert!(at(&screen, row, col).is_none(), "{wide}: {row},{col}");
+                }
+            }
+            assert_eq!(
+                near(1, 20, |r| screen.get(r).cloned()),
+                [path, "/tmp/next.png"]
+            );
+        }
+        // Not joined to what does not go on from the same cell, to words,
+        // or to what makes no picture's name of it.
+        for next in [
+            "         ndow.png",
+            "           ndow.png",
+            "          ndow.png and more",
+            "          ndow.txt",
+            "ndow.png",
+        ] {
+            let screen = screen(&["\u{203a} [image] /tmp/work/the-wi (532.6KB)", next]);
+            assert!(at(&screen, 0, 14).is_none(), "{next:?}");
+        }
+        // Nor is a file that is no picture, named with its size.
+        let other = screen(&["[image] /tmp/notes.txt (3KB)", "a.png"]);
+        assert!(at(&other, 0, 12).is_none());
+        assert_eq!(at(&other, 1, 2).map(|f| f.path).as_deref(), Some("a.png"));
     }
 
     #[test]
