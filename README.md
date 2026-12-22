@@ -127,9 +127,10 @@ that.
   their diffs, and the whole project as a tree, for every project you have
   open, on a remote Mac as well. Only for looking: it changes nothing.
   [More in the guide](docs/guide.md#a-projects-files-and-changes).
-- **Drop files in.** Drag a file or a screenshot onto a session and its
-  path is typed there, which is how Claude Code is handed a picture. On a
-  remote Mac the file is copied over first.
+- **Drop files in, or paste them.** Drag a file or a screenshot onto a
+  session and its path is typed there, which is how Claude Code is handed a
+  picture; Cmd+V does the same with a picture or files on the clipboard. On
+  a remote Mac they are copied over first.
 - **Copies come to you.** What Claude Code copies with `pbcopy` in a
   session on a remote Mac lands on your own Mac's clipboard, and the
   session's label says so when it does.
@@ -150,7 +151,9 @@ that.
   HexCode's own, with the on-device speech model that came with macOS 26,
   which it needs: nothing you say leaves your Mac, sessions on other
   machines are dictated into the same way, and nothing dictated presses
-  Return for you.
+  Return for you. It knows the names of your projects, files and Macs, and
+  writes paths, options and versions as they are typed where it is sure of
+  them; those words are underlined, and Tab has them back as they were heard.
 - **Input methods.** Emoji & Symbols types into the session, and text an
   input method is still composing (an accent from a long press, Chinese,
   Japanese, Korean) shows underlined at the cursor.
@@ -177,6 +180,11 @@ a recent project. The folder's past conversations are listed under it:
 Enter starts a new one, or go down the list to take one up again.
 
 ![Starting a session from the new-session panel: a path completed with Tab, and a past conversation in that folder picked from the list under it](docs/demo-new.gif)
+
+**See what has changed.** Cmd+B opens the project's changed files with
+their diffs, on this Mac or another; Tab goes to the whole of it as a tree.
+
+![A project's changes in a panel over the window: staged, changed and new files at the left, and beside them the diff of one, with the words that changed marked](docs/changes.png)
 
 <p align="center"><sub>The sessions in these are made up too.</sub></p>
 

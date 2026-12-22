@@ -1,6 +1,7 @@
 #!/bin/sh
-# Make the pictures in the README: docs/screenshot.png, and docs/remote.png
-# (sessions on two other Macs, the connection to one of them lost).
+# Make the pictures in the README: docs/screenshot.png, docs/changes.png
+# (what has changed in a project), and docs/remote.png (sessions on two
+# other Macs, the connection to one of them lost).
 #
 # Nothing here is a real session. The app is run offscreen (no window) on a
 # made-up workspace, with a stand-in for Claude Code that prints a session's
@@ -15,6 +16,7 @@ cd "$(dirname "$0")/.."
 
 bin="$PWD/target/debug/hexcode"
 out="$PWD/docs/screenshot.png"
+out_changes="$PWD/docs/changes.png"
 out_remote="$PWD/docs/remote.png"
 [ -x "$bin" ] || { echo "build first: cargo build" >&2; exit 1; }
 command -v ffmpeg >/dev/null || { echo "ffmpeg is needed" >&2; exit 1; }
@@ -218,6 +220,68 @@ while :; do sleep 2; report; done
 CLAUDE
 chmod +x "$work/bin/claude"
 
+# One of the projects is in git, with work under way in it.
+(
+  cd "$work/work/storefront"
+  git() { command git -c user.name=Demo -c user.email=demo@example.com "$@"; }
+  mkdir -p src/cart src/checkout docs
+  cat > src/cart/totals.ts <<'TS'
+import { round, sum } from "../money";
+import type { Line } from "./lines";
+
+/** What a cart comes to, in cents. */
+export function cartTotal(lines: Line[], rate: number, tax: number) {
+  const discounted = lines.map((l) => round(l.price * (1 - rate)));
+  const taxed = discounted.map((l) => round(l * (1 + tax)));
+  return sum(taxed);
+}
+
+/** How many things are in it. */
+export function cartCount(lines: Line[]) {
+  return sum(lines.map((l) => l.quantity));
+}
+TS
+  cat > src/cart/totals.test.ts <<'TS'
+import { cartTotal } from "./totals";
+
+test("sums line items", () => {
+  expect(cartTotal(lines, 0, 0)).toBe(11999);
+});
+TS
+  cat > src/checkout/payment.ts <<'TS'
+export const methods = ["card", "invoice"];
+TS
+  printf '# Storefront\n\nThe shop.\n' > README.md
+  printf 'node_modules/\n' > .gitignore
+  git init -q -b main .
+  git add . && git commit -q -m "The shop"
+  git checkout -q -b fix/cart-rounding
+  cat > src/cart/totals.ts <<'TS'
+import { round, sum } from "../money";
+import type { Line } from "./lines";
+
+/** What a cart comes to, in cents: rounded once, at the end. */
+export function cartTotal(lines: Line[], rate: number, tax: number) {
+  const subtotal = sum(lines.map((l) => l.price * l.quantity));
+  return round(subtotal * (1 - rate) * (1 + tax));
+}
+
+/** How many things are in it. */
+export function cartCount(lines: Line[]) {
+  return sum(lines.map((l) => l.quantity));
+}
+TS
+  cat >> src/cart/totals.test.ts <<'TS'
+
+test("applies a percentage discount before tax", () => {
+  expect(cartTotal(lines, 0.1, 0.2)).toBe(10799);
+});
+TS
+  git add src/cart/totals.test.ts
+  printf 'export const methods = ["card", "invoice", "gift card"];\n' > src/checkout/payment.ts
+  printf '# How totals are rounded\n\nOnce, at the end, to the cent.\n' > docs/rounding.md
+)
+
 cd "$work/work"
 # The first session on another Mac puts the app's helper there, and says so
 # in its terminal. That is done first, in a run of its own whose sessions
@@ -239,12 +303,18 @@ cd "$work/work"
   --do age:2:170 --do age:3:45 \
   --do move:42,82 --do click:42,82 --do move:700,500 \
   --do wait:3500 --do "shot:$work/shot.png" \
+  --do changes:open --do changes:settle --do "changes:file:src/cart/totals.ts" \
+  --do changes:settle --do wait:500 --do "shot:$work/changes.png" --do key:escape \
   --do activate:4 --do key:cmd+w --do wait:2500 >/dev/null
 python3 "$lights" "$work/lights.rgba" 2
 ffmpeg -loglevel error -y -i "$work/shot.png" \
   -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
   -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out"
 echo "wrote $out"
+ffmpeg -loglevel error -y -i "$work/changes.png" \
+  -f rawvideo -pixel_format rgba -video_size 160x56 -i "$work/lights.rgba" \
+  -filter_complex "[0:v][1:v]overlay=0:0:format=auto" -frames:v 1 -update 1 "$out_changes"
+echo "wrote $out_changes"
 
 # The second picture: sessions on two other Macs, side by side, with the
 # connection to one of them gone.
