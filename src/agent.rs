@@ -234,13 +234,11 @@ pub fn main() {
         // Asked by a session's `pbcopy` before it hands this build what is
         // to be copied: a build that can answer can do the copying.
         Some("pbcopy-check") => 0,
+        // What there is to start a session in or, asked about one folder by
+        // itself, what is in that.
         Some("list-dirs") => {
-            let roots: Vec<String> = args
-                .get(1)
-                .and_then(|hex| protocol::from_hex(hex))
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default();
-            println!("{}", dirs::Listing::local(&roots).to_json());
+            // (Nobody may be there any more to be told.)
+            let _ = writeln!(io::stdout(), "{}", list_dirs(&args[1..]));
             0
         }
         // Past conversations: the projects that have any or, given a
@@ -299,6 +297,22 @@ pub fn main() {
         }
     };
     exit(code);
+}
+
+/// What `list-dirs` says: what this machine has to offer in the folders it is
+/// given or, with [`dirs::Inside::ALONE`] after them, what is in the first.
+pub fn list_dirs(args: &[String]) -> String {
+    let roots: Vec<String> = args
+        .first()
+        .and_then(|hex| protocol::from_hex(hex))
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    match roots.first() {
+        Some(folder) if args.get(1).is_some_and(|arg| arg == dirs::Inside::ALONE) => {
+            dirs::Inside::look(&dirs::expand_path(folder)).to_json()
+        }
+        _ => dirs::Listing::local(&roots).to_json(),
+    }
 }
 
 // ---- hook helper ---------------------------------------------------------

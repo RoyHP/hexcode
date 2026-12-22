@@ -18,15 +18,21 @@
 //! the answers from its thread in `pumping`.
 
 use super::*;
-use crate::{dirs::Listing, launcher::Choices};
+use crate::{
+    dirs::{Inside, Listing},
+    launcher::{Choices, FolderRequest},
+};
 
 /// A list of projects or conversations, read for the browser.
 pub(super) type HistoryReply = (browser::Query, Result<browser::Reply, String>);
 
-/// A machine's answer to being asked for its directories.
-/// What a machine has to offer, or what is in the one folder there it was
-/// asked for.
-pub(super) type ListingReply = (Machine, Option<String>, Result<Listing, String>);
+/// What another machine was asked for the new-session panel, and its answer.
+pub(super) enum ListingReply {
+    /// The directories it has to offer.
+    Offered(Machine, Result<Listing, String>),
+    /// What is in one folder there.
+    Inside(FolderRequest, Result<Inside, String>),
+}
 
 /// The time now, in seconds since the epoch: what "how long ago" is
 /// said against.
@@ -758,20 +764,34 @@ impl Workspace {
         }
     }
 
-    /// Ask a machine for its directories in the background, or for those
-    /// in one folder there; the answer comes back through `pump`.
-    fn load_listing(&self, machine: Machine, folder: Option<String>) {
+    /// Ask a machine for its directories in the background; the answer
+    /// comes back through `pump`.
+    fn load_listing(&self, machine: Machine) {
         let ssh = self.options.ssh.clone();
-        let roots = match &folder {
-            Some(folder) => vec![folder.clone()],
-            None => self.options.config.repo_roots.clone(),
-        };
+        let roots = self.options.config.repo_roots.clone();
         let reply = self.listings.0.clone();
         let waker = self.waker.clone();
         thread::spawn(move || {
             let result =
                 remote::list_directories(&ssh, &machine.host, &roots).map_err(|e| format!("{e:#}"));
-            if reply.send((machine, folder, result)).is_ok() {
+            if reply.send(ListingReply::Offered(machine, result)).is_ok() {
+                waker();
+            }
+        });
+    }
+
+    /// Ask a machine what is in a folder typed there, in the same way. The
+    /// panel says when that is not wanted any more, and an answer comes back
+    /// all the same: there is room for another question then.
+    fn look_inside(&self, request: FolderRequest) {
+        let ssh = self.options.ssh.clone();
+        let reply = self.listings.0.clone();
+        let waker = self.waker.clone();
+        thread::spawn(move || {
+            let (host, folder) = (&request.machine.host, &request.folder);
+            let result = remote::look_inside(&ssh, host, folder, &request.stop)
+                .map_err(|e| format!("{e:#}"));
+            if reply.send(ListingReply::Inside(request, result)).is_ok() {
                 waker();
             }
         });
@@ -795,13 +815,12 @@ impl Workspace {
         // a start on a favorite there does when it keeps the panel open
         // to pick a conversation: they are asked for now.)
         if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
-            self.load_listing(machine, None);
+            self.load_listing(machine);
         }
         // (And what is in a folder typed there that is none of those it
         // has listed.)
-        let folder = self.launcher.as_mut().and_then(Launcher::pending_folder);
-        if let Some((machine, folder)) = folder {
-            self.load_listing(machine, Some(folder));
+        if let Some(request) = self.launcher.as_mut().and_then(Launcher::pending_folder) {
+            self.look_inside(request);
         }
         let Some(request) = self
             .launcher
@@ -842,7 +861,7 @@ impl Workspace {
         match action {
             launcher::Action::None => {}
             launcher::Action::Close => self.launcher = None,
-            launcher::Action::LoadListing(machine) => self.load_listing(machine, None),
+            launcher::Action::LoadListing(machine) => self.load_listing(machine),
             launcher::Action::AddMachine(machine) => {
                 self.options.config.machines.push(machine.clone());
                 let saved = match &self.options.config_path {
@@ -851,7 +870,7 @@ impl Workspace {
                 };
                 self.machine_saved(saved);
                 if let Some(machine) = self.launcher.as_mut().and_then(Launcher::pending_listing) {
-                    self.load_listing(machine, None);
+                    self.load_listing(machine);
                 }
             }
             launcher::Action::RemoveMachine(name) => {
@@ -1027,3 +1046,6 @@ impl Workspace {
         Some([(&self.backdrop, backdrop), (&gpu.tile, panel)])
     }
 }
+
+#[cfg(test)]
+mod folders;

@@ -423,14 +423,18 @@ impl Workspace {
         }
         // What had arrived for a session that took no typing then.
         changed |= self.tend_arrived();
-        while let Ok((machine, folder, result)) = self.listings.1.try_recv() {
+        while let Ok(reply) = self.listings.1.try_recv() {
             if let Some(panel) = &mut self.launcher {
-                match folder {
-                    Some(folder) => panel.set_folder(&machine, &folder, result),
-                    None => panel.set_listing(&machine, result),
-                }
-                self.launcher_dirty = true;
-                changed = true;
+                let shown = match reply {
+                    ListingReply::Offered(machine, result) => {
+                        panel.set_listing(&machine, result);
+                        true
+                    }
+                    ListingReply::Inside(request, result) => panel.set_folder(&request, result),
+                };
+                self.launcher_dirty |= shown;
+                changed |= shown;
+                // (Whatever it was, there may be room for another question.)
                 self.ask_past();
             }
         }

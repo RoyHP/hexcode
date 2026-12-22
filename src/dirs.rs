@@ -3,7 +3,7 @@
 //! folders. Shared by the app (for this Mac) and the agent (for others).
 
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Mutex,
     time::SystemTime,
@@ -13,7 +13,9 @@ use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
 /// Most entries listed for one parent folder.
-const ROOT_LIMIT: usize = 200;
+pub const ROOT_LIMIT: usize = 200;
+/// How many entries of a folder that is asked about by itself are looked at.
+pub const SCANNED: usize = 20_000;
 const RECENT_LIMIT: usize = 12;
 
 pub fn home() -> Option<PathBuf> {
@@ -214,6 +216,125 @@ pub fn list_root(root: &str) -> Vec<String> {
     dated.into_iter().map(|(_, name)| name).collect()
 }
 
+/// What is in a folder that is asked about by itself, or why that cannot be
+/// said.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inside {
+    /// The directories in it, in no order, with those whose names begin with
+    /// a dot; and whether there is more in it than was looked at.
+    Folders { names: Vec<String>, cut: bool },
+    /// Nothing is there.
+    Missing,
+    /// What is there is a file.
+    File,
+    /// macOS keeps it from the program that looked, as it does Desktop,
+    /// Documents and Downloads from what comes over ssh.
+    Kept,
+    /// It is another user's, who lets nobody look.
+    Shut,
+    /// It could not be read for another reason, which is said.
+    Unread(String),
+}
+
+impl Inside {
+    /// What makes the agent's `list-dirs` a question about one folder by
+    /// itself. (One from before there was that takes no notice of it.)
+    pub const ALONE: &str = "inside";
+
+    /// Look into a folder of this machine's.
+    pub fn look(folder: &Path) -> Self {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(e) => return Self::why(&e),
+        };
+        let (mut names, mut cut) = (Vec::new(), false);
+        for (at, entry) in entries.enumerate() {
+            let entry = match entry {
+                Ok(entry) if at < SCANNED => entry,
+                // (It may be opened and still not be read.)
+                Err(e) if at == 0 => return Self::why(&e),
+                _ => {
+                    cut = true;
+                    break;
+                }
+            };
+            // Only a link has to be followed to learn whether it is a
+            // directory.
+            let directory = match entry.file_type() {
+                Ok(kind) if kind.is_symlink() => entry.path().is_dir(),
+                kind => kind.is_ok_and(|kind| kind.is_dir()),
+            };
+            if directory && let Ok(name) = entry.file_name().into_string() {
+                names.push(name);
+            }
+        }
+        Self::Folders { names, cut }
+    }
+
+    fn why(e: &io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::NotFound => Self::Missing,
+            io::ErrorKind::NotADirectory => Self::File,
+            // (What a folder's own mode forbids is another number.)
+            io::ErrorKind::PermissionDenied if e.raw_os_error() == Some(libc::EPERM) => Self::Kept,
+            io::ErrorKind::PermissionDenied => Self::Shut,
+            _ => {
+                let said = e.to_string();
+                let end = said.find(" (os error").unwrap_or(said.len());
+                Self::Unread(said[..end].to_owned())
+            }
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        let why = match self {
+            Self::Folders { names, cut } => {
+                return json!({ "inside": { "dirs": names, "cut": cut } }).to_string();
+            }
+            Self::Missing => "missing",
+            Self::File => "file",
+            Self::Kept => "kept",
+            Self::Shut => "shut",
+            Self::Unread(said) => {
+                return json!({ "inside": { "why": "unread", "said": said } }).to_string();
+            }
+        };
+        json!({ "inside": { "why": why } }).to_string()
+    }
+
+    pub fn from_json(text: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        let Some(inside) = v.get("inside") else {
+            // An agent from before this was a question of its own gives it as
+            // one of its folders: the last changed, no more than so many, and
+            // none if there are none or it is not there.
+            v.get("roots")?;
+            let names = Listing::from_json(text)?.roots.into_iter().next();
+            let names = names.map(|(_, names)| names).unwrap_or_default();
+            let cut = names.len() >= ROOT_LIMIT;
+            return Some(Self::Folders { names, cut });
+        };
+        let Some(why) = inside.get("why").and_then(Value::as_str) else {
+            let all = inside.get("dirs")?.as_array()?;
+            let names = all.iter().take(SCANNED).filter_map(Value::as_str);
+            return Some(Self::Folders {
+                names: names.map(str::to_owned).collect(),
+                cut: inside.get("cut").and_then(Value::as_bool) == Some(true),
+            });
+        };
+        Some(match why {
+            "missing" => Self::Missing,
+            "file" => Self::File,
+            "kept" => Self::Kept,
+            "shut" => Self::Shut,
+            _ => {
+                let said = inside.get("said").and_then(Value::as_str);
+                Self::Unread(said.unwrap_or(why).to_owned())
+            }
+        })
+    }
+}
+
 /// What a machine offers for a new session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Listing {
@@ -342,6 +463,97 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(listed, ["alpha"]);
         assert!(list_root("/definitely/not/here").is_empty());
+    }
+
+    #[test]
+    fn a_folder_asked_about_by_itself_says_what_is_in_it_or_why_not() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("hexcode-inside-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for name in ["alpha", ".hidden", "my dir ", "shut", "none"] {
+            fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        fs::write(dir.join("file.txt"), b"x").unwrap();
+        symlink(dir.join("alpha"), dir.join("linked")).unwrap();
+        symlink(dir.join("gone"), dir.join("dangling")).unwrap();
+        fs::set_permissions(dir.join("shut"), fs::Permissions::from_mode(0o000)).unwrap();
+        let look = |name: &str| Inside::look(&dir.join(name));
+        // (With those that begin with a dot, and by way of a link.)
+        let Inside::Folders { mut names, cut } = look("") else {
+            panic!("it was not read")
+        };
+        names.sort();
+        assert_eq!(
+            names,
+            [".hidden", "alpha", "linked", "my dir ", "none", "shut"]
+        );
+        assert!(!cut);
+        let empty = Inside::Folders {
+            names: Vec::new(),
+            cut: false,
+        };
+        assert_eq!(look("none"), empty);
+        assert_eq!(look("gone"), Inside::Missing);
+        assert_eq!(look("file.txt"), Inside::File);
+        assert_eq!(look("file.txt/"), Inside::File);
+        // (Root may look into anything.)
+        if fs::read_dir(dir.join("shut")).is_err() {
+            assert_eq!(look("shut"), Inside::Shut);
+        }
+        fs::set_permissions(dir.join("shut"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        // What macOS keeps to itself is told from what the folder's mode says.
+        let why = |number| Inside::why(&io::Error::from_raw_os_error(number));
+        assert_eq!(why(libc::EPERM), Inside::Kept);
+        assert_eq!(why(libc::EACCES), Inside::Shut);
+        let Inside::Unread(said) = why(libc::ELOOP) else {
+            panic!("a loop of links is no folder")
+        };
+        assert!(!said.is_empty() && !said.contains("os error"), "{said}");
+        // And each comes over whole.
+        let some = Inside::Folders { names, cut: true };
+        for one in [
+            some,
+            empty,
+            Inside::Missing,
+            Inside::File,
+            Inside::Kept,
+            Inside::Shut,
+            Inside::Unread(said),
+        ] {
+            assert_eq!(Inside::from_json(one.to_json().as_bytes()), Some(one));
+        }
+        assert_eq!(Inside::from_json(b"nope"), None);
+        assert_eq!(Inside::from_json(br#"{"inside":7}"#), None);
+        assert_eq!(Inside::from_json(b"7"), None);
+    }
+
+    #[test]
+    fn what_an_agent_of_before_says_of_one_folder_is_still_read() {
+        let said = |roots: Vec<(String, Vec<String>)>| {
+            let listing = Listing {
+                recent: vec!["~/repos/a".into()],
+                roots,
+            };
+            Inside::from_json(listing.to_json().as_bytes())
+        };
+        let inside = |names: &[String], cut| {
+            let names = names.to_vec();
+            Some(Inside::Folders { names, cut })
+        };
+        let some = ["api".to_owned(), "web".to_owned()];
+        assert_eq!(
+            said(vec![("~/work".into(), some.to_vec())]),
+            inside(&some, false)
+        );
+        // (There may be none in it, or it is not there: that is not said.)
+        assert_eq!(said(Vec::new()), inside(&[], false));
+        // As many as it ever gives: there may be more.
+        let many: Vec<String> = (0..ROOT_LIMIT).map(|i| format!("d{i}")).collect();
+        assert_eq!(
+            said(vec![("~/work".into(), many.clone())]),
+            inside(&many, true)
+        );
     }
 
     #[test]

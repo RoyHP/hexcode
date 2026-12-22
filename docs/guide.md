@@ -464,10 +464,18 @@ The **+** button under the stack (or Cmd+N) opens the new-session panel:
   others can be clicked, or reached with the down arrow. Enter on a path
   typed part of the way starts in the folder that is marked, which is one
   whose name begins with what you typed; if no name begins that way, Enter
-  moves to the first that contains it and a second Enter starts there. On
+  moves to the first that contains it and a second Enter starts there.
+  Folders whose names begin with a dot are offered once you type the dot. On
   another machine it is that machine which is asked what is in the folder, so
-  the names may take a moment (up to 200 of them, the last changed first, and
-  none that begin with a dot), and a path is always used as typed.
+  the names may take a moment, and a path is always used as typed. Where
+  there are no names to offer, the line under the field says why: the
+  machine is still being asked, or could not be; there is no such folder, or
+  no folder in it; or it may not be looked into. The last is so of Desktop,
+  Documents and Downloads on most Macs: macOS keeps them from what comes over
+  ssh. Type the rest of the path yourself, or let them be read: on that Mac,
+  System Settings > General > Sharing > Remote Login (the ⓘ) > "Allow full
+  disk access for remote users". (A session started in one of them is another
+  matter: see [Sessions on other machines](#sessions-on-other-machines).)
 - **Favorites**, in gold: the projects you have starred in the stack (or
   listed in Settings), whichever machine they are on. One on another
   machine has that machine's name before it, and choosing it switches to

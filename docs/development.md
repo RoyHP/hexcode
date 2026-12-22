@@ -1030,6 +1030,31 @@ asserted on macOS 27 and later, where they were tried, and only said on an
 older one; that some kind is decoded shut in, and that no child that is
 reads, writes, reaches or starts anything, is asserted on any.
 
+## How a folder typed on another machine is completed
+
+Choosing a machine in the new-session panel has its agent list what it has to
+offer (`list-dirs`): the directories last used there, and up to 200 in each of
+the folders in the settings, none that begin with a dot. A path typed into one
+of those is completed from that. Any other folder is asked about by itself, as
+soon as its slash is typed (`list-dirs … inside`, `dirs::Inside`), and so is
+one of those when 200 were listed, or a dot is typed. The answer has all the
+directories there are among the folder's first 20,000 entries, and whether
+that was all of them; or that there is no such folder, that it is a file, that
+macOS keeps it from what comes over ssh (`EPERM`) or its owner does (`EACCES`),
+or why else it could not be read.
+
+What is asked when is the panel's to say (`Launcher::pending_folder`, looked at
+after every input and every answer), and `workspace/panels.rs` does it, on a
+thread for each question; no key waits for one. Only the folder in the field is
+waited for. A question about any other is given up at once, and so is the one
+that is out when the panel closes: its `ssh` is ended. As that takes a few
+hundredths of a second, those on their way out are counted, and no more than
+three are out at a time. Names are kept while the panel is open. What came to
+nothing, a missing folder as well as a machine that did not answer, stays as
+long as its folder is in the field, and is asked again when that is gone back
+to. The line under the field says how it stands (`Launcher::folder_news`), that
+the machine is being asked only after a third of a second.
+
 ## How a project's changes are read
 
 The panel with a project's files (Cmd+B) and the tag that counts them are
@@ -1972,6 +1997,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/drops/whole.rs` | Tests of all of that at once, with stand-ins for ssh, for the agent (`stand_in_agent.pl`) and for Claude Code that write down what they are sent |
 | `src/workspace/find.rs` | The find bar in the main window |
 | `src/workspace/panels.rs` | Opening the panels, doing what they ask, and drawing them |
+| `src/workspace/panels/folders.rs` | Tests of a folder typed on another machine, from the keys to the machine and back, with stand-ins for ssh and for the agent (`stand_in_agent.pl`) |
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
 | `src/workspace/describe.rs` | What `dump` says, and what else only tests ask for |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
@@ -2024,6 +2050,9 @@ beside the test program as `hexcode-agent`, set `HEXCODE_LINK_SSH`,
 --nocapture`; `HEXCODE_LINK_SHARE=no` has each session on its own
 connection, and `HEXCODE_LINK_SESSIONS`, `_FLOODS`, `_KBPS` and `_SECONDS`
 say how many, how many of them are busy, how fast in all and for how long.
+
+With the new-session panel open `dump` says what is in the row under the
+directory: the folders offered there, or what the panel has to say instead.
 
 `dump` also has a `clipboard:` line for what would have been put on the
 system clipboard since the last one, whichever way it was asked for: a

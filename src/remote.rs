@@ -35,7 +35,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
 use crate::{
-    dirs::Listing,
+    dirs::{Inside, Listing},
     history, modes,
     protocol::{self, Frame, Hello, RemoteSpec, Size},
     pty::Waker,
@@ -1270,6 +1270,29 @@ pub fn list_directories(ssh: &Path, host: &str, roots: &[String]) -> Result<List
         &format!("list-dirs {}", protocol::to_hex(roots.as_bytes())),
     )?;
     Listing::from_json(last_line(&output)).ok_or_else(|| anyhow!("unexpected reply from {host}"))
+}
+
+/// The most that is read of what is in a folder: more than the names of as
+/// many directories as are looked at come to.
+const INSIDE_MOST: u64 = 16 * 1024 * 1024;
+
+fn inside_arguments(folder: &str) -> String {
+    // (With its slash: a space at the end of a name is part of it, and one
+    // at the end of what is typed is not.)
+    let folder = format!("{}/", folder.trim_end_matches('/'));
+    let folders = serde_json::json!([folder]).to_string();
+    format!(
+        "list-dirs {} {}",
+        protocol::to_hex(folders.as_bytes()),
+        Inside::ALONE
+    )
+}
+
+/// Ask a machine what is in one folder there; given up once `stop` says so.
+pub fn look_inside(ssh: &Path, host: &str, folder: &str, stop: &AtomicBool) -> Result<Inside> {
+    let asked = inside_arguments(folder);
+    let output = agent_output_while(ssh, host, &asked, INSIDE_MOST, Some(stop))?;
+    Inside::from_json(last_line(&output)).ok_or_else(|| anyhow!("unexpected reply from {host}"))
 }
 
 /// The last line of what an agent printed: a login shell may have printed
@@ -3094,6 +3117,44 @@ mod tests {
             "mkdir: /Users/u/.local/share: Permission denied"
         );
         assert_eq!(explain(&"x".repeat(5000), "user@mini", true).len(), 200);
+    }
+
+    #[test]
+    fn a_folder_asked_about_is_the_one_that_is_looked_into() {
+        let home = Home::new("inside");
+        let dir = home.0.to_str().unwrap();
+        for name in ["shop/till", "shop/.git", "my dir /deep"] {
+            std::fs::create_dir_all(home.0.join(name)).unwrap();
+        }
+        // As the agent is given the question, and as its answer is read.
+        let ask = |folder: &str| {
+            let asked = inside_arguments(folder);
+            let args: Vec<String> = asked.split(' ').map(str::to_owned).collect();
+            assert_eq!(args[0], "list-dirs");
+            let said = format!(
+                "Last login: today\n{}\n",
+                crate::agent::list_dirs(&args[1..])
+            );
+            match Inside::from_json(last_line(said.as_bytes())).unwrap() {
+                Inside::Folders { mut names, .. } => {
+                    names.sort();
+                    names.join(" ")
+                }
+                other => format!("{other:?}"),
+            }
+        };
+        assert_eq!(ask(&format!("{dir}/shop")), ".git till");
+        assert_eq!(ask(&format!("{dir}/shop/till")), "");
+        assert_eq!(ask(&format!("{dir}/gone")), "Missing");
+        // A space at the end of a name is part of it.
+        assert_eq!(ask(&format!("{dir}/my dir ")), "deep");
+        assert_eq!(ask(&format!("{dir}/my dir")), "Missing");
+        // (That at the root of the disk has no name but its slash.)
+        let root = inside_arguments("/");
+        assert_eq!(
+            root,
+            format!("list-dirs {} inside", protocol::to_hex(br#"["/"]"#))
+        );
     }
 
     #[test]
