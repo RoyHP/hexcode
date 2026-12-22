@@ -1,7 +1,7 @@
 //! The process that decodes one picture: this same program, started
-//! again as `hexcode decode-picture show|small|over KIND in|prove|out` by
-//! the app or the agent (see `apart`), with its end of a socket as its
-//! standard input.
+//! again as `hexcode decode-picture show|small|over KIND close|wide|out
+//! prove|at-once` by the app or the agent (see `apart`), with its end of a
+//! socket as its standard input.
 //!
 //! It is here that the system's decoders run, on files that may have
 //! been made to break them, and all this does before it is given a
@@ -15,12 +15,13 @@ use std::{
     io::{Read, Write},
     net::Shutdown,
     os::{fd::FromRawFd, unix::net::UnixStream},
+    sync::mpsc::{self, RecvTimeoutError},
     thread,
     time::Duration,
 };
 
 use super::{
-    Kind, Shut, Work,
+    AT_ONCE, Kind, PATIENCE, PROVE, Rules, Shut, Work,
     convert::MOST_BYTES,
     program::build,
     wire::{Answer, Ask, Hello},
@@ -43,6 +44,12 @@ const PROCESSORS: u64 = 4;
 /// How many files it may have open: it needs its socket, and what the
 /// system's frameworks open for themselves.
 const OPEN_FILES: libc::rlim_t = 64;
+/// How long one of the app's own pictures may take to come out, where this
+/// is to prove itself by them: it takes a few milliseconds, or some tens. A
+/// Mac may have no way to decode a kind and still not say so, but wait.
+const PROOF_WITHIN: Duration = Duration::from_secs(12);
+/// As much stack for that as a program begins with.
+const STACK: usize = 8 << 20;
 /// What the process ends with when a decoder falls over: this and the
 /// signal's number, as a shell would say it.
 pub(super) const FELL: c_int = 128;
@@ -66,15 +73,16 @@ pub fn run() -> ! {
 }
 
 /// Decode the picture this process is given, being told what is wanted of
-/// it, of what kind it is and whether to be shut in (see [`Shut`]).
+/// it, of what kind it is, whether to be shut in and how (see [`Shut`]), and
+/// whether to prove itself first.
 pub(super) fn run_as(words: &[&str]) -> ! {
     let told = match words {
-        [work, kind, how] => Work::named(work)
+        [work, kind, how, first @ (PROVE | AT_ONCE)] => Work::named(work)
             .zip(Kind::named(kind))
-            .zip(Shut::named(how)),
+            .zip(Shut::named(how).zip(Some(*first == PROVE))),
         _ => None,
     };
-    let Some(((work, kind), how)) = told.filter(|_| on_a_socket()) else {
+    let Some(((work, kind), (how, prove))) = told.filter(|_| on_a_socket()) else {
         eprintln!("hexcode: {MODE} is how HexCode decodes a picture in a process of its own;");
         eprintln!("by hand there is only: {MODE} {CHECK}");
         std::process::exit(2);
@@ -82,7 +90,7 @@ pub(super) fn run_as(words: &[&str]) -> ! {
     // SAFETY: standard input is a socket, as was just seen, and nothing
     // else in this process has it.
     let link = unsafe { UnixStream::from_raw_fd(0) };
-    let _ = answer(link, work, kind, how);
+    let _ = answer(link, work, kind, how, prove);
     end(0)
 }
 
@@ -104,7 +112,13 @@ fn end(code: c_int) -> ! {
     unsafe { libc::_exit(code) }
 }
 
-fn answer(mut link: UnixStream, work: Work, kind: Kind, how: Shut) -> std::io::Result<()> {
+fn answer(
+    mut link: UnixStream,
+    work: Work,
+    kind: Kind,
+    how: Shut,
+    prove: bool,
+) -> std::io::Result<()> {
     let limits = work.limits();
     // (Some time after it would have been given up.)
     let most = limits.start + limits.time + Duration::from_secs(5);
@@ -112,15 +126,25 @@ fn answer(mut link: UnixStream, work: Work, kind: Kind, how: Shut) -> std::io::R
     let_go(most.as_secs() * PROCESSORS);
     end_with_the_parent(most);
     let _ = std::env::set_current_dir("/");
+    let shut_in = match how {
+        Shut::Out => false,
+        Shut::In(by) => {
+            begin(work, kind);
+            shut(rules(work, kind, by))
+        }
+    };
+    let as_told = shut_in == (how != Shut::Out);
     let hello = Hello {
         build: build().unwrap_or_default(),
-        shut_in: how != Shut::Out && {
-            begin(work, kind);
-            shut(work, kind) && (how == Shut::In || still_able(work, kind))
+        shut_in,
+        able: if prove && as_told {
+            able(work, kind)
+        } else {
+            0
         },
     };
     link.write_all(&hello.to_bytes())?;
-    if hello.shut_in != (how != Shut::Out) {
+    if !as_told {
         return Ok(());
     }
     // (Only from here on is there anything of the picture here.)
@@ -311,19 +335,41 @@ fn begin(work: Work, kind: Kind) {
     let _ = tried(work, kind.samples()[0]);
 }
 
-/// Whether this process, shut in, can still do what is wanted of a kind of
-/// picture.
+/// Which of the app's own pictures of a kind (`Kind::proof`) come out of
+/// what is wanted as they are, for this process, held as it is by now: a
+/// bit for each, the first the lowest.
 ///
 /// What a decoder needs of the system is the system's business, and one
 /// that is refused something does not always say so: what comes may be a
 /// picture with nothing in it. So it is done to some of the app's own,
-/// and what came is looked at. If they are not what they are known to be,
-/// whoever started this is told that it is not shut in, before there is
-/// any file here to have a say in it.
-fn still_able(work: Work, kind: Kind) -> bool {
-    kind.proof().iter().all(|(bytes, first, last)| {
-        tried(work, bytes).is_ok_and(|picture| super::goes_from(&picture, *first, *last))
-    })
+/// and what came is looked at, and told to whoever started this, before
+/// there is any file here to have a say in it.
+fn able(work: Work, kind: Kind) -> u8 {
+    let within = PROOF_WITHIN * PATIENCE;
+    #[cfg(test)]
+    let within = super::tests::proof_within(within);
+    let mut able = 0;
+    for (n, (bytes, first, last)) in kind.proof().into_iter().enumerate() {
+        let (tell, told) = mpsc::channel();
+        let look = move || {
+            #[cfg(test)]
+            super::tests::spoil_proof(n);
+            let came = tried(work, bytes);
+            let _ = tell.send(came.is_ok_and(|picture| super::goes_from(&picture, first, last)));
+        };
+        if (thread::Builder::new().stack_size(STACK).spawn(look)).is_err() {
+            break;
+        }
+        match told.recv_timeout(within) {
+            Ok(true) => able |= 1 << n,
+            // (It fell over there, or it is another picture.)
+            Ok(false) | Err(RecvTimeoutError::Disconnected) => {}
+            // It waits for something that does not come, and the next
+            // would too.
+            Err(RecvTimeoutError::Timeout) => break,
+        }
+    }
+    able
 }
 
 /// Whether what is wanted of a kind of picture is only sums, for which the
@@ -342,43 +388,90 @@ fn only_sums(work: Work, kind: Kind) -> bool {
 /// What the process may still do once it is shut in, in the words of the
 /// system's sandbox.
 ///
-/// Where it is [`only_sums`] nothing is left but to read what the system
-/// itself is made of, which is the same on every Mac and written by
-/// nobody. No file of the user's is read, none is written, nothing is
-/// reached over the network or on this Mac, and no program is started.
+/// By the [`Rules::Close`] ones, where it is [`only_sums`] ([`SUMS`])
+/// nothing is left but to read what the system itself is made of, which is
+/// the same on every Mac and written by nobody, and two of its drivers. No
+/// file of the user's is read, none is written, nothing is reached over the
+/// network or on this Mac, and no program is started.
 ///
-/// Where it is not, what is wanted of the system is not written down
-/// anywhere: refused some of it, a HEIC came out black, or took seconds.
-/// So it is the other way round: what no decoder has any business with is
-/// refused, by name, and the rest is left. That is the same four things
-/// (files, the network, programs, other processes), and those of the
-/// system's services that would do them for whoever asks, or that see what
-/// is on the screen or the clipboard. It is about what the system refuses
-/// every app that comes from its store, in which such pictures are decoded
-/// all the same.
-fn rules(work: Work, kind: Kind) -> &'static CStr {
-    if only_sums(work, kind) {
-        return c"(version 1)
-            (deny default (with no-log))
-            (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))";
+/// Where it is not ([`SERVICES`]), what is wanted of the system is not
+/// written down anywhere: refused some of it, a HEIC came out black, or
+/// took seconds. So it is the other way round: what no decoder has any
+/// business with is refused, by name, and the rest is left. That is the
+/// same four things (files, the network, programs, other processes), and
+/// all of the system's services but two that are part of the frameworks
+/// that ask for them: the video decoder, which has had two names, and what
+/// compiles the graphics processor's programs. What is left is the drivers,
+/// the graphics processor's among them.
+///
+/// The [`WIDE`] ones are for a system on which those do not do. They leave
+/// the system's services but for those that would do any of the four for
+/// whoever asks, or that see what is on the screen or the clipboard. That
+/// is about what the system refuses every app that comes from its store, in
+/// which such pictures are decoded all the same.
+///
+/// By any of them no other process is looked at: what one was started with,
+/// and with what in its environment, macOS tells any other of the same
+/// user's, and there may be a key in it.
+fn rules(work: Work, kind: Kind, by: Rules) -> &'static CStr {
+    match by {
+        Rules::Close if only_sums(work, kind) => SUMS,
+        Rules::Close => SERVICES,
+        Rules::Wide => WIDE,
     }
-    c"(version 1)
-        (allow default)
-        (deny file-read* file-write* network* process-exec* process-fork signal
-              appleevent-send lsopen job-creation user-preference-write mach-register
-              device-microphone device-camera (with no-log))
-        (deny process-info* (target others) (with no-log))
-        (deny mach-lookup (with no-log)
-              (global-name \"com.apple.pasteboard.1\")
-              (global-name \"com.apple.SecurityServer\")
-              (global-name-regex #\"^com\\.apple\\.(coreservices\\.launchservicesd|lsd|nsurlsessiond)\")
-              (global-name-regex #\"^com\\.apple\\.(secd|securityd|tccd|windowserver)\"))
-        (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))"
 }
+
+/// (A JPEG that has a map with it of what is brighter than white, as phones
+/// write them, or that is in the colours films are in, is decoded into
+/// memory shared through the kernel, or not at all. Where that is to be had
+/// one of a million pixels or more is decoded by as many threads as there
+/// are processors: told of none, it comes out black, with nothing said. The
+/// other driver is what has a JPEG decoded by what there is for that in the
+/// Mac, if it may look at what that can do.)
+const SUMS: &CStr = c"(version 1)
+    (deny default (with no-log))
+    (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))
+    (allow iokit-open
+           (iokit-user-client-class \"IOSurfaceRootUserClient\" \"AppleJPEGDriverUserClient\"))
+    (deny iokit-get-properties (with no-log))
+    (allow iokit-get-properties (iokit-registry-entry-class \"AppleJPEGDriver\"))
+    (deny process-info* (with no-log))
+    (allow process-info* (target self))
+    (allow sysctl-read (sysctl-name-prefix \"hw.\"))
+    (deny sysctl-read (sysctl-name-prefix \"kern.proc\") (with no-log))";
+
+const SERVICES: &CStr = c"(version 1)
+    (allow default)
+    (deny file-read* file-write* network* process-exec* process-fork signal
+          appleevent-send lsopen job-creation user-preference-read user-preference-write
+          mach-lookup mach-register ipc-posix-shm* ipc-posix-sem*
+          device-microphone device-camera (with no-log))
+    (allow mach-lookup (xpc-service-name \"com.apple.coremedia.videodecoder\"
+                                         \"com.apple.VideoToolbox.VTDecoderXPCService\"
+                                         \"com.apple.MTLCompilerService\"))
+    (deny process-info* (with no-log))
+    (allow process-info* (target self))
+    (deny sysctl-read (sysctl-name-prefix \"kern.proc\") (with no-log))
+    (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))";
+
+const WIDE: &CStr = c"(version 1)
+    (allow default)
+    (deny file-read* file-write* network* process-exec* process-fork signal
+          appleevent-send lsopen job-creation user-preference-write mach-register
+          device-microphone device-camera (with no-log))
+    (deny process-info* (with no-log))
+    (allow process-info* (target self))
+    (deny sysctl-read (sysctl-name-prefix \"kern.proc\") (with no-log))
+    (deny mach-lookup (with no-log)
+          (global-name \"com.apple.pasteboard.1\")
+          (global-name \"com.apple.SecurityServer\")
+          (global-name-regex #\"^com\\.apple\\.(coreservices\\.launchservicesd|lsd|nsurlsessiond)\")
+          (global-name-regex #\"^com\\.apple\\.(secd|securityd|tccd|windowserver)\"))
+    (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))";
 
 /// Give up whatever the [`rules`] do not leave. Returns whether that was
 /// done; it cannot be undone.
-fn shut(work: Work, kind: Kind) -> bool {
+fn shut(rules: &CStr) -> bool {
     unsafe extern "C" {
         /// `<sandbox.h>`: puts the process under a profile, for good.
         /// With no flags the profile is its text and not the name of
@@ -387,12 +480,15 @@ fn shut(work: Work, kind: Kind) -> bool {
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
         fn sandbox_free_error(error: *mut c_char);
     }
-    let rules = rules(work, kind);
+    #[cfg(test)]
+    let planted = super::tests::planted_rules();
+    #[cfg(test)]
+    let rules = planted.as_deref().unwrap_or(rules);
     let mut why: *mut c_char = std::ptr::null_mut();
     // SAFETY: the text ends in a zero and outlives the call; what is said
     // to have gone wrong is let go once, as the system asks, if there is
     // anything.
-    unsafe {
+    let done = unsafe {
         let done = sandbox_init(rules.as_ptr(), 0, &raw mut why) == 0;
         if !why.is_null() {
             if cfg!(debug_assertions) {
@@ -401,5 +497,9 @@ fn shut(work: Work, kind: Kind) -> bool {
             sandbox_free_error(why);
         }
         done
-    }
+    };
+    // (And seen to have been: the folder all others are in is there on
+    // every Mac, and any process may read it that is not shut in.)
+    let refused = |e: std::io::Error| e.kind() == std::io::ErrorKind::PermissionDenied;
+    done && std::fs::File::open("/").is_err_and(refused)
 }

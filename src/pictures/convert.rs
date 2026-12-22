@@ -3,14 +3,26 @@
 //!
 //! This is for a picture pasted into a session on another Mac: a program
 //! may leave nothing on the clipboard but a TIFF, or a HEIC. The one place
-//! that calls it is `workspace::pasting::ready`, on the thread that sends
-//! what was pasted.
+//! that calls it is `workspace::pasting::ready`, on a thread that each
+//! thing pasted has of its own.
+//!
+//! One is made over at a time, in the whole of the app, however many are
+//! pasted at once and into however many sessions: each may take several
+//! gigabytes on the way. They go in the order they came, and one whose
+//! session has closed is given up, whether it is being made or waits for its
+//! turn.
 //!
 //! What is here decides and checks: which picture of a file is taken, what
 //! is made of it, what is too large, and that what came back is what was
 //! asked for. The making is the system's, and is done in a process apart
 //! (`apart`, and there `decode::made_over`), as all decoding is: what is
 //! on the clipboard may have come from anywhere.
+
+use std::{
+    collections::VecDeque,
+    sync::{Condvar, Mutex, PoisonError},
+    time::Duration,
+};
 
 use super::{MAX_PIXELS, Refusal, apart, kind_of};
 
@@ -73,14 +85,72 @@ pub(super) fn may_be_made_of(kind: &str, made: &str) -> bool {
     made == "public.png" || (made == "public.jpeg" && kind == "public.heic")
 }
 
+/// Those that wait for their turn to be made over, by their numbers in the
+/// order they came, and before them the one that is.
+struct Turns {
+    waiting: Mutex<(u64, VecDeque<u64>)>,
+    moved: Condvar,
+}
+
+static TURNS: Turns = Turns {
+    waiting: Mutex::new((0, VecDeque::new())),
+    moved: Condvar::new(),
+};
+
+/// How often one that waits is asked after: whether it still is wanted.
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// The turn of one, from when it asked for it until this is let go.
+struct Turn<'a>(&'a Turns, u64);
+
+impl Turns {
+    /// Wait to be the only one. None, if what it is for is no longer
+    /// `wanted` before that.
+    fn wait(&self, wanted: &dyn Fn() -> bool) -> Option<Turn<'_>> {
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.0 += 1;
+        let number = waiting.0;
+        waiting.1.push_back(number);
+        drop(waiting);
+        // (From here on its place is given up whatever happens.)
+        let turn = Turn(self, number);
+        while wanted() {
+            let waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            if waiting.1.front() == Some(&number) {
+                return Some(turn);
+            }
+            let _ = self.moved.wait_timeout(waiting, LOOK_EVERY);
+        }
+        None
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut waiting = (self.0.waiting.lock()).unwrap_or_else(PoisonError::into_inner);
+        waiting.1.retain(|number| *number != self.1);
+        drop(waiting);
+        self.0.moved.notify_all();
+    }
+}
+
 /// A picture as Claude Code takes one from a file, made of another. Gives
 /// the bytes and the system's name for the kind.
-pub fn converted(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), Refusal> {
+///
+/// It waits until no other is being made over. `wanted` is asked again and
+/// again whether the picture still is; once it is not, it is given up there
+/// and then, waiting or not (and is [`Refusal::Lost`]).
+pub fn converted(
+    bytes: &[u8],
+    wanted: &dyn Fn() -> bool,
+) -> Result<(Vec<u8>, &'static str), Refusal> {
     let kind = kind_of(bytes).ok_or(Refusal::NotPicture)?;
     if bytes.len() as u64 > MOST_BYTES {
         return Err(Refusal::TooLarge(bytes.len() as u64));
     }
-    let made = apart::made_over(bytes)?;
+    let turn = TURNS.wait(wanted).ok_or(Refusal::Lost)?;
+    let made = apart::made_over(bytes, wanted)?;
+    drop(turn);
     // (What was asked for is what came, or it is not sent.)
     match kind_of(&made) {
         Some(as_kind) if may_be_made_of(kind, as_kind) => Ok((made, as_kind)),
@@ -91,6 +161,10 @@ pub fn converted(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn converted(bytes: &[u8]) -> Result<(Vec<u8>, &'static str), Refusal> {
+        super::converted(bytes, &|| true)
+    }
 
     /// A TIFF of one picture or several, each so large, all of one colour
     /// (red, green, blue, how solid), lying as `turn` says.
@@ -247,6 +321,93 @@ mod tests {
         use crate::pictures::apart::tests::{crash, that_makes_it};
         assert_eq!(converted(&that_makes_it("trap convert")), Err(crash()));
         assert!(converted(&tiff(&[(3, 2)], [1, 2, 3, 255], 1)).is_ok());
+    }
+
+    #[test]
+    fn one_is_made_over_at_a_time_and_one_that_is_not_wanted_waits_no_longer() {
+        use crate::pictures::apart::tests::{has_started, seen_off, that_makes_it, was_given_up};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
+            mpsc,
+        };
+        // One that would be made over for minutes: `at_it` is heard of when a
+        // child has been started for it. (Other tests have pictures made
+        // over too, and it may have to wait for those.)
+        let endless = that_makes_it("nap convert");
+        let good = tiff(&[(3, 2)], [1, 2, 3, 255], 1);
+        // (No longer wanted either if anything here falls over: this waits
+        // for it.)
+        struct Unwanted<'a>(&'a AtomicBool);
+        impl Drop for Unwanted<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, SeqCst);
+            }
+        }
+        let wanted = AtomicBool::new(true);
+        let (at_it, begun) = mpsc::channel();
+        let done = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let (endless, wanted, done) = (&endless, &wanted, &done);
+            // (`at_it` goes with it: nothing is waited for once it has ended.)
+            let first = scope.spawn(move || {
+                let still = || {
+                    if has_started() {
+                        let _ = at_it.send(());
+                    }
+                    wanted.load(SeqCst)
+                };
+                let came = super::converted(endless, &still);
+                done.fetch_add(1, SeqCst);
+                seen_off();
+                came
+            });
+            let unwanted = Unwanted(wanted);
+            begun.recv().expect("asked after once it was begun");
+            // Those that come now wait, and start nothing. Each is given up
+            // as soon as nobody wants it, before the first has ended.
+            for n in 1..4 {
+                let asked = std::cell::Cell::new(0);
+                let still = || {
+                    asked.set(asked.get() + 1);
+                    assert!(asked.get() < 100, "it is waited for all the same");
+                    asked.get() <= n
+                };
+                assert_eq!(super::converted(&good, &still), Err(Refusal::Lost));
+                assert_eq!((asked.get(), seen_off()), (n + 1, 0));
+            }
+            assert_eq!(done.load(SeqCst), 0);
+            // One that is wanted has its turn when the first has gone, which
+            // is ended there and then.
+            let next = scope.spawn(|| super::converted(&good, &|| true));
+            drop(unwanted);
+            assert_eq!(next.join().unwrap().map(|made| made.1), Ok("public.png"));
+            assert_eq!(first.join().unwrap(), Err(Refusal::Lost));
+        });
+        assert!(!was_given_up(&endless, 0));
+        // They go in the order they came, whichever looks first.
+        let turns = Turns {
+            waiting: Mutex::new((0, VecDeque::new())),
+            moved: Condvar::new(),
+        };
+        let order = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            let first = turns.wait(&|| true).unwrap();
+            let waits = |n: usize| turns.waiting.lock().unwrap().1.len() == n;
+            for n in 1..5 {
+                let (turns, order) = (&turns, &order);
+                scope.spawn(move || {
+                    let _turn = turns.wait(&|| true).unwrap();
+                    order.lock().unwrap().push(n);
+                });
+                while !waits(n + 1) {
+                    std::thread::yield_now();
+                }
+            }
+            assert!(order.lock().unwrap().is_empty());
+            drop(first);
+        });
+        assert_eq!(order.into_inner().unwrap(), [1, 2, 3, 4]);
+        assert!(turns.waiting.into_inner().unwrap().1.is_empty());
     }
 
     #[test]

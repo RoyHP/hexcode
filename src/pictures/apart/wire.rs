@@ -1,9 +1,10 @@
 //! What passes between the app (or the agent) and the process that
 //! decodes a picture for it, over the one socket the two share.
 //!
-//! The child speaks first: which build it is, and whether it has been
-//! shut in. Only then is it given the picture: what is wanted of it and
-//! how many bytes there are, and the bytes. It answers with what came of
+//! The child speaks first: which build it is, whether it has been shut
+//! in, and what it could still do then, if it was to find out. Only then
+//! is it given the picture: what is wanted of it and how many bytes there
+//! are, and the bytes. It answers with what came of
 //! that, and the pixels after it, and then ends the stream.
 //!
 //! Every part is of a length known beforehand, but for the pixels, whose
@@ -17,7 +18,7 @@ use super::{MAX_PIXELS, MAX_SIDE, Work, convert::MOST_BYTES};
 /// written here: both change with it, so that a child that speaks
 /// another version is not taken for one that speaks this.
 const MAGIC: [u8; 8] = *b"HXPICT\x1a\n";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 
 /// Which build a program is (see `program`).
 pub type Build = [u8; 16];
@@ -47,16 +48,21 @@ pub struct Hello {
     pub build: Build,
     /// Whether it has given up all it could do but decode.
     pub shut_in: bool,
+    /// Which of the pictures it was to prove itself by came out as they
+    /// are, a bit for each, the first the lowest. (Nothing, if it was not
+    /// told to.)
+    pub able: u8,
 }
 
 impl Hello {
-    pub const LEN: usize = 8 + 2 + 16 + 1;
+    pub const LEN: usize = 8 + 2 + 16 + 1 + 1;
 
     pub fn to_bytes(self) -> Vec<u8> {
         let mut out = MAGIC.to_vec();
         out.extend(VERSION.to_be_bytes());
         out.extend(self.build);
         out.push(u8::from(self.shut_in));
+        out.push(self.able);
         out
     }
 
@@ -71,7 +77,12 @@ impl Hello {
             [1] => true,
             _ => return None,
         };
-        Some(Self { build, shut_in })
+        let [able] = from.some()?;
+        Some(Self {
+            build,
+            shut_in,
+            able,
+        })
     }
 }
 
@@ -111,6 +122,23 @@ impl Ask {
         // (No longer than is ever asked.)
         (u64::from(len) <= work.longest()).then_some(Self { work, side, len })
     }
+}
+
+/// By how many pixels a side may be off the shape a picture has: whole
+/// pixels are not a shape's, and the system takes the sides of some
+/// pictures to even numbers.
+const OFF_BY: u64 = 2;
+
+/// Whether a picture of this `size` may be kept in that one: with no side
+/// longer than it was, or than `most`, and of the same shape.
+fn scaled(size: (u32, u32), kept: (u32, u32), most: u32) -> bool {
+    let long = u64::from(size.0.max(size.1)).max(1);
+    let kept_long = u64::from(kept.0.max(kept.1));
+    let fits = |side: u32, kept: u32| {
+        let should = u64::from(side) * kept_long / long;
+        (1..=side.min(most)).contains(&kept) && should.abs_diff(u64::from(kept)) <= OFF_BY
+    };
+    fits(size.0, kept.0) && fits(size.1, kept.1)
 }
 
 /// What came of it.
@@ -163,12 +191,9 @@ impl Answer {
             (b'p', Work::Show) => {
                 let (size, kept) = (pair(a), pair(b));
                 let most = ask.side.clamp(1, MAX_SIDE);
-                let sides = 1..=most;
                 let pixels = u64::from(size.0) * u64::from(size.1);
-                ((1..=MAX_PIXELS).contains(&pixels)
-                    && sides.contains(&kept.0)
-                    && sides.contains(&kept.1))
-                .then_some(Answer::Picture { size, kept })
+                ((1..=MAX_PIXELS).contains(&pixels) && scaled(size, kept, most))
+                    .then_some(Answer::Picture { size, kept })
             }
             // (No smaller than the file, it would have been the file.)
             (b's', Work::Small) => {
@@ -210,6 +235,7 @@ mod tests {
         let hello = Hello {
             build: *b"0123456789abcdef",
             shut_in: true,
+            able: 0b101,
         };
         let said: [u8; Hello::LEN] = hello.to_bytes().try_into().expect("its length");
         assert_eq!(Hello::read(&said), Some(hello));
@@ -259,6 +285,13 @@ mod tests {
         let fine = [
             (picture((3000, 1500), (900, 450)), &show),
             (picture((1, 1), (1, 1)), &show),
+            // (As near to its shape as whole pixels come, and a system
+            // that takes them to even numbers.)
+            (picture((5000, 11), (900, 1)), &show),
+            (picture((5000, 11), (900, 2)), &show),
+            (picture((11, 5000), (2, 900)), &show),
+            (picture((901, 1), (900, 1)), &show),
+            (picture((333, 1000), (299, 900)), &show),
             (Answer::Small(4999), &small),
             (Answer::AsItIs, &small),
             // (Made over, it may well be longer than it was.)
@@ -285,6 +318,14 @@ mod tests {
             (picture((3000, 1500), (0, 450)), &show),
             (picture((0, 1500), (900, 450)), &show),
             (picture((u32::MAX, u32::MAX), (900, 450)), &show),
+            // Kept larger than it says it is, or in another shape.
+            (picture((30, 15), (60, 30)), &show),
+            (picture((30, 15), (30, 16)), &show),
+            (picture((899, 1), (900, 1)), &show),
+            (picture((3000, 1500), (450, 900)), &show),
+            (picture((3000, 1500), (900, 900)), &show),
+            (picture((3000, 1500), (900, 453)), &show),
+            (picture((3000, 1500), (900, 1)), &show),
             (picture((3000, 1500), (900, 450)), &small),
             (Answer::Small(5000), &small),
             (Answer::Small(0), &small),

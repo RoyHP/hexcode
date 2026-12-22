@@ -96,11 +96,17 @@ impl Pasting {
 
 /// Make a pasted picture ready to be sent: a file in `dir`, of a kind that
 /// Claude Code takes and named as one. Gives the file, or why there is
-/// none.
-pub(super) fn ready(picture: Picture, dir: &Path, name: &str) -> Result<PathBuf, String> {
+/// none. One that is made over waits for those before it, and is given up,
+/// waiting or not, once it is no longer `wanted`.
+pub(super) fn ready(
+    picture: Picture,
+    dir: &Path,
+    name: &str,
+    wanted: &dyn Fn() -> bool,
+) -> Result<PathBuf, String> {
     let (bytes, kind) = match clipboard::taken_as(picture.kind) {
         Some(_) => (picture.bytes, picture.kind),
-        None => convert::converted(&picture.bytes).map_err(unmade_words)?,
+        None => convert::converted(&picture.bytes, wanted).map_err(unmade_words)?,
     };
     let ending = clipboard::taken_as(kind).ok_or("it is of a kind Claude does not take")?;
     let file = dir.join(format!("{name}.{ending}"));
@@ -149,7 +155,7 @@ pub(super) fn prepared(
         return Err(UNWANTED.to_owned());
     }
     let made = clipboard::taken_as(picture.kind).is_none();
-    let file = ready(picture, dir, name)?;
+    let file = ready(picture, dir, name, wanted)?;
     let why = if !wanted() {
         UNWANTED
     } else if made && nothing_in(&file) {
@@ -372,7 +378,7 @@ pub(super) mod tests {
                 "pasted-1.gif",
             ),
         ] {
-            let file = ready(picture(bytes.clone(), kind), &dir, "pasted-1").unwrap();
+            let file = ready(picture(bytes.clone(), kind), &dir, "pasted-1", &|| true).unwrap();
             assert_eq!(file, dir.join(name));
             assert_eq!(std::fs::read(&file).unwrap(), bytes);
             let mode = std::fs::metadata(&file).unwrap().permissions().mode();
@@ -382,14 +388,15 @@ pub(super) mod tests {
         }
         // One that is not a picture after all leaves nothing behind.
         let before = std::fs::read_dir(&dir).unwrap().count();
-        let broken = ready(picture(b"II*\0".to_vec(), "public.tiff"), &dir, "pasted-2");
+        let broken = picture(b"II*\0".to_vec(), "public.tiff");
+        let broken = ready(broken, &dir, "pasted-2", &|| true);
         assert_eq!(broken, Err("it is broken, or not a picture".to_owned()));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
         // One that cannot be written says so: its name is taken (and what
         // has it stays as it is), or the folder is gone.
         let other = || picture(b"\xff\xd8\xff another".to_vec(), "public.jpeg");
         for dir in [dir.clone(), dir.join("gone")] {
-            let why = ready(other(), &dir, "pasted-1").unwrap_err();
+            let why = ready(other(), &dir, "pasted-1", &|| true).unwrap_err();
             assert!(why.starts_with("it could not be written out here"), "{why}");
         }
         let kept = std::fs::read(dir.join("pasted-1.jpg")).unwrap();

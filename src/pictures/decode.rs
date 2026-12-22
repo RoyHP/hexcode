@@ -524,9 +524,19 @@ fn too_thin(from: &Source, longest: usize) -> bool {
 /// # Safety
 /// `image` is a picture of the system's.
 unsafe fn left_no_mark(image: Ref, pixels: &Pixels) -> bool {
-    // SAFETY: by the caller's word. (0, 5 and 6: solid all over.)
-    let solid = matches!(unsafe { CGImageGetAlphaInfo(image) }, 0 | 5 | 6);
+    // SAFETY: by the caller's word.
+    let solid = unsafe { solid(image) };
     solid && (pixels.as_chunks::<4>().0.iter()).all(|pixel| pixel[3] == 0)
+}
+
+/// Whether a picture says that it is solid all over (0, 5 and 6), and not
+/// how solid each pixel is (1 to 4, and 7).
+///
+/// # Safety
+/// `image` is a picture of the system's.
+unsafe fn solid(image: Ref) -> bool {
+    // SAFETY: by the caller's word.
+    matches!(unsafe { CGImageGetAlphaInfo(image) }, 0 | 5 | 6)
 }
 
 /// The system's picture, `width` by `height`, as pixels in memory of the
@@ -768,8 +778,18 @@ fn decoded(bytes: &[u8], side: u32, straight_first: bool) -> Result<Decoded, Ref
         }
         let image = thumbnail(&from, side)?;
         let (kept_w, kept_h) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
-        let ground = chequered(kept_w, kept_h).ok_or(Refusal::Broken)?;
-        let rgba = drawn(image.0, ground)?;
+        // (One that is solid all over needs no ground, and is drawn on
+        // nothing: that it left no mark is then seen, and said, and not
+        // shown as a picture of the ground.)
+        let ground = if solid(image.0) {
+            Pixels::new(kept_w * kept_h * 4)
+        } else {
+            chequered(kept_w, kept_h)
+        };
+        let rgba = drawn(image.0, ground.ok_or(Refusal::Broken)?)?;
+        if left_no_mark(image.0, &rgba) {
+            return Err(Refusal::Broken);
+        }
         Ok(Decoded {
             width,
             height,
@@ -879,18 +899,17 @@ pub fn made_small(bytes: &[u8], side: u32) -> Result<Vec<u8>, Refusal> {
             }
             None => {
                 let image = thumbnail(&from, side)?;
-                // (1 to 4 and 7 are the ways a picture says how solid
-                // it is; 0, 5 and 6 that it is solid all over. Whether
-                // one that may be see-through is, anywhere, is found
-                // out by drawing it on nothing.)
-                let may_be = matches!(CGImageGetAlphaInfo(image.0), 1..=4 | 7);
-                let see_through = may_be && {
-                    let (width, height) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
-                    let nothing = Pixels::new(width * height * 4).ok_or(Refusal::Broken)?;
-                    let on_nothing = drawn(image.0, nothing)?;
-                    let pixels = on_nothing.as_chunks::<4>().0;
-                    pixels.iter().any(|pixel| pixel[3] != 255)
-                };
+                // (Whether one that may be see-through is, anywhere, is
+                // found out by drawing it on nothing; and whether there is
+                // anything in one that may not be.)
+                let (width, height) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
+                let nothing = Pixels::new(width * height * 4).ok_or(Refusal::Broken)?;
+                let on_nothing = drawn(image.0, nothing)?;
+                if left_no_mark(image.0, &on_nothing) {
+                    return Err(Refusal::Broken);
+                }
+                let pixels = on_nothing.as_chunks::<4>().0;
+                let see_through = !solid(image.0) && pixels.iter().any(|pixel| pixel[3] != 255);
                 (image, see_through)
             }
         };
@@ -1177,11 +1196,16 @@ pub(crate) mod tests {
     /// whole run. Returns whether this is that process, and the test is
     /// to be done here. `name` is the test's.
     fn alone(name: &str) -> bool {
+        alone_in(module_path!(), name)
+    }
+
+    /// As [`alone`], for a test in another file: `module` is the test's.
+    pub(crate) fn alone_in(module: &str, name: &str) -> bool {
         const TOLD: &str = "HEXCODE_TEST_ALONE";
         if std::env::var(TOLD).is_ok_and(|told| told == name) {
             return true;
         }
-        let path = format!("{}::{name}", module_path!());
+        let path = format!("{module}::{name}");
         // (The names of tests are without the crate's.)
         let path = path.split_once("::").expect("a path").1;
         let ran = std::process::Command::new(std::env::current_exe().expect("this program"))

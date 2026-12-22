@@ -41,10 +41,7 @@ use std::{
     },
     path::Path,
     process::{Child, Command, Stdio},
-    sync::{
-        Mutex, PoisonError,
-        atomic::{AtomicU8, Ordering},
-    },
+    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -63,10 +60,13 @@ const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// How much may lie in the socket either way: with this much a large
 /// picture's pixels cross in a few milliseconds.
 const IN_THE_SOCKET: libc::c_int = 256 * 1024;
-/// How long a file a decoder fell over on is known by its bytes, and
-/// refused without another try; and how many are.
-const FELL_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 60 });
+/// How many of the files a decoder fell over on are known by their bytes,
+/// and refused without another try (for how long: see [`Fault::kept`]).
 const FELL_MOST: usize = 32;
+/// (A test that is not about how long something takes is not to fail for
+/// that, on a machine with too much to do: it is given this many times as
+/// long.)
+const PATIENCE: u32 = if cfg!(test) { 10 } else { 1 };
 
 /// What is wanted of a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -105,9 +105,6 @@ impl Work {
 
     /// How far a child may go with it.
     fn limits(self) -> Limits {
-        // (A test that is not about how long something takes is not to
-        // fail for that, on a machine with too much to do.)
-        let patience = if cfg!(test) { 10 } else { 1 };
         let (time, memory) = match self {
             // The largest pictures there may be take two seconds or three,
             // and were seen to take up to nine hundred megabytes on the
@@ -116,16 +113,17 @@ impl Work {
             Work::Over => (OVER_TOO_LONG, OVER_TOO_MUCH),
         };
         Limits {
-            start: STARTS_WITHIN * patience,
-            time: time * patience,
+            start: STARTS_WITHIN * PATIENCE,
+            time: time * PATIENCE,
             memory,
         }
     }
 }
 
 /// How long a child may take to say that it is there. (It takes a few
-/// milliseconds. It is not the picture's doing if it takes long, and the
-/// picture's time begins when it has.)
+/// milliseconds, or some hundreds where it proves itself first. It is not
+/// the picture's doing if it takes long, and the picture's time begins when
+/// it has.)
 const STARTS_WITHIN: Duration = Duration::from_secs(60);
 /// How long a picture may take from then on, to the last of its pixels;
 /// and how much memory.
@@ -218,21 +216,37 @@ impl Kind {
     }
 
     /// The pictures a child proves itself by once it is shut in, each with
-    /// the colours it begins and ends with. The pixels of HEICs are come
-    /// by in ways of their own: with eight bits to the colour, with ten,
-    /// and in greys with ten. And a TIFF may hold real numbers, in colours
-    /// of its own that have to be heeded: this one is a grey that is
-    /// another without.
+    /// the colours it begins and ends with (eight of them at the most). The
+    /// pixels of HEICs are come by in ways of their own: with eight bits to
+    /// the colour, with ten, and in greys with ten. A JPEG of a million
+    /// pixels or more is decoded by several threads at once, and one that
+    /// has a map with it of what is brighter than white, as phones write
+    /// them, into memory shared through the kernel. And a TIFF may hold
+    /// real numbers, in colours of its own that have to be heeded: the first
+    /// of these is a grey that is another without; and those of one in
+    /// colours are made over by a program that the graphics processor is
+    /// given.
     fn proof(self) -> Vec<(&'static [u8], [u8; 3], [u8; 3])> {
         let mut proof = vec![(self.samples()[0], RED, BLUE)];
+        if self == Kind::Jpeg {
+            proof.push((include_bytes!("samples/large.jpg"), RED, BLUE));
+            proof.push((include_bytes!("samples/gain.jpg"), RED, BLUE));
+        }
         if self == Kind::Heic {
             proof.push((include_bytes!("thin/64x48.heic"), BLUE, BLUE));
             proof.push((include_bytes!("samples/gray.heic"), WHITE, BLACK));
         }
         if self == Kind::Tiff {
             proof.push((include_bytes!("samples/float.tiff"), [124; 3], BLACK));
+            proof.push((include_bytes!("samples/float-colour.tiff"), RED, BLUE));
         }
         proof
+    }
+
+    /// What a child says that all of those come out as they are for (see
+    /// [`Hello::able`]).
+    fn all_of_them(self) -> u8 {
+        self.proof().iter().fold(0, |all, _| all << 1 | 1)
     }
 }
 
@@ -252,24 +266,37 @@ fn goes_from(picture: &Decoded, first: [u8; 3], last: [u8; 3]) -> bool {
     near(pixels.first(), first) && near(pixels.last(), last)
 }
 
+/// By which rules a child is shut in (see `child::rules`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rules {
+    /// Those that leave it as little as may be, as they were tried on macOS
+    /// 27.
+    Close,
+    /// Those that refuse it by name what no decoder has any business with,
+    /// and leave it the rest: for a system that decodes by some other way.
+    Wide,
+}
+
+impl Rules {
+    const ALL: [Rules; 2] = [Rules::Close, Rules::Wide];
+}
+
 /// Whether a child gives up what it can do besides decoding, before it is
-/// given a picture (see `child::rules`).
+/// given a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shut {
-    In,
-    /// Shut in, and then to see for itself that it still decodes.
-    Prove,
+    In(Rules),
     Out,
 }
 
 impl Shut {
-    const ALL: [Shut; 3] = [Shut::In, Shut::Prove, Shut::Out];
+    const ALL: [Shut; 3] = [Shut::In(Rules::Close), Shut::In(Rules::Wide), Shut::Out];
 
     /// As a child is told it.
     fn name(self) -> &'static str {
         match self {
-            Shut::In => "in",
-            Shut::Prove => "prove",
+            Shut::In(Rules::Close) => "close",
+            Shut::In(Rules::Wide) => "wide",
             Shut::Out => "out",
         }
     }
@@ -278,6 +305,12 @@ impl Shut {
         Self::ALL.into_iter().find(|how| how.name() == name)
     }
 }
+
+/// What a child is told to do before it is given a picture, or in the place
+/// of that: to see for itself, by the app's own pictures of the kind, what
+/// it still decodes held as it is; or nothing.
+const PROVE: &str = "prove";
+const AT_ONCE: &str = "at-once";
 
 /// What a child made of a picture.
 #[derive(Debug, PartialEq, Eq)]
@@ -298,8 +331,9 @@ enum End {
     /// It never got as far as being given the picture: why, in words
     /// that go after "could not be read".
     NoStart(String),
-    /// Nor did this one: shut in, it does not decode.
-    NotShutIn,
+    /// Nor did this one: it could not be shut in, or fell over as it was,
+    /// or over the app's own pictures.
+    Unable,
     /// It was given the picture, and came to nothing over it: how, and
     /// what there is to say of that in the log.
     Fell(Fault, String),
@@ -320,6 +354,15 @@ impl Fault {
             Fault::Crashed => "the decoder crashed on it",
             Fault::TooLong => "it takes too long",
             Fault::TooMuch => "it takes too much memory",
+        }
+    }
+
+    /// How long the file is refused for without another try. One that only
+    /// took too long may have done so because the Mac had too much to do.
+    fn kept(self) -> Duration {
+        match self {
+            Fault::TooLong => Duration::from_secs(10),
+            Fault::Crashed | Fault::TooMuch => Duration::from_secs(60),
         }
     }
 }
@@ -356,9 +399,9 @@ pub fn preview(
 
 /// Write a picture out again as a file of another kind, in a process
 /// apart: see `decode::made_over`, and `convert`, which says of which
-/// kind.
-pub fn made_over(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
-    match made(Work::Over, 0, bytes, &|| true)? {
+/// kind. For `wanted`, see [`decode_to`].
+pub fn made_over(bytes: &[u8], wanted: &dyn Fn() -> bool) -> Result<Vec<u8>, Refusal> {
+    match made(Work::Over, 0, bytes, wanted)? {
         Made::File(made) => Ok(made),
         _ => Err(Refusal::Broken),
     }
@@ -372,30 +415,14 @@ fn made(work: Work, side: u32, bytes: &[u8], wanted: &dyn Fn() -> bool) -> Resul
     let len = u32::try_from(long).ok().filter(|_| long <= work.longest());
     let len = len.ok_or(Refusal::TooLarge(long))?;
     let ask = Ask { work, side, len };
-    if let Some(fault) = FALLEN.over(&ask, bytes) {
+    if let Some(fault) = FALLEN.over(&ask, bytes, Instant::now()) {
         return Err(Refusal::Undecoded(fault.words().to_owned()));
     }
-    let limits = work.limits();
-    let known = &KNOWN[work as usize][kind as usize];
-    let how = match known.load(Ordering::Relaxed) {
-        PROVED => Shut::In,
-        LET_OUT => Shut::Out,
-        _ => Shut::Prove,
-    };
-    let mut came = one(kind, how, &ask, bytes, limits, wanted);
-    if came == Err(End::NotShutIn) {
-        log::warn!(
-            "{} pictures are not decoded shut in on this Mac",
-            kind.name()
-        );
-        known.store(LET_OUT, Ordering::Relaxed);
-        came = one(kind, Shut::Out, &ask, bytes, limits, wanted);
-    }
-    match came {
+    match held(kind, &ask, bytes, work.limits(), wanted) {
         Ok(Made::Refused(why)) => Err(why),
         Ok(made) => Ok(made),
         Err(End::Unwanted) => Err(Refusal::Lost),
-        Err(End::NotShutIn) => Err(Refusal::Failed(
+        Err(End::Unable) => Err(Refusal::Failed(
             "the decoder could not be started".to_owned(),
         )),
         Err(End::NoStart(why)) => {
@@ -429,11 +456,14 @@ impl Fallen {
         hasher.finish()
     }
 
-    /// How a child came to nothing over a file, if one did.
-    fn over(&self, ask: &Ask, bytes: &[u8]) -> Option<Fault> {
+    /// How a child came to nothing over a file not long before `now`, if
+    /// one did.
+    fn over(&self, ask: &Ask, bytes: &[u8], now: Instant) -> Option<Fault> {
         let known: Vec<(u64, Fault)> = {
             let mut fallen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            fallen.retain(|(_, _, at)| at.elapsed() < FELL_FOR);
+            fallen.retain(|(_, fault, at)| {
+                now.saturating_duration_since(*at) < fault.kept() * PATIENCE
+            });
             let fallen = fallen.iter();
             fallen.map(|(mark, fault, _)| (*mark, *fault)).collect()
         };
@@ -461,74 +491,241 @@ impl Fallen {
 
 // ---- which kinds are decoded shut in ---------------------------------------
 
-/// What is known of doing each work on each kind shut in, on this Mac:
-/// nothing yet, that it works, or that it does not, and it is then done by
-/// a child that is not shut in, still in a process apart. The first child
-/// for each finds that out from the app's own pictures, before it is given
-/// any (see `child`), so no file has a say in it.
-static KNOWN: [[AtomicU8; Kind::ALL.len()]; Work::ALL.len()] =
-    [const { [const { AtomicU8::new(0) }; Kind::ALL.len()] }; Work::ALL.len()];
-const PROVED: u8 = 1;
-const LET_OUT: u8 = 2;
+/// What is known of doing one work on one kind of picture shut in, on this
+/// Mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Nothing yet.
+    Nothing,
+    /// That it works by these rules: as well as it does by none.
+    In(Rules),
+    /// That it does not, by any, and works by none: it is done by a child
+    /// that is not shut in, still in a process apart, until then.
+    Out(Instant),
+}
 
-/// Whether the app's own pictures of a kind come back as they are: to be
-/// shown, or made over and that shown.
-fn samples_shown(work: Work, kind: Kind, how: Shut) -> bool {
-    let have = |work: Work, kind: Kind, how: Shut, bytes: &[u8]| {
+/// How long a kind is let out for before it is tried shut in again: what
+/// kept it from working may be over.
+const LET_OUT_FOR: Duration = Duration::from_secs(600);
+
+/// What was found out of each. The first child for each finds it out from
+/// the app's own pictures, before it is given any (see `child`), so no file
+/// has a say in it.
+struct Known(Mutex<[[Found; Kind::ALL.len()]; Work::ALL.len()]>);
+
+static KNOWN: Known = Known(Mutex::new(
+    [[Found::Nothing; Kind::ALL.len()]; Work::ALL.len()],
+));
+
+impl Known {
+    fn of(&self, work: Work, kind: Kind) -> Found {
+        let known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known[work as usize][kind as usize]
+    }
+
+    fn is(&self, work: Work, kind: Kind, found: Found) {
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        known[work as usize][kind as usize] = found;
+    }
+}
+
+/// Have a child do what is wanted of a picture, held as closely as this Mac
+/// lets a child that does it be.
+fn held(
+    kind: Kind,
+    ask: &Ask,
+    bytes: &[u8],
+    limits: Limits,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Made, End> {
+    let work = ask.work;
+    let how = match KNOWN.of(work, kind) {
+        Found::In(rules) => Shut::In(rules),
+        Found::Out(until) if Instant::now() < until => Shut::Out,
+        before => {
+            // The one that finds it out is most often the one that does it.
+            let close = Shut::In(Rules::Close);
+            let able = match started(work, kind, close, PROVE, limits, wanted) {
+                Ok((mut running, able)) if able == kind.all_of_them() => {
+                    KNOWN.is(work, kind, Found::In(Rules::Close));
+                    let made = running.have(ask, bytes);
+                    return made.map_err(|end| running.ended(end));
+                }
+                Ok((_, able)) => Some(able),
+                Err(End::Unable) => None,
+                Err(end) => return Err(end),
+            };
+            // (Let out once, it was found twice that it does not work: to
+            // see whether that is over, once will do.)
+            let turns = if before == Found::Nothing { 2 } else { 1 };
+            settle(work, kind, able, turns, wanted)?
+        }
+    };
+    match one(kind, how, ask, bytes, limits, wanted) {
+        // (It was able to be, before, and has not seen the picture: this is
+        // none of the picture's doing, nor any reason to let it out.)
+        Err(End::Unable) if how != Shut::Out => {
+            let how = settle(work, kind, None, 2, wanted)?;
+            one(kind, how, ask, bytes, limits, wanted)
+        }
+        came => came,
+    }
+}
+
+/// Which of the app's own pictures of a kind come out as they are for a
+/// child held so. None, if it could not be held so, or fell over.
+fn proves(work: Work, kind: Kind, how: Shut, wanted: &dyn Fn() -> bool) -> Result<Option<u8>, End> {
+    match started(work, kind, how, PROVE, work.limits(), wanted) {
+        Ok((_, able)) => Ok(Some(able)),
+        Err(End::Unable) => Ok(None),
+        Err(end) => Err(end),
+    }
+}
+
+/// Find out how a kind is to be decoded for which the closest rules did not
+/// do at once: `able` is what came out by them.
+///
+/// It is let out only if a child that is not shut in makes something of the
+/// app's own pictures that none that is does, and each was tried so many
+/// times. Where this Mac makes nothing of a kind either way, or of some of
+/// it, being shut in is not what is wrong, and it stays shut in.
+fn settle(
+    work: Work,
+    kind: Kind,
+    able: Option<u8>,
+    turns: usize,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Shut, End> {
+    // (Asked twice too, if it is not all of them: what this Mac makes of a
+    // kind is what being shut in is held to.)
+    let mut open = 0;
+    for _ in 0..2 {
+        if open != kind.all_of_them() {
+            open |= proves(work, kind, Shut::Out, wanted)?.unwrap_or(0);
+        }
+    }
+    let as_good = |able: u8| able & open == open;
+    let (what, name) = (work.name(), kind.name());
+    if open != kind.all_of_them() {
+        log::info!("not all {name} pictures are decoded on this Mac, shut in or not ({what})");
+    }
+    let mut had = Some(able);
+    for rules in Rules::ALL {
+        for _ in 0..turns {
+            let able = match had.take() {
+                Some(able) => able,
+                None => proves(work, kind, Shut::In(rules), wanted)?,
+            };
+            if able.is_some_and(as_good) {
+                if rules != Rules::Close {
+                    log::info!("{name} pictures are decoded shut in by wider rules ({what})");
+                }
+                KNOWN.is(work, kind, Found::In(rules));
+                return Ok(Shut::In(rules));
+            }
+        }
+    }
+    // (Nothing to let it out for: whoever asks is told that it could not be
+    // done.)
+    if open == 0 {
+        return Ok(Shut::In(Rules::Close));
+    }
+    log::warn!(
+        "{name} pictures are not decoded shut in on this Mac ({what}): for {} minutes that is \
+         done by a process that is not",
+        LET_OUT_FOR.as_secs() / 60
+    );
+    KNOWN.is(work, kind, Found::Out(Instant::now() + LET_OUT_FOR));
+    Ok(Shut::Out)
+}
+
+/// How the app's own pictures of a kind fare, done as any are: by which
+/// child, if they come back as they are, to be shown, or made over and
+/// that shown.
+fn fares(work: Work, kind: Kind, wanted: &dyn Fn() -> bool) -> Option<Shut> {
+    let have = |work: Work, kind: Kind, bytes: &[u8]| {
         let side = if work == Work::Over { 0 } else { PREVIEW_SIDE };
         let len = bytes.len() as u32;
-        let ask = Ask { work, side, len };
         // (With all the time a slow machine may need.)
         let limits = Limits {
             time: OVER_TOO_LONG,
             ..work.limits()
         };
-        one(kind, how, &ask, bytes, limits, &|| true)
+        held(kind, &Ask { work, side, len }, bytes, limits, wanted)
     };
-    let shown = |kind: Kind, how: Shut, bytes: &[u8]| {
-        let made = have(Work::Show, kind, how, bytes);
+    let shown = |kind: Kind, bytes: &[u8]| {
+        let made = have(Work::Show, kind, bytes);
         matches!(made, Ok(Made::Picture(picture)) if goes_from(&picture, RED, BLUE))
     };
-    kind.samples().iter().all(|bytes| match work {
-        Work::Show => shown(kind, how, bytes),
-        _ => match have(work, kind, how, bytes) {
-            Ok(Made::File(made)) => {
-                Kind::of(&made).is_some_and(|kind| shown(kind, Shut::Out, &made))
-            }
+    let all = kind.samples().iter().all(|bytes| match work {
+        Work::Show => shown(kind, bytes),
+        _ => match have(work, kind, bytes) {
+            Ok(Made::File(made)) => Kind::of(&made).is_some_and(|kind| shown(kind, &made)),
             Ok(Made::AsItIs) => true,
             _ => false,
         },
+    });
+    all.then(|| match KNOWN.of(work, kind) {
+        Found::In(rules) => Shut::In(rules),
+        _ => Shut::Out,
     })
 }
 
-/// How the app's own pictures of a kind fare: done by a child that is
-/// shut in, or only by one that is not, or by neither.
-fn fares(work: Work, kind: Kind) -> Option<Shut> {
-    [Shut::Prove, Shut::Out]
-        .into_iter()
-        .find(|how| samples_shown(work, kind, *how))
-}
+/// How long the check may take over HEICs, and over any other kind.
+const HEICS_CHECKED_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 20 } else { 60 });
+const CHECKED_WITHIN: Duration = Duration::from_secs(300);
 
-/// `hexcode decode-picture check`: have a child show and make over the
-/// app's own pictures of each kind, and say what came of it. What the
-/// process ends with: nothing, if that works for all kinds but HEIC,
-/// which every Mac decodes. What a Mac does with HEICs is its own affair
-/// (one in a virtual machine may have no way to decode them, or some of
-/// them), and is only said; and so is it where a kind is decoded only by
-/// a child that is not shut in, which is what the app then does.
+/// `hexcode decode-picture check`: show and make over the app's own
+/// pictures of each kind as the app would, and say what came of it and
+/// which are done shut in. What the process ends with: nothing, if that
+/// works for all kinds but HEIC, which every Mac decodes, and if any is
+/// done shut in at all, without which it is this build that is wrong.
+///
+/// What a Mac does with HEICs is its own affair (one in a virtual machine
+/// may have no way to decode them, or some of them, or wait for one that
+/// never comes), and is only said, and not waited for long; and so is it
+/// where one kind or another is decoded only by a child that is not shut
+/// in, which is what the app then does.
 fn check() -> i32 {
-    let mut failed = false;
+    let (mut failed, mut any_shut_in) = (false, false);
+    let mut open = Vec::new();
     for kind in Kind::ALL {
+        let (began, name) = (Instant::now(), kind.name());
+        let within = match kind {
+            Kind::Heic => HEICS_CHECKED_WITHIN,
+            _ => CHECKED_WITHIN,
+        };
+        let wanted = || began.elapsed() < within;
         let done = [(Work::Show, "shown"), (Work::Over, "made over")].map(|(work, what)| {
-            let fares = fares(work, kind);
+            let fares = fares(work, kind, &wanted);
             failed |= fares.is_none() && kind != Kind::Heic;
             match fares {
+                None if !wanted() => format!("not {what}: it takes too long"),
                 None => format!("not {what}"),
-                Some(Shut::Out) => format!("{what}, but NOT SHUT IN"),
-                Some(_) => format!("{what}, shut in"),
+                Some(Shut::Out) => {
+                    open.push(format!("{name} ({what})"));
+                    format!("{what}, but NOT SHUT IN")
+                }
+                Some(Shut::In(rules)) => {
+                    any_shut_in = true;
+                    match rules {
+                        Rules::Close => format!("{what}, shut in"),
+                        Rules::Wide => format!("{what}, shut in by the wider rules"),
+                    }
+                }
             }
         });
-        println!("{:<5} {}", kind.name(), done.join("; "));
+        println!("{name:<5} {}", done.join("; "));
+    }
+    if !open.is_empty() {
+        println!(
+            "decoded by a process that is not shut in: {}",
+            open.join(", ")
+        );
+    }
+    if !any_shut_in {
+        println!("NOTHING IS DECODED SHUT IN: there is something wrong with this build");
+        failed = true;
     }
     i32::from(failed)
 }
@@ -539,10 +736,11 @@ fn check() -> i32 {
 /// to have ended, for how it did to be known.
 const SEEN_TO_END: Duration = Duration::from_secs(5);
 
-/// How a child of this program is started.
-fn command(program: &Path, work: Work, kind: Kind, how: Shut) -> Command {
+/// How a child of this program is started. `first` is what it does before
+/// it is given a picture: [`PROVE`] or [`AT_ONCE`].
+fn command(program: &Path, work: Work, kind: Kind, how: Shut, first: &str) -> Command {
     let mut command = Command::new(program);
-    let words = [work.name(), kind.name(), how.name()];
+    let words = [work.name(), kind.name(), how.name(), first];
     // (In a test this program is the tests', and one of them is told to
     // be the child.)
     #[cfg(test)]
@@ -552,7 +750,27 @@ fn command(program: &Path, work: Work, kind: Kind, how: Shut) -> Command {
     command
 }
 
-/// Have one child decode one picture.
+/// Start a child, and hear that it is there, and held as it was to be; and
+/// if it was to prove itself, by which of the app's own pictures it did.
+fn started<'a>(
+    work: Work,
+    kind: Kind,
+    how: Shut,
+    first: &str,
+    limits: Limits,
+    wanted: &'a dyn Fn() -> bool,
+) -> Result<(Running<'a>, u8), End> {
+    let program = program::find().map_err(End::NoStart)?;
+    let command = command(&program, work, kind, how, first);
+    let mut running = Running::start(command, limits, wanted)
+        .map_err(|e| End::NoStart(format!("the decoder could not be started: {e}")))?;
+    match running.greet(how != Shut::Out) {
+        Ok(able) => Ok((running, able)),
+        Err(end) => Err(running.ended(end)),
+    }
+}
+
+/// Have one child do what is wanted of one picture.
 fn one(
     kind: Kind,
     how: Shut,
@@ -561,16 +779,8 @@ fn one(
     limits: Limits,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Made, End> {
-    let program = program::find().map_err(End::NoStart)?;
-    let command = command(&program, ask.work, kind, how);
-    let mut running = Running::start(command, limits, wanted)
-        .map_err(|e| End::NoStart(format!("the decoder could not be started: {e}")))?;
-    let made = running.greet(how != Shut::Out).and_then(|()| {
-        if how == Shut::Prove {
-            KNOWN[ask.work as usize][kind as usize].store(PROVED, Ordering::Relaxed);
-        }
-        running.have(ask, bytes)
-    });
+    let (mut running, _) = started(ask.work, kind, how, AT_ONCE, limits, wanted)?;
+    let made = running.have(ask, bytes);
     made.map_err(|end| running.ended(end))
 }
 
@@ -585,9 +795,7 @@ struct Running<'a> {
     looked: Instant,
     limits: Limits,
     wanted: &'a dyn Fn() -> bool,
-    /// Whether it was to be shut in, and whether it has been given the
-    /// picture.
-    shut_in: bool,
+    /// Whether it has been given the picture.
     given: bool,
     /// Whether it was seen to have ended (what it said before that may
     /// still be on its way), or its end of the socket to be closed, which
@@ -640,15 +848,15 @@ impl<'a> Running<'a> {
             looked: now,
             limits,
             wanted,
-            shut_in: false,
             given: false,
             gone: false,
         })
     }
 
     /// Hear which program it is: this build, and shut in if it was to be.
-    fn greet(&mut self, shut_in: bool) -> Result<(), End> {
-        self.shut_in = shut_in;
+    /// Gives which of the app's own pictures it was able to decode, if it
+    /// was to find that out.
+    fn greet(&mut self, shut_in: bool) -> Result<u8, End> {
         let mut hello = [0; Hello::LEN];
         self.read(&mut hello)?;
         let hello = Hello::read(&hello).filter(|hello| program::build() == Some(hello.build));
@@ -656,9 +864,9 @@ impl<'a> Running<'a> {
             return Err(End::NoStart("the decoder is another build's".to_owned()));
         };
         if hello.shut_in != shut_in {
-            return Err(End::NotShutIn);
+            return Err(End::Unable);
         }
-        Ok(())
+        Ok(hello.able)
     }
 
     /// Give it a picture, and have what it makes of it.
@@ -820,8 +1028,8 @@ impl<'a> Running<'a> {
         };
         if self.given {
             End::Fell(fault, how)
-        } else if self.shut_in && fell {
-            End::NotShutIn
+        } else if fell {
+            End::Unable
         } else {
             End::NoStart(format!("the decoder could not be started: {how}"))
         }

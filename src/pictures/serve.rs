@@ -688,28 +688,25 @@ mod tests {
                 });
             })
         };
-        let settle = |sent: &AtomicU64| {
-            // (As long as it takes the sender to fill the window, and
-            // then a little, to see that it sends no more.)
-            let (mut last, mut still) = (u64::MAX, 0);
-            for _ in 0..400 {
-                thread::sleep(Duration::from_millis(10));
-                let now = sent.load(Ordering::SeqCst);
-                still = if now == last && now > 0 { still + 1 } else { 0 };
-                if still >= 8 {
-                    break;
-                }
-                last = now;
+        let settle = |to: u64| {
+            // (As long as it takes the sender to send that much, on a
+            // machine with ever so much to do, and then a little, to see
+            // that it sends no more.)
+            let began = Instant::now();
+            while sent.load(Ordering::SeqCst) < to {
+                assert!(began.elapsed() < Duration::from_secs(120));
+                thread::sleep(Duration::from_millis(5));
             }
+            thread::sleep(Duration::from_millis(80));
             sent.load(Ordering::SeqCst)
         };
         // An app that says nothing: the window fills, and that is all.
-        let first = settle(&sent);
-        assert_eq!(first, WINDOW / PIECE as u64 * PIECE as u64);
+        let first = WINDOW / PIECE as u64 * PIECE as u64;
+        assert_eq!(settle(first), first);
         // It says a piece arrived: one more piece is sent, and no more.
         got.store(PIECE as u64, Ordering::SeqCst);
         flow.got(PIECE as u64);
-        assert_eq!(settle(&sent), first + PIECE as u64);
+        assert_eq!(settle(first + PIECE as u64), first + PIECE as u64);
         // It says to stop: nothing more is sent, at once, and nothing
         // more is said.
         flow.stop();
@@ -738,7 +735,7 @@ mod tests {
                 tell.lock().unwrap().send((piece.id, piece.part)).is_ok()
             }),
         );
-        let wait = Duration::from_secs(10);
+        let wait = Duration::from_secs(120);
         for id in 0..3 * AT_ONCE as u64 {
             server.ask(Fetch {
                 id,
@@ -955,7 +952,7 @@ mod tests {
         let mut ended = 0;
         while ended < 2 {
             let frame = taken
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(Duration::from_secs(120))
                 .expect("a frame");
             let Frame::Picture(piece) = frame else {
                 panic!("not a piece");
@@ -990,7 +987,7 @@ mod tests {
         let mut busy = Vec::new();
         while busy.len() < 3 {
             let frame = taken
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(Duration::from_secs(120))
                 .expect("a frame");
             if let Frame::Picture(Piece {
                 id,
