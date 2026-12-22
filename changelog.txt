@@ -4,6 +4,9 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.15.2 (2026-12-22)
+  - Changed, in the winter theme: the jigsaw puzzle among the gifts is drawn anew. The tabs and holes of its pieces ran into one another; now each piece has its own, and the three that are joined make one picture.
+
 0.15.1 (2026-12-22)
   - New: a project's files and what has changed in it. A tag under the focused window counts what is not committed ("changes 7 +182 −46"); click it or press Cmd+B, and a panel opens with the staged, changed and new files, the diff of each with the changed words marked, and the whole project as a tree (Tab). It works for projects on your other Macs too. It is only for looking: it stages, commits and writes nothing, and runs no program a repository names. It needs git 2.31 or later on the Mac the project is on; without it you have the files alone.
   - New: paste a picture. In a Claude session on this Mac, Cmd+V with a screenshot or a copied picture has Claude attach it. In a session on another Mac the picture is sent there and its path is typed; it is kept there for a week. Pictures of a kind Claude Code does not take, such as TIFF and HEIC, are converted first.
