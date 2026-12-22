@@ -609,13 +609,17 @@ of your choosing: it starts from the remembered ones, and its button reads
 Under the focused window, at its right, a tag says how much has changed in
 the session's project and is not committed: "changes 7 +182 −46 ⌘B", for
 seven files, 182 lines put in and 46 taken out (fewer words where the window
-is narrow, and no tag where the folder is in no git repository; "changes 7+"
-where there is more than could be counted). Click it, or
+is narrow, and no tag where the folder is in no git repository). A + after a
+number is that there is more than could be counted: more files ("changes
+7+"), or only more lines of them ("changes 7 +182+", or "+…" with none
+counted), as where a new file is very long. Click it, or
 press Cmd+B, and a panel opens over the window with the project's files and
 what has changed in them. Esc, Cmd+B again or a click beside it closes it.
 
 **It is only for looking.** Nothing in it stages, commits, discards or writes
-anything, in your files or in the repository.
+anything, in your files or in the repository. (In a repository with a sparse or
+a split index, git sets the time of some of its own files to now when it reads
+them, here as in a terminal. What is in them stays as it is.)
 
 At the top is a row of the projects that have a session open, each with its
 branch and how many of its files have changed, and the name of its Mac if it

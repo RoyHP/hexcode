@@ -1023,6 +1023,7 @@ impl View {
                 } else if lines == 0 {
                     let words = match &change {
                         _ if about.gone => "there is no such file now",
+                        _ if about.folder => "there is a folder in its place now",
                         Some(change) if change.folder => {
                             "a folder of new files, or another repository"
                         }

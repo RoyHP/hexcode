@@ -320,9 +320,9 @@ pub struct Git {
     /// The names it is given are names, whatever is in them. (Not for `git
     /// check-ignore`, which will not be told so.)
     pub literal: bool,
-    /// The repository it is for, once its settings have been read, and the
-    /// copy of them that it goes by.
-    pinned: Option<Arc<(Whereabouts, settings::Copy)>>,
+    /// The repository it is for, once its settings have been read and there
+    /// is a copy of them for it to go by.
+    pinned: Option<Arc<Pinned>>,
     /// What it is run in.
     room: Arc<Room>,
     /// For tests, which have git take a folder for somebody else's.
@@ -333,21 +333,29 @@ pub struct Git {
     pub unpinned: bool,
 }
 
+/// Where a repository is, and where its objects are, as git is told that.
+#[derive(Debug)]
+struct Pinned {
+    at: Whereabouts,
+    objects: OsString,
+}
+
 /// What the commands of an answer are run in: a group (see `group`) that is
 /// begun with the first of them and left to the next, unless it had to be
 /// ended.
 #[derive(Debug)]
 struct Room {
     group: Mutex<Option<Group>>,
-    /// Where the copy of the settings goes.
-    folder: PathBuf,
+    /// The folder for the copy of the settings; or why there is no place for
+    /// one. (It goes after the group does, and what was run in that.)
+    copy: Result<settings::Copy, String>,
 }
 
 impl Room {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             group: Mutex::new(None),
-            folder: settings::Copy::place(),
+            copy: settings::Copy::place().map_err(|e| e.to_string()),
         })
     }
 
@@ -357,7 +365,10 @@ impl Room {
         let there = self.group.lock().ok().and_then(|mut group| group.take());
         match there {
             Some(group) => Ok(group),
-            None => Group::begin(&self.folder, &settings::NAMES),
+            None => {
+                let folder = self.copy.as_ref().ok().map(settings::Copy::folder);
+                Group::begin(folder, &settings::NAMES)
+            }
         }
     }
 
@@ -462,12 +473,12 @@ impl Git {
             count += 1;
         }
         command.env("GIT_CONFIG_COUNT", count.to_string());
-        if let Some(pinned) = &self.pinned {
-            let (at, copy) = &**pinned;
+        if let (Some(pinned), Ok(copy)) = (&self.pinned, &self.room.copy) {
             command
-                .env("GIT_DIR", &at.own)
-                .env("GIT_WORK_TREE", &at.top)
-                .env("GIT_COMMON_DIR", copy.folder());
+                .env("GIT_DIR", &pinned.at.own)
+                .env("GIT_WORK_TREE", &pinned.at.top)
+                .env("GIT_COMMON_DIR", copy.folder())
+                .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &pinned.objects);
         }
         #[cfg(test)]
         command.envs(self.with.iter().map(|(name, value)| (*name, value)));
@@ -551,11 +562,15 @@ impl Git {
         if self.unpinned {
             return Ok(());
         }
-        let copy = settings::Copy::make(&self.room.folder, &at.common, &settings);
-        let copy = copy.map_err(|e| {
-            Why::Failed(format!("there is no place for a copy of its settings: {e}"))
-        })?;
-        self.pinned = Some(Arc::new((at.clone(), copy)));
+        let none =
+            |e: &str| Why::Failed(format!("there is no place for a copy of its settings: {e}"));
+        let copy = self.room.copy.as_ref().map_err(|e| none(e))?;
+        copy.fill(&at.common, &settings)
+            .map_err(|e| none(&e.to_string()))?;
+        self.pinned = Some(Arc::new(Pinned {
+            at: at.clone(),
+            objects: settings::others(&at.common),
+        }));
         Ok(())
     }
 }
@@ -765,8 +780,9 @@ fn run(
         limit: limit.clone(),
     };
     if limit.behind {
-        // SAFETY: takes numbers, and is of a process of this one's. (Of one
-        // that has ended already, it is refused.)
+        // SAFETY: takes numbers, and is of a process of this one's. (It is
+        // refused of one that has ended already, and of one that stands
+        // further behind than that because this process does.)
         unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), BEHIND) };
     }
     let mut stdin = child.stdin.take();
@@ -1049,16 +1065,26 @@ mod tests {
         };
         // (It is put behind a moment after it was started: that is waited for,
         // for as long as a command may take.)
-        let work = "until [ $(ps -o nice= -p $$) -eq 10 ]; do :; done; echo behind";
-        let all = ran(work, None, 100, &behind).unwrap();
+        // (By bash, and not by what macOS has for `sh`: that hands over to
+        // another shell as it begins, and what is set in that moment is
+        // lost.)
+        // (And where this process stands further behind already, so does what
+        // it runs.)
+        let work = "until [ $(ps -o nice= -p $$) -ge 10 ]; do :; done; echo behind";
+        let ran = |script: &str, limit: &Limit| {
+            let mut bash = Command::new("/bin/bash");
+            bash.args(["-c", script]);
+            run(bash, None, 100, limit, &Room::new())
+        };
+        let all = ran(work, &behind).unwrap();
         assert_eq!(all.out, b"behind\n");
         let once = behind.processor();
         assert!(once > Duration::ZERO);
-        ran(work, None, 100, &behind).unwrap();
+        ran(work, &behind).unwrap();
         assert!(behind.processor() > once);
         // One that is waited for stands where this process does.
         let nice = "ps -o nice= -p $$; ps -o nice= -p $PPID";
-        let all = ran(nice, None, 100, &limit()).unwrap();
+        let all = ran(nice, &limit()).unwrap();
         let said = String::from_utf8_lossy(&all.out).into_owned();
         let both: Vec<&str> = said.split_whitespace().collect();
         assert!(both.len() == 2 && both[0] == both[1], "{both:?}");
@@ -1115,6 +1141,12 @@ mod tests {
     #[test]
     fn what_is_run_does_not_outlive_whoever_ran_it() {
         if let Some(program) = std::env::var_os(RUNS) {
+            // (Whoever runs the tests may have had them pass over a signal,
+            // as `nohup` does, and that is handed down.)
+            for signal in [libc::SIGHUP, libc::SIGTERM] {
+                // SAFETY: what the signal does by itself is had back.
+                unsafe { libc::signal(signal, libc::SIG_DFL) };
+            }
             let _ = Git::at(program.into()).run(Path::new("/"), ["x"], None, 100, &limit());
             return;
         }

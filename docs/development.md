@@ -1008,8 +1008,11 @@ no path, on either side.
 
 Files are read by way of the project's folder, held open: every folder on the
 path is opened from the one before, and no link is followed on the way or at
-the end (`changes::inside`). So nothing outside the project is read, whatever
-is in it, and nothing but a plain file is opened.
+the end (`changes::inside`). So nothing outside the project is read here,
+whatever is in it, and nothing but a plain file is opened. (Git goes by its own
+rules: it reads the two files that a repository's settings may name, wherever
+those are, for what is ignored and for what goes through what,
+`core.excludesFile` and `core.attributesFile`. Nothing of them is shown.)
 
 A name may be on the disk with its accents apart, as many of a Mac's programs
 write them, and git has it with them put together (`core.precomposeUnicode`).
@@ -1032,6 +1035,9 @@ here). Nobody asked for them, and a project may be large, so:
 - they are asked for when a session gets the focus, when its turn ends and
   when the panel closes, and never while something is being typed, nor in the
   1.2 seconds after. What is under way when typing begins is given up;
+- one that had no answer (its Mac was not reached, or it took too long) keeps
+  the figures it had and is asked again by itself, each time twice as long
+  after, up to an hour; and at once when a connection that was lost is back;
 - once a project's have come it is left alone for twenty times as long as they
   took, by the clock or by the processor, whichever is more (`AT_REST`), and for
   five seconds at the least;
@@ -1078,13 +1084,23 @@ sets something off. So git is run in one place, `changes::git`, like this:
   every third question. So the commands that compare are given a copy in their
   place (`changes::settings`). `GIT_COMMON_DIR` points git at a folder made for
   the one answer, the user's alone, with links to what the repository keeps
-  (`objects`, `refs` and so on) and a `config` of ours: those of the settings
+  (`refs`, `info` and so on) and a `config` of ours: those of the settings
   just listed that have a say in the answer, by a list of what those are
   (`matters`), and none that names a program or a file with more settings.
   Whatever is written to the repository after that is not read as a setting.
   Where the files are is told as well (`GIT_DIR`, `GIT_WORK_TREE`), once git has
   found them for itself: it is then that it refuses a folder of somebody
-  else's. The folder is removed with the answer.
+  else's. The folder is removed with the answer (and one that was left, by the
+  power going, say, by the next app or agent that answers something). It is in
+  `TMPDIR`, or where that is no place for it in the user's own temporary folder
+  by the system's word, or in `/tmp`.
+- **What git writes on the way goes into that folder.** That is nothing, but
+  where the index is a sparse one: git then works out the trees of what is not
+  checked out, and puts those there are not yet among the repository's objects,
+  whatever `GIT_OPTIONAL_LOCKS` says. So `objects` in the folder is an empty one
+  of its own, and the repository's are given as others to look among
+  (`GIT_ALTERNATE_OBJECT_DIRECTORIES`), with those it names itself, by whole
+  paths.
 - **That goes in the environment** (`GIT_CONFIG_COUNT` and what goes with it)
   and not as `-c name=value`, which ends the name at the first `=`: a filter
   called `a=b` could not be reached that way, and would be run. This is why
@@ -1134,10 +1150,21 @@ A new command, or a new option of one, belongs in `ask_everything`.
 What is not done: git itself is trusted, and so are the user's own settings. A
 filter of the user's own runs as it does in a terminal, in the project's
 folder. A program that git was made to start before this looked would not
-be ended by it. And with a split index (`core.splitIndex`), git sets the time of
-`.git/sharedindex.*` to now whenever it reads it, whoever runs it, and has no
-setting for that: that time is the one thing of a repository that looking at it
-changes. (Git goes by it to clear away those that are no longer used.)
+be ended by it.
+
+If a filter of the user's own asks git for a setting of the repository's (`git
+config my.key`), it has no answer: the copy has only those that git itself goes
+by here. Its file may then be said to have changed where a terminal's git says
+that it has not. And how long a file is before git takes it for no text is set
+here (`core.bigFileThreshold`, 64 MB), so that no more than that is held in
+memory at once, whatever the repository or the user has set.
+
+Two times are set to now by looking, in repositories of two kinds, as they are
+by any `git status` there. With a split index (`core.splitIndex`) it is that of
+`.git/sharedindex.*`, whenever git reads it. With a sparse index it is that of
+the objects (or the packs) that have the trees git works out. Git goes by both
+to clear away what is no longer used, and has no setting for either. Nothing
+else of a repository is changed.
 
 The git that is run is looked for where package managers and Apple's tools put
 it (`git::places`), and never is `/usr/bin/git`: that is a stand-in which, where

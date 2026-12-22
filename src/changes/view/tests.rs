@@ -1385,6 +1385,15 @@ fn what_is_not_a_change_of_lines_is_said_in_words() {
         said.contains("both sides deleted it") && said.contains("there is no such file now"),
         "{said}"
     );
+    let folder = Diff {
+        folder: true,
+        ..Diff::default()
+    };
+    let said = clash(wire::Clash::DeletedThere, folder);
+    assert!(
+        said.contains("there is a folder in its place now"),
+        "{said}"
+    );
     // One that git-lfs keeps has its sizes, and not its lines.
     let kept = |modes, kept, sizes| {
         let one = wire::Change {

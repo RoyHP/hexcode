@@ -32,7 +32,7 @@ use crate::{
         inside::Inside,
         read, thousands,
         view::{self, Action, Got, Tab, Trouble, View},
-        wire::{Answer, Ask, Brief, What, Why},
+        wire::{Answer, Ask, Brief, What, Why, folder_of as folder_of_ask},
     },
     pictures,
 };
@@ -68,6 +68,9 @@ struct Known {
     again: Option<Instant>,
     /// Git took too much memory over it when it was last asked.
     swelled: bool,
+    /// How many times in a row it was asked and there was no answer: its Mac
+    /// was not reached, or it took too long.
+    missed: u32,
 }
 
 impl Known {
@@ -79,6 +82,30 @@ impl Known {
     /// It was asked about, and that took so long: when it may be again.
     fn rest(&mut self, now: Instant, took: Duration) {
         self.again = Some(now + AGAIN_AFTER.max(took * AT_REST));
+    }
+
+    /// It was answered.
+    fn heard(&mut self) {
+        (self.swelled, self.missed) = (false, 0);
+    }
+
+    /// There was no answer, after so long. What is known of it stays, and it
+    /// is asked again: each time later, for as long as there is none. (It may
+    /// never have one, and nobody need be there to see.)
+    fn miss(&mut self, now: Instant, took: Duration) {
+        let rest = AGAIN_AFTER.max(took * AT_REST);
+        let longer = 1 << self.missed.min(16);
+        self.again = Some(now + rest.saturating_mul(longer).min(LEFT_ALONE));
+        self.missed += 1;
+        self.wanted = true;
+    }
+
+    /// Its Mac is not there to be asked. Once it is again, it is asked at
+    /// once, if that is why there was no answer.
+    fn out_of_reach(&mut self) {
+        if std::mem::take(&mut self.missed) > 0 {
+            self.again = None;
+        }
     }
 
     /// It had git take too much memory.
@@ -283,6 +310,7 @@ impl Looking {
             wanted: true,
             again: None,
             swelled: false,
+            missed: 0,
         });
         self.known.last_mut().expect("one was just put there")
     }
@@ -386,18 +414,26 @@ fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
 }
 
 /// What the tag says: how many files, and how many lines, in as many words
-/// as there is room for; with a `+` where there are more than could be
-/// counted. A project with nothing changed has its name for the panel and
-/// nothing more.
+/// as there is room for. A `+` after either is that there are more than were
+/// counted: after the files, if some of those are missing (and then so are
+/// lines); after the lines, if only those are. A project with nothing changed
+/// has its name for the panel and nothing more.
 fn tag_words(brief: &Brief, room: usize) -> String {
     let files = brief.files;
-    let more = if brief.partly { "+" } else { "" };
+    let more = if brief.more { "+" } else { "" };
     let mut forms = Vec::new();
     if files > 0 {
         let mut lines = String::new();
         for (sign, n) in [('+', brief.plus), ('−', brief.minus)] {
             if n > 0 {
                 lines.push_str(&format!("{sign}{} ", thousands(n)));
+            }
+        }
+        if brief.partly && !brief.more {
+            // (Not one of them counted: that there are some.)
+            match lines.pop() {
+                Some(_) => lines.push_str("+ "),
+                None => lines.push_str("+… "),
             }
         }
         if !lines.is_empty() {
@@ -738,7 +774,7 @@ impl Workspace {
             // (As the disk has it, which may write its accents otherwise
             // than git does.)
             None => {
-                let top = expand_path(top);
+                let top = folder_of_ask(top)?;
                 let there = Inside::open(&top).and_then(|top| top.as_on_disk(path));
                 (top, there.unwrap_or_else(|_| path.clone()))
             }
@@ -855,14 +891,12 @@ impl Workspace {
                 // reaching it, if that Mac says it.)
                 let cost = Duration::from_millis(std::mem::take(&mut brief.cost).into());
                 known.rest(now, if cost.is_zero() { took } else { cost });
-                known.swelled = false;
+                known.heard();
                 Some(brief)
             }
-            // (Not reached: what is known stays.)
-            Err(Trouble::Lost(_)) => return false,
-            // (Too slow today: so does it, and it is not asked again soon.)
-            Err(Trouble::Why(Why::TooSlow)) => {
-                known.rest(now, took);
+            // (Not reached, or too slow today: what is known stays.)
+            Err(Trouble::Lost(_) | Trouble::Why(Why::TooSlow)) => {
+                known.miss(now, took);
                 return false;
             }
             Err(Trouble::Why(Why::TooMuch)) => {
@@ -1055,6 +1089,9 @@ impl Workspace {
         }
         let known = self.changes.known(&key);
         known.wanted |= !same_one;
+        if !reached {
+            known.out_of_reach();
+        }
         if !known.wanted || !reached {
             return None;
         }
@@ -1330,7 +1367,11 @@ impl Workspace {
                     brief.files,
                     brief.plus,
                     brief.minus,
-                    if brief.partly { " partly" } else { "" },
+                    match (brief.more, brief.partly) {
+                        (true, _) => " and more files",
+                        (_, true) => " and more lines",
+                        _ => "",
+                    },
                 ),
                 None => "nothing known".to_owned(),
             };
@@ -1394,6 +1435,7 @@ mod tests {
         // out as the number does.
         let partly = Brief {
             partly: true,
+            more: true,
             ..brief(10_000, 3, 0)
         };
         assert_eq!(tag_words(&partly, 80), " changes 10,000+  +3 ⌘B ");
@@ -1404,6 +1446,20 @@ mod tests {
             (cells[15].fg, cells[15].flags, cells[18].fg),
             ([0xff; 3], cell_flags::BOLD, canvas::ADDED)
         );
+        // Where it is lines alone that were not, the number of files is what
+        // it is.
+        let lines = |files, plus, minus| {
+            let partly = Brief {
+                partly: true,
+                ..brief(files, plus, minus)
+            };
+            tag_words(&partly, 80)
+        };
+        assert_eq!(lines(621, 500, 0), " changes 621  +500+ ⌘B ");
+        assert_eq!(lines(7, 182, 46), " changes 7  +182 −46+ ⌘B ");
+        assert_eq!(lines(1, 0, 0), " changes 1  +… ⌘B ");
+        let cells = tag_cells(" changes 7  +182 −46+ ⌘B ");
+        assert_eq!((cells[17].fg, cells[20].fg), (canvas::GONE, canvas::GONE));
         for room in 0..40 {
             for one in [&some, &partly, &brief(0, 0, 0), &brief(12_345, 1, 99_999)] {
                 assert!(tag_words(one, room).chars().count() <= room);
@@ -1500,6 +1556,7 @@ mod tests {
             wanted: false,
             again: None,
             swelled: false,
+            missed: 0,
         }
     }
 
@@ -1821,6 +1878,178 @@ mod tests {
         w.shutdown();
         assert!(reader.join().unwrap(), "the copy went under the reader");
         assert!(!scratch.0.join("copy").exists());
+    }
+
+    // ---- the figures ---------------------------------------------------------------
+
+    impl Workspace {
+        /// See to what is due, some while after the last key and the last
+        /// question, and take in what comes of it.
+        fn tended(&mut self) {
+            self.tend_changes(Instant::now());
+            let began = Instant::now();
+            while self.changes_reading() {
+                self.pump_changes();
+                assert!(began.elapsed() < Duration::from_secs(60), "no answer");
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// A project of which nothing is wanted, and that may be asked about
+        /// now.
+        fn told_all_of(&mut self, key: &ProjectKey) {
+            let known = self.changes.known(key);
+            (known.wanted, known.again) = (false, None);
+        }
+
+        /// Whether it was asked about since that.
+        fn was_asked(&mut self, key: &ProjectKey) -> bool {
+            self.changes.known(key).again.is_some()
+        }
+
+        /// How long a project is left alone, its figures having come like
+        /// this after so long.
+        fn left_alone(&mut self, key: &ProjectKey, came: Result<Came, Trouble>) -> Duration {
+            let now = Instant::now();
+            self.figures_came(key, came, Duration::from_secs(4));
+            self.changes.known(key).again.unwrap() - now
+        }
+    }
+
+    #[test]
+    fn a_projects_figures_are_asked_for_when_it_is_gone_to_and_when_a_turn_ends_in_it() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let (here, there) = (Scratch::new("figures-a"), Scratch::new("figures-b"));
+        let one = w.one_in(&display_path(&here.0), None);
+        let two = w.one_in(&display_path(&there.0), None);
+        let [a, b] = [one, two].map(|id| w.project_looked_at(id).unwrap());
+        w.activate(one);
+        w.last_key = None;
+        w.tended();
+        // Nothing has happened: nothing is asked.
+        w.told_all_of(&a);
+        w.told_all_of(&b);
+        w.tended();
+        assert!(!w.was_asked(&a) && !w.was_asked(&b));
+        // The other is gone to, and come back from.
+        w.activate(two);
+        w.tended();
+        assert!(!w.was_asked(&a) && w.was_asked(&b));
+        w.activate(one);
+        w.tended();
+        assert!(w.was_asked(&a));
+        // A turn ends in the one that has the focus; and in the other, which
+        // is told once it is gone to and not before.
+        w.told_all_of(&a);
+        w.told_all_of(&b);
+        w.changes_turn_ended(two);
+        w.tended();
+        assert!(!w.was_asked(&a) && !w.was_asked(&b));
+        assert!(w.changes.known(&b).wanted);
+        w.changes_turn_ended(one);
+        w.tended();
+        assert!(w.was_asked(&a));
+        // Not while something is typed: then it is come back to.
+        w.told_all_of(&a);
+        w.changes_turn_ended(one);
+        let now = Instant::now();
+        w.last_key = Some(now);
+        assert_eq!(w.tend_changes(now), Some(now + TYPED_LATELY));
+        assert!(!w.was_asked(&a));
+    }
+
+    #[test]
+    fn figures_that_are_being_worked_out_are_given_up_when_a_key_is_pressed() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let read = job(None, "~/work/web", What::Brief);
+        w.changes.figures.going.push(read.clone());
+        let now = Instant::now();
+        w.last_key = now.checked_sub(Duration::from_secs(60));
+        w.tend_changes(now);
+        assert!(!read.stop.load(Ordering::SeqCst));
+        w.last_key = Some(now);
+        w.tend_changes(now);
+        assert!(read.stop.load(Ordering::SeqCst));
+        // Should an answer have been on its way all the same, it is not one:
+        // it may be of a question that was given up half way.
+        let sent = w.changes.replies.0.send(Reply {
+            job: read.clone(),
+            came: Ok(Came::Brief(brief(7, 182, 46))),
+            took: Duration::from_secs(1),
+        });
+        assert!(sent.is_ok() && !w.pump_changes());
+        assert!(w.changes.brief(&read.key).is_none());
+        let mut going = w.changes.figures.going.iter();
+        assert!(!going.any(|other| other.key == read.key));
+        assert!(w.changes.known(&read.key).wanted);
+        // (One that was not stopped is.)
+        let again = job(None, "~/work/web", What::Brief);
+        let sent = w.changes.replies.0.send(Reply {
+            job: again,
+            came: Ok(Came::Brief(brief(7, 182, 46))),
+            took: Duration::from_secs(1),
+        });
+        assert!(sent.is_ok() && w.pump_changes());
+        assert_eq!(w.changes.brief(&read.key), Some(&brief(7, 182, 46)));
+    }
+
+    #[test]
+    fn a_project_is_left_alone_for_what_came_of_asking() {
+        let Some(mut w) = workspace() else {
+            return;
+        };
+        let secs = |n| Duration::from_secs(n);
+        let near = |rest: Duration, is: Duration| rest >= is && rest < is + secs(30);
+        let key = ProjectKey {
+            machine: Some(mini()),
+            dir: "~/work/web".to_owned(),
+        };
+        // By what it cost there, whatever it took to come; and by that where
+        // it does not say.
+        let costs = |cost| {
+            Ok(Came::Brief(Brief {
+                cost,
+                ..brief(7, 182, 46)
+            }))
+        };
+        assert!(near(w.left_alone(&key, costs(30_000)), secs(600)));
+        assert!(near(w.left_alone(&key, costs(1)), AGAIN_AFTER));
+        assert!(near(w.left_alone(&key, costs(0)), secs(80)));
+        assert_eq!(w.changes.brief(&key), Some(&brief(7, 182, 46)));
+        // Not reached, or not in time: what is known stays, and it is asked
+        // again by itself, each time later.
+        for trouble in [
+            Trouble::Lost("no answer".into()),
+            Trouble::Why(Why::TooSlow),
+        ] {
+            w.changes.known(&key).heard();
+            for turn in 0..40 {
+                w.told_all_of(&key);
+                let rest = w.left_alone(&key, Err(trouble.clone()));
+                let is = secs(80 << turn.min(20)).min(LEFT_ALONE);
+                assert!(near(rest, is), "{turn}: {rest:?}");
+                assert!(w.changes.known(&key).wanted);
+                assert_eq!(w.changes.brief(&key), Some(&brief(7, 182, 46)));
+            }
+        }
+        // Its Mac goes, and comes back: it is asked at once. And once it has
+        // answered, it is as it was.
+        w.changes.known(&key).out_of_reach();
+        assert!(w.changes.known(&key).may_be_asked(Instant::now()));
+        let lost = || Err(Trouble::Lost("no answer".into()));
+        assert!(near(w.left_alone(&key, lost()), secs(80)));
+        assert!(near(w.left_alone(&key, costs(1)), AGAIN_AFTER));
+        w.changes.known(&key).out_of_reach();
+        assert!(!w.changes.known(&key).may_be_asked(Instant::now()));
+        // One that had git take too much memory: for an hour, and there are
+        // no figures of it.
+        let much = || Err(Trouble::Why(Why::TooMuch));
+        assert!(near(w.left_alone(&key, much()), secs(3600)));
+        assert!(w.changes.brief(&key).is_none());
     }
 
     #[test]

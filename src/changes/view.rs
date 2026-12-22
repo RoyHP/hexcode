@@ -109,6 +109,8 @@ pub struct About {
     pub lfs: Option<Kept>,
     /// There is no such file now.
     pub gone: bool,
+    /// There is a folder in its place.
+    pub folder: bool,
 }
 
 impl About {
@@ -189,6 +191,7 @@ pub fn ready(what: &What, answer: Answer) -> Option<Got> {
                 link: None,
                 lfs: diff.lfs,
                 gone: diff.gone,
+                folder: diff.folder,
             };
             Got::Page(
                 Page {
@@ -525,6 +528,7 @@ impl View {
             plus,
             minus,
             partly: changed.counted == Some(true),
+            more: changed.status.at_least || changed.status.by_folder,
             cost: 0,
         })
     }

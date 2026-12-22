@@ -594,8 +594,15 @@ mod tests {
         let folder =
             std::env::temp_dir().join(format!("hexcode-config-lock-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let held = Lock::take(&folder.join("config.json"));
-        assert!(held._held.is_some());
+        // (Taken as the app takes it: it is waited for. A program that another
+        // test is starting has a copy of what is open here for an instant,
+        // and the hold with it, and on a busy machine for longer than that.)
+        let path = folder.join("config.json");
+        let take = || {
+            let mut tries = (0..20).map(|_| Lock::take(&path));
+            tries.find(|lock| lock._held.is_some())
+        };
+        let held = take().expect("a hold that nobody has");
         // (Another open of the folder is as good as another copy of the
         // app: the hold is the open folder's, not the process's.)
         let other = File::open(&folder).unwrap();
@@ -603,8 +610,8 @@ mod tests {
         let try_it = || unsafe { libc::flock(other.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         assert_ne!(try_it(), 0);
         drop(held);
-        assert_eq!(try_it(), 0);
         drop(other);
+        assert!(take().is_some(), "it is let go of");
         let _ = std::fs::remove_dir(&folder);
     }
 

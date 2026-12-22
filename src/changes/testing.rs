@@ -106,10 +106,10 @@ impl Repository {
 
     /// Git as anybody runs it: this is how a repository is made, and shown
     /// to be as hostile as it is said to be.
-    /// (What a repository was made to start may keep it waiting for ever:
-    /// it is given a moment.)
+    /// (What a repository was made to start might keep it waiting for ever.
+    /// None does, and so it is given all the time a busy machine may need.)
     pub fn plainly(&self, dir: &Path, args: &[&str]) -> std::process::Output {
-        self.within(dir, args, Duration::from_secs(20))
+        self.within(dir, args, Duration::from_secs(600))
     }
 
     fn within(&self, dir: &Path, args: &[&str], most: Duration) -> std::process::Output {

@@ -11,6 +11,7 @@ use std::{
     io::Write,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -480,9 +481,22 @@ pub struct Ownership {
     _file: fs::File,
 }
 
+/// How long the list is tried for when it cannot be had at once, and how
+/// often. A copy that has just gone may still seem to have it: a program that
+/// it was starting has what it had open, for an instant and on a busy Mac for
+/// longer, and with it the lock. Taken for another copy that would have this
+/// one remember nothing for as long as it runs. (One that is opened beside
+/// another, which is rare, opens so much later.)
+const CLAIM_WAIT: Duration = Duration::from_secs(2);
+const CLAIM_TRY: Duration = Duration::from_millis(20);
+
 impl Ownership {
     /// Claim the session list in `dir`, unless another running copy has it.
     pub fn claim(dir: &Path) -> Option<Self> {
+        Self::claim_within(dir, CLAIM_WAIT)
+    }
+
+    fn claim_within(dir: &Path, wait: Duration) -> Option<Self> {
         let said = |e: std::io::Error| {
             eprintln!(
                 "hexcode: {} cannot be used ({e}), so sessions are not remembered",
@@ -497,16 +511,28 @@ impl Ownership {
             .open(dir.join("sessions.lock"))
             .map_err(said)
             .ok()?;
-        // SAFETY: flock on a descriptor we own; the lock is released when
-        // the file is closed, including when the process dies.
-        let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if !locked && std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock {
-            eprintln!(
-                "hexcode: {} cannot be locked, so sessions are not remembered",
-                dir.display()
-            );
+        let began = Instant::now();
+        loop {
+            // SAFETY: flock on a descriptor we own; the lock is released when
+            // the file is closed, including when the process dies. (No
+            // program that is started keeps it: it is closed as one begins.)
+            let locked =
+                unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+            if locked {
+                return Some(Self { _file: file });
+            }
+            if std::io::Error::last_os_error().kind() != std::io::ErrorKind::WouldBlock {
+                eprintln!(
+                    "hexcode: {} cannot be locked, so sessions are not remembered",
+                    dir.display()
+                );
+                return None;
+            }
+            if began.elapsed() >= wait {
+                return None;
+            }
+            std::thread::sleep(CLAIM_TRY);
         }
-        locked.then_some(Self { _file: file })
     }
 }
 
@@ -942,17 +968,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hexcode-own-{}", std::process::id()));
         let first = Ownership::claim(&dir);
         assert!(first.is_some());
-        assert!(Ownership::claim(&dir).is_none());
+        assert!(Ownership::claim_within(&dir, Duration::ZERO).is_none());
+        // One that has gone is not taken to be there for what it leaves
+        // behind for a moment: a copy of the open file, that a program it was
+        // starting has.
+        let left = first.as_ref().map(|first| first._file.try_clone().unwrap());
         drop(first);
-        // (Given a moment: a program another test is starting at this
-        // instant holds the file open until it is on its feet.)
-        let again = (0..50).find_map(|_| {
-            Ownership::claim(&dir).or_else(|| {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                None
-            })
+        assert!(Ownership::claim_within(&dir, Duration::ZERO).is_none());
+        let on_its_feet = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(left);
         });
-        assert!(again.is_some());
+        // (As the app claims it. By more than one try here, for a machine so
+        // busy that a program another test starts takes longer than that.)
+        assert!((0..20).any(|_| Ownership::claim(&dir).is_some()));
+        on_its_feet.join().unwrap();
+        // Nor has a program that is started for longer a copy of it.
+        let again = (0..20).find_map(|_| Ownership::claim(&dir)).unwrap();
+        let mut other = std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .unwrap();
+        drop(again);
+        assert!((0..20).any(|_| Ownership::claim(&dir).is_some()));
+        let _ = (other.kill(), other.wait());
         let _ = fs::remove_dir_all(&dir);
     }
 }

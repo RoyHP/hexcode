@@ -12,10 +12,12 @@
 //! of a project is no path, and there is a limit to everything that can be
 //! many or long.
 
+use std::path::PathBuf;
+
 use serde_json::{Map, Value, json};
 
 use super::Name;
-use crate::protocol;
+use crate::{dirs, protocol};
 
 /// Which edition of questions and answers this is. A new one is needed
 /// when something here comes to mean something else; what is only added is
@@ -273,8 +275,10 @@ pub struct Brief {
     pub files: u64,
     pub plus: u64,
     pub minus: u64,
-    /// There is more than these figures say.
+    /// There are more lines than these figures say.
     pub partly: bool,
+    /// There are more files.
+    pub more: bool,
     /// What it took to work them out, in milliseconds: of the clock, or of
     /// the processor if that is more. By this it is said when to ask again.
     pub cost: u32,
@@ -299,6 +303,8 @@ pub struct Diff {
     pub file: Option<File>,
     /// Or that there is none now.
     pub gone: bool,
+    /// Or that a folder has its place.
+    pub folder: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -496,11 +502,21 @@ impl<'a> Of<'a> {
     }
 }
 
-/// Whether a folder is said from the root, or from the user's home. Any
-/// other would be looked for where whoever answers happens to be.
-fn is_whole(dir: &str) -> bool {
-    let named = dir.trim();
-    protocol::folder_ok(dir) && (named.starts_with('/') || named == "~" || named.starts_with("~/"))
+/// The folder a project is said to be in: from the root, or from the user's
+/// home. Any other would be looked for where whoever answers happens to be,
+/// and is none. (Taken as it is written: a folder's name may begin or end
+/// with a space, and have a line break in it.)
+pub fn folder_of(dir: &str) -> Option<PathBuf> {
+    if dir.len() > PATH_MOST || dir.contains('\0') {
+        return None;
+    }
+    let path = match dir.strip_prefix('~') {
+        Some("") => dirs::home()?,
+        // (A second slash must not make it a path from the root.)
+        Some(rest) => dirs::home()?.join(rest.strip_prefix('/')?.trim_start_matches('/')),
+        None => PathBuf::from(dir),
+    };
+    path.is_absolute().then_some(path)
 }
 
 impl Ask {
@@ -556,7 +572,7 @@ impl Ask {
         if of.number("v") != VERSION {
             return None;
         }
-        let dir = of.maybe("dir").filter(|dir| is_whole(dir))?;
+        let dir = of.maybe("dir").filter(|dir| folder_of(dir).is_some())?;
         let what = match of.maybe("what")?.as_str() {
             "brief" => What::Brief,
             "status" => What::Status,
@@ -845,7 +861,7 @@ impl Answer {
             Self::Brief(b) => {
                 out["brief"] = json!({
                     "top": b.top, "head": b.head.to(), "files": b.files, "plus": b.plus,
-                    "minus": b.minus, "partly": b.partly, "cost": b.cost,
+                    "minus": b.minus, "partly": b.partly, "more": b.more, "cost": b.cost,
                 });
             }
             Self::Status(s) => {
@@ -866,7 +882,7 @@ impl Answer {
                 out["diff"] = json!({
                     "text": d.text, "binary": d.binary, "was": d.sizes.0, "is": d.sizes.1,
                     "long": d.long, "lossy": d.lossy, "lfs": d.lfs.map(Kept::code),
-                    "file": d.file.as_ref().map(File::to), "gone": d.gone,
+                    "file": d.file.as_ref().map(File::to), "gone": d.gone, "folder": d.folder,
                 });
             }
             Self::File(f) => out["file"] = f.to(),
@@ -914,6 +930,7 @@ impl Answer {
                 plus: of.number("plus"),
                 minus: of.number("minus"),
                 partly: of.is("partly"),
+                more: of.is("more"),
                 cost: of.small("cost"),
             }),
             "status" => {
@@ -954,6 +971,7 @@ impl Answer {
                 lfs: Kept::of(&of.text("lfs")),
                 file: of.0.get("file").and_then(File::from),
                 gone: of.is("gone"),
+                folder: of.is("folder"),
             }),
             "file" => Self::File(File::from(value)?),
             "names" => Self::Names(Names {
@@ -1073,6 +1091,7 @@ mod tests {
             r#"{"v":1,"dir":"w","what":"brief"}"#,
             r#"{"v":1,"dir":"../w","what":"brief"}"#,
             r#"{"v":1,"dir":"~root","what":"brief"}"#,
+            r#"{"v":1,"dir":" /w","what":"brief"}"#,
             r#"{"v":1,"dir":"a\u0000b","what":"brief"}"#,
             r#"{"v":1,"what":"brief"}"#,
             "[]",
@@ -1081,6 +1100,26 @@ mod tests {
         ] {
             assert_eq!(Ask::from_json(bad.as_bytes()), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_folder_is_taken_as_it_is_written() {
+        for dir in ["/w/ lead", "/w/trail ", "/w/two\nlines", "/w/a\tb\u{202e}"] {
+            assert_eq!(folder_of(dir), Some(PathBuf::from(dir)));
+            there_and_back(Ask {
+                dir: dir.to_owned(),
+                what: What::Status,
+            });
+        }
+        let home = dirs::home().unwrap();
+        assert_eq!(folder_of("~"), Some(home.clone()));
+        for dir in ["~/ x ", "~// x "] {
+            assert_eq!(folder_of(dir), Some(home.join(" x ")));
+        }
+        for none in ["", "w", "./w", "~w", " /w", "/w\0"] {
+            assert_eq!(folder_of(none), None, "{none:?}");
+        }
+        assert_eq!(folder_of(&"/x".repeat(PATH_MOST)), None);
     }
 
     pub(crate) fn change(side: Side, letter: char, path: &str) -> Change {
@@ -1117,6 +1156,7 @@ mod tests {
             plus: 182,
             minus: 46,
             partly: true,
+            more: true,
             cost: 1_300,
         }));
         let mut renamed = change(Side::Staged, 'R', "to");
@@ -1183,6 +1223,7 @@ mod tests {
                 lfs: Some(lfs),
                 file: Some(file.clone()),
                 gone: true,
+                folder: true,
                 ..Diff::default()
             }));
         }

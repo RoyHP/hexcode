@@ -23,8 +23,9 @@ use std::{
 use crate::pictures::apart::memory_of;
 
 /// What leads a group. It is given a folder that is to be cleared away if
-/// it comes to that, and the names of the links and files there may be in
-/// it (see `settings::Copy`): those and nothing else. (All are told to end a
+/// it comes to that, or nothing in its place, and the names of what there may
+/// be in it (see `settings::Copy`): those and nothing else. (A link is
+/// removed, and not what it leads to. All are told to end a
 /// moment before they are made to: one that is just being started when a
 /// signal goes to the group may be missed by it.)
 const KEEP: &str = "\
@@ -33,9 +34,9 @@ read -r _
 kill -s TERM 0
 folder=$1
 shift
-cd -- \"$folder\" && rm -f -- \"$@\"
+[ -n \"$folder\" ] && cd -- \"$folder\" && rm -rf -- \"$@\"
 cd /
-rmdir -- \"$folder\"
+[ -n \"$folder\" ] && rmdir -- \"$folder\"
 sleep 0.2
 kill -s KILL 0";
 
@@ -55,16 +56,17 @@ pub struct Group {
 }
 
 impl Group {
-    /// Begin one. `folder`, with what has one of these names in it, is
-    /// cleared away with it should this process not be there to do that.
-    pub fn begin(folder: &Path, names: &[&str]) -> io::Result<Self> {
+    /// Begin one. `folder`, if there is one, is cleared away with it, and what
+    /// has one of these names in it, should this process not be there to do
+    /// that.
+    pub fn begin(folder: Option<&Path>, names: &[&str]) -> io::Result<Self> {
         // One at a time: a program started in the instant between a pipe
         // being made and being kept from others would hold it too.
         static BEGINNING: Mutex<()> = Mutex::new(());
         let beginning = BEGINNING.lock();
         let shell = Command::new("/bin/sh")
             .args(["-c", KEEP, "hexcode-git"])
-            .arg(folder)
+            .arg(folder.unwrap_or(Path::new("")))
             .args(names)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
@@ -172,10 +174,9 @@ pub(super) mod tests {
     fn one_that_is_starting_others_is_ended_with_every_one_of_them() {
         // Many times, each a little further into the starting of them; and
         // every other time by the shell, as when this process has gone.
-        let scratch = Scratch::new("group-starting");
         let mut groups = Vec::new();
         for turn in 0..60 {
-            let mut group = Group::begin(&scratch.0.join("none"), &[]).unwrap();
+            let mut group = Group::begin(None, &[]).unwrap();
             groups.push(group.id());
             let mut command = Command::new("/bin/sh");
             let work = "sleep 600 & sleep 600 & sleep 600 & wait";
@@ -213,7 +214,7 @@ pub(super) mod tests {
         std::os::unix::fs::symlink("/etc", folder.join("a link")).unwrap();
         std::fs::write(folder.join("config"), "x").unwrap();
         let names = ["a link", "config", "not there"];
-        let group = Group::begin(&folder, &names).unwrap();
+        let group = Group::begin(Some(&folder), &names).unwrap();
         let mut one = sleeper(&group);
         let pid = one.id() as libc::pid_t;
         assert!(!group.has_others(pid) && group.has_others(0));
@@ -226,7 +227,7 @@ pub(super) mod tests {
 
         // The pipe ends with nothing else done, as when this process is
         // killed: the shell ends the group, and clears the folder away.
-        let mut group = Group::begin(&folder, &names).unwrap();
+        let mut group = Group::begin(Some(&folder), &names).unwrap();
         let mut one = sleeper(&group);
         drop(group.shell.stdin.take());
         assert!(!one.wait().unwrap().success());

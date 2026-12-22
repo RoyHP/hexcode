@@ -16,7 +16,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant, SystemTime},
@@ -27,6 +27,7 @@ use super::{
     git::{self, Git, Limit, Whereabouts},
     inside::{self, Inside, Kind},
     porcelain::{self, Listed, Raw},
+    settings,
     wire::{
         self, Answer, Ask, Brief, Change, Count, Counts, Diff, Entry, File, Head, Kept, Level,
         Names, Node, Picture, Side, Status, What, Why,
@@ -83,6 +84,10 @@ pub fn answer(ask: &Ask, stop: Arc<AtomicBool>) -> Answer {
             libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
         }
     }
+    // (Once is enough; and nobody need wait for it. An agent that has
+    // answered before it is through leaves the rest to the next.)
+    static SWEPT: Once = Once::new();
+    SWEPT.call_once(|| drop(std::thread::Builder::new().spawn(settings::sweep)));
     answer_with(Git::find, ask, &limit)
 }
 
@@ -139,10 +144,7 @@ fn answered(
     ask: &Ask,
     limit: &Limit,
 ) -> Result<Answer, Why> {
-    // (From the root, whatever was asked: any other folder would be looked
-    // for where this process happens to be.)
-    let dir = Some(dirs::expand_path(&ask.dir)).filter(|dir| dir.is_absolute());
-    let project = Project::at(&dir.ok_or(Why::Missing)?)?;
+    let project = Project::at(&wire::folder_of(&ask.dir).ok_or(Why::Missing)?)?;
     let repo = |limit: &Limit| Repo::open(&project, git, limit);
     Ok(match &ask.what {
         What::Brief => Answer::Brief(brief(&repo(limit)?, limit)?),
@@ -756,15 +758,19 @@ fn counts(repo: &Repo, found: &Found, limit: &Limit) -> Counts {
         if stat.kind != Kind::File || stat.away {
             continue;
         }
-        if stat.size > NEW_EACH.min(left) {
-            out.partly = true;
-            continue;
-        }
-        let Ok((bytes, _)) = repo.inside.read(&raw.path, NEW_EACH) else {
+        // (Of one too long to be counted, how it begins: if that is not text
+        // there are no lines in it to be counted.)
+        let whole = stat.size <= NEW_EACH.min(left);
+        let most = if whole { NEW_EACH } else { HEAD as u64 };
+        let Ok((bytes, _)) = repo.inside.read(&raw.path, most) else {
             continue;
         };
         left -= (bytes.len() as u64).min(left);
         let binary = is_binary(&bytes);
+        if !whole && !binary {
+            out.partly = true;
+            continue;
+        }
         out.files.push(Count {
             side: Side::New,
             path: raw.path.clone(),
@@ -808,6 +814,8 @@ fn brief(repo: &Repo, limit: &Limit) -> Result<Brief, Why> {
             .map(|count| u64::from(count.minus))
             .sum(),
         partly: counts.partly,
+        // (Those that are more than are listed were counted.)
+        more: found.at_least || found.by_folder,
         cost: began.elapsed().max(limit.processor()).as_millis() as u32,
     })
 }
@@ -914,6 +922,11 @@ fn diff(
                 gone: true,
                 ..Diff::default()
             }),
+            // (What the other side put there needs its place.)
+            Err(_) if is_folder(&repo.inside, path) => Ok(Diff {
+                folder: true,
+                ..Diff::default()
+            }),
             Err(why) => Err(why),
         };
     }
@@ -977,6 +990,10 @@ fn marked(repo: &Repo, path: &Name, limit: &Limit) -> Vec<(u32, u32, bool)> {
     super::page::marks(&String::from_utf8_lossy(&ran.out))
 }
 
+fn is_folder(inside: &Inside, path: &Name) -> bool {
+    (inside.stat(path)).is_ok_and(|stat| stat.kind == Kind::Folder)
+}
+
 fn file(inside: &Inside, path: &Name, anyway: bool) -> Result<File, Why> {
     let stat = inside.stat(path).map_err(|e| unread(&e))?;
     match stat.kind {
@@ -1017,12 +1034,20 @@ fn file(inside: &Inside, path: &Name, anyway: bool) -> Result<File, Why> {
     })
 }
 
+/// Why there is no picture. One that was given up was by the limit there is
+/// here, and that has words of its own: those there are speak of a session.
+fn not_shown(why: &pictures::Refusal) -> Why {
+    match why {
+        pictures::Refusal::Lost => Why::TooSlow,
+        why => Why::Failed(why.words(None)),
+    }
+}
+
 fn picture(project: &Project, path: &Name, side: u32, limit: &Limit) -> Result<Picture, Why> {
-    let words = |why: &pictures::Refusal| Why::Failed(why.words(None));
     let inside = project.inside()?;
     let (file, stat) = inside.file(path).map_err(|e| unread(&e))?;
     if stat.size > pictures::MAX_BYTES {
-        return Err(words(&pictures::Refusal::TooLarge(stat.size)));
+        return Err(not_shown(&pictures::Refusal::TooLarge(stat.size)));
     }
     let mut bytes = Vec::with_capacity(stat.size as usize);
     file.take(pictures::MAX_BYTES)
@@ -1034,9 +1059,12 @@ fn picture(project: &Project, path: &Name, side: u32, limit: &Limit) -> Result<P
     let size = bytes.len() as u64;
     // (In a process apart, as every picture is: see `pictures::apart`.)
     let wanted = || !limit.over();
+    if !wanted() {
+        return Err(Why::TooSlow);
+    }
     let small = match side {
         0 => None,
-        side => pictures::apart::preview(&bytes, side, &wanted).map_err(|why| words(&why))?,
+        side => pictures::apart::preview(&bytes, side, &wanted).map_err(|why| not_shown(&why))?,
     };
     // (How large it was before it was made small, for that to be said.)
     let across = match &small {

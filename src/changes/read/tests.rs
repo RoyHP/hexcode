@@ -75,7 +75,6 @@ fn what_has_changed_is_listed_with_its_lines() {
         (brief.files, brief.plus, brief.minus, brief.partly),
         (4, 4, 2, false)
     );
-    assert!(brief.cost > 0, "it is said what they cost");
     let status = repo.status();
     assert_eq!(status.head.branch.as_deref(), Some("main"));
     assert_eq!((status.head.upstream, status.last.is_none()), (false, true));
@@ -321,6 +320,11 @@ fn a_conflict_is_said_for_what_it_is_and_the_file_is_there_to_be_seen() {
     }
     let gone = repo.diff("gone-from-both", Side::Conflict);
     assert!(gone.gone && gone.file.is_none());
+    // Nor is there where a folder was put in its place.
+    std::fs::remove_file(repo.at.join("gone-here")).unwrap();
+    repo.write("gone-here/now", "x\n");
+    let folder = repo.diff("gone-here", Side::Conflict);
+    assert!(folder.folder && !folder.gone && folder.file.is_none());
     // One that git has something to say of is a diff.
     let both = repo.diff("new", Side::Conflict);
     assert!(both.file.is_none() && both.text.contains("\n+theirs\n"));
@@ -410,6 +414,168 @@ fn a_repositorys_settings_have_their_say_all_the_same() {
     assert_eq!(repo.listed(), ["new U new.txt"]);
     let head = repo.status().head;
     assert_eq!((head.upstream, head.ahead), (true, 1));
+}
+
+#[test]
+fn what_is_not_checked_out_and_how_names_are_told_apart_are_settings_too() {
+    // Of a part that is not checked out, a file that is there all the same
+    // is looked at: by git, and only if the settings say that there are such
+    // parts.
+    let repo = repository!(Repository::new("sparse"));
+    repo.write("docs/c.txt", "c\n");
+    repo.commit("more");
+    repo.run(&["sparse-checkout", "set", "--cone", "docs"]);
+    assert!(!repo.at.join("src/b.txt").exists() && repo.listed().is_empty());
+    repo.write("src/b.txt", "changed\n");
+    assert_eq!(repo.listed(), ["unstaged M src/b.txt"]);
+    // On a disk that finds a name in any letters, one written otherwise than
+    // git has it is that file, and not another.
+    let repo = repository!(Repository::new("letters"));
+    repo.run(&["config", "core.ignoreCase", "true"]);
+    if repo.at.join("A.TXT").exists() {
+        std::fs::rename(repo.at.join("a.txt"), repo.at.join("A.txt")).unwrap();
+        assert!(repo.listed().is_empty(), "{:?}", repo.listed());
+    }
+    // And what is kept for all worktrees: refs that were packed, and where the
+    // past ends in a clone that has not all of it, which is come to in seeing
+    // how far a branch is ahead.
+    repo.run(&["pack-refs", "--all", "--prune"]);
+    let head = repo.run(&["rev-parse", "--short=7", "HEAD"]);
+    assert_eq!(repo.status().head.at, head);
+    repo.commit("another");
+    let (from, to) = (repo.at.to_str().unwrap(), repo.scratch.0.join("short"));
+    let from = format!("file://{from}");
+    let args = ["clone", "-q", "--depth", "1", &from, to.to_str().unwrap()];
+    repo.run_in(&repo.scratch.0, &args);
+    let mine = ["commit", "-q", "--allow-empty", "-m", "mine"];
+    repo.run_in(&to, &mine);
+    let Answer::Status(status) = repo.ask_in(&to, What::Status) else {
+        panic!("{:?}", repo.ask_in(&to, What::Status))
+    };
+    assert!(status.files.is_empty() && status.last.unwrap().1 == "mine");
+    assert_eq!((status.head.upstream, status.head.ahead), (true, 1));
+}
+
+/// The files there are of a repository's own, with what is in them.
+fn kept_by(own: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut all = std::collections::BTreeMap::new();
+    let mut waiting = vec![own.to_owned()];
+    while let Some(dir) = waiting.pop() {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            match entry.path() {
+                path if path.is_dir() => waiting.push(path),
+                path => drop(all.insert(path.clone(), std::fs::read(path).unwrap())),
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn what_git_works_out_of_a_sparse_index_is_not_put_in_the_repository() {
+    let repo = repository!(Repository::new("sparse-index"));
+    for name in ["docs/c.txt", "lib/a/d.txt", "lib/e.txt"] {
+        repo.write(name, format!("{name}\n"));
+    }
+    repo.commit("more");
+    let made = repo.plainly(
+        &repo.at,
+        &["sparse-checkout", "set", "--cone", "--sparse-index", "docs"],
+    );
+    if !made.status.success() {
+        eprintln!("this git has no sparse index");
+        return;
+    }
+    // Staged, and so in trees that the repository has not got.
+    repo.write("docs/c.txt", "staged\n");
+    repo.run(&["add", "docs/c.txt"]);
+    repo.write("lib/e.txt", "there all the same\n");
+    let own = repo.at.join(".git");
+    let before = kept_by(&own);
+    // (By git as anybody runs it, there would be: else this shows nothing.)
+    let mut git = repo.git();
+    git.unpinned = true;
+    repo.ask_with(git, &repo.at, What::Names);
+    let more: Vec<PathBuf> = (kept_by(&own).into_keys())
+        .filter(|path| !before.contains_key(path))
+        .collect();
+    if more.is_empty() {
+        eprintln!("this git writes nothing for a sparse index");
+    }
+    more.iter()
+        .for_each(|path| std::fs::remove_file(path).unwrap());
+    let answers = repo.ask_everything();
+    assert!(kept_by(&own) == before, "something was written");
+    // And all of it is answered.
+    assert!(!answers.iter().any(|answer| matches!(
+        answer,
+        Answer::Not(why) if *why != Why::NotPicture
+    )));
+    assert_eq!(
+        repo.listed(),
+        ["staged M docs/c.txt", "unstaged M lib/e.txt"]
+    );
+}
+
+#[test]
+fn objects_that_a_repository_has_from_others_are_found() {
+    let repo = repository!(Repository::new("others"));
+    // One that has them from another, by a path from its own; and one that
+    // has them from that.
+    let at = |name: &str| repo.scratch.0.join(name);
+    for (from, to) in [("project", "second"), ("second", "third")] {
+        let args = ["clone", "-q", "-s", from, to];
+        repo.run_in(&repo.scratch.0, &args);
+    }
+    std::fs::write(
+        at("second/.git/objects/info/alternates"),
+        "../../../project/.git/objects\n",
+    )
+    .unwrap();
+    for name in ["second", "third"] {
+        std::fs::write(at(name).join("a.txt"), "one\nother\n").unwrap();
+        let diff = What::Diff {
+            path: Name::new("a.txt"),
+            was: None,
+            side: Side::Unstaged,
+            anyway: false,
+        };
+        let Answer::Diff(diff) = repo.ask_in(&at(name), diff) else {
+            panic!("{name}")
+        };
+        assert!(diff.text.contains("\n-two\n"), "{name}: {}", diff.text);
+    }
+}
+
+#[test]
+fn a_project_is_found_whatever_its_folder_is_called() {
+    let repo = repository!(Repository::new("called"));
+    for name in [
+        " lead",
+        "trail ",
+        "two\nlines",
+        "a\tb",
+        "it's \"$(x)\"; `y`",
+    ] {
+        let at = repo.scratch.dir(&format!("in/{name}"));
+        repo.run_in(&at, &["init", "-q"]);
+        std::fs::write(at.join("new.txt"), "x\n").unwrap();
+        let Answer::Status(status) = repo.ask_in(&at, What::Status) else {
+            panic!("{name:?}: {:?}", repo.ask_in(&at, What::Status))
+        };
+        assert!(status.top.ends_with(name), "{:?}", status.top);
+        assert_eq!(status.files.len(), 1, "{name:?}");
+        // As it goes to another Mac's agent.
+        let ask = Ask {
+            dir: status.top,
+            what: What::Folders(vec![Name::default()]),
+        };
+        let said = agent(Some(&protocol::to_hex(ask.to_json().as_bytes())));
+        assert!(
+            matches!(Answer::from_json(said.as_bytes()), Some(Answer::Folders(_))),
+            "{name:?}: {said}"
+        );
+    }
 }
 
 #[test]
@@ -849,6 +1015,52 @@ fn lines_that_end_as_windows_has_them_are_not_all_changed() {
 }
 
 #[test]
+fn what_the_figures_cost_is_said_and_is_no_less_than_the_processors_time() {
+    let repo = repository!(Repository::new("cost"));
+    repo.write("a.txt", "one\n");
+    let (git, limit) = (repo.git(), crate::changes::testing::limit());
+    let ask = Ask {
+        dir: repo.at.to_str().unwrap().to_owned(),
+        what: What::Brief,
+    };
+    let began = Instant::now();
+    let Answer::Brief(brief) = answer_with(|_| Ok(git.clone()), &ask, &limit) else {
+        panic!()
+    };
+    // (Some of git's runs are over before what is counted here begins.)
+    let took = began.elapsed().max(limit.processor()).as_millis() as u32;
+    assert!(
+        brief.cost > 1 && brief.cost <= took,
+        "{} of {took}",
+        brief.cost
+    );
+    assert!(u128::from(brief.cost) * 20 > limit.processor().as_millis());
+}
+
+#[test]
+fn a_new_file_too_long_to_be_counted_is_looked_at_and_its_lines_are_what_is_missing() {
+    let repo = repository!(Repository::new("long-new"));
+    let brief = || {
+        let Answer::Brief(brief) = repo.ask(What::Brief) else {
+            panic!()
+        };
+        (brief.files, brief.plus, brief.partly, brief.more)
+    };
+    // Not text: there are no lines in it that were not counted.
+    let mut blob = vec![b'x'; NEW_EACH as usize + 1];
+    blob[100] = 0;
+    repo.write("blob", &blob);
+    assert_eq!(brief(), (1, 0, false, false));
+    assert_eq!(count(&repo.counts(), Side::New, "blob"), Some((0, 0, true)));
+    // Text: there are, and the file itself is counted.
+    blob[100] = b'\n';
+    repo.write("text", &blob);
+    repo.write("short", "a\nb\n");
+    assert_eq!(brief(), (3, 2, true, false));
+    assert!(count(&repo.counts(), Side::New, "text").is_none());
+}
+
+#[test]
 fn very_many_new_files_are_counted_and_listed_up_to_a_limit() {
     let repo = repository!(Repository::new("very-many"));
     for n in 0..NEW_MOST + 20 {
@@ -859,7 +1071,11 @@ fn very_many_new_files_are_counted_and_listed_up_to_a_limit() {
     let Answer::Brief(brief) = repo.ask(What::Brief) else {
         panic!()
     };
-    assert_eq!((brief.files, brief.partly), (NEW_MOST as u64 + 20, true));
+    // Every file is counted, and not every line.
+    assert_eq!(
+        (brief.files, brief.partly, brief.more),
+        (NEW_MOST as u64 + 20, true, false)
+    );
 }
 
 #[test]
@@ -914,6 +1130,18 @@ fn a_picture_is_sent_as_it_is_or_made_small() {
     assert!(pictures::begins_as_picture(&small.bytes));
     assert_eq!(ask("not.png", 0), Answer::Not(Why::NotPicture));
     assert!(matches!(ask("gone.png", 0), Answer::Not(Why::Missing)));
+    // Out of time: that is said, and nothing of a session.
+    let (project, over) = (
+        Project::at(&repo.at).unwrap(),
+        Limit::new(Duration::ZERO, Arc::default()),
+    );
+    let late = super::picture(&project, &Name::new("card.png"), 100, &over);
+    assert_eq!(late, Err(Why::TooSlow));
+    assert_eq!(not_shown(&pictures::Refusal::Lost), Why::TooSlow);
+    assert!(matches!(
+        not_shown(&pictures::Refusal::Broken),
+        Why::Failed(_)
+    ));
 }
 
 #[test]

@@ -22,16 +22,16 @@ const KEPT_MOST: u64 = ANSWER_MOST as u64 + 64 * 1024;
 pub fn ask(ssh: &Path, host: &str, ask: &Ask, stop: &AtomicBool) -> Result<Answer, Trouble> {
     let question = format!("changes {}", protocol::to_hex(ask.to_json().as_bytes()));
     let said = super::agent_output_while(ssh, host, &question, KEPT_MOST, Some(stop));
-    match said {
-        Ok(said) if said.len() as u64 >= KEPT_MOST => Err(Trouble::Lost(format!(
-            "{host} said more than an answer can be"
-        ))),
-        said => read(said.map_err(|e| format!("{e:#}")), host),
-    }
+    read(said.map_err(|e| format!("{e:#}")), KEPT_MOST, host)
 }
 
-fn read(said: Result<Vec<u8>, String>, host: &str) -> Result<Answer, Trouble> {
+/// `most` is as much as is kept: what is as long as that was cut off there,
+/// and is no answer.
+fn read(said: Result<Vec<u8>, String>, most: u64, host: &str) -> Result<Answer, Trouble> {
     match said {
+        Ok(said) if said.len() as u64 >= most => Err(Trouble::Lost(format!(
+            "{host} said more than an answer can be"
+        ))),
         Ok(said) => match Answer::from_json(super::last_line(&said)) {
             // (Asked in an edition of all this that it does not know.)
             Some(Answer::Not(Why::Unknown)) => Err(Trouble::OldAgent),
@@ -58,6 +58,26 @@ mod tests {
         sync::atomic::Ordering,
         time::{Duration, Instant},
     };
+
+    fn read(said: Result<Vec<u8>, String>, host: &str) -> Result<Answer, Trouble> {
+        super::read(said, KEPT_MOST, host)
+    }
+
+    #[test]
+    fn an_answer_that_was_cut_off_is_none_and_said_to_be_too_long() {
+        // (A greeting that had all the room, and an answer after it: what was
+        // kept may well end in what reads as one.)
+        let answer = Answer::Brief(Brief::default()).to_json();
+        let said = format!("{}\n{answer}", "welcome ".repeat(100));
+        let most = said.len() as u64;
+        let long = Trouble::Lost("mini said more than an answer can be".to_owned());
+        assert_eq!(
+            super::read(Ok(said.clone().into_bytes()), most, "mini"),
+            Err(long)
+        );
+        assert!(super::read(Ok(said.into_bytes()), most + 1, "mini").is_ok());
+        assert!(KEPT_MOST > ANSWER_MOST as u64);
+    }
 
     #[test]
     fn an_answer_is_told_from_an_older_agent_and_from_no_connection() {
