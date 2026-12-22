@@ -78,10 +78,14 @@ impl Repository {
         let git = git()?;
         let scratch = Scratch::new(name);
         let (at, home) = (scratch.dir("project"), scratch.dir("home"));
+        // (After a commit git looks whether to tidy up, and goes on with that
+        // behind the back of whoever made the commit, with a lock among the
+        // objects: here nothing is to change that a test does not change.)
         std::fs::write(
             home.join(".gitconfig"),
             "[user]\n name = A\n email = a@example.com\n[init]\n defaultBranch = main\n\
-             [commit]\n gpgSign = false\n[protocol \"file\"]\n allow = always\n",
+             [commit]\n gpgSign = false\n[protocol \"file\"]\n allow = always\n\
+             [maintenance]\n auto = false\n[gc]\n auto = 0\n",
         )
         .unwrap();
         let mut git = git;

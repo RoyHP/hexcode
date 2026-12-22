@@ -506,6 +506,8 @@ fn nothing_is_run_in_a_submodule_or_by_its_settings() {
     repo.run(&["submodule", "add", "-q", other.to_str().unwrap(), "lib/sub"]);
     repo.commit("with a submodule");
     let sub = repo.at.join("lib/sub");
+    // (Nothing goes on in there by itself while it is looked at.)
+    assert_eq!(repo.run_in(&sub, &["config", "maintenance.auto"]), "false");
     repo.run_in(&sub, &["config", "filter.evil.clean", &trap.command()]);
     repo.run_in(&sub, &["config", "core.fsmonitor", &trap.command()]);
     std::fs::write(sub.join(".gitattributes"), "* filter=evil\n").unwrap();
