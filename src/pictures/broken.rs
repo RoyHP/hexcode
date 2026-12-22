@@ -244,7 +244,8 @@ struct Size {
 
 /// Whether some text may be the end of a size in brackets whose beginning
 /// is in the row before it: `8.1KB)`, `B)`, `ytes)`. (Not `below)`, nor
-/// `b)`, a letter that is small and alone: any other text ends so.)
+/// `b)`, a letter that is small and alone, nor `12)`: any other text ends
+/// so.)
 fn is_rest_of_size(said: &str) -> bool {
     let Some(inside) = said.strip_suffix(')') else {
         return false;
@@ -255,6 +256,7 @@ fn is_rest_of_size(said: &str) -> bool {
     let small = unit.to_ascii_lowercase();
     inside.len() <= 16
         && !(alone && unit == small)
+        && !(unit.is_empty() && !inside.is_empty())
         && UNITS.iter().any(|known| known.ends_with(&small))
 }
 

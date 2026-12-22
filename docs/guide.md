@@ -709,7 +709,8 @@ of them.
 project and sends what you look at, and nothing else. A session's tag asks it
 for figures and the branch's name only. If the Mac cannot be reached, what was
 read last stays, and the panel says from when it is. If the panel says that
-**the helper is older**, update it in the machines view (Cmd+M).
+**the helper is older**, which is not expected (HexCode brings its own along
+as it connects), update it in the machines view (Cmd+M).
 
 ## The terminal
 

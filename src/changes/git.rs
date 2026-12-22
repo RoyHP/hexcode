@@ -169,7 +169,9 @@ const SAID_MOST: usize = 16 * 1024;
 /// shortest of lines it takes 2 GB: those are not compared.)
 pub const MEMORY_MOST: u64 = 1 << 30;
 /// How often a command that is waited for is looked at for that.
-const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// (Oftener where that itself is tested: git may be done with what is made
+/// for it there before it is looked at for the first time.)
+const LOOK_EVERY: Duration = Duration::from_millis(if cfg!(test) { 2 } else { 20 });
 /// How far behind others a command nobody waits for stands in the line for
 /// the processor (as `nice` has it).
 const BEHIND: libc::c_int = 10;
@@ -879,7 +881,7 @@ fn wait_for(
     let most = if stdout.is_none() && stderr.is_none() {
         1
     } else {
-        20
+        LOOK_EVERY.as_millis()
     };
     let left = limit
         .until

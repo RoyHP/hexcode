@@ -138,8 +138,8 @@ const KEYS: &[(&str, Key, &str)] = &[
 /// dictation's key is asked first): dictation cannot have Cmd with any
 /// of them. (H is the system's, to hide the app.)
 const TAKEN: &[&str] = &[
-    "q", "v", "c", "n", "p", "m", "r", "i", "f", "g", "e", "d", "o", "t", "w", "j", "h", "1", "2",
-    "3", "4", "5", "6", "7", "8", "9",
+    "b", "q", "v", "c", "n", "p", "m", "r", "i", "f", "g", "e", "d", "o", "t", "w", "j", "h", "1",
+    "2", "3", "4", "5", "6", "7", "8", "9",
 ];
 
 /// The keys macOS takes for itself with Cmd, whatever else is held:

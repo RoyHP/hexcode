@@ -3962,7 +3962,7 @@ mod tests {
         let (_works, mut session) = Works::on("bracket", &["shots/make.rs", "shots/a.png"]);
         // (What is at the very top may be the rest of a broken line; but no
         // size ends in "below)".)
-        for end in ["(see below)", "(12 files)", "(a, b)", "below)"] {
+        for end in ["(see below)", "(12 files)", "(line 12)", "(a, b)", "below)"] {
             session.shows(&format!("shots/make.rs shows it {end}\nshots/a.png"));
             for (y, file) in [(0, "/shots/make.rs"), (1, "/shots/a.png")] {
                 session.point(4, y);

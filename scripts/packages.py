@@ -8,7 +8,7 @@ brings with it, whose texts are kept in packaging/notices/: they are fetched
 as it is built, and are in no Rust package.
 
 A package that may be had under one of several licences is had under MIT
-where that is among them. A package that comes without the text of its
+where that is among them, else under Apache-2.0. A package that comes without the text of its
 licence is listed with its authors.
 
     scripts/packages.py          write the file
@@ -37,6 +37,7 @@ CORE = [
 ]
 IS_LICENCE = re.compile(r"^(licen[sc]e|copying|notice|unlicense|copyright)", re.I)
 MIT = "permission is hereby granted, free of charge"
+APACHE = "apache license version 2.0"
 
 
 def cargo(*args):
@@ -80,9 +81,15 @@ def texts_in(folder):
 
 def chosen(licence, found):
     """Of a package's texts those that go with it."""
-    choice = " AND " not in licence and ("MIT" in re.split(r"[ /()]+", licence))
-    mit = {name: text for name, text in found.items() if MIT in " ".join(text.lower().split())}
-    return mit if choice and mit else found
+    if " AND " in licence:
+        return found
+    for name, words in (("MIT", MIT), ("Apache-2.0", APACHE)):
+        if name in re.split(r"[ /()]+", licence):
+            its = {file: text for file, text in found.items()
+                   if words in " ".join(text.lower().split())}
+            if its:
+                return its
+    return found
 
 
 def made():
@@ -97,7 +104,9 @@ def made():
         "# What HexCode is built from",
         "",
         "Made by `scripts/packages.py`; not to be edited by hand. The terminal",
-        "themes are in `THIRD-PARTY-NOTICES.md`.",
+        "themes are in `THIRD-PARTY-NOTICES.md`. A package that may be had under",
+        "one of several licences is had under MIT where that is among them, and",
+        "else under Apache-2.0.",
         "",
         "## The terminal core",
         "",
