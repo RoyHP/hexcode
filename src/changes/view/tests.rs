@@ -415,6 +415,29 @@ fn folds_open_and_one_goes_from_change_to_change() {
     view.key(&press(Key::Enter, Mods::SUPER));
     view.frame(Instant::now());
     assert_eq!(rows(&mut view), folded);
+    // A key or the wheel just after a fold is turned, with nothing drawn in
+    // between, goes on from where one was.
+    view.key(&press(Key::Enter, Mods::SUPER));
+    view.frame(Instant::now());
+    view.key(&press(Key::ArrowDown, Mods::ALT));
+    let at = view.top;
+    assert!(at > 0);
+    click(&mut view, "line 14");
+    view.key(&press(Key::Enter, Mods::SUPER));
+    view.key(&press(Key::Enter, Mods::SUPER));
+    view.scroll(2);
+    assert_eq!(view.top, at + 2);
+    view.key(&press(Key::Enter, Mods::SUPER));
+    view.key(&press(Key::Enter, Mods::SUPER));
+    key(&mut view, Key::End);
+    assert_eq!(view.top, 62 - view.page_rows());
+    // (And just after it was read again.)
+    view.reread();
+    answer(&mut view, &status());
+    view.scroll(-3);
+    assert_eq!(view.top, 59 - view.page_rows());
+    view.key(&press(Key::Enter, Mods::SUPER));
+    view.frame(Instant::now());
     // Never past the end, nor before the start.
     key(&mut view, Key::End);
     let end = view.top;
@@ -552,15 +575,43 @@ fn what_is_typed_narrows_either_list() {
             && said.contains("totals.fixtures.ts")
             && !said.contains("Staged 2")
     );
-    // Return takes the first that is left, and then opens it.
-    assert_eq!(key(&mut view, Key::Enter), Action::None);
+    // The page is of the first that is left, and Return opens it.
     assert_eq!(chosen(&view), "src/cart/totals.ts");
     answer(&mut view, &status());
-    assert!(matches!(key(&mut view, Key::Enter), Action::Open(..)));
-    view.text(" nothing like it");
-    assert!(all(&mut view).contains("nothing changed has that in its name"));
+    assert!(all(&mut view).contains("M  src/cart/totals.ts"));
+    assert!(matches!(
+        key(&mut view, Key::Enter),
+        Action::Open(path, _) if path == Name::new("src/cart/totals.ts")
+    ));
+    // Read again, with that file committed meanwhile: the next that is left,
+    // and not the first of all.
+    view.reread();
+    let mut without = status();
+    without.files.remove(2);
+    answer(&mut view, &without);
+    assert_eq!(chosen(&view), "src/cart/totals.fixtures.ts");
+    view.reread();
+    answer(&mut view, &status());
+    // One that is chosen and still there stays.
     view.key(&press(Key::Backspace, Mods::SUPER));
-    assert!(all(&mut view).contains("Staged 2"));
+    click(&mut view, "legacy-tax.ts");
+    view.text("cart");
+    assert_eq!(chosen(&view), "src/cart/legacy-tax.ts");
+    // Nothing is left: then there is no page, nor anything to open or copy.
+    view.text(" nothing like it");
+    let said = all(&mut view);
+    assert!(
+        said.contains("nothing changed has that in its name")
+            && said.contains("no file to show")
+            && !said.contains("legacy-tax"),
+        "{said}"
+    );
+    assert_eq!(key(&mut view, Key::Enter), Action::None);
+    assert_eq!(view.key(&press(Key::C, Mods::SUPER)), Action::None);
+    view.key(&press(Key::Backspace, Mods::SUPER));
+    answer(&mut view, &status());
+    let said = all(&mut view);
+    assert!(said.contains("Staged 2") && said.contains("D  src/cart/legacy-tax.ts"));
     // In all the files, every name is asked for, once.
     key(&mut view, Key::Tab);
     answer(&mut view, &status());
@@ -576,6 +627,7 @@ fn what_is_typed_narrows_either_list() {
     };
     let got = ready(&What::Names, Answer::Names(names)).unwrap();
     view.take(&What::Names, got, Instant::now());
+    assert_eq!(chosen(&view), "src/App.tsx");
     let said = all(&mut view);
     assert!(
         said.contains("App.tsx src") && said.contains("totals.ts src/cart"),
@@ -629,6 +681,181 @@ fn the_tree_opens_on_the_way_to_the_file_that_was_looked_at() {
     // Return on a folder opens and shuts it, and the page stays.
     assert_eq!(key(&mut view, Key::Enter), Action::None);
     assert!(all(&mut view).contains("▸ cart") && all(&mut view).contains("30 lines"));
+}
+
+#[test]
+fn a_file_far_down_is_in_sight_once_the_folders_it_is_in_have_come() {
+    let path = "lib/z/deep/target.ts";
+    let mut one = status();
+    one.files.push(change(Side::Unstaged, 'M', path));
+    let mut view = View::new(vec![tab("x", None, "", None)], 0);
+    view.fit(168, 40);
+    answer(&mut view, &one);
+    assert!(view.choose_path(path));
+    answer(&mut view, &one);
+    key(&mut view, Key::Tab);
+    let many = |n: usize, name: &str, node| Entry {
+        name: if n < 300 {
+            format!("f{n:03}").into_bytes()
+        } else {
+            name.as_bytes().to_vec()
+        },
+        node: if n < 300 { Node::File } else { node },
+        ignored: false,
+    };
+    let folder = |path: &Name| {
+        let inner = match &*path.text() {
+            "" => ("lib", Node::Folder),
+            "lib" => ("z", Node::Folder),
+            "lib/z" => ("deep", Node::Folder),
+            _ => ("target.ts", Node::File),
+        };
+        Level {
+            path: path.clone(),
+            entries: (0..=300).map(|n| many(n, inner.0, inner.1)).collect(),
+            ..Level::default()
+        }
+    };
+    all(&mut view);
+    for what in view.take_asks() {
+        if let What::Folders(paths) = &what {
+            let levels = paths.iter().map(folder).collect();
+            view.take(&what, Got::Folders(levels), Instant::now());
+        }
+    }
+    let said = all(&mut view);
+    assert!(view.list_top > 900 && said.contains("target.ts"), "{said}");
+    // From then on, the list is where it is put.
+    view.hover(Some((10, 12)));
+    view.scroll(-500);
+    let top = view.list_top;
+    view.take(
+        &What::Folders(vec![Name::default()]),
+        Got::Folders(vec![folder(&Name::default())]),
+        Instant::now(),
+    );
+    assert_eq!(view.list_top, top);
+}
+
+#[test]
+fn a_name_with_its_accents_apart_is_one_file_in_both_lists() {
+    let (git, disk) = ("Pr\u{fc}fung.txt", "Pru\u{308}fung.txt");
+    let one = Status {
+        files: vec![change(Side::Unstaged, 'M', git)],
+        ..status()
+    };
+    let mut view = View::new(vec![tab("x", None, "", None)], 0);
+    view.fit(168, 40);
+    answer(&mut view, &one);
+    key(&mut view, Key::Tab);
+    let level = Level {
+        entries: vec![Entry {
+            name: disk.as_bytes().to_vec(),
+            node: Node::File,
+            ignored: false,
+        }],
+        ..Level::default()
+    };
+    view.take(
+        &What::Folders(vec![Name::default()]),
+        Got::Folders(vec![level]),
+        Instant::now(),
+    );
+    assert_eq!(view.chosen_row(), Some(0));
+    let said = all(&mut view);
+    assert!(said.contains(git) && !said.contains(disk), "{said}");
+    // Chosen there, it is asked for by the name the disk has, and it is the
+    // change that git has by the other.
+    view.take_asks();
+    assert!(view.choose_path(disk));
+    let asked = view.take_asks();
+    assert!(
+        matches!(&asked[..], [What::File { path, marks: true, .. }] if *path == Name::new(disk)),
+        "{asked:?}"
+    );
+    key(&mut view, Key::Tab);
+    assert_eq!(
+        view.chosen,
+        Some(Of::Change((Side::Unstaged, Name::new(git))))
+    );
+}
+
+#[test]
+fn what_is_only_called_a_picture_is_looked_at_as_any_file_is() {
+    let mut view = storefront(168, 52);
+    click(&mut view, "gift-card.png");
+    let [what @ What::Picture { path, .. }] = &view.take_asks()[..] else {
+        panic!()
+    };
+    assert!(view.fail(what, Trouble::Why(Why::NotPicture), Instant::now()));
+    let asks = view.take_asks();
+    let as_text = What::File {
+        path: path.clone(),
+        marks: false,
+        anyway: false,
+    };
+    assert_eq!(asks[..], *std::slice::from_ref(&as_text));
+    let text = Answer::File(File {
+        text: "only words\n".into(),
+        size: 11,
+        ..File::default()
+    });
+    view.take(&as_text, ready(&as_text, text).unwrap(), Instant::now());
+    let said = all(&mut view);
+    assert!(
+        said.contains("only words") && said.contains("new file") && !said.contains("new picture"),
+        "{said}"
+    );
+    // Gone from and come back to, it is not asked for as a picture again.
+    key(&mut view, Key::ArrowUp);
+    answer(&mut view, &status());
+    view.kept.clear();
+    key(&mut view, Key::ArrowDown);
+    assert_eq!(view.take_asks(), [as_text]);
+}
+
+#[test]
+fn a_page_of_very_many_lines_is_drawn_as_fast_as_one_of_few() {
+    let view_of = |lines: usize| {
+        let mut view = View::new(vec![tab("x", None, "", None)], 0);
+        view.fit(176, 58);
+        let one = Status {
+            files: vec![change(Side::Unstaged, 'M', "a.ts")],
+            ..status()
+        };
+        view.take(&What::Status, Got::Status(one), Instant::now());
+        let mut text = format!("@@ -1,{lines} +1,{lines} @@\n");
+        for n in 0..lines / 2 {
+            text.push_str(&format!("-  const v{n} = 1;\n+  const w{n} = 1;\n"));
+        }
+        let what = view.wanted.as_ref().unwrap().what.clone();
+        let diff = Answer::Diff(Diff {
+            text,
+            ..Diff::default()
+        });
+        view.take(&what, ready(&what, diff).unwrap(), Instant::now());
+        view.frame(Instant::now());
+        view
+    };
+    // The quickest of a few: a machine that is busy makes the others longer.
+    let frame = |view: &mut View| {
+        let times = (0..12).map(|_| {
+            let began = Instant::now();
+            view.scroll_page(1);
+            view.frame(began);
+            began.elapsed()
+        });
+        times.min().unwrap()
+    };
+    let (mut few, mut many) = (view_of(200), view_of(200_000));
+    let (one, other) = (frame(&mut few), frame(&mut many));
+    eprintln!("a frame of 200 lines: {one:?}; of 200,000: {other:?}");
+    // (With every line gone through for each, it is a hundred times as
+    // long.)
+    assert!(
+        other < one * 8 + Duration::from_millis(2),
+        "{one:?} {other:?}"
+    );
 }
 
 #[test]
@@ -811,6 +1038,7 @@ fn what_is_wrong_is_said_plainly() {
         Why::Elsewhere,
         Why::Missing,
         Why::TooSlow,
+        Why::TooMuch,
         Why::Failed("bad \x1b object".into()),
         Why::Unknown,
     ] {
@@ -1112,6 +1340,81 @@ fn what_is_not_a_change_of_lines_is_said_in_words() {
         said.contains("A link") && said.contains("to /etc/hosts"),
         "{said}"
     );
+    // What was a file and is a link says so, and nothing of its mode.
+    let became = wire::Change {
+        letter: 'T',
+        modes: (0o100_644, porcelain::LINK),
+        ..file("hosts")
+    };
+    let said = say(became, Some(Answer::Diff(Diff::default())));
+    assert!(
+        said.contains("a file became a link") && !said.contains("mode "),
+        "{said}"
+    );
+    // One in conflict says which side did what, and is there to be seen
+    // where git has no more to say.
+    let clash = |clash, answer| {
+        let one = wire::Change {
+            clash: Some(clash),
+            ..change(Side::Conflict, '!', "conf.txt")
+        };
+        say(one, Some(Answer::Diff(answer)))
+    };
+    let there = Diff {
+        file: Some(File {
+            text: "kept\nlines\n".into(),
+            size: 11,
+            ..File::default()
+        }),
+        ..Diff::default()
+    };
+    let said = clash(wire::Clash::DeletedHere, there);
+    assert!(
+        said.contains("in conflict: deleted on this side, changed on the other")
+            && said.contains("kept")
+            && said.contains("2 lines")
+            && !said.contains("an empty file"),
+        "{said}"
+    );
+    let gone = Diff {
+        gone: true,
+        ..Diff::default()
+    };
+    let said = clash(wire::Clash::BothDeleted, gone);
+    assert!(
+        said.contains("both sides deleted it") && said.contains("there is no such file now"),
+        "{said}"
+    );
+    // One that git-lfs keeps has its sizes, and not its lines.
+    let kept = |modes, kept, sizes| {
+        let one = wire::Change {
+            lfs: true,
+            modes,
+            ..file("table.csv")
+        };
+        let diff = Diff {
+            lfs: Some(kept),
+            sizes,
+            ..Diff::default()
+        };
+        say(one, Some(Answer::Diff(diff)))
+    };
+    let (same, run) = ((0o100_644, 0o100_644), (0o100_644, 0o100_755));
+    let sizes = (Some(3), Some(60_000));
+    let said = kept(same, wire::Kept::Changed, sizes);
+    assert!(
+        said.contains("Kept with git-lfs") && said.contains("3 B → 58.6 KB"),
+        "{said}"
+    );
+    // (In the list, that it is one of its files, in the place of a count.)
+    assert_eq!(said.matches("git-lfs").count(), 2);
+    let said = kept(run, wire::Kept::Same, (Some(3), Some(3)));
+    assert!(
+        said.contains("nothing in it changed but its mode"),
+        "{said}"
+    );
+    let said = kept(same, wire::Kept::Unkept, sizes);
+    assert!(said.contains("committed without it"), "{said}");
     // What would not be seen in a name is.
     let odd = change(Side::New, 'U', "invoice\u{202e}gnp.exe");
     let said = say(odd, Some(Answer::File(File::default())));
@@ -1119,6 +1422,26 @@ fn what_is_not_a_change_of_lines_is_said_in_words() {
         said.contains("invoice‹202E›gnp.exe") && !said.contains('\u{202e}'),
         "{said}"
     );
+}
+
+#[test]
+fn the_line_of_keys_has_no_word_cut_off() {
+    let mut view = storefront(168, 52);
+    for cols in 14..200 {
+        view.fit(cols, 40);
+        let said = all(&mut view);
+        let line = said
+            .lines()
+            .rev()
+            .find(|line| line.contains("esc"))
+            .unwrap();
+        assert!(line.contains("esc close"), "{cols}: {line}");
+        // (With the time it was read beside it, or without.)
+        assert!(
+            line.ends_with("esc close") || line.ends_with("read just now"),
+            "{cols}: {line}"
+        );
+    }
 }
 
 #[test]

@@ -836,7 +836,7 @@ impl Drop for Running<'_> {
 }
 
 /// How much memory a process has, in bytes; nothing, if it is gone.
-fn memory_of(pid: u32) -> u64 {
+pub fn memory_of(pid: u32) -> u64 {
     // SAFETY: the numbers of a process of this user's are written where
     // there is room for all of them; nothing will do for each until then.
     unsafe {

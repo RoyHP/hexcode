@@ -6,6 +6,7 @@
 
 use std::{
     ffi::{OsStr, OsString},
+    io::Write,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -149,6 +150,21 @@ impl Repository {
         self.run_in(&self.at, args)
     }
 
+    /// The same, with something for it to read.
+    pub fn fed(&self, args: &[&str], input: &[u8]) {
+        let mut child = Command::new(self.git.program())
+            .args(args)
+            .current_dir(&self.at)
+            .env_clear()
+            .envs(settings(&self.home()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        assert!(child.wait().unwrap().success(), "git {args:?}");
+    }
+
     pub fn write(&self, path: impl AsRef<OsStr>, text: impl AsRef<[u8]>) {
         let at = self.at.join(Path::new(path.as_ref()));
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -177,7 +193,7 @@ impl Repository {
 
     /// Ask as the app does, of a folder.
     pub fn ask_in(&self, dir: &Path, what: What) -> Answer {
-        self.ask_with(self.git.clone(), dir, what)
+        self.ask_with(self.git(), dir, what)
     }
 
     pub fn ask_with(&self, git: Git, dir: &Path, what: What) -> Answer {
@@ -187,7 +203,7 @@ impl Repository {
         };
         // (By way of what is sent, as it goes to another Mac.)
         let ask = Ask::from_json(ask.to_json().as_bytes()).unwrap();
-        let answer = read::answer_with(|_| Ok(git.clone()), &ask, &limit());
+        let answer = read::answer_with(|_| Ok(git.anew()), &ask, &limit());
         Answer::from_json(answer.to_json().as_bytes()).unwrap()
     }
 
@@ -274,7 +290,7 @@ impl Repository {
     }
 
     pub fn git(&self) -> Git {
-        self.git.clone()
+        self.git.anew()
     }
 }
 

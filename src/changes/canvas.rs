@@ -2,9 +2,9 @@
 
 use std::ops::Range;
 
-use super::page::Glyph;
+use super::page::{Glyph, glyphs};
 use crate::session::{
-    Cell, CellText, Composing, Cursor, Frame, UnderlineStyle, cell_flags, char_cells, text_cells,
+    Cell, CellText, Composing, Cursor, Frame, UnderlineStyle, cell_flags, char_cells,
 };
 
 pub type Rgb = [u8; 3];
@@ -63,8 +63,15 @@ pub struct Canvas {
     px: Vec<Px>,
 }
 
+/// How many cells some text takes. (A letter and the accents that have no
+/// letter of their own with it are one glyph.)
 pub fn width(text: &str) -> u16 {
-    text_cells(text).min(usize::from(u16::MAX)) as u16
+    if text.is_ascii() {
+        return text.len().min(usize::from(u16::MAX)) as u16;
+    }
+    let glyphs = glyphs(text);
+    let cells = glyphs.iter().map(|(_, glyph)| usize::from(glyph.cells()));
+    cells.sum::<usize>().min(usize::from(u16::MAX)) as u16
 }
 
 /// The start of it, with an ellipsis if there is more.
@@ -74,12 +81,12 @@ pub fn cut(text: &str, room: u16) -> String {
     }
     let mut kept = String::new();
     let mut used = 1;
-    for c in text.chars() {
-        used += char_cells(c);
+    for (place, glyph) in glyphs(text) {
+        used += glyph.cells();
         if used > room {
             break;
         }
-        kept.push(c);
+        kept.push_str(&text[place]);
     }
     if room > 0 {
         kept.push('…');
@@ -94,12 +101,12 @@ pub fn cut_front(text: &str, room: u16) -> String {
     }
     let mut from = text.len();
     let mut used = 1;
-    for (at, c) in text.char_indices().rev() {
-        used += char_cells(c);
+    for (place, glyph) in glyphs(text).into_iter().rev() {
+        used += glyph.cells();
         if used > room {
             break;
         }
-        from = at;
+        from = place.start;
     }
     if room == 0 {
         return String::new();
@@ -146,6 +153,9 @@ impl Canvas {
 
     /// Text from `x`, kept short of `end`. Returns the column after it.
     pub fn put(&mut self, x: u16, y: u16, end: u16, text: &str, fg: Rgb, flags: u8) -> u16 {
+        if !text.is_ascii() {
+            return self.put_glyphs(x, y, end, text, fg, flags);
+        }
         let end = end.min(self.cols);
         let mut at = x;
         for c in text.chars() {
@@ -159,6 +169,36 @@ impl Canvas {
                 c => CellText::Char(c),
             };
             self.set((at, y), glyph, cells, fg, flags);
+            at += cells;
+        }
+        at
+    }
+
+    /// The same, of text in which a glyph may be several characters.
+    fn put_glyphs(&mut self, x: u16, y: u16, end: u16, text: &str, fg: Rgb, flags: u8) -> u16 {
+        let end = end.min(self.cols);
+        let mut at = x;
+        for (_, glyph) in glyphs(text) {
+            let cells = glyph.cells();
+            if at + cells > end {
+                break;
+            }
+            let text = match glyph {
+                Glyph::Char(' ') if flags & cell_flags::STRIKE == 0 => CellText::None,
+                Glyph::Char(c) => CellText::Char(c),
+                Glyph::Cluster(text) => CellText::Cluster(text.as_str().into()),
+                Glyph::Tab(_) => CellText::None,
+                // (What would hide was made to be seen before it came here:
+                // `shown`. This is what joins, with nothing before it.)
+                Glyph::Hidden(said) => {
+                    for c in said.chars() {
+                        self.set((at, y), CellText::Char(c), char_cells(c), fg, flags);
+                        at += char_cells(c);
+                    }
+                    continue;
+                }
+            };
+            self.set((at, y), text, cells, fg, flags);
             at += cells;
         }
         at
@@ -280,6 +320,24 @@ mod tests {
             (cut_front("ab", 1), cut_front("ab", 0)),
             ("…".into(), String::new())
         );
+    }
+
+    #[test]
+    fn a_letter_and_its_accents_are_in_one_cell() {
+        // One that there is no letter of its own for.
+        let name = "q\u{303}a.txt";
+        assert_eq!(width(name), 6);
+        assert_eq!(
+            (cut(name, 3), cut_front("aq\u{303}", 1)),
+            ("q\u{303}a…".into(), "…".into())
+        );
+        let mut c = Canvas::new(8, 1);
+        assert_eq!(c.put(1, 0, 8, name, FG, 0), 7);
+        assert_eq!(c.text(0), format!(" {name}"));
+        // And what joins, with nothing before it to join, takes the room it
+        // is said to.
+        let mut c = Canvas::new(20, 1);
+        assert_eq!(c.put(0, 0, 20, "\u{301}", FG, 0), width("\u{301}"));
     }
 
     #[test]

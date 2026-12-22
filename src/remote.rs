@@ -463,6 +463,19 @@ fn errand(
     limit: Duration,
     most: u64,
 ) -> Result<std::process::Output> {
+    errand_while(ssh, host, script, feed, limit, most, &|| true)
+}
+
+/// The same, given up as soon as it is no longer `wanted`.
+fn errand_while(
+    ssh: &Path,
+    host: &str,
+    script: &str,
+    feed: &[u8],
+    limit: Duration,
+    most: u64,
+    wanted: &dyn Fn() -> bool,
+) -> Result<std::process::Output> {
     let input = || match feed {
         [] => Stdio::null(),
         _ => Stdio::piped(),
@@ -470,7 +483,7 @@ fn errand(
     let until = Instant::now() + limit;
     let left = || until.saturating_duration_since(Instant::now());
     for _ in 0..3 {
-        let lease = match link::way(ssh, host, left()) {
+        let lease = match link::way(ssh, host, left(), wanted) {
             link::Way::Over(lease) => lease,
             link::Way::Own => break,
             link::Way::Down(why) => {
@@ -486,7 +499,7 @@ fn errand(
         let script = format!("echo {}; {script}", word.trim_end());
         let mut command = lease.command(ssh, host);
         command.arg(sh_c(&script));
-        let ran = output_over(command, input(), feed, left(), most, Some(&lease), &|| true);
+        let ran = output_over(command, input(), feed, left(), most, Some(&lease), wanted);
         let output = match ran? {
             Ran::Ended(output) => output,
             Ran::Silent => continue,
@@ -504,7 +517,7 @@ fn errand(
         }
     }
     let command = remote_sh(ssh, host, script);
-    match output_over(command, input(), feed, left(), most, None, &|| true)? {
+    match output_over(command, input(), feed, left(), most, None, wanted)? {
         Ran::Ended(output) => Ok(output),
         Ran::Silent => bail!("no answer from {host}"),
     }
@@ -1108,13 +1121,29 @@ fn agent_unusable(status: Option<i32>) -> bool {
 /// Run an agent command to completion, installing the agent first if the
 /// machine lacks it.
 fn agent_output(ssh: &Path, host: &str, arguments: &str) -> Result<Vec<u8>> {
+    agent_output_while(ssh, host, arguments, u64::MAX, None)
+}
+
+/// The same, with no more kept of what it prints than `most` bytes, and given
+/// up once `stop` says so.
+fn agent_output_while(
+    ssh: &Path,
+    host: &str,
+    arguments: &str,
+    most: u64,
+    stop: Option<&AtomicBool>,
+) -> Result<Vec<u8>> {
+    let wanted = || !stop.is_some_and(|stop| stop.load(Ordering::SeqCst));
     let agent = remote_agent()?;
     for attempt in 0..2 {
+        if !wanted() {
+            bail!("no longer wanted");
+        }
         let script = format!("exec {agent} {arguments}");
-        let output = errand(ssh, host, &script, &[], ANSWER_DEADLINE, u64::MAX)?;
+        let output = errand_while(ssh, host, &script, &[], ANSWER_DEADLINE, most, &wanted)?;
         match output.status.code() {
             Some(0) => return Ok(output.stdout),
-            status if agent_unusable(status) && attempt == 0 => install_agent(ssh, host, None)?,
+            status if agent_unusable(status) && attempt == 0 => install_agent(ssh, host, stop)?,
             code => bail!(
                 "{}",
                 explain(

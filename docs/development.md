@@ -832,7 +832,13 @@ hexcode-agent changes HEX
 
 where HEX is a line of JSON (`{"v":1,"dir":"~/work/x","what":"status"}`) in
 hexadecimal, and the answer is one line of JSON on standard output. It goes by
-the way every errand to another Mac does (`agent_output` in `src/remote.rs`).
+the way every errand to another Mac does (`errand` in `src/remote.rs`), over the
+link where there is one. The folder is said from the root or from `~`: any
+other is refused, for it would be looked for where the agent happens to be. Once
+nobody wants the answer the ssh it was to come by is ended, and with it the
+channel; the agent looks five times a second whether anybody is still there to
+be told, and gives up when nobody is. No more is kept of what comes than the
+longest answer there may be (64 MB).
 `v` is the edition of all this (`wire::VERSION`): an agent asked in one it
 does not know answers `{"v":1,"not":{"code":"unknown"}}`, and one from before
 there was the command says how it is used, by which the app knows it
@@ -840,10 +846,10 @@ there was the command says how it is used, by which the app knows it
 
 | `what` | The answer |
 | --- | --- |
-| `brief` | Where the repository stands, and how many files and lines have changed. No names of files: this is what the tag asks for by itself. |
+| `brief` | Where the repository stands, and how many files and lines have changed, with what it cost to work that out. No names of files: this is what the tag asks for by itself. |
 | `status` | The changed files, and where the repository stands. |
 | `counts` | The lines of each. Asked for after the list is shown. |
-| `diff` | One file's diff, as git writes it, with all of the file in it, so that what is folded is there to be opened. |
+| `diff` | One file's diff, as git writes it, with all of the file in it, so that what is folded is there to be opened. Of one in conflict that git has nothing more to say of (one side deleted it, or it has been settled as this side has it) the file as it is; of one that git-lfs keeps, its sizes. |
 | `file` | A file as it is, and which of its lines are not as last committed. |
 | `folders` | What is in some folders, one level each, and what of it is ignored. |
 | `names` | Every file's name, once something is typed over "All files". |
@@ -862,13 +868,40 @@ path is opened from the one before, and no link is followed on the way or at
 the end (`changes::inside`). So nothing outside the project is read, whatever
 is in it, and nothing but a plain file is opened.
 
+A name may be on the disk with its accents apart, as many of a Mac's programs
+write them, and git has it with them put together (`core.precomposeUnicode`).
+So names are compared and drawn composed (`Name::composed`), and a file is
+opened by the bytes the disk has: where a disk does not find it by the other
+form, its folder is looked through for the name that is the same.
+
 What takes time is done where the answer comes and not on the main thread:
 taking the diff apart, finding what changed within its lines (with a limit on
 the work that goes into it) and its colours. A frame lays out the rows in
-sight. There are two queues of questions for each Mac (`Lane`): the panel's,
-in which the page asked for last goes first and one that has been stepped past
-is stopped, and the tag's, one at a time. With the panel closed nothing of it
-is drawn, and no question of its is left running.
+sight. There is a queue of questions for each Mac for the panel (`Lane`), in
+which the page asked for last goes first and one that has been stepped past
+is stopped. With the panel closed nothing of it is drawn, and no question of
+its is left running.
+
+The figures of the tag have a queue of their own, one at a time over all
+projects (`Figures`; one on another Mac, whose work it is, does not hold up one
+here). Nobody asked for them, and a project may be large, so:
+
+- they are asked for when a session gets the focus, when its turn ends and
+  when the panel closes, and never while something is being typed, nor in the
+  1.2 seconds after. What is under way when typing begins is given up;
+- once a project's have come it is left alone for twenty times as long as they
+  took, by the clock or by the processor, whichever is more (`AT_REST`), and for
+  five seconds at the least;
+- git, and what is done here, stands behind everything else in the line for
+  the processor (`nice` 10, and the `utility` class);
+- one that took too much memory (below) is left alone for an hour.
+
+So however large a project is and however short the turns are, the tag has
+at most one part in twenty-one of the time. In a repository of 100,000 files a
+count is one second of the processor's: an hour of Claude at work there costs
+half a minute of it with a turn ending every two minutes, and never more than
+three. (Where 50,000 files have changed a count is 3 seconds, and the
+most is the same.)
 
 ## How git is run
 
@@ -896,6 +929,19 @@ sets something off. So git is run in one place, `changes::git`, like this:
   --show-scope`), and every filter that is mentioned anywhere but among the
   user's own settings or the system's is set to nothing for the commands
   that follow, and `required` to false, or git gives up on the file.
+- **The repository's settings are read once.** Each command would read them
+  again, and one written in between could name a filter that was not there to
+  be seen: with someone writing `.git/config` anew every 12 ms, one got in at
+  every third question. So the commands that compare are given a copy in their
+  place (`changes::settings`). `GIT_COMMON_DIR` points git at a folder made for
+  the one answer, the user's alone, with links to what the repository keeps
+  (`objects`, `refs` and so on) and a `config` of ours: those of the settings
+  just listed that have a say in the answer, by a list of what those are
+  (`matters`), and none that names a program or a file with more settings.
+  Whatever is written to the repository after that is not read as a setting.
+  Where the files are is told as well (`GIT_DIR`, `GIT_WORK_TREE`), once git has
+  found them for itself: it is then that it refuses a folder of somebody
+  else's. The folder is removed with the answer.
 - **That goes in the environment** (`GIT_CONFIG_COUNT` and what goes with it)
   and not as `-c name=value`, which ends the name at the first `=`: a filter
   called `a=b` could not be reached that way, and would be run. This is why
@@ -903,7 +949,11 @@ sets something off. So git is run in one place, `changes::git`, like this:
 - **git-lfs's filter is emptied too, although it is the user's own.** It
   writes what it is given into the repository, and it takes the names of more
   programs from the repository's settings (`lfs.extension`). A file it has is
-  compared by the length and the SHA-256 that the repository has in its place.
+  compared by the length and the SHA-256 that the repository has in its place
+  (`changes::read::lfs`), and shown as kept with git-lfs, by its sizes: its
+  lines are not in the repository to be compared. One that was committed
+  without it is changed, as git says too, once its time is not the one git
+  remembers.
 - **Diffs are asked of `git diff-files` and `git diff-index`**, with
   `--no-ext-diff` and `--no-textconv`. Not of `git diff`: that writes the index
   as it goes, and runs the hook for it, with `GIT_OPTIONAL_LOCKS=0` or without.
@@ -918,8 +968,18 @@ sets something off. So git is run in one place, `changes::git`, like this:
   a repository that says so. `safe.directory` is git's own refusal of a folder
   that belongs to someone else, and is passed on, never set.
 - **Each command has an end**: a limit on its time and on what it prints,
-  nothing to read and nobody to ask, and a process group of its own, which is
-  ended whole when the command ends, however it ends.
+  nothing to read and nobody to ask.
+- **And a limit on its memory**, with all that it starts: 1 GB, by what
+  `proc_pid_rusage` says of each process in its group every 20 ms (macOS holds
+  no process to one by itself). Git reads what says which files go through what
+  to its end, and `/dev/zero` has none; a commit of 3 MB can unpack to 3 GB. Once
+  it was ended for that, no other command is run for the same answer.
+- **Nothing of it outlives the app or the agent.** The commands of an answer
+  are run in one process group, led by a few lines of shell (`changes::group`)
+  that wait for the end of a pipe which only the app, or the agent, holds: when
+  that goes, however it does, the shell ends the group and removes the copy of
+  the settings. When a command ends and has left something running, or is given
+  up, the group is ended there and then, and the next has another.
 
 `src/changes/hostile.rs` has a repository for each of these, made to run a
 program that leaves a mark. Each is looked at by plain git first, to see that
@@ -930,8 +990,11 @@ A new command, or a new option of one, belongs in `ask_everything`.
 
 What is not done: git itself is trusted, and so are the user's own settings. A
 filter of the user's own runs as it does in a terminal, in the project's
-folder. And a program that git was made to start before this looked would not
-be ended by it.
+folder. A program that git was made to start before this looked would not
+be ended by it. And with a split index (`core.splitIndex`), git sets the time of
+`.git/sharedindex.*` to now whenever it reads it, whoever runs it, and has no
+setting for that: that time is the one thing of a repository that looking at it
+changes. (Git goes by it to clear away those that are no longer used.)
 
 The git that is run is looked for where package managers and Apple's tools put
 it (`git::places`), and never is `/usr/bin/git`: that is a stand-in which, where
@@ -946,8 +1009,9 @@ and would have to be right about everything above: which attributes make which
 file go through what. Git, held like this, is the smaller thing to trust.)
 
 What it costs, on an M-series Mac that was busy with other builds: in a
-project of 300 files, the tag's figures take some 80 ms, of which 35 are the
-processor's (five or six short runs of git), the list 60 and a diff 70. In a
+project of 300 files, the tag's figures take some 80 ms, of which 40 are the
+processor's (five or six short runs of git, and the shell that leads them), the
+list 60 and a diff 70. In a
 repository of 100,000 files with 2,000 changed, the figures take 1.0 to 1.4
 seconds, the list half a second (a plain `git status` there takes a third), the
 counts after it 1.3 to 1.6, and every name half. (`cargo test -- --ignored
@@ -1552,7 +1616,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`broken.rs`) and finding its file (`gaps.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
-| `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |
+| `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`, with the group of processes it is run in, `group.rs`, and the settings it is given, `settings.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`; `read/lfs.rs` for files kept with git-lfs), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |
 | `src/workspace/changes.rs`, `src/remote/changes.rs` | Which project each session is of, asking about it and when, the tag, and the panel in the window; asking on another Mac |
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
 | `src/workspace/spelling.rs` | One name for each project's folder, however it is written: what is known of the disks it is on, and the favorites found by it |

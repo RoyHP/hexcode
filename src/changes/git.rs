@@ -13,10 +13,15 @@
 //!   as a kind. So the settings are listed first, with where each comes
 //!   from, and every filter that is so much as mentioned anywhere but in the
 //!   user's own settings or the system's is emptied for the commands that
-//!   follow (see `filters`). The user's own are left as they are, but for
-//!   git-lfs's: that one writes what it is given into the repository, and
-//!   takes the names of more programs from the repository's settings.
-//!   What it would have said of a file is found out without it (`lfs`).
+//!   follow (see `settings::filters`). The user's own are left as they are,
+//!   but for git-lfs's: that one writes what it is given into the
+//!   repository, and takes the names of more programs from the repository's
+//!   settings. What it would have said of a file is found out without it
+//!   (`read::lfs`).
+//! - **Settings changed meanwhile**: once they are listed the repository's
+//!   are not read again. The commands that follow are given a copy of those
+//!   that matter in their place (`settings::Copy`), with nothing in it that
+//!   names a program.
 //! - **A monitor of the files** (`core.fsmonitor`), hooks (`core.hooksPath`),
 //!   a pager, programs to sign, ask and connect with: set, for each command,
 //!   to what does nothing (`SETTINGS`). (A hook may also be named in the
@@ -43,27 +48,37 @@
 //! Git refuses a repository in a folder that belongs to someone else
 //! (`safe.directory`). That is passed on to the user and never got round.
 //!
-//! Each command has a limit on its time and on what it prints, and nobody
-//! to ask anything. It is run in a process group of its own, which is ended
-//! whole.
+//! Each command has a limit on its time, on the memory it takes with all it
+//! starts, and on what it prints, and nobody to ask anything. The commands
+//! of an answer are run in a process group of their own, which is ended
+//! whole, and with this process if that ends first (see `group`).
 
 use std::{
     ffi::{OsStr, OsString},
     io::{self, Read, Write},
     os::{
         fd::AsRawFd,
-        unix::{ffi::OsStrExt, ffi::OsStringExt, process::CommandExt},
+        unix::{
+            ffi::OsStrExt,
+            ffi::OsStringExt,
+            process::{CommandExt, ExitStatusExt},
+        },
     },
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use super::{Name, wire::Why};
+use super::{
+    Name,
+    group::Group,
+    settings::{self, Setting},
+    wire::Why,
+};
 
 /// The oldest git that takes settings from its environment as they are
 /// given here.
@@ -148,12 +163,38 @@ const FILTERS_MOST: usize = 200;
 const CONFIG_MOST: usize = 4 * 1024 * 1024;
 /// The most of what a command says of itself that is kept.
 const SAID_MOST: usize = 16 * 1024;
+/// The most memory a command may take, with all that it starts. (The status
+/// of a repository of 100,000 files takes 23 MB, and to compare two files of
+/// 54 MB, a million lines each, 224. Of files that long with nothing but the
+/// shortest of lines it takes 2 GB: those are not compared.)
+pub const MEMORY_MOST: u64 = 1 << 30;
+/// How often a command that is waited for is looked at for that.
+const LOOK_EVERY: Duration = Duration::from_millis(20);
+/// How far behind others a command nobody waits for stands in the line for
+/// the processor (as `nice` has it).
+const BEHIND: libc::c_int = 10;
 
-/// How long something may take, and what stops it before that.
+/// How long something may take, and what stops it before that; and what it
+/// has taken.
 #[derive(Clone)]
 pub struct Limit {
     pub until: Instant,
     pub stop: Arc<AtomicBool>,
+    /// How much memory.
+    pub memory: u64,
+    /// Nobody waits for it: it lets everything else go first.
+    pub behind: bool,
+    used: Arc<Used>,
+}
+
+/// What the commands of an answer have come to.
+#[derive(Default)]
+struct Used {
+    /// Time of the processor, in microseconds.
+    processor: AtomicU64,
+    /// One was ended for the memory it took. Then no other is run: what had
+    /// it do that is there for the next as well.
+    swelled: AtomicBool,
 }
 
 impl Limit {
@@ -161,6 +202,9 @@ impl Limit {
         Self {
             until: Instant::now() + time,
             stop,
+            memory: MEMORY_MOST,
+            behind: false,
+            used: Arc::default(),
         }
     }
 
@@ -168,12 +212,22 @@ impl Limit {
     pub fn within(&self, time: Duration) -> Self {
         Self {
             until: self.until.min(Instant::now() + time),
-            stop: self.stop.clone(),
+            ..self.clone()
         }
     }
 
     pub fn over(&self) -> bool {
         self.stop.load(Ordering::SeqCst) || Instant::now() >= self.until
+    }
+
+    /// Whether a command was ended for the memory it took.
+    pub fn swelled(&self) -> bool {
+        self.used.swelled.load(Ordering::SeqCst)
+    }
+
+    /// How long the processor was at it, for the commands that were run.
+    pub fn processor(&self) -> Duration {
+        Duration::from_micros(self.used.processor.load(Ordering::SeqCst))
     }
 }
 
@@ -242,7 +296,16 @@ fn version(said: &str) -> Option<(u32, u32)> {
     Some((number()?, number()?))
 }
 
-/// A git that may be run.
+/// Where a repository is: the top of its files, where git keeps its own for
+/// those, and where it keeps what they share with the other worktrees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Whereabouts {
+    pub top: PathBuf,
+    pub own: PathBuf,
+    pub common: PathBuf,
+}
+
+/// A git that may be run, for one answer.
 #[derive(Clone, Debug)]
 pub struct Git {
     program: PathBuf,
@@ -250,12 +313,59 @@ pub struct Git {
     emptied: Vec<(OsString, &'static str)>,
     /// Which filters those are of.
     pub filters: Vec<Vec<u8>>,
+    /// The user has git-lfs keep files, or the repository does.
+    pub has_lfs: bool,
+    /// Git gives names composed, however the disk has them.
+    pub composes: bool,
     /// The names it is given are names, whatever is in them. (Not for `git
     /// check-ignore`, which will not be told so.)
     pub literal: bool,
+    /// The repository it is for, once its settings have been read, and the
+    /// copy of them that it goes by.
+    pinned: Option<Arc<(Whereabouts, settings::Copy)>>,
+    /// What it is run in.
+    room: Arc<Room>,
     /// For tests, which have git take a folder for somebody else's.
     #[cfg(test)]
     pub with: Vec<(&'static str, OsString)>,
+    /// And for those that have it read the repository's settings itself.
+    #[cfg(test)]
+    pub unpinned: bool,
+}
+
+/// What the commands of an answer are run in: a group (see `group`) that is
+/// begun with the first of them and left to the next, unless it had to be
+/// ended.
+#[derive(Debug)]
+struct Room {
+    group: Mutex<Option<Group>>,
+    /// Where the copy of the settings goes.
+    folder: PathBuf,
+}
+
+impl Room {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            group: Mutex::new(None),
+            folder: settings::Copy::place(),
+        })
+    }
+
+    /// The group there is, or another. It is given back (`leave`) if it is
+    /// fit to be used again.
+    fn enter(&self) -> io::Result<Group> {
+        let there = self.group.lock().ok().and_then(|mut group| group.take());
+        match there {
+            Some(group) => Ok(group),
+            None => Group::begin(&self.folder, &settings::NAMES),
+        }
+    }
+
+    fn leave(&self, group: Group) {
+        if let Ok(mut there) = self.group.lock() {
+            *there = Some(group);
+        }
+    }
 }
 
 /// The git that was found last: it is not looked for at every question.
@@ -291,9 +401,25 @@ impl Git {
             program,
             emptied: Vec::new(),
             filters: Vec::new(),
+            has_lfs: false,
+            composes: false,
             literal: true,
+            pinned: None,
+            room: Room::new(),
             #[cfg(test)]
             with: Vec::new(),
+            #[cfg(test)]
+            unpinned: false,
+        }
+    }
+
+    /// The same, for another answer: with nothing of this one's.
+    #[cfg(test)]
+    pub fn anew(&self) -> Self {
+        Self {
+            with: self.with.clone(),
+            unpinned: self.unpinned,
+            ..Self::at(self.program.clone())
         }
     }
 
@@ -310,8 +436,7 @@ impl Git {
             .arg("--no-pager")
             .args(args)
             .current_dir(dir)
-            .env_clear()
-            .process_group(0);
+            .env_clear();
         for keep in ["HOME", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME"] {
             if let Some(value) = std::env::var_os(keep) {
                 command.env(keep, value);
@@ -337,6 +462,13 @@ impl Git {
             count += 1;
         }
         command.env("GIT_CONFIG_COUNT", count.to_string());
+        if let Some(pinned) = &self.pinned {
+            let (at, copy) = &**pinned;
+            command
+                .env("GIT_DIR", &at.own)
+                .env("GIT_WORK_TREE", &at.top)
+                .env("GIT_COMMON_DIR", copy.folder());
+        }
         #[cfg(test)]
         command.envs(self.with.iter().map(|(name, value)| (*name, value)));
         command
@@ -352,29 +484,59 @@ impl Git {
         most: usize,
         limit: &Limit,
     ) -> Result<Ran, Why> {
-        run(self.command(dir, args), input, most, limit)
+        run(self.command(dir, args), input, most, limit, &self.room)
     }
 
-    /// Read what the repository `dir` is in has for settings, and have
-    /// every filter emptied that is not the user's own (see above). To be
-    /// done before any command that compares a file.
-    pub fn empty_filters(&mut self, dir: &Path, limit: &Limit) -> Result<(), Why> {
-        let args = [
-            "config",
-            "--list",
-            "--includes",
-            "--show-scope",
-            "--name-only",
-            "-z",
-        ];
-        let ran = self.run(dir, args, None, CONFIG_MOST, limit)?;
+    /// Where the repository is that a folder is in, as git finds it.
+    pub fn whereabouts(&self, dir: &Path, limit: &Limit) -> Result<Whereabouts, Why> {
+        const ASKED: [&str; 3] = ["--show-toplevel", "--absolute-git-dir", "--git-common-dir"];
+        let ask = |what: &[&str]| -> Result<Vec<u8>, Why> {
+            let args = ["rev-parse", "--path-format=absolute"];
+            let args = args.iter().chain(what);
+            let ran = self.run(dir, args, None, 32 * 1024, limit)?;
+            if ran.code != Some(0) && ran.said.contains("must be run in a work tree") {
+                return Err(Why::NotRepository(Vec::new()));
+            }
+            ran.whole()
+        };
+        let path = |said: &[u8]| {
+            std::fs::canonicalize(OsStr::from_bytes(said)).map_err(|_| Why::Elsewhere)
+        };
+        // A line for each; and where a path has a line's end in it, one
+        // question for each.
+        let all = ask(&ASKED)?;
+        let lines: Vec<&[u8]> = all.split(|b| *b == b'\n').collect();
+        if let [top, own, common, b""] = lines[..] {
+            return Ok(Whereabouts {
+                top: path(top)?,
+                own: path(own)?,
+                common: path(common)?,
+            });
+        }
+        let one = |what: &str| -> Result<PathBuf, Why> {
+            let said = ask(&[what])?;
+            path(said.strip_suffix(b"\n").unwrap_or(&said))
+        };
+        Ok(Whereabouts {
+            top: one(ASKED[0])?,
+            own: one(ASKED[1])?,
+            common: one(ASKED[2])?,
+        })
+    }
+
+    /// Read what a repository has for settings, have every filter emptied
+    /// that is not the user's own, and go by a copy of the rest from here on
+    /// (see above). To be done before any command that compares a file.
+    pub fn settle(&mut self, at: &Whereabouts, limit: &Limit) -> Result<(), Why> {
+        let args = ["config", "--list", "--includes", "--show-scope", "-z"];
+        let ran = self.run(&at.top, args, None, CONFIG_MOST, limit)?;
         if ran.cut {
             return Err(Why::Failed("its settings are too long to be read".into()));
         }
-        let listed = ran.whole()?;
-        let named = filters(&listed).ok_or_else(|| {
+        let settings: Vec<Setting> = settings::listed(&ran.whole()?).ok_or_else(|| {
             Why::Failed("git did not say where its settings come from".to_owned())
         })?;
+        let named = settings::filters(&settings);
         if named.len() > FILTERS_MOST {
             return Err(Why::Failed(format!(
                 "it names {} filters of its own",
@@ -383,47 +545,19 @@ impl Git {
         }
         self.emptied = named.iter().flat_map(|name| emptied(name)).collect();
         self.filters = named;
+        self.has_lfs = settings::has_lfs(&settings);
+        self.composes = settings::composes(&settings);
+        #[cfg(test)]
+        if self.unpinned {
+            return Ok(());
+        }
+        let copy = settings::Copy::make(&self.room.folder, &at.common, &settings);
+        let copy = copy.map_err(|e| {
+            Why::Failed(format!("there is no place for a copy of its settings: {e}"))
+        })?;
+        self.pinned = Some(Arc::new((at.clone(), copy)));
         Ok(())
     }
-}
-
-/// The filters to empty, given the list of settings as `git config --list
-/// --show-scope --name-only -z` prints it: whose settings each is among,
-/// and its name. None if it is not such a list.
-///
-/// Emptied is any filter with a setting that is not among the user's own or
-/// the system's; whatever has another word for where it comes from (a file
-/// that the repository's settings include has the repository's) is not the
-/// user's. And git-lfs's, whoever's it is.
-fn filters(listed: &[u8]) -> Option<Vec<Vec<u8>>> {
-    let mut named: Vec<Vec<u8>> = vec![b"lfs".to_vec()];
-    let mut parts = listed.split(|b| *b == 0);
-    loop {
-        let scope = parts.next()?;
-        if scope.is_empty() {
-            return parts.next().is_none().then_some(named);
-        }
-        let name = parts.next()?;
-        if matches!(scope, b"system" | b"global") {
-            continue;
-        }
-        if let Some(filter) = filter_of(name)
-            && !named.iter().any(|known| known == filter)
-        {
-            named.push(filter.to_vec());
-        }
-    }
-}
-
-/// The filter a setting is of: `lfs`, of `filter.lfs.clean`. The name may
-/// have dots in it, and anything else.
-fn filter_of(name: &[u8]) -> Option<&[u8]> {
-    let rest = name
-        .get(..7)
-        .filter(|start| start.eq_ignore_ascii_case(b"filter."))?;
-    let rest = &name[rest.len()..];
-    let end = rest.iter().rposition(|b| *b == b'.')?;
-    Some(&rest[..end])
 }
 
 /// The settings that empty a filter: no program for either way or for
@@ -515,33 +649,51 @@ impl Ran {
 /// A command under way, with all it has started. Let go before its end, it
 /// is ended with them.
 struct Going {
-    child: Child,
-    ended: bool,
+    pid: libc::pid_t,
+    /// What it is run in; none once it has ended.
+    group: Option<Group>,
+    limit: Limit,
 }
 
 impl Going {
     /// Whether the command has ended. It is left as it is, not yet done
-    /// away with: its number stays its own, and so does its group's.
+    /// away with: its number stays its own.
     fn over(&self) -> bool {
         // SAFETY: `info` is written by the call or left as it is.
         unsafe {
             let mut info = std::mem::zeroed::<libc::siginfo_t>();
             let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
-            let id = self.child.id() as libc::id_t;
+            let id = self.pid as libc::id_t;
             libc::waitid(libc::P_PID, id, &mut info, options) == 0 && info.si_pid != 0
         }
     }
 
-    /// End whatever is left of its group, and then see it off.
-    fn end(&mut self) -> Option<i32> {
-        if self.ended {
-            return None;
-        }
-        self.ended = true;
-        // SAFETY: the group is the command's own, begun with it, and the
-        // command has not been waited for: no other group has its number.
-        unsafe { libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL) };
-        self.child.wait().ok()?.code()
+    /// End whatever is left of it, and then see it off. The group it was run
+    /// in is given back if there was nothing to end.
+    fn end(&mut self) -> (Option<i32>, Option<Group>) {
+        let Some(group) = self.group.take() else {
+            return (None, None);
+        };
+        // (Asked before it is seen off: then nothing is left that could
+        // start another meanwhile.)
+        let clean = self.over() && !group.has_others(self.pid);
+        let group = clean.then_some(group);
+        // SAFETY: it is a child of this process's that has not been waited
+        // for, and both are written whole where the call says so.
+        let status = unsafe {
+            let (mut status, mut usage) = (0, std::mem::zeroed::<libc::rusage>());
+            let seen = loop {
+                let seen = libc::wait4(self.pid, &mut status, 0, &mut usage);
+                if seen >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break seen;
+                }
+            };
+            let micros = |t: libc::timeval| t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64;
+            let took = micros(usage.ru_utime) + micros(usage.ru_stime);
+            self.limit.used.processor.fetch_add(took, Ordering::SeqCst);
+            (seen == self.pid).then(|| ExitStatus::from_raw(status))
+        };
+        (status.and_then(|status| status.code()), group)
     }
 }
 
@@ -579,13 +731,25 @@ fn drain(pipe: &mut Option<impl Read>, into: &mut Vec<u8>, most: usize) {
     }
 }
 
-/// Run a command to its end, or to its limits. It is a program of a group
-/// of its own (see `Git::command`), and the group goes with it.
-fn run(mut command: Command, input: Option<&[u8]>, most: usize, limit: &Limit) -> Result<Ran, Why> {
+/// Run a command to its end, or to its limits, with others like it in a
+/// group that all it starts is in (see `Room`).
+fn run(
+    mut command: Command,
+    input: Option<&[u8]>,
+    most: usize,
+    limit: &Limit,
+    room: &Room,
+) -> Result<Ran, Why> {
+    if limit.swelled() {
+        return Err(Why::TooMuch);
+    }
     if limit.over() {
         return Err(Why::TooSlow);
     }
-    let child = command
+    let not_run = |e: io::Error| Why::Failed(format!("git could not be run: {e}"));
+    let group = room.enter().map_err(not_run)?;
+    let mut child = command
+        .process_group(group.id())
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -594,19 +758,26 @@ fn run(mut command: Command, input: Option<&[u8]>, most: usize, limit: &Limit) -
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| Why::Failed(format!("git could not be run: {e}")))?;
+        .map_err(not_run)?;
     let mut going = Going {
-        child,
-        ended: false,
+        pid: child.id() as libc::pid_t,
+        group: Some(group),
+        limit: limit.clone(),
     };
-    let mut stdin = going.child.stdin.take();
-    let mut stdout = going.child.stdout.take();
-    let mut stderr = going.child.stderr.take();
+    if limit.behind {
+        // SAFETY: takes numbers, and is of a process of this one's. (Of one
+        // that has ended already, it is refused.)
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, child.id(), BEHIND) };
+    }
+    let mut stdin = child.stdin.take();
+    let mut stdout = child.stdout.take();
+    let mut stderr = child.stderr.take();
     stdin.iter().for_each(not_waiting);
     stdout.iter().for_each(not_waiting);
     stderr.iter().for_each(not_waiting);
     let mut input = input.unwrap_or_default();
     let (mut out, mut said) = (Vec::new(), Vec::new());
+    let mut looked = Instant::now();
     loop {
         while let Some(to) = &mut stdin {
             match to.write(input) {
@@ -638,7 +809,8 @@ fn run(mut command: Command, input: Option<&[u8]>, most: usize, limit: &Limit) -
             });
         }
         if over {
-            let code = going.end();
+            let (code, group) = going.end();
+            group.into_iter().for_each(|group| room.leave(group));
             return Ok(Ran {
                 code,
                 out,
@@ -648,6 +820,15 @@ fn run(mut command: Command, input: Option<&[u8]>, most: usize, limit: &Limit) -
         }
         if limit.over() {
             return Err(Why::TooSlow);
+        }
+        if looked.elapsed() >= LOOK_EVERY {
+            looked = Instant::now();
+            let taken = going.group.as_ref().map_or(0, Group::memory);
+            if taken > limit.memory {
+                log::warn!("git was ended: it had taken {} MB of memory", taken >> 20);
+                limit.used.swelled.store(true, Ordering::SeqCst);
+                return Err(Why::TooMuch);
+            }
         }
         wait_for(&stdin, &stdout, &stderr, limit);
     }
@@ -707,7 +888,10 @@ pub fn arg(name: &Name) -> &OsStr {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::changes::testing::{Scratch, git, limit};
+    use crate::changes::{
+        group::tests::{alive, comes},
+        testing::{Scratch, git, limit},
+    };
 
     #[test]
     fn macoss_stand_in_for_git_is_never_what_is_found() {
@@ -756,56 +940,7 @@ mod tests {
     }
 
     #[test]
-    fn every_filter_is_emptied_that_is_not_the_users_own() {
-        let list = |lines: &[(&str, &str)]| {
-            let mut out = Vec::new();
-            for (scope, name) in lines {
-                out.extend_from_slice(format!("{scope}\0{name}\0").as_bytes());
-            }
-            out
-        };
-        let names = |lines: &[(&str, &str)]| -> Vec<String> {
-            let named = filters(&list(lines)).unwrap();
-            named
-                .into_iter()
-                .map(|n| String::from_utf8(n).unwrap())
-                .collect()
-        };
-        assert_eq!(names(&[]), ["lfs"]);
-        assert_eq!(
-            names(&[
-                ("global", "filter.mine.clean"),
-                ("system", "filter.its.clean")
-            ]),
-            ["lfs"]
-        );
-        // The repository's; one of its worktree's; one from who knows
-        // where; one the user has too, which the repository changes.
-        assert_eq!(
-            names(&[
-                ("global", "filter.mine.clean"),
-                ("local", "filter.evil.clean"),
-                ("local", "filter.evil.required"),
-                ("worktree", "filter.tree.process"),
-                ("unknown", "filter.odd.smudge"),
-                ("command", "filter.said.smudge"),
-                ("local", "filter.mine.smudge"),
-                ("local", "core.fsmonitor"),
-                ("local", "user.name"),
-            ]),
-            ["lfs", "evil", "tree", "odd", "said", "mine"]
-        );
-        // Whatever is in the name.
-        assert_eq!(
-            names(&[("local", "filter.a=b.c d.clean")]),
-            ["lfs", "a=b.c d"]
-        );
-        assert_eq!(names(&[("local", "filter..clean")]), ["lfs", ""]);
-        assert_eq!(names(&[("local", "filter.clean")]), ["lfs"]);
-        // Something that is not such a list is not read as one.
-        assert!(filters(b"local\0").is_none());
-        assert!(filters(b"filter.evil.clean").is_none());
-        // What empties one.
+    fn a_filter_is_emptied_whatever_it_is_called() {
         let set: Vec<(OsString, &str)> = emptied(b"a=b").collect();
         assert_eq!(set[0], ("filter.a=b.clean".into(), ""));
         assert_eq!(set[3], ("filter.a=b.required".into(), "false"));
@@ -847,88 +982,177 @@ mod tests {
 
     fn sh(script: &str) -> Command {
         let mut command = Command::new("/bin/sh");
-        command.args(["-c", script]).process_group(0);
+        command.args(["-c", script]);
         command
+    }
+
+    /// Run a script as git is run.
+    fn ran(script: &str, input: Option<&[u8]>, most: usize, limit: &Limit) -> Result<Ran, Why> {
+        run(sh(script), input, most, limit, &Room::new())
     }
 
     #[test]
     fn a_command_is_held_to_its_time_and_to_what_it_may_print() {
         let short = |ms| Limit::new(Duration::from_millis(ms), Arc::default());
-        let ran = run(
-            sh("echo one; echo two >&2; exit 3"),
-            None,
-            100,
-            &short(10_000),
-        )
-        .unwrap();
+        let all = ran("echo one; echo two >&2; exit 3", None, 100, &limit()).unwrap();
         assert_eq!(
-            (ran.code, &ran.out[..], &ran.said[..]),
+            (all.code, &all.out[..], &all.said[..]),
             (Some(3), &b"one\n"[..], "two\n")
         );
-        assert!(ran.whole().is_err());
+        assert!(all.whole().is_err());
         // What it is given to read is given it whole, whatever it does.
         let long = vec![b'x'; 300_000];
-        let ran = run(sh("cat"), Some(&long), 1_000_000, &short(10_000)).unwrap();
-        assert_eq!((ran.out.len(), ran.code), (300_000, Some(0)));
-        let ran = run(sh("exit 0"), Some(&long), 100, &short(10_000)).unwrap();
-        assert_eq!(ran.code, Some(0));
+        let all = ran("cat", Some(&long), 1_000_000, &limit()).unwrap();
+        assert_eq!((all.out.len(), all.code), (300_000, Some(0)));
+        let all = ran("exit 0", Some(&long), 100, &limit()).unwrap();
+        assert_eq!(all.code, Some(0));
         // More than it may print: ended there.
+        let all = ran("yes", None, 1000, &limit()).unwrap();
+        assert_eq!((all.out.len(), all.cut), (1000, true));
+        // Longer than it may take. (Were it not ended, it would be waited
+        // for here for ten minutes.)
         let began = Instant::now();
-        let ran = run(sh("yes"), None, 1000, &short(10_000)).unwrap();
-        assert_eq!((ran.out.len(), ran.cut), (1000, true));
-        assert!(began.elapsed() < Duration::from_secs(25));
-        // Longer than it may take.
-        assert_eq!(
-            run(sh("sleep 60"), None, 100, &short(150)).unwrap_err(),
-            Why::TooSlow
-        );
+        let slow = ran("sleep 600", None, 100, &short(150));
+        assert_eq!(slow.unwrap_err(), Why::TooSlow);
         // Told to stop, from the start or on the way.
-        let limit = short(60_000);
+        let limit = short(600_000);
         let stop = limit.stop.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(100));
             stop.store(true, Ordering::SeqCst);
         });
-        let began = Instant::now();
-        assert!(run(sh("sleep 60"), None, 100, &limit).is_err());
-        assert!(began.elapsed() < Duration::from_secs(25));
+        assert!(ran("sleep 600", None, 100, &limit).is_err());
+        assert!(ran("echo no", None, 100, &limit).is_err());
+        assert!(began.elapsed() < Duration::from_secs(300));
+    }
+
+    #[test]
+    fn a_command_is_held_to_its_memory_with_all_it_starts() {
+        // (Some 200 MB, taken by something that the command started.)
+        let script = "/usr/bin/perl -e '$x = \"x\" x 200_000_000; sleep 600' & wait";
+        let limit = Limit {
+            memory: 60 << 20,
+            ..Limit::new(Duration::from_secs(300), Arc::default())
+        };
+        assert!(ran("exit 0", None, 100, &limit).is_ok() && !limit.swelled());
+        assert_eq!(ran(script, None, 100, &limit).unwrap_err(), Why::TooMuch);
+        // What had it do that is there for the next one too.
+        assert!(limit.swelled() && limit.within(Duration::from_secs(9)).swelled());
+        assert_eq!(ran("exit 0", None, 100, &limit).unwrap_err(), Why::TooMuch);
+    }
+
+    #[test]
+    fn what_the_processor_was_at_is_added_up_and_can_be_put_behind_others() {
+        let behind = Limit {
+            behind: true,
+            ..limit()
+        };
+        // (It is put behind a moment after it was started: that is waited for,
+        // for as long as a command may take.)
+        let work = "until [ $(ps -o nice= -p $$) -eq 10 ]; do :; done; echo behind";
+        let all = ran(work, None, 100, &behind).unwrap();
+        assert_eq!(all.out, b"behind\n");
+        let once = behind.processor();
+        assert!(once > Duration::ZERO);
+        ran(work, None, 100, &behind).unwrap();
+        assert!(behind.processor() > once);
+        // One that is waited for stands where this process does.
+        let nice = "ps -o nice= -p $$; ps -o nice= -p $PPID";
+        let all = ran(nice, None, 100, &limit()).unwrap();
+        let said = String::from_utf8_lossy(&all.out).into_owned();
+        let both: Vec<&str> = said.split_whitespace().collect();
+        assert!(both.len() == 2 && both[0] == both[1], "{both:?}");
     }
 
     #[test]
     fn what_a_command_started_is_ended_with_it() {
         let scratch = Scratch::new("group");
         let mark = scratch.dir("m").join("pid");
-        let alive = |pid: i32| {
-            // SAFETY: a signal of 0 is sent to nobody.
-            unsafe { libc::kill(pid, 0) == 0 }
-        };
         let pid = || -> i32 {
             let text = std::fs::read_to_string(&mark).unwrap();
             text.trim().parse().unwrap()
         };
-        let gone = |pid| {
-            let until = Instant::now() + Duration::from_secs(8);
-            while alive(pid) && Instant::now() < until {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            !alive(pid)
-        };
         // One left behind by a command that ends by itself, holding its
-        // output open; it is not waited for.
-        let script = format!("sleep 60 & echo $! > '{}'; echo done", mark.display());
-        let began = Instant::now();
-        let ran = run(sh(&script), None, 100, &limit()).unwrap();
-        assert_eq!((ran.code, &ran.out[..]), (Some(0), &b"done\n"[..]));
-        assert!(began.elapsed() < Duration::from_secs(25));
-        assert!(gone(pid()));
-        // And one of a command that ran out of time.
-        let script = format!("sleep 60 & echo $! > '{}'; wait", mark.display());
-        let short = Limit::new(Duration::from_millis(400), Arc::default());
-        assert_eq!(
-            run(sh(&script), None, 100, &short).unwrap_err(),
-            Why::TooSlow
+        // output open; it is not waited for. The next is run in another
+        // group.
+        let room = Room::new();
+        let script = format!("sleep 600 & echo $! > '{}'; echo done", mark.display());
+        let all = run(sh(&script), None, 100, &limit(), &room).unwrap();
+        assert_eq!((all.code, &all.out[..]), (Some(0), &b"done\n"[..]));
+        assert!(comes(|| !alive(pid())));
+        assert!(room.group.lock().unwrap().is_none());
+        // With nothing left behind, the group is there for the next.
+        for _ in 0..2 {
+            run(sh("exit 0"), None, 100, &limit(), &room).unwrap();
+        }
+        let group = room.group.lock().unwrap().as_ref().unwrap().id();
+        run(sh("exit 0"), None, 100, &limit(), &room).unwrap();
+        assert_eq!(room.group.lock().unwrap().as_ref().unwrap().id(), group);
+        // And one of a command that is stopped, once it has started it.
+        std::fs::remove_file(&mark).unwrap();
+        let there = mark.with_extension("there");
+        let script = format!(
+            "sleep 600 & echo $! > '{0}'; mv '{0}' '{1}'; wait",
+            there.display(),
+            mark.display()
         );
-        assert!(gone(pid()));
+        let limit = Limit::new(Duration::from_secs(300), Arc::default());
+        let (stop, seen) = (limit.stop.clone(), mark.clone());
+        let watch = std::thread::spawn(move || {
+            comes(|| seen.exists());
+            stop.store(true, Ordering::SeqCst);
+        });
+        let stopped = run(sh(&script), None, 100, &limit, &room);
+        assert_eq!(stopped.unwrap_err(), Why::TooSlow);
+        watch.join().unwrap();
+        assert!(comes(|| !alive(pid())));
+    }
+
+    /// What this process is told, to be one that runs a program and is
+    /// killed (see the test below): which program.
+    const RUNS: &str = "HEXCODE_TEST_RUNS";
+
+    #[test]
+    fn what_is_run_does_not_outlive_whoever_ran_it() {
+        if let Some(program) = std::env::var_os(RUNS) {
+            let _ = Git::at(program.into()).run(Path::new("/"), ["x"], None, 100, &limit());
+            return;
+        }
+        let scratch = Scratch::new("outlive");
+        let (program, mark) = (scratch.0.join("program"), scratch.0.join("pids"));
+        // It is waited for for ever, and so is what it has started.
+        let script = format!(
+            "#!/bin/sh\ntrap '' HUP TERM\nsleep 600 &\necho $$ $! > '{0}.new'\n\
+             mv '{0}.new' '{0}'\nwait\n",
+            mark.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let this = "changes::git::tests::what_is_run_does_not_outlive_whoever_ran_it";
+        for signal in [libc::SIGKILL, libc::SIGHUP, libc::SIGTERM] {
+            let mut runner = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", this])
+                .env(RUNS, &program)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            assert!(comes(|| mark.exists()));
+            let pids: Vec<libc::pid_t> = std::fs::read_to_string(&mark)
+                .unwrap()
+                .split_whitespace()
+                .map(|pid| pid.parse().unwrap())
+                .collect();
+            assert!(pids.len() == 2 && pids.iter().all(|pid| alive(*pid)));
+            // SAFETY: a child of this process's, not yet waited for.
+            unsafe { libc::kill(runner.id() as libc::pid_t, signal) };
+            assert!(!runner.wait().unwrap().success());
+            for pid in pids {
+                assert!(comes(|| !alive(pid)), "{signal}: {pid} is left");
+            }
+            std::fs::remove_file(&mark).unwrap();
+        }
     }
 
     #[test]

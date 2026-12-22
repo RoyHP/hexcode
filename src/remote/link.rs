@@ -478,8 +478,11 @@ pub fn ask(ssh: &Path, host: &str, again: impl FnOnce() + Send + 'static) -> Opt
 }
 
 /// The way to say something to a machine, waited for: no longer than
-/// `limit`, and then it is that there is no answer.
-pub fn way(ssh: &Path, host: &str, limit: Duration) -> Way {
+/// `limit`, and no longer than it is `wanted`. Then it is that there is no
+/// answer.
+pub fn way(ssh: &Path, host: &str, limit: Duration, wanted: &dyn Fn() -> bool) -> Way {
+    /// How often it is asked whether it still is.
+    const LOOK_EVERY: Duration = Duration::from_millis(50);
     let until = Instant::now() + limit;
     loop {
         let (tell, again) = mpsc::channel();
@@ -489,9 +492,14 @@ pub fn way(ssh: &Path, host: &str, limit: Duration) -> Way {
         if let Some(way) = asked {
             return way;
         }
-        let left = until.saturating_duration_since(Instant::now());
-        if again.recv_timeout(left) == Err(RecvTimeoutError::Timeout) {
-            return Way::Down(no_answer(host));
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || !wanted() {
+                return Way::Down(no_answer(host));
+            }
+            if again.recv_timeout(left.min(LOOK_EVERY)) != Err(RecvTimeoutError::Timeout) {
+                break;
+            }
         }
     }
 }

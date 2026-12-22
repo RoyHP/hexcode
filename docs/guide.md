@@ -609,7 +609,8 @@ of your choosing: it starts from the remembered ones, and its button reads
 Under the focused window, at its right, a tag says how much has changed in
 the session's project and is not committed: "changes 7 +182 −46 ⌘B", for
 seven files, 182 lines put in and 46 taken out (fewer words where the window
-is narrow, and no tag where the folder is in no git repository). Click it, or
+is narrow, and no tag where the folder is in no git repository; "changes 7+"
+where there is more than could be counted). Click it, or
 press Cmd+B, and a panel opens over the window with the project's files and
 what has changed in them. Esc, Cmd+B again or a click beside it closes it.
 
@@ -629,7 +630,8 @@ under way.
 each in a group; with nothing staged there is one group. A letter says what
 became of each: **M** modified, **A** added, **D** deleted, **R** renamed,
 **T** become another kind of file, **U** new and not known to git, and **!** a
-conflict, those first. A folder with very many changed files is one row that
+conflict, those first, with what each side did ("deleted on this side, changed
+on the other"). A folder with very many changed files is one row that
 opens. Beside the list is the diff of the file that is chosen: the line's
 number before and now, what was taken out and what was put in, and within a
 line that became another, the words that changed. What has not changed is
@@ -644,7 +646,8 @@ what git ignores is dim. Beside it is the file as it is now, with a mark by
 the lines that are not as they were last committed.
 
 - **Type** to narrow either list, by any part of a path; several words must
-  all be in it.
+  all be in it. The first that is left is shown, if the file that was is not
+  among them.
 - **Up and Down** go through the files, Left and Right shut and open folders.
   Option+Up and Option+Down go from change to change, Shift+Up and Shift+Down
   scroll, as Page Up and Page Down and the wheel do.
@@ -661,7 +664,8 @@ it open, when you choose another project and when you press Cmd+R, and says
 how long ago that was ("read just now"). It watches nothing in between. The
 tag's figures are read when you go to a session, when its turn ends and when
 the panel closes, never while you are typing, and never twice within five
-seconds.
+seconds, nor before twenty times as long has gone by as it took to read them: in
+a very large project they may be a minute or two behind.
 
 What would not be seen in a file or in its name, or would make it seem to be
 another, is shown: a control character as its picture (␛), and one that turns
@@ -677,7 +681,8 @@ Folders that are in no repository have their files all the same. If there are
 repositories one level down in one, the panel lists them, with how much has
 changed in each: choose one to look at it. A submodule is one row, when it is
 at another commit than the project says; what has changed inside it is not
-looked at. If the folder you keep your settings under git in is your home
+looked at. A file kept with git-lfs is said to be, with how large it was and is:
+its lines are not in the repository to be compared. If the folder you keep your settings under git in is your home
 folder itself, new files in it are not looked for, and a project within it is
 its own folder and no more.
 

@@ -7,6 +7,7 @@
 //! wait for its other end, and a device may do something for being opened.
 
 use std::{
+    borrow::Cow,
     ffi::{CStr, CString},
     fs::File,
     io::{self, Read},
@@ -14,7 +15,7 @@ use std::{
     path::Path,
 };
 
-use super::Name;
+use super::{Name, composed};
 
 /// A file kept in iCloud whose bytes are not on the disk (`SF_DATALESS`):
 /// reading it has it downloaded.
@@ -82,6 +83,80 @@ fn open_at(at: &OwnedFd, name: &[u8], flags: i32) -> io::Result<OwnedFd> {
     }
 }
 
+/// What a name in a folder is. A link is a link, wherever it goes.
+fn stat_at(at: &OwnedFd, name: &[u8]) -> io::Result<Stat> {
+    let name = c_string(name)?;
+    // SAFETY: as in `open_at`; `stat` is written whole where the call says it
+    // was, and read only then.
+    unsafe {
+        let mut stat = std::mem::zeroed::<libc::stat>();
+        let flags = libc::AT_SYMLINK_NOFOLLOW;
+        if libc::fstatat(at.as_raw_fd(), name.as_ptr(), &mut stat, flags) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Stat::of(&stat))
+    }
+}
+
+/// Go through what is in a folder, by name and by the kind the disk says it
+/// is, until there is no more or no more is wanted.
+fn each_in(dir: OwnedFd, mut wanted: impl FnMut(&[u8], u8) -> bool) -> io::Result<()> {
+    // SAFETY: the stream takes the descriptor over (`into_raw_fd`) and is
+    // closed once, below; an entry is read before the next is asked for, and
+    // its name ends in a zero.
+    unsafe {
+        use std::os::fd::IntoRawFd;
+        let raw = dir.into_raw_fd();
+        let stream = libc::fdopendir(raw);
+        if stream.is_null() {
+            let e = io::Error::last_os_error();
+            libc::close(raw);
+            return Err(e);
+        }
+        loop {
+            let entry = libc::readdir(stream);
+            if entry.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
+            if !wanted(name, (*entry).d_type) {
+                break;
+            }
+        }
+        libc::closedir(stream);
+    }
+    Ok(())
+}
+
+/// Whether two names are one, however their accents are written.
+fn is_same(one: &[u8], other: &[u8]) -> bool {
+    match (str::from_utf8(one), str::from_utf8(other)) {
+        (Ok(one), Ok(other)) => composed(one) == composed(other),
+        _ => one == other,
+    }
+}
+
+/// What a name is on the disk. Git may have it with its accents put
+/// together, and the disk not; a Mac's own disks find it by either, and
+/// others only by the one it was written with.
+fn on_disk<'a>(at: &OwnedFd, name: &'a [u8]) -> Cow<'a, [u8]> {
+    let missing = || stat_at(at, name).is_err_and(|e| e.kind() == io::ErrorKind::NotFound);
+    if name.is_ascii() || !missing() {
+        return Cow::Borrowed(name);
+    }
+    let mut found = Cow::Borrowed(name);
+    if let Ok(dir) = open_at(at, b".", libc::O_DIRECTORY) {
+        let _ = each_in(dir, |there, _| {
+            let same = is_same(there, name);
+            if same {
+                found = Cow::Owned(there.to_vec());
+            }
+            !same
+        });
+    }
+    found
+}
+
 impl Inside {
     /// Hold a folder. (Links on the way to the folder itself are the
     /// user's own business: it is what was asked about.)
@@ -94,18 +169,20 @@ impl Inside {
         Ok(Self { root: root.into() })
     }
 
-    /// The folder a path is in, opened, and the last part of the path.
-    fn parent<'a>(&self, path: &'a Name) -> io::Result<(OwnedFd, &'a [u8])> {
+    /// The folder a path is in, opened, and the last part of the path, as the
+    /// disk has it.
+    fn parent<'a>(&self, path: &'a Name) -> io::Result<(OwnedFd, Cow<'a, [u8]>)> {
         if !path.is_inside() {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let mut at = self.root.try_clone()?;
         let mut parts = path.bytes().split(|b| *b == b'/').peekable();
         while let Some(part) = parts.next() {
+            let name = on_disk(&at, part);
             if parts.peek().is_none() {
-                return Ok((at, part));
+                return Ok((at, name));
             }
-            at = open_at(&at, part, libc::O_DIRECTORY)?;
+            at = open_at(&at, &name, libc::O_DIRECTORY)?;
         }
         Err(io::Error::from(io::ErrorKind::InvalidInput))
     }
@@ -113,22 +190,22 @@ impl Inside {
     /// What a path is. A link is a link, wherever it goes.
     pub fn stat(&self, path: &Name) -> io::Result<Stat> {
         let (at, name) = self.parent(path)?;
-        let name = c_string(name)?;
-        // SAFETY: as in `open_at`; `stat` is written whole where the call
-        // says it was, and read only then.
-        unsafe {
-            let mut stat = std::mem::zeroed::<libc::stat>();
-            if libc::fstatat(
-                at.as_raw_fd(),
-                name.as_ptr(),
-                &mut stat,
-                libc::AT_SYMLINK_NOFOLLOW,
-            ) != 0
-            {
-                return Err(io::Error::last_os_error());
+        stat_at(&at, &name)
+    }
+
+    /// A path as the disk has it, if there is something there.
+    pub fn as_on_disk(&self, path: &Name) -> io::Result<Name> {
+        let mut found = Name::default();
+        let mut at = self.root.try_clone()?;
+        let mut parts = path.bytes().split(|b| *b == b'/').peekable();
+        while let Some(part) = parts.next() {
+            let name = on_disk(&at, part);
+            found = found.join(&name);
+            if parts.peek().is_some() {
+                at = open_at(&at, &name, libc::O_DIRECTORY)?;
             }
-            Ok(Stat::of(&stat))
         }
+        Ok(found)
     }
 
     /// Open a plain file, and say what it is.
@@ -138,7 +215,7 @@ impl Inside {
             return Err(io::Error::from(io::ErrorKind::InvalidInput));
         }
         let (at, name) = self.parent(path)?;
-        let file = File::from(open_at(&at, name, 0)?);
+        let file = File::from(open_at(&at, &name, 0)?);
         // SAFETY: the descriptor is open, and `stat` is read only if it
         // was written.
         let stat = unsafe {
@@ -165,7 +242,7 @@ impl Inside {
     /// Where a link says it goes. (It is not gone to.)
     pub fn link(&self, path: &Name) -> io::Result<Vec<u8>> {
         let (at, name) = self.parent(path)?;
-        let name = c_string(name)?;
+        let name = c_string(&name)?;
         let mut target = vec![0u8; 4096];
         // SAFETY: no more is written than the buffer is long.
         let long = unsafe {
@@ -191,47 +268,29 @@ impl Inside {
             open_at(&self.root, b".", libc::O_DIRECTORY)?
         } else {
             let (at, name) = self.parent(path)?;
-            open_at(&at, name, libc::O_DIRECTORY)?
+            open_at(&at, &name, libc::O_DIRECTORY)?
         };
         let mut found = Vec::new();
         let mut more = false;
-        // SAFETY: the stream takes the descriptor over (`into_raw_fd`) and
-        // is closed once, below; an entry is read before the next is asked
-        // for, and its name ends in a zero.
-        unsafe {
-            use std::os::fd::IntoRawFd;
-            let raw = dir.into_raw_fd();
-            let stream = libc::fdopendir(raw);
-            if stream.is_null() {
-                let e = io::Error::last_os_error();
-                libc::close(raw);
-                return Err(e);
+        each_in(dir, |name, kind| {
+            if !super::plain_part(name) {
+                return true;
             }
-            loop {
-                let entry = libc::readdir(stream);
-                if entry.is_null() {
-                    break;
-                }
-                let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
-                if !super::plain_part(name) {
-                    continue;
-                }
-                if found.len() >= most {
-                    more = true;
-                    break;
-                }
-                let kind = match (*entry).d_type {
-                    libc::DT_REG => Kind::File,
-                    libc::DT_DIR => Kind::Folder,
-                    libc::DT_LNK => Kind::Link,
-                    // (Some disks do not say: it is asked after by name.)
-                    libc::DT_UNKNOWN => self.stat(&path.join(name)).map_or(Kind::Other, |s| s.kind),
-                    _ => Kind::Other,
-                };
-                found.push((name.to_vec(), kind));
+            if found.len() >= most {
+                more = true;
+                return false;
             }
-            libc::closedir(stream);
-        }
+            let kind = match kind {
+                libc::DT_REG => Kind::File,
+                libc::DT_DIR => Kind::Folder,
+                libc::DT_LNK => Kind::Link,
+                // (Some disks do not say: it is asked after by name.)
+                libc::DT_UNKNOWN => self.stat(&path.join(name)).map_or(Kind::Other, |s| s.kind),
+                _ => Kind::Other,
+            };
+            found.push((name.to_vec(), kind));
+            true
+        })?;
         Ok((found, more))
     }
 }
@@ -282,6 +341,32 @@ mod tests {
         std::fs::rename(root.join("sub"), root.join("was")).unwrap();
         symlink(&away, root.join("sub")).unwrap();
         assert!(read("sub/secret").is_err());
+    }
+
+    #[test]
+    fn a_name_is_found_however_its_accents_are_written() {
+        let (apart, together) = ("Pru\u{308}fung", "Pr\u{fc}fung");
+        assert!(is_same(apart.as_bytes(), together.as_bytes()));
+        assert!(!is_same(b"a", b"b") && !is_same(b"e\xcc\x81\xff", "\u{e9}".as_bytes()));
+        let scratch = Scratch::new("inside-accents");
+        let root = scratch.dir("project");
+        std::fs::create_dir(root.join(apart)).unwrap();
+        std::fs::write(root.join(apart).join("x"), "is").unwrap();
+        let inside = Inside::open(&root).unwrap();
+        for name in [apart, together] {
+            let path = Name::new(format!("{name}/x"));
+            assert_eq!(inside.read(&path, 9).unwrap().0, b"is");
+            assert_eq!(inside.list(&Name::new(name), 9).unwrap().0.len(), 1);
+        }
+        let missing = Name::new(format!("{together}/\u{e9}/no"));
+        assert!(inside.stat(&missing).is_err());
+        assert!(inside.as_on_disk(&missing).is_err());
+        for name in [format!("{apart}/x"), "plain".to_owned()] {
+            assert_eq!(
+                inside.as_on_disk(&Name::new(&*name)).unwrap(),
+                Name::new(name)
+            );
+        }
     }
 
     #[test]

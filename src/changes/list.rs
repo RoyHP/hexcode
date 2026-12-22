@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::{
-    Name, shown,
+    Name, composed, shown,
     wire::{Change, Count, Counts, Entry, Level, Names, Node, Side, Status},
 };
 
@@ -23,6 +23,7 @@ pub struct Filter(Vec<String>);
 
 impl Filter {
     pub fn new(typed: &str) -> Self {
+        let typed = composed(typed);
         Self(typed.split_whitespace().map(str::to_lowercase).collect())
     }
 
@@ -30,14 +31,16 @@ impl Filter {
         self.0.is_empty()
     }
 
-    /// Whether it leaves a path in, given in small letters.
+    /// Whether it leaves a path in, given as `small` gives it.
     pub fn keeps(&self, path: &str) -> bool {
         self.0.iter().all(|word| path.contains(word.as_str()))
     }
 }
 
-fn small(path: &Name) -> String {
-    path.text().to_lowercase()
+/// A path as what is typed is held to it: in small letters, and with its
+/// accents put together.
+pub fn small(path: &Name) -> String {
+    composed(&path.text()).to_lowercase()
 }
 
 /// A changed file, by which group it is in.
@@ -147,11 +150,13 @@ impl Changed {
     }
 
     /// Which letter a file has in the tree: the one that says most, if it
-    /// is in two groups.
+    /// is in two groups. By its name with its accents put together: git's
+    /// word for a file is held to the disk's.
     pub fn letters(&self) -> HashMap<Name, char> {
         let mut letters: HashMap<Name, char> = HashMap::new();
         for change in &self.status.files {
-            let letter = letters.entry(change.path.clone()).or_insert(change.letter);
+            let path = change.path.composed().into_owned();
+            let letter = letters.entry(path).or_insert(change.letter);
             let says = |letter: char| "!DARCUTM".find(letter).unwrap_or(9);
             if says(change.letter) < says(*letter) {
                 *letter = change.letter;
@@ -326,7 +331,9 @@ pub enum Leaf {
     Note(u16, String),
 }
 
-/// All the files of a project, as far as they have been looked at.
+/// All the files of a project, as far as they have been looked at. (Folders
+/// go by their names with their accents put together, and what is in them
+/// has the names it has on the disk.)
 #[derive(Clone, Debug, Default)]
 pub struct Tree {
     levels: HashMap<Name, Level>,
@@ -338,11 +345,26 @@ pub struct Tree {
 
 impl Tree {
     pub fn put(&mut self, level: Level) {
-        self.levels.insert(level.path.clone(), level);
+        self.levels
+            .insert(level.path.composed().into_owned(), level);
     }
 
     pub fn has(&self, path: &Name) -> bool {
-        self.levels.contains_key(path)
+        self.levels.contains_key(&*path.composed())
+    }
+
+    pub fn is_open(&self, path: &Name) -> bool {
+        self.open.contains(&*path.composed())
+    }
+
+    /// Open a folder, or shut it.
+    pub fn turn(&mut self, path: &Name, open: bool) {
+        let path = path.composed().into_owned();
+        if open {
+            self.open.insert(path);
+        } else {
+            self.open.remove(&path);
+        }
     }
 
     pub fn put_names(&mut self, names: Names, small: Vec<String>) {
@@ -375,7 +397,7 @@ impl Tree {
 
     /// Open every folder on the way to a file.
     pub fn open_to(&mut self, path: &Name) {
-        self.open.extend(path.folders());
+        self.open.extend(path.composed().folders());
     }
 
     /// The tree as it is open now, with `letters` for what has changed. A
@@ -393,7 +415,7 @@ impl Tree {
         }
         let mut rows = Vec::new();
         self.level(
-            &Name::default(),
+            (&Name::default(), &Name::default()),
             0,
             false,
             letters,
@@ -403,9 +425,11 @@ impl Tree {
         rows
     }
 
+    /// What is in one folder, given its name as it goes by here and as the
+    /// disk has it.
     fn level(
         &self,
-        at: &Name,
+        (at, on_disk): (&Name, &Name),
         depth: u16,
         ignored: bool,
         letters: &HashMap<Name, char>,
@@ -418,7 +442,8 @@ impl Tree {
         };
         let (inside, gone) = marks;
         // What is gone goes among the files that are there, by its name.
-        let there: HashSet<&[u8]> = level.entries.iter().map(|e| &e.name[..]).collect();
+        let name_of = |entry: &Entry| Name::new(&entry.name[..]).composed().into_owned();
+        let there: HashSet<Name> = level.entries.iter().map(name_of).collect();
         let mut entries: Vec<(Entry, bool)> = level
             .entries
             .iter()
@@ -428,7 +453,7 @@ impl Tree {
             let name = path.bytes()[path.dir().len()..]
                 .strip_prefix(b"/")
                 .unwrap_or(path.bytes());
-            if !there.contains(name) {
+            if !there.contains(&Name::new(name)) {
                 let entry = Entry {
                     name: name.to_vec(),
                     node: Node::File,
@@ -439,8 +464,7 @@ impl Tree {
         }
         if entries.len() > level.entries.len() {
             entries.sort_by_cached_key(|(entry, _)| {
-                let name = String::from_utf8_lossy(&entry.name).to_lowercase();
-                (entry.node != Node::Folder, name)
+                (entry.node != Node::Folder, small(&name_of(entry)))
             });
         }
         if let Some(why) = &level.why {
@@ -449,7 +473,7 @@ impl Tree {
             rows.push(Leaf::Note(depth, "empty".to_owned()));
         }
         for (entry, _) in entries {
-            let path = at.join(&entry.name);
+            let (path, disk) = (at.join(name_of(&entry).bytes()), on_disk.join(&entry.name));
             let open = entry.node == Node::Folder && self.open.contains(&path);
             let ignored = ignored || entry.ignored;
             rows.push(Leaf::Node {
@@ -459,10 +483,10 @@ impl Tree {
                 letter: letters.get(&path).copied(),
                 inside: inside.contains(&path),
                 open,
-                path: path.clone(),
+                path: disk.clone(),
             });
             if open {
-                self.level(&path, depth + 1, ignored, letters, marks, rows);
+                self.level((&path, &disk), depth + 1, ignored, letters, marks, rows);
             }
         }
         if level.more {
@@ -495,7 +519,7 @@ impl Tree {
                 depth: 0,
                 node: Node::File,
                 ignored: false,
-                letter: letters.get(&path).copied(),
+                letter: letters.get(&*path.composed()).copied(),
                 inside: false,
                 open: false,
                 path,
@@ -532,6 +556,8 @@ pub(super) mod tests {
             folder: false,
             sub: None,
             filter: None,
+            clash: None,
+            lfs: false,
         }
     }
 
@@ -815,6 +841,53 @@ pub(super) mod tests {
             leaves(&tree.rows(&letters))[3..5],
             ["  a", "  (… and others)"]
         );
+    }
+
+    #[test]
+    fn a_name_with_its_accents_apart_on_the_disk_is_the_one_git_has() {
+        // On the disk as many of a Mac's programs write them; in git's word,
+        // and as they are typed, put together.
+        let (folder, file) = ("Ordner e\u{301}", "Pru\u{308}fung.txt");
+        let mut tree = Tree::default();
+        tree.put(level(
+            "",
+            &[(folder, Node::Folder, false), (file, Node::File, false)],
+        ));
+        tree.open_to(&Name::new("Ordner \u{e9}/\u{fc}.txt"));
+        assert_eq!(tree.unread(), [Name::new("Ordner \u{e9}")]);
+        // (Asked for by either name, it is that folder.)
+        tree.put(level(
+            "Ordner \u{e9}",
+            &[("u\u{308}.txt", Node::File, false)],
+        ));
+        let gone = change(Side::Unstaged, 'D', "Ordner \u{e9}/\u{e0}.txt");
+        let list = changed(vec![
+            change(Side::Unstaged, 'M', "Pr\u{fc}fung.txt"),
+            change(Side::Unstaged, 'M', "Ordner \u{e9}/\u{fc}.txt"),
+            gone,
+        ]);
+        let rows = tree.rows(&list.letters());
+        assert_eq!(
+            leaves(&rows),
+            [
+                format!("v {folder} *"),
+                "  \u{e0}.txt D".to_owned(),
+                "  u\u{308}.txt M".to_owned(),
+                format!("{file} M")
+            ]
+        );
+        // What is opened is what the disk has.
+        let Leaf::Node { path, .. } = &rows[2] else {
+            panic!()
+        };
+        assert_eq!(*path, Name::new(format!("{folder}/u\u{308}.txt")));
+        assert_eq!(parts(path), ("\u{fc}.txt".into(), "Ordner \u{e9}".into()));
+        for typed in ["pr\u{fc}f", "Pru\u{308}f"] {
+            let left = list.rows(&HashSet::new(), &Filter::new(typed));
+            assert_eq!(left.len(), 2, "{typed:?}");
+        }
+        tree.turn(&Name::new(folder), false);
+        assert!(!tree.is_open(&Name::new("Ordner \u{e9}")));
     }
 
     #[test]

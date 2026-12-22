@@ -7,12 +7,14 @@
 
 use super::{
     Name,
-    wire::{Count, Side},
+    wire::{Clash, Count, Side},
 };
 
 /// The kinds of file git knows, by their modes.
 pub const LINK: u32 = 0o120_000;
 pub const SUBMODULE: u32 = 0o160_000;
+/// The part of a mode that says which kind it is.
+pub const KIND: u32 = 0o170_000;
 
 /// Something changed, as git lists it. One file may be here twice: what of
 /// it is staged, and what is not.
@@ -33,6 +35,8 @@ pub struct Raw {
     /// A folder that is given as one: with new files in it, or another
     /// repository.
     pub folder: bool,
+    /// How it came to be in conflict.
+    pub clash: Option<Clash>,
 }
 
 /// What `git status` said.
@@ -91,7 +95,7 @@ pub fn status(text: &[u8], cut: bool) -> Listed {
                 }
             }
             [b'u', b' ', rest @ ..] => {
-                if let Some(([_, _, _, ours, _, now, _, id, _], path)) = fields(rest) {
+                if let Some(([xy, _, _, ours, _, now, _, id, _], path)) = fields(rest) {
                     listed.files.push(Raw {
                         side: Side::Conflict,
                         letter: '!',
@@ -101,6 +105,7 @@ pub fn status(text: &[u8], cut: bool) -> Listed {
                         before: text_of(id),
                         after: String::new(),
                         folder: false,
+                        clash: Clash::of(&String::from_utf8_lossy(xy)),
                     });
                 }
             }
@@ -116,6 +121,7 @@ pub fn status(text: &[u8], cut: bool) -> Listed {
                     before: String::new(),
                     after: String::new(),
                     folder,
+                    clash: None,
                 });
             }
             _ => {}
@@ -197,6 +203,7 @@ fn changed(
             before: text_of(ids[0]),
             after: text_of(ids[1]),
             folder: false,
+            clash: None,
         });
     };
     if staged != b'.' {
@@ -207,6 +214,44 @@ fn changed(
     if not != b'.' && !(sub.first() == Some(&b'S') && sub.get(1) == Some(&b'.')) {
         push(Side::Unstaged, not, (index, disk), [ids[1], b""]);
     }
+}
+
+/// Read what `--raw -z` printed: a line for each file that is not as it was,
+/// or that git would have to look into to say whether it is.
+pub fn raw(text: &[u8], side: Side) -> Vec<Raw> {
+    let mut parts = text.split(|b| *b == 0);
+    let mut files = Vec::new();
+    while let Some(line) = parts.next() {
+        // `:100644 100755 ID ID M`, and then its name by itself; of a rename
+        // the two it has.
+        let mut words = line
+            .strip_prefix(b":")
+            .unwrap_or_default()
+            .split(|b| *b == b' ');
+        let mut word = || words.next().unwrap_or_default();
+        let (modes, ids) = ((mode(word()), mode(word())), (word(), word()));
+        let Some(letter) = word().first().map(|b| *b as char) else {
+            continue;
+        };
+        let Some(path) = parts.next() else { break };
+        let (was, path) = if matches!(letter, 'R' | 'C') {
+            (Some(Name::new(path)), parts.next().unwrap_or_default())
+        } else {
+            (None, path)
+        };
+        files.push(Raw {
+            side,
+            letter,
+            path: Name::new(path),
+            was,
+            modes,
+            before: text_of(ids.0),
+            after: text_of(ids.1),
+            folder: false,
+            clash: None,
+        });
+    }
+    files
 }
 
 /// Read what `--numstat -z` printed: lines put in and lines taken out for
@@ -328,6 +373,7 @@ mod tests {
             format!("1 .M SC.. 160000 160000 160000 {ID} {ID} lib/sub"),
             format!("1 .M S.M. 160000 160000 160000 {ID} {ID} lib/dirty"),
             format!("u UU N... 100644 100644 100644 100644 {ID} {ID} {ID} both"),
+            format!("u DU N... 100644 000000 100644 100644 {ID} {NONE} {ID} theirs"),
             "? new".to_owned(),
             "? 2 not a rename".to_owned(),
             "? other repo/".to_owned(),
@@ -353,6 +399,7 @@ mod tests {
                 row(Side::Staged, 'R', "to here"),
                 row(Side::Unstaged, 'M', "lib/sub"),
                 row(Side::Conflict, '!', "both"),
+                row(Side::Conflict, '!', "theirs"),
                 row(Side::New, 'U', "new"),
                 row(Side::New, 'U', "2 not a rename"),
                 row(Side::New, 'U', "other repo"),
@@ -361,7 +408,40 @@ mod tests {
         assert_eq!(listed.files[1].modes, (0o100_644, 0o100_755));
         assert_eq!(listed.files[4].was, Some(Name::new("from\tthere")));
         assert_eq!(listed.files[5].modes.1, SUBMODULE);
-        assert!(listed.files[9].folder && !listed.files[8].folder);
+        let clashes = [listed.files[6].clash, listed.files[7].clash];
+        assert_eq!(
+            clashes,
+            [Some(Clash::BothChanged), Some(Clash::DeletedHere)]
+        );
+        assert!(listed.files[10].folder && !listed.files[9].folder);
+    }
+
+    #[test]
+    fn what_may_have_changed_is_read_with_its_modes_and_names() {
+        let text = format!(
+            ":100644 100755 {ID} {NONE} M\0a b\0:100644 100644 {ID} {ID} R087\0was\0is\0\
+             :100644 000000 {ID} {NONE} D\0gone\0"
+        );
+        let files = raw(text.as_bytes(), Side::Unstaged);
+        let seen: Vec<_> = (files.iter())
+            .map(|f| (f.letter, f.path.text(), f.was.as_ref().map(Name::text)))
+            .collect();
+        let row = |letter, path: &'static str, was: Option<&'static str>| {
+            (letter, path.into(), was.map(Into::into))
+        };
+        assert_eq!(
+            seen,
+            [
+                row('M', "a b", None),
+                row('R', "is", Some("was")),
+                row('D', "gone", None)
+            ]
+        );
+        assert_eq!(files[0].modes, (0o100_644, 0o100_755));
+        assert_eq!((&files[1].before[..], &files[0].after[..]), (ID, NONE));
+        for none in ["", ":", ":100644", ":1 2 3 4 M"] {
+            assert!(raw(none.as_bytes(), Side::Staged).is_empty(), "{none}");
+        }
     }
 
     #[test]

@@ -678,9 +678,9 @@ fn holds_a_connection_until_it_is_killed() {
     let ssh = PathBuf::from(std::env::var_os("HEXCODE_LINK_TEST_SSH").unwrap());
     // Not shared where that is switched off, and shared where it is not.
     share(false);
-    assert!(matches!(way(&ssh, "mini", SECS(10)), Way::Own));
+    assert!(matches!(way(&ssh, "mini", SECS(10), &|| true), Way::Own));
     share(true);
-    let lease = way(&ssh, "mini", SECS(10));
+    let lease = way(&ssh, "mini", SECS(10), &|| true);
     let Way::Over(lease) = lease else {
         panic!("no link");
     };

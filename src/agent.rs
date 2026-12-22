@@ -238,7 +238,9 @@ pub fn main() {
             // (Its pictures are decoded in a process apart, started from
             // this program's own file.)
             crate::pictures::apart::prepare();
-            println!("{}", changes::read::agent(args.get(1).map(String::as_str)));
+            let answer = changes::read::agent(args.get(1).map(String::as_str));
+            // (Nobody may be there any more to be told.)
+            let _ = writeln!(io::stdout(), "{answer}");
             crate::pictures::apart::clean_up();
             0
         }

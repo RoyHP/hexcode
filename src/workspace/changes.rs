@@ -4,18 +4,21 @@
 //! the asking.
 //!
 //! What is asked is answered on a thread, here or by the agent on the
-//! project's Mac, and comes back through `pump`. There are two queues for
-//! each Mac (`Lane`): what the panel shows, the latest wanted first and
-//! what is no longer wanted not at all; and the figures for the tag and the
-//! row of projects, one at a time.
+//! project's Mac, and comes back through `pump`. There is a queue for each
+//! Mac for what the panel shows (`Lane`), the latest wanted first and what
+//! is no longer wanted not at all; and one for the figures of the tag and of
+//! the row of projects (`Figures`), one at a time.
 //!
 //! Nothing is watched, and nothing goes by a timer. The panel is read when
 //! it opens, when the app is come back to with it open, when another
 //! project is chosen in it, and when it is told to (Cmd+R). The tag's
 //! figures are read when a session gets the focus, at the end of its turn,
-//! and when the panel closes: never while something is being typed, and
-//! not again within a few seconds (`AGAIN_AFTER`). With the panel closed
-//! there is nothing of it, and no question of its is left under way.
+//! and when the panel closes. Nobody asked for those, and so they are to
+//! cost next to nothing: they are never read while something is being
+//! typed, and once they have been, not again before twenty times as long has
+//! gone by as it took (`AT_REST`), nor within a few seconds (`AGAIN_AFTER`).
+//! With the panel closed there is nothing of it, and no question of its is
+//! left under way.
 
 use std::sync::{
     Arc,
@@ -25,7 +28,9 @@ use std::sync::{
 use super::*;
 use crate::{
     changes::{
-        Name, canvas, read, thousands,
+        Name, canvas,
+        inside::Inside,
+        read, thousands,
         view::{self, Action, Got, Tab, Trouble, View},
         wire::{Answer, Ask, Brief, What, Why},
     },
@@ -35,6 +40,13 @@ use crate::{
 /// The tag's figures for one project are not read again sooner than this
 /// after they last were.
 const AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// Nor before so many times as long has gone by as it took to read them: of
+/// an hour in which Claude is at work, less than three minutes go into them,
+/// however large the project is.
+const AT_REST: u32 = 20;
+/// And a repository that had git take more memory than it may is left alone
+/// for this long. (The panel reads it when it is opened.)
+const LEFT_ALONE: Duration = Duration::from_secs(60 * 60);
 /// Nor while something is typed: not before nothing has been for this long.
 const TYPED_LATELY: Duration = Duration::from_millis(1200);
 /// How many of the panel's questions are put to one Mac at once.
@@ -51,9 +63,28 @@ struct Known {
     /// Its figures; none if there are none to be had (it is in no
     /// repository, or git would not say).
     brief: Option<Brief>,
-    /// They are to be asked for (again).
+    /// They are to be asked for (again), but not before this.
     wanted: bool,
-    asked: Option<Instant>,
+    again: Option<Instant>,
+    /// Git took too much memory over it when it was last asked.
+    swelled: bool,
+}
+
+impl Known {
+    /// Whether it may be asked about now.
+    fn may_be_asked(&self, now: Instant) -> bool {
+        self.again.is_none_or(|at| at <= now)
+    }
+
+    /// It was asked about, and that took so long: when it may be again.
+    fn rest(&mut self, now: Instant, took: Duration) {
+        self.again = Some(now + AGAIN_AFTER.max(took * AT_REST));
+    }
+
+    /// It had git take too much memory.
+    fn leave_alone(&mut self, now: Instant) {
+        (self.again, self.swelled) = (Some(now + LEFT_ALONE), true);
+    }
 }
 
 /// One question under way, or waiting.
@@ -65,6 +96,7 @@ struct Job {
     key: ProjectKey,
     what: What,
     stop: Arc<AtomicBool>,
+    asked: Instant,
 }
 
 impl Job {
@@ -77,7 +109,7 @@ impl Job {
     }
 }
 
-/// The questions put to one Mac.
+/// The questions the panel has put to one Mac.
 #[derive(Default)]
 struct Lane {
     going: Vec<Job>,
@@ -87,38 +119,22 @@ struct Lane {
 impl Lane {
     /// Something is to be asked. Returns what is to be asked now.
     fn ask(&mut self, job: Job) -> Vec<Job> {
-        if job.of.is_some() {
-            if job.is_page() {
-                self.waiting.retain(|other| !other.is_page());
-                for other in self.going.iter().filter(|other| other.is_page()) {
-                    other.stop.store(true, Ordering::SeqCst);
-                }
+        if job.is_page() {
+            self.waiting.retain(|other| !other.is_page());
+            for other in self.going.iter().filter(|other| other.is_page()) {
+                other.stop.store(true, Ordering::SeqCst);
             }
-            self.waiting.insert(0, job);
-        } else if !self
-            .waiting
-            .iter()
-            .any(|other| other.of.is_none() && other.key == job.key)
-        {
-            self.waiting.push(job);
         }
+        self.waiting.insert(0, job);
         self.next()
     }
 
     /// What there is room for of what waits.
     fn next(&mut self) -> Vec<Job> {
-        let mut out = Vec::new();
-        loop {
-            let figures = self.going.iter().filter(|job| job.of.is_none()).count();
-            let (figures, panel) = (figures < 1, self.going.len() - figures < AT_ONCE);
-            let free = |job: &Job| if job.of.is_none() { figures } else { panel };
-            let Some(at) = self.waiting.iter().position(free) else {
-                return out;
-            };
-            let job = self.waiting.remove(at);
-            self.going.push(job.clone());
-            out.push(job);
-        }
+        let room = AT_ONCE.saturating_sub(self.going.len());
+        let out: Vec<Job> = self.waiting.drain(..room.min(self.waiting.len())).collect();
+        self.going.extend(out.iter().cloned());
+        out
     }
 
     /// One has been answered. Returns what is to be asked now.
@@ -134,6 +150,49 @@ impl Lane {
         for job in self.going.iter().filter(|job| !wanted(job)) {
             job.stop.store(true, Ordering::SeqCst);
         }
+    }
+}
+
+/// The figures that are asked for, of every project on every Mac: one at a
+/// time. (Those of a project on another Mac are that Mac's work, and may be
+/// long in coming: they do not hold up one here.)
+#[derive(Default)]
+struct Figures {
+    going: Vec<Job>,
+    waiting: Vec<Job>,
+}
+
+impl Figures {
+    /// A project's are to be asked for. Returns what is to be asked now.
+    fn ask(&mut self, job: Job) -> Vec<Job> {
+        if !self.waiting.iter().any(|other| same(&other.key, &job.key)) {
+            self.waiting.push(job);
+        }
+        self.next()
+    }
+
+    fn next(&mut self) -> Vec<Job> {
+        let here = |job: &Job| job.key.machine.is_none();
+        let mut out = Vec::new();
+        loop {
+            let going = &self.going;
+            let free = |job: &Job| match here(job) {
+                true => !going.iter().any(here),
+                false => going.is_empty(),
+            };
+            let Some(at) = self.waiting.iter().position(free) else {
+                return out;
+            };
+            let job = self.waiting.remove(at);
+            self.going.push(job.clone());
+            out.push(job);
+        }
+    }
+
+    fn done(&mut self, job: &Job) -> Vec<Job> {
+        self.going
+            .retain(|other| !Arc::ptr_eq(&other.stop, &job.stop));
+        self.next()
     }
 }
 
@@ -155,6 +214,8 @@ enum Came {
 struct Reply {
     job: Job,
     came: Result<Came, Trouble>,
+    /// How long it took.
+    took: Duration,
 }
 
 /// The panel, open.
@@ -174,6 +235,7 @@ pub(super) struct Looking {
     open: Option<Open>,
     known: Vec<Known>,
     lanes: Vec<(Option<String>, Lane)>,
+    figures: Figures,
     replies: (mpsc::Sender<Reply>, mpsc::Receiver<Reply>),
     openings: u64,
     /// The project the tag was last about.
@@ -186,6 +248,7 @@ impl Default for Looking {
             open: None,
             known: Vec::new(),
             lanes: Vec::new(),
+            figures: Figures::default(),
             replies: mpsc::channel(),
             openings: 0,
             focused: None,
@@ -218,7 +281,8 @@ impl Looking {
             key: key.clone(),
             brief: None,
             wanted: true,
-            asked: None,
+            again: None,
+            swelled: false,
         });
         self.known.last_mut().expect("one was just put there")
     }
@@ -242,6 +306,31 @@ impl Looking {
         self.lanes.push((host, Lane::default()));
         &mut self.lanes.last_mut().expect("one was just put there").1
     }
+
+    /// One has been answered. Returns what is to be asked now.
+    fn done(&mut self, job: &Job) -> Vec<Job> {
+        match job.of {
+            Some(_) => self.lane(job.key.machine.as_ref()).done(job),
+            None => self.figures.done(job),
+        }
+    }
+
+    /// Something is being typed: figures that are being worked out on this
+    /// Mac are given up, to be asked for again when they may be.
+    fn give_way(&mut self, now: Instant) {
+        let going = self.figures.going.iter();
+        let given_up: Vec<Job> = going
+            .filter(|job| job.key.machine.is_none() && !job.stop.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        for job in given_up {
+            job.stop.store(true, Ordering::SeqCst);
+            let known = self.known(&job.key);
+            known.wanted = true;
+            // (What has gone into them so far counts as well.)
+            known.rest(now, now.saturating_duration_since(job.asked));
+        }
+    }
 }
 
 fn same(a: &ProjectKey, b: &ProjectKey) -> bool {
@@ -256,7 +345,7 @@ fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
     };
     let answer = match &job.key.machine {
         None => read::answer(&ask, job.stop.clone()),
-        Some(machine) => remote::changes::ask(ssh, &machine.host, &ask)?,
+        Some(machine) => remote::changes::ask(ssh, &machine.host, &ask, &job.stop)?,
     };
     match answer {
         Answer::Not(why) => Err(Trouble::Why(why)),
@@ -266,7 +355,7 @@ fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
             // machine's word.)
             let refused = |why: pictures::Refusal| Trouble::Why(Why::Failed(why.words(None)));
             if !pictures::begins_as_picture(&picture.bytes) {
-                return Err(refused(pictures::Refusal::NotPicture));
+                return Err(Trouble::Why(Why::NotPicture));
             }
             let wanted = || !job.stop.load(Ordering::SeqCst);
             let decoded = pictures::apart::decode_to(&picture.bytes, pictures::MAX_SIDE, &wanted);
@@ -297,10 +386,12 @@ fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
 }
 
 /// What the tag says: how many files, and how many lines, in as many words
-/// as there is room for. A project with nothing changed has its name for
-/// the panel and nothing more.
+/// as there is room for; with a `+` where there are more than could be
+/// counted. A project with nothing changed has its name for the panel and
+/// nothing more.
 fn tag_words(brief: &Brief, room: usize) -> String {
     let files = brief.files;
+    let more = if brief.partly { "+" } else { "" };
     let mut forms = Vec::new();
     if files > 0 {
         let mut lines = String::new();
@@ -310,10 +401,10 @@ fn tag_words(brief: &Brief, room: usize) -> String {
             }
         }
         if !lines.is_empty() {
-            forms.push(format!(" changes {}  {lines}⌘B ", thousands(files)));
+            forms.push(format!(" changes {}{more}  {lines}⌘B ", thousands(files)));
         }
-        forms.push(format!(" changes {} ⌘B ", thousands(files)));
-        forms.push(format!(" {} ⌘B ", thousands(files)));
+        forms.push(format!(" changes {}{more} ⌘B ", thousands(files)));
+        forms.push(format!(" {}{more} ⌘B ", thousands(files)));
     } else {
         forms.push(" changes ⌘B ".to_owned());
         forms.push(" ⌘B ".to_owned());
@@ -326,16 +417,20 @@ fn tag_words(brief: &Brief, room: usize) -> String {
 /// The tag's cells: the number of files stands out from the words, and the
 /// lines have the colours they have in the panel.
 pub(super) fn tag_cells(text: &str) -> Vec<Cell> {
-    let mut ink = None;
+    let (mut ink, mut before) = (None, ' ');
     (text.chars().zip(0u16..))
         .map(|(c, x)| {
+            // (After a number, a `+` is that there are more.)
+            let more = c == '+' && before.is_ascii_digit();
+            before = c;
             ink = match c {
+                _ if more => ink,
                 '+' => Some(canvas::ADDED),
                 '−' => Some(canvas::GONE),
                 ' ' => None,
                 _ => ink,
             };
-            let number = ink.is_none() && c.is_ascii_digit();
+            let number = ink.is_none() && (more || c.is_ascii_digit());
             Cell {
                 x,
                 text: if c == ' ' {
@@ -513,9 +608,17 @@ impl Workspace {
         }
     }
 
+    /// Ask for the figures of a project, unless it is to be left alone yet:
+    /// then what is known of it stays.
     fn ask_figures_of(&mut self, key: ProjectKey) {
+        let now = Instant::now();
         let known = self.changes.known(&key);
-        (known.wanted, known.asked) = (false, Some(Instant::now()));
+        if !known.may_be_asked(now) {
+            return;
+        }
+        known.wanted = false;
+        // (Until it is known what they cost.)
+        known.rest(now, Duration::ZERO);
         self.put_question(None, key, What::Brief);
     }
 
@@ -525,9 +628,20 @@ impl Workspace {
             what,
             stop: Arc::default(),
             key,
+            asked: Instant::now(),
         };
-        let now = self.changes.lane(job.key.machine.as_ref()).ask(job);
-        now.into_iter().for_each(|job| self.run_question(job));
+        let now = match of {
+            Some(_) => self.changes.lane(job.key.machine.as_ref()).ask(job),
+            None => self.changes.figures.ask(job),
+        };
+        self.run_questions(now);
+    }
+
+    fn run_questions(&mut self, jobs: Vec<Job>) {
+        let now = Instant::now();
+        for job in jobs {
+            self.run_question(Job { asked: now, ..job });
+        }
     }
 
     fn run_question(&self, job: Job) {
@@ -537,12 +651,14 @@ impl Workspace {
         let work = move || {
             // (Should reading an answer come to grief, that is an answer:
             // nothing waits for ever for one.)
+            let began = Instant::now();
             let came =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&ssh, &job)));
             let came = came.unwrap_or_else(|_| {
                 Err(Trouble::Why(Why::Failed("it could not be read".to_owned())))
             });
-            if reply.send(Reply { job, came }).is_ok() {
+            let took = began.elapsed();
+            if reply.send(Reply { job, came, took }).is_ok() {
                 waker();
             }
         };
@@ -552,7 +668,8 @@ impl Workspace {
             let came = Err(Trouble::Why(Why::Failed(
                 "there is no thread to read it in".into(),
             )));
-            if reply.send(Reply { job, came }).is_ok() {
+            let took = Duration::ZERO;
+            if reply.send(Reply { job, came, took }).is_ok() {
                 waker();
             }
         }
@@ -617,10 +734,16 @@ impl Workspace {
         let open = self.changes.open.as_ref().filter(|_| path.is_inside())?;
         let key = open.projects.get(open.view.at)?;
         let top = self.changes.top(key);
-        let top = match &key.machine {
-            None => expand_path(top),
+        let (top, path) = match &key.machine {
+            // (As the disk has it, which may write its accents otherwise
+            // than git does.)
+            None => {
+                let top = expand_path(top);
+                let there = Inside::open(&top).and_then(|top| top.as_on_disk(path));
+                (top, there.unwrap_or_else(|_| path.clone()))
+            }
             // (`~` is that Mac's home, which its agent knows.)
-            Some(_) => PathBuf::from(top),
+            Some(_) => (PathBuf::from(top), path.clone()),
         };
         Some(top.join(std::ffi::OsStr::from_bytes(path.bytes())))
     }
@@ -701,14 +824,14 @@ impl Workspace {
     /// screen changed.
     pub(super) fn pump_changes(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(Reply { job, came }) = self.changes.replies.1.try_recv() {
-            let next = self.changes.lane(job.key.machine.as_ref()).done(&job);
-            next.into_iter().for_each(|job| self.run_question(job));
+        while let Ok(Reply { job, came, took }) = self.changes.replies.1.try_recv() {
+            let next = self.changes.done(&job);
+            self.run_questions(next);
             if job.stop.load(Ordering::SeqCst) {
                 continue;
             }
             changed |= match job.of {
-                None => self.figures_came(&job.key, came),
+                None => self.figures_came(&job.key, came, took),
                 Some(_) => self.answer_came(&job, came),
             };
         }
@@ -718,13 +841,38 @@ impl Workspace {
         changed
     }
 
-    fn figures_came(&mut self, key: &ProjectKey, came: Result<Came, Trouble>) -> bool {
+    fn figures_came(
+        &mut self,
+        key: &ProjectKey,
+        came: Result<Came, Trouble>,
+        took: Duration,
+    ) -> bool {
+        let now = Instant::now();
         let known = self.changes.known(key);
         let brief = match came {
-            Ok(Came::Brief(brief)) => Some(brief),
-            // (Not reached, or too slow today: what is known stays.)
-            Err(Trouble::Lost(_) | Trouble::Why(Why::TooSlow)) => return false,
-            _ => None,
+            Ok(Came::Brief(mut brief)) => {
+                // (What it cost is of another Mac's own time, without that of
+                // reaching it, if that Mac says it.)
+                let cost = Duration::from_millis(std::mem::take(&mut brief.cost).into());
+                known.rest(now, if cost.is_zero() { took } else { cost });
+                known.swelled = false;
+                Some(brief)
+            }
+            // (Not reached: what is known stays.)
+            Err(Trouble::Lost(_)) => return false,
+            // (Too slow today: so does it, and it is not asked again soon.)
+            Err(Trouble::Why(Why::TooSlow)) => {
+                known.rest(now, took);
+                return false;
+            }
+            Err(Trouble::Why(Why::TooMuch)) => {
+                known.leave_alone(now);
+                None
+            }
+            _ => {
+                known.rest(now, took);
+                None
+            }
         };
         if known.brief == brief {
             return false;
@@ -782,7 +930,14 @@ impl Workspace {
                     .take(&job.what, Got::Picture(picture.size, picture.bytes), now)
             }
             Ok(Came::Brief(_)) => false,
-            Err(trouble) => open.view.fail(&job.what, trouble, now),
+            Err(trouble) => {
+                let swelled = trouble == Trouble::Why(Why::TooMuch);
+                let changed = open.view.fail(&job.what, trouble, now);
+                if swelled && is_status {
+                    self.changes.known(&job.key).leave_alone(now);
+                }
+                changed
+            }
         };
         self.launcher_dirty |= changed;
         if is_status {
@@ -797,6 +952,10 @@ impl Workspace {
         {
             let known = self.changes.known(&job.key);
             known.brief = Some(brief);
+            // (It can be read again.)
+            if std::mem::take(&mut known.swelled) {
+                known.again = None;
+            }
         }
         changed
     }
@@ -836,17 +995,22 @@ impl Workspace {
         for (_, lane) in &mut self.changes.lanes {
             lane.keep(|_| false);
         }
+        self.changes.figures.waiting.clear();
+        for job in &self.changes.figures.going {
+            job.stop.store(true, Ordering::SeqCst);
+        }
         let until = Instant::now() + MOMENT;
         let here = |looking: &Looking| {
-            let mut lanes = looking.lanes.iter();
-            lanes.any(|(host, lane)| host.is_none() && !lane.going.is_empty())
+            let going = looking.lanes.iter().flat_map(|(_, lane)| &lane.going);
+            let mut going = going.chain(&looking.figures.going);
+            going.any(|job| job.key.machine.is_none())
         };
         while here(&self.changes) {
             let left = until.saturating_duration_since(Instant::now());
             let Ok(Reply { job, .. }) = self.changes.replies.1.recv_timeout(left) else {
                 return;
             };
-            self.changes.lane(job.key.machine.as_ref()).done(&job);
+            self.changes.done(&job);
         }
     }
 
@@ -886,12 +1050,15 @@ impl Workspace {
         let slot = self.active.and_then(|id| self.slot(id))?;
         let reached = !slot.offline();
         let typed = self.last_key.map(|at| at + TYPED_LATELY);
+        if typed.is_some_and(|at| at > now) {
+            self.changes.give_way(now);
+        }
         let known = self.changes.known(&key);
         known.wanted |= !same_one;
         if !known.wanted || !reached {
             return None;
         }
-        let again = known.asked.map(|at| at + AGAIN_AFTER);
+        let again = known.again;
         match typed.into_iter().chain(again).max().filter(|at| *at > now) {
             Some(at) => Some(at),
             None => {
@@ -1130,6 +1297,8 @@ impl Workspace {
         lanes
             .into_iter()
             .any(|(_, lane)| !lane.going.is_empty() || !lane.waiting.is_empty())
+            || !self.changes.figures.going.is_empty()
+            || !self.changes.figures.waiting.is_empty()
             || self
                 .changes
                 .open
@@ -1166,13 +1335,21 @@ impl Workspace {
                 None => "nothing known".to_owned(),
             };
             let machine = known.key.machine.as_ref();
+            let rests = known.again.map_or(0, |at| {
+                at.saturating_duration_since(Instant::now()).as_secs()
+            });
             out.push(format!(
-                "changes of {}{}: {brief}{}",
+                "changes of {}{}: {brief}{}{}",
                 machine
                     .map(|machine| format!("{}:", machine.name))
                     .unwrap_or_default(),
                 known.key.dir,
                 if known.wanted { " wanted" } else { "" },
+                if rests > 0 {
+                    format!(" not again for {rests} s")
+                } else {
+                    String::new()
+                },
             ));
         }
         if let Some(open) = &self.changes.open {
@@ -1213,8 +1390,22 @@ mod tests {
         assert_eq!(tag_words(&brief(1, 0, 0), 80), " changes 1 ⌘B ");
         assert_eq!(tag_words(&brief(0, 0, 0), 80), " changes ⌘B ");
         assert_eq!(tag_words(&brief(0, 0, 0), 6), " ⌘B ");
+        // Where not all could be counted, that there are more; and it stands
+        // out as the number does.
+        let partly = Brief {
+            partly: true,
+            ..brief(10_000, 3, 0)
+        };
+        assert_eq!(tag_words(&partly, 80), " changes 10,000+  +3 ⌘B ");
+        assert_eq!(tag_words(&partly, 11), "");
+        assert_eq!(tag_words(&partly, 12), " 10,000+ ⌘B ");
+        let cells = tag_cells(" changes 10,000+  +3 ⌘B ");
+        assert_eq!(
+            (cells[15].fg, cells[15].flags, cells[18].fg),
+            ([0xff; 3], cell_flags::BOLD, canvas::ADDED)
+        );
         for room in 0..40 {
-            for one in [&some, &brief(0, 0, 0), &brief(12_345, 1, 99_999)] {
+            for one in [&some, &partly, &brief(0, 0, 0), &brief(12_345, 1, 99_999)] {
                 assert!(tag_words(one, room).chars().count() <= room);
             }
         }
@@ -1261,6 +1452,7 @@ mod tests {
             },
             what,
             stop: Arc::default(),
+            asked: Instant::now(),
         }
     }
 
@@ -1273,20 +1465,99 @@ mod tests {
     }
 
     #[test]
-    fn figures_are_asked_for_one_at_a_time_and_never_hold_up_the_panel() {
-        let mut lane = Lane::default();
+    fn figures_are_asked_for_one_at_a_time_over_all_projects() {
+        let mut figures = Figures::default();
         let dirs = |jobs: &[Job]| jobs.iter().map(|j| j.key.dir.clone()).collect::<Vec<_>>();
-        let first = lane.ask(job(None, "a", What::Brief));
+        let there = |dir: &str| {
+            let mut job = job(None, dir, What::Brief);
+            job.key.machine = Some(Machine {
+                name: "mini".into(),
+                host: "mini".into(),
+            });
+            job
+        };
+        let first = figures.ask(job(None, "a", What::Brief));
         assert_eq!(dirs(&first), ["a"]);
-        assert!(lane.ask(job(None, "b", What::Brief)).is_empty());
-        assert!(lane.ask(job(None, "c", What::Brief)).is_empty());
+        assert!(figures.ask(there("m1")).is_empty());
+        assert!(figures.ask(job(None, "b", What::Brief)).is_empty());
+        assert!(figures.ask(there("m2")).is_empty());
         // (Waiting already, it is not asked for twice.)
-        assert!(lane.ask(job(None, "b", What::Brief)).is_empty());
-        assert_eq!(lane.waiting.len(), 2);
-        let panel = lane.ask(job(Some(1), "p", What::Status));
-        assert_eq!(dirs(&panel), ["p"]);
-        assert_eq!(dirs(&lane.done(&first[0])), ["b"]);
-        assert!(lane.done(&panel[0]).is_empty());
+        assert!(figures.ask(job(None, "b", What::Brief)).is_empty());
+        assert_eq!(figures.waiting.len(), 3);
+        // One on another Mac, which may be long in coming, does not hold up
+        // one here; nor is there ever a second of either.
+        let next = figures.done(&first[0]);
+        assert_eq!(dirs(&next), ["m1", "b"]);
+        assert!(figures.done(&next[1]).is_empty());
+        assert_eq!(dirs(&figures.done(&next[0])), ["m2"]);
+        assert!(figures.waiting.is_empty() && figures.going.len() == 1);
+    }
+
+    fn known(dir: &str) -> Known {
+        Known {
+            key: job(None, dir, What::Brief).key,
+            brief: None,
+            wanted: false,
+            again: None,
+            swelled: false,
+        }
+    }
+
+    #[test]
+    fn a_project_is_asked_about_again_by_what_it_cost() {
+        let now = Instant::now();
+        let after = |known: &Known| known.again.unwrap() - now;
+        let mut one = known("a");
+        assert!(one.may_be_asked(now));
+        // What costs next to nothing is not asked for all the time either.
+        one.rest(now, Duration::from_millis(80));
+        assert_eq!(after(&one), AGAIN_AFTER);
+        assert!(!one.may_be_asked(now) && one.may_be_asked(now + AGAIN_AFTER));
+        // Three seconds of work are a minute's rest: twenty times as long at
+        // the least, whatever it is.
+        one.rest(now, Duration::from_millis(3_200));
+        assert_eq!(after(&one), Duration::from_secs(64));
+        for ms in [1, 400, 12_000] {
+            let cost = Duration::from_millis(ms);
+            one.rest(now, cost);
+            assert!(after(&one) >= cost * 20);
+        }
+        one.leave_alone(now);
+        assert!(after(&one) >= Duration::from_secs(1800) && one.swelled);
+    }
+
+    #[test]
+    fn figures_give_way_to_somebody_typing() {
+        let mut looking = Looking::default();
+        let mut going = looking.figures.ask(job(None, "a", What::Brief));
+        let there = looking.figures.ask(Job {
+            key: ProjectKey {
+                machine: Some(Machine {
+                    name: "mini".into(),
+                    host: "mini".into(),
+                }),
+                dir: "b".into(),
+            },
+            ..job(None, "b", What::Brief)
+        });
+        assert!(there.is_empty());
+        let now = looking.figures.going[0].asked + Duration::from_secs(2);
+        looking.give_way(now);
+        let stopped = going.remove(0);
+        assert!(stopped.stop.load(Ordering::SeqCst));
+        // They are asked for again, but not before what has gone into them
+        // is paid for.
+        let known = looking.known(&stopped.key);
+        assert!(known.wanted && !known.may_be_asked(now + Duration::from_secs(39)));
+        assert!(known.may_be_asked(now + Duration::from_secs(41)));
+        // (Told once, they are not put off with every key.)
+        let again = known.again;
+        looking.give_way(now + Duration::from_secs(9));
+        assert_eq!(looking.known(&stopped.key).again, again);
+        // Another Mac's are its own work.
+        let next = looking.done(&stopped);
+        looking.give_way(now);
+        assert!(!next[0].stop.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -1540,7 +1811,11 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
             let there = copy.is_dir();
             let came = Err(Trouble::Why(Why::Missing));
-            let _ = reply.send(Reply { job: read, came });
+            let _ = reply.send(Reply {
+                job: read,
+                came,
+                took: Duration::ZERO,
+            });
             there
         });
         w.shutdown();

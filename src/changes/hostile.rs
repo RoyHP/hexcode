@@ -17,7 +17,7 @@ use super::{
     git::Limit,
     read,
     testing::Repository,
-    wire::{Answer, Ask, Side, What, Why},
+    wire::{Answer, Ask, Kept, Side, What, Why},
 };
 
 /// A program that says it was run, and then does what a filter does.
@@ -100,11 +100,13 @@ fn goes_off(repo: &Repository, trap: &Trap, args: &[&str]) -> bool {
 }
 
 /// Whether the trap goes off once what is done about it is undone: then it is
-/// by that that it does not, and not by luck.
-fn goes_off_undone(repo: &Repository, trap: &Trap) -> bool {
+/// by that that it does not, and not by luck. `pinned` leaves one thing of it:
+/// that git is given a copy of the settings in which there are no programs.
+fn goes_off_with(repo: &Repository, trap: &Trap, pinned: bool) -> bool {
     trap.ran();
     unsettle(repo);
     let mut git = repo.git();
+    git.unpinned = !pinned;
     git.with.extend([
         // (As many settings as are given: none.)
         ("GIT_CONFIG_COUNT", "0".into()),
@@ -124,6 +126,10 @@ fn goes_off_undone(repo: &Repository, trap: &Trap) -> bool {
     let ran = trap.ran();
     unsettle(repo);
     ran
+}
+
+fn goes_off_undone(repo: &Repository, trap: &Trap) -> bool {
+    goes_off_with(repo, trap, false)
 }
 
 #[test]
@@ -183,6 +189,8 @@ fn no_filter_of_the_repositorys_is_run_whatever_it_is_called_and_wherever_it_is_
             if place == "config" {
                 assert!(goes_off_undone(&repo, &trap), "{name} {setting}");
             }
+            // (By the copy of the settings alone, it does not either.)
+            assert!(!goes_off_with(&repo, &trap, true), "{name} {place}");
             looked_at(&repo, &trap);
             // And what has changed is what it is without the filter.
             let listed = repo.listed();
@@ -190,8 +198,11 @@ fn no_filter_of_the_repositorys_is_run_whatever_it_is_called_and_wherever_it_is_
                 listed.contains(&"unstaged M src/b.txt".to_owned()),
                 "{listed:?}"
             );
-            assert!(
-                !listed.iter().any(|line| line.ends_with(" a.txt")),
+            // (But for one that git-lfs would keep now, and that was committed
+            // without it: to git too that is a change.)
+            assert_eq!(
+                listed.iter().any(|line| line.ends_with(" a.txt")),
+                name == "lfs",
                 "{listed:?}"
             );
             let status = repo.status();
@@ -201,7 +212,7 @@ fn no_filter_of_the_repositorys_is_run_whatever_it_is_called_and_wherever_it_is_
                 .find(|c| c.path.bytes() == b"src/b.txt")
                 .unwrap();
             let expected = (name != "lfs").then(|| name.to_owned());
-            assert_eq!(change.filter, expected);
+            assert_eq!((&change.filter, change.lfs), (&expected, name == "lfs"));
         }
     }
 }
@@ -264,22 +275,129 @@ fn a_file_that_git_lfs_has_is_compared_without_it() {
     let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
     let pointer =
         format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize 3\n");
-    repo.write("big.bin", &pointer);
-    repo.write("other.bin", &pointer);
+    for name in [
+        "as-it-was.bin",
+        "other.bin",
+        "mode.bin",
+        "gone.bin",
+        "table.csv",
+    ] {
+        repo.write(name, &pointer);
+    }
+    repo.write("before.bin", "committed by someone without it\n");
+    repo.write("untouched.bin", "so was this\n");
     repo.commit("pointers");
-    repo.write(".git/info/attributes", "*.bin filter=lfs\n");
-    // What is on the disk: the file they stand for, and another as long.
-    repo.write("big.bin", "abc");
+    repo.write(
+        ".git/info/attributes",
+        "*.bin filter=lfs\n*.csv filter=lfs\n",
+    );
+    // What is on the disk: the file they stand for, and others.
+    repo.write("as-it-was.bin", "abc");
     repo.write("other.bin", "abd");
+    repo.write("mode.bin", "abc");
+    let run = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(repo.at.join("mode.bin"), run).unwrap();
+    std::fs::remove_file(repo.at.join("gone.bin")).unwrap();
+    repo.write("table.csv", "1,2,3\n".repeat(10_000));
+    repo.touch("before.bin");
     looked_at(&repo, &trap);
-    assert_eq!(repo.listed(), ["unstaged M other.bin"]);
+    // The one is what it was. One committed as it is would be kept by
+    // git-lfs now, and to git that is a change once it has to look.
+    assert_eq!(
+        repo.listed(),
+        [
+            "unstaged M before.bin",
+            "unstaged D gone.bin",
+            "unstaged M mode.bin",
+            "unstaged M other.bin",
+            "unstaged M table.csv"
+        ]
+    );
+    let status = repo.status();
+    assert!(status.files.iter().all(|change| change.lfs));
+    let modes = |path: &str| {
+        let mut files = status.files.iter();
+        files.find(|c| c.path.text() == path).unwrap().modes
+    };
+    assert_eq!(modes("mode.bin"), (0o100_644, 0o100_755));
+    // There are no lines of them to be counted; there are their sizes.
     let Answer::Brief(brief) = repo.ask(What::Brief) else {
         panic!()
     };
-    assert_eq!(brief.files, 1);
+    assert_eq!((brief.files, brief.plus, brief.minus), (5, 0, 0));
+    let counts = repo.counts();
+    assert_eq!(counts.files.len(), 5);
+    assert!(counts.files.iter().all(|c| c.binary && c.plus == 0));
+    let kept = |path: &str, side| {
+        let diff = repo.diff(path, side);
+        assert!(diff.text.is_empty() && !diff.binary, "{path}");
+        diff.lfs.map(|kept| (kept, diff.sizes))
+    };
+    let was = Some(3);
+    for (path, said) in [
+        ("table.csv", (Kept::Changed, (was, Some(60_000)))),
+        ("other.bin", (Kept::Changed, (was, was))),
+        ("mode.bin", (Kept::Same, (was, was))),
+        ("gone.bin", (Kept::Changed, (was, None))),
+        ("before.bin", (Kept::Unkept, (Some(32), Some(32)))),
+    ] {
+        assert_eq!(kept(path, Side::Unstaged), Some(said), "{path}");
+    }
+    // (Nor is every line of one marked as new where it is looked at.)
+    assert!(repo.file("table.csv").unwrap().marks.is_empty());
+    // Staged, it is one note in the place of another.
+    let other = pointer
+        .replace("size 3", "size 60000")
+        .replace("ba78", "ba79");
+    repo.write("../note", other);
+    let id = repo.run(&["hash-object", "-w", "--no-filters", "../note"]);
+    let index = format!("100644,{id},table.csv");
+    let without = ["clean=", "process=", "required=false"].map(|to| format!("filter.lfs.{to}"));
+    let [clean, process, required] = &without;
+    let off = ["-c", clean, "-c", process, "-c", required];
+    repo.run(&[&off[..], &["update-index", "--cacheinfo", &index]].concat());
+    let said = (Kept::Changed, (was, Some(60_000)));
+    assert_eq!(kept("table.csv", Side::Staged), Some(said));
+    let staged = repo
+        .status()
+        .files
+        .into_iter()
+        .find(|c| c.side == Side::Staged);
+    assert!(staged.unwrap().lfs);
+    looked_at(&repo, &trap);
+    // What goes through it need not be said where that is looked for: git
+    // knows it from the index too.
+    repo.write(".git/info/attributes", "");
+    repo.write(".gitattributes", "*.bin filter=lfs\n");
+    repo.run(&[&off[..], &["add", ".gitattributes"]].concat());
+    std::fs::remove_file(repo.at.join(".gitattributes")).unwrap();
+    for text in ["words\n", "\0\u{1}\0"] {
+        repo.write("other.bin", text);
+        let long = Some(text.len() as u64);
+        let said = (Kept::Changed, (was, long));
+        assert_eq!(kept("other.bin", Side::Unstaged), Some(said));
+    }
     // (And with the repository naming a program for git-lfs to run.)
     repo.run(&["config", "lfs.extension.evil.clean", &trap.command()]);
     looked_at(&repo, &trap);
+}
+
+#[test]
+fn a_file_without_a_note_is_as_git_says_where_there_is_no_git_lfs() {
+    let Some(repo) = Repository::new("no-lfs") else {
+        return;
+    };
+    // Nobody has it set up: then what is on the disk is what is committed,
+    // to git as it is run here.
+    repo.write(".gitattributes", "*.bin filter=lfs\n");
+    repo.write("a.bin", "one\n");
+    repo.write("b.bin", "one\n");
+    repo.commit("as they are");
+    repo.touch("a.bin");
+    repo.write("b.bin", "one\ntwo\n");
+    assert_eq!(repo.listed(), ["unstaged M b.bin"]);
+    let diff = repo.diff("b.bin", Side::Unstaged);
+    assert!(diff.lfs.is_none() && diff.text.contains("\n+two\n"));
 }
 
 #[test]
@@ -291,6 +409,7 @@ fn no_monitor_and_no_hook_is_run() {
     repo.run(&["config", "core.fsmonitor", &trap.command()]);
     assert!(goes_off(&repo, &trap, &["status"]), "no monitor");
     assert!(goes_off_undone(&repo, &trap));
+    assert!(!goes_off_with(&repo, &trap, true));
     looked_at(&repo, &trap);
     repo.run(&["config", "--unset", "core.fsmonitor"]);
     // A hook that is run when the index is written, which a plain `git
@@ -617,18 +736,20 @@ fn a_repository_that_keeps_git_waiting_is_given_up() {
     for setting in ["core.attributesFile", "core.excludesFile", "include.path"] {
         repo.run(&["config", setting, pipe.to_str().unwrap()]);
         unsettle(&repo);
+        // (What is ignored matters to git only for what is new.)
+        repo.write("new.txt", "new\n");
         let git = repo.git();
         let ask = Ask {
             dir: repo.at.to_str().unwrap().to_owned(),
             what: What::Status,
         };
-        let limit = Limit::new(Duration::from_millis(1200), Arc::default());
+        // (It would wait for ever, however long it is given; and it is
+        // given long enough to come to the pipe on a busy machine.)
+        let limit = Limit::new(Duration::from_secs(4), Arc::default());
         let began = Instant::now();
         let answer = read::answer_with(|_| Ok(git.clone()), &ask, &limit);
-        assert!(began.elapsed() < Duration::from_secs(60), "{setting}");
-        if setting != "core.excludesFile" {
-            assert_eq!(answer, Answer::Not(Why::TooSlow), "{setting}");
-        }
+        assert_eq!(answer, Answer::Not(Why::TooSlow), "{setting}");
+        assert!(began.elapsed() < Duration::from_secs(120), "{setting}");
         // (With the pipe among them, the settings can no longer be read
         // by git to be changed.)
         let config = repo.at.join(".git/config");
@@ -639,6 +760,65 @@ fn a_repository_that_keeps_git_waiting_is_given_up() {
             .collect();
         std::fs::write(&config, kept.join("\n") + "\n").unwrap();
     }
+}
+
+#[test]
+fn a_repository_that_has_git_take_memory_without_end_is_given_up() {
+    let ask = |repo: &Repository, what: What| {
+        let git = repo.git();
+        let ask = Ask {
+            dir: repo.at.to_str().unwrap().to_owned(),
+            what,
+        };
+        // (A limit of its own, so that no more is taken here either.)
+        let mut limit = Limit::new(Duration::from_secs(120), Arc::default());
+        limit.memory = 60 << 20;
+        read::answer_with(|_| Ok(git.clone()), &ask, &limit)
+    };
+    let figures = [What::Brief, What::Status, What::Counts];
+    // What says which files go through what is a file without an end: named
+    // by the settings, or a link in the place of git's own.
+    for place in ["core.attributesFile", "info/attributes"] {
+        let Some(repo) = Repository::new("endless") else {
+            return;
+        };
+        if place == "info/attributes" {
+            std::fs::create_dir_all(repo.at.join(".git/info")).unwrap();
+            let at = repo.at.join(".git/info/attributes");
+            std::os::unix::fs::symlink("/dev/zero", at).unwrap();
+        } else {
+            repo.run(&["config", place, "/dev/zero"]);
+        }
+        unsettle(&repo);
+        for what in figures.clone() {
+            assert_eq!(ask(&repo, what), Answer::Not(Why::TooMuch), "{place}");
+        }
+        // Its files are there to be seen.
+        assert!(matches!(
+            ask(&repo, What::Folders(vec![super::Name::default()])),
+            Answer::Folders(_)
+        ));
+    }
+    // A commit that is small on the disk and is not once it is unpacked.
+    let Some(repo) = Repository::new("unpacks") else {
+        return;
+    };
+    let commit = repo.run(&["cat-file", "commit", "HEAD"]);
+    repo.write("../commit", commit + &"\n".repeat(150 << 20));
+    let args = [
+        "hash-object",
+        "-t",
+        "commit",
+        "-w",
+        "--literally",
+        "../commit",
+    ];
+    let id = repo.run(&args);
+    repo.run(&["update-ref", "HEAD", &id]);
+    // (It is over in a moment, and is looked at every so often: on a machine
+    // that is busy it may be missed, and not every time.)
+    let caught = |_| ask(&repo, What::Brief) == Answer::Not(Why::TooMuch);
+    assert!((0..40).any(caught));
 }
 
 #[test]

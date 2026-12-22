@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{
-    changes::{ink::Ink, wire},
+    changes::{git, ink::Ink, wire},
     session::{Cursor, CursorShape, cell_flags},
 };
 
@@ -13,7 +13,8 @@ impl View {
 
     /// Where the picture that is shown goes, in cells.
     pub fn picture_place(&self) -> Option<(Range<u16>, Range<u16>)> {
-        matches!(&self.shown, Some((_, Content::Picture(..)))).then(|| self.places.page.clone())
+        let is = matches!(&self.shown, Some((_, Content::Picture(..)))) && !self.nothing_left();
+        is.then(|| self.places.page.clone())
     }
 
     /// Which file is shown as a picture.
@@ -482,13 +483,15 @@ impl View {
     /// What is said of a change in the place of its counts.
     fn note_of(&self, change: &wire::Change, binary: bool) -> String {
         let link = change.modes.1 == porcelain::LINK;
-        if change.sub.is_some() {
+        if change.lfs {
+            "git-lfs".to_owned()
+        } else if change.sub.is_some() {
             "submodule".to_owned()
         } else if change.folder {
             "folder".to_owned()
         } else if link {
             "link".to_owned()
-        } else if binary && pictures::named_as_picture(&change.path.text()) {
+        } else if binary && self.is_picture(&change.path) {
             "picture".to_owned()
         } else if binary {
             "binary".to_owned()
@@ -613,6 +616,10 @@ impl View {
         }
         for y in down.clone() {
             c.band(across.clone(), y, PAGE_BG);
+        }
+        if self.nothing_left() {
+            middle(c, &across, &down, &[("no file to show", DIM, 0)]);
+            return;
         }
         let Some((title, lines)) = self.instead() else {
             let waited = self.wanted.as_ref().is_some_and(|awaited| {
@@ -748,18 +755,27 @@ impl View {
                     "It took too long to read".to_owned(),
                     &["⌘R tries again", "", others],
                 ),
+                Why::TooMuch => said(
+                    "git took too much memory over it".to_owned(),
+                    &[
+                        "something in this repository has it read far more than there is to see",
+                        &format!("it was ended when it had {} GB", git::MEMORY_MOST >> 30),
+                        "",
+                        others,
+                    ],
+                ),
                 Why::Failed(words) => said(
                     "git could not read it".to_owned(),
                     &[&shown(words), "", others],
                 ),
-                Why::Unknown => None,
+                Why::Unknown | Why::NotPicture => None,
             },
         }
     }
 
     /// The line that says which file it is, and what there is to say of it.
     fn draw_name(
-        &mut self,
+        &self,
         c: &mut Canvas,
         y: u16,
         across: &Range<u16>,
@@ -777,7 +793,7 @@ impl View {
                     .changed
                     .iter()
                     .flat_map(|changed| &changed.status.files);
-                files.into_iter().find(|c| c.path == *path)
+                files.into_iter().find(|c| c.path.is(path))
             }
         };
         let letter = change.map(|change| change.letter);
@@ -788,7 +804,7 @@ impl View {
             }
             (Of::Leaf(path), _) => (self.changed.iter())
                 .flat_map(|changed| changed.status.files.iter().map(move |c| (changed, c)))
-                .filter(|(_, c)| c.path == *path)
+                .filter(|(_, c)| c.path.is(path))
                 .filter_map(|(changed, c)| changed.count(c))
                 .fold((0, 0), |(p, m), n| {
                     (p + u64::from(n.plus), m + u64::from(n.minus))
@@ -856,14 +872,18 @@ impl View {
     fn said_of(&self, change: &wire::Change, now: Instant) -> Vec<String> {
         let mut said = Vec::new();
         match change.letter {
-            '!' => said.push("in conflict: both sides changed it".to_owned()),
+            '!' => said.push(match change.clash {
+                Some(clash) => format!("in conflict: {}", clash.words()),
+                None => "in conflict".to_owned(),
+            }),
             'R' => said.push("renamed".to_owned()),
             'C' => said.push("copied".to_owned()),
             'D' => said.push("deleted".to_owned()),
-            'T' => said.push("another kind of file".to_owned()),
-            'U' | 'A' if pictures::named_as_picture(&change.path.text()) => {
-                said.push("new picture".to_owned())
-            }
+            'T' => said.push(match kinds(change.modes) {
+                Some((was, is)) => format!("{was} became {is}"),
+                None => "another kind of file".to_owned(),
+            }),
+            'U' | 'A' if self.is_picture(&change.path) => said.push("new picture".to_owned()),
             'U' | 'A' if change.modes.1 == porcelain::LINK => said.push("new link".to_owned()),
             'U' | 'A' => said.push("new file".to_owned()),
             _ => {}
@@ -871,8 +891,8 @@ impl View {
         if change.side == Side::Staged {
             said.push("staged".to_owned());
         }
-        let (was, is) = change.modes;
-        if was != 0 && is != 0 && was != is && change.sub.is_none() {
+        if is_mode_change(change) {
+            let (was, is) = change.modes;
             said.push(format!("mode {:03o} → {:03o}", was & 0o777, is & 0o777));
         }
         if let Some(filter) = &change.filter {
@@ -895,8 +915,20 @@ impl View {
 
     fn draw_shown(&mut self, c: &mut Canvas, places: &Places, now: Instant) {
         let (across, down) = places.page.clone();
+        // What it is, and what there is to say of it: not its rows, of which
+        // there may be very many.
+        enum Is {
+            Picture((u32, u32), u64),
+            Not(String),
+            Page(About),
+        }
         let Some((wanted, content)) = &self.shown else {
             return;
+        };
+        let is = match content {
+            Content::Picture(across, size) => Is::Picture(*across, *size),
+            Content::Not(why) => Is::Not(why.clone()),
+            Content::Page(_, about) => Is::Page(about.clone()),
         };
         let of = wanted.of.clone();
         let change = match &of {
@@ -904,8 +936,8 @@ impl View {
             Of::Leaf(_) => None,
         };
         let bytes = |n: u64| pictures::bytes_words(n);
-        match content.clone() {
-            Content::Picture((w, h), size) => {
+        match is {
+            Is::Picture((w, h), size) => {
                 let about = if w > 0 {
                     format!("{w} × {h} · {}", bytes(size))
                 } else {
@@ -913,7 +945,7 @@ impl View {
                 };
                 self.draw_name(c, places.name, &across, &of, Some(&about), now);
             }
-            Content::Not(why) => {
+            Is::Not(why) => {
                 self.draw_name(c, places.name, &across, &of, Some(""), now);
                 middle(
                     c,
@@ -922,7 +954,7 @@ impl View {
                     &[("It is not shown", FG, cell_flags::BOLD), (&why, DIM, 0)],
                 );
             }
-            Content::Page(_, about) => {
+            Is::Page(about) => {
                 let mut said = Vec::new();
                 let page = self
                     .page()
@@ -955,6 +987,23 @@ impl View {
                         &down,
                         &[title("A link"), (&format!("to {to}"), DIM, 0)],
                     );
+                } else if let Some(kept) = about.lfs {
+                    let how = match kept {
+                        Kept::Same => match &change {
+                            Some(change) if change.was.is_some() && !is_mode_change(change) => {
+                                "nothing in it changed but its name"
+                            }
+                            Some(change) if is_mode_change(change) => {
+                                "nothing in it changed but its mode"
+                            }
+                            _ => "nothing in it has changed since",
+                        },
+                        Kept::Changed => "",
+                        Kept::Unkept => "it was committed without it, and to git that is a change",
+                    };
+                    let mut lines = vec![title("Kept with git-lfs"), (&sizes, DIM, 0)];
+                    lines.extend((!how.is_empty()).then_some((how, DIM, 0)));
+                    middle(c, &across, &down, &lines);
                 } else if about.binary {
                     middle(c, &across, &down, &[title("Not text"), (&sizes, DIM, 0)]);
                 } else if let Some(long) = about.long {
@@ -973,15 +1022,12 @@ impl View {
                     self.clickable(across.clone(), y, Hit::Anyway);
                 } else if lines == 0 {
                     let words = match &change {
+                        _ if about.gone => "there is no such file now",
                         Some(change) if change.folder => {
                             "a folder of new files, or another repository"
                         }
                         Some(change) if change.sub.is_some() => "",
-                        Some(change)
-                            if change.modes.0 != change.modes.1
-                                && change.modes.0 != 0
-                                && change.modes.1 != 0 =>
-                        {
+                        Some(change) if is_mode_change(change) => {
                             "nothing in it changed but its mode"
                         }
                         Some(change) if change.was.is_some() => {
@@ -1195,14 +1241,17 @@ impl View {
             ),
             None => String::new(),
         };
-        if width(&read) + 24 < end {
+        let forms = self.keys();
+        // (Said where there is room for it beside the fewest words there are
+        // for the keys that matter most.)
+        let least = forms.iter().rev().nth(1).map_or(0, |form| width(form));
+        if width(&read) + least + 4 <= end {
             end = c.put_right(end, y, &read, FAINT, 0).saturating_sub(2);
         }
         if let Some(note) = &self.note {
             c.put(2, y, end, &cut(note, end.saturating_sub(2)), AMBER, 0);
             return;
         }
-        let forms = self.keys();
         let room = end.saturating_sub(2);
         let fit = forms.iter().find(|form| width(form) <= room);
         if let Some(form) = fit.or(forms.last()) {
@@ -1263,8 +1312,26 @@ impl View {
                     .collect::<Vec<_>>()
                     .join(" · ")
             })
+            .chain(std::iter::once("esc close".to_owned()))
             .collect()
     }
+}
+
+/// What a file was and what it is, where that is not the same kind of thing.
+fn kinds((was, is): (u32, u32)) -> Option<(&'static str, &'static str)> {
+    let kind = |mode: u32| match mode & porcelain::KIND {
+        0 => None,
+        porcelain::LINK => Some("a link"),
+        porcelain::SUBMODULE => Some("a submodule"),
+        _ => Some("a file"),
+    };
+    kind(was).zip(kind(is)).filter(|(was, is)| was != is)
+}
+
+/// Whether the mode of a file has changed: of one that was a file, and is.
+fn is_mode_change(change: &wire::Change) -> bool {
+    let (was, is) = change.modes;
+    was != 0 && is != 0 && was != is && change.sub.is_none() && kinds(change.modes).is_none()
 }
 
 fn arrows(head: &Head) -> String {

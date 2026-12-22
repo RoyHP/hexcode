@@ -22,12 +22,14 @@
 
 pub mod canvas;
 pub mod git;
+mod group;
 pub mod ink;
 pub mod inside;
 pub mod list;
 pub mod page;
 pub mod porcelain;
 pub mod read;
+mod settings;
 pub mod view;
 pub mod wire;
 pub mod words;
@@ -38,6 +40,8 @@ mod hostile;
 mod testing;
 
 use std::borrow::Cow;
+
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
 /// The path of a file, from the top of its project, or one part of one:
 /// bytes, as git and the disk have it, which need not be text.
@@ -59,6 +63,26 @@ impl Name {
 
     pub fn text(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(&self.0)
+    }
+
+    /// The same name with its accents put together, as git has it: a program
+    /// on a Mac may have written it with each by itself (`u` and two dots
+    /// for `ü`), and the disk keeps it so. What is one file is one name by
+    /// this, and by this alone names are compared.
+    pub fn composed(&self) -> Cow<'_, Name> {
+        match std::str::from_utf8(&self.0) {
+            Ok(text) if !text.is_ascii() => match composed(text) {
+                Cow::Borrowed(_) => Cow::Borrowed(self),
+                Cow::Owned(text) => Cow::Owned(Self(text.into_bytes())),
+            },
+            _ => Cow::Borrowed(self),
+        }
+    }
+
+    /// Whether this is that one, however its accents are written.
+    pub fn is(&self, other: &Name) -> bool {
+        self == other
+            || (!(self.0.is_ascii() && other.0.is_ascii()) && self.composed() == other.composed())
     }
 
     /// The last part of it: the file's own name.
@@ -152,11 +176,20 @@ pub fn shown_control(c: char) -> Option<char> {
     }
 }
 
+/// Text with its accents put together with their letters, where there is a
+/// letter with that accent.
+pub fn composed(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() || is_nfc_quick(text.chars()) == IsNormalized::Yes {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(text.nfc().collect())
+}
+
 /// A name or a message as it may be shown: what is not to be seen in it
 /// made visible, on one line.
 pub fn shown(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    for c in composed(text).chars() {
         match shown_control(c) {
             Some(picture) => out.push(picture),
             None if shown_as_code(c) => out.push_str(&format!("‹{:X}›", c as u32)),
@@ -234,6 +267,20 @@ mod tests {
         let top = Name::new("README.md");
         assert_eq!((top.file(), top.dir()), ("README.md".into(), &b""[..]));
         assert_eq!(top.folders().count(), 0);
+    }
+
+    #[test]
+    fn a_name_is_the_same_however_its_accents_are_written() {
+        let apart = Name::new("Pru\u{308}fung/e\u{301}.txt");
+        assert_eq!(*apart.composed(), Name::new("Pr\u{fc}fung/\u{e9}.txt"));
+        assert_eq!(shown(&apart.text()), "Pr\u{fc}fung/\u{e9}.txt");
+        assert!(apart.is(&apart.composed()) && !apart.is(&Name::new("Prufung/e.txt")));
+        for same in ["plain", "Pr\u{fc}fung", "工作"] {
+            assert!(matches!(Name::new(same).composed(), Cow::Borrowed(_)));
+        }
+        // (Bytes that are no text are what they are.)
+        let odd = Name::new(b"e\xcc\x81\xff".to_vec());
+        assert_eq!(*odd.composed(), odd);
     }
 
     #[test]

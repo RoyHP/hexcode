@@ -66,6 +66,88 @@ impl Side {
     }
 }
 
+/// How a file came to be in conflict, by what each side did: this one, whose
+/// files these are, and the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clash {
+    BothChanged,
+    BothAdded,
+    BothDeleted,
+    AddedHere,
+    AddedThere,
+    DeletedHere,
+    DeletedThere,
+}
+
+impl Clash {
+    const ALL: [Self; 7] = [
+        Self::BothChanged,
+        Self::BothAdded,
+        Self::BothDeleted,
+        Self::AddedHere,
+        Self::AddedThere,
+        Self::DeletedHere,
+        Self::DeletedThere,
+    ];
+
+    /// As git says it: a letter for each side.
+    fn code(self) -> &'static str {
+        match self {
+            Self::BothChanged => "UU",
+            Self::BothAdded => "AA",
+            Self::BothDeleted => "DD",
+            Self::AddedHere => "AU",
+            Self::AddedThere => "UA",
+            Self::DeletedHere => "DU",
+            Self::DeletedThere => "UD",
+        }
+    }
+
+    pub fn of(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|clash| clash.code() == code)
+    }
+
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::BothChanged => "both sides changed it",
+            Self::BothAdded => "both sides added it",
+            Self::BothDeleted => "both sides deleted it",
+            Self::AddedHere => "added on this side alone",
+            Self::AddedThere => "added on the other side alone",
+            Self::DeletedHere => "deleted on this side, changed on the other",
+            Self::DeletedThere => "changed on this side, deleted on the other",
+        }
+    }
+}
+
+/// How a file that git-lfs keeps has changed. (In the repository is a note
+/// of what it holds, and so there are no lines of it to be compared.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kept {
+    /// It holds what it did: its mode has changed, or its name.
+    Same,
+    Changed,
+    /// It was committed as it is, by someone without git-lfs, and would be
+    /// kept by it now: to git that is a change, whatever is in it.
+    Unkept,
+}
+
+impl Kept {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Same => "same",
+            Self::Changed => "changed",
+            Self::Unkept => "unkept",
+        }
+    }
+
+    fn of(code: &str) -> Option<Self> {
+        [Self::Same, Self::Changed, Self::Unkept]
+            .into_iter()
+            .find(|kept| kept.code() == code)
+    }
+}
+
 /// What is asked about a project.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum What {
@@ -139,6 +221,10 @@ pub struct Change {
     /// The filter it should have been compared through, and was not,
     /// because the repository says what program that is.
     pub filter: Option<String>,
+    /// How it came to be in conflict, if it is.
+    pub clash: Option<Clash>,
+    /// Git-lfs keeps it.
+    pub lfs: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -189,6 +275,9 @@ pub struct Brief {
     pub minus: u64,
     /// There is more than these figures say.
     pub partly: bool,
+    /// What it took to work them out, in milliseconds: of the clock, or of
+    /// the processor if that is more. By this it is said when to ask again.
+    pub cost: u32,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -202,6 +291,14 @@ pub struct Diff {
     pub long: Option<u64>,
     /// Some of its bytes are not text, and were put as `�`.
     pub lossy: bool,
+    /// Git-lfs keeps it: how it has changed. There are its sizes, and no
+    /// text.
+    pub lfs: Option<Kept>,
+    /// The file as it is, of one in conflict that git has nothing to say of
+    /// but that.
+    pub file: Option<File>,
+    /// Or that there is none now.
+    pub gone: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -277,6 +374,10 @@ pub enum Why {
     Missing,
     /// It took too long, or was stopped.
     TooSlow,
+    /// Git took too much memory over it, and was ended.
+    TooMuch,
+    /// It is no picture, whatever it is called.
+    NotPicture,
     /// Something else, in words.
     Failed(String),
     /// Whoever was asked does not know this question: the app and the agent
@@ -395,6 +496,13 @@ impl<'a> Of<'a> {
     }
 }
 
+/// Whether a folder is said from the root, or from the user's home. Any
+/// other would be looked for where whoever answers happens to be.
+fn is_whole(dir: &str) -> bool {
+    let named = dir.trim();
+    protocol::folder_ok(dir) && (named.starts_with('/') || named == "~" || named.starts_with("~/"))
+}
+
 impl Ask {
     pub fn to_json(&self) -> String {
         let mut out = json!({ "v": VERSION, "dir": self.dir });
@@ -448,7 +556,7 @@ impl Ask {
         if of.number("v") != VERSION {
             return None;
         }
-        let dir = of.maybe("dir").filter(|dir| protocol::folder_ok(dir))?;
+        let dir = of.maybe("dir").filter(|dir| is_whole(dir))?;
         let what = match of.maybe("what")?.as_str() {
             "brief" => What::Brief,
             "status" => What::Status,
@@ -535,6 +643,12 @@ impl Change {
         if let Some(filter) = &self.filter {
             out["filter"] = json!(filter);
         }
+        if let Some(clash) = self.clash {
+            out["clash"] = json!(clash.code());
+        }
+        if self.lfs {
+            out["lfs"] = json!(true);
+        }
         out
     }
 
@@ -558,6 +672,8 @@ impl Change {
             folder: of.is("folder"),
             sub: commit(0).zip(commit(1)),
             filter: of.maybe("filter").map(|filter| shown_words(&filter)),
+            clash: Clash::of(&of.text("clash")),
+            lfs: of.is("lfs"),
         })
     }
 }
@@ -584,6 +700,35 @@ impl Count {
             plus: lines(plus)?,
             minus: lines(minus)?,
             binary: binary.as_bool()?,
+        })
+    }
+}
+
+impl File {
+    fn to(&self) -> Value {
+        json!({
+            "text": self.text, "size": self.size, "binary": self.binary, "long": self.long,
+            "lossy": self.lossy, "link": self.link, "marks": self.marks,
+        })
+    }
+
+    fn from(value: &Value) -> Option<Self> {
+        let of = Of::new(value)?;
+        let mark = |value: &Value| {
+            let [from, to, changed] = value.as_array()?.as_slice() else {
+                return None;
+            };
+            let line = |value: &Value| u32::try_from(value.as_u64()?).ok();
+            Some((line(from)?, line(to)?, changed.as_bool()?))
+        };
+        Some(Self {
+            text: of.text("text"),
+            size: of.number("size"),
+            binary: of.is("binary"),
+            long: of.is("long"),
+            lossy: of.is("lossy"),
+            link: of.maybe("link").map(|link| shown_words(&link)),
+            marks: of.list("marks").iter().filter_map(mark).collect(),
         })
     }
 }
@@ -653,6 +798,9 @@ impl Why {
             Self::Elsewhere => ("elsewhere", Value::Null),
             Self::Missing => ("missing", Value::Null),
             Self::TooSlow => ("too-slow", Value::Null),
+            // (In words as well, for an app that does not know these.)
+            Self::TooMuch => ("too-much", json!("git took too much memory over it")),
+            Self::NotPicture => ("not-picture", json!("it is not a picture")),
             Self::Failed(words) => ("failed", json!(words)),
             Self::Unknown => ("unknown", Value::Null),
         };
@@ -677,6 +825,8 @@ impl Why {
             "elsewhere" => Self::Elsewhere,
             "missing" => Self::Missing,
             "too-slow" => Self::TooSlow,
+            "too-much" => Self::TooMuch,
+            "not-picture" => Self::NotPicture,
             "unknown" => Self::Unknown,
             // (One this build does not know: in its own words, if it has
             // any.)
@@ -695,7 +845,7 @@ impl Answer {
             Self::Brief(b) => {
                 out["brief"] = json!({
                     "top": b.top, "head": b.head.to(), "files": b.files, "plus": b.plus,
-                    "minus": b.minus, "partly": b.partly,
+                    "minus": b.minus, "partly": b.partly, "cost": b.cost,
                 });
             }
             Self::Status(s) => {
@@ -715,15 +865,11 @@ impl Answer {
             Self::Diff(d) => {
                 out["diff"] = json!({
                     "text": d.text, "binary": d.binary, "was": d.sizes.0, "is": d.sizes.1,
-                    "long": d.long, "lossy": d.lossy,
+                    "long": d.long, "lossy": d.lossy, "lfs": d.lfs.map(Kept::code),
+                    "file": d.file.as_ref().map(File::to), "gone": d.gone,
                 });
             }
-            Self::File(f) => {
-                out["file"] = json!({
-                    "text": f.text, "size": f.size, "binary": f.binary, "long": f.long,
-                    "lossy": f.lossy, "link": f.link, "marks": f.marks,
-                });
-            }
+            Self::File(f) => out["file"] = f.to(),
             Self::Folders(levels) => {
                 out["folders"] = levels.iter().map(Level::to).collect();
             }
@@ -768,6 +914,7 @@ impl Answer {
                 plus: of.number("plus"),
                 minus: of.number("minus"),
                 partly: of.is("partly"),
+                cost: of.small("cost"),
             }),
             "status" => {
                 let last = of.list("last");
@@ -804,25 +951,11 @@ impl Answer {
                 sizes: (of.some("was"), of.some("is")),
                 long: of.some("long"),
                 lossy: of.is("lossy"),
+                lfs: Kept::of(&of.text("lfs")),
+                file: of.0.get("file").and_then(File::from),
+                gone: of.is("gone"),
             }),
-            "file" => {
-                let mark = |value: &Value| {
-                    let [from, to, changed] = value.as_array()?.as_slice() else {
-                        return None;
-                    };
-                    let line = |value: &Value| u32::try_from(value.as_u64()?).ok();
-                    Some((line(from)?, line(to)?, changed.as_bool()?))
-                };
-                Self::File(File {
-                    text: of.text("text"),
-                    size: of.number("size"),
-                    binary: of.is("binary"),
-                    long: of.is("long"),
-                    lossy: of.is("lossy"),
-                    link: of.maybe("link").map(|link| shown_words(&link)),
-                    marks: of.list("marks").iter().filter_map(mark).collect(),
-                })
-            }
+            "file" => Self::File(File::from(value)?),
             "names" => Self::Names(Names {
                 names: (of.list("names").iter())
                     .take(NAMES_MOST)
@@ -936,6 +1069,10 @@ mod tests {
             r#"{"v":2,"dir":"/w","what":"brief"}"#,
             r#"{"dir":"/w","what":"brief"}"#,
             r#"{"v":1,"dir":"","what":"brief"}"#,
+            // (Looked for where whoever answers happens to be.)
+            r#"{"v":1,"dir":"w","what":"brief"}"#,
+            r#"{"v":1,"dir":"../w","what":"brief"}"#,
+            r#"{"v":1,"dir":"~root","what":"brief"}"#,
             r#"{"v":1,"dir":"a\u0000b","what":"brief"}"#,
             r#"{"v":1,"what":"brief"}"#,
             "[]",
@@ -958,6 +1095,8 @@ mod tests {
             folder: false,
             sub: None,
             filter: None,
+            clash: None,
+            lfs: false,
         }
     }
 
@@ -978,6 +1117,7 @@ mod tests {
             plus: 182,
             minus: 46,
             partly: true,
+            cost: 1_300,
         }));
         let mut renamed = change(Side::Staged, 'R', "to");
         renamed.was = Some(name("from"));
@@ -988,13 +1128,22 @@ mod tests {
         let mut odd = change(Side::New, 'U', "x");
         odd.path = Name::new(b"caf\xe9".to_vec());
         (odd.folder, odd.filter) = (true, Some("crypt".into()));
+        let mut kept = change(Side::Unstaged, 'M', "big.bin");
+        kept.lfs = true;
+        let clashes = Clash::ALL.map(|clash| Change {
+            clash: Some(clash),
+            ..change(Side::Conflict, '!', clash.code())
+        });
         and_back(Answer::Status(Status {
             top: "~/x".into(),
             head: Head {
                 branch: None,
                 ..head
             },
-            files: vec![renamed, sub, odd],
+            files: [renamed, sub, odd, kept]
+                .into_iter()
+                .chain(clashes)
+                .collect(),
             more: 12,
             at_least: true,
             by_folder: true,
@@ -1018,8 +1167,9 @@ mod tests {
             sizes: (Some(1), None),
             long: Some(5),
             lossy: true,
+            ..Diff::default()
         }));
-        and_back(Answer::File(File {
+        let file = File {
             text: "a\r\nb".into(),
             size: 4,
             binary: false,
@@ -1027,7 +1177,16 @@ mod tests {
             lossy: false,
             link: Some("../x".into()),
             marks: vec![(1, 2, true), (4, 4, false)],
-        }));
+        };
+        for lfs in [Kept::Same, Kept::Changed, Kept::Unkept] {
+            and_back(Answer::Diff(Diff {
+                lfs: Some(lfs),
+                file: Some(file.clone()),
+                gone: true,
+                ..Diff::default()
+            }));
+        }
+        and_back(Answer::File(file));
         and_back(Answer::Folders(vec![Level {
             path: name("src"),
             entries: vec![Entry {
@@ -1055,6 +1214,8 @@ mod tests {
             Why::Elsewhere,
             Why::Missing,
             Why::TooSlow,
+            Why::TooMuch,
+            Why::NotPicture,
             Why::Failed("it broke".into()),
             Why::Unknown,
         ] {

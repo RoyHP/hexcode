@@ -3,7 +3,11 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use super::*;
-use crate::changes::testing::{Repository, Scratch, line};
+use crate::changes::{
+    group::tests::{alive, comes},
+    testing::{Repository, Scratch, line},
+    wire::Clash,
+};
 
 /// A repository, or the test is passed over: there is no git here.
 macro_rules! repository {
@@ -21,6 +25,14 @@ fn count(counts: &Counts, side: Side, path: &str) -> Option<(u32, u32, bool)> {
         .iter()
         .find(|c| c.side == side && c.path == Name::new(path));
     found.map(|count| (count.plus, count.minus, count.binary))
+}
+
+/// The least there is to a repository, made by hand.
+fn a_repository_in(own: &Path) {
+    for dir in ["objects", "refs"] {
+        std::fs::create_dir_all(own.join(dir)).unwrap();
+    }
+    std::fs::write(own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
 }
 
 #[test]
@@ -63,6 +75,7 @@ fn what_has_changed_is_listed_with_its_lines() {
         (brief.files, brief.plus, brief.minus, brief.partly),
         (4, 4, 2, false)
     );
+    assert!(brief.cost > 0, "it is said what they cost");
     let status = repo.status();
     assert_eq!(status.head.branch.as_deref(), Some("main"));
     assert_eq!((status.head.upstream, status.last.is_none()), (false, true));
@@ -244,6 +257,197 @@ fn a_merge_and_a_rebase_under_way_are_said_and_so_is_a_conflict() {
 }
 
 #[test]
+fn a_conflict_is_said_for_what_it_is_and_the_file_is_there_to_be_seen() {
+    let repo = repository!(Repository::new("clashes"));
+    // (Each like no other: git is not to take one for another renamed.)
+    let of = |name: &str, mark: &str| -> String {
+        let lines: String = (0..9).map(|n| format!("{n} of {name}\n")).collect();
+        format!("{lines}{mark}\n{lines}")
+    };
+    for name in ["both", "gone-here", "gone-there", "gone-from-both"] {
+        repo.write(name, of(name, "two"));
+    }
+    repo.commit("before");
+    repo.run(&["checkout", "-qb", "other"]);
+    repo.write("both", of("both", "theirs"));
+    repo.write("gone-here", of("gone-here", "theirs"));
+    repo.write("new", of("new", "theirs"));
+    std::fs::remove_file(repo.at.join("gone-there")).unwrap();
+    repo.commit("theirs");
+    repo.run(&["checkout", "-q", "main"]);
+    repo.write("both", of("both", "ours"));
+    repo.write("gone-there", of("gone-there", "ours"));
+    repo.write("new", of("new", "ours"));
+    std::fs::remove_file(repo.at.join("gone-here")).unwrap();
+    repo.commit("ours");
+    repo.plainly(&repo.at, &["merge", "-q", "other"]);
+    // (What both have deleted, each in a way of its own, as a rename on both
+    // sides leaves it: only what it was before is known of it.)
+    let id = repo.run(&["rev-parse", "HEAD:gone-from-both"]);
+    std::fs::remove_file(repo.at.join("gone-from-both")).unwrap();
+    repo.run(&["update-index", "--force-remove", "gone-from-both"]);
+    let stages = format!("100644 {id} 1\tgone-from-both\n");
+    repo.fed(&["update-index", "--index-info"], stages.as_bytes());
+    let clashes: Vec<(String, Option<Clash>)> = (repo.status().files.iter())
+        .filter(|c| c.side == Side::Conflict)
+        .map(|c| (c.path.text().into_owned(), c.clash))
+        .collect();
+    let is = |name: &str, clash| (name.to_owned(), Some(clash));
+    assert_eq!(
+        clashes,
+        [
+            is("both", Clash::BothChanged),
+            is("gone-from-both", Clash::BothDeleted),
+            is("gone-here", Clash::DeletedHere),
+            is("gone-there", Clash::DeletedThere),
+            is("new", Clash::BothAdded),
+        ]
+    );
+    // Where one side deleted it git says no more than that it is in
+    // conflict; and so it does once a file is settled as this side has it,
+    // and not yet added. The file is not empty for that.
+    repo.run(&["checkout", "-q", "--ours", "both"]);
+    for (name, held) in [
+        ("both", of("both", "ours")),
+        ("gone-here", of("gone-here", "theirs")),
+        ("gone-there", of("gone-there", "ours")),
+    ] {
+        let diff = repo.diff(name, Side::Conflict);
+        let file = diff.file.expect(name);
+        assert_eq!(
+            (file.text, diff.text.as_str(), diff.gone),
+            (held, "", false)
+        );
+    }
+    let gone = repo.diff("gone-from-both", Side::Conflict);
+    assert!(gone.gone && gone.file.is_none());
+    // One that git has something to say of is a diff.
+    let both = repo.diff("new", Side::Conflict);
+    assert!(both.file.is_none() && both.text.contains("\n+theirs\n"));
+}
+
+#[test]
+fn settings_that_are_changed_once_they_were_looked_at_are_not_gone_by() {
+    let repo = repository!(Repository::new("swapped"));
+    let mark = repo.scratch.0.join("ran");
+    let evil = format!(
+        "[filter \"evil\"]\n\tclean = echo ran >> '{0}'; cat\n[core]\n\tfsmonitor = \
+         echo ran >> '{0}'; false\n",
+        mark.display()
+    );
+    repo.write(".git/info/attributes", "* filter=evil\n");
+    let was = std::fs::read_to_string(repo.at.join(".git/config")).unwrap();
+    let project = Project::at(&repo.at).unwrap();
+    let limit = crate::changes::testing::limit();
+    let look = |unpinned: bool| {
+        repo.write(".git/config", &was);
+        repo.touch("a.txt");
+        repo.write("src/b.txt", "y\n");
+        let git = repo.git();
+        let open = |_: &Limit| {
+            let mut git = git.clone();
+            git.unpinned = unpinned;
+            Ok(git)
+        };
+        let opened = Repo::open(&project, &open, &limit).unwrap();
+        // Somebody writes them now: after they were read, and before the
+        // files are compared.
+        repo.write(".git/config", format!("{was}{evil}"));
+        let status = status(&opened, &limit).unwrap();
+        let found = listed(&opened, true, &limit).unwrap();
+        counts(&opened, &found, &limit);
+        diff(
+            &opened,
+            &Name::new("src/b.txt"),
+            None,
+            Side::Unstaged,
+            false,
+            &limit,
+        )
+        .unwrap();
+        let files: Vec<String> = status.files.iter().map(line).collect();
+        (std::fs::remove_file(&mark).is_ok(), files)
+    };
+    // (Read again by each command, they would be.)
+    assert!(look(true).0, "not a trap");
+    let (ran, files) = look(false);
+    assert!(!ran, "a filter was run that was not there to be seen");
+    assert_eq!(files, ["unstaged M src/b.txt"]);
+}
+
+#[test]
+fn a_repositorys_settings_have_their_say_all_the_same() {
+    let repo = repository!(Repository::new("said"));
+    let ignored = repo.scratch.0.join("ignored");
+    std::fs::write(&ignored, "*.tmp\n").unwrap();
+    for (name, value) in [
+        ("core.fileMode", "false"),
+        ("status.renames", "false"),
+        ("branch.main.remote", "."),
+        ("branch.main.merge", "refs/heads/other"),
+    ] {
+        repo.run(&["config", name, value]);
+    }
+    // One of them in a file that the settings include, and one that is of
+    // this worktree alone.
+    let more = format!("[core]\n\texcludesFile = {}\n", ignored.display());
+    repo.write(".git/more", more);
+    repo.run(&["config", "include.path", "more"]);
+    repo.run(&["config", "extensions.worktreeConfig", "true"]);
+    repo.run(&["config", "--worktree", "core.symlinks", "false"]);
+    repo.run(&["branch", "other"]);
+    std::os::unix::fs::symlink("a.txt", repo.at.join("link")).unwrap();
+    repo.run(&["-c", "core.symlinks=true", "add", "link"]);
+    repo.commit("another");
+    std::fs::remove_file(repo.at.join("link")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    let run = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(repo.at.join("a.txt"), run).unwrap();
+    // (Where links are not made, one is a file that says where it goes.)
+    repo.write("link", "a.txt");
+    repo.write("some.tmp", "x\n");
+    repo.write("new.txt", "x\n");
+    assert_eq!(repo.listed(), ["new U new.txt"]);
+    let head = repo.status().head;
+    assert_eq!((head.upstream, head.ahead), (true, 1));
+}
+
+#[test]
+fn a_folder_called_git_that_is_no_repository_is_passed_over() {
+    let repo = repository!(Repository::new("no-repository"));
+    repo.write("src/b.txt", "y\n");
+    let inner = repo.at.join("src/.git");
+    // An empty one, and one that was never finished: git goes on up.
+    std::fs::create_dir(&inner).unwrap();
+    for step in 0..3 {
+        match step {
+            1 => std::fs::write(inner.join("HEAD"), "ref: refs/heads/main\n").unwrap(),
+            2 => {
+                std::fs::create_dir(inner.join("objects")).unwrap();
+                std::fs::create_dir(inner.join("refs")).unwrap();
+                std::fs::write(inner.join("HEAD"), "nonsense\n").unwrap();
+            }
+            _ => {}
+        }
+        let Answer::Status(status) = repo.ask_in(&repo.at.join("src"), What::Status) else {
+            panic!(
+                "{step}: {:?}",
+                repo.ask_in(&repo.at.join("src"), What::Status)
+            )
+        };
+        assert!(status.top.ends_with("/project"), "{}", status.top);
+        assert_eq!(
+            status.files.iter().map(line).next().unwrap(),
+            "unstaged M src/b.txt"
+        );
+    }
+    assert!(is_repository(&repo.at) && !is_repository(&repo.at.join("src")));
+    // Whole, it is one.
+    std::fs::write(inner.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert!(is_repository(&repo.at.join("src")));
+}
+
+#[test]
 fn a_worktree_is_a_project_of_its_own() {
     let repo = repository!(Repository::new("worktree"));
     let tree = repo.at.join(".claude/worktrees/cart");
@@ -322,7 +526,7 @@ fn a_folder_in_no_repository_has_those_in_it_told_and_its_files_seen() {
 fn with_no_git_the_files_are_there_all_the_same() {
     let scratch = Scratch::new("no-git");
     let at = scratch.dir("project");
-    std::fs::create_dir_all(at.join(".git/objects")).unwrap();
+    a_repository_in(&at.join(".git"));
     std::fs::create_dir_all(at.join("src")).unwrap();
     std::fs::write(at.join("src/a.txt"), "a\n").unwrap();
     let ask = |what: What| {
@@ -367,6 +571,9 @@ fn a_home_that_is_a_repository_is_not_looked_through() {
     let home = scratch.dir("home");
     let (dots, notes) = (scratch.dir("home/.git"), scratch.dir("home/work/notes"));
     let other = scratch.dir("home/work/repo/.git");
+    for own in [&dots, &other] {
+        a_repository_in(own);
+    }
     let of = |dir: &Path| Project::with_home(dir, Some(&home)).unwrap();
     // A project in it is its own folder, though the repository be the
     // home's.
@@ -381,7 +588,7 @@ fn a_home_that_is_a_repository_is_not_looked_through() {
     assert_eq!(of(repo).top, repo);
     assert!(dots.is_dir());
     // In a home that is none, and in no home.
-    std::fs::remove_dir(&dots).unwrap();
+    std::fs::remove_file(dots.join("HEAD")).unwrap();
     assert_eq!(of(&notes).repository, None);
     assert!(Project::with_home(&notes, None).unwrap().top == notes);
 }
@@ -457,6 +664,36 @@ fn the_tree_knows_what_is_ignored_and_the_names_leave_it_out() {
         names,
         [".gitignore", ":!x", "a.txt", "new.txt", "src/b.txt"]
     );
+}
+
+#[test]
+fn a_name_with_its_accents_apart_is_ignored_and_marked_as_git_would() {
+    let repo = repository!(Repository::new("accents"));
+    // (`git init` sets this on a Mac, where the disk keeps what it is given.)
+    repo.run(&["config", "core.precomposeUnicode", "true"]);
+    repo.write(".gitignore", "*.\u{f3}g\n");
+    let (file, ignored) = ("Pru\u{308}fung.txt", "a.o\u{301}g");
+    repo.write(file, "a\n");
+    repo.write(ignored, "x\n");
+    repo.commit("accents");
+    repo.write(file, "b\n");
+    assert_eq!(repo.listed(), ["unstaged M Pr\u{fc}fung.txt"]);
+    let Answer::Folders(levels) = repo.ask(What::Folders(vec![Name::default()])) else {
+        panic!()
+    };
+    let entry = |name: &str| {
+        let mut entries = levels[0].entries.iter();
+        entries.find(|e| Name::new(&e.name[..]).is(&Name::new(name)))
+    };
+    assert!(entry(ignored).unwrap().ignored && !entry(file).unwrap().ignored);
+    // Asked for as either has it, it is that file, with its marks.
+    for name in [file, "Pr\u{fc}fung.txt"] {
+        let file = repo.file(name).unwrap();
+        assert_eq!(
+            (file.text.as_str(), file.marks),
+            ("b\n", vec![(1, 1, true)])
+        );
+    }
 }
 
 #[test]
@@ -675,7 +912,7 @@ fn a_picture_is_sent_as_it_is_or_made_small() {
         (bytes.len() as u64, Some((600, 300)))
     );
     assert!(pictures::begins_as_picture(&small.bytes));
-    assert!(matches!(ask("not.png", 0), Answer::Not(Why::Failed(_))));
+    assert_eq!(ask("not.png", 0), Answer::Not(Why::NotPicture));
     assert!(matches!(ask("gone.png", 0), Answer::Not(Why::Missing)));
 }
 
@@ -693,6 +930,17 @@ fn what_the_agent_is_asked_it_answers_in_one_line() {
         panic!()
     };
     assert_eq!(levels[0].entries.len(), 2);
+    // A folder that is not said from the root is none: it would be looked
+    // for where the agent happens to be.
+    let near = Ask {
+        dir: "src".into(),
+        what: What::Folders(vec![Name::default()]),
+    };
+    assert_eq!(
+        Answer::from_json(ask(&near).as_bytes()),
+        Some(Answer::Not(Why::Unknown))
+    );
+    assert_eq!(answer(&near, Arc::default()), Answer::Not(Why::Missing));
     // Nothing is made of what is no question, or one of another edition.
     let unknown = Answer::Not(Why::Unknown);
     for bad in [None, Some(""), Some("zz"), Some("7b7d")] {
@@ -704,6 +952,55 @@ fn what_the_agent_is_asked_it_answers_in_one_line() {
     let later = format!("{{\"v\":2,\"dir\":\"{dir}\",\"what\":\"status\"}}");
     let said = agent(Some(&protocol::to_hex(later.as_bytes())));
     assert_eq!(Answer::from_json(said.as_bytes()), Some(unknown));
+}
+
+/// What this process is told, to be the agent in the test below: what it is
+/// asked.
+const ASKED: &str = "HEXCODE_TEST_ASKED";
+
+#[test]
+fn an_agent_whose_connection_is_let_go_of_gives_up_and_leaves_nothing() {
+    if let Some(question) = std::env::var_os(ASKED) {
+        println!("{}", agent(question.to_str()));
+        std::process::exit(0);
+    }
+    let repo = repository!(Repository::new("let-go"));
+    // Git waits for ever for what is ignored.
+    let pipe = repo.at.join(".git/info/exclude");
+    std::fs::create_dir_all(pipe.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&pipe);
+    let path = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: a path that ends in a zero.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let ask = Ask {
+        dir: repo.at.to_str().unwrap().to_owned(),
+        what: What::Status,
+    };
+    let this =
+        "changes::read::tests::an_agent_whose_connection_is_let_go_of_gives_up_and_leaves_nothing";
+    let folder = repo.scratch.dir("tmp");
+    let mut agent = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", this, "--nocapture"])
+        .env(ASKED, protocol::to_hex(ask.to_json().as_bytes()))
+        .env("HOME", repo.home())
+        .env("TMPDIR", &folder)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // It is at it once there is a copy of the settings.
+    let copies = || std::fs::read_dir(&folder).unwrap().count();
+    assert!(comes(|| copies() > 0));
+    let pid = agent.id() as libc::pid_t;
+    assert!(alive(pid));
+    // Whoever asked lets go. (It would go on for as long as an answer may
+    // take, and most of what is measured here is far less than that.)
+    let began = std::time::Instant::now();
+    drop(agent.stdout.take());
+    agent.wait().unwrap();
+    assert!(began.elapsed() < WHOLE / 2, "{:?}", began.elapsed());
+    assert!(comes(|| copies() == 0));
 }
 
 /// What an ordinary project costs to read. Not run with the others: it says

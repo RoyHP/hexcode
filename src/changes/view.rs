@@ -20,7 +20,9 @@ use super::{
     list::{self, Changed, Filter, Key as Change, Leaf, Row, Tree},
     page::{self, Item, Page},
     porcelain, shown, thousands,
-    wire::{Answer, Brief, Counts, Head, Level, Names, Node, Side, Status, What, Why},
+    wire::{
+        Answer, Brief, Counts, Diff, File, Head, Kept, Level, Names, Node, Side, Status, What, Why,
+    },
 };
 use crate::{
     pictures,
@@ -103,6 +105,24 @@ pub struct About {
     pub lossy: bool,
     /// It is a link, to this.
     pub link: Option<String>,
+    /// Git-lfs keeps it, and how it has changed.
+    pub lfs: Option<Kept>,
+    /// There is no such file now.
+    pub gone: bool,
+}
+
+impl About {
+    /// Of a file as it is.
+    fn file(file: &File) -> Self {
+        Self {
+            binary: file.binary,
+            sizes: (None, Some(file.size)),
+            long: (file.long && file.text.is_empty()).then_some(file.size),
+            lossy: file.lossy,
+            link: file.link.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -141,10 +161,24 @@ pub enum Got {
 /// as nothing).
 pub fn ready(what: &What, answer: Answer) -> Option<Got> {
     let name = |path: &Name| path.file().into_owned();
+    let as_it_is = |file: &File, path: &Name, new: bool| {
+        let page = Page::of_file(&file.text, &name(path), new, &file.marks);
+        let page = Page {
+            cut: page.cut || (file.long && !file.text.is_empty()),
+            ..page
+        };
+        Got::Page(page, About::file(file))
+    };
     Some(match (what, answer) {
         (_, Answer::Not(why)) => Got::Not(why),
         (What::Status, Answer::Status(status)) => Got::Status(status),
         (What::Counts, Answer::Counts(counts)) => Got::Counts(counts),
+        (
+            What::Diff { path, .. },
+            Answer::Diff(Diff {
+                file: Some(file), ..
+            }),
+        ) => as_it_is(&file, path, false),
         (What::Diff { path, .. }, Answer::Diff(diff)) => {
             let page = Page::of_diff(&diff.text, &name(path));
             let about = About {
@@ -153,6 +187,8 @@ pub fn ready(what: &What, answer: Answer) -> Option<Got> {
                 long: diff.long.filter(|_| page.rows.is_empty()),
                 lossy: diff.lossy,
                 link: None,
+                lfs: diff.lfs,
+                gone: diff.gone,
             };
             Got::Page(
                 Page {
@@ -162,30 +198,10 @@ pub fn ready(what: &What, answer: Answer) -> Option<Got> {
                 about,
             )
         }
-        (What::File { path, marks, .. }, Answer::File(file)) => {
-            let page = Page::of_file(&file.text, &name(path), !marks, &file.marks);
-            let about = About {
-                binary: file.binary,
-                sizes: (None, Some(file.size)),
-                long: (file.long && file.text.is_empty()).then_some(file.size),
-                lossy: file.lossy,
-                link: file.link,
-            };
-            Got::Page(
-                Page {
-                    cut: page.cut || (file.long && !file.text.is_empty()),
-                    ..page
-                },
-                about,
-            )
-        }
+        (What::File { path, marks, .. }, Answer::File(file)) => as_it_is(&file, path, !marks),
         (What::Folders(_), Answer::Folders(levels)) => Got::Folders(levels),
         (What::Names, Answer::Names(names)) => {
-            let small = names
-                .names
-                .iter()
-                .map(|name| name.text().to_lowercase())
-                .collect();
+            let small = names.names.iter().map(list::small).collect();
             Got::Names(names, small)
         }
         _ => return None,
@@ -262,6 +278,14 @@ struct Flow {
     /// Which row of the page each of them begins on, and last, how many
     /// rows there are.
     starts: Vec<u32>,
+}
+
+impl Flow {
+    /// It is to be laid out again, for as wide a page.
+    fn clear(&mut self) {
+        self.items.clear();
+        self.starts.clear();
+    }
 }
 
 /// A row of the page that is in sight: which row of the file, and where on
@@ -360,6 +384,8 @@ pub struct View {
     filter: String,
     tree: Tree,
     letters: HashMap<Name, char>,
+    /// Files named as pictures are that are none.
+    not_pictures: HashSet<Name>,
     /// The folders with very many changes that are open.
     open: HashSet<Change>,
     /// The two lists as they are now, and how far each is scrolled.
@@ -369,6 +395,9 @@ pub struct View {
     chosen: Option<Of>,
     /// The folder that is chosen, in the place of a file.
     on_folder: Option<Of>,
+    /// The chosen one is to be brought into sight once the folders it is in
+    /// have come.
+    seek: bool,
     list_top: usize,
 
     /// What is shown, and what is wanted (since when, until it comes).
@@ -411,12 +440,14 @@ impl View {
             filter: String::new(),
             tree: Tree::default(),
             letters: HashMap::new(),
+            not_pictures: HashSet::new(),
             open: HashSet::new(),
             rows_now: Vec::new(),
             leaves: Vec::new(),
             matches: 0,
             chosen: None,
             on_folder: None,
+            seek: false,
             list_top: 0,
             shown: None,
             wanted: None,
@@ -494,6 +525,7 @@ impl View {
             plus,
             minus,
             partly: changed.counted == Some(true),
+            cost: 0,
         })
     }
 
@@ -513,6 +545,7 @@ impl View {
     pub fn reread(&mut self) {
         self.reading = true;
         self.kept.clear();
+        self.not_pictures.clear();
         self.asks.push(What::Status);
         if self.mode == Mode::Files {
             self.asks.push(What::Folders(self.tree.shown_folders()));
@@ -567,11 +600,16 @@ impl View {
             Got::Folders(levels) => {
                 levels.into_iter().for_each(|level| self.tree.put(level));
                 self.relist();
+                if self.seek && self.chosen_row().is_some() {
+                    self.seek = false;
+                    self.bring_into_sight();
+                }
             }
             Got::Names(names, small) => {
                 self.tree.put_names(names, small);
                 self.relist();
                 self.list_top = 0;
+                self.choose_from_what_is_left();
             }
             Got::Not(why) => return self.fail(what, Trouble::Why(why), now),
         }
@@ -641,6 +679,14 @@ impl View {
                 let Some(wanted) = self.is_wanted(what) else {
                     return false;
                 };
+                if let (What::Picture { path, .. }, Trouble::Why(Why::NotPicture)) =
+                    (what, &trouble)
+                    && self.not_pictures.insert(path.clone())
+                {
+                    // Then it is looked at as any other file is.
+                    self.want(wanted, true);
+                    return true;
+                }
                 let have = self.shown.as_ref().is_some_and(|(of, _)| *of == wanted);
                 if have && matches!(trouble, Trouble::Lost(_)) {
                     // (That there was no connection is said at the top.)
@@ -663,6 +709,8 @@ impl View {
             Trouble::Why(why) => match why {
                 Why::Missing => "it is not there any more".to_owned(),
                 Why::TooSlow => "it took too long to read".to_owned(),
+                Why::TooMuch => "git took too much memory over it, and was ended".to_owned(),
+                Why::NotPicture => "it is not a picture".to_owned(),
                 Why::Failed(words) => shown(words),
                 Why::NoGit => format!("there is no git on {}", self.place()),
                 Why::Unknown => format!("the helper on {} is older", self.place()),
@@ -690,16 +738,13 @@ impl View {
             path: path.clone(),
             side: if self.remote() { PICTURE_SIDE } else { 0 },
         };
-        let is_picture = pictures::named_as_picture(&path.text());
+        let is_picture = self.is_picture(&path);
         let diff = |side: Side| {
-            let files = self
-                .changed
-                .iter()
-                .flat_map(|changed| &changed.status.files);
-            let change = files.into_iter().find(|c| c.side == side && c.path == path);
+            // (By the name git has for it.)
+            let change = self.change(side, &path);
             What::Diff {
                 was: change.and_then(|change| change.was.clone()),
-                path: path.clone(),
+                path: change.map_or(&path, |change| &change.path).clone(),
                 side,
                 anyway,
             }
@@ -720,7 +765,7 @@ impl View {
                     side => diff(*side),
                 })
             }
-            Of::Leaf(_) => Some(match self.letters.get(&path) {
+            Of::Leaf(_) => Some(match self.letters.get(&*path.composed()) {
                 Some('D') => {
                     let gone = |side| self.change(side, &path).is_some_and(|c| c.letter == 'D');
                     diff(if gone(Side::Unstaged) {
@@ -743,7 +788,12 @@ impl View {
         let files = &self.changed.as_ref()?.status.files;
         files
             .iter()
-            .find(|change| change.side == side && change.path == *path)
+            .find(|change| change.side == side && change.path.is(path))
+    }
+
+    /// Whether a file is to be looked at as a picture.
+    fn is_picture(&self, path: &Name) -> bool {
+        pictures::named_as_picture(&path.text()) && !self.not_pictures.contains(path)
     }
 
     fn show(&mut self, wanted: Wanted, content: Content) {
@@ -776,7 +826,7 @@ impl View {
             (self.top, self.picked) = (0, None);
         }
         self.held = Held::Nothing;
-        self.flow = Flow::default();
+        self.flow.clear();
     }
 
     /// Keep a page that was looked at, to go back to.
@@ -844,6 +894,7 @@ impl View {
         self.mode = mode;
         self.list_top = 0;
         self.on_folder = None;
+        self.seek = mode == Mode::Files;
         if mode == Mode::Files {
             if let Some(of) = &self.chosen {
                 self.tree.open_to(of.path());
@@ -941,7 +992,7 @@ impl View {
                 is_folder == folder
                     && match (&row, of) {
                         // (Chosen in the other list, it is the same file.)
-                        (Of::Leaf(a), Of::Change((_, b))) => a == b,
+                        (Of::Leaf(a), Of::Change((_, b)) | Of::Leaf(b)) => a.is(b),
                         (row, of) => row == of,
                     }
             })
@@ -965,7 +1016,9 @@ impl View {
                     .changed
                     .iter()
                     .flat_map(|changed| &changed.status.files);
-                let again = files.clone().find(|c| Some(&c.path) == path.as_ref());
+                let again = files
+                    .clone()
+                    .find(|c| path.as_ref().is_some_and(|path| c.path.is(path)));
                 let again = again.map(|c| Of::Change((c.side, c.path.clone())));
                 let first = || {
                     (0..self.rows_now.len())
@@ -992,6 +1045,7 @@ impl View {
                 .is_some_and(|(w, _)| w.of == of && w.anyway);
             self.want(Wanted { of, anyway }, false);
         }
+        self.choose_from_what_is_left();
         self.bring_into_sight();
     }
 
@@ -999,6 +1053,7 @@ impl View {
         let Some((of, folder)) = self.row_of(at) else {
             return;
         };
+        self.seek = false;
         if folder {
             self.on_folder = Some(of);
         } else {
@@ -1024,15 +1079,11 @@ impl View {
                 }
             }
             Of::Leaf(path) => {
-                let is = self.tree.open.contains(&path);
-                if open.unwrap_or(!is) {
-                    self.tree.open.insert(path);
-                    let unread = self.tree.unread();
-                    if !unread.is_empty() {
-                        self.asks.push(What::Folders(unread));
-                    }
-                } else {
-                    self.tree.open.remove(&path);
+                let open = open.unwrap_or(!self.tree.is_open(&path));
+                self.tree.turn(&path, open);
+                let unread = self.tree.unread();
+                if open && !unread.is_empty() {
+                    self.asks.push(What::Folders(unread));
                 }
             }
         }
@@ -1063,6 +1114,30 @@ impl View {
         };
         self.choose(rows[at]);
         self.bring_into_sight();
+    }
+
+    /// Whether what is typed leaves no file in the list. (Not so while the
+    /// names it is held to are still to come.)
+    fn nothing_left(&self) -> bool {
+        let known = match self.mode {
+            Mode::Changes => self.changed.is_some(),
+            Mode::Files => self.tree.has_names(),
+        };
+        known
+            && !self.filter.trim().is_empty()
+            && (0..self.listed()).all(|at| self.row_of(at).is_none())
+    }
+
+    /// With something typed, the page is of a file that it leaves in the
+    /// list: the first, if what was chosen is not.
+    fn choose_from_what_is_left(&mut self) {
+        if self.filter.trim().is_empty() || self.chosen_row().is_some() {
+            return;
+        }
+        let first = (0..self.listed()).find(|&at| matches!(self.row_of(at), Some((_, false))));
+        if let Some(at) = first {
+            self.choose(at);
+        }
     }
 
     /// How many rows of the list are seen at once.
@@ -1100,13 +1175,22 @@ impl View {
         }
     }
 
+    /// Lay the page out as it was last drawn, if that is yet to be done: a
+    /// fold was turned, say, or it was read again. (What goes by how long it
+    /// is may be asked for before it is drawn.)
+    fn lay_out(&mut self) {
+        if self.flow.room > 0 {
+            self.flow(self.flow.room);
+        }
+    }
+
     /// Lay the page out for its width, if it is not.
     fn flow(&mut self, room: usize) {
         if self.flow.room == room && !self.flow.starts.is_empty() {
             return;
         }
         let Some(page) = self.page() else {
-            self.flow = Flow::default();
+            self.flow.clear();
             return;
         };
         let items = page.items();
@@ -1137,11 +1221,13 @@ impl View {
     }
 
     fn scroll_page(&mut self, by: i64) {
+        self.lay_out();
         self.top = (i64::from(self.top) + by).clamp(0, i64::from(self.furthest())) as u32;
     }
 
     /// Go to the next change, or the one before.
     fn change_to_change(&mut self, down: bool) {
+        self.lay_out();
         let Some(page) = self.page() else { return };
         let lead = self.page_rows() / 4;
         let changed = |item: &Item| match item {
@@ -1176,7 +1262,7 @@ impl View {
             && fold.opens()
         {
             fold.open = !fold.open;
-            self.flow = Flow::default();
+            self.flow.clear();
         }
     }
 
@@ -1187,7 +1273,7 @@ impl View {
             for fold in page.folds.iter_mut().filter(|fold| fold.opens()) {
                 fold.open = open;
             }
-            self.flow = Flow::default();
+            self.flow.clear();
         }
     }
 
@@ -1297,6 +1383,7 @@ impl View {
         self.names_for_filter();
         self.list_top = 0;
         self.relist();
+        self.choose_from_what_is_left();
         self.bring_into_sight();
     }
 
@@ -1348,7 +1435,10 @@ impl View {
             Key::PageDown => self.scroll_page(page),
             Key::PageUp => self.scroll_page(-page),
             Key::Home => self.top = 0,
-            Key::End => self.top = self.furthest(),
+            Key::End => {
+                self.lay_out();
+                self.top = self.furthest();
+            }
             Key::Backspace => {
                 if cmd {
                     self.filter.clear();
@@ -1383,7 +1473,7 @@ impl View {
         if let Some(text) = self.picked_text() {
             return Action::Copy(text);
         }
-        match &self.chosen {
+        match self.chosen.as_ref().filter(|_| !self.nothing_left()) {
             Some(of) => Action::Copy(of.path().text().into_owned()),
             None => Action::None,
         }
@@ -1404,7 +1494,7 @@ impl View {
         match self.row_of(at) {
             Some((_, true)) => {
                 let is_open = match (&self.on_folder, self.mode) {
-                    (Some(Of::Leaf(path)), _) => self.tree.open.contains(path),
+                    (Some(Of::Leaf(path)), _) => self.tree.is_open(path),
                     (Some(Of::Change(key)), _) => self.open.contains(key),
                     _ => false,
                 };
@@ -1450,6 +1540,9 @@ impl View {
             let chosen = self.inside.get(self.inside_at);
             return chosen.map_or(Action::None, |tab| Action::Into(tab.name.clone()));
         }
+        if self.nothing_left() {
+            return Action::None;
+        }
         if let Some((wanted, Content::Page(_, about))) = &self.shown
             && self.wanted.is_none()
             && self.on_folder.is_none()
@@ -1483,7 +1576,7 @@ impl View {
         let path = of.path().clone();
         let gone = match of {
             Of::Change((side, path)) => self.change(*side, path).is_some_and(|c| c.letter == 'D'),
-            Of::Leaf(path) => self.letters.get(path) == Some(&'D'),
+            Of::Leaf(path) => self.letters.get(&*path.composed()) == Some(&'D'),
         };
         if gone {
             self.note = Some("it is gone: there is nothing to open".to_owned());
@@ -1597,6 +1690,7 @@ impl View {
         match self.held {
             Held::Nothing => false,
             Held::Bar(hold) => {
+                self.lay_out();
                 let (_, long) = self.bar();
                 let down = &self.places.page.1;
                 let room = down.len() as u32 - u32::from(long).min(down.len() as u32);
@@ -1649,6 +1743,7 @@ impl View {
         if over_list {
             let most = self.listed().saturating_sub(self.list_room());
             let was = self.list_top;
+            self.seek = false;
             self.list_top = (was as i64 + i64::from(rows)).clamp(0, most as i64) as usize;
             return was != self.list_top;
         }

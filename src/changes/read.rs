@@ -15,18 +15,21 @@ use std::{
     io::Read,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
-    time::{Duration, SystemTime},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 
 use super::{
     Name,
-    git::{self, Git, Limit},
+    git::{self, Git, Limit, Whereabouts},
     inside::{self, Inside, Kind},
     porcelain::{self, Listed, Raw},
     wire::{
-        self, Answer, Ask, Brief, Change, Count, Counts, Diff, Entry, File, Head, Level, Names,
-        Node, Picture, Side, Status, What, Why,
+        self, Answer, Ask, Brief, Change, Count, Counts, Diff, Entry, File, Head, Kept, Level,
+        Names, Node, Picture, Side, Status, What, Why,
     },
 };
 use crate::{dirs, pictures, protocol};
@@ -66,26 +69,58 @@ const SOME_LINES: &str = "-U12";
 const EMPTY: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
-/// Answer a question, from the app itself. `stop` ends it early.
+/// Answer a question, from the app itself, on a thread that has nothing else
+/// to do. `stop` ends it early.
 pub fn answer(ask: &Ask, stop: Arc<AtomicBool>) -> Answer {
-    let time = if ask.what == What::Brief {
-        BRIEF
-    } else {
-        WHOLE
-    };
-    answer_with(Git::find, ask, &Limit::new(time, stop))
+    let behind = ask.what == What::Brief;
+    let mut limit = Limit::new(if behind { BRIEF } else { WHOLE }, stop);
+    if behind {
+        // What nobody waits for lets everything else go first: git, and
+        // what is done here.
+        limit.behind = true;
+        // SAFETY: takes numbers, and is of this thread alone.
+        unsafe {
+            libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+        }
+    }
+    answer_with(Git::find, ask, &limit)
 }
 
-/// What the agent prints for `hexcode-agent changes QUESTION`.
+/// What the agent prints for `hexcode-agent changes QUESTION`. It is given up
+/// once nobody is there to be told: the app has let go of the connection.
 pub fn agent(question: Option<&str>) -> String {
     let ask = question
         .and_then(protocol::from_hex)
         .and_then(|text| Ask::from_json(&text));
     let answer = match ask {
-        Some(ask) => answer(&ask, Arc::default()),
+        Some(ask) => {
+            let stop = Arc::new(AtomicBool::new(false));
+            let told = stop.clone();
+            let watch = move || {
+                while !is_shut(1) {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                told.store(true, Ordering::SeqCst);
+            };
+            // (If there is no thread for that, it goes on to its end.)
+            let _ = std::thread::Builder::new().spawn(watch);
+            answer(&ask, stop)
+        }
         None => Answer::Not(Why::Unknown),
     };
     answer.to_json()
+}
+
+/// Whether nobody is at the other end of what is written to.
+fn is_shut(fd: i32) -> bool {
+    let mut one = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: a list of one, that outlives the call.
+    let told = unsafe { libc::poll(&mut one, 1, 0) };
+    told > 0 && one.revents & (libc::POLLHUP | libc::POLLERR) != 0
 }
 
 pub(super) fn answer_with(
@@ -104,7 +139,10 @@ fn answered(
     ask: &Ask,
     limit: &Limit,
 ) -> Result<Answer, Why> {
-    let project = Project::at(&dirs::expand_path(&ask.dir))?;
+    // (From the root, whatever was asked: any other folder would be looked
+    // for where this process happens to be.)
+    let dir = Some(dirs::expand_path(&ask.dir)).filter(|dir| dir.is_absolute());
+    let project = Project::at(&dir.ok_or(Why::Missing)?)?;
     let repo = |limit: &Limit| Repo::open(&project, git, limit);
     Ok(match &ask.what {
         What::Brief => Answer::Brief(brief(&repo(limit)?, limit)?),
@@ -118,7 +156,11 @@ fn answered(
         What::Counts => {
             let repo = repo(limit)?;
             let listed = listed(&repo, true, limit)?;
-            Answer::Counts(counts(&repo, &listed, limit))
+            let counts = counts(&repo, &listed, limit);
+            if limit.swelled() {
+                return Err(Why::TooMuch);
+            }
+            Answer::Counts(counts)
         }
         What::Diff {
             path,
@@ -138,7 +180,7 @@ fn answered(
             marks,
             anyway,
         } => {
-            let mut file = file(&project, path, *anyway)?;
+            let mut file = file(&project.inside()?, path, *anyway)?;
             if *marks
                 && !file.text.is_empty()
                 && let Ok(repo) = repo(limit)
@@ -183,7 +225,7 @@ impl Project {
         }
         let repository = dir
             .ancestors()
-            .find(|at| at.join(".git").symlink_metadata().is_ok())
+            .find(|at| is_repository(at))
             .map(Path::to_owned);
         let holds_home = |at: &Path| home.is_some_and(|home| home.starts_with(at));
         let top = match &repository {
@@ -222,12 +264,53 @@ impl Project {
         let mut names: Vec<String> = (entries.into_iter())
             .filter(|(_, kind)| *kind == Kind::Folder)
             .filter_map(|(name, _)| String::from_utf8(name).ok())
-            .filter(|name| self.dir.join(name).join(".git").symlink_metadata().is_ok())
+            .filter(|name| is_repository(&self.dir.join(name)))
             .collect();
         names.sort_by_key(|name| name.to_lowercase());
         names.truncate(wire::REPOSITORIES_MOST);
         names
     }
+}
+
+/// Whether git would take a folder for the top of a repository: not every
+/// `.git` is one, and git goes on up past one that is not (an empty folder,
+/// say).
+fn is_repository(at: &Path) -> bool {
+    let own = at.join(".git");
+    let Ok(meta) = std::fs::metadata(&own) else {
+        // (A link to nothing is one that is broken: git says so.)
+        return own.symlink_metadata().is_ok();
+    };
+    if !meta.is_dir() {
+        return true;
+    }
+    let there = |name: &str| own.join(name).exists();
+    let shared = there("commondir") || (there("objects") && there("refs"));
+    shared && has_head(&own)
+}
+
+/// Whether git's own folder says which commit is checked out, or which
+/// branch.
+fn has_head(own: &Path) -> bool {
+    let head = Name::new("HEAD");
+    let Ok(own) = Inside::open(own) else {
+        return false;
+    };
+    match own.stat(&head).map(|stat| stat.kind) {
+        Ok(Kind::File) => {}
+        Ok(Kind::Link) => return own.link(&head).is_ok_and(|to| to.starts_with(b"refs/")),
+        // (Whatever else it is, is left to git, which looks for itself.)
+        other => return other.is_ok(),
+    }
+    let Ok((text, _)) = own.read(&head, 256) else {
+        return false;
+    };
+    let id = || text.len() >= 40 && text[..40].iter().all(u8::is_ascii_hexdigit);
+    let branch = || {
+        let to = text.strip_prefix(b"ref:").map(<[u8]>::trim_ascii_start);
+        to.is_some_and(|to| to.starts_with(b"refs/"))
+    };
+    id() || branch()
 }
 
 fn unread(e: &std::io::Error) -> Why {
@@ -253,6 +336,9 @@ struct Repo {
     is_home: bool,
     /// Where git keeps its own, for this worktree.
     own: PathBuf,
+    /// Git-lfs may keep files of it: it has been used in it, or what says
+    /// which files go through what has its name in it.
+    lfs: bool,
 }
 
 impl Repo {
@@ -265,26 +351,14 @@ impl Repo {
             return Err(Why::NotRepository(Vec::new()));
         };
         let mut git = git(limit)?;
-        let said = |what: &str| -> Result<PathBuf, Why> {
-            let ran = git.run(&project.dir, ["rev-parse", what], None, 8192, limit)?;
-            if ran.code != Some(0) && ran.said.contains("must be run in a work tree") {
-                return Err(Why::NotRepository(Vec::new()));
-            }
-            let path = ran.whole()?;
-            let path = path.strip_suffix(b"\n").unwrap_or(&path);
-            std::fs::canonicalize(OsStr::from_bytes(path)).map_err(|_| Why::Elsewhere)
-        };
+        let found = git.whereabouts(&project.dir, limit)?;
         // A repository's settings may have its files be in any folder at
         // all (`core.worktree`), and then git would go through that one.
         // The files of a project are the ones about its `.git`.
-        if said("--show-toplevel")? != at {
+        if found.top != at || own_folder(&at).as_ref() != Some(&found.own) {
             return Err(Why::Elsewhere);
         }
-        let own = said("--absolute-git-dir")?;
-        if own_folder(&at) != Some(own.clone()) {
-            return Err(Why::Elsewhere);
-        }
-        git.empty_filters(&at, limit)?;
+        git.settle(&found, limit)?;
         let within = project.top.strip_prefix(&at).unwrap_or(Path::new(""));
         let home = dirs::home().and_then(|home| std::fs::canonicalize(home).ok());
         Ok(Self {
@@ -292,15 +366,26 @@ impl Repo {
             inside: project.inside()?,
             shown: project.shown(),
             is_home: home.as_deref() == Some(&project.top),
+            lfs: lfs::may_be_in(&found),
             git,
             at,
-            own,
+            own: found.own,
         })
     }
 
     /// A path of the project's, as the repository has it.
     fn whole(&self, path: &Name) -> Name {
         self.within.join(path.bytes())
+    }
+
+    /// The same, for a path as the disk has it: git goes by its names with
+    /// their accents put together, where it is set to.
+    fn whole_on_disk(&self, path: &Name) -> Name {
+        if self.git.composes {
+            self.whole(path).composed().into_owned()
+        } else {
+            self.whole(path)
+        }
     }
 
     /// And back: none for one that is not in the project.
@@ -385,6 +470,8 @@ struct Found {
     listed: Listed,
     /// The filter that some of the files should have been compared through.
     filters: HashMap<Name, String>,
+    /// Those that git-lfs keeps.
+    lfs: HashSet<(Side, Name)>,
     more: u64,
     at_least: bool,
     by_folder: bool,
@@ -415,6 +502,9 @@ fn listed(repo: &Repo, briefly: bool, limit: &Limit) -> Result<Found, Why> {
     } else {
         match ask("--untracked-files=all", &limit.within(EACH_NEW)) {
             Ok(ran) if !ran.cut => (ran, false),
+            // (Cut off before it came to the new files, they are not what
+            // there is too much of.)
+            Ok(ran) if find(&ran.out, b"\0? ").is_none() => (ran, false),
             Ok(_) | Err(Why::TooSlow) if !limit.over() => {
                 (ask("--untracked-files=normal", limit)?, true)
             }
@@ -436,221 +526,82 @@ fn listed(repo: &Repo, briefly: bool, limit: &Limit) -> Result<Found, Why> {
             })
             .collect();
     }
-    let filters = through_filters(repo, &mut listed.files, limit);
+    let filters = through_filters(repo, &listed.files, limit);
+    let lfs = lfs::see_to(repo, &mut listed.files, &filters, limit);
+    let filters = filters.named;
     let more = listed.files.len().saturating_sub(wire::FILES_MOST) as u64;
     listed.files.truncate(wire::FILES_MOST);
     Ok(Found {
         listed,
         filters,
+        lfs,
         more,
         at_least: cut,
         by_folder,
     })
 }
 
-/// See to the files that git would have compared through a filter that was
-/// emptied. One that git-lfs has is compared by what the repository knows of
-/// it, and is not in the list if it is that file. For the others, the
-/// filter is given: they may be here only for not having been through it.
-fn through_filters(repo: &Repo, files: &mut Vec<Raw>, limit: &Limit) -> HashMap<Name, String> {
-    let mut filters = HashMap::new();
+/// What files go through before git compares them, where that was emptied.
+#[derive(Default)]
+struct Through {
+    /// The filter of each, but for those of git-lfs: they may be in the list
+    /// only for not having been through it.
+    named: HashMap<Name, String>,
+    /// Those that git-lfs keeps.
+    lfs: HashSet<Name>,
+}
+
+/// Ask which of the changed files go through a filter that was emptied.
+fn through_filters(repo: &Repo, files: &[Raw], limit: &Limit) -> Through {
+    let changed = files.iter().filter(|raw| {
+        let differs = raw.side == Side::Unstaged && raw.letter == 'M';
+        // (What is staged was put through its filter when it was; it is
+        // asked about only for git-lfs's.)
+        let may_be_kept = repo.lfs && matches!(raw.side, Side::Staged | Side::Unstaged);
+        (differs || may_be_kept) && raw.modes.1 != porcelain::SUBMODULE
+    });
+    let paths: HashSet<&Name> = changed.map(|raw| &raw.path).take(FILTERED_MOST).collect();
+    filters_of(repo, paths, limit)
+}
+
+fn filters_of<'a>(
+    repo: &Repo,
+    paths: impl IntoIterator<Item = &'a Name>,
+    limit: &Limit,
+) -> Through {
+    let mut through = Through::default();
     let mut input = Vec::new();
-    let changed = (files.iter())
-        .filter(|raw| {
-            raw.side == Side::Unstaged && raw.letter == 'M' && raw.modes.1 != porcelain::SUBMODULE
-        })
-        .take(FILTERED_MOST);
-    for raw in changed {
-        input.extend_from_slice(repo.whole(&raw.path).bytes());
+    for path in paths {
+        input.extend_from_slice(repo.whole(path).bytes());
         input.push(0);
     }
     if input.is_empty() {
-        return filters;
+        return through;
     }
     let args = ["check-attr", "-z", "--stdin", "filter"].map(OsStr::new);
     let Ok(said) = repo
         .run(&args, Some(&input), LIST_MOST, limit)
         .and_then(git::Ran::whole)
     else {
-        return filters;
+        return through;
     };
     // The path, `filter`, and which.
     let parts: Vec<&[u8]> = said.split(|b| *b == 0).collect();
-    let mut lfs = HashSet::new();
     for one in parts.as_chunks::<3>().0 {
         let Some(path) = repo.part(Name::new(one[0])) else {
             continue;
         };
         if one[2] == b"lfs" {
-            lfs.insert(path);
+            through.lfs.insert(path);
         } else if repo.git.filters.iter().any(|name| name == one[2]) {
-            filters.insert(path, super::shown(&String::from_utf8_lossy(one[2])));
+            let name = super::shown(&String::from_utf8_lossy(one[2]));
+            through.named.insert(path, name);
         }
     }
-    if !lfs.is_empty() {
-        let same = lfs::unchanged(repo, files, &lfs, limit);
-        files.retain(|raw| raw.side != Side::Unstaged || !same.contains(&raw.path));
-    }
-    filters
+    through
 }
 
-/// Files that git-lfs has: what is in the repository in the place of each
-/// is a few lines that say how long the file is and what its bytes come to.
-mod lfs {
-    use super::*;
-    use std::os::raw::{c_int, c_uint, c_void};
-
-    /// What stands for a file: its length, and its SHA-256.
-    fn pointer(text: &[u8]) -> Option<(u64, [u8; 32])> {
-        let text = std::str::from_utf8(text).ok()?;
-        text.strip_prefix("version https://git-lfs.github.com/spec/v1\n")?;
-        let line = |name: &str| text.lines().find_map(|line| line.strip_prefix(name));
-        let hash = protocol::from_hex(line("oid sha256:")?)?;
-        Some((line("size ")?.parse().ok()?, hash.try_into().ok()?))
-    }
-
-    /// Room for what CommonCrypto keeps while it adds up (`CC_SHA256_CTX`:
-    /// two counts, eight words of state, sixteen of the block, a length).
-    #[repr(C, align(8))]
-    struct Sum([u32; 32]);
-
-    // The system's own (CommonCrypto, in libSystem, which every program
-    // has).
-    unsafe extern "C" {
-        fn CC_SHA256_Init(sum: *mut Sum) -> c_int;
-        fn CC_SHA256_Update(sum: *mut Sum, bytes: *const c_void, long: c_uint) -> c_int;
-        fn CC_SHA256_Final(out: *mut u8, sum: *mut Sum) -> c_int;
-    }
-
-    pub(super) fn sha256(mut from: impl Read, limit: &Limit) -> Option<[u8; 32]> {
-        let mut sum = Sum([0; 32]);
-        let mut piece = vec![0u8; 256 * 1024];
-        let mut out = [0u8; 32];
-        // SAFETY: `sum` is as large as what is kept in it, and is begun
-        // before it is added to; the piece is as long as is said; and the
-        // result is 32 bytes.
-        unsafe {
-            CC_SHA256_Init(&mut sum);
-            loop {
-                let read = from.read(&mut piece).ok()?;
-                if read == 0 {
-                    break;
-                }
-                if limit.over() {
-                    return None;
-                }
-                CC_SHA256_Update(&mut sum, piece.as_ptr().cast(), read as c_uint);
-            }
-            CC_SHA256_Final(out.as_mut_ptr(), &mut sum);
-        }
-        Some(out)
-    }
-
-    /// Those of some files that are what the repository says they are.
-    pub(super) fn unchanged(
-        repo: &Repo,
-        files: &[Raw],
-        lfs: &HashSet<Name>,
-        limit: &Limit,
-    ) -> HashSet<Name> {
-        let mut same = HashSet::new();
-        let ours: Vec<&Raw> = (files.iter())
-            .filter(|raw| raw.side == Side::Unstaged && lfs.contains(&raw.path))
-            .filter(|raw| {
-                !raw.before.is_empty() && raw.before.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-            .collect();
-        // (Only what is short enough to be one is read.)
-        let ids = |raws: &[&Raw]| -> Vec<u8> {
-            raws.iter()
-                .flat_map(|raw| [raw.before.as_bytes(), b"\n"].concat())
-                .collect()
-        };
-        let ask = |how: &str, raws: &[&Raw]| {
-            let args = ["cat-file", how].map(OsStr::new);
-            repo.run(&args, Some(&ids(raws)), LIST_MOST, limit)
-                .and_then(git::Ran::whole)
-                .unwrap_or_default()
-        };
-        let sizes = ask("--batch-check", &ours);
-        let short: Vec<&Raw> = (ours.iter().zip(String::from_utf8_lossy(&sizes).lines()))
-            .filter(|(_, line)| {
-                let size = line.rsplit(' ').next().and_then(|n| n.parse::<u64>().ok());
-                line.contains(" blob ") && size.is_some_and(|size| size < 1024)
-            })
-            .map(|(raw, _)| *raw)
-            .collect();
-        if short.is_empty() {
-            return same;
-        }
-        let text = ask("--batch", &short);
-        let mut rest = &text[..];
-        let mut left = LFS_BYTES;
-        for raw in short {
-            // `NAME blob SIZE`, the bytes, and the end of the line.
-            let Some(end) = rest.iter().position(|b| *b == b'\n') else {
-                break;
-            };
-            let size = String::from_utf8_lossy(&rest[..end])
-                .rsplit(' ')
-                .next()
-                .and_then(|size| size.parse::<usize>().ok());
-            let Some(body) = size.and_then(|size| rest.get(end + 1..end + 1 + size)) else {
-                break;
-            };
-            rest = rest.get(end + 2 + body.len()..).unwrap_or_default();
-            let Some((size, hash)) = pointer(body) else {
-                continue;
-            };
-            let Ok((file, stat)) = repo.inside.file(&raw.path) else {
-                continue;
-            };
-            if stat.size != size || size > left || stat.away {
-                continue;
-            }
-            left -= size;
-            if sha256(file, limit) == Some(hash) {
-                same.insert(raw.path.clone());
-            }
-        }
-        same
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::changes::testing::limit;
-
-        #[test]
-        fn the_sum_of_a_file_is_the_one_everybody_gets() {
-            let sum = |bytes: &[u8]| protocol::to_hex(&sha256(bytes, &limit()).unwrap());
-            assert_eq!(
-                sum(b"abc"),
-                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-            );
-            assert_eq!(
-                sum(b""),
-                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-            );
-            assert_eq!(
-                sum(&vec![b'a'; 1_000_000]),
-                "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-            );
-        }
-
-        #[test]
-        fn what_stands_for_a_file_is_told_from_other_text() {
-            let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-            let text =
-                format!("version https://git-lfs.github.com/spec/v1\noid sha256:{hash}\nsize 3\n");
-            let (size, sum) = pointer(text.as_bytes()).unwrap();
-            assert_eq!((size, protocol::to_hex(&sum).as_str()), (3, hash));
-            assert!(pointer(b"version 2\n").is_none());
-            assert!(pointer(text.replace("size 3", "size x").as_bytes()).is_none());
-            assert!(pointer(text.replace("ba78", "zz").as_bytes()).is_none());
-        }
-    }
-}
+mod lfs;
 
 fn head(repo: &Repo, listed: &Listed) -> Head {
     let own = Inside::open(&repo.own).ok();
@@ -710,6 +661,7 @@ fn status(repo: &Repo, limit: &Limit) -> Result<Status, Why> {
                 .flatten();
             let sub = [raw.modes.0, raw.modes.1].contains(&porcelain::SUBMODULE);
             let link = stat.is_some_and(|stat| stat.kind == Kind::Link);
+            let key = raw.path.clone();
             Change {
                 side: raw.side,
                 letter: raw.letter,
@@ -724,6 +676,8 @@ fn status(repo: &Repo, limit: &Limit) -> Result<Status, Why> {
                 modified: stat.map(|stat| stat.modified),
                 folder: raw.folder,
                 filter,
+                clash: raw.clash,
+                lfs: found.lfs.contains(&(raw.side, key)),
             }
         })
         .collect();
@@ -766,14 +720,27 @@ fn counts(repo: &Repo, found: &Found, limit: &Limit) -> Counts {
                 let counted = porcelain::numstat(&ran.out, side);
                 out.files.extend(counted.into_iter().filter_map(|count| {
                     let path = repo.part(count.path)?;
-                    wanted
-                        .contains(&(side, &path))
-                        .then_some(Count { path, ..count })
+                    let key = (side, path);
+                    if !wanted.contains(&(side, &key.1)) || found.lfs.contains(&key) {
+                        return None;
+                    }
+                    Some(Count {
+                        path: key.1,
+                        ..count
+                    })
                 }));
             }
             Err(_) => out.partly = true,
         }
     }
+    // (Of what git-lfs keeps there are no lines to count.)
+    out.files.extend(found.lfs.iter().map(|(side, path)| Count {
+        side: *side,
+        path: path.clone(),
+        plus: 0,
+        minus: 0,
+        binary: true,
+    }));
     let new = files
         .iter()
         .filter(|raw| raw.side == Side::New && !raw.folder);
@@ -822,8 +789,12 @@ fn is_binary(bytes: &[u8]) -> bool {
 }
 
 fn brief(repo: &Repo, limit: &Limit) -> Result<Brief, Why> {
+    let began = Instant::now();
     let found = listed(repo, true, limit)?;
     let counts = counts(repo, &found, limit);
+    if limit.swelled() {
+        return Err(Why::TooMuch);
+    }
     // (A file that is staged and has changed since is one file.)
     let files: HashSet<&Name> = found.listed.files.iter().map(|raw| &raw.path).collect();
     Ok(Brief {
@@ -837,6 +808,7 @@ fn brief(repo: &Repo, limit: &Limit) -> Result<Brief, Why> {
             .map(|count| u64::from(count.minus))
             .sum(),
         partly: counts.partly,
+        cost: began.elapsed().max(limit.processor()).as_millis() as u32,
     })
 }
 
@@ -857,6 +829,11 @@ fn diff(
     anyway: bool,
     limit: &Limit,
 ) -> Result<Diff, Why> {
+    if repo.lfs
+        && let Some(kept) = lfs::diff(repo, path, was, side, limit)
+    {
+        return Ok(kept);
+    }
     let (now_at, was_at) = (repo.whole(path), was.map(|was| repo.whole(was)));
     let most = if anyway {
         wire::TEXT_ANYWAY
@@ -910,11 +887,36 @@ fn diff(
     let binary = header
         .split(|b| *b == b'\n')
         .any(|line| line.starts_with(b"Binary files ") && line.ends_with(b" differ"));
+    // (A note of git-lfs's in the place of a file, where nothing had said
+    // that there may be one. Compared with what is not text, neither is
+    // shown.)
+    if !repo.lfs
+        && (binary || find(&bytes, lfs::BEGINS).is_some())
+        && let Some(kept) = lfs::diff(repo, path, was, side, limit)
+    {
+        return Ok(kept);
+    }
     let sizes = if binary {
         blobs(repo, header, limit, size.filter(|_| side != Side::Staged))
     } else {
         (None, None)
     };
+    if side == Side::Conflict && !binary && header_ends == bytes.len() {
+        // One side deleted it, or it has been settled as this side has it:
+        // git has no more to say than that it is in conflict. Then there is
+        // the file, as it is, if there is one.
+        return match file(&repo.inside, path, anyway) {
+            Ok(file) => Ok(Diff {
+                file: Some(file),
+                ..Diff::default()
+            }),
+            Err(Why::Missing) => Ok(Diff {
+                gone: true,
+                ..Diff::default()
+            }),
+            Err(why) => Err(why),
+        };
+    }
     let (text, lossy) = text_of(bytes);
     Ok(Diff {
         text: if binary { String::new() } else { text },
@@ -922,6 +924,7 @@ fn diff(
         sizes,
         long: cut.then_some(most as u64),
         lossy,
+        ..Diff::default()
     })
 }
 
@@ -958,7 +961,7 @@ fn blobs(
 
 /// Which lines of a file are not as they were last committed.
 fn marked(repo: &Repo, path: &Name, limit: &Limit) -> Vec<(u32, u32, bool)> {
-    let whole = repo.whole(path);
+    let whole = repo.whole_on_disk(path);
     let mut args: Vec<&OsStr> = ["diff-index", "-p", "-U0"].map(OsStr::new).to_vec();
     args.extend(git::DIFF.iter().map(OsStr::new));
     args.push(OsStr::new(repo.base_now(limit)));
@@ -967,11 +970,14 @@ fn marked(repo: &Repo, path: &Name, limit: &Limit) -> Vec<(u32, u32, bool)> {
     let Ok(ran) = repo.run(&args, None, wire::TEXT_ANYWAY as usize, limit) else {
         return Vec::new();
     };
+    // (Compared with git-lfs's note of what is in it, every line is new.)
+    if find(&ran.out, &[b"\n-", lfs::BEGINS].concat()).is_some() {
+        return Vec::new();
+    }
     super::page::marks(&String::from_utf8_lossy(&ran.out))
 }
 
-fn file(project: &Project, path: &Name, anyway: bool) -> Result<File, Why> {
-    let inside = project.inside()?;
+fn file(inside: &Inside, path: &Name, anyway: bool) -> Result<File, Why> {
     let stat = inside.stat(path).map_err(|e| unread(&e))?;
     match stat.kind {
         Kind::File => {}
@@ -1023,7 +1029,7 @@ fn picture(project: &Project, path: &Name, side: u32, limit: &Limit) -> Result<P
         .read_to_end(&mut bytes)
         .map_err(|e| unread(&e))?;
     if !pictures::begins_as_picture(&bytes) {
-        return Err(words(&pictures::Refusal::NotPicture));
+        return Err(Why::NotPicture);
     }
     let size = bytes.len() as u64;
     // (In a process apart, as every picture is: see `pictures::apart`.)
@@ -1071,7 +1077,8 @@ fn folders(
                     })
                     .collect();
                 entries.sort_by_cached_key(|entry| {
-                    let name = String::from_utf8_lossy(&entry.name).to_lowercase();
+                    let name = String::from_utf8_lossy(&entry.name);
+                    let name = super::composed(&name).to_lowercase();
                     (entry.node != Node::Folder, name, entry.name.clone())
                 });
                 Level {
@@ -1110,7 +1117,8 @@ fn ignored(repo: &Repo, levels: &mut [Level], limit: &Limit) {
         for level in levels {
             for entry in &level.entries {
                 input.extend_from_slice(HERE);
-                input.extend_from_slice(repo.whole(&level.path.join(&entry.name)).bytes());
+                let path = level.path.join(&entry.name);
+                input.extend_from_slice(repo.whole_on_disk(&path).bytes());
                 input.push(0);
             }
         }
@@ -1130,7 +1138,7 @@ fn ignored(repo: &Repo, levels: &mut [Level], limit: &Limit) {
     };
     let mark = |level: &mut Level, found: &HashSet<Vec<u8>>| {
         for entry in &mut level.entries {
-            let path = repo.whole(&level.path.join(&entry.name));
+            let path = repo.whole_on_disk(&level.path.join(&entry.name));
             entry.ignored = found.contains(path.bytes());
         }
     };
