@@ -10,6 +10,7 @@
 //! can be had (see `link`), sessions and errands alike; where it cannot,
 //! each has one of its own.
 
+pub mod changes;
 pub mod fetch;
 pub mod link;
 pub mod pace;

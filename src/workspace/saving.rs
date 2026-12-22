@@ -377,6 +377,8 @@ impl Workspace {
         let busy = busy || self.slots.iter().any(|slot| slot.coming.any());
         // Nor while a picture is being looked at: it would vanish.
         let busy = busy || self.viewer.is_open();
+        // Nor while a project's changes are: the panel would.
+        let busy = busy || self.changes.is_open();
         // Nor while sessions wait that the user has been told of and has
         // not come back to: restarting would take their notifications
         // away, and the new copy knows nothing of what they said.
@@ -411,6 +413,7 @@ impl Workspace {
         }
         self.viewer.clean_up();
         self.pasting.clean_up();
+        self.end_changes();
         self.state_dirty = true;
         self.save_state(true);
         self.save_pet(true);

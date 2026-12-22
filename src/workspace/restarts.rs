@@ -51,6 +51,7 @@ impl Workspace {
             slot.machine().map(|machine| machine.name.clone()),
             slot.args(),
         );
+        self.shut_changes();
         self.launcher = None;
         self.prompts = None;
         self.settings = None;

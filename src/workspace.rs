@@ -35,7 +35,9 @@
 //!   pasted; `find` the find bar, `viewer` the pictures looked at.
 //! - `panels` has the panels over the window: new session, machines,
 //!   prompts, settings, past conversations (a session's options are with
-//!   `restarts`). `popout` has the sessions in windows of their own.
+//!   `restarts`); and `changes` the one with a project's files and what
+//!   has changed in it, and its tag. `popout` has the sessions in windows
+//!   of their own.
 //! - The pet, and the winter. `pet` has the pet. `sky` has the falling
 //!   snow and the sleigh; `presents` what the sleigh lets go, and
 //!   `unwrapping` what comes out; `drift` the settled snow and the plow;
@@ -68,6 +70,7 @@ use glam::{Vec2, Vec3};
 mod achievements;
 mod adopt;
 mod badge;
+mod changes;
 mod composing;
 mod describe;
 mod dictating;
@@ -183,8 +186,8 @@ use stack::{
     WAITING_COLOR, edge_mark_cells, stack_home,
 };
 use tags::{
-    DICTATE_TAG, OPTIONS_TAG, PROMPTS_TAG, Readout, SETTINGS_TAG, TAG_FACE, TITLE_BUTTONS,
-    UPDATE_FACE, UPDATE_TAG, UPDATE_TRACK, VERSION_TAG, usage_cells,
+    CHANGES_TAG, DICTATE_TAG, OPTIONS_TAG, PROMPTS_TAG, Readout, SETTINGS_TAG, TAG_FACE,
+    TITLE_BUTTONS, UPDATE_FACE, UPDATE_TAG, UPDATE_TRACK, VERSION_TAG, usage_cells,
 };
 
 pub struct Workspace {
@@ -332,8 +335,8 @@ pub struct Workspace {
     /// (see `adopt`).
     adopting: adopt::Adopting,
     /// The clickable tags about the active window: the layout and the
-    /// panels above it, the prompts under it.
-    tags: [Option<Label>; 9],
+    /// panels above it; the prompts, dictation and the changes under it.
+    tags: [Option<Label>; 10],
     /// How much of each machine's subscription is used, as its sessions
     /// report it, and the readout of it at the top right.
     usage: Usage,
@@ -423,6 +426,9 @@ pub struct Workspace {
     composing_shown: Option<SessionId>,
     /// The app's own dictation (see `dictating`).
     dictation: dictating::Dictation,
+    /// A project's files and what has changed in it: the panel, what is
+    /// known for the tag, and what is being asked (see `changes`).
+    changes: changes::Looking,
 }
 
 impl Workspace {
@@ -583,6 +589,7 @@ impl Workspace {
             composition: None,
             composing_shown: None,
             dictation: dictating::Dictation::new(),
+            changes: changes::Looking::default(),
         })
     }
 

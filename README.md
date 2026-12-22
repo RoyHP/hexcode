@@ -122,6 +122,11 @@ that.
 - **Pictures, in the app.** Click the path of a picture a session names
   and it opens over the window, from a remote Mac as well; rest the
   pointer on the path for a small preview.
+- **What has changed, at a glance.** A tag under the session counts the
+  files changed in its project and not yet committed; Cmd+B opens them, with
+  their diffs, and the whole project as a tree, for every project you have
+  open, on a remote Mac as well. Only for looking: it changes nothing.
+  [More in the guide](docs/guide.md#a-projects-files-and-changes).
 - **Drop files in.** Drag a file or a screenshot onto a session and its
   path is typed there, which is how Claude Code is handed a picture. On a
   remote Mac the file is copied over first.
@@ -283,6 +288,7 @@ it off ([more in the guide](docs/guide.md#copying-from-a-session-on-another-mac)
 | Cmd+I | The session's options, to restart it with others |
 | Cmd+P | Saved prompts |
 | Cmd+M | Remote machines |
+| Cmd+B | The project's files, and what has changed in it |
 | Cmd+, | Settings |
 
 ## Documentation

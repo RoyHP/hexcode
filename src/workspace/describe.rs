@@ -333,6 +333,7 @@ impl Workspace {
             .chain(self.fleet.iter().flat_map(|panel| {
                 std::iter::once("machines view: open".to_owned()).chain(panel.describe())
             }))
+            .chain(self.describe_changes())
             .chain(self.describe_session_options())
             .chain(self.describe_adopted())
             // The sessions in windows of their own.

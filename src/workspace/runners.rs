@@ -300,7 +300,15 @@ impl Workspace {
             room: self.viewport.1 as f32 - lowest,
             scale: self.scale,
             tag,
-            snowman: self.snowman_block().map(|b| (b.from.0, b.to.0)),
+            // (And the tag for the changes, at the other end of the strip,
+            // which has him beside it.)
+            snowman: (self.snowman_block().map(|b| (b.from.0, b.to.0)))
+                .into_iter()
+                .chain(self.tag_params(CHANGES_TAG).map(|(_, p)| {
+                    let half = p.size.x / 2.0;
+                    (p.center.x - half, p.center.x + half)
+                }))
+                .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))),
             button,
             snow: self.snowfall(),
         }

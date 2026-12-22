@@ -281,6 +281,9 @@ impl Workspace {
         if let Some(at) = self.tend_launcher(now) {
             sooner(at);
         }
+        if let Some(at) = self.tend_changes(now) {
+            sooner(at);
+        }
         // In the settings the pet's looks are shown moving: a frame when
         // what they show changes, and none in between, nor any while the
         // window cannot be seen.
@@ -791,6 +794,7 @@ impl Workspace {
             resting
                 .chain(self.unwrapping_tiles())
                 .chain(self.launcher_tiles().into_iter().flatten())
+                .chain(self.changes_tiles())
                 .chain(self.shelf_tiles())
                 // (An open picture, or the preview of one, over that.)
                 .chain(self.viewer.tiles(canvas))

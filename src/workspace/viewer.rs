@@ -2256,6 +2256,16 @@ impl Workspace {
         }
     }
 
+    /// Open the viewer over the main window on one picture, by its whole
+    /// path on the Mac session `id` is on, which is how it is had from
+    /// there: as a click on that path in the session does.
+    pub(super) fn viewer_look(&mut self, id: SessionId, path: &str) {
+        let Self { viewer, slots, .. } = self;
+        if let Some(slot) = slots.iter().find(|slot| slot.session.id == id) {
+            viewer.clicked(Win::Main, slot, path, Vec::new(), Instant::now());
+        }
+    }
+
     /// A key in a window, for the viewer if it is open there. None if
     /// the key is not the viewer's.
     pub(super) fn viewer_key(&mut self, win: Win, input: &KeyInput) -> Option<KeyOutcome> {

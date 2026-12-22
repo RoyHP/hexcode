@@ -533,7 +533,7 @@ impl Workspace {
         // A full-size window has room for the whole title: its width, less
         // the tags that share the strip above the focused one.
         let tags: f32 = (0..self.tags.len())
-            .filter(|i| !matches!(*i, PROMPTS_TAG | DICTATE_TAG))
+            .filter(|i| !matches!(*i, PROMPTS_TAG | DICTATE_TAG | CHANGES_TAG))
             .map(|i| self.tag_text(i).chars().count() as f32 * cell_w + 6.0 * self.scale)
             .sum();
         let margin = 48.0 * self.scale;
@@ -962,6 +962,11 @@ impl Workspace {
                     underline_color: fg,
                 })
                 .collect();
+            // (That for the changes has colours of its own.)
+            let cells = match index {
+                CHANGES_TAG => changes::tag_cells(&text),
+                _ => cells,
+            };
             let mut surface = self.term.create_surface(&self.gpu, tag_grid, true);
             let frame = Frame {
                 rows: 1,

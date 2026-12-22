@@ -962,7 +962,8 @@ pub struct Band {
     pub scale: f32,
     pub tag: Option<(f32, f32)>,
     /// Where the snowman stands, from its left edge to its right, if he
-    /// does: one that stops keeps clear of him as of the tag.
+    /// does, and the tag for the changes beside him, if it is there: one
+    /// that stops keeps clear of them as of the tag.
     pub snowman: Option<(f32, f32)>,
     /// The button below the stack, from its left edge to its right, where
     /// it comes down into the band (in a small window): one that stops
@@ -2538,7 +2539,9 @@ impl Runners {
             self.cut_short(now);
             return Next::Nothing;
         }
+        // (And if it is the tag at the other end that has come under it.)
         visit.move_off(now, stage.band.and_then(|band| band.tag));
+        visit.move_off(now, stage.band.and_then(|band| band.snowman));
         let given = visit.plan.cues();
         let since = visit.since(now);
         // A snowball's track reaches as far as it has rolled.

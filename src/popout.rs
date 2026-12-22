@@ -236,6 +236,9 @@ pub enum KeyRoute {
     Accept,
     /// Focus goes on to the next thing on screen.
     Around,
+    /// The main window comes forward, with the changes of this session's
+    /// project open in it.
+    Changes,
     /// The main window comes forward and the key is pressed there.
     Main,
     /// A new session is started beside this window's own: in its folder,
@@ -281,6 +284,7 @@ pub fn key_route(input: &KeyInput) -> KeyRoute {
         Key::N if shift => KeyRoute::Beside { shell: false },
         Key::T => KeyRoute::Beside { shell: true },
         Key::N | Key::M | Key::R | Key::Comma | Key::D => KeyRoute::Main,
+        Key::B => KeyRoute::Changes,
         Key::J => KeyRoute::Jump,
         Key::Digit1 => KeyRoute::Show(0),
         Key::Digit2 => KeyRoute::Show(1),
@@ -1571,8 +1575,10 @@ mod tests {
         );
         assert_eq!(cmd(Key::E), KeyRoute::FindSelection);
         assert_eq!(cmd(Key::I), KeyRoute::Options);
+        // The changes are of this session's project, in the main window.
+        assert_eq!(cmd(Key::B), KeyRoute::Changes);
         // A shortcut that means nothing anywhere means nothing here.
-        for key in [Key::B, Key::K, Key::L, Key::X, Key::Z] {
+        for key in [Key::K, Key::L, Key::X, Key::Z] {
             assert_eq!(cmd(key), KeyRoute::Nothing, "{key:?}");
         }
         // No shortcut with Cmd is ever typing.

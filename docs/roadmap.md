@@ -34,7 +34,7 @@ version it is meant for, not yet released), *done* (in the version named).
 | A2 | Font and size in the settings panel | planned | They are in the config file today. |
 | A3 | Reopen a closed session | planned | Cmd+Shift+T. Closing a session ends it for good today. |
 | A4 | Quick switcher | planned | Type a few letters of a project or a title to go to that session. |
-| A5 | Git branch on a session's label | planned | To tell worktrees and branches apart. |
+| A5 | Git branch on a session's label | planned | To tell worktrees and branches apart. (The panel with a project's changes has it: A15.) |
 | A6 | Linux machines | planned | The agent that keeps remote sessions running is built for Apple silicon Macs only. |
 | A7 | More than two windows at once | planned | A grid of four, say. |
 | A8 | A German Shepherd form for the pet | done, in 0.5.2; drawn anew and chosen from pictures in 0.5.4; lines of its own in 0.6.1 | The settings show the pet's two looks, moving, to choose from: Pixel, and a small German Shepherd with everything Pixel does and its own things to say. |
@@ -44,7 +44,8 @@ version it is meant for, not yet released), *done* (in the version named).
 | A12 | The size of the window beside how full it is | done, in 0.7.1 and 0.7.2 | A session's label says what its percentage is of ("37%·500k", which said "37% of 500k" until 0.8.2): exactly where it is known, as a marked estimate where it has to be worked out, and not at all until then. From 0.7.2 it is read from where Claude Code takes it (the variable, the flag, the settings files) and said at once, and worked out only where nothing is set. |
 | A13 | A session in a window of its own | done, in 0.8.1 and 0.8.2 | Cmd+Shift+O, or a button under a preview's close button (since 0.8.2; in 0.8.1 it was in the full-size session's corner), takes it out of the app's window into a small one of its own, for another display: just that session, with one bar across the top for its status and the prompt cache's countdown. It stays greyed in the stack and comes back when its window is closed. Find and the session's options work in that window since 0.8.2. Which sessions were out is not remembered across a restart, and is not meant to be. |
 | A14 | Start a session from another session | done, in 0.9.1 | Ask a session reached through Claude Remote to start one more, on its Mac or another of yours, new or on a past conversation: `hexcode-agent start`, with a skill that tells a session how. Such a session has remote control on and skips permission prompts, has the asking session's model and effort unless others are named, and is in HexCode's stack the next time the app looks at that machine. |
-| A15 | One connection to each other Mac | built, for the next version | All sessions on another Mac, and what goes with them, share one ssh connection to it: another session there starts in a fraction of the time, and there is one connection to lose and get back. A session whose output floods does not hold up typing in the others. |
+| A15 | One connection to each other Mac | built, for 0.15.1 | All sessions on another Mac, and what goes with them, share one ssh connection to it: another session there starts in a fraction of the time, and there is one connection to lose and get back. A session whose output floods does not hold up typing in the others. |
+| A16 | A project's files, and what has changed in it | built, for 0.15.1 | Cmd+B, or a tag under the focused window that counts the changes: the files that are staged, changed and new, with their diffs, and all files as a tree, for the project of any open session, on another Mac too. Only for looking: nothing in it changes anything. |
 
 ## Decided against
 

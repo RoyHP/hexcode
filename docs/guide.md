@@ -437,7 +437,8 @@ button, Cmd+W, or Cmd+Shift+O again. None of them ends the session, and
 Cmd+W there never does, even pressed twice. Other keys pressed in such a
 window act in the app's window, which comes forward: Cmd+N, Cmd+M, Cmd+R,
 Cmd+, Cmd+D, Cmd+J and Cmd+1 … 9; Cmd+T and Cmd+Shift+N start the new
-session in that session's folder.
+session in that session's folder, and Cmd+B shows the
+[changes](#a-projects-files-and-changes) of its project.
 
 Several sessions can be out at once. Which were out, and where their
 windows stood, is not remembered when the app quits: they come back in the
@@ -600,6 +601,102 @@ conversation is still among the
 From the list of past conversations the same panel resumes one with options
 of your choosing: it starts from the remembered ones, and its button reads
 **Resume**. Escape goes back to the list.
+
+## A project's files and changes
+
+Under the focused window, at its right, a tag says how much has changed in
+the session's project and is not committed: "changes 7 +182 −46 ⌘B", for
+seven files, 182 lines put in and 46 taken out (fewer words where the window
+is narrow, and no tag where the folder is in no git repository). Click it, or
+press Cmd+B, and a panel opens over the window with the project's files and
+what has changed in them. Esc, Cmd+B again or a click beside it closes it.
+
+**It is only for looking.** Nothing in it stages, commits, discards or writes
+anything, in your files or in the repository.
+
+At the top is a row of the projects that have a session open, each with its
+branch and how many of its files have changed, and the name of its Mac if it
+is on another: click one, or press Option+Left and Option+Right, to look at
+it. Two sessions in one folder are one project, and a worktree is one of its
+own. Under the row is where the project's repository stands: the branch (or
+the commit, if one is checked out by itself), how many commits it is ahead of
+and behind the one it is pushed to (↑2 ↓1), and a merge or a rebase that is
+under way.
+
+**Changes** lists the files: those staged, those that are not and new ones,
+each in a group; with nothing staged there is one group. A letter says what
+became of each: **M** modified, **A** added, **D** deleted, **R** renamed,
+**T** become another kind of file, **U** new and not known to git, and **!** a
+conflict, those first. A folder with very many changed files is one row that
+opens. Beside the list is the diff of the file that is chosen: the line's
+number before and now, what was taken out and what was put in, and within a
+line that became another, the words that changed. What has not changed is
+folded away; click a fold to open it, or press Cmd+Return for all of them.
+A picture is shown as one (Return, or a double click, shows it by itself).
+
+**All files** (press Tab, and Tab again to go back) is the whole project as a
+tree, read a folder at a time as you open it: what has changed is marked, and
+what git ignores is dim. Beside it is the file as it is now, with a mark by
+the lines that are not as they were last committed.
+
+- **Type** to narrow either list, by any part of a path; several words must
+  all be in it.
+- **Up and Down** go through the files, Left and Right shut and open folders.
+  Option+Up and Option+Down go from change to change, Shift+Up and Shift+Down
+  scroll, as Page Up and Page Down and the wheel do.
+- **Return, or a double click,** opens the file in your editor, as a click on
+  its path in a session does, for a project on this Mac.
+- **Drag** over the text to select it (a double click takes a word) and press
+  Cmd+C to copy it, without the numbers and the signs. With nothing selected,
+  Cmd+C copies the file's path.
+- **Cmd+R** reads it all again. In this panel that is what it does; anywhere
+  else it is past conversations.
+
+The panel reads the project when it opens, when you come back to the app with
+it open, when you choose another project and when you press Cmd+R, and says
+how long ago that was ("read just now"). It watches nothing in between. The
+tag's figures are read when you go to a session, when its turn ends and when
+the panel closes, never while you are typing, and never twice within five
+seconds.
+
+What would not be seen in a file or in its name, or would make it seem to be
+another, is shown: a control character as its picture (␛), and one that turns
+the direction of the text around it or takes no room by its number (‹202E›).
+Lines that end as Windows has them are said to in the line over the file
+(CRLF), or, where only some do, marked ␍. A file that is not in UTF-8 is said
+not to be. A file or a diff of more than 2 MB is shown when you say so (Return),
+up to 24 MB; of a longer file with little changed in it, only what is about
+the changes. A repository with more than 10,000 changed files has the first
+10,000 listed and the rest counted.
+
+Folders that are in no repository have their files all the same. If there are
+repositories one level down in one, the panel lists them, with how much has
+changed in each: choose one to look at it. A submodule is one row, when it is
+at another commit than the project says; what has changed inside it is not
+looked at. If the folder you keep your settings under git in is your home
+folder itself, new files in it are not looked for, and a project within it is
+its own folder and no more.
+
+**Git** has to be on the Mac for what has changed; without it there is "All
+files". HexCode uses the git it finds (Homebrew's, MacPorts', Nix's, or the one
+in Apple's developer tools; 2.31 or later) and never sets off macOS's offer to
+install the tools: the panel says how to do that. If git does not trust a
+folder because it belongs to another user of the Mac, HexCode does not either.
+
+A repository's own settings can name programs for git to run. None of them is
+run by looking at it here: not its filters, its hooks, its monitor, nor its
+own programs for diffs, and nothing is fetched. (How, and how it is tested,
+is in [Building and developing](development.md#how-git-is-run).) A filter
+from your own settings still is, as in a terminal. A file that would have gone
+through one of the repository's own is compared without it, and the line over
+it says so. Files kept with git-lfs are compared by what the repository knows
+of them.
+
+**On another Mac** all of this is the same: HexCode's helper there reads the
+project and sends what you look at, and nothing else. A session's tag asks it
+for figures and the branch's name only. If the Mac cannot be reached, what was
+read last stays, and the panel says from when it is. If the panel says that
+**the helper is older**, update it in the machines view (Cmd+M).
 
 ## The terminal
 
@@ -1451,7 +1548,12 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+P | Canned prompts |
 | Cmd+L | Dictation: tap to start and to stop, or hold it and talk (see [Dictation](#dictation)); the key can be changed in the settings |
 | Cmd+M | Machines: status and agent updates |
-| Cmd+R | Past conversations by project, to resume one |
+| Cmd+B | The project's files and what has changed in it (see [A project's files and changes](#a-projects-files-and-changes)); again, or Esc, to close |
+| Cmd+R | Past conversations by project, to resume one; with the changes open, read them again |
+| Tab | With the changes open: from what has changed to all files, and back |
+| Option+Left / Option+Right | With the changes open: the project before / after |
+| Option+Up / Option+Down | With the changes open: the change before / after |
+| Cmd+Return | With the changes open: open every fold, or shut them |
 | Cmd+I | The focused session's options, to restart it with others (see [Session options](#session-options)) |
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
 | Cmd+C / Cmd+V | Copy the selection (with a picture open, the picture) / paste text, files or a picture (see [Pasting](#pasting)) |
@@ -1473,7 +1575,7 @@ of the title bar; when a newer one is out, a green **update to …** tag
 appears with the tags above the window. Click it and the update is downloaded and checked, and the app
 restarts into it as soon as nothing on your Mac would be cut short: no
 Claude session in the middle of working, no command running in a shell,
-nothing typed in the last half minute, no dictation on and no picture open (click again to restart at once). While a session is out in a window of
+nothing typed in the last half minute, no dictation on, no picture open and no project's changes (click again to restart at once). While a session is out in a window of
 its own, and for half a minute after the last such window is closed, it waits for that click. Sessions come back as after any
 restart. `hexcode --update` does the same from a terminal.
 

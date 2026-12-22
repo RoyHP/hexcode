@@ -1,7 +1,8 @@
 //! The panels that open over the window: new session, machines, prompts,
-//! settings and past conversations. One is open at a time, and has the
-//! keyboard and the pointer while it is; but a session's options, which
-//! are with `restarts`, can be open over the list they were chosen from.
+//! settings and past conversations (and a project's changes, which are in
+//! `changes`). One is open at a time, and has the keyboard and the pointer
+//! while it is; but a session's options, which are with `restarts`, can be
+//! open over the list they were chosen from.
 //!
 //! Each panel keeps what it shows itself (`launcher`, `machines`,
 //! `picker`, `settings`, `browser`), and answers a key or a click with
@@ -55,6 +56,7 @@ impl Workspace {
     /// with none named the projects of this Mac to choose from.
     pub(super) fn open_browser(&mut self, project: Option<ProjectKey>) {
         let _ = self.reload_config();
+        self.shut_changes();
         self.launcher = None;
         self.prompts = None;
         self.settings = None;
@@ -237,6 +239,9 @@ impl Workspace {
             self.open_settings();
             return KeyOutcome::Handled;
         }
+        if self.changes.is_open() {
+            return self.changes_key(input);
+        }
         if self.browser.is_some() {
             if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
                 match input.key {
@@ -329,6 +334,7 @@ impl Workspace {
             || self.fleet.is_some()
             || self.browser.is_some()
             || self.session_options.is_some()
+            || self.changes.is_open()
     }
 
     pub(super) fn panel_hover(&mut self, at: Option<(u16, u16)>) -> bool {
@@ -345,7 +351,7 @@ impl Workspace {
         } else if let Some(panel) = &mut self.browser {
             panel.hover(at)
         } else {
-            false
+            self.changes_hover(at)
         }
     }
 
@@ -363,6 +369,7 @@ impl Workspace {
     /// which agent it has.
     pub fn open_machines(&mut self) {
         let _ = self.reload_config();
+        self.shut_changes();
         self.launcher = None;
         self.prompts = None;
         self.settings = None;
@@ -444,6 +451,7 @@ impl Workspace {
             return;
         }
         let problem = self.reload_config();
+        self.shut_changes();
         self.launcher = None;
         self.settings = None;
         self.fleet = None;
@@ -496,6 +504,7 @@ impl Workspace {
     /// Open the settings panel: the config file, to look at and change.
     pub fn open_settings(&mut self) {
         let problem = self.reload_config();
+        self.shut_changes();
         self.launcher = None;
         self.prompts = None;
         self.fleet = None;
@@ -659,6 +668,7 @@ impl Workspace {
         }
         let choices = self.choices();
         let open = self.open_conversations();
+        self.shut_changes();
         self.prompts = None;
         self.settings = None;
         self.browser = None;
@@ -884,6 +894,10 @@ impl Workspace {
     /// Size and placement of the panel: its grid, top-left corner, and the
     /// factor it is shrunk by when the window is too small for it.
     pub(super) fn launcher_geometry(&self) -> Option<(Grid, Vec2, f32)> {
+        // (That of the changes is as large as there is room for.)
+        if let Some((grid, origin)) = self.changes_place() {
+            return Some((grid, origin, 1.0));
+        }
         let (cols, rows) = if let Some(panel) = &self.session_options {
             (session_options::COLS, panel.rows())
         } else if let Some(panel) = &self.launcher {
@@ -970,8 +984,10 @@ impl Workspace {
             Some(panel.frame())
         } else if let Some(panel) = &mut self.fleet {
             Some(panel.frame())
+        } else if let Some(panel) = &mut self.browser {
+            Some(panel.frame())
         } else {
-            self.browser.as_mut().map(Browser::frame)
+            self.changes.frame()
         };
         if let (Some(frame), Some(gpu)) = (frame, &mut self.launcher_gpu) {
             self.term.draw(&self.gpu, encoder, &mut gpu.surface, frame);

@@ -2937,7 +2937,13 @@ impl Workspace {
                 self.pops.main_stale = true;
                 self.new_session_like(Some(id), shell);
             }
-            KeyRoute::Main | KeyRoute::Beside { .. } => {
+            KeyRoute::Changes if !self.panel_open() => {
+                self.pops.raise(Win::Main);
+                self.pops.main_stale = true;
+                self.open_changes_of(id);
+                self.swallow = Some(input.key);
+            }
+            KeyRoute::Main | KeyRoute::Changes | KeyRoute::Beside { .. } => {
                 self.pops.raise(Win::Main);
                 self.pops.main_stale = true;
                 return self.window_key(input);

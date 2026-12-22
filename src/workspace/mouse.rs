@@ -312,6 +312,9 @@ impl Workspace {
             self.mouse_inside = false;
             return woke || self.hover != Hover::None || self.pointer_link().is_some();
         }
+        if self.changes_dragged() {
+            return true;
+        }
         if self.panel_open() {
             let cell = self.launcher_cell(self.mouse);
             let changed = self.panel_hover(cell);
@@ -619,6 +622,7 @@ impl Workspace {
             Hover::Tag(3) => self.open_browser(None),
             Hover::Tag(SETTINGS_TAG) => self.open_settings(),
             Hover::Tag(OPTIONS_TAG) => self.open_session_options(),
+            Hover::Tag(CHANGES_TAG) => self.open_changes(),
             Hover::Tag(DICTATE_TAG) => {
                 self.dictation_pressed(crate::popout::Win::Main);
             }
@@ -746,6 +750,9 @@ impl Workspace {
             if pressed && button == MouseButton::Left {
                 self.session_options_click();
             }
+            return;
+        }
+        if self.changes_button(button, pressed) {
             return;
         }
         if self.browser.is_some() {
@@ -951,6 +958,9 @@ impl Workspace {
         self.pet_input();
         if self.session_options.is_some() {
             // Nothing in it scrolls, and nothing under it is to.
+            return;
+        }
+        if self.changes_scroll(pixels) {
             return;
         }
         if let Some(panel) = &mut self.browser {

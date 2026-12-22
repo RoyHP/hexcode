@@ -872,6 +872,30 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // it does (custom:NAME for one of one's own): the terminals
             // take it at the next frame.
             "theme" => workspace.theme_command(arg)?,
+            // changes:open opens the panel with a project's files and
+            // changes (changes:open:ID, session ID's), changes:close shuts
+            // it, changes:file:PATH is a click on a file or a folder of its
+            // list, changes:back the app being come back to, and
+            // changes:print prints what it says. changes:settle[:MS] waits
+            // until nothing about any project's changes is being read, or
+            // that long (20 seconds, unless told).
+            "changes" => match arg.split_once(':').unwrap_or((arg, "")) {
+                ("settle", most) => {
+                    let most = if most.is_empty() {
+                        20_000
+                    } else {
+                        most.parse()?
+                    };
+                    let until = Instant::now() + Duration::from_millis(most);
+                    let moment = Duration::from_millis(30);
+                    run_for(&mut workspace, &mut windows, moment)?;
+                    while workspace.changes_reading() && Instant::now() < until {
+                        run_for(&mut workspace, &mut windows, moment)?;
+                    }
+                    run_for(&mut workspace, &mut windows, moment)?;
+                }
+                _ => workspace.changes_step(arg)?,
+            },
             // menu:settings is Settings… chosen from the app's menu, from
             // where the app hears of it: the main window comes forward
             // with the settings open (open already, they stay so).

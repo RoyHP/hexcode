@@ -1,0 +1,1310 @@
+//! The window's side of a project's files and changes (see
+//! `crate::changes`): the tag under the focused window that says how much
+//! has changed, the panel over the window, which project each is of, and
+//! the asking.
+//!
+//! What is asked is answered on a thread, here or by the agent on the
+//! project's Mac, and comes back through `pump`. There are two queues for
+//! each Mac (`Lane`): what the panel shows, the latest wanted first and
+//! what is no longer wanted not at all; and the figures for the tag and the
+//! row of projects, one at a time.
+//!
+//! Nothing is watched, and nothing goes by a timer. The panel is read when
+//! it opens, when the app is come back to with it open, when another
+//! project is chosen in it, and when it is told to (Cmd+R). The tag's
+//! figures are read when a session gets the focus, at the end of its turn,
+//! and when the panel closes: never while something is being typed, and
+//! not again within a few seconds (`AGAIN_AFTER`). With the panel closed
+//! there is nothing of it, and no question of its is left under way.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use super::*;
+use crate::{
+    changes::{
+        Name, canvas, read, thousands,
+        view::{self, Action, Got, Tab, Trouble, View},
+        wire::{Answer, Ask, Brief, What, Why},
+    },
+    pictures,
+};
+
+/// The tag's figures for one project are not read again sooner than this
+/// after they last were.
+const AGAIN_AFTER: Duration = Duration::from_secs(5);
+/// Nor while something is typed: not before nothing has been for this long.
+const TYPED_LATELY: Duration = Duration::from_millis(1200);
+/// How many of the panel's questions are put to one Mac at once.
+const AT_ONCE: usize = 2;
+/// How many repositories in a folder are asked about, on this Mac and on
+/// another.
+const INSIDE_MOST: (usize, usize) = (40, 8);
+/// How much of the window's width the panel takes.
+const ACROSS: f32 = 0.95;
+
+/// What is known of a project from the last time it was asked about.
+struct Known {
+    key: ProjectKey,
+    /// Its figures; none if there are none to be had (it is in no
+    /// repository, or git would not say).
+    brief: Option<Brief>,
+    /// They are to be asked for (again).
+    wanted: bool,
+    asked: Option<Instant>,
+}
+
+/// One question under way, or waiting.
+#[derive(Clone)]
+struct Job {
+    /// Which opening of the panel on which project it is for; none for
+    /// figures, which are for whoever wants them.
+    of: Option<u64>,
+    key: ProjectKey,
+    what: What,
+    stop: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// It is for a page: of those only the last asked for is wanted.
+    fn is_page(&self) -> bool {
+        matches!(
+            self.what,
+            What::Diff { .. } | What::File { .. } | What::Picture { .. }
+        )
+    }
+}
+
+/// The questions put to one Mac.
+#[derive(Default)]
+struct Lane {
+    going: Vec<Job>,
+    waiting: Vec<Job>,
+}
+
+impl Lane {
+    /// Something is to be asked. Returns what is to be asked now.
+    fn ask(&mut self, job: Job) -> Vec<Job> {
+        if job.of.is_some() {
+            if job.is_page() {
+                self.waiting.retain(|other| !other.is_page());
+                for other in self.going.iter().filter(|other| other.is_page()) {
+                    other.stop.store(true, Ordering::SeqCst);
+                }
+            }
+            self.waiting.insert(0, job);
+        } else if !self
+            .waiting
+            .iter()
+            .any(|other| other.of.is_none() && other.key == job.key)
+        {
+            self.waiting.push(job);
+        }
+        self.next()
+    }
+
+    /// What there is room for of what waits.
+    fn next(&mut self) -> Vec<Job> {
+        let mut out = Vec::new();
+        loop {
+            let figures = self.going.iter().filter(|job| job.of.is_none()).count();
+            let (figures, panel) = (figures < 1, self.going.len() - figures < AT_ONCE);
+            let free = |job: &Job| if job.of.is_none() { figures } else { panel };
+            let Some(at) = self.waiting.iter().position(free) else {
+                return out;
+            };
+            let job = self.waiting.remove(at);
+            self.going.push(job.clone());
+            out.push(job);
+        }
+    }
+
+    /// One has been answered. Returns what is to be asked now.
+    fn done(&mut self, job: &Job) -> Vec<Job> {
+        self.going
+            .retain(|other| !Arc::ptr_eq(&other.stop, &job.stop));
+        self.next()
+    }
+
+    /// Those that are not `wanted` are stopped, and do not wait.
+    fn keep(&mut self, wanted: impl Fn(&Job) -> bool) {
+        self.waiting.retain(&wanted);
+        for job in self.going.iter().filter(|job| !wanted(job)) {
+            job.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+/// A picture for the page, decoded: how large it is, how large it is kept,
+/// and its pixels at that size and at each half of it.
+struct Decoded {
+    size: (u32, u32),
+    kept: (u32, u32),
+    levels: Vec<pictures::Pixels>,
+    bytes: u64,
+}
+
+enum Came {
+    Got(Got),
+    Brief(Brief),
+    Picture(Decoded),
+}
+
+struct Reply {
+    job: Job,
+    came: Result<Came, Trouble>,
+}
+
+/// The panel, open.
+struct Open {
+    view: View,
+    /// The projects in its row, in the same order.
+    projects: Vec<ProjectKey>,
+    /// Which opening this is, and of which project.
+    of: u64,
+    /// When something it says of the time is no longer so.
+    due: Option<Instant>,
+    /// The picture on the page, and of which file it is.
+    picture: Option<(Name, TileGpu, (u32, u32))>,
+}
+
+pub(super) struct Looking {
+    open: Option<Open>,
+    known: Vec<Known>,
+    lanes: Vec<(Option<String>, Lane)>,
+    replies: (mpsc::Sender<Reply>, mpsc::Receiver<Reply>),
+    openings: u64,
+    /// The project the tag was last about.
+    focused: Option<ProjectKey>,
+}
+
+impl Default for Looking {
+    fn default() -> Self {
+        Self {
+            open: None,
+            known: Vec::new(),
+            lanes: Vec::new(),
+            replies: mpsc::channel(),
+            openings: 0,
+            focused: None,
+        }
+    }
+}
+
+impl Looking {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Text for the panel. Returns whether it is open to take it.
+    pub(super) fn text(&mut self, text: &str) -> bool {
+        if let Some(open) = &mut self.open {
+            open.view.text(text);
+        }
+        self.open.is_some()
+    }
+
+    pub(super) fn frame(&mut self) -> Option<Frame> {
+        Some(self.open.as_mut()?.view.frame(Instant::now()))
+    }
+
+    fn known(&mut self, key: &ProjectKey) -> &mut Known {
+        if let Some(at) = self.known.iter().position(|known| same(&known.key, key)) {
+            return &mut self.known[at];
+        }
+        self.known.push(Known {
+            key: key.clone(),
+            brief: None,
+            wanted: true,
+            asked: None,
+        });
+        self.known.last_mut().expect("one was just put there")
+    }
+
+    fn brief(&self, key: &ProjectKey) -> Option<&Brief> {
+        let known = self.known.iter().find(|known| same(&known.key, key))?;
+        known.brief.as_ref()
+    }
+
+    /// Where a project's files begin, as far as is known: two folders of
+    /// one repository are one project.
+    fn top<'a>(&'a self, key: &'a ProjectKey) -> &'a str {
+        self.brief(key).map_or(&key.dir, |brief| &brief.top)
+    }
+
+    fn lane(&mut self, machine: Option<&Machine>) -> &mut Lane {
+        let host = machine.map(|machine| machine.host.clone());
+        if let Some(at) = self.lanes.iter().position(|(of, _)| *of == host) {
+            return &mut self.lanes[at].1;
+        }
+        self.lanes.push((host, Lane::default()));
+        &mut self.lanes.last_mut().expect("one was just put there").1
+    }
+}
+
+fn same(a: &ProjectKey, b: &ProjectKey) -> bool {
+    a.dir == b.dir && same_machine(a.machine.as_ref(), b.machine.as_ref())
+}
+
+/// Ask, wherever the project is, and make the answer ready.
+fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
+    let ask = Ask {
+        dir: job.key.dir.clone(),
+        what: job.what.clone(),
+    };
+    let answer = match &job.key.machine {
+        None => read::answer(&ask, job.stop.clone()),
+        Some(machine) => remote::changes::ask(ssh, &machine.host, &ask)?,
+    };
+    match answer {
+        Answer::Not(why) => Err(Trouble::Why(why)),
+        Answer::Brief(brief) => Ok(Came::Brief(brief)),
+        Answer::Picture(picture) => {
+            // (Checked once more for what it is: it may be another
+            // machine's word.)
+            let refused = |why: pictures::Refusal| Trouble::Why(Why::Failed(why.words(None)));
+            if !pictures::begins_as_picture(&picture.bytes) {
+                return Err(refused(pictures::Refusal::NotPicture));
+            }
+            let wanted = || !job.stop.load(Ordering::SeqCst);
+            let decoded = pictures::apart::decode_to(&picture.bytes, pictures::MAX_SIDE, &wanted);
+            let decoded = decoded.map_err(refused)?;
+            let kept = decoded.kept;
+            let mut levels = vec![decoded.rgba];
+            let (mut w, mut h) = kept;
+            for (nw, nh) in pictures::mip_sizes(kept.0, kept.1) {
+                let Some(mut smaller) = pictures::Pixels::new((nw * nh * 4) as usize) else {
+                    break;
+                };
+                pictures::halve_into(&levels[levels.len() - 1], w, h, &mut smaller);
+                levels.push(smaller);
+                (w, h) = (nw, nh);
+            }
+            Ok(Came::Picture(Decoded {
+                // (One that was made smaller to be sent is as large as it
+                // was there.)
+                size: picture.across.unwrap_or((decoded.width, decoded.height)),
+                kept,
+                levels,
+                bytes: picture.size,
+            }))
+        }
+        answer => (view::ready(&job.what, answer).map(Came::Got))
+            .ok_or_else(|| Trouble::Lost("that was no answer to what was asked".to_owned())),
+    }
+}
+
+/// What the tag says: how many files, and how many lines, in as many words
+/// as there is room for. A project with nothing changed has its name for
+/// the panel and nothing more.
+fn tag_words(brief: &Brief, room: usize) -> String {
+    let files = brief.files;
+    let mut forms = Vec::new();
+    if files > 0 {
+        let mut lines = String::new();
+        for (sign, n) in [('+', brief.plus), ('−', brief.minus)] {
+            if n > 0 {
+                lines.push_str(&format!("{sign}{} ", thousands(n)));
+            }
+        }
+        if !lines.is_empty() {
+            forms.push(format!(" changes {}  {lines}⌘B ", thousands(files)));
+        }
+        forms.push(format!(" changes {} ⌘B ", thousands(files)));
+        forms.push(format!(" {} ⌘B ", thousands(files)));
+    } else {
+        forms.push(" changes ⌘B ".to_owned());
+        forms.push(" ⌘B ".to_owned());
+    }
+    (forms.into_iter())
+        .find(|form| form.chars().count() <= room)
+        .unwrap_or_default()
+}
+
+/// The tag's cells: the number of files stands out from the words, and the
+/// lines have the colours they have in the panel.
+pub(super) fn tag_cells(text: &str) -> Vec<Cell> {
+    let mut ink = None;
+    (text.chars().zip(0u16..))
+        .map(|(c, x)| {
+            ink = match c {
+                '+' => Some(canvas::ADDED),
+                '−' => Some(canvas::GONE),
+                ' ' => None,
+                _ => ink,
+            };
+            let number = ink.is_none() && c.is_ascii_digit();
+            Cell {
+                x,
+                text: if c == ' ' {
+                    CellText::None
+                } else {
+                    CellText::Char(c)
+                },
+                fg: ink.unwrap_or(if number { [0xff; 3] } else { LABEL_COLOR }),
+                bg: Some(TAG_FACE),
+                flags: if number { cell_flags::BOLD } else { 0 },
+                underline: UnderlineStyle::None,
+                underline_color: LABEL_COLOR,
+            }
+        })
+        .collect()
+}
+
+/// The folder a session's files are looked at in: its project's, or, in a
+/// worktree that Claude Code made within the project, the worktree.
+fn folder_of(slot: &Slot) -> String {
+    let started = || match &slot.launch {
+        Launch::Remote { dir, .. } => Some(dir.clone()),
+        other => other.cwd().map(|dir| display_path(&dir)),
+    };
+    let dir = slot.status.dir.clone().or_else(started).unwrap_or_default();
+    worktree(&dir).map_or_else(|| slot.project.clone(), str::to_owned)
+}
+
+/// The top of the worktree of Claude Code's that a folder is in, if it is in
+/// one: `PROJECT/.claude/worktrees/NAME`.
+fn worktree(dir: &str) -> Option<&str> {
+    history::worktree_of(dir)?;
+    let project = history::project_of(dir).len();
+    let end = dir[project..].match_indices('/').nth(3);
+    Some(&dir[..end.map_or(dir.len(), |(at, _)| project + at)])
+}
+
+/// What a project is called: its folder's name, and of a worktree within a
+/// project, the project's before it.
+fn name_of(dir: &str) -> String {
+    let last = |dir: &str| {
+        let name = dir.trim_end_matches('/').rsplit('/').next();
+        name.filter(|name| !name.is_empty())
+            .unwrap_or("/")
+            .to_owned()
+    };
+    match history::worktree_of(dir) {
+        Some(tree) => format!("{} · {tree}", last(history::project_of(dir))),
+        None => last(dir),
+    }
+}
+
+impl Workspace {
+    // ---- which projects ----------------------------------------------------
+
+    fn project_looked_at(&self, id: SessionId) -> Option<ProjectKey> {
+        let slot = self.slot(id).filter(|slot| !slot.missing)?;
+        Some(ProjectKey {
+            machine: slot.machine().cloned(),
+            dir: folder_of(slot),
+        })
+    }
+
+    /// The projects that have a session open, as the stack has them.
+    fn projects_open(&self) -> Vec<ProjectKey> {
+        let mut found: Vec<ProjectKey> = Vec::new();
+        for key in self
+            .stack
+            .iter()
+            .filter_map(|&id| self.project_looked_at(id))
+        {
+            let top = |key| self.changes.top(key);
+            let is_there = found.iter().any(|other| {
+                same_machine(other.machine.as_ref(), key.machine.as_ref())
+                    && top(other) == top(&key)
+            });
+            if !is_there {
+                found.push(key);
+            }
+        }
+        found
+    }
+
+    fn tab_of(&self, key: &ProjectKey) -> Tab {
+        let brief = self.changes.brief(key);
+        Tab {
+            name: name_of(self.changes.top(key)),
+            machine: key.machine.as_ref().map(|machine| machine.name.clone()),
+            branch: brief.map_or(String::new(), |brief| view::branch(&brief.head)),
+            files: brief.map(|brief| brief.files),
+        }
+    }
+
+    // ---- the panel -----------------------------------------------------------
+
+    /// Cmd+B, or a click on the tag: open the panel, on the project of the
+    /// focused session.
+    pub fn open_changes(&mut self) {
+        if let Some(id) = self.active {
+            self.open_changes_of(id);
+        }
+    }
+
+    /// The same, on the project of any session.
+    pub(super) fn open_changes_of(&mut self, id: SessionId) {
+        let Some(key) = self.project_looked_at(id) else {
+            return;
+        };
+        self.launcher = None;
+        self.prompts = None;
+        self.settings = None;
+        self.browser = None;
+        self.fleet = None;
+        let mut projects = self.projects_open();
+        let top = self.changes.top(&key).to_owned();
+        let at = projects.iter().position(|other| {
+            same_machine(other.machine.as_ref(), key.machine.as_ref())
+                && self.changes.top(other) == top
+        });
+        let at = at.unwrap_or_else(|| {
+            projects.push(key);
+            projects.len() - 1
+        });
+        let tabs = projects.iter().map(|key| self.tab_of(key)).collect();
+        self.changes.openings += 1;
+        self.changes.open = Some(Open {
+            view: View::new(tabs, at),
+            projects,
+            of: self.changes.openings,
+            due: None,
+            picture: None,
+        });
+        self.ask_figures();
+        self.panel_opened();
+        self.ask_changes();
+    }
+
+    /// The panel closes: another one opens, or it is done with. What was
+    /// asked for it is stopped, and the tag is brought up to date.
+    pub(super) fn shut_changes(&mut self) {
+        let Some(open) = self.changes.open.take() else {
+            return;
+        };
+        for (_, lane) in &mut self.changes.lanes {
+            lane.keep(|job| job.of.is_none());
+        }
+        for key in &open.projects {
+            self.changes.known(key).wanted = true;
+        }
+        self.launcher_dirty = true;
+    }
+
+    /// Ask for the figures of the projects in the row that are not the one
+    /// that is read whole.
+    fn ask_figures(&mut self) {
+        let Some(open) = &self.changes.open else {
+            return;
+        };
+        let at = open.view.at;
+        let others = (open.projects.iter().enumerate()).filter(|(n, _)| *n != at);
+        // (A Mac that is not reached now is not asked for figures nobody
+        // waits for.)
+        let reached = |key: &ProjectKey| {
+            let mut on_it = self
+                .slots
+                .iter()
+                .filter(|slot| same_machine(slot.machine(), key.machine.as_ref()));
+            on_it.any(|slot| !slot.offline())
+        };
+        let others = others.map(|(_, key)| key).filter(|key| reached(key));
+        let others: Vec<ProjectKey> = others.cloned().collect();
+        for key in others {
+            self.ask_figures_of(key);
+        }
+    }
+
+    fn ask_figures_of(&mut self, key: ProjectKey) {
+        let known = self.changes.known(&key);
+        (known.wanted, known.asked) = (false, Some(Instant::now()));
+        self.put_question(None, key, What::Brief);
+    }
+
+    fn put_question(&mut self, of: Option<u64>, key: ProjectKey, what: What) {
+        let job = Job {
+            of,
+            what,
+            stop: Arc::default(),
+            key,
+        };
+        let now = self.changes.lane(job.key.machine.as_ref()).ask(job);
+        now.into_iter().for_each(|job| self.run_question(job));
+    }
+
+    fn run_question(&self, job: Job) {
+        let (reply, waker) = (self.changes.replies.0.clone(), self.waker.clone());
+        let ssh = self.options.ssh.clone();
+        let told = (reply.clone(), waker.clone(), job.clone());
+        let work = move || {
+            // (Should reading an answer come to grief, that is an answer:
+            // nothing waits for ever for one.)
+            let came =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answered(&ssh, &job)));
+            let came = came.unwrap_or_else(|_| {
+                Err(Trouble::Why(Why::Failed("it could not be read".to_owned())))
+            });
+            if reply.send(Reply { job, came }).is_ok() {
+                waker();
+            }
+        };
+        let spawned = thread::Builder::new().name("changes".into()).spawn(work);
+        if spawned.is_err() {
+            let (reply, waker, job) = told;
+            let came = Err(Trouble::Why(Why::Failed(
+                "there is no thread to read it in".into(),
+            )));
+            if reply.send(Reply { job, came }).is_ok() {
+                waker();
+            }
+        }
+    }
+
+    /// Put the panel's questions, if it has any.
+    fn ask_changes(&mut self) {
+        let Some(open) = &mut self.changes.open else {
+            return;
+        };
+        let asks = open.view.take_asks();
+        if asks.is_empty() {
+            return;
+        }
+        let (of, Some(key)) = (open.of, open.projects.get(open.view.at).cloned()) else {
+            return;
+        };
+        for what in asks {
+            self.put_question(Some(of), key.clone(), what);
+        }
+    }
+
+    /// The app has been come back to: what may have changed meanwhile is
+    /// read again.
+    pub(super) fn changes_back(&mut self) {
+        if let Some(open) = &mut self.changes.open {
+            open.view.reread();
+            self.launcher_dirty = true;
+            self.ask_changes();
+            self.ask_figures();
+        }
+    }
+
+    fn apply_changes(&mut self, action: Action) {
+        self.launcher_dirty = true;
+        match action {
+            Action::None => {}
+            Action::Close => self.shut_changes(),
+            Action::Go(at) => self.go_to_project(at),
+            Action::Into(name) => self.go_into(&name),
+            Action::Reread => self.changes_back(),
+            Action::Copy(text) => self.clipboard_out = Some(text),
+            Action::Machines => self.open_machines(),
+            Action::Open(path, line) => {
+                if let Some(path) = self.path_on_disk(&path) {
+                    self.files_out.push(links::FileTarget {
+                        path,
+                        line,
+                        column: None,
+                    });
+                }
+            }
+            Action::Look(path) => {
+                let session = self.session_for_changes();
+                let path = self.path_on_disk(&path);
+                if let (Some(id), Some(path)) = (session, path.as_deref().and_then(|p| p.to_str()))
+                {
+                    self.viewer_look(id, path);
+                }
+            }
+        }
+        self.ask_changes();
+    }
+
+    /// The whole path of a file of the project that is looked at, on the
+    /// Mac it is on.
+    fn path_on_disk(&self, path: &Name) -> Option<PathBuf> {
+        use std::os::unix::ffi::OsStrExt;
+        let open = self.changes.open.as_ref().filter(|_| path.is_inside())?;
+        let key = open.projects.get(open.view.at)?;
+        let top = self.changes.top(key);
+        let top = match &key.machine {
+            None => expand_path(top),
+            // (`~` is that Mac's home, which its agent knows.)
+            Some(_) => PathBuf::from(top),
+        };
+        Some(top.join(std::ffi::OsStr::from_bytes(path.bytes())))
+    }
+
+    /// A session on the Mac of the project that is looked at: by its
+    /// connection a picture there is had.
+    fn session_for_changes(&self) -> Option<SessionId> {
+        let open = self.changes.open.as_ref()?;
+        let machine = open.projects.get(open.view.at)?.machine.as_ref();
+        let on_it = |slot: &&Slot| same_machine(slot.machine(), machine) && !slot.exited;
+        self.slots
+            .iter()
+            .filter(on_it)
+            .map(|slot| slot.session.id)
+            .next()
+    }
+
+    fn go_to_project(&mut self, at: usize) {
+        let openings = self.changes.openings + 1;
+        let Some(open) = self
+            .changes
+            .open
+            .as_mut()
+            .filter(|open| at < open.projects.len())
+        else {
+            return;
+        };
+        open.view.go(at);
+        (open.of, open.picture) = (openings, None);
+        self.changes.openings = openings;
+        for (_, lane) in &mut self.changes.lanes {
+            lane.keep(|job| job.of.is_none_or(|of| of == openings));
+        }
+    }
+
+    /// Look at a repository that is in the folder looked at: it has a place
+    /// in the row from then on.
+    fn go_into(&mut self, name: &str) {
+        let Some(open) = &self.changes.open else {
+            return;
+        };
+        let Some(key) = open.projects.get(open.view.at) else {
+            return;
+        };
+        let inside = ProjectKey {
+            machine: key.machine.clone(),
+            dir: format!("{}/{name}", key.dir.trim_end_matches('/')),
+        };
+        let tab = self.tab_of(&inside);
+        let Some(open) = &mut self.changes.open else {
+            return;
+        };
+        let at = match open.projects.iter().position(|other| same(other, &inside)) {
+            Some(at) => at,
+            None => {
+                let at = open.view.at + 1;
+                open.projects.insert(at, inside);
+                open.view.tabs.insert(at, tab);
+                at
+            }
+        };
+        self.go_to_project(at);
+    }
+
+    // ---- what comes ------------------------------------------------------------
+
+    /// Take in the answers that have come. Returns whether something on
+    /// screen changed.
+    pub(super) fn pump_changes(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(Reply { job, came }) = self.changes.replies.1.try_recv() {
+            let next = self.changes.lane(job.key.machine.as_ref()).done(&job);
+            next.into_iter().for_each(|job| self.run_question(job));
+            if job.stop.load(Ordering::SeqCst) {
+                continue;
+            }
+            changed |= match job.of {
+                None => self.figures_came(&job.key, came),
+                Some(_) => self.answer_came(&job, came),
+            };
+        }
+        if changed {
+            self.ask_changes();
+        }
+        changed
+    }
+
+    fn figures_came(&mut self, key: &ProjectKey, came: Result<Came, Trouble>) -> bool {
+        let known = self.changes.known(key);
+        let brief = match came {
+            Ok(Came::Brief(brief)) => Some(brief),
+            // (Not reached, or too slow today: what is known stays.)
+            Err(Trouble::Lost(_) | Trouble::Why(Why::TooSlow)) => return false,
+            _ => None,
+        };
+        if known.brief == brief {
+            return false;
+        }
+        known.brief = brief;
+        self.show_figures(key);
+        true
+    }
+
+    /// Bring what the panel says of a project in its rows up to date.
+    fn show_figures(&mut self, key: &ProjectKey) {
+        let tab = self.tab_of(key);
+        let Some(open) = &mut self.changes.open else {
+            return;
+        };
+        let at = open.view.at;
+        for (n, other) in open.projects.iter().enumerate() {
+            if n != at && same(other, key) {
+                open.view.tabs[n] = tab.clone();
+            }
+        }
+        if let Some(looked_at) = open.projects.get(at) {
+            let within = format!("{}/", looked_at.dir.trim_end_matches('/'));
+            if same_machine(looked_at.machine.as_ref(), key.machine.as_ref())
+                && let Some(name) = key.dir.strip_prefix(&within)
+                && let Some(inside) = open.view.inside.iter_mut().find(|tab| tab.name == name)
+            {
+                (inside.branch, inside.files) = (tab.branch, tab.files);
+            }
+        }
+        self.launcher_dirty = true;
+    }
+
+    fn answer_came(&mut self, job: &Job, came: Result<Came, Trouble>) -> bool {
+        let now = Instant::now();
+        let Some(open) = self
+            .changes
+            .open
+            .as_mut()
+            .filter(|open| Some(open.of) == job.of)
+        else {
+            return false;
+        };
+        let is_status = job.what == What::Status;
+        let changed = match came {
+            Ok(Came::Got(got)) => open.view.take(&job.what, got, now),
+            Ok(Came::Picture(picture)) => {
+                let What::Picture { path, .. } = &job.what else {
+                    return false;
+                };
+                let (w, h) = picture.kept;
+                let tile = self.scene.create_image(&self.gpu, w, h, &picture.levels);
+                open.picture = Some((path.clone(), tile, picture.size));
+                open.view
+                    .take(&job.what, Got::Picture(picture.size, picture.bytes), now)
+            }
+            Ok(Came::Brief(_)) => false,
+            Err(trouble) => open.view.fail(&job.what, trouble, now),
+        };
+        self.launcher_dirty |= changed;
+        if is_status {
+            self.ask_inside();
+        }
+        // What the panel has read, the tag need not be told again.
+        if let Some(brief) = self
+            .changes
+            .open
+            .as_ref()
+            .and_then(|open| open.view.brief())
+        {
+            let known = self.changes.known(&job.key);
+            known.brief = Some(brief);
+        }
+        changed
+    }
+
+    /// Ask for the figures of the repositories in a folder that is none.
+    fn ask_inside(&mut self) {
+        let Some(open) = &self.changes.open else {
+            return;
+        };
+        let Some(key) = open.projects.get(open.view.at) else {
+            return;
+        };
+        let most = if key.machine.is_some() {
+            INSIDE_MOST.1
+        } else {
+            INSIDE_MOST.0
+        };
+        let dir = key.dir.trim_end_matches('/');
+        let inside: Vec<ProjectKey> = (open.view.inside.iter())
+            .take(most)
+            .map(|tab| ProjectKey {
+                machine: key.machine.clone(),
+                dir: format!("{dir}/{}", tab.name),
+            })
+            .collect();
+        for key in inside {
+            self.show_figures(&key);
+            self.ask_figures_of(key);
+        }
+    }
+
+    /// The app is quitting: what is being read is stopped, and what was
+    /// started for it here is given a moment to be ended.
+    pub(super) fn end_changes(&mut self) {
+        const MOMENT: Duration = Duration::from_millis(300);
+        self.shut_changes();
+        for (_, lane) in &mut self.changes.lanes {
+            lane.keep(|_| false);
+        }
+        let until = Instant::now() + MOMENT;
+        let here = |looking: &Looking| {
+            let mut lanes = looking.lanes.iter();
+            lanes.any(|(host, lane)| host.is_none() && !lane.going.is_empty())
+        };
+        while here(&self.changes) {
+            let left = until.saturating_duration_since(Instant::now());
+            let Ok(Reply { job, .. }) = self.changes.replies.1.recv_timeout(left) else {
+                return;
+            };
+            self.changes.lane(job.key.machine.as_ref()).done(&job);
+        }
+    }
+
+    // ---- the tag -----------------------------------------------------------------
+
+    /// A session's turn has ended: files may have changed in it.
+    pub(super) fn changes_turn_ended(&mut self, id: SessionId) {
+        if let Some(key) = self.project_looked_at(id) {
+            self.changes.known(&key).wanted = true;
+        }
+    }
+
+    /// See to what is due: the figures for the tag, and what the panel says
+    /// of the time. Returns when to come again.
+    pub(super) fn tend_changes(&mut self, now: Instant) -> Option<Instant> {
+        if self.changes.open.is_some() {
+            let grid = self.changes_place().map(|(grid, _)| grid);
+            let open = self.changes.open.as_mut()?;
+            if let Some(grid) = grid {
+                self.launcher_dirty |= open.view.fit(grid.cols, grid.rows);
+            }
+            self.launcher_dirty |= open.due.is_some_and(|at| at <= now);
+            open.due = open.view.next(now);
+            return open.due;
+        }
+        let key = self.active.and_then(|id| self.project_looked_at(id));
+        let focused = self.changes.focused.take();
+        let same_one = match (&key, &focused) {
+            (Some(key), Some(focused)) => same(key, focused),
+            (None, None) => true,
+            _ => false,
+        };
+        self.changes.focused.clone_from(&key);
+        let key = key?;
+        // (Nothing is asked over a connection that is not there: once it
+        // is, a session on it is drawn, and this is come to again.)
+        let slot = self.active.and_then(|id| self.slot(id))?;
+        let reached = !slot.offline();
+        let typed = self.last_key.map(|at| at + TYPED_LATELY);
+        let known = self.changes.known(&key);
+        known.wanted |= !same_one;
+        if !known.wanted || !reached {
+            return None;
+        }
+        let again = known.asked.map(|at| at + AGAIN_AFTER);
+        match typed.into_iter().chain(again).max().filter(|at| *at > now) {
+            Some(at) => Some(at),
+            None => {
+                self.ask_figures_of(key);
+                None
+            }
+        }
+    }
+
+    /// What the tag says; nothing where nothing is known, or there is no
+    /// room.
+    pub(super) fn changes_tag(&self) -> String {
+        let key = self.active.and_then(|id| self.project_looked_at(id));
+        let Some(brief) = key.as_ref().and_then(|key| self.changes.brief(key)) else {
+            return String::new();
+        };
+        tag_words(brief, self.changes_tag_room())
+    }
+
+    /// How many cells there are for it: what the others under the window
+    /// leave, with room between them and it.
+    fn changes_tag_room(&self) -> usize {
+        const BETWEEN: usize = 4;
+        let cell = self.term.cell_metrics().width as f32 * self.layout.label_scale;
+        let (from, to) = self.changes_tag_reach();
+        let across = ((to - from) / cell.max(1.0)).max(0.0) as usize;
+        let others: usize = [PROMPTS_TAG, DICTATE_TAG]
+            .into_iter()
+            .map(|tag| {
+                self.tag_text(tag)
+                    .chars()
+                    .map(|c| usize::from(char_cells(c)))
+                    .sum::<usize>()
+            })
+            .filter(|cells| *cells > 0)
+            .map(|cells| cells + 1)
+            .sum();
+        across.saturating_sub(others + BETWEEN)
+    }
+
+    /// From where to where under the focused window the tags may be: as far
+    /// in at each end as its title is above it, and clear of the snowman's
+    /// corner while it snows.
+    fn changes_tag_reach(&self) -> (f32, f32) {
+        let inset = 6.0 * self.scale;
+        let half = self.layout.tile.0 / 2.0;
+        let x = self.active_pose().x;
+        let (from, mut to) = (x - half + inset, x + half - inset);
+        if let Some(snowman) = self.snowman_block()
+            && snowman.from.0 < to
+            && snowman.to.0 > from
+        {
+            to = snowman.from.0 - inset;
+        }
+        (from, to)
+    }
+
+    /// Where its middle is across the window, being so wide.
+    pub(super) fn changes_tag_middle(&self, wide: f32) -> f32 {
+        self.changes_tag_reach().1 - wide / 2.0
+    }
+
+    // ---- where it is, and its picture ----------------------------------------------
+
+    /// The panel's grid and its top-left corner: nearly as wide as the
+    /// window, and as high as the sessions' windows, clear of the row of
+    /// tags above them and the one below.
+    pub(super) fn changes_place(&self) -> Option<(Grid, Vec2)> {
+        self.changes.open.as_ref()?;
+        let l = &self.layout;
+        let cell = self.term.cell_metrics();
+        let wide = (self.viewport.0 as f32 * ACROSS).floor();
+        // (With the border a session's window has: then as many rows are as
+        // high as that is.)
+        let pad = l.grid.pad;
+        let grid = Grid::fit(wide as u32, l.tile.1 as u32, cell.width, cell.height, pad);
+        let left = ((self.viewport.0 as f32 - grid.pixel_size().0 as f32) / 2.0).floor();
+        let top = (l.centers[0].1 - l.tile.1 / 2.0).floor();
+        Some((grid, Vec2::new(left.max(0.0), top.max(0.0))))
+    }
+
+    /// The picture on the page, over the panel.
+    pub(super) fn changes_tiles(&self) -> Option<(&TileGpu, TileParams)> {
+        let open = self.changes.open.as_ref()?;
+        let (across, down) = open.view.picture_place()?;
+        let (path, tile, size) = open.picture.as_ref()?;
+        if open.view.picture_of() != Some(path) || self.launcher_dirty {
+            return None;
+        }
+        let (grid, corner) = self.changes_place()?;
+        let cell = Vec2::new(grid.cell_w as f32, grid.cell_h as f32);
+        let corner = corner + Vec2::splat(grid.pad as f32);
+        let from = corner + Vec2::new(f32::from(across.start), f32::from(down.start)) * cell;
+        let to = corner + Vec2::new(f32::from(across.end), f32::from(down.end)) * cell;
+        let room = (to - from) - 4.0 * cell.y;
+        if room.min_element() < cell.y {
+            return None;
+        }
+        let (w, h) = pictures::fit(*size, (room.x, room.y), self.scale);
+        let params = TileParams {
+            radius: 6.0 * self.scale,
+            ..TileParams::plain(((from + to) / 2.0).round().extend(0.0), Vec2::new(w, h))
+        };
+        Some((tile, params))
+    }
+
+    // ---- keys and the pointer --------------------------------------------------------
+
+    /// A key while the panel is open.
+    pub(super) fn changes_key(&mut self, input: &KeyInput) -> KeyOutcome {
+        if input.mods.contains(Mods::SUPER) && input.action == KeyAction::Press {
+            match input.key {
+                Key::Q => return KeyOutcome::Quit,
+                Key::V => return KeyOutcome::Paste,
+                Key::W | Key::B => {
+                    self.shut_changes();
+                    return KeyOutcome::Handled;
+                }
+                _ => {}
+            }
+        }
+        let action = match &mut self.changes.open {
+            Some(open) => open.view.key(input),
+            None => Action::None,
+        };
+        self.apply_changes(action);
+        KeyOutcome::Handled
+    }
+
+    /// Something was typed into the panel (see `Looking::text`).
+    pub(super) fn changes_typed(&mut self) {
+        self.apply_changes(Action::None);
+    }
+
+    /// The left button in the panel, or beside it. Returns whether the
+    /// panel is open, and so has it.
+    pub(super) fn changes_button(&mut self, button: MouseButton, pressed: bool) -> bool {
+        let at = self.launcher_cell(self.mouse);
+        let Some(open) = &mut self.changes.open else {
+            return false;
+        };
+        if button != MouseButton::Left {
+            return true;
+        }
+        let action = match at {
+            _ if !pressed => {
+                open.view.release();
+                Action::None
+            }
+            Some((col, row)) => open.view.press(col, row, Instant::now()),
+            None => Action::Close,
+        };
+        self.apply_changes(action);
+        true
+    }
+
+    /// The pointer moved with the panel open: text is picked, or its bar is
+    /// moved, if the button is down. Returns whether that is what it did.
+    pub(super) fn changes_dragged(&mut self) -> bool {
+        let Some((grid, corner)) = self.changes_place() else {
+            return false;
+        };
+        let Some(open) = self
+            .changes
+            .open
+            .as_mut()
+            .filter(|open| open.view.is_dragged())
+        else {
+            return false;
+        };
+        // (Off the panel, it is at the edge that is nearest.)
+        let cell = Vec2::new(grid.cell_w as f32, grid.cell_h as f32);
+        let at = ((self.mouse - corner - Vec2::splat(grid.pad as f32)) / cell).floor();
+        let most = Vec2::new(f32::from(grid.cols), f32::from(grid.rows)) - 1.0;
+        let at = at.clamp(Vec2::ZERO, most.max(Vec2::ZERO));
+        self.launcher_dirty |= open.view.drag(at.x as u16, at.y as u16);
+        true
+    }
+
+    pub(super) fn changes_hover(&mut self, at: Option<(u16, u16)>) -> bool {
+        (self.changes.open.as_mut()).is_some_and(|open| open.view.hover(at))
+    }
+
+    /// Scroll the panel. Returns whether it is open.
+    pub(super) fn changes_scroll(&mut self, pixels: f32) -> bool {
+        let at = self.launcher_cell(self.mouse);
+        let high = self.term.cell_metrics().height.max(1) as f32;
+        let Some(open) = &mut self.changes.open else {
+            return false;
+        };
+        self.scroll_accum += pixels;
+        let rows = (self.scroll_accum / high).trunc();
+        self.scroll_accum -= rows * high;
+        if rows != 0.0 {
+            open.view.hover(at);
+            self.launcher_dirty |= open.view.scroll(rows as i32);
+        }
+        true
+    }
+
+    // ---- for tests -------------------------------------------------------------------
+
+    /// Do what a `changes:` step asks: open (on the focused session's
+    /// project, or `open:ID` on that one's), close, `file:PATH` as a click
+    /// on it, `print` what the panel says. `settle` is seen to by the
+    /// runner, which asks `changes_reading`.
+    pub fn changes_step(&mut self, arg: &str) -> Result<()> {
+        let (verb, rest) = arg.split_once(':').unwrap_or((arg, ""));
+        match verb {
+            "open" if rest.is_empty() => self.open_changes(),
+            "open" => self.open_changes_of(rest.parse()?),
+            "close" => self.shut_changes(),
+            "back" => self.changes_back(),
+            "file" => {
+                let open = self.changes.open.as_mut();
+                let found = open.is_some_and(|open| open.view.choose_path(rest));
+                anyhow::ensure!(found, "changes:file: '{rest}' is not in the list");
+                self.apply_changes(Action::None);
+            }
+            "print" => {
+                if let Some(open) = &mut self.changes.open {
+                    for line in open.view.lines(Instant::now()) {
+                        println!("| {line}");
+                    }
+                    self.launcher_dirty = true;
+                }
+            }
+            _ => anyhow::bail!("changes:open[:ID]|close|back|file:PATH|print|settle[:MS]"),
+        }
+        Ok(())
+    }
+
+    /// Whether something about the changes is still being read.
+    pub fn changes_reading(&self) -> bool {
+        let lanes = self.changes.lanes.iter();
+        lanes
+            .into_iter()
+            .any(|(_, lane)| !lane.going.is_empty() || !lane.waiting.is_empty())
+            || self
+                .changes
+                .open
+                .as_ref()
+                .is_some_and(|open| open.view.waiting())
+    }
+
+    pub(super) fn describe_changes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let s = self.scale;
+        if let Some((tag, params)) = self.tag_params(CHANGES_TAG) {
+            let said = self.tag_text(CHANGES_TAG);
+            let drawn = matches!(&tag.text, LabelKey::Tag(text) if *text == said);
+            out.push(format!(
+                "changes tag: {said:?} at={:.0},{:.0} size={:.0}x{:.0}{}",
+                (params.center.x - params.size.x / 2.0) / s,
+                (params.center.y - params.size.y / 2.0) / s,
+                params.size.x / s,
+                params.size.y / s,
+                if drawn { "" } else { " (not drawn yet)" }
+            ));
+        }
+        for known in &self.changes.known {
+            let brief = match &known.brief {
+                Some(brief) => format!(
+                    "top={} branch={:?} files={} +{} −{}{}",
+                    brief.top,
+                    view::branch(&brief.head),
+                    brief.files,
+                    brief.plus,
+                    brief.minus,
+                    if brief.partly { " partly" } else { "" },
+                ),
+                None => "nothing known".to_owned(),
+            };
+            let machine = known.key.machine.as_ref();
+            out.push(format!(
+                "changes of {}{}: {brief}{}",
+                machine
+                    .map(|machine| format!("{}:", machine.name))
+                    .unwrap_or_default(),
+                known.key.dir,
+                if known.wanted { " wanted" } else { "" },
+            ));
+        }
+        if let Some(open) = &self.changes.open {
+            out.extend(open.view.describe());
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brief(files: u64, plus: u64, minus: u64) -> Brief {
+        Brief {
+            files,
+            plus,
+            minus,
+            ..Brief::default()
+        }
+    }
+
+    #[test]
+    fn the_tag_says_less_where_there_is_less_room_and_nothing_where_there_is_none() {
+        let some = brief(7, 182, 46);
+        let words = |room| tag_words(&some, room);
+        assert_eq!(words(80), " changes 7  +182 −46 ⌘B ");
+        assert_eq!(words(24), " changes 7  +182 −46 ⌘B ");
+        assert_eq!(words(23), " changes 7 ⌘B ");
+        assert_eq!(words(14), " changes 7 ⌘B ");
+        assert_eq!(words(13), " 7 ⌘B ");
+        assert_eq!((words(5), words(0)), (String::new(), String::new()));
+        assert_eq!(
+            tag_words(&brief(214, 9_660, 0), 80),
+            " changes 214  +9,660 ⌘B "
+        );
+        // Only its mode changed, say: no lines, and nothing said of them.
+        assert_eq!(tag_words(&brief(1, 0, 0), 80), " changes 1 ⌘B ");
+        assert_eq!(tag_words(&brief(0, 0, 0), 80), " changes ⌘B ");
+        assert_eq!(tag_words(&brief(0, 0, 0), 6), " ⌘B ");
+        for room in 0..40 {
+            for one in [&some, &brief(0, 0, 0), &brief(12_345, 1, 99_999)] {
+                assert!(tag_words(one, room).chars().count() <= room);
+            }
+        }
+    }
+
+    #[test]
+    fn the_number_stands_out_and_the_lines_have_their_colours() {
+        let cells = tag_cells(" changes 7  +182 −46 ⌘B ");
+        let of = |c: char| {
+            cells
+                .iter()
+                .find(|cell| cell.text == CellText::Char(c))
+                .unwrap()
+        };
+        assert_eq!((of('7').fg, of('7').flags), ([0xff; 3], cell_flags::BOLD));
+        assert_eq!((of('+').fg, of('8').fg), (canvas::ADDED, canvas::ADDED));
+        assert_eq!((of('−').fg, of('6').fg), (canvas::GONE, canvas::GONE));
+        assert_eq!((of('c').fg, of('B').fg), (LABEL_COLOR, LABEL_COLOR));
+        assert!(cells.iter().all(|cell| cell.bg == Some(TAG_FACE)));
+        assert_eq!(cells.len(), 24);
+    }
+
+    #[test]
+    fn a_project_is_called_by_its_folder() {
+        assert_eq!(name_of("~/work/storefront"), "storefront");
+        assert_eq!(name_of("/x/"), "x");
+        assert_eq!(
+            (name_of("/"), name_of("~")),
+            ("/".to_owned(), "~".to_owned())
+        );
+        let tree = "~/work/storefront/.claude/worktrees/cart";
+        assert_eq!(name_of(tree), "storefront · cart");
+        assert_eq!(worktree(tree), Some(tree));
+        assert_eq!(worktree(&format!("{tree}/src/claude")), Some(tree));
+        assert_eq!(worktree("~/work/storefront/src"), None);
+    }
+
+    fn job(of: Option<u64>, dir: &str, what: What) -> Job {
+        Job {
+            of,
+            key: ProjectKey {
+                machine: None,
+                dir: dir.to_owned(),
+            },
+            what,
+            stop: Arc::default(),
+        }
+    }
+
+    fn page(path: &str) -> What {
+        What::File {
+            path: Name::new(path),
+            marks: false,
+            anyway: false,
+        }
+    }
+
+    #[test]
+    fn figures_are_asked_for_one_at_a_time_and_never_hold_up_the_panel() {
+        let mut lane = Lane::default();
+        let dirs = |jobs: &[Job]| jobs.iter().map(|j| j.key.dir.clone()).collect::<Vec<_>>();
+        let first = lane.ask(job(None, "a", What::Brief));
+        assert_eq!(dirs(&first), ["a"]);
+        assert!(lane.ask(job(None, "b", What::Brief)).is_empty());
+        assert!(lane.ask(job(None, "c", What::Brief)).is_empty());
+        // (Waiting already, it is not asked for twice.)
+        assert!(lane.ask(job(None, "b", What::Brief)).is_empty());
+        assert_eq!(lane.waiting.len(), 2);
+        let panel = lane.ask(job(Some(1), "p", What::Status));
+        assert_eq!(dirs(&panel), ["p"]);
+        assert_eq!(dirs(&lane.done(&first[0])), ["b"]);
+        assert!(lane.done(&panel[0]).is_empty());
+    }
+
+    #[test]
+    fn of_the_pages_stepped_past_none_is_waited_for() {
+        let mut lane = Lane::default();
+        let one = lane.ask(job(Some(1), "p", page("1")));
+        let two = lane.ask(job(Some(1), "p", page("2")));
+        assert_eq!((one.len(), two.len()), (1, 1));
+        // The first is told to stop, and those after the second wait in
+        // place of each other.
+        assert!(one[0].stop.load(Ordering::SeqCst) && !two[0].stop.load(Ordering::SeqCst));
+        assert!(lane.ask(job(Some(1), "p", page("3"))).is_empty());
+        assert!(lane.ask(job(Some(1), "p", page("4"))).is_empty());
+        assert_eq!(lane.waiting.len(), 1);
+        let next = lane.done(&one[0]);
+        assert_eq!(next[0].what, page("4"));
+        // What is not about a page is not put off by it.
+        assert!(lane.ask(job(Some(1), "p", What::Status)).is_empty());
+        assert!(!lane.waiting.is_empty());
+        // The panel goes to another project: nothing of this one is left.
+        lane.keep(|job| job.of != Some(1));
+        assert!(lane.waiting.is_empty());
+        assert!(lane.going.iter().all(|job| job.stop.load(Ordering::SeqCst)));
+    }
+}

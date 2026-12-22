@@ -95,6 +95,10 @@ pub(super) const OPTIONS_TAG: usize = 7;
 /// The tag that starts and stops dictation (see `dictating`): under the
 /// focused window, after the one for the prompts.
 pub(super) const DICTATE_TAG: usize = 8;
+/// The tag that says how much has changed in the focused session's project,
+/// and opens the panel about that (see `changes`): under the focused window,
+/// at its other end.
+pub(super) const CHANGES_TAG: usize = 9;
 pub(super) const UPDATE_FACE: [u8; 3] = [0x4c, 0xe0, 0x82];
 pub(super) const UPDATE_TRACK: [u8; 3] = [0x34, 0xa8, 0x62];
 
@@ -234,6 +238,10 @@ impl Workspace {
             let full = ALONE.0 + words.full.chars().count() + 4;
             return dictating::celled(words.fit(across, full, ALONE.0 + 10));
         }
+        // And the one for the changes has what those two leave.
+        if index == CHANGES_TAG {
+            return self.changes_tag();
+        }
         // A session's options are offered only where it has some, and
         // only then do the others make room for that tag.
         let offered = self.options_offered().is_some();
@@ -320,6 +328,11 @@ impl Workspace {
                 .map_or(0.0, |t| width(t) + 6.0 * self.scale);
             Vec2::new(
                 pose.x - tile.x / 2.0 + before + size.x / 2.0 + 6.0 * self.scale,
+                pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0,
+            )
+        } else if index == CHANGES_TAG {
+            Vec2::new(
+                self.changes_tag_middle(size.x),
                 pose.y + tile.y / 2.0 + l.label_gap + size.y / 2.0,
             )
         } else {

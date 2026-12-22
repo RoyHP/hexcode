@@ -5,6 +5,7 @@ mod app;
 mod billing;
 mod browser;
 mod cap;
+mod changes;
 mod clipboard;
 mod colour_panel;
 mod compose;
@@ -99,6 +100,7 @@ Keys:
   Cmd+F  find in the terminal    Cmd+G  next match (Shift: the other way)
   Cmd+E  find what is selected
   Cmd+M  machines: status and agent updates
+  Cmd+B  the project's files, and what has changed in it
   Cmd+R  past conversations, by project, to resume one (Cmd+Return there
          resumes it with options chosen for it)
   Cmd+I  the focused Claude session's options, to restart it with others
@@ -206,6 +208,11 @@ Testing (no window):
                        deleted, Delete pressed twice) |
                        menu:settings (Settings… chosen from the app's
                        menu: the main window forward, the settings open) |
+                       changes:open[:ID] | changes:close | changes:back |
+                       changes:file:PATH | changes:settle[:MS] |
+                       changes:print (the panel with a project's changes:
+                       a file of its list clicked, waited for until it is
+                       all read, and what it says printed) |
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
                        lights:on|off|auto | lights:at:SECS | lights:flicker[:N] |

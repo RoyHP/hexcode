@@ -60,6 +60,7 @@ impl Workspace {
             self.dictation_unseen();
         }
         if focused {
+            self.changes_back();
             // What waited unseen is seen now.
             self.desk.seen();
         }
@@ -195,6 +196,7 @@ impl Workspace {
                 Key::N => self.open_launcher(),
                 Key::P => self.open_prompts(),
                 Key::M => self.open_machines(),
+                Key::B => self.open_changes(),
                 Key::R => self.open_browser(None),
                 Key::I => self.open_session_options(),
                 Key::Comma => self.open_settings(),
@@ -373,6 +375,10 @@ impl Workspace {
             self.launcher_dirty = true;
             return;
         }
+        if self.changes.text(text) {
+            self.changes_typed();
+            return;
+        }
         if let Some(panel) = &mut self.browser {
             panel.text(text);
             self.launcher_dirty = true;
@@ -411,6 +417,11 @@ impl Workspace {
         if let Some(panel) = &mut self.settings {
             panel.text(text);
             self.launcher_dirty = true;
+            return;
+        }
+        // (To narrow a list by, as to search for below: one line of it.)
+        if self.changes.text(text.lines().next().unwrap_or("")) {
+            self.changes_typed();
             return;
         }
         if let Some(panel) = &mut self.browser {

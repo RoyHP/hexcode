@@ -20,7 +20,7 @@
 mod lateral;
 mod relay;
 
-use crate::{dirs, history, protocol, window};
+use crate::{changes, dirs, history, protocol, window};
 
 use std::{
     collections::VecDeque,
@@ -232,6 +232,16 @@ pub fn main() {
             );
             0
         }
+        // A project's files, and what has changed in it: what the app
+        // answers for itself about one on its own Mac (see `changes`).
+        Some("changes") => {
+            // (Its pictures are decoded in a process apart, started from
+            // this program's own file.)
+            crate::pictures::apart::prepare();
+            println!("{}", changes::read::agent(args.get(1).map(String::as_str)));
+            crate::pictures::apart::clean_up();
+            0
+        }
         // Sessions started from this machine, and what goes with that:
         // each reads what it is given for itself, and takes nothing it
         // does not know.
@@ -251,7 +261,7 @@ pub fn main() {
         }
         _ => {
             eprintln!(
-                "usage: hexcode-agent attach|serve|hook|list-dirs|list-history|version\n       \
+                "usage: hexcode-agent attach|serve|hook|list-dirs|list-history|changes|version\n       \
                  hexcode-agent start|conversations|whoami|started|end|skill"
             );
             2

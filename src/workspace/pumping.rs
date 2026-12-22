@@ -147,6 +147,9 @@ impl Workspace {
         let (dirty, seen) = take_event(slot, &mut self.usage, event, at);
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
+        if ended {
+            self.changes_turn_ended(session);
+        }
         if ended && let Some(view) = &mut self.pet {
             view.life.finished();
         }
@@ -162,6 +165,7 @@ impl Workspace {
         let mut exited = Vec::new();
         let mut retry = Vec::new();
         let mut ended = false;
+        let mut turns = Vec::new();
         // What the dictation helper has said, if a dictation is on.
         changed |= self.pump_dictation();
         self.share_plan();
@@ -218,7 +222,10 @@ impl Workspace {
                     let at = Instant::now().checked_sub(age).unwrap_or_else(Instant::now);
                     let was = slot.tracker.busy();
                     let (dirty, seen) = take_event(slot, &mut self.usage, &event, at);
-                    ended |= ended_turn(was, &slot.tracker);
+                    if ended_turn(was, &slot.tracker) {
+                        ended = true;
+                        turns.push(slot.session.id);
+                    }
                     self.state_dirty |= dirty;
                     changed |= seen;
                     // Events come in the order they happened, so after one
@@ -286,6 +293,10 @@ impl Workspace {
         }
         if ended && let Some(view) = &mut self.pet {
             view.life.finished();
+            changed = true;
+        }
+        for id in turns {
+            self.changes_turn_ended(id);
             changed = true;
         }
         for id in retry {
@@ -457,6 +468,8 @@ impl Workspace {
         if more {
             (self.waker)();
         }
+        // What was asked of a project's files has been answered.
+        changed |= self.pump_changes();
         // A picture that was asked for has come, or is not coming.
         changed |= self.viewer_pump();
         self.save_state(false);
