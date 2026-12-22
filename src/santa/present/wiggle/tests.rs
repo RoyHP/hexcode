@@ -1,9 +1,9 @@
 use super::super::super::Next;
-use super::super::{FADES, Ground, Home, Ledge, Look, STAYS, Shown};
+use super::super::{FADES, Ground, Home, Ledge, Look, MOST, STAYS, Shown, corner, stands_at};
 use super::*;
 
-/// A present's pixels at two pixels to a point, as the sleigh's are.
-const PIXEL: u32 = 6;
+/// A present's pixels at two pixels to a point.
+const PIXEL: u32 = 4;
 /// The clock on the wall when the present came to rest.
 const WALL: f64 = 1_800_000_000.0;
 
@@ -41,6 +41,22 @@ fn lying(now: Instant) -> Present {
     present
 }
 
+/// As many as there may be, on the window and at the bottom.
+fn five(now: Instant) -> Present {
+    let mut present = lying(now);
+    for (design, home, share) in [
+        (1, Home::Window(1), 0.2),
+        (2, Home::Window(1), 0.8),
+        (3, Home::Floor, 0.3),
+        (4, Home::Floor, 0.6),
+    ] {
+        let more = (design, home, share);
+        assert!(present.rest_another(now, WALL, more, &ground(), PIXEL));
+    }
+    assert_eq!(present.each().count(), MOST);
+    present
+}
+
 /// The clock on the wall at `at`, for one that came to rest at `now`.
 fn wall(now: Instant, at: Instant) -> f64 {
     WALL + at.saturating_duration_since(now).as_secs_f64()
@@ -57,115 +73,250 @@ fn look(present: &Present, now: Instant, at: Instant) -> Look {
         .unwrap()
 }
 
-/// When the wiggles of the first present start, one after another.
-fn its_wiggles(present: &Present, since: Instant) -> Vec<Instant> {
-    starts(present.gifts[0].wiggle.seed, since).collect()
-}
+/// The app as it runs with nothing else on: a frame when one is asked for,
+/// and none between, for so long from `now`. At each frame, when it was,
+/// and which move each present had under way after it, and since when.
+type Seen = (Instant, Vec<Option<(Instant, Move)>>);
 
-#[test]
-fn a_wiggle_comes_every_eight_to_fifteen_seconds_by_chance_and_the_same_each_time_it_is_asked() {
-    let mut least = f64::MAX;
-    let mut most = f64::MIN;
-    let mut sum = 0.0;
-    let mut count = 0.0;
-    for serial in 1..200 {
-        let seed = Wiggle::new(serial, WALL + serial as f64).seed;
-        for nth in 0..40 {
-            let gap = gap(seed, nth).as_secs_f64();
-            assert!((EVERY.0..=EVERY.1).contains(&gap), "{gap}");
-            assert_eq!(gap, super::gap(seed, nth).as_secs_f64());
-            (least, most) = (least.min(gap), most.max(gap));
-            sum += gap;
-            count += 1.0;
-        }
-    }
-    // All of the range is used, about evenly.
-    assert!(least < 8.2 && most > 14.8, "{least} {most}");
-    let mean = sum / count;
-    assert!((11.0..=12.0).contains(&mean), "{mean}");
-    // Two presents do not keep time together.
-    let one = Wiggle::new(1, WALL).seed;
-    let two = Wiggle::new(2, WALL).seed;
-    assert_ne!(gap(one, 0), gap(two, 0));
-    // A wiggle is half a second: rocking over and back twice.
-    assert_eq!(LASTS, Duration::from_millis(500));
-    let leans: Vec<i8> = BEATS.iter().map(|beat| beat.0).collect();
-    let turns = leans
-        .windows(2)
-        .filter(|pair| pair[0] != pair[1] && pair[1] != 0)
-        .count();
-    assert!(turns >= 3, "{leans:?}");
-    assert!(leans.iter().all(|lean| lean.abs() <= 1));
-}
-
-#[test]
-fn lying_there_it_asks_for_frames_only_during_its_wiggles_and_at_their_start() {
-    let now = Instant::now();
-    let mut present = lying(now);
-    let wiggles = its_wiggles(&present, now);
-    let fades = now + STAYS - FADES;
-    // The app as it runs with nothing else on: a frame when one is asked
-    // for, and none between.
-    let mut frames = vec![now];
+fn run(present: &mut Present, now: Instant, long: Duration) -> Vec<Seen> {
+    let mut frames = Vec::new();
     let mut at = now;
-    loop {
-        let next = tend(&mut present, now, at);
+    while at < now + long {
+        let next = tend(present, now, at);
+        let under = present.gifts.iter().map(|gift| gift.wiggle.under);
+        frames.push((at, under.collect()));
         let Next::At(due) = next else {
             panic!("{next:?}");
         };
         assert!(due > at, "{due:?} {at:?}");
-        if due >= fades {
-            assert_eq!(due, fades);
-            break;
-        }
-        frames.push(due);
         at = due;
     }
-    // Every frame after the first is in a wiggle, from its start to its
-    // end, one at each beat.
-    let during = |frame: &Instant| {
-        wiggles
-            .iter()
-            .any(|start| *frame >= *start && *frame <= *start + LASTS)
-    };
-    assert!(frames[1..].iter().all(during));
-    let whole = wiggles
-        .iter()
-        .take_while(|start| **start + LASTS <= fades)
-        .count();
-    assert!((80..=150).contains(&whole), "{whole}");
-    assert_eq!(frames.len() - 1, whole * (BEATS.len() + 1));
-    // It leans and its sparkle shows only in a wiggle; at rest it glows.
-    for after in [0, 1000, 7900] {
-        assert_eq!(look(&present, now, now + ms(after)).pose, Pose::STILL);
+    frames
+}
+
+/// The moves of the present numbered `which` in what was seen, one after
+/// another.
+fn moves(frames: &[Seen], which: usize) -> Vec<(Instant, Move)> {
+    let mut moves: Vec<(Instant, Move)> = Vec::new();
+    for (_, under) in frames {
+        if let Some(under) = under[which]
+            && moves.last() != Some(&under)
+        {
+            moves.push(under);
+        }
     }
-    let first = wiggles[0];
-    let poses: Vec<Pose> = (0..BEATS.len() as u64)
-        .map(|beat| look(&present, now, first + ms(25 + 50 * beat)).pose)
-        .collect();
-    assert!(poses.iter().any(|pose| pose.lean == 1));
-    assert!(poses.iter().any(|pose| pose.lean == -1));
-    assert!(poses.iter().any(|pose| pose.sparkle > 0));
-    // (Every beat differs from it at rest, the last too: no frame is
-    // drawn that shows nothing new.)
-    assert!(poses.iter().all(|pose| pose.glow > Pose::STILL.glow));
-    assert_eq!(look(&present, now, first + LASTS).pose, Pose::STILL);
-    assert_eq!(look(&present, now, first - ms(10)).pose, Pose::STILL);
+    moves
 }
 
 #[test]
-fn where_it_cannot_be_seen_it_asks_for_nothing_for_its_wiggles() {
+fn each_moves_every_three_to_five_seconds_in_its_own_time_and_never_the_same_way_twice_running() {
+    let now = Instant::now();
+    let mut present = five(now);
+    let frames = run(&mut present, now, ms(600_000));
+    let mut times = std::collections::HashMap::new();
+    let mut starts = Vec::new();
+    for which in 0..MOST {
+        let moves = moves(&frames, which);
+        // The first within four seconds of coming to rest, and then one
+        // every three to five from start to start: about four on the whole,
+        // and all of that range used.
+        assert!(moves[0].0 - now <= ms(3800));
+        let gaps: Vec<f64> = moves
+            .windows(2)
+            .map(|pair| (pair[1].0 - pair[0].0).as_secs_f64())
+            .collect();
+        assert!(gaps.iter().all(|gap| (2.99..=5.01).contains(gap)));
+        let mean = gaps.iter().sum::<f64>() / gaps.len() as f64;
+        assert!((3.8..=4.2).contains(&mean), "{mean}");
+        assert!(gaps.iter().any(|gap| *gap < 3.2) && gaps.iter().any(|gap| *gap > 4.8));
+        // A second at the most, and still for most of the time.
+        assert!(moves.iter().all(|(_, one)| one.lasts() <= ms(1000)));
+        for pair in moves.windows(2) {
+            assert_ne!(pair[0].1, pair[1].1, "the same twice running");
+        }
+        for (_, one) in &moves {
+            *times.entry(*one).or_insert(0) += 1;
+        }
+        starts.push(moves);
+    }
+    // Each of the four comes, the glint less often than the others.
+    let all: i32 = times.values().sum();
+    let share = |one: Move| f64::from(times[&one]) / f64::from(all);
+    assert!((0.10..=0.22).contains(&share(Move::Glint)), "{times:?}");
+    for one in [Move::Rock, Move::Lid, Move::Bounce] {
+        assert!((0.22..=0.34).contains(&share(one)), "{times:?}");
+    }
+    // They do not keep time together: two of them hardly ever begin at
+    // the same moment.
+    for a in 0..MOST {
+        for b in 0..a {
+            let together = starts[a].iter().filter(|(at, _)| {
+                let near = |(other, _): &&(Instant, Move)| *at.max(other) - *at.min(other) < ms(50);
+                starts[b].iter().any(|other| near(&other))
+            });
+            assert!(together.count() < 15, "{a} {b}");
+        }
+    }
+}
+
+#[test]
+fn frames_are_asked_for_only_while_one_moves_and_when_one_begins() {
+    let now = Instant::now();
+    // Alone: for twenty minutes, a frame at each beat of a move, one as it
+    // ends, and none between.
+    let mut present = lying(now);
+    let fades = now + STAYS - FADES;
+    let frames = run(&mut present, now, STAYS - FADES);
+    let moves = moves(&frames, 0);
+    let beats = |one: Move| one.beats().len() + SINKS.len() + 1;
+    let wanted: usize = moves.iter().map(|(_, one)| beats(*one)).sum();
+    assert_eq!(frames.len() - 1, wanted);
+    let during = |frame: &Instant| {
+        moves
+            .iter()
+            .any(|(began, one)| (*began - LAG..=*began + one.lasts()).contains(frame))
+    };
+    assert!(frames[1..].iter().all(|(at, _)| during(at)));
+    // That is about four a second on the whole, and in a move some fifteen,
+    // a twentieth of a second apart.
+    let secs = (STAYS - FADES).as_secs_f64();
+    let rate = frames.len() as f64 / secs;
+    assert!((3.0..=4.5).contains(&rate), "{rate}");
+    // None runs into its fading.
+    let (began, last) = moves.last().unwrap();
+    assert!(*began + last.lasts() <= fades);
+    // Where the window is drawn for the snow anyway, ten times a second,
+    // none is asked for to begin one with: the move begins with the first
+    // of the snow's that comes when it is due, and every other beat falls
+    // on one of them. (Those come a little late, as they do; and now and
+    // then there is a frame for something else, which begins none.)
+    let mut present = five(now);
+    let (mut own, mut snows, mut began) = (0, 0, 0);
+    let mut flake = now;
+    let mut due: Option<Instant> = None;
+    let mut late = 0u64;
+    while flake < now + ms(60_000) {
+        let step = flake + ms(late % 3);
+        late = late.wrapping_mul(7) + 5;
+        let (at, moved) = match due {
+            Some(due) if due < step => {
+                own += 1;
+                (due, false)
+            }
+            _ => {
+                snows += 1;
+                flake += ms(100);
+                (step, true)
+            }
+        };
+        if moved && snows % 3 == 0 {
+            present.snowed(Some(false));
+            tend(&mut present, now, at - ms(37));
+        }
+        present.snowed(Some(moved));
+        let was: Vec<_> = present.gifts.iter().map(|gift| gift.wiggle.under).collect();
+        let next = tend(&mut present, now, at);
+        for (gift, was) in present.gifts.iter().zip(was) {
+            let begins = gift.wiggle.under.is_some() && was.is_none();
+            assert!(!begins || moved);
+            began += usize::from(begins);
+        }
+        due = match next {
+            Next::At(due) if due < now + STAYS - FADES - ms(1000) => Some(due),
+            _ => None,
+        };
+        // Nothing is asked for while none of the five moves.
+        let moving = present.gifts.iter().any(|gift| gift.wiggle.under.is_some());
+        assert_eq!(due.is_some(), moving);
+    }
+    assert_eq!(snows, 600);
+    assert!((60..=95).contains(&began), "{began}");
+    // Seventy-odd moves in the minute and under four hundred frames for them,
+    // where they would be over a thousand each asked for by itself.
+    assert!((150..=400).contains(&own), "{own}");
+}
+
+#[test]
+fn at_each_beat_it_looks_otherwise_and_between_moves_it_lies_still_and_glows() {
+    for one in Move::ALL {
+        let now = Instant::now();
+        let mut present = lying(now);
+        let go = now + ms(100);
+        assert!(present.wiggle(go, Some(one), None));
+        let mut poses = Vec::new();
+        let mut at = go;
+        while at < go + one.lasts() {
+            let next = tend(&mut present, now, at);
+            poses.push(look(&present, now, at).pose);
+            let Next::At(due) = next else {
+                panic!("{next:?}");
+            };
+            at = due;
+        }
+        assert_eq!(at, go + one.lasts());
+        tend(&mut present, now, at);
+        assert_eq!(look(&present, now, at).pose, Pose::STILL);
+        // No frame is drawn that shows nothing new, but for a beat or two
+        // held twice as long.
+        let same = poses.windows(2).filter(|pair| pair[0] == pair[1]).count();
+        assert!(same <= 1, "{one:?}");
+        // The glow swells and sinks again, a step at a time at the end.
+        let glows: Vec<u8> = poses.iter().map(|pose| pose.glow).collect();
+        let peak = *glows.iter().max().unwrap();
+        assert_eq!(usize::from(peak), GLOWS.len() - 1, "{one:?}");
+        assert!(glows.iter().all(|glow| *glow > REST), "{one:?}");
+        assert_eq!(glows[glows.len() - 3..], [4, 3, 2], "{one:?}");
+        // Each has something of its own.
+        let any = |of: fn(&Pose) -> bool| poses.iter().any(of);
+        match one {
+            Move::Rock => {
+                assert!(any(|pose| pose.lean > 0) && any(|pose| pose.lean < 0));
+                assert!(any(|pose| pose.hop > 0));
+            }
+            Move::Lid => assert!(any(|pose| pose.lid.1 > 2) && any(|pose| pose.lid.0 < 0)),
+            Move::Bounce => assert!(any(|pose| pose.hop > 3) && any(|pose| pose.bow > 1)),
+            Move::Glint => assert!(any(|pose| pose.glint > 9)),
+        }
+        // All of it is in the picture, however high it goes: nothing of the
+        // present is cut off at the picture's top.
+        let topmost = |rgba: &[u8]| rgba[..WIDTH * 4].iter().all(|part| *part < 0xff);
+        for design in 0..super::super::DESIGNS {
+            for pose in &poses {
+                assert!(topmost(&picture(design, *pose)), "{design} {pose:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn where_it_cannot_be_seen_it_asks_for_nothing_for_its_moves() {
     use super::super::super::Grounded;
     let now = Instant::now();
-    let mut present = lying(now);
-    let first = its_wiggles(&present, now)[0];
+    let mut present = five(now);
     for grounded in [Some(Grounded::Unseen), Some(Grounded::Small)] {
-        for at in [now, first, first + ms(200)] {
-            let wall = wall(now, at);
-            let next = present.tend(at, wall, grounded, &ground(), Some(PIXEL), 2.0);
+        for after in (0..20_000).step_by(700) {
+            let at = now + ms(after);
+            let next = present.tend(at, wall(now, at), grounded, &ground(), Some(PIXEL), 2.0);
             assert_eq!(next, Next::Nothing);
         }
     }
+    // Seen again, they do not all begin at once with what they missed: each
+    // in its own time again, within a few seconds.
+    let again = now + ms(20_000);
+    let Next::At(first) = tend(&mut present, now, again) else {
+        panic!("it is seen");
+    };
+    assert!(first > again + ms(500));
+    assert!(
+        present
+            .gifts
+            .iter()
+            .all(|gift| gift.wiggle.under.is_none() && gift.wiggle.next.is_some())
+    );
+    // Nor where the app stood still for a while.
+    let stood = again + ms(60_000);
+    tend(&mut present, now, stood);
+    assert!(present.gifts.iter().all(|gift| gift.wiggle.under.is_none()));
     // Out of season, or with the snow off, it is gone.
     for gone in [Grounded::Off, Grounded::Season] {
         let mut present = lying(now);
@@ -177,23 +328,29 @@ fn where_it_cannot_be_seen_it_asks_for_nothing_for_its_wiggles() {
     let mut present = lying(now);
     let mut away = ground();
     away.ledges.remove(0);
-    let next = present.tend(now, WALL, None, &away, Some(PIXEL), 2.0);
-    assert_eq!(next, Next::At(now + STAYS - FADES));
+    for after in (0..20_000).step_by(700) {
+        let at = now + ms(after);
+        let next = present.tend(at, wall(now, at), None, &away, Some(PIXEL), 2.0);
+        assert_eq!(next, Next::At(now + STAYS - FADES));
+    }
 }
 
 #[test]
-fn it_does_not_wiggle_in_the_air_as_it_opens_or_as_it_fades() {
+fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
     let now = Instant::now();
-    // In the air: plain, without a glow, and a wiggle asked for is not
-    // had.
+    // In the air: plain, without a glow, and a move asked for is not had.
     let mut present = lying(now);
     present.gifts[0].stage = Stage::Falling {
-        from: (900.0, 0.0),
-        left: now,
+        leaving: super::super::Leaving {
+            design: 0,
+            from: (900.0, 200.0),
+            sleigh: 6,
+            at: now,
+        },
         wall: WALL,
         held: Some(0.5),
     };
-    assert!(!present.wiggle(now, None));
+    assert!(!present.wiggle(now, None, None));
     let falling = look(&present, now, now + ms(9000));
     assert!(falling.over);
     assert_eq!(falling.pose, Pose::BARE);
@@ -201,94 +358,164 @@ fn it_does_not_wiggle_in_the_air_as_it_opens_or_as_it_fades() {
         picture(0, Pose::BARE),
         super::super::picture(0, Shown::Whole)
     );
-    // Opening: nothing of its own is drawn, and no wiggle is asked for.
+    // Opening: nothing of its own is drawn, and no move is asked for.
     let mut present = lying(now);
     let at_rest = look(&present, now, now);
     assert!(present.open(now, &at_rest, Some(ms(300))));
-    let first = its_wiggles(&present, now)[0];
-    assert_eq!(tend(&mut present, now, first), Next::Nothing);
-    let opening = present.look(first, wall(now, first), &ground(), Some(PIXEL), 2.0);
-    assert!(opening.is_none());
-    // Fading: none in its last moments, and none that would run into
-    // them. Here it begins to fade 200 ms into what would have been its
-    // first wiggle, so that one does not come: it is looked at again only
-    // when it fades. (It is made older by the clock on the wall, which is
-    // not kept to the nanosecond: so about then.)
-    let mut present = lying(now);
-    let first = its_wiggles(&present, now)[0];
-    present.age(STAYS - FADES - (first - now) - ms(200));
-    let about = |next: Next, at: Instant| matches!(next, Next::At(due) if due.max(at) - due.min(at) < ms(1));
-    let next = tend(&mut present, now, first - ms(100));
-    assert!(about(next, first + ms(200)), "{next:?}");
-    assert_eq!(look(&present, now, first + ms(100)).pose, Pose::STILL);
-    assert_eq!(tend(&mut present, now, first + ms(300)), Next::Flying);
-    assert_eq!(look(&present, now, first + ms(400)).pose, Pose::STILL);
-}
-
-#[test]
-fn a_wiggle_within_two_seconds_of_a_key_typed_where_it_lies_is_let_go_by() {
-    let now = Instant::now();
-    let mut present = lying(now);
-    let wiggles = its_wiggles(&present, now);
-    let (first, second) = (wiggles[0], wiggles[1]);
-    // A key typed into its session a second before the first wiggle: no
-    // wiggle then, and no frame asked for it. The next is as it was.
-    present.heard(Some(1), Some(first - ms(1000)));
-    assert_eq!(tend(&mut present, now, first - ms(500)), Next::At(second));
-    for at in [first, first + ms(100), first + ms(300)] {
-        assert_eq!(look(&present, now, at).pose, Pose::STILL);
-        assert_eq!(tend(&mut present, now, at), Next::At(second));
+    for after in (0..8000).step_by(500) {
+        assert_eq!(tend(&mut present, now, now + ms(after)), Next::Nothing);
     }
-    assert_ne!(look(&present, now, second + ms(100)).pose, Pose::STILL);
-    // Typed into another session, it wiggles all the same.
-    present.heard(Some(2), Some(first - ms(1000)));
-    assert_ne!(look(&present, now, first + ms(100)).pose, Pose::STILL);
-    // Typed into its own three seconds before, it wiggles.
-    present.heard(Some(1), Some(first - ms(3000)));
-    assert_ne!(look(&present, now, first + ms(100)).pose, Pose::STILL);
-    // A key in the middle of one stops it, and its frames with it.
-    present.heard(Some(1), Some(first + ms(200)));
-    assert_eq!(look(&present, now, first + ms(250)).pose, Pose::STILL);
-    assert_eq!(tend(&mut present, now, first + ms(250)), Next::At(second));
-    // One at the bottom is on no session's window: typing does not keep
-    // it still.
-    let mut present = Present::default();
-    present.rest(now, WALL, 0, Home::Floor, 0.5);
-    let first = its_wiggles(&present, now)[0];
-    present.heard(Some(1), Some(first));
-    assert_ne!(look(&present, now, first + ms(100)).pose, Pose::STILL);
+    let opening = present.look(now, WALL, &ground(), Some(PIXEL), 2.0);
+    assert!(opening.is_none());
+    // Fading: none in its last moments, and none that would run into them.
+    // (It is made older by the clock on the wall, which is not kept to the
+    // nanosecond: so about then.)
+    let mut present = lying(now);
+    present.age(STAYS - FADES - ms(600));
+    for after in [0, 200, 500] {
+        let next = tend(&mut present, now, now + ms(after));
+        let about = now + ms(600);
+        assert!(
+            matches!(next, Next::At(due) if due.max(about) - due.min(about) < ms(1)),
+            "{next:?}"
+        );
+        assert_eq!(look(&present, now, now + ms(after)).pose, Pose::STILL);
+    }
+    assert!(!present.gifts[0].wiggle.describe(now).contains("moving"));
+    assert_eq!(tend(&mut present, now, now + ms(900)), Next::Flying);
+    assert_eq!(look(&present, now, now + ms(900)).pose, Pose::STILL);
 }
 
 #[test]
-fn a_test_can_have_it_wiggle_now_or_keep_it_part_way_through_one() {
+fn a_key_typed_where_it_lies_only_holds_a_move_up_for_a_moment() {
+    let now = Instant::now();
+    // When its first move begins with nobody typing.
+    let first = {
+        let mut present = lying(now);
+        moves(&run(&mut present, now, ms(5000)), 0)[0].0
+    };
+    // A key a little before that: the move begins a moment after the key,
+    // not at its time, and not much later either.
+    let mut present = lying(now);
+    let key = first - ms(100);
+    tend(&mut present, now, now);
+    present.heard(Some(1), Some(key));
+    let begins = |present: &mut Present, from: Instant| {
+        let mut at = from;
+        loop {
+            let next = tend(present, now, at);
+            if let Some((began, _)) = present.gifts[0].wiggle.under {
+                return began;
+            }
+            let Next::At(due) = next else {
+                panic!("{next:?}");
+            };
+            at = due;
+        }
+    };
+    let began = begins(&mut present, key);
+    assert!((key + HUSH..=key + ms(800)).contains(&began));
+    // One under way when a key is typed goes on to its end.
+    let (_, which) = present.gifts[0].wiggle.under.unwrap();
+    let during = began + ms(200);
+    present.heard(Some(1), Some(during));
+    tend(&mut present, now, during + ms(20));
+    assert_ne!(look(&present, now, during + ms(20)).pose, Pose::STILL);
+    assert!(which.lasts() > ms(300));
+    // Typed into another session, it is not held up at all; nor is one at
+    // the bottom, which is on no session's window.
+    let mut present = lying(now);
+    tend(&mut present, now, now);
+    present.heard(Some(2), Some(key));
+    assert_eq!(begins(&mut present, key), first);
+    let mut floor = Present::default();
+    floor.rest(now, WALL, 0, Home::Floor, 0.5);
+    tend(&mut floor, now, now);
+    floor.heard(Some(1), Some(key));
+    assert_eq!(begins(&mut floor, key), first);
+
+    // Somebody at work in its session for ten minutes: a word of five keys
+    // and a space, a fifth of a second apart, and after every eighth word or
+    // so a second's thought. It is not still most of that time: it moves
+    // nearly as often as there is a pause to do it in, every few seconds,
+    // and never begins just after a key.
+    let mut present = lying(now);
+    let mut keys = Vec::new();
+    let mut at = now;
+    for nth in 0u64.. {
+        at += ms(if nth % 48 == 47 { 1200 } else { 200 });
+        if at > now + ms(600_000) {
+            break;
+        }
+        keys.push(at);
+    }
+    let (mut moved, mut last) = (0, None);
+    let mut typed = keys.iter().peekable();
+    let mut at = now;
+    let mut heard = None;
+    while at < now + ms(600_000) {
+        while typed.peek().is_some_and(|key| **key <= at) {
+            heard = typed.next().copied();
+        }
+        present.heard(Some(1), heard);
+        let next = tend(&mut present, now, at);
+        let under = present.gifts[0].wiggle.under;
+        if let Some((began, _)) = under
+            && under != last
+        {
+            moved += 1;
+            assert!(heard.is_none_or(|key| began + EARLY >= key + HUSH));
+        }
+        last = under.or(last);
+        let Next::At(due) = next else {
+            panic!("{next:?}");
+        };
+        // (A key has the window drawn too.)
+        at = typed.peek().map_or(due, |key| due.min(**key));
+    }
+    // (The pauses come every eleven seconds.)
+    assert!((45..=60).contains(&moved), "{moved}");
+}
+
+#[test]
+fn a_test_can_have_it_move_now_or_keep_it_part_way_through_a_move() {
     let now = Instant::now();
     let mut present = lying(now);
-    assert!(present.wiggle(now, Some(0.35)));
+    assert!(present.wiggle(now, Some(Move::Lid), Some(0.5)));
     let held = look(&present, now, now).pose;
-    assert_eq!(held, Pose::at(0.35));
+    assert_eq!(held, Move::Lid.part(0.5));
     assert_ne!(held, Pose::STILL);
     assert_eq!(look(&present, now, now + ms(3000)).pose, held);
     // Kept still, it asks for no frame for it.
-    let first = its_wiggles(&present, now)[0];
     let next = tend(&mut present, now, now + ms(1000));
     assert_eq!(next, Next::At(now + STAYS - FADES));
     let line = present.describe(now, WALL, None, &ground(), Some(PIXEL), 2.0);
-    assert!(line.contains(" wiggle held at 0.35 goes in "), "{line}");
-    // Set going, it wiggles now, a frame a beat, and then as before.
-    let mut present = lying(now);
-    let go = now + ms(1000);
-    assert!(present.wiggle(go, None));
-    assert_eq!(tend(&mut present, now, go), Next::At(go + BEAT));
-    assert_ne!(look(&present, now, go + ms(10)).pose, Pose::STILL);
-    let line = present.describe(go, wall(now, go), None, &ground(), Some(PIXEL), 2.0);
-    assert!(line.contains(" wiggling goes in "), "{line}");
-    let last = go + LASTS - ms(10);
-    assert_eq!(tend(&mut present, now, last), Next::At(go + LASTS));
-    assert_eq!(tend(&mut present, now, go + LASTS), Next::At(first));
-    let after = go + LASTS;
-    let line = present.describe(after, wall(now, after), None, &ground(), Some(PIXEL), 2.0);
-    let due = (first - after).as_secs_f32();
-    assert!(line.contains(&format!(" wiggles in {due:.1}s")), "{line}");
+    assert!(
+        line.contains(" held at 0.50 of its lid move goes in "),
+        "{line}"
+    );
+    // Set going, it moves now, a frame a beat, and then as before.
+    for one in Move::ALL {
+        assert_eq!(Move::named(one.name()), Some(one));
+        let mut present = lying(now);
+        let go = now + ms(1000);
+        assert!(present.wiggle(go, Some(one), None));
+        assert_eq!(tend(&mut present, now, go), Next::At(go + BEAT));
+        assert_ne!(look(&present, now, go + ms(10)).pose, Pose::STILL);
+        let line = present.describe(go, wall(now, go), None, &ground(), Some(PIXEL), 2.0);
+        let says = format!(" moving: {} goes in ", one.name());
+        assert!(line.contains(&says), "{line}");
+        let ends = go + one.lasts();
+        assert_eq!(tend(&mut present, now, ends - ms(20)), Next::At(ends));
+        let Next::At(next) = tend(&mut present, now, ends) else {
+            panic!("it has more to come");
+        };
+        assert!((go + ms(3000)..=go + ms(5000)).contains(&next));
+        let line = present.describe(ends, wall(now, ends), None, &ground(), Some(PIXEL), 2.0);
+        let due = (next - ends).as_secs_f32();
+        assert!(line.contains(&format!(" moves in {due:.1}s")), "{line}");
+    }
+    assert_eq!(Move::named("wiggle"), None);
 }
 
 #[test]
@@ -296,13 +523,7 @@ fn its_glow_is_faint_in_its_ribbons_colour_and_none_is_below_its_foot() {
     for design in 0..super::super::DESIGNS {
         let bare = picture(design, Pose::BARE);
         let still = picture(design, Pose::STILL);
-        let bright = picture(
-            design,
-            Pose {
-                glow: 4,
-                ..Pose::BARE
-            },
-        );
+        let bright = picture(design, Pose::glows(GLOWS.len() as u8 - 1));
         let [r, g, b] = ribbon(design);
         let mut glowing = 0;
         for at in 0..WIDTH * HEIGHT {
@@ -317,10 +538,10 @@ fn its_glow_is_faint_in_its_ribbons_colour_and_none_is_below_its_foot() {
                 continue;
             }
             glowing += 1;
-            // Its ribbon's colour, faint: never more than a sixth of it,
+            // Its ribbon's colour, faint: never more than a fifth of it,
             // and it covers less of what is behind than it adds.
             let strength = f32::from(lit[0].max(lit[1]).max(lit[2])) / f32::from(r.max(g).max(b));
-            assert!(strength <= 0.17, "{design}: {lit:?}");
+            assert!(strength <= 0.2, "{design}: {lit:?}");
             for (part, whole) in lit[..3].iter().zip([r, g, b]) {
                 let expected = f32::from(whole) * strength;
                 assert!((f32::from(*part) - expected).abs() <= 1.0, "{design}");
@@ -329,13 +550,15 @@ fn its_glow_is_faint_in_its_ribbons_colour_and_none_is_below_its_foot() {
                 f32::from(lit[3]) <= 255.0 * strength * 0.5,
                 "{design}: {lit:?}"
             );
-            // Brighter in a wiggle.
-            let in_wiggle = pixel(&bright);
+            // At the height of a move about twice as bright, and still a
+            // light: well under half of it.
+            let in_move = pixel(&bright);
             let sum = |px: [u8; 4]| px[..3].iter().map(|part| u32::from(*part)).sum::<u32>();
-            assert!(sum(in_wiggle) >= sum(lit), "{design}");
+            assert!(sum(in_move) >= sum(lit), "{design}");
+            assert!(in_move[3] <= 40, "{design}: {in_move:?}");
         }
         // A soft few pixels all round it, not a ring.
-        assert!(glowing >= 30, "{design}: {glowing}");
+        assert!(glowing >= 200, "{design}: {glowing}");
         // Nothing of it is below the foot the present stands on: the
         // picture ends there.
         let foot = HEIGHT - 1;
@@ -345,59 +568,59 @@ fn its_glow_is_faint_in_its_ribbons_colour_and_none_is_below_its_foot() {
 }
 
 #[test]
-fn as_it_rocks_its_foot_stays_put_and_its_sparkle_is_by_the_bow() {
+fn as_it_rocks_its_foot_stays_put_and_its_sparkles_are_beside_the_bow() {
+    let foot = |rgba: &[u8]| rgba[(HEIGHT - 2) * WIDTH * 4..].to_vec();
     for design in 0..super::super::DESIGNS {
         let bare = picture(design, Pose::BARE);
-        for lean in [-1, 1] {
-            let leaning = picture(design, Pose { lean, ..Pose::BARE });
+        for lean in [-2, -1, 1, 2] {
+            let leaning = picture(design, Pose::BARE.leans(lean));
+            // Its top is over by so much, its foot is where it was, and no
+            // row is further over than the one above it.
+            assert_eq!(super::leaning(lean, 0), isize::from(lean));
+            assert_eq!(foot(&leaning), foot(&bare), "{design}");
             assert_ne!(leaning, bare, "{design}");
-            // Its bottom half is where it was; its top half a pixel over.
-            let rows = |rgba: &[u8], from: usize, to: usize| {
-                rgba[from * WIDTH * 4..to * WIDTH * 4].to_vec()
-            };
-            let half = art::INSET.1 + art::BOX_HEIGHT / 2;
-            assert_eq!(rows(&leaning, half, HEIGHT), rows(&bare, half, HEIGHT));
-            for y in art::INSET.1..half {
-                for x in 1..WIDTH - 1 {
-                    let was = (x as isize - isize::from(lean)) as usize;
-                    assert_eq!(
-                        leaning[(y * WIDTH + x) * 4..][..4],
-                        bare[(y * WIDTH + was) * 4..][..4],
-                        "{design} {lean}"
-                    );
+            for row in 1..art::BOX_HEIGHT {
+                let (above, here) = (super::leaning(lean, row - 1), super::leaning(lean, row));
+                assert!(above.abs() >= here.abs() && above * here >= 0);
+            }
+        }
+        // A lid that lifts leaves the box under it as it was, with light in
+        // the gap.
+        let (_, under) = super::super::lid(design);
+        let lifted = picture(design, Pose::BARE.lid(0, 3));
+        let below = |rgba: &[u8]| rgba[under * WIDTH * 4..].to_vec();
+        assert_eq!(below(&lifted), below(&bare), "{design}");
+        let middle = (under - 2) * WIDTH + WIDTH / 2;
+        assert_eq!(lifted[middle * 4..][..3], LIGHT, "{design}");
+        // The sparkles are in the air either side of the bow, never on the
+        // present, whatever it is doing as they show.
+        let sparkling = Move::ALL
+            .iter()
+            .flat_map(|one| one.beats())
+            .filter(|pose| pose.sparkle > 0);
+        for pose in sparkling {
+            let plain = picture(
+                design,
+                Pose {
+                    glow: 0,
+                    sparkle: 0,
+                    ..*pose
+                },
+            );
+            for (x, y) in sparkles_at(design) {
+                for (ax, ay) in [(x, y), (x - 2, y), (x + 2, y), (x, y - 2), (x, y + 2)] {
+                    assert_eq!(plain[(ay * WIDTH + ax) * 4 + 3], 0, "{design}: {pose:?}");
                 }
             }
+            let lit = picture(design, *pose);
+            let (x, y) = sparkles_at(design)[0];
+            assert!(lit[(y * WIDTH + x) * 4 + 3] >= 0xc0, "{design}");
         }
-        // The sparkle is in the air above and beside the bow, never on
-        // the present.
-        let (x, y) = sparkle_at(design);
-        let around = [(x, y), (x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)];
-        for (ax, ay) in around.into_iter().chain([(x - 2, y), (x + 2, y)]) {
-            assert_eq!(bare[(ay * WIDTH + ax) * 4 + 3], 0, "{design}: {ax},{ay}");
-        }
-        // (Nor higher than its box, as the glow is not: above that is not
-        // kept clear for it.)
-        assert!(y > art::INSET.1, "{design}");
-        let lit = picture(design, Pose::at(0.35));
-        assert!(
-            lit[..art::INSET.1 * WIDTH * 4]
-                .iter()
-                .all(|part| *part == 0)
-        );
-        // Leaning either way, the bow never reaches it.
-        for lean in [-1, 1] {
-            let leaning = picture(design, Pose { lean, ..Pose::BARE });
-            for (ax, ay) in around {
-                assert_eq!(leaning[(ay * WIDTH + ax) * 4 + 3], 0, "{design}");
-            }
-        }
-        let sparkling = picture(
-            design,
-            Pose {
-                sparkle: 3,
-                ..Pose::BARE
-            },
-        );
-        assert_eq!(sparkling[(y * WIDTH + x) * 4..][..4], [0xff; 4]);
     }
+    // Where its picture stands and where its foot is are told from one
+    // another both ways.
+    assert_eq!(
+        stands_at(corner(300.0, 118.0, PIXEL), PIXEL),
+        (300.0, 118.0)
+    );
 }

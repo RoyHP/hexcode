@@ -396,7 +396,7 @@ impl Workspace {
     /// link could be clicked: on the terminal itself, with nothing lying
     /// over it there and nothing being dragged.
     fn link_point(&self, hover: Hover) -> Option<Vec2> {
-        let clear = hover == Hover::None;
+        let clear = hover == Hover::None && !self.over_present();
         let idle = self.mouse_inside
             && !self.panel_open()
             && self.drag.is_none()
@@ -906,8 +906,14 @@ impl Workspace {
     fn title_pressed(&mut self) -> bool {
         let at = self.mouse;
         // With a panel open, whatever of the title bar is clear of it.
+        // (A present on a window's edge may reach up into the bar, and so
+        // may a gift: a press on one is its own.)
         let empty = if self.panel_open() {
             self.launcher_cell(at).is_none()
+        } else if self.press_on_present(MouseButton::Left, Instant::now()) != PresentPress::Passes
+            || self.over_gift()
+        {
+            false
         } else {
             matches!(self.hover_at(at), Hover::None | Hover::Usage(_))
         };

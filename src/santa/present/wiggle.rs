@@ -1,236 +1,447 @@
-//! A present that lies there is perfectly still, and among the windows it
-//! is easy not to see. So it has two things about it that a parcel under
-//! a tree might: a faint glow all round it in the colour of its ribbon,
-//! and now and then a little wiggle, as if something inside had moved.
+//! What a present does as it lies there, so that it is seen: it glows a
+//! little all round in the colour of its ribbon, and every few seconds it
+//! makes a small move, as if something inside had stirred.
 //!
 //! The glow is part of its picture: a few of its pixels of soft light
-//! about its edge, never strong, drawn behind it. It is there for as long
-//! as the present lies there, and costs nothing, since the present is
-//! drawn anyway. It is only where the present keeps clear of all else:
-//! about it, as high as its box, and no higher. The picture stands on the
-//! edge the present lies on, so none of it is below that edge either: on
-//! a window's top it is all above the window, and no text is under it.
+//! about its edge, drawn behind it. It is there for as long as the present
+//! lies there, and costs nothing, since the present is drawn anyway. None
+//! of it is below the edge the present lies on: the picture ends there.
 //!
-//! The wiggle is every eight to fifteen seconds, the time to each worked
-//! out from the present's own seed, as everything about a flight is from
-//! the sleigh's: so the same present wiggles at the same moments however
-//! often it is looked at. It lasts half a second: the present rocks to
-//! one side and the other twice, its top a pixel over each way, the glow
-//! brightens for the moment, and a little sparkle twinkles by the bow.
-//! Only then are frames asked for: one at each beat of it, and none
-//! between wiggles but a wake-up at the next one's start.
+//! The moves are four (`Move`): it rocks from side to side and gives a
+//! little hop; its lid shakes and lifts, with light out of the gap and a
+//! sparkle; it bounces, its bow bobbing after it; and, less often, a glint
+//! runs across it. Never the same one twice running. Each is over in well
+//! under a second. From the start of one to the start of the next is three
+//! to five seconds (`EVERY`), the time to each worked out from the
+//! present's own seed: so each keeps its own time, whatever others lie
+//! there. With each move the glow swells, and sinks again after it, so
+//! that it breathes.
 //!
-//! It does not wiggle in the air, as it opens or as it fades, nor where it
-//! cannot be seen; and not while somebody is typing in the session whose
-//! window it lies on: a wiggle that comes within `HUSH` of a key typed
-//! there is let go by, and not made up later.
+//! Frames are asked for only while it moves, one at each beat, and none
+//! between moves but a wake-up when the next is due. Where the snow falls,
+//! which it nearly always does where there are presents, the window is
+//! drawn ten times a second for the flakes: then no wake-up is asked for
+//! either. A move starts with a step of the flakes', less than a tenth of a
+//! second late, and every second beat of it falls on one: so of its frames
+//! only half are its own, and presents that move at the same time share
+//! them.
+//!
+//! It does not move in the air, as it opens or as it fades, nor where it
+//! cannot be seen; and for a moment (`HUSH`) after a key is typed into the
+//! session whose window it lies on it does not begin to: the move that was
+//! due then comes just after. One under way is not cut short for a key.
 
 use std::time::{Duration, Instant};
 
 use super::super::chance;
 use super::{HEIGHT, Present, Stage, WIDTH, art, colour, ribbon};
 
-/// How long from one wiggle's start to the next, and from coming to rest
-/// to the first, in seconds: somewhere between these, by chance.
-pub const EVERY: (f64, f64) = (8.0, 15.0);
-/// How long each beat of a wiggle is held: a frame is drawn at each.
-pub const BEAT: Duration = Duration::from_millis(50);
-/// The beats of a wiggle, one after another: how far the top of the
-/// present leans (in its pixels, to the right), how bright its glow is
-/// (`REST` is as it always is), and which picture of the sparkle is
-/// shown (none, a speck, a small cross, a larger one). It rocks over and
-/// back twice, the second time less, and settles.
-const BEATS: [(i8, u8, u8); 10] = [
-    (1, 2, 0),
-    (1, 3, 1),
-    (0, 4, 2),
-    (-1, 4, 3),
-    (-1, 4, 2),
-    (0, 3, 1),
-    (1, 3, 2),
-    (0, 2, 1),
-    (-1, 2, 0),
-    (0, 2, 0),
-];
-/// How long a wiggle lasts: half a second.
-pub const LASTS: Duration = Duration::from_millis(50 * BEATS.len() as u64);
-/// How long after a key typed into its session a wiggle is let go by.
-pub const HUSH: Duration = Duration::from_secs(2);
-/// How strong the glow is next to the present at each of its levels,
-/// from none (in the air) and as it always is at rest (`REST`), up to
-/// the brightest moment of a wiggle. It is a light, not a frame round it:
-/// even at its brightest the window's edge shows through.
-const GLOWS: [f32; 5] = [0.0, 0.16, 0.19, 0.23, 0.27];
+/// How long from one move's start to the next's, in seconds: somewhere
+/// between these, by chance.
+pub const EVERY: (f64, f64) = (3.0, 5.0);
+/// And how long until the first, once it has come to rest or come into
+/// sight again.
+const FIRST: (f64, f64) = (0.8, 3.8);
+/// How long after a key typed into its session none begins; and how much
+/// later still, at the most, one begins that was due in that time (so that
+/// presents side by side do not all begin the moment the typing stops).
+pub const HUSH: Duration = Duration::from_millis(400);
+const AFTER_A_HUSH: f64 = 0.4;
+/// How far ahead of the clock a move is drawn, and how much later than the
+/// frame it starts with its beats are counted from: so a frame that comes
+/// for something else (the snow, another present) within a few thousandths
+/// of a second of a beat, before it or after it, shows that beat, and there
+/// is not another frame beside it for it.
+const EARLY: Duration = Duration::from_millis(12);
+const LAG: Duration = Duration::from_millis(6);
+/// One that is so late was not looked at (the app stood still): it is not
+/// made up.
+const LATE: Duration = Duration::from_secs(1);
+
+/// How strong the glow is next to the present at each of its levels: none
+/// (in the air), as it is between moves (`REST`), and up to the height of
+/// a move. It is a light, not a frame round it: even then what is behind
+/// it shows through.
+const GLOWS: [f32; 6] = [0.0, 0.19, 0.23, 0.28, 0.33, 0.37];
 const REST: u8 = 1;
 /// How much of what is behind the glow it covers, for its strength: it
 /// is mostly light added to what is there.
 const COVERS: f32 = 0.35;
 /// How far the glow reaches, in the present's pixels: it fades to
 /// nothing over that.
-const REACH: f32 = 3.0;
-/// The most wiggles looked through for the next: far more than one lies
-/// for.
-const LONGEST: usize = 200;
+const REACH: f32 = 6.0;
+/// What is seen in the gap under a lid that lifts.
+const LIGHT: [u8; 3] = [0xff, 0xe9, 0xae];
+/// How far the glint moves on at each step, in the present's pixels.
+const GLINT_STEP: isize = 4;
 
-/// How a present lying there looks at a moment: how far its top leans,
-/// how bright its glow is, and which picture of the sparkle is out. One
-/// in the air has no glow at all.
+/// How a present looks at a moment, as far as it moves. All in its own
+/// pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Pose {
+    /// How far its top leans, to the right (its foot stays where it is).
     pub lean: i8,
+    /// How far up it is.
+    pub hop: u8,
+    /// How far down all above the box itself is pressed.
+    pub squash: u8,
+    /// How far its lid, with the bow, is to the right, and up.
+    pub lid: (i8, u8),
+    /// How far up its bow is stretched, or down, pressed.
+    pub bow: i8,
+    /// How bright its glow is (see `GLOWS`).
     pub glow: u8,
+    /// Which picture of the sparkles by its bow is out: none, a speck, a
+    /// small cross, a larger one.
     pub sparkle: u8,
+    /// How many steps on a glint across it is, if one is.
+    pub glint: u8,
 }
 
 impl Pose {
-    /// One in the air, or opening: as it is drawn, plain.
+    /// One in the air: as it is drawn, plain.
     pub const BARE: Pose = Pose {
         lean: 0,
+        hop: 0,
+        squash: 0,
+        lid: (0, 0),
+        bow: 0,
         glow: 0,
         sparkle: 0,
+        glint: 0,
     };
     /// One lying still: with its glow.
     pub const STILL: Pose = Pose {
-        lean: 0,
         glow: REST,
-        sparkle: 0,
+        ..Pose::BARE
     };
 
-    /// So far through a wiggle, from 0 to 1.
-    pub fn at(part: f32) -> Pose {
-        let beat = (part.clamp(0.0, 1.0) * BEATS.len() as f32) as usize;
-        BEATS
-            .get(beat)
-            .map_or(Pose::STILL, |&(lean, glow, sparkle)| Pose {
-                lean,
-                glow,
-                sparkle,
-            })
+    const fn glows(glow: u8) -> Pose {
+        Pose { glow, ..Pose::BARE }
+    }
+
+    const fn leans(self, lean: i8) -> Pose {
+        Pose { lean, ..self }
+    }
+
+    const fn hops(self, hop: u8) -> Pose {
+        Pose { hop, ..self }
+    }
+
+    const fn squashed(self) -> Pose {
+        Pose { squash: 1, ..self }
+    }
+
+    const fn lid(self, over: i8, up: u8) -> Pose {
+        Pose {
+            lid: (over, up),
+            ..self
+        }
+    }
+
+    const fn bow(self, bow: i8) -> Pose {
+        Pose { bow, ..self }
+    }
+
+    const fn sparkles(self, sparkle: u8) -> Pose {
+        Pose { sparkle, ..self }
+    }
+
+    const fn glints(self, glint: u8) -> Pose {
+        Pose { glint, ..self }
     }
 }
 
-/// What a present keeps of its wiggles: its seed, and for tests one set
-/// going now, and the last key typed where it lies.
+/// How long most beats of a move are held; and the last ones, in which
+/// only its glow sinks. (Every second one of the first falls on a step of
+/// the snow's, and each of the others does: see the top.)
+pub const BEAT: Duration = Duration::from_millis(50);
+const LONG: Duration = Duration::from_millis(100);
+
+/// What a present does now and then as it lies there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Move {
+    /// It rocks to one side and the other, and gives a little hop.
+    Rock,
+    /// Its lid shakes and lifts, with light out of the gap and a sparkle.
+    Lid,
+    /// It bounces, with its bow bobbing.
+    Bounce,
+    /// A glint runs across it.
+    Glint,
+}
+
+/// The beats of each, one after another; a frame is drawn at each. (The
+/// glow sinks at the end of every one of them, over `SINKS`.)
+const ROCK: [Pose; 12] = [
+    Pose::glows(2).leans(1),
+    Pose::glows(3).leans(2),
+    Pose::glows(4).leans(1),
+    Pose::glows(4).leans(-1),
+    Pose::glows(5).leans(-2),
+    Pose::glows(5).leans(-1).sparkles(1),
+    Pose::glows(5).leans(1).sparkles(2),
+    Pose::glows(5).hops(1).sparkles(3),
+    Pose::glows(5).hops(3).sparkles(2),
+    Pose::glows(5).hops(3).sparkles(1),
+    Pose::glows(4).hops(1),
+    Pose::glows(4).squashed(),
+];
+const LID: [Pose; 12] = [
+    Pose::glows(2).lid(1, 0),
+    Pose::glows(3).lid(-1, 0),
+    Pose::glows(4).lid(1, 1),
+    Pose::glows(4).lid(-1, 1),
+    Pose::glows(5).lid(1, 1).sparkles(1),
+    Pose::glows(5).lid(-1, 2).sparkles(2),
+    Pose::glows(5).lid(0, 3).sparkles(3),
+    Pose::glows(5).lid(0, 4).sparkles(3),
+    Pose::glows(5).lid(0, 3).sparkles(2),
+    Pose::glows(5).lid(0, 1).sparkles(1),
+    Pose::glows(4).squashed(),
+    Pose::glows(4).lid(0, 1),
+];
+const BOUNCE: [Pose; 14] = [
+    Pose::glows(2).squashed(),
+    Pose::glows(3).squashed().bow(-1),
+    Pose::glows(4).hops(2),
+    Pose::glows(5).hops(4),
+    Pose::glows(5).hops(5).bow(1),
+    Pose::glows(5).hops(4).bow(2),
+    Pose::glows(5).hops(2).bow(2),
+    Pose::glows(5).squashed().bow(1),
+    Pose::glows(5).squashed().bow(-1),
+    Pose::glows(4).hops(1),
+    Pose::glows(4).hops(2).bow(1),
+    Pose::glows(4).hops(1).bow(1),
+    Pose::glows(4).bow(-1),
+    Pose::glows(4).bow(1),
+];
+const GLINT: [Pose; 12] = [
+    Pose::glows(2).glints(1),
+    Pose::glows(3).glints(2),
+    Pose::glows(4).glints(3),
+    Pose::glows(4).glints(4),
+    Pose::glows(5).glints(5),
+    Pose::glows(5).glints(6).sparkles(1),
+    Pose::glows(5).glints(7).sparkles(2),
+    Pose::glows(5).glints(8).sparkles(3),
+    Pose::glows(5).glints(9).sparkles(3),
+    Pose::glows(5).glints(10).sparkles(2),
+    Pose::glows(4).glints(11).sparkles(1),
+    Pose::glows(4).glints(12),
+];
+const SINKS: [Pose; 2] = [Pose::glows(3), Pose::glows(2)];
+
+impl Move {
+    pub const ALL: [Move; 4] = [Move::Rock, Move::Lid, Move::Bounce, Move::Glint];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Move::Rock => "rock",
+            Move::Lid => "lid",
+            Move::Bounce => "bounce",
+            Move::Glint => "glint",
+        }
+    }
+
+    pub fn named(text: &str) -> Option<Move> {
+        Move::ALL.into_iter().find(|one| one.name() == text)
+    }
+
+    /// How often it comes, against the others.
+    fn weight(self) -> f64 {
+        match self {
+            Move::Glint => 0.5,
+            _ => 1.0,
+        }
+    }
+
+    fn beats(self) -> &'static [Pose] {
+        match self {
+            Move::Rock => &ROCK,
+            Move::Lid => &LID,
+            Move::Bounce => &BOUNCE,
+            Move::Glint => &GLINT,
+        }
+    }
+
+    /// How long it takes, until the present lies still again.
+    pub fn lasts(self) -> Duration {
+        BEAT * self.beats().len() as u32 + LONG * SINKS.len() as u32
+    }
+
+    /// The pose of the beat that is on so long after it began, and when
+    /// that ends; none once it is over.
+    fn at(self, after: Duration) -> Option<(Pose, Duration)> {
+        let own = self.beats();
+        let quick = BEAT * own.len() as u32;
+        let (poses, held, from): (&[Pose], _, _) = if after < quick {
+            (own, BEAT, Duration::ZERO)
+        } else {
+            (&SINKS, LONG, quick)
+        };
+        let beat = (after - from).as_nanos() / held.as_nanos();
+        let pose = poses.get(usize::try_from(beat).ok()?)?;
+        Some((*pose, from + held * (beat as u32 + 1)))
+    }
+
+    /// How it looks so far through it, from 0 to 1.
+    pub fn part(self, part: f32) -> Pose {
+        let after = self.lasts().mul_f32(part.clamp(0.0, 1.0));
+        self.at(after).map_or(Pose::STILL, |(pose, _)| pose)
+    }
+}
+
+/// What a present keeps of its moves: the one under way, or when the next
+/// is due.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Wiggle {
     seed: u64,
-    /// For tests: a wiggle set going then and, for a still, how far
-    /// through it it is kept.
-    forced: Option<(Instant, Option<f32>)>,
+    /// How many there have been, and which the last was.
+    nth: usize,
+    last: Option<Move>,
+    /// When the next is due, once that has been settled.
+    next: Option<Instant>,
+    /// The one under way: since when, and which.
+    under: Option<(Instant, Move)>,
+    /// For a still: which it is kept in, and how far through it.
+    held: Option<(Move, f32)>,
     /// When a key was last typed into the session whose window it lies
     /// on, if it lies on one and one has been.
     typed: Option<Instant>,
-    /// For tests of all else a present does: it never wiggles of itself.
+    /// Whether the snow falls, and has moved in this frame (see
+    /// `Present::snowed`).
+    pub(super) flakes: Option<bool>,
+    /// For tests of all else a present does: it never moves of itself.
     calm: bool,
 }
 
-/// How long before the wiggle numbered `nth` (from 0) the one before it
-/// started, or, for the first, the present came to rest.
-pub fn gap(seed: u64, nth: usize) -> Duration {
-    let share = chance(seed, nth as i64, 0x3195);
-    Duration::from_secs_f64(EVERY.0 + (EVERY.1 - EVERY.0) * share)
+/// A time between two, in seconds, for one thing about a present's nth move.
+fn between((from, to): (f64, f64), seed: u64, nth: usize, of: u64) -> Duration {
+    Duration::from_secs_f64(from + (to - from) * chance(seed, nth as i64, of))
 }
 
-/// When the wiggles of a present that came to rest at `since` start, one
-/// after another.
-fn starts(seed: u64, since: Instant) -> impl Iterator<Item = Instant> {
-    (0..LONGEST).scan(since, move |at, nth| {
-        *at += gap(seed, nth);
-        Some(*at)
-    })
+/// How long after the start of the move before it the one numbered `nth`
+/// is due.
+pub fn gap(seed: u64, nth: usize) -> Duration {
+    between(EVERY, seed, nth, 0x3195)
+}
+
+/// Which move the one numbered `nth` is, after `last`: any but that.
+fn choose(seed: u64, nth: usize, last: Option<Move>) -> Move {
+    let others = || Move::ALL.into_iter().filter(|one| Some(*one) != last);
+    let all: f64 = others().map(Move::weight).sum();
+    let mut left = chance(seed, nth as i64, 0x3196) * all;
+    let found = others().find(|one| {
+        left -= one.weight();
+        left < 0.0
+    });
+    found.unwrap_or(Move::Rock)
 }
 
 impl Wiggle {
-    /// The wiggles of the present given `serial`, let go or put there when
+    /// The moves of the present given `serial`, let go or put there when
     /// the clock on the wall said `wall`.
     pub(super) fn new(serial: u64, wall: f64) -> Wiggle {
         Wiggle {
             seed: serial.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ wall.to_bits(),
-            forced: None,
+            nth: 0,
+            last: None,
+            next: None,
+            under: None,
+            held: None,
             typed: None,
+            flakes: None,
             calm: false,
         }
     }
 
-    /// The wiggle under way at `now` or the next to come, of one that came
-    /// to rest at `since` and begins to fade at `fades`: when it starts.
-    /// One that would not be over before the fade does not come, nor one
-    /// within `HUSH` of a key typed where it lies.
-    fn under_way_or_next(&self, since: Instant, now: Instant, fades: Instant) -> Option<Instant> {
-        let hushed = |start: Instant| {
-            self.typed
-                .is_some_and(|typed| typed + HUSH >= start && typed < start + LASTS)
-        };
+    /// It is not to be seen just now, or is about to go: whatever it was
+    /// doing is over, and nothing is due.
+    pub(super) fn unseen(&mut self) {
+        (self.under, self.next) = (None, None);
+    }
+
+    /// Let its time pass, lying where it can be seen until it begins to
+    /// fade at `fades`. Returns when it is next to be drawn for its moves:
+    /// at the next beat of one under way, or when the next is due; never,
+    /// for one kept still, or if no more will come (one that would not be
+    /// over before the fade does not).
+    pub(super) fn tend(&mut self, now: Instant, fades: Instant) -> Option<Instant> {
+        if self.held.is_some() {
+            return None;
+        }
+        if let Some((began, which)) = self.under {
+            let after = (now + EARLY).saturating_duration_since(began);
+            if let Some((_, ends)) = which.at(after) {
+                return Some(began + ends);
+            }
+            self.under = None;
+            self.last = Some(which);
+            self.nth += 1;
+            self.next = Some(began + gap(self.seed, self.nth));
+        }
         if self.calm {
             return None;
         }
-        starts(self.seed, since)
-            .take_while(|start| *start + LASTS <= fades)
-            .find(|start| *start + LASTS > now && !hushed(*start))
+        let first = now + between(FIRST, self.seed, self.nth, 0x3197);
+        let mut next = self.next.unwrap_or(first);
+        if let Some(quiet) = self.typed.map(|typed| typed + HUSH)
+            && next < quiet
+        {
+            next = quiet + between((0.0, AFTER_A_HUSH), self.seed, self.nth, 0x3198);
+        } else if now > next + LATE {
+            next = first;
+        }
+        self.next = Some(next);
+        let which = choose(self.seed, self.nth, self.last);
+        if next.max(now) + which.lasts() > fades {
+            return None;
+        }
+        if now + EARLY < next {
+            return self.flakes.is_none().then_some(next);
+        }
+        if self.flakes == Some(false) {
+            return None;
+        }
+        self.under = Some((now + LAG, which));
+        Some(now + LAG + BEAT)
     }
 
-    /// How it looks at `now`, lying there since `since`, beginning to fade
-    /// at `fades`.
-    pub(super) fn pose(&self, since: Instant, now: Instant, fades: Instant) -> Pose {
-        match self.forced {
-            Some((_, Some(part))) => return Pose::at(part),
-            Some((at, None)) if now >= at && now < at + LASTS => {
-                return Pose::at(part_of(now - at));
-            }
-            _ => {}
+    /// How it looks at `now`, its time having been let pass to then.
+    pub(super) fn pose(&self, now: Instant) -> Pose {
+        if let Some((which, part)) = self.held {
+            return which.part(part);
         }
-        match self.under_way_or_next(since, now, fades) {
-            Some(start) if start <= now => Pose::at(part_of(now - start)),
-            _ => Pose::STILL,
-        }
-    }
-
-    /// When it is next to be drawn for its wiggles: the next beat of one
-    /// under way, or the start of the next. Never, for one kept still.
-    pub(super) fn due(&self, since: Instant, now: Instant, fades: Instant) -> Option<Instant> {
-        let next_beat = |start: Instant| {
-            let beats = (now - start).as_nanos() / BEAT.as_nanos() + 1;
-            start + BEAT * beats as u32
+        let Some((began, which)) = self.under else {
+            return Pose::STILL;
         };
-        match self.forced {
-            Some((_, Some(_))) => return None,
-            Some((at, None)) if now < at + LASTS => {
-                return Some(if now < at { at } else { next_beat(at) });
-            }
-            _ => {}
-        }
-        let start = self.under_way_or_next(since, now, fades)?;
-        Some(if start > now { start } else { next_beat(start) })
+        let after = (now + EARLY).saturating_duration_since(began);
+        which.at(after).map_or(Pose::STILL, |(pose, _)| pose)
     }
 
-    /// What is said of its wiggles in the line about it: the next one's
+    /// What is said of its moves in the line about it: the next one's
     /// time, or that one is under way or kept still.
-    pub(super) fn describe(&self, since: Instant, now: Instant, fades: Instant) -> String {
-        match self.forced {
-            Some((_, Some(part))) => return format!(" wiggle held at {part:.2}"),
-            Some((at, None)) if now >= at && now < at + LASTS => {
-                return " wiggling".to_owned();
-            }
-            _ => {}
+    pub(super) fn describe(&self, now: Instant) -> String {
+        if let Some((which, part)) = self.held {
+            return format!(" held at {part:.2} of its {} move", which.name());
         }
-        match self.under_way_or_next(since, now, fades) {
-            _ if self.calm => String::new(),
-            Some(start) if start <= now => " wiggling".to_owned(),
-            Some(start) => format!(" wiggles in {:.1}s", (start - now).as_secs_f32()),
-            None => " wiggles no more".to_owned(),
+        match (self.under, self.next) {
+            (Some((_, which)), _) => format!(" moving: {}", which.name()),
+            (None, Some(next)) if !self.calm => {
+                let wait = next.saturating_duration_since(now).as_secs_f32();
+                format!(" moves in {wait:.1}s")
+            }
+            _ => String::new(),
         }
     }
-}
-
-/// How far through a wiggle it is, so long after it started.
-fn part_of(after: Duration) -> f32 {
-    after.as_secs_f32() / LASTS.as_secs_f32()
 }
 
 impl Present {
     /// A key was last typed at `at` into `session` (the focused one): a
-    /// present on that session's window lets a wiggle go by that would
-    /// come within `HUSH` of it.
+    /// present on that session's window does not begin a move for a moment
+    /// after it (see `HUSH`).
     pub fn heard(&mut self, session: Option<u64>, at: Option<Instant>) {
         for gift in &mut self.gifts {
             gift.wiggle.typed = match gift.home {
@@ -240,7 +451,15 @@ impl Present {
         }
     }
 
-    /// For tests of all else they do: those there are never wiggle of
+    /// Whether the snow falls, for which the window is drawn a good many
+    /// times a second, and if so whether the flakes have moved in this
+    /// frame: while it does they ask for no frame to begin a move with, but
+    /// begin it with one in which the flakes move.
+    pub fn snowed(&mut self, flakes: Option<bool>) {
+        self.flakes = flakes;
+    }
+
+    /// For tests of all else they do: those there are never move of
     /// themselves, and ask for no frame for it.
     #[cfg(test)]
     pub fn calm(&mut self) {
@@ -249,14 +468,17 @@ impl Present {
         }
     }
 
-    /// For tests: each one lying there wiggles now, or with `held` is
-    /// kept that far through a wiggle, for a picture. Returns whether any
-    /// lies there.
-    pub fn wiggle(&mut self, now: Instant, held: Option<f32>) -> bool {
+    /// For tests: each one lying there makes a move now (that one, or the
+    /// next it has coming), or with `held` is kept that far through it,
+    /// for a picture. Returns whether any lies there.
+    pub fn wiggle(&mut self, now: Instant, which: Option<Move>, held: Option<f32>) -> bool {
         let mut any = false;
         for gift in &mut self.gifts {
             if matches!(gift.stage, Stage::Resting { .. }) {
-                gift.wiggle.forced = Some((now, held.map(|part| part.clamp(0.0, 1.0))));
+                let wiggle = &mut gift.wiggle;
+                let which = which.unwrap_or_else(|| choose(wiggle.seed, wiggle.nth, wiggle.last));
+                wiggle.held = held.map(|part| (which, part.clamp(0.0, 1.0)));
+                wiggle.under = held.is_none().then_some((now, which));
                 any = true;
             }
         }
@@ -271,75 +493,171 @@ impl super::Look {
     }
 }
 
-/// How far each row of a present's own picture (its room's, from the
-/// top) is moved over as it leans: the top half of it by a pixel, the
-/// bottom half not at all, so that it rocks on its foot.
+/// How far a row of a present (of its room's, from the top) is moved over
+/// as it leans: the more the higher it is, and its foot not at all.
 fn leaning(lean: i8, row: usize) -> isize {
     let from_foot = (art::BOX_HEIGHT - 1 - row) as isize;
-    isize::from(lean) * from_foot / (art::BOX_HEIGHT / 2) as isize
+    let foot = art::BOX_HEIGHT as isize - 1;
+    let twice = 2 * isize::from(lean) * from_foot;
+    (twice + foot * twice.signum()) / (2 * foot)
+}
+
+/// What a present is painted on: its picture, before its glow.
+struct Paper {
+    pixels: Vec<Option<[u8; 3]>>,
+}
+
+impl Paper {
+    /// Put a colour at a place in the present's room (which goes on, in the
+    /// picture, to either side of it and above).
+    fn put(&mut self, x: isize, y: isize, rgb: [u8; 3]) {
+        let at = (
+            usize::try_from(x + art::INSET.0 as isize),
+            usize::try_from(y + art::INSET.1 as isize),
+        );
+        if let (Ok(x), Ok(y)) = at
+            && x < WIDTH
+            && y < HEIGHT
+        {
+            self.pixels[y * WIDTH + x] = Some(rgb);
+        }
+    }
+
+    /// The present itself in a pose, without its glow and its sparkles.
+    fn of(design: usize, pose: Pose) -> Paper {
+        let mut paper = Paper {
+            pixels: vec![None; WIDTH * HEIGHT],
+        };
+        let rows = &art::PRESENTS[design];
+        let (lid, under) = art::LIDS[design];
+        let up = isize::from(pose.hop);
+        let (over, lifted) = (isize::from(pose.lid.0), isize::from(pose.lid.1));
+        let pressed = isize::from(pose.squash);
+        let lit = |x: usize, y: usize, rgb: [u8; 3]| {
+            let from = isize::from(pose.glint) * GLINT_STEP - 4;
+            let first = drawn_from(design);
+            let at = (x - first) as isize + (y as isize - lid as isize) - from;
+            match at {
+                _ if pose.glint == 0 || y < lid || Some(rgb) == colour('k') => rgb,
+                0..3 => [0xff; 3],
+                -1 | 3 => rgb.map(|part| part + (0xff - part) / 2),
+                _ => rgb,
+            }
+        };
+        let mut row = |y: usize, over: isize, up: isize| {
+            for (x, key) in rows[y].chars().enumerate() {
+                if let Some(rgb) = colour(key) {
+                    let x_to = x as isize + leaning(pose.lean, y) + over;
+                    paper.put(x_to, y as isize - up, lit(x, y, rgb));
+                }
+            }
+        };
+        // The box first, then the lid over it, and the bow over that.
+        for y in under..rows.len() {
+            row(y, 0, up);
+        }
+        for y in lid..under {
+            row(y, over, up + lifted - pressed);
+        }
+        let bow = isize::from(pose.bow);
+        for y in (0..lid).rev() {
+            row(y, over, up + lifted - pressed + bow);
+            // (Stretched, it is still tied: its lowest row is there as
+            // often as it takes.)
+            if y + 1 == lid {
+                for less in 0..bow {
+                    row(y, over, up + lifted - pressed + less);
+                }
+            }
+        }
+        // Light out of the gap under a lid that is up.
+        let solid = |x: &usize| rows[under].as_bytes()[*x] != b'.';
+        let across: Vec<usize> = (0..art::BOX_WIDTH).filter(solid).collect();
+        for gap in 0..lifted {
+            let y = under as isize - 1 - gap - up;
+            for (nth, x) in across.iter().enumerate() {
+                let end = nth == 0 || nth + 1 == across.len();
+                let edge = colour('k').filter(|_| end);
+                let x = *x as isize + leaning(pose.lean, under);
+                paper.put(x, y, edge.unwrap_or(LIGHT));
+            }
+        }
+        paper
+    }
+}
+
+/// The first column of its room a present is drawn in.
+fn drawn_from(design: usize) -> usize {
+    super::drawn_in(design).0 - art::INSET.0
 }
 
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels (premultiplied,
-/// as every picture here is drawn), in a pose: leaning, with its glow
-/// about it and its sparkle out, as that says.
+/// as every picture here is drawn), in a pose: leaning, hopping, with its
+/// glow about it and its sparkles out, as that says.
 pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
     let design = design % super::DESIGNS;
+    let paper = Paper::of(design, pose);
     let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
-    let mut solid = [false; WIDTH * HEIGHT];
-    for (y, row) in art::PRESENTS[design].iter().enumerate() {
-        for (x, c) in row.chars().enumerate() {
-            let Some([r, g, b]) = colour(c) else {
-                continue;
-            };
-            let x = (x + art::INSET.0) as isize + leaning(pose.lean, y);
-            let y = y + art::INSET.1;
-            let Ok(x) = usize::try_from(x) else {
-                continue;
-            };
-            if x < WIDTH {
-                rgba[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[r, g, b, 0xff]);
-                solid[y * WIDTH + x] = true;
-            }
+    for (at, rgb) in paper.pixels.iter().enumerate() {
+        if let Some([r, g, b]) = rgb {
+            rgba[at * 4..][..4].copy_from_slice(&[*r, *g, *b, 0xff]);
         }
     }
     let strength = GLOWS[usize::from(pose.glow).min(GLOWS.len() - 1)];
     if strength > 0.0 {
         let light = ribbon(design);
-        let lit: Vec<(usize, usize)> = (0..WIDTH * HEIGHT)
-            .filter(|at| solid[*at])
-            .map(|at| (at % WIDTH, at / WIDTH))
-            .collect();
-        // (Not above its box: what is there is not kept clear for it.)
-        for y in art::INSET.1..HEIGHT {
-            for x in 0..WIDTH {
-                if solid[y * WIDTH + x] {
-                    continue;
-                }
-                let near = lit
-                    .iter()
-                    .map(|(lx, ly)| {
-                        let (dx, dy) = (*lx as f32 - x as f32, *ly as f32 - y as f32);
-                        dx * dx + dy * dy
-                    })
-                    .fold(f32::MAX, f32::min)
-                    .sqrt();
-                let fall = (1.0 - (near - 1.0) / REACH).clamp(0.0, 1.0);
-                let alpha = strength * fall * fall;
-                if alpha > 0.004 {
-                    put(&mut rgba, x, y, light, alpha);
-                    // (Mostly added to what is behind, as light is, and
-                    // little laid over it: on the snow it is only a
-                    // little brighter, not stained.)
-                    let cover = &mut rgba[(y * WIDTH + x) * 4 + 3];
-                    *cover = (f32::from(*cover) * COVERS).round() as u8;
+        for (at, near) in distances(&paper).into_iter().enumerate() {
+            let (x, y) = (at % WIDTH, at / WIDTH);
+            if near == 0 {
+                continue;
+            }
+            let fall = (1.0 - ((near as f32).sqrt() - 1.0) / REACH).clamp(0.0, 1.0);
+            let alpha = strength * fall * fall;
+            if alpha > 0.004 {
+                put(&mut rgba, x, y, light, alpha);
+                // (Mostly added to what is behind, as light is, and little
+                // laid over it: on the snow it is only a little brighter,
+                // not stained.)
+                let cover = &mut rgba[at * 4 + 3];
+                *cover = (f32::from(*cover) * COVERS).round() as u8;
+            }
+        }
+    }
+    let [right, left] = sparkles_at(design);
+    sparkle(&mut rgba, design, right, pose.sparkle);
+    sparkle(&mut rgba, design, left, pose.sparkle.saturating_sub(1));
+    rgba
+}
+
+/// How far each pixel of a picture is from the nearest the present is drawn
+/// in, squared: none for one it is drawn in, and a great deal for one its
+/// glow does not reach. (Only the present's outermost pixels are measured
+/// from: the nearest to one outside it is always one of those. This is done
+/// at every beat of a move.)
+fn distances(paper: &Paper) -> Vec<usize> {
+    let reach = REACH as usize;
+    let solid = |x: usize, y: usize| paper.pixels[y * WIDTH + x].is_some();
+    let mut near = vec![usize::MAX; WIDTH * HEIGHT];
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            if !solid(x, y) {
+                continue;
+            }
+            near[y * WIDTH + x] = 0;
+            let within = (1..WIDTH - 1).contains(&x) && (1..HEIGHT - 1).contains(&y);
+            if within && solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1) {
+                continue;
+            }
+            for ny in y.saturating_sub(reach)..(y + reach + 1).min(HEIGHT) {
+                for nx in x.saturating_sub(reach)..(x + reach + 1).min(WIDTH) {
+                    let away = nx.abs_diff(x).pow(2) + ny.abs_diff(y).pow(2);
+                    let at = &mut near[ny * WIDTH + nx];
+                    *at = away.min(*at);
                 }
             }
         }
     }
-    if pose.sparkle > 0 {
-        sparkle(&mut rgba, design, pose.sparkle);
-    }
-    rgba
+    near
 }
 
 /// Put a colour at a pixel, so strongly (premultiplied).
@@ -353,41 +671,49 @@ fn put(rgba: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3], alpha: f32) {
     ]);
 }
 
-/// Where the sparkle's middle is in a present's picture: beside its bow,
-/// to the right, clear of it however it leans, and no higher than its box
-/// (as high as it keeps clear of all else).
-pub fn sparkle_at(design: usize) -> (usize, usize) {
-    let rows = &art::PRESENTS[design % super::DESIGNS];
-    let solid = |y: usize| rows[y].bytes().rposition(|c| c != b'.');
-    // (Its arms reach the box's first three rows, where the bow is.)
-    let right = (0..3).filter_map(solid).max().unwrap_or(art::BOX_WIDTH / 2);
-    ((art::INSET.0 + right + 4).min(WIDTH - 3), art::INSET.1 + 1)
+/// Where the middles of its two sparkles are in a present's picture: either
+/// side of its bow, clear of it and of its lid however they move, the one on
+/// the right (the first, and the larger) a little higher.
+pub fn sparkles_at(design: usize) -> [(usize, usize); 2] {
+    let rows = &art::PRESENTS[design % super::DESIGNS][..art::LIDS[design % super::DESIGNS].0];
+    let solid = |c: u8| c != b'.';
+    let first = rows.iter().filter_map(|row| row.bytes().position(solid));
+    let last = rows.iter().filter_map(|row| row.bytes().rposition(solid));
+    let top = rows.iter().position(|row| row.bytes().any(solid));
+    let (left, right) = (first.min().unwrap_or(0), last.max().unwrap_or(0));
+    let y = art::INSET.1 + top.unwrap_or(0);
+    [
+        ((art::INSET.0 + right + 6).min(WIDTH - 4), y - 2),
+        ((art::INSET.0 + left).saturating_sub(6).max(3), y - 1),
+    ]
 }
 
-/// The sparkle by the bow, in one of its three pictures: a speck, a small
-/// cross, and a larger one with a bright middle.
-fn sparkle(rgba: &mut [u8], design: usize, which: u8) {
-    let (x, y) = sparkle_at(design);
+/// A sparkle in one of its pictures: none, a speck, a small cross, and a
+/// larger one with a bright middle.
+fn sparkle(rgba: &mut [u8], design: usize, (x, y): (usize, usize), which: u8) {
     let light = ribbon(design).map(|part| part.saturating_add((255 - part) / 2));
     let white = [0xff; 3];
-    match which {
-        1 => put(rgba, x, y, light, 0.8),
-        2 => {
-            put(rgba, x, y, white, 1.0);
-            for (ax, ay) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                put(rgba, ax, ay, light, 0.55);
-            }
+    let mut arms = |reach: usize, alpha: f32| {
+        for (ax, ay) in [
+            (x - reach, y),
+            (x + reach, y),
+            (x, y - reach),
+            (x, y + reach),
+        ] {
+            put(rgba, ax, ay, light, alpha);
         }
+    };
+    match which {
+        0 => return,
+        1 => return put(rgba, x, y, light, 0.8),
+        2 => arms(1, 0.8),
         _ => {
-            put(rgba, x, y, white, 1.0);
-            for (ax, ay) in [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)] {
-                put(rgba, ax, ay, light, 0.9);
-            }
-            for (ax, ay) in [(x - 2, y), (x + 2, y)] {
-                put(rgba, ax, ay, light, 0.4);
-            }
+            arms(1, 1.0);
+            arms(2, 0.8);
+            arms(3, 0.4);
         }
     }
+    put(rgba, x, y, white, 1.0);
 }
 
 #[cfg(test)]

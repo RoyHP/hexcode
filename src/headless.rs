@@ -841,9 +841,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // present:gift:GIFT[:BURST] has the next one opened hold that
             // gift and open with that burst, present:send clicks away the
             // gift that is out, present:age:SECONDS has them lain there
-            // that much longer, present:wiggle has each at rest wiggle now
-            // (present:wiggle:FRACTION keeps it that far through one),
-            // and present:off takes them away.
+            // that much longer, present:wiggle has each at rest make a move
+            // now (`:MOVE` after it which: rock, lid, bounce or glint; and
+            // `:FRACTION` after that keeps it that far through it), and
+            // present:off takes them away.
             // No present ever comes in a test that did not ask for one,
             // or for the flights the clock gives (santa:clock). Where a
             // present can be is only looked for while there is one to

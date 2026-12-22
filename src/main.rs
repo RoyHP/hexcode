@@ -177,8 +177,9 @@ Testing (no window):
                        present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
                        beside those there are, up to five) |
                        present:open[:MS] | present:age:SECS | present:off |
-                       present:wiggle[:FRACTION] (each at rest wiggles
-                       now, or is kept that far through a wiggle) |
+                       present:wiggle[:MOVE[:FRACTION]] (each at rest
+                       makes a move now: rock, lid, bounce or glint; or is
+                       kept that far through it) |
                        present:gift:GIFT[:BURST] (what the next one opened
                        holds: 1 to 43 or a name, teddy-bear; BURST
                        confetti, sparkles, stars, ring, streamers, hearts

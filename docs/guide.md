@@ -1755,8 +1755,16 @@ is none at all). Ordinary snow builds none. Where the snowball has rolled throug
 few minutes. Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
-two it lets something go, which comes to rest on top of a session's window or at the bottom of the app's (there it
-may lie on the "prompts" tag). It glows faintly, and every so often gives a little wiggle so that it is noticed (not while you type in that session).
+two it lets something go, which grows as it falls and comes to rest on top of a session's window or at the bottom of
+the app's. Lying there it is 40 points high, as tall as the pet, and it may cover part of a session's title, a tag, a
+button, the title bar or the edge of a window: a click on it is its own, the pointer is a hand over it, and once it
+has been opened what was under it is there again. It lands where it covers least, though, and never on another
+one, on the line being typed at in a session, on a question Claude is asking, on something open over a session's window (the
+find bar, what a dictation has heard, the notice that holds typing back) or on the window's red, yellow and green
+buttons; an open panel, such as the settings, is in front of it. So that it is noticed it glows
+faintly, and every three to five seconds it makes a small move, less than a second long: it rocks and gives a hop, its lid lifts with a
+sparkle, it bounces with its bow bobbing, or a glint runs across it. One on the window of the session you are typing in waits
+with that until you have paused for a moment (about half a second).
 Click it to open it; left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it

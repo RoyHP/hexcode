@@ -41,14 +41,15 @@ pub(super) struct Opened {
     of: u64,
     plan: opening::Plan,
     /// Where the present's picture stood when it was clicked, and how
-    /// large its pixels were, in physical pixels.
+    /// large its pixels were, in physical pixels. (The gift's are half as
+    /// large again: see `gift_pixel`.)
     corner: (f32, f32),
     pixel: u32,
     room: opening::Room,
-    /// The session whose window it lay on, if it lay on one; the middle
-    /// of the present's foot, and how large the window was, in physical
-    /// pixels.
-    session: Option<SessionId>,
+    /// The session whose window it lay on, if it lay on one, and how far
+    /// down the top edge of that was; the middle of the present's foot, and
+    /// how large the window was, in physical pixels.
+    on: Option<(SessionId, f32)>,
     foot: (f32, f32),
     viewport: (u32, u32),
     opened: Instant,
@@ -110,13 +111,25 @@ impl Opened {
     /// Where the canvas's top-left corner is.
     fn origin(&self) -> Vec2 {
         let (x, y) = opening::PRESENT_AT;
-        Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.pixel as f32
+        Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.unit()
     }
 
-    /// How large the tag's pixels are: two thirds of the present's.
-    fn tag_pixel(&self) -> u32 {
-        ((self.pixel as f32 * 2.0 / 3.0).round() as u32).max(1)
+    /// How large the canvas's units are, in physical pixels.
+    fn unit(&self) -> f32 {
+        self.pixel as f32 / opening::PRESENTS as f32
     }
+
+    /// How large the gift's pixels are, in the same. (The tag's are as
+    /// large as the present's.)
+    fn gift_pixel(&self) -> f32 {
+        gift_pixel(self.pixel)
+    }
+}
+
+/// How large a gift's pixels are that comes out of a present whose own are
+/// so large, in physical pixels.
+fn gift_pixel(presents: u32) -> f32 {
+    (presents as usize * opening::GIFTS_OWN) as f32 / opening::PRESENTS as f32
 }
 
 impl Workspace {
@@ -140,32 +153,22 @@ impl Workspace {
         state.lately.drain(..excess);
         let plan = opening::Plan::new(seed, look.design, chosen, burst);
         let pixel = look.pixel;
-        let size = pixel as f32;
+        let size = gift_pixel(pixel);
         // The middle of its foot, and how far that is from the window's
-        // edges (the title bar's lower edge above), in its pixels.
-        let foot = (
-            look.x + santa::present::WIDTH as f32 * size / 2.0,
-            look.y + santa::present::HEIGHT as f32 * size,
-        );
+        // edges (the title bar's lower edge above), in the gift's pixels.
+        let foot = (look.x + look.size().0 / 2.0, look.y + look.size().1);
         let room = opening::Room {
             up: ((foot.1 - self.top_inset) / size).floor() as i32,
             left: (foot.0 / size).floor() as i32,
             right: ((self.viewport.0 as f32 - foot.0) / size).floor() as i32,
         };
-        let session = self
-            .gift
-            .ground
-            .ledges
-            .iter()
-            .find_map(|ledge| match ledge.home {
-                santa::present::Home::Window(session)
-                    if (ledge.y - foot.1).abs() < 1.0
-                        && (ledge.from..=ledge.to).contains(&foot.0) =>
-                {
-                    Some(session)
-                }
-                _ => None,
-            });
+        let ledges = &self.gift.ground.ledges;
+        let on = ledges.iter().find_map(|ledge| match ledge.home {
+            santa::present::Home::Window(session) if ledge.home == look.home => {
+                Some((session, ledge.y))
+            }
+            _ => None,
+        });
         let (canvas, canvas_pixels) =
             self.scene
                 .create_pixels(&self.gpu, opening::WIDTH as u32, opening::HEIGHT as u32);
@@ -185,7 +188,7 @@ impl Workspace {
             corner: (look.x, look.y),
             pixel,
             room,
-            session,
+            on,
             foot,
             viewport: self.viewport,
             opened: now,
@@ -266,7 +269,7 @@ impl Workspace {
                 }
             }
             let origin = opened.origin();
-            let size = opened.pixel as f32;
+            let size = opened.gift_pixel();
             opened.shown = true;
             opened.tag_at = frame.tag.map(|(x, y)| origin + Vec2::new(x, y) * size);
             opened.gift_at = frame.gift.map(|(x0, y0, x1, y1)| santa::present::Block {
@@ -399,14 +402,14 @@ impl Workspace {
 
     /// Whether what a present was opened on is still as it was: the
     /// app's window the same size, and the session's window it lay on (if
-    /// it lay on one) still there and up, with its top edge under the
-    /// present's foot. Otherwise the gift would be left in the air, over
-    /// something else.
+    /// it lay on one) still there and up, with its top edge where it was
+    /// under the present. Otherwise the gift would be left in the air,
+    /// over something else.
     fn still_under(&self, opened: &Opened) -> bool {
         if self.viewport != opened.viewport {
             return false;
         }
-        let Some(session) = opened.session else {
+        let Some((session, edge)) = opened.on else {
             return true;
         };
         let Some(slot) = self.slot(session) else {
@@ -417,7 +420,7 @@ impl Workspace {
         };
         let window = self.tile_params(slot, pose, true);
         let [corner, opposite, ..] = Scene::corners(self.viewport, &window);
-        (corner.y.min(opposite.y) - opened.foot.1).abs() < 1.0
+        (corner.y.min(opposite.y) - edge).abs() < 1.0
             && (corner.x.min(opposite.x)..=corner.x.max(opposite.x)).contains(&opened.foot.0)
     }
 
@@ -431,8 +434,7 @@ impl Workspace {
             .collect();
         let mut tiles = Vec::new();
         for opened in &shown {
-            let size = opened.pixel as f32;
-            let canvas = Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * size;
+            let canvas = Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * opened.unit();
             let center = opened.origin() + canvas / 2.0;
             tiles.push((
                 &opened.canvas,
@@ -445,7 +447,7 @@ impl Workspace {
                 continue;
             };
             let (wide, high, plate) = opened.tag_size;
-            let pixel = opened.tag_pixel() as f32;
+            let pixel = opened.pixel as f32;
             let tag = Vec2::new(wide as f32, high as f32) * pixel;
             // The plate in the middle, on whole pixels, and all of it
             // within the window's width.

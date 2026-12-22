@@ -1743,7 +1743,9 @@ impl Workspace {
     ) -> Option<santa::present::Look> {
         let look = look?;
         let bounds = look.bounds();
+        // (And no higher than leaves all of it in sight.)
         let lift = self.lift_on_the_drift(bounds.from, bounds.to).round();
+        let lift = lift.min(bounds.from.1.max(0.0).floor());
         Some(santa::present::Look {
             y: look.y - lift,
             ..look

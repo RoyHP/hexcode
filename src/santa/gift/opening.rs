@@ -4,11 +4,16 @@
 //! chooses of the rest) and the time since the click, and, once the gift
 //! has been clicked away, the time since that: nothing else is kept.
 //!
-//! It is drawn as one picture, the canvas, at the present's own size of
-//! pixel, with the present standing where it stood; and the gift's name
-//! on a small tag of its own under the gift. In turn:
+//! It is drawn as one picture, the canvas, with the present standing where
+//! it stood and as large as it was; and the gift's name on a small tag of
+//! its own under the gift. The gift, and all that bursts out with it, is
+//! drawn larger than the box it was in: three points to a pixel, where the
+//! present has two. So the canvas is made of units that go into both, a
+//! point each (`WIDTH`), and what is said below of places and sizes is in
+//! the gift's pixels where it does not say otherwise. In turn:
 //!
-//! - It shakes, or hops, or both (0 to 0.7 s).
+//! - It rocks, or hops, or its lid rattles, as it did now and then as it
+//!   lay there but more, with its glow swelling (0 to 0.7 s).
 //! - Its bow comes undone, the two loops flying off either way, and the
 //!   lid pops off and tumbles away; light streams up out of the box (0.7 s).
 //! - A burst: confetti, sparkles, stars, a ring of light, streamers,
@@ -35,17 +40,27 @@ use std::time::Duration;
 
 use super::{GIFTS, Gift, OUTLINE, art};
 use crate::santa::chance;
-use crate::santa::present::{self, Shown};
+use crate::santa::present::{self, Pose as Lying, Shown};
 
-/// How large the canvas is, in the present's pixels.
-pub const WIDTH: usize = 72;
-pub const HEIGHT: usize = 64;
-/// Where the present's own picture stands in it: its top-left corner.
-pub const PRESENT_AT: (i32, i32) = (26, 40);
+/// How many units of the canvas a pixel of the present is across, and one
+/// of the gift.
+pub const PRESENTS: usize = 2;
+pub const GIFTS_OWN: usize = 3;
+/// How large the canvas is, in the gift's pixels, and in its units.
+const WIDE: usize = 72;
+const HIGH: usize = 64;
+pub const WIDTH: usize = WIDE * GIFTS_OWN;
+pub const HEIGHT: usize = HIGH * GIFTS_OWN;
 /// The row the present stands on (its picture's last is the one above),
 /// and the column down its middle.
-const FOOT: i32 = PRESENT_AT.1 + present::HEIGHT as i32;
-const MIDDLE: i32 = PRESENT_AT.0 + present::WIDTH as i32 / 2;
+const FOOT: i32 = 50;
+const MIDDLE: i32 = WIDE as i32 / 2;
+/// Where the present's own picture stands in it: its top-left corner, in
+/// units.
+pub const PRESENT_AT: (i32, i32) = (
+    MIDDLE * GIFTS_OWN as i32 - (present::WIDTH * PRESENTS) as i32 / 2,
+    FOOT * GIFTS_OWN as i32 - (present::HEIGHT * PRESENTS) as i32,
+);
 
 /// When each part begins, in milliseconds after the click.
 const POP: u64 = 700;
@@ -247,9 +262,9 @@ impl Plan {
     }
 }
 
-/// How much room there is about the present in the window, in its pixels
-/// from the middle of its foot: up to the window's top, and to either
-/// side. The gift is kept within it.
+/// How much room there is about the present in the window, in the gift's
+/// pixels from the middle of its foot: up to the window's top, and to
+/// either side. The gift is kept within it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Room {
     pub up: i32,
@@ -374,9 +389,9 @@ pub fn wants(since: Duration, sent: Option<Duration>) -> Wants {
 
 /// One picture of an opening: the canvas, `WIDTH` by `HEIGHT` RGBA; where
 /// the tag with the gift's name goes, if it is shown (the middle of its
-/// top edge, in the canvas's pixels); and where the gift is, if a click on
-/// it now sends it away (its first column and row, and those after its
-/// last).
+/// top edge, in the gift's pixels from the canvas's corner); and where the
+/// gift is, if a click on it now sends it away (its first column and row,
+/// and those after its last, in the same).
 pub struct Frame {
     pub rgba: Vec<u8>,
     pub tag: Option<(f32, f32)>,
@@ -385,20 +400,43 @@ pub struct Frame {
 
 struct Canvas {
     rgba: Vec<u8>,
+    /// The row, in units, from which down nothing is put: for the gift,
+    /// while it is still in the box.
+    clip: i32,
 }
 
 impl Canvas {
     fn new() -> Canvas {
         Canvas {
             rgba: vec![0; WIDTH * HEIGHT * 4],
+            clip: HEIGHT as i32,
         }
     }
 
-    fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3]) {
-        if (0..WIDTH as i32).contains(&x) && (0..HEIGHT as i32).contains(&y) {
-            let at = (y as usize * WIDTH + x as usize) * 4;
-            self.rgba[at..at + 4].copy_from_slice(&[r, g, b, 0xff]);
+    /// Fill a square of units, `side` across.
+    fn fill(&mut self, (x, y): (i32, i32), side: usize, rgba: [u8; 4]) {
+        let side = side as i32;
+        let (from, to) = (x.max(0), (x + side).min(WIDTH as i32));
+        for row in y.max(0)..(y + side).min(self.clip) {
+            for column in from..to {
+                let at = (row as usize * WIDTH + column as usize) * 4;
+                self.rgba[at..at + 4].copy_from_slice(&rgba);
+            }
         }
+    }
+
+    /// Put a pixel of the gift's size.
+    fn put(&mut self, x: i32, y: i32, [r, g, b]: [u8; 3]) {
+        let side = GIFTS_OWN as i32;
+        self.fill((x * side, y * side), GIFTS_OWN, [r, g, b, 0xff]);
+    }
+
+    /// Put a pixel of the present's, by its place in the present's picture
+    /// as that stood.
+    fn put_presents(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
+        let side = PRESENTS as i32;
+        let at = (PRESENT_AT.0 + x * side, PRESENT_AT.1 + y * side);
+        self.fill(at, PRESENTS, rgba);
     }
 }
 
@@ -415,11 +453,11 @@ const CONFETTI: [[u8; 3]; 7] = [
     [0x45, 0xd0, 0xc8],
 ];
 
-/// A present's picture, cut up: where its box's top edge is (the row of
-/// its picture), and the colour of its ribbon.
+/// A present's picture, cut up: the rows its lid is in (the first, and the
+/// first of the box under it), and the colour of its ribbon.
 struct Wrapped {
     pixels: Vec<Option<[u8; 3]>>,
-    top: usize,
+    lid: (usize, usize),
     ribbon: [u8; 3],
 }
 
@@ -432,13 +470,9 @@ impl Wrapped {
             .iter()
             .map(|px| (px[3] != 0).then_some([px[0], px[1], px[2]]))
             .collect();
-        let (wide, high) = (present::WIDTH, present::HEIGHT);
-        let top = (0..high)
-            .find(|y| (0..wide).any(|x| pixels[y * wide + x] == Some(OUTLINE)))
-            .unwrap_or(2);
         Wrapped {
             pixels,
-            top,
+            lid: present::lid(design),
             ribbon: present::ribbon(design),
         }
     }
@@ -447,9 +481,10 @@ impl Wrapped {
         self.pixels[y * present::WIDTH + x]
     }
 
-    /// Draw the rows from `from` to `to` of it with its corner at a place,
-    /// those of `flip` upside down within them, and `mirror` turned
-    /// over; every pixel but those `gone` takes away.
+    /// Draw the rows from `from` to `to` of it with their corner at a place
+    /// (in the present's pixels, from where its picture stood), upside down
+    /// with `flip`, and turned over with `mirror`; every pixel but those
+    /// `gone` takes away.
     #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
@@ -474,7 +509,8 @@ impl Wrapped {
                 } as i32;
                 let at = (corner.0 + column, corner.1 + row);
                 if !gone(at.0, at.1) {
-                    canvas.put(at.0, at.1, rgb);
+                    let [r, g, b] = rgb;
+                    canvas.put_presents(at.0, at.1, [r, g, b, 0xff]);
                 }
             }
         }
@@ -503,24 +539,46 @@ fn bobbed(within: u64) -> i32 {
     [0, 1, 2, 1][(within / (ROUND / 4)) as usize % 4]
 }
 
-/// Where the present's whole picture is pushed as it shakes, in pixels.
-fn shaken(shake: Shake, t: u64) -> (i32, i32) {
-    let wobble = |t: u64, over: f64| {
-        let k = ((t as f64 / over).sqrt() * 12.0) as usize;
-        [0, 1, 0, -1][k % 4]
-    };
-    let hop = |t: u64, (from, to): (u64, u64), high: f64| {
+/// How the present is as it shakes: as it lies there at first, and then
+/// making more of its moves, with its glow swelling all the while.
+fn shaken(shake: Shake, t: u64) -> Lying {
+    let hop = |(from, to): (u64, u64), high: f64| {
         in_span(t, (from, to)).map_or(0, |at| {
             let p = at as f64 / (to - from) as f64;
-            -(high * 4.0 * p * (1.0 - p)).round() as i32
+            (high * 4.0 * p * (1.0 - p)).round() as u8
         })
     };
+    // (Slower and slower, over so long.)
+    let swings = |over: f64, times: f64| ((t as f64 / over).sqrt() * times) as usize;
+    let lands = |at: u64| u8::from(in_span(t, (at, at + 50)).is_some());
+    let glow = 1 + (t * 5 / POP).min(4) as u8;
+    let lying = Lying {
+        glow,
+        ..Lying::STILL
+    };
     match shake {
-        Shake::Wobble if t < 640 => (wobble(t, 640.0), 0),
-        Shake::Hops => (0, hop(t, (0, 280), 2.0) + hop(t, (330, 660), 3.0)),
-        Shake::Rattle if t < 380 => (wobble(t, 380.0), 0),
-        Shake::Rattle => (0, hop(t, (400, 680), 3.0)),
-        _ => (0, 0),
+        Shake::Wobble if t < 640 => Lying {
+            lean: [0, 1, 2, 1, 0, -1, -2, -1][swings(640.0, 24.0) % 8],
+            ..lying
+        },
+        Shake::Hops => Lying {
+            hop: hop((0, 280), 4.0) + hop((330, 660), 6.0),
+            squash: lands(280) + lands(660),
+            ..lying
+        },
+        Shake::Rattle if t < 380 => {
+            let over = [0, 1, 0, -1][swings(380.0, 14.0) % 4];
+            Lying {
+                lid: (over, u8::from(t >= 120)),
+                ..lying
+            }
+        }
+        Shake::Rattle => Lying {
+            hop: hop((400, 680), 5.0),
+            lid: (0, u8::from((420..660).contains(&t))),
+            ..lying
+        },
+        _ => lying,
     }
 }
 
@@ -804,8 +862,8 @@ struct Pose {
     /// How wide it is drawn, from 1 (as it is) through 0 to -1 (turned
     /// round, its back as its front turned over).
     turn: f64,
-    /// The rows from this one down are not drawn: it is still in the box.
-    clip: Option<i32>,
+    /// Whether it is still in the box, of which it is seen from the rim up.
+    inside: bool,
     /// How much of it is gone.
     gone: f64,
     /// Where a glint is crossing it, if one is.
@@ -820,9 +878,6 @@ fn draw_gift(canvas: &mut Canvas, gift: &Gift, pose: &Pose, seed: u64) {
     let top = pose.bottom - high;
     for row in 0..high {
         let y = top + row;
-        if pose.clip.is_some_and(|clip| y >= clip) {
-            break;
-        }
         let line = gift.rows[row as usize].as_bytes();
         for column in 0..drawn {
             let mut from = ((f64::from(column) + 0.5) * f64::from(wide) / f64::from(drawn)) as i32;
@@ -883,7 +938,7 @@ fn gift_pose(plan: &Plan, room: Room, rim: i32, t: u64, going: u64) -> Option<Po
         x,
         bottom: home,
         turn: 1.0,
-        clip: (t < BOX_GOES.0).then_some(rim),
+        inside: t < BOX_GOES.0,
         gone: 0.0,
         glint: None,
     };
@@ -967,30 +1022,28 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
     let mut canvas = Canvas::new();
     let wrapped = Wrapped::of(plan.design);
     let (wide, high) = (present::WIDTH, present::HEIGHT);
-    let top = wrapped.top;
-    let rim = PRESENT_AT.1 + top as i32 + 1;
-    let corner = PRESENT_AT;
-    let none = |_: i32, _: i32| false;
+    let (top, under) = wrapped.lid;
+    // The box's rim, in units, and the gift's pixel it is in.
+    let opens = PRESENT_AT.1 + (under * PRESENTS) as i32 - PRESENTS as i32;
+    let rim = opens / GIFTS_OWN as i32;
     let gift = plan.gift();
     let pose = gift_pose(plan, room, rim, t, going);
 
     // The gift is behind the box while it comes out of it, and in front
     // of all the rest once it is out.
     let out = t >= BOX_GOES.0;
-    if let Some(pose) = pose.as_ref().filter(|_| !out) {
+    if let Some(pose) = pose.as_ref().filter(|pose| pose.inside) {
+        canvas.clip = opens + PRESENTS as i32;
         draw_gift(&mut canvas, gift, pose, plan.seed);
+        canvas.clip = HEIGHT as i32;
     }
     if t < POP {
-        let (dx, dy) = shaken(plan.shake, t);
-        wrapped.draw(
-            &mut canvas,
-            (0, high),
-            (0, wide),
-            (corner.0 + dx, corner.1 + dy),
-            false,
-            false,
-            none,
-        );
+        let lying = present::posed(plan.design, shaken(plan.shake, t));
+        for (at, px) in lying.as_chunks::<4>().0.iter().enumerate() {
+            if *px != [0; 4] {
+                canvas.put_presents((at % wide) as i32, (at / wide) as i32, *px);
+            }
+        }
     } else if t < BOX_GOES.1 {
         // The box, open: its rim dark inside, falling away in specks at
         // the end.
@@ -999,87 +1052,84 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
         let gone = |x: i32, y: i32| specked(plan.seed ^ 0x3, x, y, part);
         wrapped.draw(
             &mut canvas,
-            (top + 2, high),
+            (under, high),
             (0, wide),
-            (corner.0, corner.1 + top as i32 + 2),
+            (0, under as i32),
             false,
             false,
             gone,
         );
         let solid: Vec<usize> = (0..wide)
-            .filter(|x| wrapped.at(*x, top + 1).is_some())
+            .filter(|x| wrapped.at(*x, under).is_some())
             .collect();
-        if let (Some(first), Some(last)) = (solid.first(), solid.last()) {
-            for x in *first..=*last {
-                let rgb = match wrapped.at(x, top + 1) {
-                    Some(rgb) if x == *first || x == *last => rgb,
-                    Some(rgb) => rgb.map(|c| c / 3),
-                    None => continue,
-                };
-                let at = (corner.0 + x as i32, rim);
-                if !gone(at.0, at.1) {
-                    canvas.put(at.0, at.1, rgb);
-                }
+        for (nth, x) in solid.iter().enumerate() {
+            let end = nth == 0 || nth + 1 == solid.len();
+            let [r, g, b] = match wrapped.at(*x, under) {
+                Some(rgb) if !end => rgb.map(|c| c / 3),
+                _ => OUTLINE,
+            };
+            let at = (*x as i32, under as i32 - 1);
+            if !gone(at.0, at.1) {
+                canvas.put_presents(at.0, at.1, [r, g, b, 0xff]);
             }
         }
     }
     // Light streams up out of the open box.
     if let Some(at) = in_span(t, (POP, POP + 450)) {
         let p = at as f64 / 450.0;
-        let long = (14.0 * (std::f64::consts::PI * p).sin()).round() as i32;
-        for (dx, rgb) in [(-3, GOLD), (0, WHITE), (3, GOLD)] {
-            let long = if dx == 0 { long } else { long * 2 / 3 };
-            for up in 1..=long {
+        let long = (16.0 * (std::f64::consts::PI * p).sin()).round() as i32;
+        for (dx, rgb) in [(-5, GOLD), (-2, GOLD), (0, WHITE), (2, GOLD), (5, GOLD)] {
+            let long = long * (6 - i32::abs(dx)) / 6;
+            for up in 1..=long.max(i32::from(long > 0)) {
                 if (up + dx) % 3 != 0 || dx == 0 {
                     canvas.put(MIDDLE + dx, rim - up, rgb);
                 }
             }
         }
     }
-    // The lid, and the two loops of the bow, flying off.
+    // The lid, and the two loops of the bow, flying off. (In the present's
+    // own pixels, which are smaller than the gift's.)
     if let Some(at) = in_span(t, (POP, POP + 1000)) {
         let secs = at as f64 / 1000.0;
         let side = if plan.lid_right { 1.0 } else { -1.0 };
-        let (x, y) = dragged((side * 22.0, -60.0), 0.3, 140.0, secs);
+        let (x, y) = dragged((side * 40.0, -95.0), 0.3, 210.0, secs);
         let flip = (at / 110) % 2 == 1;
         let fading = (secs - 0.7).max(0.0) / 0.3;
         let gone = |x: i32, y: i32| specked(plan.seed ^ 0x5, x, y, fading);
-        let lid = (
-            corner.0 + x.round() as i32,
-            corner.1 + top as i32 + y.round() as i32,
-        );
-        wrapped.draw(
-            &mut canvas,
-            (top, top + 2),
-            (0, wide),
-            lid,
-            flip,
-            false,
-            gone,
-        );
-        // (The lid has an edge under it of its own.)
-        let under = if flip { lid.1 - 1 } else { lid.1 + 2 };
-        for x in 0..wide {
-            if wrapped.at(x, top + 1).is_some() && !gone(lid.0 + x as i32, under) {
-                canvas.put(lid.0 + x as i32, under, OUTLINE);
+        let lid = (x.round() as i32, top as i32 + y.round() as i32);
+        wrapped.draw(&mut canvas, (top, under), (0, wide), lid, flip, false, gone);
+        // (One with no edge of its own along its foot, cut from the rest of
+        // a round present, is given one.)
+        let foot: Vec<usize> = (0..wide)
+            .filter(|x| wrapped.at(*x, under - 1).is_some())
+            .collect();
+        let edged = (foot.iter()).all(|x| wrapped.at(*x, under - 1) == Some(OUTLINE));
+        if !edged {
+            let row = if flip {
+                lid.1 - 1
+            } else {
+                lid.1 + (under - top) as i32
+            };
+            for x in foot {
+                let at = (lid.0 + x as i32, row);
+                if !gone(at.0, at.1) {
+                    let [r, g, b] = OUTLINE;
+                    canvas.put_presents(at.0, at.1, [r, g, b, 0xff]);
+                }
             }
         }
-        if top > 0 && secs < 0.6 {
+        if secs < 0.6 {
             let half = wide / 2;
             for (columns, way) in [((0, half), -1.0), ((half, wide), 1.0)] {
-                let (x, y) = dragged((way * 22.0 + side * 4.0, -30.0), 0.6, 120.0, secs);
+                let (x, y) = dragged((way * 36.0 + side * 6.0, -55.0), 0.6, 190.0, secs);
                 let mirror = (at / 150) % 2 == 1;
-                let loose = (way * 1.0) as i32;
                 let gone =
                     |x: i32, y: i32| specked(plan.seed ^ 0x6, x, y, (secs - 0.4).max(0.0) / 0.2);
                 wrapped.draw(
                     &mut canvas,
                     (0, top),
                     columns,
-                    (
-                        corner.0 + loose + x.round() as i32,
-                        corner.1 + y.round() as i32,
-                    ),
+                    (way as i32 + x.round() as i32, y.round() as i32),
                     false,
                     mirror,
                     gone,
@@ -1186,7 +1236,6 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
             pose.bottom,
         )
     });
-    let _ = (wide, high);
     Some(Frame {
         rgba: canvas.rgba,
         tag,
@@ -1393,6 +1442,68 @@ mod tests {
             .map(|seed| Plan::new(seed, 0, 0, None).burst.name())
             .collect();
         assert!(bursts.len() >= 6, "{bursts:?}");
+    }
+
+    #[test]
+    fn it_begins_as_the_present_lay_there_and_all_of_it_stays_that_size() {
+        let foot = PRESENT_AT.1 as usize + present::HEIGHT * PRESENTS;
+        assert_eq!(foot, FOOT as usize * GIFTS_OWN);
+        for design in 0..present::DESIGNS {
+            for seed in 0..12 {
+                let plan = Plan::new(seed, design, 7, None);
+                // At the click it is drawn just as it was at rest, glow and
+                // all, where its picture stood: each of its pixels two units
+                // of the canvas, and nothing else on it.
+                let first = frame(&plan, Room::default(), at(0), None).unwrap();
+                let lay = present::posed(design, Lying::STILL);
+                for (index, px) in first.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    let (x, y) = ((index % WIDTH) as i32, (index / WIDTH) as i32);
+                    let (x, y) = (x - PRESENT_AT.0, y - PRESENT_AT.1);
+                    let side = PRESENTS as i32;
+                    let (wide, high) = (present::WIDTH as i32, present::HEIGHT as i32);
+                    let inside = x >= 0 && y >= 0 && x < wide * side && y < high * side;
+                    let was = if inside {
+                        let from = (y / side * wide + x / side) as usize * 4;
+                        lay[from..from + 4].try_into().unwrap()
+                    } else {
+                        [0; 4]
+                    };
+                    assert_eq!(*px, was, "{design}: {x},{y}");
+                }
+                // As it shakes its foot is where it was or in the air over
+                // that, and it is no wider than it leans.
+                for ms in (0..700).step_by(25) {
+                    let pose = shaken(plan.shake, ms);
+                    assert!(pose.hop <= 6 && pose.lean.abs() <= 2, "{pose:?}");
+                    let shaken = frame(&plan, Room::default(), at(ms), None).unwrap();
+                    assert!(
+                        shaken.rgba[foot * WIDTH * 4..]
+                            .iter()
+                            .all(|part| *part == 0)
+                    );
+                }
+                // Its lid off, the box under it is as it was, to the pixel,
+                // but for a little of the burst in front of it.
+                let (mut solid, mut same) = (0, 0);
+                let (_, under) = present::lid(design);
+                let plain = present::picture(design, Shown::Whole);
+                let open = frame(&plan, Room::default(), at(1600), None).unwrap();
+                for y in under..present::HEIGHT {
+                    for x in 0..present::WIDTH {
+                        let was = &plain[(y * present::WIDTH + x) * 4..][..4];
+                        if was[3] == 0 {
+                            continue;
+                        }
+                        let row = PRESENT_AT.1 as usize + y * PRESENTS;
+                        let column = PRESENT_AT.0 as usize + x * PRESENTS;
+                        let is = &open.rgba[(row * WIDTH + column) * 4..][..4];
+                        solid += 1;
+                        same += usize::from(is == was);
+                    }
+                }
+                assert!(same * 10 >= solid * 9, "{design}: {same} of {solid}");
+            }
+        }
     }
 
     #[test]

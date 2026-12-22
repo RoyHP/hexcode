@@ -55,6 +55,7 @@ fn one_window() -> Around {
             ],
             lain_on: vec![],
             sessions: vec![1],
+            sinks: 0.0,
         },
         passing: vec![],
         covers: vec![],

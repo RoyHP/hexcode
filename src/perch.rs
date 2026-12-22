@@ -399,8 +399,8 @@ pub struct Cover {
 }
 
 /// The window as the visitors find it: the edges a bird can land on and
-/// all it and the elf keep clear of (as a present finds them, with the
-/// present itself among what is taken), the windows the elf can hide
+/// all it and the elf keep clear of (every tile there is, and the presents
+/// too, which may lie over those), the windows the elf can hide
 /// behind, and how large the app's window is. Empty while a panel is open
 /// over the windows: then there is nowhere for either. What only passes
 /// over the window, as the pet's word bubble does, is `passing`: a visitor
@@ -2699,6 +2699,7 @@ mod tests {
                 ],
                 lain_on: vec![],
                 sessions: vec![1],
+                sinks: 0.0,
             },
             passing: vec![],
             covers: vec![WINDOW, PREVIEW],
@@ -2742,6 +2743,7 @@ mod tests {
                 ],
                 lain_on: vec![],
                 sessions: vec![1],
+                sinks: 0.0,
             },
             passing: vec![],
             covers: vec![Cover {
@@ -3653,7 +3655,8 @@ mod tests {
         let sitting = state.kept.began + secs(state.flies_in + 1.0);
         tend(&mut perching, sitting, None, PIXEL);
         let seat = perching.sits(sitting, PIXEL)[0];
-        let pixel = crate::santa::pixel(around.viewport, 2.0).unwrap();
+        let sleigh = crate::santa::pixel(around.viewport, 2.0).unwrap();
+        let pixel = crate::santa::present::pixel(2.0);
         let meets = |a: &Block, b: &Block| {
             a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
         };
@@ -3664,7 +3667,8 @@ mod tests {
             let mut present = Present::default();
             let leaving = Leaving {
                 design: 1,
-                from: (from, 60.0),
+                from: (from, 160.0),
+                sleigh,
                 at: sitting,
             };
             if !present.let_go(leaving, 0.0, landing, pixel, None) {

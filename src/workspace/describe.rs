@@ -277,7 +277,7 @@ impl Workspace {
                     santa::present::wall(),
                     self.santa_grounded(),
                     &self.gift.ground,
-                    santa::pixel(self.viewport, self.scale),
+                    self.present_pixel(),
                     self.scale,
                 ),
                 self.gift.surveys.get()

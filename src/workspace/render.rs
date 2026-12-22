@@ -253,7 +253,10 @@ impl Workspace {
             sooner(now + USAGE_INTERVAL);
         }
 
-        if let Some(at) = self.let_it_snow(now) {
+        let fallen = self.snow.clock().fallen();
+        let flakes = self.let_it_snow(now);
+        self.gift.flakes = flakes.map(|_| self.snow.clock().fallen() != fallen);
+        if let Some(at) = flakes {
             sooner(at);
         }
         if let Some(at) = self.tend_pet(now) {
@@ -754,7 +757,7 @@ impl Workspace {
                 .map(|(tile, params)| (tile, TileParams { clip, ..params })),
         );
         // A present at rest lies in front of all there is in the window,
-        // where the tiles leave it room; one in the air or opening is
+        // whatever it covers there; one in the air or opening is
         // over an open panel too, just under the sleigh.
         let (ground, present) = self.present_seen(now, &tiles);
         let present: Vec<santa::present::Look> = (present.into_iter())
