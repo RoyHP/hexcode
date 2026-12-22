@@ -42,6 +42,8 @@ pub enum When {
     /// five minutes: said now and then, not every time. True at any hour
     /// of the day, and of the first flight seen.
     Eve,
+    /// The same on Christmas Day.
+    ChristmasDay,
     /// A reindeer crossing the bottom of the window has stopped to look up
     /// at it.
     Reindeer,
@@ -384,6 +386,14 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Eve, "Busy day for the sleigh, this."),
     (When::Eve, "Look at that nose glow."),
     (When::Eve, "He comes by every five minutes today."),
+    // ChristmasDay: the same, the day after.
+    (
+        When::ChristmasDay,
+        "Merry Christmas! There goes the sleigh.",
+    ),
+    (When::ChristmasDay, "Still at it. He never tires."),
+    (When::ChristmasDay, "Merry Christmas. Glad you’re here."),
+    (When::ChristmasDay, "A present every time today. I counted."),
     // Reindeer: one has stopped at the bottom of the window to look up.
     (When::Reindeer, "A reindeer! Hello, reindeer."),
     (When::Reindeer, "That nose is very red."),
@@ -751,6 +761,17 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Eve, "That red nose. I’d follow it anywhere."),
     (When::Eve, "Christmas Eve. I’m on sleigh watch."),
     (When::Eve, "*tail wags at the sky* There he goes."),
+    // ChristmasDay: the same, the day after.
+    (When::ChristmasDay, "Merry Christmas! *wags all over*"),
+    (When::ChristmasDay, "Sleigh again! Woof! Best day."),
+    (
+        When::ChristmasDay,
+        "Merry Christmas. Is there a bone in it?",
+    ),
+    (
+        When::ChristmasDay,
+        "*ears up* He dropped one! He dropped one!",
+    ),
     // Reindeer: one has stopped at the bottom of the window to look up.
     (When::Reindeer, "Woof! A big dog with branches!"),
     (When::Reindeer, "*play bow* Wanna play? Wanna play?"),

@@ -1153,12 +1153,12 @@ impl Pet {
         self.once(name, Then::Stand);
     }
 
-    /// The sleigh has set out across the window on Christmas Eve: with
-    /// this chance it says something about it, as it says anything
-    /// unasked (awake, not just after it spoke, and with room for the
-    /// line). Returns whether it did.
-    pub fn sleigh_on_the_eve(&mut self, chance: f64) -> bool {
-        self.say(When::Eve, chance)
+    /// The sleigh has set out across the window on Christmas Eve, or on
+    /// Christmas Day: with this chance it says something about it, as it
+    /// says anything unasked (awake, not just after it spoke, and with room
+    /// for the line). Returns whether it did.
+    pub fn sleigh_on(&mut self, day: When, chance: f64) -> bool {
+        self.say(day, chance)
     }
 
     /// Something has come by along the bottom of the window (see
@@ -1527,6 +1527,7 @@ mod tests {
             Friday,
             Present,
             Eve,
+            ChristmasDay,
             Reindeer,
             Chase,
             Carols,
@@ -1538,8 +1539,8 @@ mod tests {
             match when {
                 Hello | Idle | Morning | Afternoon | Evening | LateNight | Working | Finished
                 | Waiting | ManySessions | NoSessions | Petted | Dizzy | Sleepy | Waking
-                | WelcomeBack | Winter | Friday | Present | Eve | Reindeer | Chase | Carols
-                | Owl | Fox | Snowball => {}
+                | WelcomeBack | Winter | Friday | Present | Eve | ChristmasDay | Reindeer
+                | Chase | Carols | Owl | Fox | Snowball => {}
             }
         }
         all
@@ -1920,32 +1921,36 @@ mod tests {
     }
 
     #[test]
-    fn as_the_sleigh_sets_out_on_the_eve_it_may_say_one_of_its_eve_lines() {
-        for skin in Skin::ALL {
+    fn as_the_sleigh_sets_out_on_the_eve_or_the_day_it_may_say_one_of_its_lines_for_it() {
+        let days = [When::Eve, When::ChristmasDay];
+        for (skin, day) in Skin::ALL
+            .iter()
+            .flat_map(|skin| days.map(|day| (*skin, day)))
+        {
             let mut life = Life::new(5);
             life.pet.set_skin(skin);
             life.pet.tick(life.now, Some(ROOM));
             // It has only just said hello: not now.
-            assert!(!life.pet.sleigh_on_the_eve(1.0));
+            assert!(!life.pet.sleigh_on(day, 1.0));
             // Later, as it says anything unasked: with the chance it is
-            // given, one of this look's lines for the Eve.
+            // given, one of this look's lines for that day.
             life.pet.said_at = None;
-            assert!(!life.pet.sleigh_on_the_eve(0.0));
-            assert!(life.pet.sleigh_on_the_eve(1.0));
+            assert!(!life.pet.sleigh_on(day, 0.0));
+            assert!(life.pet.sleigh_on(day, 1.0));
             let said = life.pet.recent.back().cloned().unwrap();
             assert!(
                 skin.sayings()
                     .iter()
-                    .any(|(when, line)| *when == When::Eve && *line == said),
+                    .any(|(when, line)| *when == day && *line == said),
                 "{said}"
             );
             // Not while it sleeps, nor with no room for a bubble.
             life.pet.said_at = None;
             life.pet.play_now("sleep");
-            assert!(!life.pet.sleigh_on_the_eve(1.0));
+            assert!(!life.pet.sleigh_on(day, 1.0));
             life.pet.play_now("idle");
             life.pet.room.lines = 0;
-            assert!(!life.pet.sleigh_on_the_eve(1.0));
+            assert!(!life.pet.sleigh_on(day, 1.0));
         }
     }
 

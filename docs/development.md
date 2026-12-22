@@ -2141,7 +2141,8 @@ clock offscreen, so that it crosses no picture taken of something else.
 `santa:fly` sets it out now, `santa:at:FRACTION` keeps it that far along
 its way for a picture (0 is just out of sight on the left, 1 on the right)
 and `santa:off` puts it away; `:SEED` after either of the first two is
-which way it goes. Those two are errors where it cannot fly: out of the
+which way it goes. A click on it (`click:X,Y`, where `dump` says it is) has it
+let its present go, on a flight kept in place too. Those two are errors where it cannot fly: out of the
 season (so give a test `HEXCODE_MONTH=12`, or it will stop working in
 February), with Snow off, in a window too small for it (narrower than
 some 530 points at two pixels to a point), or after `window:hidden`.

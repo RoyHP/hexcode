@@ -3670,6 +3670,7 @@ mod tests {
                 from: (from, 160.0),
                 sleigh,
                 at: sitting,
+                sure: false,
             };
             if !present.let_go(leaving, 0.0, landing, pixel, None) {
                 return None;

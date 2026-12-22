@@ -41,7 +41,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long after starting the first look is taken, and how often after.
 const FIRST_LOOK: Duration = Duration::from_secs(7);
-const LOOK_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+const LOOK_EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 /// What a download's progress reads once it is all here and being unpacked
 /// and checked.
 const CHECKING: u64 = u64::MAX;

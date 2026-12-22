@@ -346,6 +346,7 @@ fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
             from: (900.0, 200.0),
             sleigh: 6,
             at: now,
+            sure: false,
         },
         wall: WALL,
         held: Some(0.5),

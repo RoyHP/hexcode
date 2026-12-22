@@ -1,7 +1,8 @@
 //! Once or twice an hour, in the months it snows and with the snow turned
 //! on, a sleigh flies across the window: over everything, from low on the
-//! left to high on the right, and gone in a few seconds. Nothing can be
-//! done to it, and a click where it is goes to what is under it.
+//! left to high on the right, and gone in a few seconds. A click on it
+//! while it still has a present to give has it let that go there and then
+//! (see `caught`); any other goes to what is under it.
 //!
 //! When in the hour it sets out, and by what way, are worked out from a
 //! seed and the hour and nothing else. A moment the app or its window was
@@ -11,9 +12,10 @@
 //! once if nothing else is on, and otherwise as soon as what is on has
 //! ended and the pause after it is over, ahead of all else that waits.
 //!
-//! On some flights it lets a present go on its way: see `present`. On
-//! the three days before Christmas Eve it comes more often each day, and
-//! on the Eve every five minutes: see `eve`.
+//! On some flights it lets a present go on its way by itself: see
+//! `present`. On the three days before Christmas Eve it comes more often
+//! each day, and on the Eve and Christmas Day every five minutes, with a
+//! present each time: see `eve`.
 
 mod art;
 mod eve;
@@ -52,6 +54,9 @@ const LATE: f64 = 2.0;
 /// slept, the app stood still), the flight is over: it does not carry on
 /// from the middle of the window.
 const STALL: f64 = 1.0;
+/// How far from what is drawn of it a click may be and still be on it, in
+/// its pixels: it flies, and is seen where it was a moment ago.
+const NEAR: usize = 4;
 /// Where its middle comes in at the left edge and where it goes out at the
 /// right, as shares of the window's height from the top: low, then high,
 /// so that it always climbs.
@@ -290,6 +295,32 @@ pub struct Look {
     pub frame: usize,
 }
 
+impl Look {
+    /// Whether a point is on it: on the sleigh, those in it or the team
+    /// before it, or so near that whoever clicked there meant it, but not in
+    /// the empty parts of its picture.
+    pub fn holds(&self, (x, y): (f32, f32)) -> bool {
+        let at = |place: f32, from: f32| ((place - from) / self.pixel.max(1) as f32).floor();
+        let (x, y) = (at(x, self.x), at(y, self.y));
+        let near = NEAR as f32;
+        let within = |at: f32, long: usize| (-near..long as f32 + near).contains(&at);
+        // (What is no number is nowhere.)
+        if !(within(x, WIDTH) && within(y, HEIGHT)) {
+            return false;
+        }
+        let around = |at: f32, long: usize| {
+            let at = at as i64;
+            let near = NEAR as i64;
+            (at - near).max(0) as usize..((at + near + 1).max(0) as usize).min(long)
+        };
+        let rows = &art::FRAMES[self.frame % art::FRAMES.len()];
+        rows[around(y, HEIGHT)].iter().any(|row| {
+            let row = &row.as_bytes()[around(x, WIDTH)];
+            row.iter().any(|c| *c != b'.')
+        })
+    }
+}
+
 /// Why it cannot fly now, if it cannot: the first of these that is so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grounded {
@@ -325,10 +356,15 @@ struct Flight {
     looked: (Instant, Option<f64>),
     /// For a still: how far along it is kept, and it goes no further.
     held: Option<f32>,
-    /// The present it has still to let go, if it has one.
+    /// The present it has still to let go by itself, if it has one.
     drop: Option<present::Drop>,
-    /// Whether it set out on Christmas Eve: then its nose glows.
-    eve: bool,
+    /// The present it gives if it is caught, whether or not it would have let
+    /// one go: which of them. None once it has given one, by itself or
+    /// caught: a flight has one present at the most.
+    spare: Option<usize>,
+    /// Whether it set out on Christmas Eve or Christmas Day: then its nose
+    /// glows, and its present is sure to find a place.
+    glows: bool,
 }
 
 impl Flight {
@@ -383,12 +419,14 @@ impl Next {
 }
 
 /// A flight that has fallen due and waits for its turn: its way, the
-/// present it lets go, if any, and whether it is one of Christmas Eve's.
+/// present it lets go, if any, the one it gives if it is caught, and
+/// whether it is one of Christmas Eve's or Christmas Day's.
 #[derive(Clone, Copy, Debug)]
 struct Booked {
     way: Way,
     drop: Option<present::Drop>,
-    eve: bool,
+    spare: usize,
+    glows: bool,
 }
 
 /// What the clock says of the flights: one is due now, or the next is so
@@ -412,7 +450,7 @@ pub struct Santa {
     /// a moment has one flight, and an earlier one none after it.
     flown: Option<f64>,
     /// Which hours of the clock are those of the day it is, when that is
-    /// Christmas Eve or one of the three days before, when it comes more
+    /// Christmas Eve or Day or one of the three days before, when it comes more
     /// often: none on any other day (see `eve`).
     span: Option<eve::Span>,
     /// The flight that waits for its turn, if one does. Never two: one
@@ -492,10 +530,13 @@ impl Santa {
         {
             self.flown = Some(wall.hour as f64 + at);
             let (hour, way) = self.flight_of(wall.hour, which);
+            let drop = self.drop_of(wall.hour, which);
+            let sure = || present::Drop::sure(self.seed, hour, way);
             let booked = Booked {
                 way: Way::of(self.seed, hour, way),
-                drop: self.drop_of(wall.hour, which),
-                eve: self.on_the_eve(wall.hour),
+                drop,
+                spare: drop.unwrap_or_else(sure).design,
+                glows: self.is_best(wall.hour),
             };
             match self.booked {
                 // While one waits, the next is dropped: never two. (It
@@ -507,7 +548,7 @@ impl Santa {
                 // one flies, in the turn the other waited for, and it is
                 // the Eve's. After the twenty-third, whose last is five
                 // minutes before midnight at the least, it cannot be.)
-                Some(waiting) if booked.eve && !waiting.eve => self.booked = Some(booked),
+                Some(waiting) if booked.glows && !waiting.glows => self.booked = Some(booked),
                 Some(_) => {}
                 None => {
                     if turns.due(Act::Sleigh, now) == Word::Go {
@@ -555,7 +596,8 @@ impl Santa {
             looked: (now, wall.map(|wall| wall.secs())),
             held: None,
             drop: booked.drop,
-            eve: booked.eve,
+            spare: Some(booked.spare),
+            glows: booked.glows,
         });
     }
 
@@ -568,7 +610,8 @@ impl Santa {
         let booked = Booked {
             way: Way::of(seed, 0, 0),
             drop: None,
-            eve: self.span.is_some_and(|span| span.eve()),
+            spare: present::Drop::sure(seed, 0, 0).design,
+            glows: self.span.is_some_and(|span| span.best()),
         };
         if turns.due(Act::Sleigh, now) == Word::Go {
             self.set_out(booked, now, None);
@@ -603,28 +646,66 @@ impl Santa {
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
-            eve: self.span.is_some_and(|span| span.eve()),
+            spare: Some(present::Drop::sure(seed, 0, 0).design),
+            glows: self.span.is_some_and(|span| span.best()),
         });
     }
 
-    /// Whether the flight in the air has a present still to let go: only
-    /// then does where it could land need looking for.
+    /// Whether the flight in the air has a present still to let go by
+    /// itself.
+    #[cfg(test)]
     pub fn carries(&self) -> bool {
         self.flight
             .as_ref()
             .is_some_and(|flight| flight.drop.is_some())
     }
 
+    /// Whether the flight in the air has a present still to give, by itself
+    /// or caught: only then can it be caught, and only then does where a
+    /// present could land need looking for.
+    pub fn gives(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.spare.is_some())
+    }
+
+    /// The present the flight in the air gives if it is caught now, as it
+    /// leaves the sleigh where that is. It is still there until it `gave`
+    /// it.
+    pub fn caught(
+        &self,
+        now: Instant,
+        viewport: (u32, u32),
+        scale: f32,
+    ) -> Option<present::Leaving> {
+        let flight = self.flight.as_ref()?;
+        let design = flight.spare?;
+        let pixel = pixel(viewport, scale)?;
+        let sleigh = flight.way.place(flight.along(now)?, viewport, pixel);
+        Some(present::Leaving {
+            sure: true,
+            ..present::Leaving::off(sleigh, pixel, design, now)
+        })
+    }
+
+    /// The flight in the air has given its present, and has no other.
+    pub fn gave(&mut self) {
+        if let Some(flight) = &mut self.flight {
+            (flight.drop, flight.spare) = (None, None);
+        }
+    }
+
     /// For tests: have the flight in the air let this present go on its
     /// way. (One set out by `fly` has none of its own.)
     pub fn carry(&mut self, drop: present::Drop) {
         if let Some(flight) = &mut self.flight {
-            flight.drop = Some(drop);
+            (flight.drop, flight.spare) = (Some(drop), Some(drop.design));
         }
     }
 
-    /// The present the flight lets go, once it is as far along as it lets
-    /// it go, and only once: where it leaves from and when that was. A
+    /// The present the flight lets go by itself, once it is as far along as
+    /// it lets it go, and only once: where it leaves from and when that was.
+    /// (If it is not taken, for want of a place, it can still be caught.) A
     /// flight that is over before then (cut short, as any flight may be)
     /// has let nothing go, and nothing is made up for it later.
     pub fn lets_go(
@@ -642,7 +723,10 @@ impl Santa {
         flight.drop = None;
         let sleigh = flight.way.place(drop.along, viewport, pixel);
         let at = flight.began + CROSSING.mul_f32(drop.along);
-        Some(present::Leaving::off(sleigh, pixel, drop.design, at))
+        Some(present::Leaving {
+            sure: flight.glows,
+            ..present::Leaving::off(sleigh, pixel, drop.design, at)
+        })
     }
 
     /// For tests: fly by the clock from now on, as in the app, at the
@@ -1026,14 +1110,15 @@ mod tests {
         santa.booked = Some(Booked {
             way: Way::of(SEED, HOUR - 3600, 0),
             drop: None,
-            eve: false,
+            spare: 0,
+            glows: false,
         });
         // The Eve's first falls due while it does: still one flight
         // waits, since when the other did, and it is the Eve's.
         turns.tend(after(40.0), &Facts::default());
         let next = santa.tend_in_turn(after(40.0), wall(HOUR, first), None, &mut turns);
         assert!(matches!(next, Next::At(_)), "{next:?}");
-        assert!(santa.booked.is_some_and(|booked| booked.eve));
+        assert!(santa.booked.is_some_and(|booked| booked.glows));
         let line = turns.describe(after(40.0));
         assert!(
             line.contains("waiting=[sleigh 40.0s] next=sleigh"),
@@ -1053,7 +1138,7 @@ mod tests {
         let into = first + wake.duration_since(after(40.0)).as_secs_f64();
         let next = santa.tend_in_turn(wake, wall(HOUR, into), None, &mut turns);
         assert_eq!(next, Next::Flying);
-        assert!(santa.flight.as_ref().is_some_and(|flight| flight.eve));
+        assert!(santa.flight.as_ref().is_some_and(|flight| flight.glows));
         // One of the Eve's own that waits is not put out by the next of
         // them (which cannot come so soon: see `turns::SLEIGH_WAITS`).
         let mut other = Santa::new(SEED, true);
@@ -1061,7 +1146,8 @@ mod tests {
         let waiting = Booked {
             way: Way::of(SEED, HOUR, 5),
             drop: None,
-            eve: true,
+            spare: 0,
+            glows: true,
         };
         other.booked = Some(waiting);
         let mut turns = Turns::default();

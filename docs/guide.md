@@ -1654,7 +1654,7 @@ the file: without it they are taken for not yet given, and come back.
 ## Updates
 
 An installed, distribution-signed copy keeps itself up to date. Seven
-seconds after starting, and every three hours after that, it reads the feed of the
+seconds after starting, and every two hours after that, it reads the feed of the
 repository named in `packaging/app.env` (a small JSON file: the newest
 version and where its `.zip` is). The version you have is shown at the right
 of the title bar; when a newer one is out, a green **update to …** tag
@@ -1879,7 +1879,7 @@ half), each at a chance time, and one hour in two a gingerbread man chased by th
 a red harness with gold bells, trots in, stops, looks up at the pet, blinks, flicks an ear and breathes out into the
 cold, and gallops off with the snow flying from its hooves. Every 30 to 90 minutes
 three carol singers with a lantern walk in, stop about the middle to sing for a few seconds (their notes float up, and the pet, if it is awake, joins in) and walk on. In a snowstorm, once its bank lies deep along the bottom and before the plow clears it, an arctic fox often trots in (three storms in four, so about once an hour), stops to listen to the snow with its head cocked, leaps and dives into the bank nose first until only its hind legs and tail kick out of it, throwing snow up about it, comes out shaking it off and trots on; for that second or two its tail may reach up over the bottom edge of a window. In about half of the snowstorms, too, while the bank lies deep and before the plow clears it, a small snowball rolls across (so about once in an hour and a half; in a storm with a fox, after the fox), growing as it goes, and leaves a bare track behind it that fills again as the snow falls. None of
-them takes a click (a click goes to what is under it). All of these take turns, with one another, with what flies
+them takes a click (a click goes to what is under it), but what flies across, while it has something to leave. All of these take turns, with one another, with what flies
 across and with the plow: only one is there at a time, and after it has gone half a minute to a minute passes before
 the next. One that falls due meanwhile is not lost: it waits for its turn (what flies across goes first, then the fox, then the snowball, then the plow
 that would clear their bank, then the rest in the order they fell due), so one may come a minute or so after its time, now and then as much as three minutes. A bird that has
@@ -1889,7 +1889,9 @@ over the "prompts" tag for the few seconds it is there, and passes behind what l
 behind it. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
 days leading up to Christmas what flies across comes more often: every twenty minutes on 21 December, every fifteen on the
-22nd, every ten on the 23rd and every five on the 24th, by the Mac's own calendar. While the app runs in those months with the winter theme on, its icon
+22nd, every ten on the 23rd and every five on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
+something behind each time; on any other day it does about one time in two, unless you catch it: click it as it goes by
+and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
 strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and

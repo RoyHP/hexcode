@@ -26,6 +26,8 @@ pub(super) struct PresentView {
     /// The presents as the last frame drew them, which is what a click
     /// is on: none that was not drawn.
     pub(super) look: Vec<santa::present::Look>,
+    /// When the sleigh was last caught (see `press_on_santa`).
+    caught: Option<Instant>,
     /// Where the one last opened by a click lay, and when it was clicked
     /// (see `present_press`).
     opened: Option<(santa::present::Block, Instant)>,
@@ -363,7 +365,7 @@ pub(super) fn tile_block(viewport: (u32, u32), p: &TileParams) -> Option<santa::
 
 /// Whether a frame is to look the window over for where a present can be
 /// (`present_survey`): only one that has a present to place, in the air,
-/// at rest or opening, or a flight under way with one still to let go;
+/// at rest or opening, or a flight under way with one still to give;
 /// or, in a test, one a step asked to. On every other frame of the winter
 /// nothing of the kind is worked out.
 fn present_surveyed(lies: bool, carried: bool, asked: bool) -> bool {
@@ -623,7 +625,9 @@ impl Workspace {
             // (It comes down clear of a bird that sits there, as of all
             // else.)
             let ground = gift.ground.clear_of(self.perches.sits(now, self.scale));
-            gift.present.let_go(leaving, wall, &ground, pixel, None);
+            if gift.present.let_go(leaving, wall, &ground, pixel, None) {
+                self.santa.gave();
+            }
         }
         let next = gift
             .present
@@ -660,7 +664,7 @@ impl Workspace {
     ) -> (santa::present::Ground, Vec<santa::present::Look>) {
         let wanted = present_surveyed(
             self.gift.present.lies(),
-            self.santa.carries(),
+            self.santa.gives(),
             self.gift.survey,
         );
         let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
@@ -751,7 +755,49 @@ impl Workspace {
     /// Whether the pointer is on a present at rest, to be shown as a
     /// pointing hand: it can be clicked.
     pub fn over_present(&self) -> bool {
-        self.pointer_on_window() && self.present_under(self.mouse).is_some() || self.over_gift()
+        self.pointer_on_window() && self.present_under(self.mouse).is_some()
+            || self.over_gift()
+            || self.mouse_inside && self.santa.gives() && self.on_santa(Instant::now())
+    }
+
+    /// Whether the pointer is on the sleigh as it flies.
+    fn on_santa(&self, now: Instant) -> bool {
+        let look = self.santa.look(now, self.viewport, self.scale);
+        look.is_some_and(|look| look.holds(self.mouse.into()))
+    }
+
+    /// A press where the pointer is: if it is of the left button and on the
+    /// sleigh, and that has not let a present go this time, it lets one go
+    /// there and then, whether or not it would have. Returns whether the
+    /// press was the sleigh's. It flies over everything, an open panel or
+    /// picture too, so the press is nobody else's then. For as long as a
+    /// double click takes after that another press on it is kept as well;
+    /// any other goes to what is under it.
+    pub(super) fn press_on_santa(&mut self, button: MouseButton, now: Instant) -> bool {
+        if button != MouseButton::Left || !self.on_santa(now) {
+            return false;
+        }
+        let hasty = (self.gift.caught)
+            .is_some_and(|at| now.saturating_duration_since(at) < links::DOUBLE_CLICK);
+        hasty || self.catch_santa(now)
+    }
+
+    /// Have the sleigh let its present go now. Returns false if it has none
+    /// to give this time, or there is no place at all for one.
+    fn catch_santa(&mut self, now: Instant) -> bool {
+        let leaving = self.santa.caught(now, self.viewport, self.scale);
+        let Some((leaving, pixel)) = leaving.zip(self.present_pixel()) else {
+            return false;
+        };
+        let gift = &mut self.gift;
+        let ground = gift.ground.clear_of(self.perches.sits(now, self.scale));
+        let wall = santa::present::wall();
+        if !gift.present.let_go(leaving, wall, &ground, pixel, None) {
+            return false;
+        }
+        gift.caught = Some(now);
+        self.santa.gave();
+        true
     }
 
     /// Whose a press of a button is, where the pointer is now: the
@@ -1181,6 +1227,7 @@ mod tests {
             from: (x - 20.0 * SLEIGH as f32, 700.0),
             sleigh: SLEIGH,
             at: now,
+            sure: false,
         };
         let mut present = Present::default();
         if !present.let_go(leaving, WALL, ground, PIXEL, None) {
@@ -2025,6 +2072,7 @@ mod tests {
             from: (900.0, 700.0),
             sleigh: SLEIGH,
             at: now,
+            sure: false,
         };
         let mut present = Present::default();
         assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
@@ -2065,35 +2113,90 @@ mod tests {
     #[test]
     fn only_a_frame_with_a_present_to_place_looks_the_window_over() {
         // Nearly every frame of the winter: no present, and no flight
-        // with one to let go. Nothing is looked for.
+        // with one to give. Nothing is looked for.
         assert!(!present_surveyed(false, false, false));
         // One in the air, at rest or opening has to be placed; a flight
-        // that has one still to let go needs to know where it can land;
+        // that has one still to give needs to know where it can land;
         // and a test's step asks for it before it puts one somewhere.
         assert!(present_surveyed(true, false, false));
         assert!(present_surveyed(false, true, false));
         assert!(present_surveyed(false, false, true));
-        // A sleigh that flies with nothing to let go asks for nothing,
-        // and neither does one that has let its present go already,
-        // unless that present was taken.
+        // A sleigh asks for nothing before it flies, and nothing once it has
+        // given its present; until then it does, for it may be caught, one
+        // that would let nothing go by itself as well.
         let now = Instant::now();
         let mut sleigh = santa::Santa::new(santa::SEED, false);
-        assert!(!sleigh.carries());
+        assert!(!sleigh.gives());
         sleigh.fly(now, 1, None);
-        assert!(!sleigh.carries());
+        assert!(sleigh.gives() && !sleigh.carries());
         sleigh.carry(santa::present::Drop::sure(1, 0, 0));
-        assert!(sleigh.carries());
+        assert!(sleigh.gives() && sleigh.carries());
         let mut let_go = 0;
         for frame in 0..432 {
             let at = now + Duration::from_secs_f64(f64::from(frame) / 60.0);
             sleigh.tend(at, None, None);
             // (It carries it until the frame it lets it go.)
             assert_eq!(sleigh.carries(), let_go == 0, "frame {frame}");
-            let_go += usize::from(sleigh.lets_go(at, VIEW, SCALE).is_some());
+            if sleigh.lets_go(at, VIEW, SCALE).is_some() {
+                let_go += 1;
+                // (Not taken, it could be caught for it still.)
+                assert!(sleigh.gives());
+                sleigh.gave();
+            }
+            assert_eq!(sleigh.gives(), let_go == 0, "frame {frame}");
         }
         assert_eq!(let_go, 1);
-        assert!(!sleigh.carries());
-        assert!(!present_surveyed(false, sleigh.carries(), false));
+        assert!(!present_surveyed(false, sleigh.gives(), false));
+    }
+
+    #[test]
+    fn a_click_on_the_sleigh_has_it_let_one_present_go_and_no_more() {
+        let Some(mut t) = Wintry::new() else { return };
+        // Where the middle of a picture of it is, kept so far along its way.
+        let held = |t: &mut Wintry, along: &str| {
+            t.w.present_command("off").unwrap();
+            t.w.santa_command(&format!("at:{along}")).unwrap();
+            t.frame();
+            t.w.gift.caught = None;
+            let now = Instant::now();
+            let look = t.w.santa.look(now, t.w.viewport, t.w.scale).unwrap();
+            let size = look.pixel as f32;
+            // (On the pile and the driver, and between the reindeers' legs.)
+            let on = Vec2::new(look.x + 24.0 * size, look.y + 24.0 * size);
+            assert!(look.holds(on.into()));
+            (on, look)
+        };
+        let count = |t: &Wintry| t.w.gift.present.each().count();
+        for along in ["0.3", "0.5", "0.62", "0.8"] {
+            let (on, look) = held(&mut t, along);
+            // Beside it a click is not its own, and the pointer no hand.
+            let beside = Vec2::new(look.x - 40.0, look.y);
+            t.w.mouse_move(beside.x, beside.y);
+            assert!(!t.w.over_present());
+            assert!(!t.w.press_on_santa(MouseButton::Left, Instant::now()));
+            // On it, only the left button's is; and one present comes of it.
+            t.w.mouse_move(on.x, on.y);
+            assert!(t.w.over_present(), "{along}");
+            assert!(!t.w.press_on_santa(MouseButton::Right, Instant::now()));
+            assert_eq!(count(&t), 0);
+            t.w.mouse_button(MouseButton::Left, true);
+            assert_eq!(count(&t), 1, "{along}");
+            // The second click of a double click is kept; and any later one
+            // goes to what is under it: there is no other present.
+            assert!(!t.w.over_present());
+            assert!(t.w.press_on_santa(MouseButton::Left, Instant::now()));
+            let later = Instant::now() + Duration::from_secs(1);
+            assert!(!t.w.press_on_santa(MouseButton::Left, later));
+            assert_eq!(count(&t), 1);
+            t.frame();
+        }
+        // Over an open panel too, which the click leaves as it is.
+        let (on, _) = held(&mut t, "0.5");
+        t.w.open_settings();
+        t.frame();
+        t.w.mouse_move(on.x, on.y);
+        t.w.mouse_button(MouseButton::Left, true);
+        assert!(t.w.panel_open() && count(&t) == 1);
     }
 
     #[test]

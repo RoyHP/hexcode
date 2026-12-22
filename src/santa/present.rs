@@ -1,11 +1,15 @@
-//! On about one flight in two the sleigh lets a present go. It is tossed
+//! On about one flight in two the sleigh lets a present go, on Christmas
+//! Eve and Christmas Day on every one, and whenever it is caught: clicked,
+//! before it has let one go (see `santa::Santa::caught`). It is tossed
 //! from the pile behind the driver: it goes up in an arc and comes down on
 //! the top edge of a session's window. (The sleigh flies lower than the
 //! tops of the windows nearly all its way, so a present that only fell
 //! would never land on one.) Or it is not tossed but drops, to the bottom
 //! edge of the app's window, where that is the better place. Either way it
-//! only goes on the way the sleigh is going, never back, so where it comes
-//! to rest follows from where the sleigh was; and it grows as it comes,
+//! goes on the way the sleigh is going, so where it comes
+//! to rest follows from where the sleigh was (and back only where there is
+//! no place ahead for one that is sure to come: `Leaving::sure`); and it
+//! grows as it comes,
 //! from the size of those on the pile, further off, to its own.
 //! There it lies until it is clicked, when it opens and out comes what
 //! is in it (see `gift`), or until its time is up. Up to `MOST` may be in the window at once, each
@@ -35,15 +39,16 @@ use super::{Grounded, Moments, Next, chance};
 pub use art::{DESIGNS, HEIGHT, WIDTH};
 pub use wiggle::{Move, Pose, picture as posed};
 
-/// How many flights in each one let a present go.
+/// How many flights in each one let a present go by themselves, but on
+/// Christmas Eve and Christmas Day, when all do (see `eve`).
 const SHARE: f64 = 0.5;
 /// How many presents may be in the window at once: in the air, at rest
 /// or opening. One let go while so many are there is not taken. (As many
-/// as the flights can bring, one in two of which lets a present go that
-/// lies twenty minutes. On Christmas Eve, when the sleigh comes every
-/// five (see `eve`), there may be five if every one of them does; on the
-/// twenty-third of December, when it comes every ten, three; and on the
-/// two days before, two.)
+/// as the flights can bring: each has one at the most, which lies twenty
+/// minutes. On Christmas Eve and Christmas Day, when the sleigh comes every
+/// five and always lets one go (see `eve`), there are up to five; on the
+/// twenty-third of December, when it comes every ten, three if each lets one
+/// go or is caught; and on the two days before, two.)
 pub const MOST: usize = 5;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
@@ -205,8 +210,8 @@ impl Drop {
         lets_go(seed, (hour, which)).then(|| Self::sure(seed, hour, which))
     }
 
-    /// What it would let go, whether or not it does: for tests, which ask
-    /// for a flight with a present.
+    /// What it would let go, whether or not it does: for a flight that is
+    /// caught, for the days when each lets one go, and for tests.
     pub fn sure(seed: u64, hour: i64, which: usize) -> Drop {
         let share = drawn(seed, (hour, which), 2) as f32;
         Drop {
@@ -230,6 +235,10 @@ pub struct Leaving {
     pub from: (f32, f32),
     pub sleigh: u32,
     pub at: Instant,
+    /// It is to come down somewhere, if anywhere at all: behind where it
+    /// left, too, where there is no place ahead. (Somebody caught the
+    /// sleigh; or it is a day when each flight has one.)
+    pub sure: bool,
 }
 
 impl Leaving {
@@ -242,6 +251,7 @@ impl Leaving {
             from: (sleigh.0 + PILE.0 * size, sleigh.1 + PILE.1 * size),
             sleigh: pixel,
             at,
+            sure: false,
         }
     }
 
@@ -452,14 +462,14 @@ impl Ground {
     /// Where a present comes to rest that the sleigh lets go there: what it
     /// rests on, and how far along.
     ///
-    /// It only ever goes on, the way the sleigh is going. A plain toss
+    /// It goes on, the way the sleigh is going. A plain toss
     /// carries it `CARRY` on, and from where it left to `REACH` beyond that
     /// the best place there is is taken, on the top edge of a session's
     /// window or at the bottom of the app's: the one that covers least, near
     /// where a plain toss brings it, and rather on a window than at the
     /// bottom (see `COST_OF_REACHING`). Only if there is none within reach
-    /// is it looked for further on. Nowhere, if there is none ahead at all:
-    /// then none is let go.
+    /// is it looked for further on. If there is none ahead at all, one that
+    /// is `sure` to come has the nearest behind; any other is not let go.
     pub fn landing(&self, leaving: &Leaving, pixel: u32) -> Option<(Home, f32)> {
         let from = leaving.from.0;
         if !from.is_finite() {
@@ -468,7 +478,9 @@ impl Ground {
         let size = Size::of(leaving.design, pixel);
         let plain = from + CARRY * leaving.sleigh as f32;
         let reach = (REACH * leaving.sleigh as f32).max(REACH_AT_LEAST * pixel as f32);
-        [plain + reach, f32::MAX].into_iter().find_map(|to| {
+        let ahead = [(from, plain + reach), (from, f32::MAX)];
+        let behind = leaving.sure.then_some((f32::MIN, f32::MAX));
+        ahead.into_iter().chain(behind).find_map(|(from, to)| {
             let spots = self.ledges.iter().filter_map(|ledge| {
                 let foot = self.foot(ledge, size)?;
                 let open = self.open(ledge, foot, size).only((from, to));
@@ -1524,6 +1536,7 @@ mod tests {
             from: (from, 700.0),
             sleigh: SLEIGH,
             at: Instant::now(),
+            sure: false,
         };
         let (home, share) = ground.landing(&leaving, PIXEL)?;
         let place = ground.place(home, share, design, PIXEL)?;
@@ -2573,6 +2586,7 @@ mod tests {
                         from: (100.0 + 1400.0 * chance(), 300.0 + 400.0 * chance()),
                         sleigh: 3 + round as u32,
                         at,
+                        sure: false,
                     };
                     let before = present.each().count();
                     let taken = present.let_go(leaving, clock(at), &ground, PIXEL, None);

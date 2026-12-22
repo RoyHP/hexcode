@@ -204,8 +204,9 @@ impl Workspace {
     }
 
     /// The sleigh where it is now, each of its pixels a whole number of
-    /// the screen's. It is only a picture: nothing that finds what is
-    /// under the pointer knows of it.
+    /// the screen's. (What finds what is under the pointer knows nothing of
+    /// it: a press on it is looked for before all else, see
+    /// `press_on_santa`.)
     pub(super) fn santa_tile(&self, now: Instant) -> Option<(&TileGpu, TileParams)> {
         let view = self.santa_view.as_ref()?;
         let look = self.santa.look(now, self.viewport, self.scale)?;

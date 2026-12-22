@@ -1,36 +1,38 @@
-//! The days leading up to Christmas, and Christmas Eve: the sleigh comes
-//! more often each day, building up to every five minutes on the Eve,
-//! when the first reindeer's red nose glows.
+//! The days leading up to Christmas, Christmas Eve and Christmas Day: the
+//! sleigh comes more often each day, building up to every five minutes on
+//! the Eve and the Day, when every flight lets a present go and the first
+//! reindeer's red nose glows.
 //!
 //! On the twenty-first of December it comes every twenty minutes, on the
 //! twenty-second every fifteen, on the twenty-third every ten, and on the
-//! Eve every five: three, four, six and twelve flights an hour. Each of
+//! Eve every five: three, four, six and twelve flights an hour. The Day is
+//! as the Eve is in everything, but for what the pet says. Each of
 //! those days is cut into stretches of that length (each hour into whole
 //! ones), and each stretch has one flight, at a moment that is somewhere
 //! in a window of its own (`Pace`): on the Eve from half a minute into
 //! the stretch to a minute and a half, so that he comes every five
 //! minutes, give or take a minute, and never sooner than four after the
-//! last; on the other three a window a fifth as long as the stretch, so
+//! last; on the three before it a window a fifth as long as the stretch, so
 //! that he comes every twenty, fifteen or ten minutes, give or take a
 //! fifth of that, and never sooner than five after the last. The moments
 //! are worked out from the seed and the hour, as an ordinary hour's are,
 //! and the rest is as it is on any day: only with the window seen, a
-//! moment missed is not made up, and one flight in two lets a present go.
-//! Each flight has its own even chance, drawn as the first flight of an
-//! hour that began where its stretch does is (see `flight`), so it shares
-//! nothing with any other flight.
+//! moment missed is not made up, and before the Eve one flight in two lets
+//! a present go (`gives`). Each flight has its own even chance, drawn as
+//! the first flight of an hour that began where its stretch does is (see
+//! `flight`), so it shares nothing with any other flight.
 //!
 //! Where each window sits in its stretch keeps the flights clear across
 //! every midnight of those days too: the first of the twenty-first is
 //! five minutes after the last of the day before at the least, which may
-//! come in that day's last second; each midnight between two of the four
-//! days has five minutes or more between the flights either side; and the
-//! last of the Eve is over three minutes before Christmas Day's first can
-//! be (the Eve is as it always was). No two flights are ever in the air
-//! together.
+//! come in that day's last second; each midnight up to the Eve has five
+//! minutes or more between the flights either side, and the one between the
+//! Eve and the Day four, as within them; and the last of the Day is over
+//! three minutes before the first of the day after can be. No two flights
+//! are ever in the air together.
 //!
 //! What the window found the day to be (`Span`) is all the sleigh is
-//! told: which hours of the clock are that day's, which of the four it is,
+//! told: which hours of the clock are that day's, which of the five it is,
 //! and whether the days either side are among them. `flights` is the one
 //! place that says when the flights of an hour are, on these days or any
 //! other.
@@ -40,7 +42,7 @@
 //! presents of the days either side are what they would be anyway; these
 //! days' keep clear of them, and of each other.
 //!
-//! The glow is only on the Eve. It is a soft red halo about the nose, drawn
+//! The glow is only on the Eve and the Day. It is a soft red halo about the nose, drawn
 //! behind the sleigh, which swells and fades slowly. It is a picture of its
 //! own, smooth where the sleigh is drawn pixel for pixel: it is light, not
 //! a thing. It comes into the window with the nose and goes out with it,
@@ -53,7 +55,7 @@ use super::{Flight, Moments, Santa, art, chance, pixel, present::DESIGNS, presen
 /// The most flights an hour has: twelve, on the Eve.
 pub const FLIGHTS: usize = 12;
 
-/// How the flights of one of the four days come, in seconds: how far
+/// How the flights of one of the five days come, in seconds: how far
 /// apart the stretches they come in begin, how far into its stretch a
 /// flight comes at the earliest, and how much later than that it may
 /// come.
@@ -81,8 +83,9 @@ impl Pace {
     }
 }
 
-/// The four days, by how many days before the Eve each is: the Eve (as it
-/// always was), the twenty-third, the twenty-second and the twenty-first.
+/// The days, by how many days before the Eve each is: the Eve (and the Day,
+/// which has the same), the twenty-third, the twenty-second and the
+/// twenty-first.
 const PACES: [Pace; 4] = [
     Pace {
         stretch: 300.0,
@@ -105,7 +108,7 @@ const PACES: [Pace; 4] = [
         within: 240.0,
     },
 ];
-/// How far apart two flights of any one of the four days fall due at the
+/// How far apart two flights of any one of the five days fall due at the
 /// least: on the Eve, four minutes.
 pub const APART: f64 = PACES[0].apart();
 
@@ -113,9 +116,10 @@ pub const APART: f64 = PACES[0].apart();
 // three days before the Eve, five minutes between two flights at the
 // least (`super::APART`, as on any day), within a day and across each
 // midnight: from an ordinary day (whose last may come in its last
-// second) into the twenty-first, and from each of the four into the next.
-// The Eve's are four minutes apart at the least, and its last is over
-// three minutes before Christmas Day's first.
+// second) into the twenty-first, and from each of the days into the next.
+// The Eve's and the Day's are four minutes apart at the least, across the
+// midnight between them too, and the Day's last is over three minutes before
+// the first of the day after.
 const _: () = {
     let mut till = 0;
     while till < PACES.len() {
@@ -130,10 +134,11 @@ const _: () = {
         till += 1;
     }
     assert!(PACES[PACES.len() - 1].from >= super::APART);
+    assert!(PACES[0].last() + PACES[0].from >= APART);
     assert!(PACES[0].last() > 180.0);
 };
 
-/// How many hours either side of one of the four days are looked through
+/// How many hours either side of one of the five days are looked through
 /// for the nearest flight of an ordinary day that lets a present go.
 /// (About one in two does: it is never far.)
 const FAR: i64 = 200;
@@ -150,19 +155,20 @@ const HALO_TEXELS: u32 = 64;
 const HALO_MIDDLE: f32 = 0.9;
 const HALO_COLOUR: [f32; 3] = [255.0, 96.0, 86.0];
 
-/// One of the four days by the clock the window goes by: from when it
+/// One of the five days by the clock the window goes by: from when it
 /// began to when it is over, in seconds since 1970; how many days before
-/// the Eve it is (0 is the Eve, 3 the twenty-first); and the same of the
-/// days before it and after it, if they are among the four as well. From
+/// the Eve it is (0 is the Eve, 3 the twenty-first, and one less than none
+/// is Christmas Day); and the same of the
+/// days before it and after it, if they are among the five as well. From
 /// and to are the start of an hour of that clock (`Wall::hour`), so an
 /// hour is the day's or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub from: i64,
     pub to: i64,
-    pub till: u8,
-    pub before: Option<u8>,
-    pub after: Option<u8>,
+    pub till: i8,
+    pub before: Option<i8>,
+    pub after: Option<i8>,
 }
 
 impl Span {
@@ -176,23 +182,44 @@ impl Span {
         self.till == 0
     }
 
+    /// Whether it is the Eve or the Day: the first reindeer's nose glows,
+    /// and every flight lets a present go.
+    pub fn best(&self) -> bool {
+        is_best(self.till)
+    }
+
     /// How often the sleigh comes, in minutes.
     pub fn every(&self) -> u32 {
         pace(self.till).stretch as u32 / 60
     }
 }
 
+fn is_best(till: i8) -> bool {
+    till <= 0
+}
+
 /// How the flights come on the day so many days before the Eve.
-fn pace(till: u8) -> Pace {
-    PACES[usize::from(till).min(PACES.len() - 1)]
+fn pace(till: i8) -> Pace {
+    PACES[(till.max(0) as usize).min(PACES.len() - 1)]
+}
+
+/// What a flight of the day so many days before the Eve lets go, by what it
+/// is worked out from, as chance has it: on the Eve and the Day each lets
+/// one go, and on the others one in two.
+fn gives(seed: u64, till: i8, (hour, which): (i64, usize)) -> Option<Drop> {
+    if is_best(till) {
+        Some(Drop::sure(seed, hour, which))
+    } else {
+        Drop::of(seed, hour, which)
+    }
 }
 
 /// When in an hour of the clock the sleigh sets out, in seconds from the
 /// hour's start, the earliest first, each with which of the hour's it is:
-/// once or twice on an ordinary day, and on the three days before the Eve
-/// and on the Eve, once in each of its stretches. `hour` is when the hour
+/// once or twice on an ordinary day, and on the five days once in each of
+/// its stretches. `hour` is when the hour
 /// began (`Wall::hour`), and `span` the day as the window found it, if it
-/// is one of the four (`Santa::flights` knows it). The same for the same
+/// is one of the five (`Santa::flights` knows it). The same for the same
 /// seed, hour and span, whenever it is asked.
 pub fn flights(
     seed: u64,
@@ -212,7 +239,7 @@ pub fn flights(
     all.into_iter().flatten().enumerate()
 }
 
-/// When in an hour of one of the four days it sets out, in seconds from
+/// When in an hour of one of the five days it sets out, in seconds from
 /// the hour's start, the earliest first.
 fn moments(seed: u64, hour: i64, pace: Pace) -> impl Iterator<Item = f64> {
     (0..pace.count()).map(move |which| {
@@ -222,7 +249,7 @@ fn moments(seed: u64, hour: i64, pace: Pace) -> impl Iterator<Item = f64> {
     })
 }
 
-/// What one flight of the four days is worked out from: its way, and
+/// What one flight of the five days is worked out from: its way, and
 /// whether it lets a present go, are those of the first flight of an hour
 /// that began where its stretch does. (So no two of an hour's share
 /// anything, and none shares anything with an ordinary hour's second
@@ -234,9 +261,9 @@ fn flight(pace: Pace, hour: i64, which: usize) -> (i64, usize) {
 /// The present of the nearest flight that lets one go before the day
 /// begins (or from when it is over, `later`), as that flight lets it go.
 /// On an ordinary day, what chance gives it. After the day, on another of
-/// the four, what chance gives the first of that day's that lets one go:
+/// the five, what chance gives the first of that day's that lets one go:
 /// which it keeps, since this day's last keeps clear of it. Before the
-/// day, on another of the four, none: that day's last kept clear of this
+/// day, on another of the five, none: that day's last kept clear of this
 /// one's first.
 fn beyond(seed: u64, span: Span, later: bool) -> Option<usize> {
     let next = if later { span.after } else { span.before };
@@ -246,7 +273,7 @@ fn beyond(seed: u64, span: Span, later: bool) -> Option<usize> {
             let hour = span.to + step * 3600;
             (0..pace(till).count()).find_map(|which| {
                 let key = flight(pace(till), hour, which);
-                Drop::of(seed, key.0, key.1).map(|drop| drop.design)
+                gives(seed, till, key).map(|drop| drop.design)
             })
         }),
         None => (0..FAR).find_map(|step| {
@@ -276,16 +303,16 @@ fn beyond(seed: u64, span: Span, later: bool) -> Option<usize> {
 /// first of them, by the last flight of the day before that let one go),
 /// or, for the last of them, the one the first flight after the day that
 /// lets one go lets go: then another that is neither, any of those as
-/// likely as another. (So the first of a day after another of the four
+/// likely as another. (So the first of a day after another of the five
 /// keeps what chance gives it, unless it is the day's only one as well,
-/// which with seventy flights or so in a day it never is.)
+/// which with seventy flights or more in a day it never is.)
 fn presents(seed: u64, span: Span) -> Vec<((i64, usize), usize)> {
     let pace = pace(span.till);
     let mut each = Vec::new();
     for hour in (span.from..span.to).step_by(3600) {
         for which in 0..pace.count() {
             let key = flight(pace, hour, which);
-            if let Some(drop) = Drop::of(seed, key.0, key.1) {
+            if let Some(drop) = gives(seed, span.till, key) {
                 each.push((key, drop.design));
             }
         }
@@ -309,7 +336,7 @@ fn presents(seed: u64, span: Span) -> Vec<((i64, usize), usize)> {
 /// What one of the day's flights lets go, if it lets anything go.
 fn drop(seed: u64, span: Span, hour: i64, which: usize) -> Option<Drop> {
     let key = flight(pace(span.till), hour, which);
-    let drop = Drop::of(seed, key.0, key.1)?;
+    let drop = gives(seed, span.till, key)?;
     let design = presents(seed, span)
         .into_iter()
         .find_map(|(each, design)| (each == key).then_some(design));
@@ -387,31 +414,32 @@ pub struct Glow {
 }
 
 impl Santa {
-    /// Which hours of the clock are one of the four days', as the window
+    /// Which hours of the clock are one of the five days', as the window
     /// found it, and which of them it is: none on any other day.
     pub fn set_span(&mut self, span: Option<Span>) {
         self.span = span;
     }
 
     /// When in an hour of the clock it sets out, as it is now: on the
-    /// four days as the window found them, in each stretch (see
+    /// five days as the window found them, in each stretch (see
     /// `flights`).
     pub fn flights(&self, hour: i64) -> impl Iterator<Item = (usize, f64)> + use<> {
         flights(self.seed, hour, self.span)
     }
 
-    /// The four days' span, if an hour is one of its hours.
+    /// The day's span, if an hour is one of its hours.
     fn busy(&self, hour: i64) -> Option<Span> {
         self.span.filter(|span| span.holds(hour))
     }
 
-    /// Whether an hour of the clock is one of the Eve's.
-    pub(super) fn on_the_eve(&self, hour: i64) -> bool {
-        self.busy(hour).is_some_and(|span| span.eve())
+    /// Whether an hour of the clock is one of the Eve's or the Day's: one
+    /// that sets out in it has the glow.
+    pub(super) fn is_best(&self, hour: i64) -> bool {
+        self.busy(hour).is_some_and(|span| span.best())
     }
 
     /// What one of an hour's flights goes by, as far as its way goes: the
-    /// hour and which of the hour's it is, or on the four days, the
+    /// hour and which of the hour's it is, or on the five days, the
     /// stretch it is in.
     pub(super) fn flight_of(&self, hour: i64, which: usize) -> (i64, usize) {
         match self.busy(hour) {
@@ -428,15 +456,16 @@ impl Santa {
         }
     }
 
-    /// Whether the flight in the air set out on the Eve: its nose glows.
+    /// Whether the flight in the air set out on the Eve or the Day: its
+    /// nose glows.
     pub fn glowing(&self) -> bool {
-        self.flight.as_ref().is_some_and(|flight| flight.eve)
+        self.flight.as_ref().is_some_and(|flight| flight.glows)
     }
 
-    /// The glow about the first reindeer's nose, while a flight of the
-    /// Eve is in the air and the window has room for it.
+    /// The glow about the first reindeer's nose, while a flight of the Eve
+    /// or the Day is in the air and the window has room for it.
     pub fn glow(&self, now: Instant, viewport: (u32, u32), scale: f32) -> Option<Glow> {
-        let flight: &Flight = self.flight.as_ref().filter(|flight| flight.eve)?;
+        let flight: &Flight = self.flight.as_ref().filter(|flight| flight.glows)?;
         let look = self.look(now, viewport, scale)?;
         let size = pixel(viewport, scale)? as f32;
         let (x, y) = nose(look.frame);
@@ -713,32 +742,26 @@ mod tests {
     }
 
     #[test]
-    fn on_the_eve_one_flight_in_two_lets_a_present_go_as_on_any_day() {
-        let mut lets_go = 0;
-        let flights = 3000 * FLIGHTS;
-        for count in 0..3000 {
-            for which in 0..FLIGHTS {
-                let (key, which) = flight(HOUR + count * 3600, which);
-                lets_go += usize::from(Drop::of(SEED, key, which).is_some());
+    fn on_the_eve_and_the_day_every_flight_lets_a_present_go_and_before_them_one_in_two() {
+        for till in -1..=3 {
+            let mut santa = Santa::new(SEED, true);
+            let span = day(till, 0);
+            santa.set_span(Some(span));
+            let (mut flown, mut with) = (0, 0);
+            for count in 0..24 {
+                let hour = span.from + count * 3600;
+                for (which, _) in santa.flights(hour) {
+                    flown += 1;
+                    with += usize::from(santa.drop_of(hour, which).is_some());
+                }
+            }
+            assert_eq!(flown, 24 * pace(till).count());
+            let share = with as f64 / flown as f64;
+            match till {
+                -1 | 0 => assert_eq!((flown, with), (24 * FLIGHTS, 24 * FLIGHTS)),
+                _ => assert!((0.35..=0.65).contains(&share), "{till}: {share}"),
             }
         }
-        let share = lets_go as f64 / flights as f64;
-        assert!((0.48..=0.52).contains(&share), "{share}");
-        // And over the flights of one whole Eve, as the sleigh has them:
-        // about six presents an hour.
-        let mut santa = Santa::new(SEED, true);
-        santa.set_span(Some(eve(HOUR, 24)));
-        let (mut flown, mut with) = (0, 0);
-        for count in 0..24 {
-            let hour = HOUR + count * 3600;
-            for (which, _) in santa.flights(hour) {
-                flown += 1;
-                with += usize::from(santa.drop_of(hour, which).is_some());
-            }
-        }
-        assert_eq!(flown, 24 * FLIGHTS);
-        let share = with as f64 / flown as f64;
-        assert!((0.43..=0.57).contains(&share), "{share}");
         // A flight of the Eve carries the present its moment gives it.
         let now = Instant::now();
         let span = eve(HOUR, 24);
@@ -796,10 +819,9 @@ mod tests {
                 }
             }
         }
-        // About half of a whole Eve's flights (some six an hour), and
-        // each present about as often as any other.
-        let per_eve = eve_presents as f64 / 120.0;
-        assert!((135.0..=153.0).contains(&per_eve), "{per_eve}");
+        // All of a whole Eve's flights, and each present about as often as
+        // any other.
+        assert_eq!(eve_presents, 120 * 24 * FLIGHTS);
         for count in seen {
             let share = count as f64 * DESIGNS as f64 / eve_presents as f64;
             assert!((0.9..=1.1).contains(&share), "{seen:?}");
@@ -829,22 +851,23 @@ mod tests {
     const TWENTIETH: i64 = 1_798_761_600 + 353 * 86_400;
     const DAY: i64 = 86_400;
 
-    /// One of the four days of 2027 at Greenwich (3 is the twenty-first,
-    /// 0 the Eve), as the calendar finds it, `shift` hours on.
-    fn day(till: u8, shift: i64) -> Span {
+    /// One of the five days of 2027 at Greenwich (3 is the twenty-first,
+    /// 0 the Eve, -1 Christmas Day), as the calendar finds it, `shift` hours
+    /// on.
+    fn day(till: i8, shift: i64) -> Span {
         let from = TWENTIETH + (4 - i64::from(till)) * DAY + shift * 3600;
         Span {
             from,
             to: from + DAY,
             till,
             before: (till < 3).then_some(till + 1),
-            after: till.checked_sub(1),
+            after: (till > -1).then_some(till - 1),
         }
     }
 
-    /// The moments of an hour: of one of the four days, or of an
+    /// The moments of an hour: of one of the five days, or of an
     /// ordinary one.
-    fn hours_moments(seed: u64, hour: i64, till: Option<u8>) -> Vec<f64> {
+    fn hours_moments(seed: u64, hour: i64, till: Option<i8>) -> Vec<f64> {
         match till {
             Some(till) => super::moments(seed, hour, pace(till)).collect(),
             None => Moments::of(seed, hour).each().map(|(_, at)| at).collect(),
@@ -852,15 +875,16 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_four_days_has_its_flights_evenly_spread_and_none_close_together() {
-        // The twenty-first, the twenty-second, the twenty-third and the
-        // Eve: every twenty, fifteen, ten and five minutes; three, four,
+    fn each_of_the_five_days_has_its_flights_evenly_spread_and_none_close_together() {
+        // The twenty-first, the twenty-second, the twenty-third, the Eve
+        // and, as that, the Day: every twenty, fifteen, ten and five minutes; three, four,
         // six and twelve an hour; each in its own window of its stretch,
         // give or take a fifth (on the Eve, a minute either way).
         let built = [(3, 1200.0, 300.0, 240.0), (2, 900.0, 300.0, 180.0)];
         let built = built
             .into_iter()
-            .chain([(1, 600.0, 180.0, 120.0), (0, 300.0, 30.0, 60.0)]);
+            .chain([(1, 600.0, 180.0, 120.0), (0, 300.0, 30.0, 60.0)])
+            .chain([(-1, 300.0, 30.0, 60.0)]);
         for (till, stretch, from, within) in built {
             let pace = pace(till);
             assert_eq!(
@@ -887,9 +911,10 @@ mod tests {
                     all.push((hour - span.from) as f64 + at);
                 }
             }
-            // Never sooner than five minutes after the last (on the Eve,
-            // four), and on average as far apart as a stretch is long.
-            let least = if till == 0 {
+            // Never sooner than five minutes after the last (on the Eve and
+            // the Day, four), and on average as far apart as a stretch is
+            // long.
+            let least = if till <= 0 {
                 APART
             } else {
                 super::super::APART
@@ -937,14 +962,16 @@ mod tests {
     }
 
     #[test]
-    fn across_every_midnight_from_the_twentieth_to_christmas_day_no_two_are_close() {
+    fn across_every_midnight_from_the_twentieth_to_the_twenty_sixth_no_two_are_close() {
         // However the hours either side fall, for each midnight: from an
-        // ordinary day into the twenty-first, from each of the four into
-        // the next, and from the Eve into Christmas Day.
+        // ordinary day into the twenty-first, from each of the five into
+        // the next, and from Christmas Day into the day after.
         let midnights = [(None, Some(3)), (Some(3), Some(2)), (Some(2), Some(1))];
-        let midnights = midnights
-            .into_iter()
-            .chain([(Some(1), Some(0)), (Some(0), None)]);
+        let midnights = midnights.into_iter().chain([
+            (Some(1), Some(0)),
+            (Some(0), Some(-1)),
+            (Some(-1), None),
+        ]);
         for (before, after) in midnights {
             let mut least = f64::INFINITY;
             for count in 0..50_000 {
@@ -954,21 +981,25 @@ mod tests {
                 least = least.min(first + 3600.0 - last);
             }
             // Five minutes at the least, but from the Eve into Christmas
-            // Day, as it always was: over three.
-            let wanted = if before == Some(0) { 180.0 } else { 300.0 };
+            // Day four, as within them, and out of that over three.
+            let wanted = match before {
+                Some(0) => APART,
+                Some(-1) => 180.0,
+                _ => 300.0,
+            };
             assert!(least >= wanted, "{before:?} {after:?}: {least}");
         }
-        // As the app has it from the twentieth to the twenty-sixth, the
+        // As the app has it from the twentieth to the twenty-seventh, the
         // calendar finding each day as the clock reaches it, ticked twice
         // a second: each day has its flights, every flight is where its
-        // hour has it, none comes close to another, and only the Eve's
-        // glow.
+        // hour has it, none comes close to another, and only the Eve's and
+        // Christmas Day's glow.
         let start = Instant::now();
         let mut calendar = crate::days::Calendar::new(true);
         let mut santa = Santa::new(SEED, true);
         let mut set_out: Vec<(i64, f64, bool)> = Vec::new();
         let mut spans = Vec::new();
-        for tick in 0..6 * DAY * 2 {
+        for tick in 0..7 * DAY * 2 {
             let secs = tick as f64 / 2.0;
             let reading = crate::days::Reading {
                 since: TWENTIETH as f64 + secs,
@@ -986,18 +1017,18 @@ mod tests {
                 set_out.push((tick / 2 / DAY, secs, santa.glowing()));
             }
         }
-        // The days as the calendar found them: an ordinary one, the four,
+        // The days as the calendar found them: an ordinary one, the five,
         // and an ordinary one.
         let found: Vec<Option<Span>> = [None]
             .into_iter()
-            .chain((0..=3).rev().map(|till| Some(day(till, 0))))
+            .chain((-1..=3).rev().map(|till| Some(day(till, 0))))
             .chain([None])
             .collect();
         assert_eq!(spans, found);
         let mut wanted = Vec::new();
-        for hours in 0..6 * 24 {
+        for hours in 0..7 * 24 {
             let hour = TWENTIETH + hours * 3600;
-            let span = (0..=3)
+            let span = (-1..=3)
                 .map(|till| day(till, 0))
                 .find(|span| span.holds(hour));
             let offset = (hours * 3600) as f64;
@@ -1008,32 +1039,32 @@ mod tests {
             assert!((got - wanted).abs() <= 0.5, "{got} {wanted}");
         }
         let per_day = |day: i64| set_out.iter().filter(|each| each.0 == day).count();
-        assert_eq!([1, 2, 3, 4].map(per_day), [72, 96, 144, 288]);
-        assert!((24..=48).contains(&per_day(0)) && (24..=48).contains(&per_day(5)));
+        assert_eq!([1, 2, 3, 4, 5].map(per_day), [72, 96, 144, 288, 288]);
+        assert!((24..=48).contains(&per_day(0)) && (24..=48).contains(&per_day(6)));
         for pair in set_out.windows(2) {
             let gap = pair[1].1 - pair[0].1;
             let least = match (pair[0].0, pair[1].0) {
-                (4, 4) => APART,
-                (4, 5) => 180.0,
+                (4 | 5, 4 | 5) => APART,
+                (5, 6) => 180.0,
                 _ => super::super::APART,
             };
             assert!(gap >= least - 0.5, "{pair:?}");
         }
-        assert!(set_out.iter().all(|(day, _, glows)| *glows == (*day == 4)));
-        // One flown for a picture glows only on the Eve.
-        for till in 0..=3 {
+        assert!((set_out.iter()).all(|(day, _, glows)| *glows == matches!(day, 4 | 5)));
+        // One flown for a picture glows only on those two.
+        for till in -1..=3 {
             let mut santa = Santa::new(SEED, false);
             santa.set_span(Some(day(till, 0)));
             santa.fly(start, 1, Some(0.5));
-            assert_eq!(santa.glowing(), till == 0);
+            assert_eq!(santa.glowing(), till <= 0);
         }
     }
 
     #[test]
-    fn on_the_four_days_ordinary_hours_are_as_they_always_were() {
+    fn on_the_five_days_ordinary_hours_are_as_they_always_were() {
         // Every hour outside the day is an ordinary one, with its ordinary
         // moments and what each always let go.
-        for till in 0..=3 {
+        for till in -1..=3 {
             let span = day(till, 0);
             let mut santa = Santa::new(SEED, true);
             santa.set_span(Some(span));
@@ -1053,25 +1084,26 @@ mod tests {
     }
 
     #[test]
-    fn no_two_flights_running_let_the_same_present_go_from_the_twentieth_to_christmas_day() {
+    fn no_two_flights_running_let_the_same_present_go_from_the_twentieth_to_the_twenty_sixth() {
         // For many seeds: every flight that lets a present go from a day
-        // and a half before the twenty-first to a day and a half after the
-        // Eve, each day's as the sleigh has it on that day, in the order
-        // they fly.
+        // and a half before the twenty-first to a day and a half after
+        // Christmas Day, each day's as the sleigh has it on that day, in the
+        // order they fly.
         let mut seen = [0usize; DESIGNS];
-        let (mut flown, mut presents) = ([0usize; 4], [0usize; 4]);
+        let (mut flown, mut presents) = ([0usize; 5], [0usize; 5]);
+        let which_day = |span: Span| (span.till + 1) as usize;
         for seed in 0..120u64 {
             let shift = seed as i64 % 37;
-            let days = [3, 2, 1, 0].map(|till| day(till, shift));
+            let days = [3, 2, 1, 0, -1].map(|till| day(till, shift));
             let mut santa = Santa::new(seed, true);
             let mut order = Vec::new();
-            for hours in -36..4 * 24 + 36 {
+            for hours in -36..5 * 24 + 36 {
                 let hour = days[0].from + hours * 3600;
                 let span = days.into_iter().find(|span| span.holds(hour));
                 santa.set_span(span);
                 for (which, _) in santa.flights(hour) {
                     if let Some(span) = span {
-                        flown[usize::from(span.till)] += 1;
+                        flown[which_day(span)] += 1;
                     }
                     let Some(drop) = santa.drop_of(hour, which) else {
                         continue;
@@ -1079,7 +1111,7 @@ mod tests {
                     order.push((hour, drop.design));
                     match span {
                         Some(span) => {
-                            presents[usize::from(span.till)] += 1;
+                            presents[which_day(span)] += 1;
                             seen[drop.design] += 1;
                         }
                         // The days either side are as they always are.
@@ -1091,9 +1123,10 @@ mod tests {
                 assert_ne!(pair[0].1, pair[1].1, "seed {seed}: {pair:?}");
             }
         }
-        // About one flight in two on each day, and each present about as
-        // often as any other.
-        for (flown, presents) in flown.iter().zip(presents) {
+        // Every flight on the Eve and the Day, about one in two on each of
+        // the days before, and each present about as often as any other.
+        assert_eq!(flown[..2], presents[..2]);
+        for (flown, presents) in flown.iter().zip(presents).skip(2) {
             let share = presents as f64 / *flown as f64;
             assert!((0.47..=0.53).contains(&share), "{share}");
         }

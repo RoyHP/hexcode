@@ -707,6 +707,13 @@ impl Workspace {
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
         let mods = self.mods;
+        // The sleigh flies over everything there is, and so does a press on
+        // it while it has a present to give.
+        if pressed && self.press_on_santa(button, Instant::now()) {
+            // (A press still kept back had its release go astray.)
+            self.clicks.cancel();
+            return;
+        }
         // A picture open over the window: a click beside it closes it,
         // and nothing under it is clicked.
         if self.viewer_button(crate::popout::Win::Main, button, pressed) {
