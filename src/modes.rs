@@ -38,6 +38,11 @@ const LONGEST: usize = 64;
 /// As many ways of sending keys as a terminal remembers, one on another.
 const KEYS_DEEP: usize = 8;
 
+/// Whether a mode is on in a terminal that has been told nothing.
+fn begins_on(mode: u16) -> bool {
+    matches!(mode, 7 | 25 | 1007)
+}
+
 /// How the terminal of a program stands, as far as what has been read of
 /// its output says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -46,6 +51,8 @@ pub struct Modes {
     /// last at the end (of the ways to be told of the mouse, that is the
     /// one that counts).
     set: Vec<(u16, bool)>,
+    /// Those it has had put by, to have them back as they were then.
+    put_by: Vec<(u16, bool)>,
     /// The mode by which it last took the whole screen or gave it back, and
     /// whether it has it.
     alternate: Option<(u16, bool)>,
@@ -101,8 +108,8 @@ impl Modes {
 
     /// The terminal is as it began.
     fn as_new(&mut self) {
-        for (mode, on) in &mut self.set {
-            *on = matches!(mode, 7 | 25 | 1007);
+        for (mode, on) in self.set.iter_mut().chain(&mut self.put_by) {
+            *on = begins_on(*mode);
         }
         self.alternate = self.alternate.map(|(mode, _)| (mode, false));
         for keys in self.keys.iter_mut().flatten() {
@@ -137,9 +144,27 @@ impl Modes {
                     self.cursor = Some(shape.parse().unwrap_or(0));
                 }
             }
-            (None, b'p') if rest == "!" => self.as_new(),
+            (Some('?'), b's') => {
+                for mode in numbers().flatten().filter(|mode| MODES.contains(mode)) {
+                    let on = self.is_on(mode);
+                    self.mode(mode, on);
+                    self.put_by.retain(|(by, _)| *by != mode);
+                    self.put_by.push((mode, on));
+                }
+            }
+            (Some('?'), b'r') => {
+                for mode in numbers().flatten().filter(|mode| MODES.contains(mode)) {
+                    let by = self.put_by.iter().find(|(by, _)| *by == mode);
+                    self.mode(mode, by.map_or(begins_on(mode), |(_, on)| *on));
+                }
+            }
             _ => {}
         }
+    }
+
+    fn is_on(&self, mode: u16) -> bool {
+        let set = self.set.iter().find(|(set, _)| *set == mode);
+        set.map_or(begins_on(mode), |(_, on)| *on)
     }
 
     fn mode(&mut self, mode: u16, on: bool) {
@@ -195,12 +220,22 @@ impl Modes {
             let _ = write!(told, "\x1b[?{mode}l");
         }
         keys(&mut told, 0);
-        if let Some((mode, true)) = self.alternate {
+        if let Some((mode, on)) = self.alternate
+            && (on || self.keys[1].is_some())
+        {
             let _ = write!(told, "\x1b[?{mode}h");
             keys(&mut told, 1);
+            // (It is kept there how keys are sent, for when it is up again.)
+            if !on {
+                let _ = write!(told, "\x1b[?{mode}l");
+            }
+        }
+        let said = |on: bool| if on { 'h' } else { 'l' };
+        for (mode, on) in &self.put_by {
+            let _ = write!(told, "\x1b[?{mode}{}\x1b[?{mode}s", said(*on));
         }
         for (mode, on) in &self.set {
-            let _ = write!(told, "\x1b[?{mode}{}", if *on { 'h' } else { 'l' });
+            let _ = write!(told, "\x1b[?{mode}{}", said(*on));
         }
         if let Some(way) = self.other_keys {
             let _ = write!(told, "\x1b[>4;{way}m");
@@ -259,6 +294,14 @@ mod tests {
             // Set, added to and taken from; more taken off than there are.
             "\x1b[=1u\x1b[=4;2u\x1b[=1;3u",
             "\x1b[>1u\x1b[>3u\x1b[<9u",
+            // Put by, and had back: as they were, or as they are at first.
+            "\x1b[?1h\x1b[?1;25s\x1b[?1l\x1b[?25l\x1b[?1;25r",
+            "\x1b[?1000;1006h\x1b[?1000s\x1b[?1000;1006l\x1b[?2004h\x1b[?2004;7r",
+            "\x1b[?2004h\x1b[?2004s\x1b[?2004l",
+            // Another way of keys on the program's own screen, which is left.
+            "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[?1049l",
+            // What this terminal takes no notice of.
+            "\x1b[?2004h\x1b[>1u\x1b[!p",
             // All of it undone.
             "\x1b[?2004h\x1b[?1003h\x1b[>1u\x1b[?25l\x1bc",
         ] {
@@ -275,11 +318,15 @@ mod tests {
             old.vt_write(&output.as_bytes()[..half]);
             old.vt_write(told.as_bytes());
             assert_eq!(stands(&old), stands(&term), "{output:?} after {half}");
-            for term in [&mut old, &mut new, &mut term] {
-                term.vt_write(b"\x1b[<u\x1b[?1049l");
+            // (And what was put by is had back, and its own screen is as it
+            // was left.)
+            for next in ["\x1b[?1;25;2004;1000r", "\x1b[<u\x1b[?1049l", "\x1b[?1049h"] {
+                for term in [&mut old, &mut new, &mut term] {
+                    term.vt_write(next.as_bytes());
+                }
+                assert_eq!(stands(&new), stands(&term), "{output:?} and {next:?}");
+                assert_eq!(stands(&old), stands(&term), "{output:?} and {next:?}");
             }
-            assert_eq!(stands(&new), stands(&term), "{output:?} and then left");
-            assert_eq!(stands(&old), stands(&term), "{output:?} and then left");
         }
     }
 

@@ -16,6 +16,8 @@ use crate::{
 /// (What takes this long does not come: no test is to fail for a Mac that
 /// has much else to do.)
 const LONG: Duration = Duration::from_secs(600);
+/// How long Claude Code has been up in the sessions these begin with.
+const UP_FOR: Duration = Duration::from_secs(60);
 const MARKS: &str = "\u{1b}[?2004h";
 /// A question, as Claude Code draws one, and where a prompt is typed.
 const CHOICE: &str = "\u{1b}[2J\u{1b}[HMay I run this?\r\n\u{276f} 1. Yes\r\n  2. No\r\n";
@@ -166,6 +168,15 @@ impl Alone {
         self.apply_hook(&event);
     }
 
+    /// The same, of something that was some seconds ago (or is only now
+    /// heard of, and will be for as long as any test takes).
+    fn hear_dated(&mut self, id: SessionId, event: &str, just_now: bool) {
+        let event = HookEvent::from_payload(id, event.as_bytes()).unwrap();
+        let now = Instant::now();
+        let ago = now.checked_sub(Duration::from_secs(5)).unwrap();
+        self.apply_hook_at(&event, if just_now { now + LONG } else { ago });
+    }
+
     /// The same, of something from before the app joined the session.
     fn hear_of_old(&mut self, id: SessionId, event: &str) {
         let event = HookEvent::from_payload(id, event.as_bytes()).unwrap();
@@ -219,6 +230,7 @@ impl Alone {
         let id = self.session_on(far, false);
         self.prints(id, far, MARKS);
         self.hear(id, BEGUN);
+        self.slot_mut(id).unwrap().session.aged(UP_FOR);
         far.typed();
         id
     }
@@ -387,6 +399,11 @@ fn a_path_waits_until_the_tool_that_asks_has_asked_all_its_questions() {
         w.a_while();
         assert_eq!(far.typed(), "");
         w.says(id, "waits for your answer: 1 file copied");
+        // (If nothing more is heard of it, the app comes back by itself
+        // when it is waited for no longer: well before the ten minutes.)
+        let wakes = w.slot(id).unwrap().coming.wakes.unwrap();
+        let left = wakes.saturating_duration_since(Instant::now());
+        assert!(left < Duration::from_secs(400), "{left:?}");
     }
     w.hear(id, &tool("PostToolUse"));
     let path = marked(&format!("{} ", far.path("a.png")));
@@ -429,15 +446,16 @@ fn letters_typed_as_a_prompt_say_that_no_question_is_open_and_the_path_goes_befo
     fs::write(&file, picture()).unwrap();
     let id = w.claude_on(&far);
     type Types = fn(&mut Alone);
-    let ways: [Types; 3] = [
-        |w| w.press(Key::L, Some("l")),
-        |w| w.text_in(Win::Main, "look"),
-        |w| w.paste_in(Win::Main, "look"),
+    let ways: [(Types, String); 5] = [
+        (|w| w.press(Key::L, Some("l")), "l".to_owned()),
+        (|w| w.press(Key::Slash, Some("/")), "/".to_owned()),
+        (|w| w.text_in(Win::Main, "@src"), "@src".to_owned()),
+        (|w| w.text_in(Win::Main, "look"), "look".to_owned()),
+        (|w| w.paste_in(Win::Main, "look"), marked("look")),
     ];
-    let sent = ["l".to_owned(), "look".to_owned(), marked("look")];
-    for (way, sent) in ways.into_iter().zip(sent) {
+    for (way, sent) in ways {
         // While it is to be seen, they may be of an answer to it.
-        w.hear(id, ASKS);
+        w.hear_dated(id, ASKS, false);
         w.prints(id, &far, CHOICE);
         w.drop_files(None, vec![file.clone()]);
         w.says(id, "waits for your answer: 1 file copied");
@@ -446,11 +464,12 @@ fn letters_typed_as_a_prompt_say_that_no_question_is_open_and_the_path_goes_befo
         w.a_while();
         assert_eq!(far.typed(), "");
         w.says(id, "waits for your answer: 1 file copied");
-        // It was refused from a phone. What moves in a list says nothing
-        // of that, nor a shortcut; a letter does.
+        // It was refused from a phone. What moves in a list or chooses in
+        // one says nothing of that; a letter does, or a sign.
         w.prints(id, &far, PROMPT);
         w.press(Key::ArrowDown, None);
-        w.until_typed(&far, "\u{1b}[B");
+        w.text_in(Win::Main, " 2");
+        w.until_typed(&far, "\u{1b}[B 2");
         w.a_while();
         assert_eq!(far.typed(), "");
         way(&mut w);
@@ -473,6 +492,48 @@ fn letters_typed_as_a_prompt_say_that_no_question_is_open_and_the_path_goes_befo
     w.a_while();
     assert_eq!(far.typed(), "");
     w.says(id, "waits for your answer: 1 file copied");
+}
+
+#[test]
+fn what_is_typed_before_a_file_is_dropped_says_too_that_no_question_is_open() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("before-it");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    w.prints(id, &far, PROMPT);
+    let asks = |w: &Alone| w.slot(id).unwrap().tracker.asking();
+    // It asked, and it was refused from a phone: then a message is begun,
+    // and the file is dropped into that.
+    w.hear_dated(id, ASKS, false);
+    assert!(asks(&w));
+    w.text_in(Win::Main, "look at ");
+    assert!(!asks(&w));
+    w.until_typed(&far, "look at ");
+    w.drop_files(None, vec![file.clone()]);
+    w.until("the copy", |w| !w.slot(id).unwrap().coming.any());
+    let path = marked(&format!("{} ", far.path("a.png")));
+    w.until_typed(&far, &path);
+    let _ = fs::remove_dir_all(far.dir.join(".cache"));
+    // One that is only just heard of may not be drawn yet: a letter that
+    // was on its way says nothing of it.
+    w.hear_dated(id, ASKS, true);
+    w.text_in(Win::Main, "look");
+    w.until_typed(&far, "look");
+    assert!(asks(&w));
+    w.drop_files(None, vec![file]);
+    w.says(id, "waits for your answer: 1 file copied");
+    w.a_while();
+    assert_eq!(far.typed(), "");
+    // What typing is held back from is sent nothing, and learns nothing.
+    w.slot_mut(id).unwrap().coming = Coming::default();
+    w.hear_dated(id, ASKS, false);
+    w.hear(id, r#"{"hook_event_name":"StatusLine","auth":"api_key"}"#);
+    assert!(w.slot(id).unwrap().guarded(true));
+    w.text_in(Win::Main, "look");
+    w.a_while();
+    assert!(asks(&w));
+    assert_eq!(far.typed(), "");
 }
 
 #[test]
@@ -589,6 +650,58 @@ fn a_session_joined_after_its_beginning_is_gone_marks_pastes_if_it_asked_for_tha
     let id = w.session_on(&far, false);
     w.prints(id, &far, "a line");
     assert!(!w.slot(id).unwrap().session.marks_pastes());
+}
+
+#[test]
+fn nothing_goes_into_a_session_whose_screen_is_not_yet_as_it_is_there() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("late");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    // It was joined after its beginning is gone, and what is held of it has
+    // yet to come: pastes are known to be marked, and that is all.
+    far.set("gap", "");
+    far.set("late", CHOICE);
+    let id = w.session_on(&far, false);
+    w.hear(id, BEGUN);
+    w.hear_of_old(id, ASKS);
+    w.until("told", |w| w.slot(id).unwrap().session.marks_pastes());
+    w.drop_files(None, vec![file]);
+    w.says(id, "waits for the connection: 1 file copied");
+    w.a_while();
+    assert_eq!(far.typed(), "");
+    // Now it is seen what is there.
+    far.set("flow", "");
+    w.says(id, "waits for your answer: 1 file copied");
+    w.prints(id, &far, PROMPT);
+    let path = marked(&format!("{} ", far.path("a.png")));
+    w.until_typed(&far, &path);
+}
+
+#[test]
+fn a_session_that_was_there_is_not_told_again_what_claude_code_asks_as_it_starts() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("again-told");
+    far.set("gap", "");
+    let id = w.session_on(&far, false);
+    let marks = |w: &Workspace| w.slot(id).unwrap().session.marks_pastes();
+    w.until("told", |w| marks(w));
+    // It has them no longer, and the connection goes and is back, with a
+    // gap: the terminal stood as it did all the while.
+    w.prints(id, &far, "\u{1b}[?2004l");
+    assert!(!marks(&w));
+    let channels = |far: &Far| -> Vec<String> {
+        let log = fs::read_to_string(far.dir.join("log")).unwrap();
+        let all = log.lines().filter_map(|line| line.strip_prefix("channel "));
+        all.map(str::to_owned).collect()
+    };
+    let before = channels(&far);
+    far.set("cut", before.last().expect("a channel"));
+    w.until("connected again", |w| {
+        channels(&far).len() > before.len() && !w.slot(id).unwrap().offline()
+    });
+    w.prints(id, &far, "and on");
+    assert!(!marks(&w));
 }
 
 #[test]
@@ -889,11 +1002,11 @@ fn no_more_pictures_wait_at_once_than_there_is_room_for() {
     w.until_typed(&far, &path);
 }
 
-/// A clipboard that had something on it when Cmd+V was pressed, and has
-/// nothing by the time it is read.
-struct Gone(&'static str);
+/// A clipboard that had something of a kind on it when Cmd+V was pressed,
+/// and is another matter by the time it is read.
+struct Turned(&'static str, Paste);
 
-impl clipboard::Front for Gone {
+impl clipboard::Front for Turned {
     fn kinds(&self) -> Vec<String> {
         vec![self.0.to_owned()]
     }
@@ -903,7 +1016,8 @@ impl clipboard::Front for Gone {
     }
 
     fn read(&self, _: Taker, _: Weak<()>, done: clipboard::Done) {
-        thread::spawn(move || done(Paste::Text(String::new())));
+        let paste = self.1.clone();
+        thread::spawn(move || done(paste));
     }
 }
 
@@ -913,15 +1027,29 @@ fn what_was_there_and_is_gone_when_it_is_read_is_said() {
     let far = Far::new("gone");
     let id = w.claude_on(&far);
     for kind in ["public.png", "public.file-url"] {
-        w.paste_from(Win::Main, &Gone(kind));
+        w.paste_from(Win::Main, &Turned(kind, Paste::Text(String::new())));
         w.says(id, "not pasted: it is not there any more");
         w.slot_mut(id).unwrap().note = None;
     }
+    // The files are gone, and there is a picture: Claude Code is told to look
+    // for it now or not at all, as later something else is there.
+    let (id, typed) = claude_here(&mut w, &far.dir, true);
+    let picture = Turned("public.file-url", Paste::LeftToClaude);
+    w.hear(id, ASKS);
+    w.paste_from(Win::Main, &picture);
+    w.says(id, "not pasted: Claude is asking something");
+    assert!(!w.slot(id).unwrap().coming.any());
+    w.hear(id, BEGUN);
+    w.slot_mut(id).unwrap().note = None;
+    w.paste_from(Win::Main, &picture);
+    w.until("the empty paste", |_| read(&typed) == marked(""));
 }
 
 /// Claude Code on this Mac: a program that writes down what it is sent in
 /// a file, which is given. It is up, and has been heard of, if it marks
 /// pastes; with a file `slow` in its folder it does not until that is gone.
+/// What it shows first is in a file `shows`; and with one `deaf` its hooks are
+/// off.
 fn claude_here(w: &mut Alone, dir: &Path, marks: bool) -> (SessionId, PathBuf) {
     let says = if marks { "\\033[?2004h" } else { "" };
     let typed = dir.join(format!("typed-{marks}"));
@@ -929,7 +1057,8 @@ fn claude_here(w: &mut Alone, dir: &Path, marks: bool) -> (SessionId, PathBuf) {
         &dir.join("claude"),
         &format!(
             "#!/bin/sh\nstty raw -echo\nprintf '\\033]2;up\\007'\n\
-             while [ -e slow ]; do sleep 0.01; done\nprintf '{says}\\033]2;on\\007'\n\
+             while [ -e slow ]; do sleep 0.01; done\n\
+             if [ -e shows ]; then cat shows; fi\nprintf '{says}\\033]2;on\\007'\n\
              exec cat > '{}'\n",
             typed.display()
         ),
@@ -943,7 +1072,7 @@ fn claude_here(w: &mut Alone, dir: &Path, marks: bool) -> (SessionId, PathBuf) {
     let slow = dir.join("slow").exists();
     let title = if slow { "up" } else { "on" };
     w.until("up", |w| w.slot(id).unwrap().session.title() == title);
-    if marks && !slow {
+    if marks && !slow && !dir.join("deaf").exists() {
         w.hear(id, BEGUN);
     }
     (id, typed)
@@ -1091,4 +1220,28 @@ fn on_this_mac_a_file_is_typed_at_once_or_waits_as_one_on_another_does() {
     w.hear(id, BEGUN);
     w.until("the path", |_| read(&typed) == marked("/w/a.png "));
     assert_eq!(w.note(id), None);
+}
+
+#[test]
+fn with_its_hooks_off_what_claude_shows_says_whether_it_is_past_its_first_question() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("deaf");
+    far.set("deaf", "");
+    let file = || vec![PathBuf::from("/w/a.png")];
+    // It asks whether the folder is to be trusted.
+    far.set("shows", CHOICE);
+    let (id, typed) = claude_here(&mut w, &far.dir, true);
+    w.drop_files(None, file());
+    let starting = "waits for Claude to start: 1 file";
+    assert_eq!(w.note(id).as_deref(), Some(starting));
+    w.a_while();
+    assert_eq!(read(&typed), "");
+    w.remove(id);
+    // It is at its prompt: the path is typed at once.
+    far.set("shows", PROMPT);
+    fs::remove_file(&typed).unwrap();
+    let (id, typed) = claude_here(&mut w, &far.dir, true);
+    w.drop_files(None, file());
+    assert!(!w.slot(id).unwrap().coming.any());
+    w.until("the path", |_| read(&typed) == marked("/w/a.png "));
 }

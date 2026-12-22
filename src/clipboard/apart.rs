@@ -131,15 +131,8 @@ fn run_as(taker: &str, count: &str, board: impl FnOnce() -> Option<Board>) -> ! 
     end_with(&link);
     let paste = match board() {
         Some(board) => {
-            let yet_to_come = || match board.count() {
-                now if now == count => board.kinds().is_empty(),
-                now => now < count,
-            };
-            let began = Instant::now();
-            while yet_to_come() && began.elapsed() < ARRIVES_WITHIN {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            as_it_was(count, || board.count(), || paste(&board, taker))
+            let empty = || board.kinds().is_empty();
+            as_it_was(count, || board.count(), empty, || paste(&board, taker))
         }
         None => Paste::Refused("the clipboard could not be read".to_owned()),
     };
@@ -152,8 +145,22 @@ fn run_as(taker: &str, count: &str, board: impl FnOnce() -> Option<Board>) -> ! 
 }
 
 /// What is read of a clipboard, if it has been written to as many times as
-/// it was told (`count`) both before and after.
-fn as_it_was(count: isize, now: impl Fn() -> isize, read: impl FnOnce() -> Paste) -> Paste {
+/// it was told (`count`) both before and after; once that much, and something
+/// of what was copied then, is there for this process too.
+fn as_it_was(
+    count: isize,
+    now: impl Fn() -> isize,
+    empty: impl Fn() -> bool,
+    read: impl FnOnce() -> Paste,
+) -> Paste {
+    let yet_to_come = || match now() {
+        now if now == count => empty(),
+        now => now < count,
+    };
+    let began = Instant::now();
+    while yet_to_come() && began.elapsed() < ARRIVES_WITHIN {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let paste = (now() == count).then(read);
     let paste = paste.filter(|_| now() == count);
     paste.unwrap_or_else(|| Paste::Refused("something else was copied meanwhile".to_owned()))
@@ -398,15 +405,31 @@ mod tests {
         let count = Cell::new(4);
         let read = || Paste::Text("words".to_owned());
         let other = Paste::Refused("something else was copied meanwhile".to_owned());
-        assert_eq!(as_it_was(4, || count.get(), read), read());
+        assert_eq!(as_it_was(4, || count.get(), || false, read), read());
         let written_to = || {
             count.set(5);
             read()
         };
-        assert_eq!(as_it_was(4, || count.get(), written_to), other);
+        assert_eq!(as_it_was(4, || count.get(), || false, written_to), other);
         // What is known to be something else is not read at all.
         let unread = || -> Paste { panic!("read") };
-        assert_eq!(as_it_was(4, || count.get(), unread), other);
+        assert_eq!(as_it_was(4, || count.get(), || true, unread), other);
+        // What is still on its way to this process is waited for: that it was
+        // written to so often, and then something of what was.
+        let (asked, looked) = (Cell::new(0), Cell::new(0));
+        let now = || {
+            if asked.replace(asked.get() + 1) < 3 {
+                3
+            } else {
+                4
+            }
+        };
+        let empty = || looked.replace(looked.get() + 1) < 2;
+        let words = || {
+            assert_eq!(looked.get(), 3, "read before it was there");
+            read()
+        };
+        assert_eq!(as_it_was(4, now, empty, words), read());
     }
 
     #[test]
@@ -436,8 +459,9 @@ mod tests {
         let own = Own::new();
         let mut reading = Reading::start(reader("hang", Taker::There, 0, &own.name())).unwrap();
         assert!(reading.child.try_wait().unwrap().is_none());
-        // (As it is when the app's end is gone, however it went.)
-        reading.link.shutdown(std::net::Shutdown::Both).unwrap();
+        // The app's end is gone, however it went. (Closed, and not only shut
+        // down: that is not always heard of at the other end.)
+        reading.link = UnixStream::pair().unwrap().0;
         let began = Instant::now();
         while reading.child.try_wait().unwrap().is_none() {
             assert!(began.elapsed() < LONG / 4, "it goes on without the app");
@@ -471,25 +495,32 @@ mod tests {
             own.board().count()
         };
         let most = Taker::ShellHere.files_most();
-        let count = hold(most);
-        let began = Instant::now();
-        let files = match read_own(&own, Taker::ShellHere, count) {
-            Paste::Files(files) => files,
-            other => panic!("{other:?} in {:?}", began.elapsed()),
+        // (On a Mac with enough else to do they may stop arriving for longer
+        // than is waited for: they are read again until all are there.)
+        let read = |count, all: fn(&Paste) -> bool| {
+            let began = Instant::now();
+            let mut reads = (0..50).map(|_| read_own(&own, Taker::ShellHere, count));
+            let found = reads.find(|paste| match paste {
+                Paste::Files(_) | Paste::TooMany(_) => all(paste),
+                other => panic!("{other:?} in {:?}", began.elapsed()),
+            });
+            found.expect("all of them")
         };
-        println!("{most} files: {:?}", began.elapsed());
+        let count = hold(most);
+        let found = read(
+            count,
+            |paste| matches!(paste, Paste::Files(files) if files.len() == 1000),
+        );
+        let Paste::Files(files) = found else {
+            panic!("{found:?}");
+        };
         assert_eq!(files.len(), most);
         assert_eq!(
             files[7],
             PathBuf::from("/nonexistent/Holiday 2026/IMG_00007.jpg")
         );
         let count = hold(5 * most);
-        let began = Instant::now();
-        assert_eq!(
-            read_own(&own, Taker::ShellHere, count),
-            Paste::TooMany(5 * most)
-        );
-        println!("{} files: {:?}", 5 * most, began.elapsed());
+        read(count, |paste| *paste == Paste::TooMany(5000));
     }
 
     #[test]

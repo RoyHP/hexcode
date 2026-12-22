@@ -921,11 +921,12 @@ something, or is still starting (its first question, whether to trust the
 folder, is part of that), the connection is down, or typing is held back (see
 [Billing](#billing)). While the session is being restarted it waits too.
 
-If you refused what Claude asked from your phone, HexCode may not know: type
-on, and the path goes in before what you type. After ten minutes it is not
-typed any more, and the title says so until you type there (or for ten
-minutes); a file that was copied is still in the folder above. If the session
-is closed first, nothing is typed, and the copying stops where it is.
+If you refused what Claude asked from your phone, HexCode does not know until
+you type there: type on, and a path that waits goes in before what you type.
+After ten minutes it is not typed any more, and the title says so until you
+type there (or for ten minutes); a file that was copied is still in the folder
+above. If the session is closed first, nothing is typed, and the copying stops
+where it is.
 
 A folder dropped on the new-session panel becomes the directory to start
 in, in place of what the field held; a file dropped there puts in the

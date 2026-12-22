@@ -362,7 +362,13 @@ mod tests {
         let old = UnixListener::bind(&path).unwrap();
         assert_eq!(second_place.is(), Is::Anothers);
         drop((old, second));
-        assert_eq!(second_place.is(), Is::Ours);
+        // (Looked for until it is so: a program that another test starts just
+        // now has all that is open here for a moment, and it answers.)
+        let until = Instant::now() + Duration::from_secs(180);
+        while second_place.is() != Is::Ours {
+            assert!(Instant::now() < until, "it answers still");
+            thread::sleep(Duration::from_millis(5));
+        }
         // Several at once: one of them has it.
         fs::remove_file(&path).unwrap();
         let start = Arc::new(Barrier::new(6));

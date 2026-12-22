@@ -1225,8 +1225,9 @@ something else was copied meanwhile, and nothing is pasted. The number goes
 up before what was copied is there, and the things on a pasteboard arrive one
 after another, with nothing to say which is the last: of a thousand files,
 half were seen to be there. So the files are read until there are as many a
-moment later (`all_there` in `src/pictures/pasteboard.rs`), and if that never
-comes it is said.
+moment later (`all_there` in `src/pictures/pasteboard.rs`; the moment is
+longer where there are many, which can stand still for a seventh of a second
+on a busy Mac), and if that never comes it is said.
 
 The window waits for it no longer than 0.3 seconds, and only where files are
 pasted into a session on this Mac, so that a path is typed ahead of the next

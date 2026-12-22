@@ -1028,7 +1028,10 @@ mod tests {
             },
         ];
         rig.daemon.write_all(&wire(&last)).unwrap();
-        rig.daemon.shutdown(Shutdown::Both).unwrap();
+        // (It goes, as a daemon does: its end is closed. One that is shut
+        // down and kept open is not always heard of by a thread that reads
+        // the other: macOS was seen to lose that once in some thousands.)
+        rig.daemon = UnixStream::pair().unwrap().0;
         for frame in &last {
             assert_eq!(rig.app_reads(), *frame);
         }

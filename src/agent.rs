@@ -2237,7 +2237,7 @@ mod tests {
         let hub = quiet_hub();
         let print = |text: &str| {
             let mut s = hub.shared.lock().unwrap();
-            s.keep(text.as_bytes(), 40);
+            s.keep(text.as_bytes(), 48);
         };
         print("\x1b[?2004h\x1b[>1uhello\r\n");
         let welcomed = |offset: u64| {
@@ -2271,6 +2271,9 @@ mod tests {
         // The beginning is let go of, and what is sent begins with a line:
         // what was asked before that line is told, and nothing of after it.
         print("one\x1b[?1004h\r\ntwo\x1b[?2031h and all that comes after\r\n");
+        // (Some of that is still held, before the line that is sent first.)
+        let held: Vec<u8> = hub.shared.lock().unwrap().ring.iter().copied().collect();
+        assert!(held.starts_with(b"\x1b[?1004h\r\ntwo"));
         let (welcome, output) = welcomed(0);
         assert!(
             welcome.gap && output.starts_with("two\x1b[?2031h"),

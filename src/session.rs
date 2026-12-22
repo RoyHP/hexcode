@@ -611,25 +611,60 @@ fn ends_in_a_word(text: &str) -> bool {
     (text.chars().next_back()).is_some_and(|c| !c.is_whitespace() && !c.is_control())
 }
 
-/// Whether rows of a screen show a list to choose from, by how Claude Code
-/// draws one: the last pointer among them is at a choice with a number
-/// (`❯ 1. Yes`), and the next is under it, or the one before it over it.
-/// (Where a prompt is typed has that pointer too: under a list that is
-/// done with, that one is the last.)
-fn list_to_choose_from(rows: &[String]) -> bool {
+/// What the end of Claude Code's screen shows, where something typed would
+/// go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// A list to choose from: a question.
+    Choices,
+    /// Where a prompt is typed.
+    Prompt,
+    /// Neither, as far as is known.
+    Neither,
+    /// It is half drawn, and may be about to be either.
+    Drawing,
+}
+
+impl Shown {
+    /// Whether what is typed may be the answer to a question.
+    pub fn may_ask(self) -> bool {
+        matches!(self, Self::Choices | Self::Drawing)
+    }
+}
+
+/// What rows of a screen show, by how Claude Code draws them. A list to
+/// choose from has a pointer at a choice with a number (`❯ 1. Yes`), and the
+/// next is under it, or the one before it over it. Where a prompt is typed
+/// has that pointer too, right under a line across: under a list that is
+/// done with it is the last, and what is typed there may itself be a list.
+fn shown_in(rows: &[String]) -> Shown {
     let edge = |c: char| c.is_whitespace() || c == '\u{2502}';
     let plain = |row: &String| row.trim_start_matches(edge).to_owned();
     let rows: Vec<String> = rows.iter().map(plain).collect();
     let pointer = |row: &String| row.starts_with(['\u{276f}', '>']);
     let Some(at) = rows.iter().rposition(pointer) else {
-        return false;
+        return Shown::Neither;
     };
     let number = |text: &str| text.trim_start().split_once('.')?.0.parse::<u32>().ok();
     let Some(here) = number(rows[at].trim_start_matches(['\u{276f}', '>'])) else {
-        return false;
+        return Shown::Prompt;
     };
-    let among = |rows: &[String], wanted| rows.iter().any(|row| number(row) == Some(wanted));
-    among(&rows[at + 1..], here.saturating_add(1)) || here > 1 && among(&rows[..at], here - 1)
+    let numbers = |rows: &[String]| {
+        rows.iter()
+            .filter_map(|row| number(row))
+            .collect::<Vec<_>>()
+    };
+    let (over, under) = (numbers(&rows[..at]), numbers(&rows[at + 1..]));
+    let before = here.checked_sub(1).filter(|before| *before > 0);
+    let after = here.saturating_add(1);
+    let line_across = |row: &String| row.starts_with(['\u{2500}', '\u{256d}']);
+    let list = match rows[..at].last() {
+        // (A list may go on under a line too: the one before it is then the
+        // last over that.)
+        Some(row) if line_across(row) => before.is_some() && over.last().copied() == before,
+        _ => under.contains(&after) || before.is_some_and(|before| over.contains(&before)),
+    };
+    if list { Shown::Choices } else { Shown::Prompt }
 }
 
 /// Whether what is typed after this key would be run together with what
@@ -934,6 +969,12 @@ impl Session {
     /// was started, or it was joined.
     pub fn age(&self) -> Duration {
         self.started.elapsed()
+    }
+
+    /// So much time has gone by since then.
+    #[cfg(test)]
+    pub fn aged(&mut self, by: Duration) {
+        self.started = self.started.checked_sub(by).unwrap();
     }
 
     /// Whether the program was started by this session, as opposed to
@@ -2031,20 +2072,19 @@ impl Session {
         text
     }
 
-    /// Whether Claude Code has the user choose from a list, as far as its
-    /// screen shows (whatever part of the past is scrolled to).
-    pub fn asks_to_choose(&self) -> bool {
+    /// What the screen shows at its end, if it is Claude Code's (whatever
+    /// part of the past is scrolled to).
+    pub fn shown(&self) -> Shown {
         let Ok(bar) = self.term.scrollbar() else {
-            return false;
+            return Shown::Neither;
         };
-        // (Half drawn, it may be about to.)
         if self.mode(Mode::SYNC_OUTPUT) {
-            return true;
+            return Shown::Drawing;
         }
         let (end, shown) = (bar.total as usize, bar.len as usize);
         let rows = (end.saturating_sub(shown)..end).filter_map(|row| self.kept_row_text(row));
         let rows: Vec<String> = rows.map(|row| row.cells.iter().collect()).collect();
-        list_to_choose_from(&rows)
+        shown_in(&rows)
     }
 
     /// The cell some text begins at, where it is written on screen: its
@@ -2987,22 +3027,26 @@ mod tests {
 
     #[test]
     fn a_list_to_choose_from_is_known_from_where_a_prompt_is_typed() {
-        let list = |rows: &str| {
+        let of = |rows: &str| {
             let rows: Vec<String> = rows.split('|').map(str::to_owned).collect();
-            list_to_choose_from(&rows)
+            shown_in(&rows)
         };
+        const LINE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}";
         for rows in [
             " May I?|| \u{276f} 1. Yes|   2. No|| Esc to cancel",
             " \u{276f} 1. Yes, and more|   that wraps||   2. No",
             "   1. Yes|   2. Always| \u{276f} 3. No, and say what to do||",
             "\u{2502} \u{276f} 1. [ ] One \u{2502}|\u{2502}   2. [x] Two \u{2502}",
             "> 1. Yes|  2. No",
+            // (One that goes on under a line.)
+            &format!("  1. One|  2. Two|{LINE}|\u{276f} 3. Say something else"),
         ] {
-            assert!(list(rows), "{rows:?}");
+            assert_eq!(of(rows), Shown::Choices, "{rows:?}");
+        }
+        for rows in ["", "  1. Yes|  2. No"] {
+            assert_eq!(of(rows), Shown::Neither, "{rows:?}");
         }
         for rows in [
-            "",
-            "  1. Yes|  2. No",
             // Where a prompt is typed, under a list that is done with, and
             // with something in it.
             "\u{276f} 1. a prompt with|  2. a list in it||\u{276f} ",
@@ -3010,30 +3054,36 @@ mod tests {
             "Three things:|1. one|2. two||\u{276f} 1. do the first|  ? for shortcuts",
             "\u{276f} 12 apples|  13. no",
             "\u{276f} . and a stop|  1. no",
+            // With a list in it, as it is written: right under a line, or in
+            // a box.
+            &format!("Done.|{LINE}|\u{276f} 1. do this|  2. and that|{LINE}"),
+            &format!("7. seven|{LINE}|\u{276f} 2. do this|  3. and that|{LINE}"),
+            "\u{256d}\u{2500}\u{2500}\u{256e}|\u{2502} > 1. this \u{2502}|\u{2502}   2. that \u{2502}",
         ] {
-            assert!(!list(rows), "{rows:?}");
+            assert_eq!(of(rows), Shown::Prompt, "{rows:?}");
         }
         let mut session = quiet_session(theme::named(None));
         let mut shows = |text: &str| {
             session.term.vt_write(text.as_bytes());
-            session.asks_to_choose()
+            session.shown()
         };
-        assert!(!shows(""));
-        assert!(!shows(
-            "\u{276f} 1. a prompt with\r\n  2. a list in it\r\n\r\n\u{276f} "
-        ));
-        assert!(shows(
-            "\x1b[2J\x1b[HMay I?\r\n\r\n\u{276f} 1. Yes\r\n  2. No\r\n\r\nEsc to cancel"
-        ));
+        assert_eq!(shows(""), Shown::Neither);
+        let done = "\u{276f} 1. a prompt with\r\n  2. a list in it\r\n\r\n\u{276f} ";
+        assert_eq!(shows(done), Shown::Prompt);
+        let asks = "\x1b[2J\x1b[HMay I?\r\n\r\n\u{276f} 1. Yes\r\n  2. No\r\n\r\nEsc to cancel";
+        assert_eq!(shows(asks), Shown::Choices);
+        // While it draws, what is there is neither what was nor what will be.
+        assert_eq!(shows("\x1b[?2026h\x1b[2J\x1b[H\u{276f} "), Shown::Drawing);
+        assert!(Shown::Drawing.may_ask() && Shown::Choices.may_ask());
+        assert_eq!(shows("\x1b[?2026l"), Shown::Prompt);
+        assert!(!Shown::Prompt.may_ask() && !Shown::Neither.may_ask());
         // Whatever part of the past the user looks at meanwhile.
-        assert!(shows(&format!(
-            "{}\u{276f} 1. Yes\r\n  2. No",
-            "line\r\n".repeat(200)
-        )));
+        let last = format!("{}\u{276f} 1. Yes\r\n  2. No", "line\r\n".repeat(200));
+        assert_eq!(shows(&last), Shown::Choices);
         session.term.scroll_viewport(ScrollViewport::Top);
-        assert!(session.asks_to_choose());
+        assert_eq!(session.shown(), Shown::Choices);
         session.term.vt_write("\x1b[2J\x1b[H\u{276f} ".as_bytes());
-        assert!(!session.asks_to_choose());
+        assert_eq!(session.shown(), Shown::Prompt);
     }
 
     #[test]

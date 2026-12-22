@@ -207,12 +207,18 @@ impl Board {
 
 /// The files that are read, once there are as many a moment later: read
 /// again until there are, and given up after a while.
+///
+/// The longer they take to arrive, the longer may be between two of them: of
+/// a thousand, on a Mac with much else to do, up to a seventh of a second;
+/// of a hundred, a few thousandths. A few are not waited for as long: that
+/// would be felt at each paste of one.
 fn all_there(mut read: impl FnMut() -> Files, there: impl Fn() -> usize) -> Option<Files> {
     const TRIES: usize = 100;
-    const MOMENT: Duration = Duration::from_millis(20);
+    const FEW: usize = 50;
     (0..TRIES).find_map(|_| {
         let found = read();
-        std::thread::sleep(MOMENT);
+        let moment = if found.count > FEW { 150 } else { 20 };
+        std::thread::sleep(Duration::from_millis(moment));
         (found.count > 0 && found.count == there()).then_some(found)
     })
 }
@@ -285,10 +291,14 @@ pub(crate) mod tests {
 
     impl Own {
         pub(crate) fn new() -> Self {
-            let class = AnyClass::get(c"NSPasteboard").expect("the pasteboard class");
-            // SAFETY: the class has the method, which takes nothing and
-            // gives a pasteboard.
-            Self(Board(unsafe { msg_send![class, pasteboardWithUniqueName] }))
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static MADE: AtomicU32 = AtomicU32::new(0);
+            // (Not by the system's way of making one under a name of its
+            // own: that is the time, and two tests that ask at the same
+            // moment are given the same one.)
+            let number = MADE.fetch_add(1, Ordering::SeqCst);
+            let name = format!("hexcode-test-{}-{number}", std::process::id());
+            Self(Board::named(&name).expect("a pasteboard"))
         }
 
         pub(crate) fn board(&self) -> &Board {
@@ -367,6 +377,8 @@ pub(crate) mod tests {
         assert!(own.0.kinds().is_empty());
         assert_eq!(own.0.held("public.png", 100), Held::Nothing);
         assert_eq!(own.0.files_by_now(10), Files::default());
+        // (Files that never come are waited for, and then said not to have.)
+        assert_eq!(own.0.files(10), None);
         assert_eq!((own.0.address(), own.0.text()), (None, None));
         let count = own.0.count();
         let png = b"\x89PNG\r\n\x1a\n and the rest".to_vec();
@@ -464,6 +476,30 @@ pub(crate) mod tests {
         let read = || of(on.replace(on.get() + 1));
         assert_eq!(all_there(read, || on.get()), None);
         assert_eq!(all_there(|| of(0), || 0), None);
+        // Between two of many there may be some time, which is waited for.
+        let read_at = Cell::new(None);
+        let read = || {
+            read_at.set(Some(std::time::Instant::now()));
+            of(51)
+        };
+        let quiet = Cell::new(Duration::ZERO);
+        let there = || {
+            quiet.set(read_at.get().unwrap().elapsed());
+            51
+        };
+        assert_eq!(all_there(read, there), Some(of(51)));
+        assert!(quiet.get() >= Duration::from_millis(150));
+    }
+
+    #[test]
+    fn each_test_has_a_pasteboard_to_itself_however_many_ask_at_once() {
+        let names = std::thread::scope(|scope| {
+            let ask = || Own::new().name();
+            let asked: Vec<_> = (0..8).map(|_| scope.spawn(ask)).collect();
+            let names = asked.into_iter().map(|name| name.join().unwrap());
+            names.collect::<std::collections::HashSet<String>>()
+        });
+        assert_eq!(names.len(), 8);
     }
 
     #[test]

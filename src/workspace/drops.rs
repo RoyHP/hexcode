@@ -37,7 +37,8 @@
 //! when one is asked and not that it was refused, nor how many more there
 //! are. So what they say is believed as it happens; and of a question that
 //! was answered, or that the app did not hear asked itself (it is sent the
-//! past of a session it joins), the screen is looked at for it.
+//! past of a session it joins), the screen is looked at for it. So it is of
+//! any, once something is typed that chooses in no list (`letters_come`).
 //!
 //! Nothing here ever presses Return. And to a program that has pastes
 //! marked nothing is sent but inside the marks: outside them a path is a
@@ -52,7 +53,7 @@ use super::*;
 use crate::{
     clipboard::{self, Paste, Taker},
     dictation::Barred,
-    stage::Question,
+    session::Shown,
 };
 
 /// How long Claude Code is waited to say something of itself in a session
@@ -247,9 +248,9 @@ impl Stands {
 }
 
 /// Whether what has arrived for a session waits, for what, and for how long
-/// at the most where that is known. `seen` says whether there is a question
-/// on its screen, where nothing else can.
-fn waits(stands: Stands, seen: impl Fn() -> bool) -> Option<(Wait, Option<Duration>)> {
+/// at the most where that is known. `shown` says what is on its screen, where
+/// nothing else can.
+fn waits(stands: Stands, shown: impl Fn() -> Shown) -> Option<(Wait, Option<Duration>)> {
     if let Some(barred) = stands.barred {
         return Some((Wait::Barred(barred), None));
     }
@@ -266,9 +267,12 @@ fn waits(stands: Stands, seen: impl Fn() -> bool) -> Option<(Wait, Option<Durati
         Asked::Now => Some((Wait::Asking, None)),
         Asked::Closing(left) if !left.is_zero() => Some((Wait::Asking, Some(left))),
         Asked::Nothing if stands.heard => None,
-        // (It may be asking whether the folder is to be trusted.)
-        Asked::Nothing if !unheard.is_zero() => Some((Wait::Starting, Some(unheard))),
-        _ => seen().then_some((Wait::Asking, None)),
+        // (It may be about to ask whether the folder is to be trusted; not
+        // once it is seen to be at its prompt.)
+        Asked::Nothing if !unheard.is_zero() => {
+            (shown() != Shown::Prompt).then_some((Wait::Starting, Some(unheard)))
+        }
+        _ => shown().may_ask().then_some((Wait::Asking, None)),
     }
 }
 
@@ -896,8 +900,8 @@ impl Workspace {
         }
         loop {
             let (ready, until) = slot.coming.lots.first()?.ready.as_ref()?;
-            let seen = || slot.session.asks_to_choose();
-            let Some((wait, left)) = waits(Stands::of(slot, guard_on), seen) else {
+            let shown = || slot.session.shown();
+            let Some((wait, left)) = waits(Stands::of(slot, guard_on), shown) else {
                 return slot.coming.lots.remove(0).ready.map(|(ready, _)| ready);
             };
             let patience = until.saturating_duration_since(Instant::now());
@@ -920,21 +924,22 @@ impl Workspace {
         }
     }
 
-    /// Letters are being typed into a session, or put into it: they are of
-    /// a prompt, if there is no question on its screen that they could be
-    /// for. Then there is none, whatever was heard of one, and what waited
-    /// for its answer goes in before them.
+    /// Something is being typed into a session, or put into it, that is no
+    /// choice in a list (a digit or a space may be): it is of a prompt, if
+    /// there is no question on its screen that it could be for. Then there is
+    /// none, whatever was heard of one, and what waited for its answer goes
+    /// in before it.
     pub(super) fn letters_come(&mut self, id: SessionId, text: Option<&str>) {
         let guard_on = self.options.config.billing_guard;
-        let letters = text.is_some_and(|text| text.contains(char::is_alphabetic));
+        let choice = |c: char| c.is_numeric() || c.is_whitespace() || c.is_control();
+        let letters = text.is_some_and(|text| !text.chars().all(choice));
         let Some(slot) = self.slot_mut(id).filter(|_| letters) else {
             return;
         };
         let asked = slot.tracker.question();
-        if slot.coming.waits()
-            && asked.is_some_and(Question::takes_no_letters)
+        if asked.is_some_and(|asked| asked.takes_no_letters(Instant::now()))
             && Stands::of(slot, guard_on).barred.is_none()
-            && !slot.session.asks_to_choose()
+            && !slot.session.shown().may_ask()
         {
             slot.tracker.unasked();
             self.type_arrived(id);
@@ -956,7 +961,7 @@ impl Workspace {
                     (true, _) => Piece::Pasted(paths),
                     (false, _) => {
                         if parted {
-                            self.put_in(id, Piece::Text(" ".to_owned()));
+                            self.put(id, Piece::Text(" ".to_owned()));
                         }
                         Piece::Pasted(paths)
                     }
@@ -964,7 +969,7 @@ impl Workspace {
             }
         };
         // (Were typing held back, it would wait: see `first_ready`.)
-        self.put_in(id, piece);
+        self.put(id, piece);
     }
 
     /// See to what is there and waits, in every session. Returns whether
@@ -1089,7 +1094,7 @@ mod tests {
             Asked::Closing(Duration::from_millis(300)),
         ];
         // (Where the screen need not be looked at, it is not.)
-        let unseen = || -> bool { panic!("looked at the screen") };
+        let unseen = || -> Shown { panic!("looked at the screen") };
         assert_eq!(waits(up, unseen), None);
         // A shell is asked nothing of the kind.
         for asked in every_question {
@@ -1138,8 +1143,14 @@ mod tests {
         );
         // Of any other, the screen says whether it is there.
         for doubtful in [Asked::Before, Asked::Closing(Duration::ZERO)] {
-            assert_eq!(waits(asked(doubtful), || true), asking(None));
-            assert_eq!(waits(asked(doubtful), || false), None);
+            for (shown, waited) in [
+                (Shown::Choices, asking(None)),
+                (Shown::Drawing, asking(None)),
+                (Shown::Prompt, None),
+                (Shown::Neither, None),
+            ] {
+                assert_eq!(waits(asked(doubtful), || shown), waited, "{shown:?}");
+            }
         }
         // One that has said nothing may be asking its first question; one
         // that never does is not waited for for longer than that.
@@ -1150,11 +1161,16 @@ mod tests {
         };
         let second = Duration::from_secs(1);
         let starting = |left| Some((Wait::Starting, Some(left)));
-        assert_eq!(waits(unheard(Duration::ZERO), unseen), starting(UNHEARD));
-        assert_eq!(waits(unheard(UNHEARD - second), unseen), starting(second));
+        for shown in [Shown::Neither, Shown::Choices, Shown::Drawing] {
+            let waited = |age| waits(unheard(age), || shown);
+            assert_eq!(waited(Duration::ZERO), starting(UNHEARD));
+            assert_eq!(waited(UNHEARD - second), starting(second));
+        }
+        // (Seen at its prompt, it is past that.)
+        assert_eq!(waits(unheard(Duration::ZERO), || Shown::Prompt), None);
         for age in [UNHEARD, UNHEARD * 100] {
-            assert_eq!(waits(unheard(age), || false), None);
-            assert_eq!(waits(unheard(age), || true), asking(None));
+            assert_eq!(waits(unheard(age), || Shown::Neither), None);
+            assert_eq!(waits(unheard(age), || Shown::Choices), asking(None));
         }
     }
 

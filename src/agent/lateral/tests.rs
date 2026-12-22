@@ -1080,8 +1080,10 @@ fn first_said(hub: &Arc<Hub>, first: Frame, then_over: bool) -> Vec<Frame> {
     let mut said = Vec::new();
     thread::scope(|scope| {
         let served = scope.spawn(|| client(far, hub, &input, &master));
+        // (Before it is asked: it may have hung up a moment after.)
+        near.set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
         first.write(&mut near).unwrap();
-        near.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         if let Ok(Some(frame)) = Frame::read(&mut near) {
             said.push(frame);
         }

@@ -57,11 +57,13 @@ pub enum UserKey {
 /// or dismissed it: a key takes that long to get to the program, and the
 /// program to draw what comes after.
 const ANSWER_SETTLES: Duration = Duration::from_millis(700);
+/// How long after a question is heard of it may not be on the screen yet.
+const DRAWN_WITHIN: Duration = Duration::from_secs(2);
 /// The tool that asks the user questions, more than one of them at times:
 /// it is known to be done only by its own end. And how long after a key
 /// that is waited for, if no word of it comes.
 const ASKS_ON: &str = "AskUserQuestion";
-const ASKS_ON_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
+const ASKS_ON_FOR: Duration = Duration::from_secs(if cfg!(test) { 300 } else { 30 });
 
 /// A question the program asked, from when it did until something is known
 /// to have come after it.
@@ -90,11 +92,11 @@ impl Question {
         Some(takes.saturating_sub(now.saturating_duration_since(at)))
     }
 
-    /// Whether letters typed at it would be no answer: a tool's question is
-    /// a list to choose from, and one of which only a notification tells may
-    /// be a form.
-    pub fn takes_no_letters(&self) -> bool {
-        self.tool.is_some()
+    /// Whether it is to be seen by now, if it is still there, and letters
+    /// typed at it would be no answer: a tool's question is a list to choose
+    /// from, and one of which only a notification tells may be a form.
+    pub fn takes_no_letters(&self, now: Instant) -> bool {
+        self.tool.is_some() && now.saturating_duration_since(self.at) >= DRAWN_WITHIN
     }
 
     /// Whether it was answered, and may have been the first of several.
@@ -1398,6 +1400,15 @@ mod tests {
         t.on_user_key(UserKey::Confirm, t0);
         t.on_hook(&event("Stop", None), t0);
         assert_eq!(closing(&t, t0), None);
+        // Letters say nothing of one that may not be drawn yet, nor of one
+        // that may be a form.
+        let second = |n: u64| after(1000 * n);
+        let t = asked("Bash");
+        assert!(!t.question().unwrap().takes_no_letters(second(1)));
+        assert!(t.question().unwrap().takes_no_letters(second(2)));
+        let mut t = Tracker::new(t0);
+        t.on_hook(&event("Notification", Some("elicitation_dialog")), t0);
+        assert!(!t.question().unwrap().takes_no_letters(second(60)));
         // One that is known not to be there after all is a turn that ended.
         let mut t = asked("Bash");
         t.unasked();

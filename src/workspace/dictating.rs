@@ -914,6 +914,13 @@ impl Workspace {
     /// False if typing is held back from the session, and it was not put
     /// in.
     pub(super) fn put_in(&mut self, session: SessionId, piece: Piece) -> bool {
+        self.letters_come(session, Some(piece.words()));
+        self.put(session, piece)
+    }
+
+    /// The same, of what the user had put in before now, and which says
+    /// nothing of what they see there.
+    pub(super) fn put(&mut self, session: SessionId, piece: Piece) -> bool {
         if let Some(on) = &mut self.dictation.on
             && on.session == session
             && on.phase == Phase::Finishing
@@ -921,7 +928,6 @@ impl Workspace {
             on.behind.push(piece);
             return true;
         }
-        self.letters_come(session, Some(piece.words()));
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(session) else {
             return true;

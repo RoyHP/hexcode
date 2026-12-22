@@ -5,8 +5,9 @@
 # and it is told to end by a file `end`. With a file `gap` there it is one
 # that was joined late: the first of what it printed is gone, and `gap`
 # holds what its agent says was asked in that (nothing, for an agent from
-# before that was said). Asked to end, it does not for as long as there is a
-# file `stay`.
+# before that was said). What it had printed before it was joined, and is
+# still held, is in a file `late`: it is sent once there is a file `flow`.
+# Asked to end, it does not for as long as there is a file `stay`.
 use strict; use warnings; use IO::Select;
 binmode STDIN; binmode STDOUT;
 exit 2 if ($ARGV[0] // '') ne 'attach';
@@ -14,12 +15,13 @@ my $home = $ENV{HOME};
 sub frame { my ($kind, $body) = @_; syswrite STDOUT, $kind . pack('N', length $body) . $body }
 sub take { my ($n, $all) = ($_[0], ''); while (length $all < $n) { sysread(STDIN, $all, $n - length $all, length $all) or exit 0 } $all }
 syswrite STDOUT, "\x1eHEXCODE-AGENT-1\x1e\n";
-my ($in, $at, $asked) = (IO::Select->new(\*STDIN), 0, 0);
+my ($in, $at, $asked, $late) = (IO::Select->new(\*STDIN), 0, 0, '');
 while (1) {
     if ($at && -e "$home/say" && rename "$home/say", "$home/said.$$") {
         open my $said, '<:raw', "$home/said.$$" or die;
         local $/; frame('O', <$said>);
     }
+    if (length $late && -e "$home/flow") { frame('O', $late); $late = '' }
     if ($at && -e "$home/end") { unlink "$home/end"; frame('X', '{"code":1,"seen_out":true}'); exit 0 }
     if ($asked && !-e "$home/stay") { frame('X', '{"code":0,"seen_out":true}'); exit 0 }
     next if !$in->can_read(0.01);
@@ -33,7 +35,9 @@ while (1) {
             local $/; $modes = <$lost> // '';
             $modes = qq(,"modes":$modes) if length $modes;
         }
-        frame('W', qq({"offset":$at,"gap":$gap,"live_from":$at,"fresh":true,"sees_out":true$modes}));
+        if (open my $held, '<:raw', "$home/late") { local $/; $late = <$held> }
+        my $live = $at + length $late;
+        frame('W', qq({"offset":$at,"gap":$gap,"live_from":$live,"fresh":true,"sees_out":true$modes}));
         $at = 1;
     }
     elsif ($kind eq 'I') { open my $typed, '>>:raw', "$home/typed" or die; syswrite $typed, $body }
