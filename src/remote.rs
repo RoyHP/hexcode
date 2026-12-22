@@ -5,8 +5,14 @@
 //! near end: it runs `ssh`, speaks the agent protocol over it, and when the
 //! connection drops it reconnects and resumes from the exact byte it had
 //! reached, so the terminal on screen never loses or repeats anything.
+//!
+//! All that is said to one machine shares one ssh connection where that
+//! can be had (see `link`), sessions and errands alike; where it cannot,
+//! each has one of its own.
 
 pub mod fetch;
+pub mod link;
+pub mod pace;
 
 use std::{
     collections::VecDeque,
@@ -231,6 +237,9 @@ enum Message {
     Frame(u64, Frame),
     /// The connection with this number ended.
     Ended(u64),
+    /// The machine's link is up or could not be made: the way to it is to
+    /// be asked for again (see `link::ask`).
+    Linked,
 }
 
 /// The near end of a remote session.
@@ -252,21 +261,31 @@ pub struct RemoteLink {
 /// once.
 const STOP_UNHEARD: Duration = Duration::from_secs(12);
 
+/// What ssh is told for every connection the app makes.
+const SSH_ALWAYS: &[&str] = &[
+    "-T",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=8",
+    // Notice a dead connection within about ten seconds.
+    "-o",
+    "ServerAliveInterval=5",
+    "-o",
+    "ServerAliveCountMax=2",
+];
+
+/// ssh with a connection of its own: for what goes to a machine whose
+/// link is not to be had or is full, and always for what is large and
+/// goes up (a dropped file, the agent), which on the link would stand in
+/// front of what is typed.
 fn ssh_command(ssh: &Path, host: &str) -> Command {
     let mut command = Command::new(ssh);
-    command.args([
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=8",
-        // Notice a dead connection within about ten seconds.
-        "-o",
-        "ServerAliveInterval=5",
-        "-o",
-        "ServerAliveCountMax=2",
-        // A connection of our own: a shared one would ignore the settings
-        // above, and ending ours could take other sessions with it.
+    command.args(SSH_ALWAYS).args([
+        // Never one that is shared by the user's own settings: it would
+        // ignore the ones above, and ending ours could take whatever else
+        // is on it along. (The app's own link is asked for by
+        // `link::Lease::command`.)
         "-o",
         "ControlMaster=no",
         "-o",
@@ -281,15 +300,10 @@ fn ssh_command(ssh: &Path, host: &str) -> Command {
 /// Longest a question put to another machine may go unanswered.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(45);
 
-/// Run a command to its end and collect what it printed, giving up on one
-/// that has not finished in time: a machine that accepts the connection
-/// and then says nothing must not hold a thread, and what waits on it, for
-/// ever.
-fn output_within(command: Command, limit: Duration) -> Result<std::process::Output> {
-    output_fed(command, Stdio::null(), limit)
-}
-
-/// The same, with something for the command to read.
+/// Run a command to its end, with something for it to read, and collect
+/// what it printed, giving up on one that has not finished in time: a
+/// machine that accepts the connection and then says nothing must not
+/// hold a thread, and what waits on it, for ever.
 fn output_fed(command: Command, input: Stdio, limit: Duration) -> Result<std::process::Output> {
     output_most(command, input, limit, u64::MAX)
 }
@@ -298,22 +312,65 @@ fn output_fed(command: Command, input: Stdio, limit: Duration) -> Result<std::pr
 /// prints, on either of its outputs: what comes after is read and let go,
 /// so that the command is not held up and nothing here grows with it.
 fn output_most(
-    mut command: Command,
+    command: Command,
     input: Stdio,
     limit: Duration,
     most: u64,
 ) -> Result<std::process::Output> {
+    match output_over(command, input, &[], limit, most, None)? {
+        Ran::Ended(output) => Ok(output),
+        Ran::Silent => bail!("no answer"),
+    }
+}
+
+/// What an errand over a link says before anything else, so that it is
+/// known at once that the link carries it, however long the answer takes.
+const UNDER_WAY: &[u8] = b"hexcode-under-way\n";
+
+/// How a command run over a link went.
+enum Ran {
+    /// It ended, by itself or because it could not be begun.
+    Ended(std::process::Output),
+    /// Nothing at all was heard of it for so long that the link is taken
+    /// to hang (see `link::Lease::silent`). It was given up.
+    Silent,
+}
+
+/// The same, with `feed` for the command to read first if its input is a
+/// pipe; and, where it goes over a link, watched for its first word (see
+/// [`UNDER_WAY`]), which with all that came before it is not part of what
+/// it printed.
+fn output_over(
+    mut command: Command,
+    input: Stdio,
+    feed: &[u8],
+    limit: Duration,
+    most: u64,
+    lease: Option<&link::Lease>,
+) -> Result<Ran> {
     let mut child = command
         .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .context("run ssh")?;
-    fn drain(pipe: Option<impl Read + Send + 'static>, most: u64) -> mpsc::Receiver<Vec<u8>> {
+    /// `begun` is told of the first word, if it is waited for.
+    fn drain(
+        pipe: Option<impl Read + Send + 'static>,
+        most: u64,
+        begun: Option<Sender<()>>,
+    ) -> mpsc::Receiver<Vec<u8>> {
         let (done, all) = mpsc::channel();
         thread::spawn(move || {
             let mut text = Vec::new();
-            if let Some(mut pipe) = pipe {
+            if let Some(pipe) = pipe {
+                let mut pipe = BufReader::new(pipe);
+                if let Some(begun) = begun
+                    && until_under_way(&mut pipe, &mut text)
+                {
+                    text.clear();
+                    let _ = begun.send(());
+                }
                 let _ = (&mut pipe).take(most).read_to_end(&mut text);
                 let _ = std::io::copy(&mut pipe, &mut std::io::sink());
             }
@@ -321,12 +378,27 @@ fn output_most(
         });
         all
     }
+    let (begun, begins) = mpsc::channel();
     let (stdout, stderr) = (
-        drain(child.stdout.take(), most),
-        drain(child.stderr.take(), most),
+        drain(child.stdout.take(), most, lease.map(|_| begun)),
+        drain(child.stderr.take(), most, None),
     );
+    if let Some(mut stdin) = child.stdin.take() {
+        // (A few hundred bytes at the most, which a pipe holds.)
+        let _ = stdin.write_all(feed);
+    }
     let began = Instant::now();
     let status = loop {
+        if let Some(lease) = lease {
+            if begins.try_recv().is_ok() {
+                lease.heard();
+            }
+            if lease.silent() {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(Ran::Silent);
+            }
+        }
         match child.try_wait().context("wait for ssh")? {
             Some(status) => break status,
             None if began.elapsed() > limit => {
@@ -341,12 +413,98 @@ fn output_most(
     // it started still holds the pipe open, the end of that is not waited
     // for: nothing is better than never.
     let grace = Duration::from_secs(2);
-    Ok(std::process::Output {
+    let output = std::process::Output {
         status,
         stdout: stdout.recv_timeout(grace).unwrap_or_default(),
         stderr: stderr.recv_timeout(grace).unwrap_or_default(),
-    })
+    };
+    if let Some(lease) = lease
+        && begins.try_recv().is_ok()
+    {
+        lease.heard();
+    }
+    Ok(Ran::Ended(output))
 }
+
+/// Read what comes before an errand's own answer: its first word (see
+/// [`UNDER_WAY`]), and whatever a login shell printed before that. What
+/// was read is in `text`. False if it never came.
+fn until_under_way(pipe: &mut impl BufRead, text: &mut Vec<u8>) -> bool {
+    while text.len() < 64 * 1024 {
+        match pipe.take(64 * 1024).read_until(b'\n', text) {
+            // (A greeting need not end its line.)
+            Ok(n) if n > 0 && text.ends_with(UNDER_WAY) => return true,
+            Ok(n) if n > 0 => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Run a script on a machine and collect what it prints: over the
+/// machine's link, or where that cannot be had over a connection of its
+/// own (see `link`). `feed` is what the script is given to read. If the
+/// machine cannot be reached the answer is what ssh would have said and
+/// ended with.
+///
+/// It may be run a second time, where the link went or hung while it ran:
+/// whatever is asked this way can be asked twice.
+fn errand(
+    ssh: &Path,
+    host: &str,
+    script: &str,
+    feed: &[u8],
+    limit: Duration,
+    most: u64,
+) -> Result<std::process::Output> {
+    let input = || match feed {
+        [] => Stdio::null(),
+        _ => Stdio::piped(),
+    };
+    let until = Instant::now() + limit;
+    let left = || until.saturating_duration_since(Instant::now());
+    for _ in 0..3 {
+        let lease = match link::way(ssh, host, left()) {
+            link::Way::Over(lease) => lease,
+            link::Way::Own => break,
+            link::Way::Down(why) => {
+                use std::os::unix::process::ExitStatusExt;
+                return Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(SSH_FAILED << 8),
+                    stdout: Vec::new(),
+                    stderr: why.said.into_bytes(),
+                });
+            }
+        };
+        let word = String::from_utf8_lossy(UNDER_WAY);
+        let script = format!("echo {}; {script}", word.trim_end());
+        let mut command = lease.command(ssh, host);
+        command.arg(sh_c(&script));
+        let output = match output_over(command, input(), feed, left(), most, Some(&lease))? {
+            Ran::Ended(output) => output,
+            Ran::Silent => continue,
+        };
+        if output.status.code() != Some(SSH_FAILED) {
+            return Ok(output);
+        }
+        // Its ssh failed, or what it ran ended as if it had.
+        match (lease.alive(), lease.was_heard()) {
+            (true, true) => return Ok(output),
+            // It was never begun, and the link is there: no room on it.
+            (true, false) => lease.refused(),
+            // The link went.
+            (false, _) => {}
+        }
+    }
+    let command = remote_sh(ssh, host, script);
+    match output_over(command, input(), feed, left(), most, None)? {
+        Ran::Ended(output) => Ok(output),
+        Ran::Silent => bail!("no answer from {host}"),
+    }
+}
+
+/// What ssh ends with when it is ssh that failed.
+const SSH_FAILED: i32 = 255;
 
 /// Longest the copying of one dropped file to another machine may take:
 /// this long to be connected, and then as long as its size needs over a
@@ -460,8 +618,27 @@ pub fn upload(ssh: &Path, host: &str, file: &Path) -> Result<String> {
 /// Run a script with `sh` on the far machine, whatever the login shell.
 fn remote_sh(ssh: &Path, host: &str, script: &str) -> Command {
     let mut command = ssh_command(ssh, host);
-    command.arg(format!("sh -c {}", protocol::sh_quote(script)));
+    command.arg(sh_c(script));
     command
+}
+
+fn sh_c(script: &str) -> String {
+    format!("sh -c {}", protocol::sh_quote(script))
+}
+
+/// Keep what a program prints, as it comes, for as long as it prints: all
+/// of it, within reason, since the line that says why is not always the
+/// last.
+fn lines_of(from: impl Read, into: &Mutex<String>) {
+    for line in BufReader::new(from).lines().map_while(Result::ok) {
+        if !line.trim().is_empty()
+            && let Ok(mut said) = into.lock()
+            && said.len() < 16 * 1024
+        {
+            said.push_str(line.trim());
+            said.push('\n');
+        }
+    }
 }
 
 /// The agent program to install on other machines: this program itself,
@@ -894,7 +1071,7 @@ pub fn probe(ssh: &Path, host: &str) -> Result<Probe> {
          ls -t \"$d\" 2>/dev/null | sed 's/^/file /'; exit 0"
     );
     let began = Instant::now();
-    let output = output_within(remote_sh(ssh, host, &script), ANSWER_DEADLINE)?;
+    let output = errand(ssh, host, &script, &[], ANSWER_DEADLINE, u64::MAX)?;
     let took = began.elapsed();
     if !output.status.success() {
         bail!(
@@ -924,10 +1101,8 @@ fn agent_unusable(status: Option<i32>) -> bool {
 fn agent_output(ssh: &Path, host: &str, arguments: &str) -> Result<Vec<u8>> {
     let agent = remote_agent()?;
     for attempt in 0..2 {
-        let output = output_within(
-            remote_sh(ssh, host, &format!("exec {agent} {arguments}")),
-            ANSWER_DEADLINE,
-        )?;
+        let script = format!("exec {agent} {arguments}");
+        let output = errand(ssh, host, &script, &[], ANSWER_DEADLINE, u64::MAX)?;
         match output.status.code() {
             Some(0) => return Ok(output.stdout),
             status if agent_unusable(status) && attempt == 0 => install_agent(ssh, host, None)?,
@@ -1091,8 +1266,8 @@ fn adopt_script(version: &str, app: &str) -> String {
 
 /// Ask a machine for the sessions started on it by a command there that
 /// no copy of the app has taken, or that this copy (`app`, see
-/// [`app_id`]) took before: they are this copy's from now on. One ssh
-/// connection that asks for nothing (no password, no upload), given up
+/// [`app_id`]) took before: they are this copy's from now on. One errand
+/// that asks for nothing (no password, no upload), given up
 /// after [`ADOPT_DEADLINE`]. A machine whose agent is from before this
 /// could be asked has none.
 pub fn adoptable(ssh: &Path, host: &str, app: &str) -> Result<Vec<Adopted>> {
@@ -1101,12 +1276,8 @@ pub fn adoptable(ssh: &Path, host: &str, app: &str) -> Result<Vec<Adopted>> {
     if !protocol::session_id_ok(app) || !protocol::session_id_ok(&version) {
         bail!("not a name to ask a machine by");
     }
-    let output = output_most(
-        remote_sh(ssh, host, &adopt_script(&version, app)),
-        Stdio::null(),
-        ADOPT_DEADLINE,
-        ADOPT_MOST,
-    )?;
+    let script = adopt_script(&version, app);
+    let output = errand(ssh, host, &script, &[], ADOPT_DEADLINE, ADOPT_MOST)?;
     match output.status.code() {
         // An answer that fills what is read of one was cut, and is none.
         Some(0) if output.stdout.len() as u64 >= ADOPT_MOST => {
@@ -1286,6 +1457,10 @@ fn read_pending(file: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The most that is kept of what the agent sends when it is told to end a
+/// session: none of it is looked at.
+const END_MOST: u64 = 4 * 1024;
+
 /// Tell the agent to end a session. True once the far side has confirmed
 /// (or the session turns out to be gone already).
 fn end_once(ssh: &Path, host: &str, id: &str) -> bool {
@@ -1301,24 +1476,18 @@ fn end_once(ssh: &Path, host: &str, id: &str) -> bool {
          [ -S \"${{HEXCODE_AGENT_STATE:-$HOME/.local/state/hexcode}}/{id}.sock\" ] && exit 75; exit 3;; \
          esac; exit $s"
     );
+    let mut asked = Vec::new();
+    let said = Frame::Hello(Hello::default())
+        .write(&mut asked)
+        .and_then(|()| Frame::Kill.write(&mut asked));
+    if said.is_err() {
+        return false;
+    }
     for attempt in 0..2 {
-        let Ok(mut child) = remote_sh(ssh, host, &script)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return false;
-        };
-        if let Some(mut stdin) = child.stdin.take() {
-            let hello = Frame::Hello(Hello::default());
-            let _ = hello
-                .write(&mut stdin)
-                .and_then(|()| Frame::Kill.write(&mut stdin));
-        }
+        let output = errand(ssh, host, &script, &asked, ANSWER_DEADLINE, END_MOST);
         // 0: the agent took the request and hung up. 3: no such session
         // any more.
-        match child.wait().ok().and_then(|s| s.code()) {
+        match output.ok().and_then(|output| output.status.code()) {
             Some(0 | 3) => return true,
             // Still running, and nothing there to end it with: install
             // this build's agent and ask again.
@@ -1715,10 +1884,30 @@ fn passed_on(notice: protocol::HookNotice, joined: Option<Duration>) -> Option<(
     (!history).then_some((age, notice.payload))
 }
 
+/// How a wait with no connection ended.
+enum Pause {
+    Over,
+    /// The way to the machine is to be asked for again.
+    Linked,
+    /// The app has closed the link.
+    Closed,
+}
+
+/// How long a session waits to be told that its machine's link is up or
+/// could not be made, before it asks again unasked.
+const LINK_UNHEARD: Duration = Duration::from_secs(30);
+/// How many times in a row another way to a machine is tried at once,
+/// before that is taken for a machine that cannot be reached.
+const AGAIN_MOST: u32 = 4;
+
 /// How one connection ended.
 enum Outcome {
     /// Dropped; try again.
     Lost,
+    /// Not begun, for a reason that is the link's and not the machine's:
+    /// the link hung, or went, or had no room. Another way there is to be
+    /// had now, and nothing need be said of it.
+    Again,
     /// The agent is missing from the machine, or will not run there.
     NoAgent,
     /// The session is over; stop for good.
@@ -1820,6 +2009,8 @@ impl Worker {
         let mut failures = 0usize;
         let mut installs = 0u32;
         let mut last_install: Option<Instant> = None;
+        // How often in a row another way was taken at once.
+        let mut again = 0;
         loop {
             connection += 1;
             self.set_state(if self.started {
@@ -1828,7 +2019,13 @@ impl Worker {
                 LinkState::Connecting
             });
             let began = Instant::now();
-            match self.connect(connection, inbox) {
+            let outcome = self.connect(connection, inbox);
+            again = match outcome {
+                Outcome::Again => again + 1,
+                _ => 0,
+            };
+            match outcome {
+                Outcome::Again if again < AGAIN_MOST => continue,
                 Outcome::Finished => return true,
                 Outcome::Closed => return self.close(),
                 Outcome::NoAgent
@@ -1855,7 +2052,7 @@ impl Worker {
                     "hexcode's agent will not run on {} (a different kind of machine?)",
                     self.host
                 ))),
-                Outcome::Lost => {}
+                Outcome::Lost | Outcome::Again => {}
             }
             if self.started {
                 self.set_state(LinkState::Reconnecting);
@@ -1869,24 +2066,48 @@ impl Worker {
             failures += 1;
             // While waiting, keep the window size current and notice a
             // close; anything typed is dropped.
-            let until = Instant::now() + delay;
-            loop {
-                let left = until.saturating_duration_since(Instant::now());
-                match inbox.recv_timeout(left) {
-                    Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => {
-                        return self.close();
-                    }
-                    Ok(Message::Resize(size)) => self.spec.size = size,
-                    // (No picture is fetched over a connection there is
-                    // not: whoever asked is told so at once.)
-                    Ok(Message::Picture(ask)) => {
-                        self.fetches.ask(ask, fetch::Line::Down, Instant::now());
-                    }
-                    // (A request to end the session is said on the next
-                    // connection: it is kept where that will find it.)
-                    Ok(_) => {}
-                    Err(RecvTimeoutError::Timeout) => break,
+            if let Pause::Closed = self.pause(inbox, Instant::now() + delay) {
+                return self.close();
+            }
+        }
+    }
+
+    /// Wait with no connection, until `until` or until word comes that
+    /// the way to the machine is to be asked for again.
+    fn pause(&mut self, inbox: &mpsc::Receiver<Message>, until: Instant) -> Pause {
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match inbox.recv_timeout(left) {
+                Ok(Message::Close) | Err(RecvTimeoutError::Disconnected) => return Pause::Closed,
+                Ok(Message::Resize(size)) => self.spec.size = size,
+                // (No picture is fetched over a connection there is
+                // not: whoever asked is told so at once.)
+                Ok(Message::Picture(ask)) => {
+                    self.fetches.ask(ask, fetch::Line::Down, Instant::now());
                 }
+                Ok(Message::Linked) => return Pause::Linked,
+                // (A request to end the session is said on the next
+                // connection: it is kept where that will find it.)
+                Ok(_) => {}
+                Err(RecvTimeoutError::Timeout) => return Pause::Over,
+            }
+        }
+    }
+
+    /// The way to the machine, waited for while its link is made. Nothing
+    /// if the app has closed this link meanwhile.
+    fn way(&mut self, inbox: &mpsc::Receiver<Message>) -> Option<link::Way> {
+        loop {
+            let tell = self.messages.clone();
+            let asked = link::ask(&self.ssh, &self.host, move || {
+                let _ = tell.send(Message::Linked);
+            });
+            if asked.is_some() {
+                return asked;
+            }
+            // (Word always comes; and is not waited for as if it did.)
+            if let Pause::Closed = self.pause(inbox, Instant::now() + LINK_UNHEARD) {
+                return None;
             }
         }
     }
@@ -1906,14 +2127,21 @@ impl Worker {
         end_session(ssh, host, id, pending)
     }
 
-    fn spawn_ssh(&self) -> Result<Child> {
+    /// Start the agent's `attach` on the machine: over its link, with a
+    /// place there, or over a connection of its own.
+    fn spawn_ssh(&self, lease: Option<&link::Lease>) -> Result<Child> {
         let agent = remote_agent()?;
         let mut script = format!("exec {agent} attach --id {}", self.id);
         if !self.started && self.spawn {
             script.push_str(" --spawn ");
             script.push_str(&protocol::to_hex(self.spec.to_json().as_bytes()));
         }
-        remote_sh(&self.ssh, &self.host, &script)
+        let mut command = match lease {
+            Some(lease) => lease.command(&self.ssh, &self.host),
+            None => ssh_command(&self.ssh, &self.host),
+        };
+        command
+            .arg(sh_c(&script))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1923,7 +2151,16 @@ impl Worker {
 
     /// Run one connection until it ends.
     fn connect(&mut self, connection: u64, inbox: &mpsc::Receiver<Message>) -> Outcome {
-        let mut child = match self.spawn_ssh() {
+        let lease = match self.way(inbox) {
+            Some(link::Way::Over(lease)) => Some(lease),
+            Some(link::Way::Own) => None,
+            Some(link::Way::Down(why)) => {
+                self.set_problem(Some(explain(&why.said, &self.host, true)));
+                return Outcome::Lost;
+            }
+            None => return Outcome::Closed,
+        };
+        let mut child = match self.spawn_ssh(lease.as_ref()) {
             Ok(child) => child,
             Err(e) => {
                 self.set_problem(Some(format!("{e:#}")));
@@ -1958,24 +2195,10 @@ impl Worker {
             }
             let _ = frames.send(Message::Ended(connection));
         });
-        let complaint = Arc::new(Mutex::new(None::<String>));
+        let complaint = Arc::new(Mutex::new(String::new()));
         {
             let complaint = complaint.clone();
-            thread::spawn(move || {
-                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                    if !line.trim().is_empty()
-                        && let Ok(mut slot) = complaint.lock()
-                    {
-                        // All of it, within reason: the line that says why
-                        // is not always the last.
-                        let said = slot.get_or_insert_with(String::new);
-                        if said.len() < 16 * 1024 {
-                            said.push_str(line.trim());
-                            said.push('\n');
-                        }
-                    }
-                }
-            });
+            thread::spawn(move || lines_of(stderr, &complaint));
         }
         // Writes go through a thread of their own: a connection that has
         // stopped taking data must not stop this loop from seeing a close.
@@ -2001,6 +2224,13 @@ impl Worker {
             token: self.token,
         };
         let _ = outgoing.send(Frame::Hello(hello));
+        // Said right behind it, before the agent has anything to send:
+        // the others on the link are not to wait behind a replay.
+        let paced = lease.as_ref().map(|lease| {
+            let (paced, go) = lease.paced();
+            let _ = outgoing.send(Frame::Go(go));
+            paced
+        });
         let began = Instant::now();
         let mut welcomed = false;
         let mut agent_said = false;
@@ -2014,8 +2244,14 @@ impl Worker {
         let mut outcome = Outcome::Lost;
         // Whether ssh was found to have gone with nothing said of it.
         let mut gone = false;
+        // Whether the link was found to hang.
+        let mut silent = false;
 
         loop {
+            if lease.as_ref().is_some_and(link::Lease::silent) {
+                silent = true;
+                break;
+            }
             // Nor is a request to end the session that nothing comes of:
             // it is asked again over another connection.
             if unheard(asked, Instant::now()) {
@@ -2067,11 +2303,17 @@ impl Worker {
                     continue;
                 }
             };
+            if let (Message::Frame(from, _), Some(lease)) = (&message, &lease)
+                && *from == connection
+            {
+                lease.heard();
+            }
             match message {
                 Message::Close => {
                     outcome = Outcome::Closed;
                     break;
                 }
+                Message::Linked => {}
                 Message::Input(data) => {
                     let _ = outgoing.send(Frame::Input(data));
                 }
@@ -2149,9 +2391,19 @@ impl Worker {
                             .saturating_sub(self.offset)
                             .min(data.len() as u64);
                         self.offset += data.len() as u64;
+                        // The agent is let go on as far as the link
+                        // can carry with what else is on it.
+                        if let Some(go) = paced.as_ref().and_then(|p| p.came(data.len())) {
+                            let _ = outgoing.send(Frame::Go(go));
+                        }
                         let live = data.split_off(replayed as usize);
                         self.push(data, true);
                         self.push(live, false);
+                    }
+                    Frame::Go(go) => {
+                        if let (Some(paced), Some(word)) = (&paced, go.pong) {
+                            paced.answered(word);
+                        }
                     }
                     Frame::Hook(notice) => {
                         if notice.seq > self.hook_seq {
@@ -2225,7 +2477,9 @@ impl Worker {
             let _ = outgoing.send(Frame::Kill);
         }
         drop(outgoing);
-        let deadline = Instant::now() + Duration::from_secs(3);
+        // (Not over a link that hangs: nothing crosses that.)
+        let grace = Duration::from_secs(if silent { 0 } else { 3 });
+        let deadline = Instant::now() + grace;
         let mut status = None;
         let mut exited = false;
         while Instant::now() < deadline {
@@ -2251,6 +2505,19 @@ impl Worker {
             // read. A closed session is always ended separately, which
             // costs one more round trip and is told at once if it is gone.)
             Outcome::Lost if !welcomed => {
+                // Whatever is the link's alone is not the machine's: it
+                // hung, or went, or had no room for this.
+                if let Some(lease) = &lease
+                    && (silent || (exited && status == Some(SSH_FAILED)))
+                {
+                    let alive = lease.alive();
+                    if alive && !silent && !lease.was_heard() {
+                        lease.refused();
+                    }
+                    if silent || !alive || !lease.was_heard() {
+                        return Outcome::Again;
+                    }
+                }
                 if agent_unusable(status) {
                     return Outcome::NoAgent;
                 }
@@ -2260,8 +2527,9 @@ impl Worker {
                     let reason = complaint
                         .lock()
                         .ok()
-                        .and_then(|c| c.clone())
-                        .map(|said| explain(&said, &self.host, status == Some(255)));
+                        .map(|said| said.clone())
+                        .filter(|said| !said.is_empty())
+                        .map(|said| explain(&said, &self.host, status == Some(SSH_FAILED)));
                     self.set_problem(reason.or_else(|| Some("could not connect".to_owned())));
                 }
             }
@@ -2902,7 +3170,7 @@ mod tests {
         // And all of it where no limit is set, as before.
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "head -c 300000 /dev/zero"]);
-        let output = output_within(command, Duration::from_secs(20)).unwrap();
+        let output = output_fed(command, Stdio::null(), Duration::from_secs(20)).unwrap();
         assert_eq!(output.stdout.len(), 300_000);
     }
 

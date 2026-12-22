@@ -410,6 +410,10 @@ pub struct Config {
     /// Whether what a session on another Mac copies (its programs' `pbcopy`,
     /// or a terminal's own way of copying) is put on this Mac's clipboard.
     pub remote_clipboard: bool,
+    /// Whether all that is said to another Mac shares one ssh connection
+    /// (see `remote::link`), or each session and errand has its own. Only
+    /// in the file: there is nothing to choose while it works.
+    pub share_connections: bool,
     /// The machines signed in to the same Claude plan as this Mac, by
     /// name: its usage is shown once, for this Mac and all of them.
     pub same_plan: Vec<String>,
@@ -530,6 +534,7 @@ impl Default for Config {
             notify: true,
             billing_guard: true,
             remote_clipboard: true,
+            share_connections: true,
             same_plan: Vec::new(),
             dictation: true,
             dictation_language: None,
@@ -625,6 +630,10 @@ impl Config {
                 .get("remote_clipboard")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.remote_clipboard),
+            share_connections: value
+                .get("share_connections")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.share_connections),
             same_plan: list("machines")
                 .iter()
                 .filter(|m| m.get("same_plan").and_then(Value::as_bool) == Some(true))
@@ -1744,6 +1753,11 @@ mod tests {
         assert!(!config.remote_clipboard && Config::from_json(&json!({})).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": "off" })).remote_clipboard);
         assert!(Config::from_json(&json!({ "remote_clipboard": null })).remote_clipboard);
+        // One connection to another Mac is shared unless that is switched
+        // off.
+        let shares = |value| Config::from_json(&value).share_connections;
+        assert!(shares(json!({})) && shares(json!({ "share_connections": "no" })));
+        assert!(!shares(json!({ "share_connections": false })));
         // The theme is the last one chosen; a file that names none has
         // none, and the terminals have HexCode's colours.
         assert_eq!(config.theme.as_deref(), Some("Gruvbox Dark"));

@@ -15,8 +15,18 @@
 //! cut by another and a picture's pieces alternate with the session's
 //! output instead of holding it up. How much of a picture may be on its
 //! way at all is for the app to say (see `pictures::serve`).
+//!
+//! So is how much of the session's output may be, where the app says so
+//! ([`Go`]): it does over a connection that other sessions share, which
+//! would otherwise hold megabytes of one session's flood in front of
+//! another's echo. Output is then sent as far as the app has let it go
+//! and no further ([`Gate`]), long frames cut into shorter ones, and what
+//! the daemon has to say meanwhile is taken from it and kept here
+//! ([`Hold`]): a daemon whose words are not taken for two seconds takes
+//! the app for gone. sshd kept as much when it was let read ahead.
 
 use std::{
+    collections::VecDeque,
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::net::UnixStream,
@@ -27,14 +37,25 @@ use std::{
 
 use crate::{
     pictures::serve::Server,
-    protocol::{self, Can, Fetch, Frame},
+    protocol::{self, Can, Fetch, Frame, Go},
 };
 
-/// The kind of the one frame that is answered here (see `Frame::encode`).
+/// The kinds of the frames that are answered here (see `Frame::encode`).
 const FETCH: u8 = b'F';
+const GO: u8 = b'G';
+/// The kind of frame the session's output comes in.
+const OUTPUT: u8 = b'O';
 /// About how much is read at once, and the most of whole frames that
 /// is passed on in one go (a frame longer than this goes alone).
 const RUN: usize = 64 * 1024;
+/// The most output in one frame, where the app says how far output may
+/// go: another session's frames wait for no more than one of these.
+const CUT: usize = 16 * 1024;
+/// The most that is taken from the daemon and kept while it may not go
+/// on: what sshd holds for a channel. And where nothing is held back, no
+/// more than keeps both sides busy: sshd has as much again.
+const KEPT_BACK: usize = 2 * 1024 * 1024;
+const KEPT: usize = 128 * 1024;
 
 /// What comes next from a stream of frames.
 enum Next<'a> {
@@ -127,10 +148,19 @@ impl<R: Read> Frames<R> {
     }
 }
 
+/// What the app says to this end, and not to the daemon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// Something about a picture.
+    Fetch(Fetch),
+    /// How far the session's output may go.
+    Go(Go),
+}
+
 /// Pass what the app sends on to the daemon, whole frames at a time,
-/// until either end is gone: all but what is about a picture, which is
-/// handed to `asked` and goes no further.
-pub fn app_to_daemon(app: impl Read, mut daemon: impl Write, mut asked: impl FnMut(Fetch)) {
+/// until either end is gone: all but what is for this end, which is
+/// handed to `said` and goes no further.
+pub fn app_to_daemon(app: impl Read, mut daemon: impl Write, mut said: impl FnMut(Said)) {
     let mut frames = Frames::new(app);
     loop {
         let run = match frames.next() {
@@ -148,14 +178,16 @@ pub fn app_to_daemon(app: impl Read, mut daemon: impl Write, mut asked: impl FnM
         while at < run.len() {
             let length = u32::from_be_bytes([run[at + 1], run[at + 2], run[at + 3], run[at + 4]]);
             let next = at + 5 + length as usize;
-            if run[at] == FETCH {
+            if run[at] == FETCH || run[at] == GO {
                 if daemon.write_all(&run[from..at]).is_err() {
                     return;
                 }
                 // (One that cannot be read is nothing the daemon wants
                 // either.)
-                if let Ok(Some(Frame::Fetch(fetch))) = Frame::read(&mut &run[at..next]) {
-                    asked(fetch);
+                match Frame::read(&mut &run[at..next]) {
+                    Ok(Some(Frame::Fetch(fetch))) => said(Said::Fetch(fetch)),
+                    Ok(Some(Frame::Go(go))) => said(Said::Go(go)),
+                    _ => {}
                 }
                 from = next;
             }
@@ -184,6 +216,224 @@ pub fn daemon_to_app(daemon: impl Read, mut out: impl FnMut(&[u8]) -> bool) {
             }
             Next::End => return,
         }
+    }
+}
+
+/// How far the session's output may go: what the app last said of it.
+#[derive(Default)]
+struct Gate {
+    /// So many bytes in all; nothing said, and it goes as fast as it is
+    /// taken. And whether the app has gone, and nothing is to wait.
+    upto: Mutex<(Option<u64>, bool)>,
+    told: Condvar,
+}
+
+impl Gate {
+    fn open(&self, upto: u64) {
+        if let Ok(mut gate) = self.upto.lock() {
+            gate.0 = Some(upto);
+        }
+        self.told.notify_all();
+    }
+
+    fn gone(&self) {
+        if let Ok(mut gate) = self.upto.lock() {
+            gate.1 = true;
+        }
+        self.told.notify_all();
+    }
+
+    /// Whether anything has been said: output is held back at all.
+    fn watched(&self) -> bool {
+        self.upto.lock().is_ok_and(|gate| gate.0.is_some())
+    }
+
+    /// How much more may go after the `sent` there has been.
+    fn left(&self, sent: u64) -> u64 {
+        let upto = self.upto.lock().ok().and_then(|gate| gate.0);
+        upto.map_or(u64::MAX, |upto| upto.saturating_sub(sent))
+    }
+
+    /// Wait until more may go after the `sent` there has been. False if
+    /// the app has gone.
+    fn wait(&self, sent: u64) -> bool {
+        let Ok(mut gate) = self.upto.lock() else {
+            return false;
+        };
+        loop {
+            if gate.1 {
+                return false;
+            }
+            if gate.0.is_none_or(|upto| upto > sent) {
+                return true;
+            }
+            gate = match self.told.wait(gate) {
+                Ok(gate) => gate,
+                Err(_) => return false,
+            };
+        }
+    }
+}
+
+/// How much of the session's output is in a run of whole frames.
+fn output_in(run: &[u8]) -> u64 {
+    let (mut at, mut output) = (0, 0);
+    while let Some(header) = run.get(at..at + 5) {
+        let length = u32::from_be_bytes([header[1], header[2], header[3], header[4]]);
+        if header[0] == OUTPUT {
+            output += u64::from(length);
+        }
+        at += 5 + length as usize;
+    }
+    output
+}
+
+/// Send a run of whole frames as far as `gate` lets the session's output
+/// go, and wait there. `sent` is how much output has gone so far. Output
+/// that may not go whole goes in frames of its own as far as it may: to
+/// whoever reads it, it is the same output.
+fn send_as_let(
+    run: &[u8],
+    gate: &Gate,
+    sent: &mut u64,
+    mut out: impl FnMut(&[u8]) -> bool,
+) -> bool {
+    let mut going: Vec<u8> = Vec::new();
+    let mut at = 0;
+    while at < run.len() {
+        let length = u32::from_be_bytes([run[at + 1], run[at + 2], run[at + 3], run[at + 4]]);
+        let next = at + 5 + length as usize;
+        let output = run.get(at + 5..next).filter(|_| run[at] == OUTPUT);
+        let Some(mut body) = output else {
+            // (All there is of it, for the beginning of one that is no
+            // frame: see `Next::Spoiled`.)
+            let next = next.min(run.len());
+            going.extend_from_slice(&run[at..next]);
+            at = next;
+            continue;
+        };
+        at = next;
+        while !body.is_empty() {
+            let left = gate.left(*sent);
+            if left == 0 || going.len() >= CUT {
+                // (What goes before it is not kept waiting with it.)
+                if !going.is_empty() && !out(&going) {
+                    return false;
+                }
+                going.clear();
+                if left == 0 && !gate.wait(*sent) {
+                    return false;
+                }
+                continue;
+            }
+            let piece = body.len().min(CUT).min(left.min(CUT as u64) as usize);
+            going.push(OUTPUT);
+            going.extend_from_slice(&(piece as u32).to_be_bytes());
+            going.extend_from_slice(&body[..piece]);
+            *sent += piece as u64;
+            body = &body[piece..];
+        }
+    }
+    going.is_empty() || out(&going)
+}
+
+/// What the daemon has said and the app has not been sent: taken from
+/// the one by one thread and read by another, so that the daemon is
+/// listened to while its output may not go on.
+#[derive(Default)]
+struct Hold {
+    kept: Mutex<Kept>,
+    moved: Condvar,
+}
+
+#[derive(Default)]
+struct Kept {
+    pieces: VecDeque<Vec<u8>>,
+    /// How many bytes that is, and how much of the first piece has been
+    /// read already.
+    bytes: usize,
+    read: usize,
+    /// The daemon has nothing more to say; or nobody reads this now.
+    ended: bool,
+    unread: bool,
+}
+
+impl Hold {
+    /// Take in what the daemon says until it is gone, or there is nobody
+    /// to read it.
+    fn fill(&self, mut daemon: impl Read, gate: &Gate) {
+        let mut piece = vec![0; RUN];
+        loop {
+            let most = if gate.watched() { KEPT_BACK } else { KEPT };
+            {
+                let Ok(mut kept) = self.kept.lock() else {
+                    break;
+                };
+                while kept.bytes >= most && !kept.unread {
+                    kept = match self.moved.wait(kept) {
+                        Ok(kept) => kept,
+                        Err(_) => return,
+                    };
+                }
+                if kept.unread {
+                    return;
+                }
+            }
+            match daemon.read(&mut piece) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Ok(mut kept) = self.kept.lock() {
+                        kept.pieces.push_back(piece[..n].to_vec());
+                        kept.bytes += n;
+                    }
+                    self.moved.notify_all();
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.ended = true;
+        }
+        self.moved.notify_all();
+    }
+
+    fn unread(&self) {
+        if let Ok(mut kept) = self.kept.lock() {
+            kept.unread = true;
+        }
+        self.moved.notify_all();
+    }
+}
+
+impl Read for &Hold {
+    fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        let gone = || io::Error::other("nobody fills this");
+        let mut kept = self.kept.lock().map_err(|_| gone())?;
+        while kept.bytes == 0 && !kept.ended {
+            kept = self.moved.wait(kept).map_err(|_| gone())?;
+        }
+        // As much as there is, of as many pieces as it takes: what
+        // arrived together goes on together.
+        let mut n = 0;
+        while n < into.len() {
+            let from = kept.read;
+            let Some(first) = kept.pieces.front() else {
+                break;
+            };
+            let some = (first.len() - from).min(into.len() - n);
+            into[n..n + some].copy_from_slice(&first[from..from + some]);
+            let spent = from + some == first.len();
+            n += some;
+            kept.bytes -= some;
+            kept.read = if spent { 0 } else { from + some };
+            if spent {
+                kept.pieces.pop_front();
+            }
+        }
+        drop(kept);
+        self.moved.notify_all();
+        Ok(n)
     }
 }
 
@@ -269,17 +519,47 @@ fn pipe(
     };
     // What this end can be asked, before anything of the session.
     say(Frame::Can(Can { pictures: true }));
-    let pictures = Server::new(home, Arc::new(say));
+    let gate = Arc::new(Gate::default());
+    let hold = Arc::new(Hold::default());
     let (over, ended) = mpsc::channel::<()>();
     let app_gone = over.clone();
+    let said_go = gate.clone();
     let up = move || {
-        app_to_daemon(from_app, &to_daemon, |fetch| pictures.ask(fetch));
+        let pong = say.clone();
+        let pictures = Server::new(home, Arc::new(say));
+        app_to_daemon(from_app, &to_daemon, |said| match said {
+            Said::Fetch(fetch) => pictures.ask(fetch),
+            Said::Go(go) => {
+                if let Some(upto) = go.upto {
+                    said_go.open(upto);
+                }
+                // (Said back in its turn, as an echo would be: how long
+                // that takes is what is asked.)
+                if go.ping.is_some() {
+                    pong(Frame::Go(Go {
+                        pong: go.ping,
+                        ..Default::default()
+                    }));
+                }
+            }
+        });
         // The app hung up (or SSH died): let the daemon know right away.
         let _ = to_daemon.shutdown(Shutdown::Both);
+        said_go.gone();
         let _ = app_gone.send(());
     };
+    let (keeps, may_go) = (hold.clone(), gate.clone());
+    let take = move || keeps.fill(from_daemon, &may_go);
     let down = move || {
-        daemon_to_app(from_daemon, |run| out.write(run));
+        let mut sent = 0;
+        daemon_to_app(&*hold, |run| {
+            if gate.watched() {
+                return send_as_let(run, &gate, &mut sent, |frames| out.write(frames));
+            }
+            sent += output_in(run);
+            out.write(run)
+        });
+        hold.unread();
         let _ = over.send(());
     };
     let started = [
@@ -291,8 +571,12 @@ fn pipe(
             .name("to-app".into())
             .spawn(down)
             .is_ok(),
+        thread::Builder::new()
+            .name("from-daemon".into())
+            .spawn(take)
+            .is_ok(),
     ];
-    if started != [true, true] {
+    if started != [true; 3] {
         return super::fail("could not reach the session", 4);
     }
     let _ = ended.recv();
@@ -376,6 +660,10 @@ mod tests {
             }),
         ]));
         sent.extend(wire(&session[4..]));
+        sent.extend(wire(&[Frame::Go(Go {
+            upto: Some(9),
+            ..Default::default()
+        })]));
         // (And a request that cannot be read: dropped, with nothing
         // after it lost.)
         let mut bad = vec![FETCH, 0, 0, 0, 3];
@@ -385,7 +673,10 @@ mod tests {
         // However the bytes arrive: all at once, or a few at a time.
         for step in [usize::MAX, 7, 1] {
             let (mut daemon, mut asked) = (Vec::new(), Vec::new());
-            app_to_daemon(Dribble(&sent, step), &mut daemon, |fetch| asked.push(fetch));
+            app_to_daemon(Dribble(&sent, step), &mut daemon, |said| match said {
+                Said::Fetch(fetch) => asked.push(fetch),
+                Said::Go(go) => assert_eq!(go.upto, Some(9)),
+            });
             assert_eq!(daemon, wire(&session), "{step} at a time");
             assert_eq!(asked.len(), 3);
             assert_eq!(asked[0], fetch);
@@ -564,6 +855,119 @@ mod tests {
         fn code(&self) -> Option<i32> {
             self.ended.recv_timeout(Duration::from_secs(10)).ok()
         }
+    }
+
+    fn go(upto: u64) -> Frame {
+        Frame::Go(Go {
+            upto: Some(upto),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn output_goes_as_far_as_the_app_lets_it_and_waits_there() {
+        let mut rig = Rig::new(None);
+        rig.app_writes(&[go(40_000)]);
+        thread::sleep(Duration::from_millis(100));
+        // The daemon says more than may go, in one long frame and small
+        // ones after it, and is listened to at once for all that: it
+        // would hang up on an attach that took nothing for two seconds.
+        let body: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
+        let small: Vec<Frame> = (0..50u8).map(|n| Frame::Output(vec![n; 10])).collect();
+        rig.daemon
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        rig.daemon
+            .write_all(&wire(&[Frame::Output(body.clone())]))
+            .unwrap();
+        rig.daemon.write_all(&wire(&small)).unwrap();
+        let exit = Frame::Exit {
+            code: Some(0),
+            seen_out: false,
+        };
+        rig.daemon
+            .write_all(&wire(std::slice::from_ref(&exit)))
+            .unwrap();
+        let mut got = Vec::new();
+        let mut take = |rig: &mut Rig, until: usize| {
+            while got.len() < until {
+                match rig.app_reads() {
+                    Frame::Output(some) => {
+                        assert!(some.len() <= CUT, "{} in one frame", some.len());
+                        got.extend(some);
+                    }
+                    other => panic!("{other:?} after {} bytes", got.len()),
+                }
+            }
+            got.len()
+        };
+        assert_eq!(take(&mut rig, 40_000), 40_000);
+        // There it waits; and is asked meanwhile how long a word takes,
+        // which it says at once, before any more of the output.
+        rig.app_writes(&[Frame::Go(Go {
+            upto: None,
+            ping: Some(7),
+            pong: None,
+        })]);
+        assert_eq!(
+            rig.app_reads(),
+            Frame::Go(Go {
+                pong: Some(7),
+                ..Default::default()
+            })
+        );
+        // Let go on, it does, as far again; and then to its end, with
+        // everything in its order and what comes after the output last.
+        rig.app_writes(&[go(100_000)]);
+        assert_eq!(take(&mut rig, 100_000), 100_000);
+        rig.app_writes(&[go(u64::MAX)]);
+        take(&mut rig, 300_500);
+        let mut expected = body;
+        expected.extend((0..50u8).flat_map(|n| [n; 10]));
+        assert!(got == expected);
+        assert_eq!(rig.app_reads(), exit);
+        // None of it was the daemon's to hear.
+        rig.app_in = None;
+        assert_eq!(rig.code(), Some(0));
+        let mut heard = Vec::new();
+        rig.daemon.read_to_end(&mut heard).unwrap();
+        assert!(heard.is_empty());
+    }
+
+    #[test]
+    fn output_that_waits_is_let_go_of_when_the_app_goes() {
+        let mut rig = Rig::new(None);
+        rig.app_writes(&[go(100)]);
+        thread::sleep(Duration::from_millis(100));
+        rig.daemon
+            .write_all(&wire(&[Frame::Output(vec![1; 5000])]))
+            .unwrap();
+        assert_eq!(rig.app_reads(), Frame::Output(vec![1; 100]));
+        rig.app_in = None;
+        assert_eq!(rig.code(), Some(0));
+        // Nothing more was written, and nobody is left waiting.
+        let mut rest = Vec::new();
+        rig.app_out.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn what_is_held_back_is_no_more_than_so_much() {
+        // An app that lets nothing go on: the daemon is listened to for
+        // two megabytes and then no more, as it was by sshd.
+        let mut rig = Rig::new(None);
+        rig.app_writes(&[go(0)]);
+        thread::sleep(Duration::from_millis(100));
+        rig.daemon
+            .set_write_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let frame = wire(&[Frame::Output(vec![1; 8000])]);
+        let mut said = 0;
+        while rig.daemon.write_all(&frame).is_ok() {
+            said += frame.len();
+            assert!(said < 3 * KEPT_BACK, "{said} bytes taken");
+        }
+        assert!(said >= KEPT_BACK - RUN, "{said}");
     }
 
     #[test]

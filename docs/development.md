@@ -214,6 +214,218 @@ being replayed. A copy that is made is said on the session's label for a few
 seconds (`copied_note`), and `dump` has it as `note=` on the session's
 line.
 
+## One ssh connection to a machine
+
+Everything the app says to another machine goes over one ssh connection to
+it, its link: the sessions there, and the errands (looking at the machine,
+listing folders and past conversations, taking sessions in, ending them).
+Until 0.14 each of those had a connection of its own. Two things still do:
+a file dropped on a session, and the agent when it is installed.
+
+### Why this way
+
+Two ways were weighed. **OpenSSH's own sharing**: a master (`ssh -M -N`)
+that the app starts, owns and watches, on a socket of its own, with each
+session and errand a channel on it (`ssh -S`). **One agent relay** that
+carries all the sessions of a machine over one ssh, with framing, flow
+control and cancelling of our own. The first was taken. A channel is the
+same command as before with other options, so whatever goes wrong with
+sharing, the way back is the connection of its own there was before; an
+errand needs no agent there at all; one session's trouble is one process's
+trouble; and ssh has had the years of use that a relay of ours would not.
+What the relay would do better (hold back a busy session for the sake of a
+quiet one) is had by a small addition to `attach`, below.
+
+What was measured, on OpenSSH 10.5 at both ends, before anything was
+built. How long a command on the other machine takes to say its first word
+(another Mac on the local network, 12 tries, median):
+
+| | |
+| --- | --- |
+| a connection of its own | 167 ms |
+| the link made first, then over it | 187 ms |
+| over a link that is up | 42 ms |
+
+And what sharing does to typing. Everything on one connection waits its
+turn, and sshd reads up to 2 MB ahead for each channel, so a session whose
+output floods (one that is being joined does: up to 8 MB is replayed)
+stands in front of every other session's echo. The echo of a key in one
+session, in milliseconds (median, and the 95th of a hundred), while others
+flood, over a line of 30 ms there and back with 50 ms of queue, one queue
+for all as in a plain router:
+
+| line | busy | own connections | shared, as ssh does it | shared, held back |
+| --- | --- | --- | --- | --- |
+| 5 Mbit/s | 1 | 98 (110) | 2046 (2150) | 55 (101) |
+| 5 Mbit/s | 7 | 137 (223) | 2359 (2399) | 100 (243) |
+| 20 Mbit/s | 1 | 154 (417) | 556 (588) | 78 (85) |
+| 20 Mbit/s | 7 | 94 (95) | 585 (592) | 78 (80) |
+| 100 Mbit/s | 1 | 82 (82) | 160 (167) | 81 (83) |
+| 100 Mbit/s | 7 | 84 (84) | 183 (205) | 81 (83) |
+| local network | 1 | 1-2 (12) | 1-4 (24) | |
+
+Shared as ssh does it is out of the question on a line of 20 Mbit/s or
+less. "Held back" is each busy session's agent sending no more than its
+part of what the line carries in 80 ms before the app has said that it
+arrived: that is as good as connections of their own, and it is what was
+built. (Where the router keeps a queue for each connection, connections of
+their own do better than any sharing: 33 to 42 ms against 80 to 97. That
+is the price; it is not felt.)
+
+A file going up does the same to the keys going up, with nothing at this
+end to hold it back: 2111 ms at 5 Mbit/s, 538 at 20, 160 at 100, against
+97, 84 and 82 with the file on a connection of its own. So files and the
+agent's own program go up on one of their own.
+
+As built, the app's own code from end to end (the medians of three rounds
+each, taken in turn, on a Mac that was busy with other builds, which adds
+to all of them alike; the last two columns are what the busy sessions were
+sent):
+
+| line | busy | echo, own | echo, link | all sessions up, own | link | sent, own | link |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 Mbit/s | 1 | 147 ms | 174 ms | 954 ms | 337 ms | 4.2 Mbit/s | 4.5 |
+| 5 Mbit/s | 7 | 210 | 114 | 816 | 367 | 3.9 | 4.2 |
+| 20 Mbit/s | 1 | 127 | 113 | 1022 | 300 | 16.1 | 15.5 |
+| 20 Mbit/s | 7 | 161 | 111 | 862 | 618 | 15.2 | 13.4 |
+| 100 Mbit/s | 1 | 57 | 72 | 590 | 331 | 40.5 | 16.4 |
+| 100 Mbit/s | 7 | 105 | 89 | 688 | 310 | 73.8 | 65.8 |
+
+On another Mac on the local network a session was up in 144 ms and not 244,
+the last of eight in 157 and not 304; the first after a while, for which
+the link has to be made, takes some 50 to 100 ms longer than with a
+connection of its own. What sharing costs that nothing here gives back:
+one ssh does the work that one for each session did, and has one share of
+a Mac's processors to do it with, and what a busy session may send has to
+be said by an app that is waiting for its turn too. So on a Mac that is
+many times over busy, and a line of 100 Mbit/s or more, sessions that flood
+are sent less than they would be on their own.
+
+### How it works
+
+`src/remote/link.rs` has all of it but the pacing. Whoever has something
+to say to a machine asks for a way (`link::ask`, or `link::way`, which
+waits): a session's worker for each of its connections, and every errand
+(`errand` in `src/remote.rs`). The answer is one of:
+
+- **over the link** (`Way::Over`), with a place on it (`Lease`) that is
+  given back when it is dropped. `Lease::command` is an `ssh -S` that can
+  do nothing but ask the link's master for a channel: left to itself ssh
+  would connect on its own when that fails, and nobody here would know
+  which it was (`ProxyCommand=/usr/bin/false` keeps it from that);
+- **over a connection of its own** (`Way::Own`), as before there were
+  links: `ssh_command`;
+- **not now** (`Way::Down`), with what ssh said, which is explained as
+  ever;
+- or a link is being made, and word comes when it is worth asking again.
+
+What is known of a machine's links is in `Place`, which knows nothing of
+processes and is told the time. A link is *being made*, then *up*, and may
+be *left to those on it*: nobody new is given a place, and it ends with
+the last who has one. That happens when
+
+- nothing is heard over it. A new channel that has had no word for three
+  seconds, on a link over which nobody else has heard anything for as long
+  either, finds it hanging (`Lease::silent`) and asks again, and another
+  is made. (An errand's first word is one of its own, `UNDER_WAY`, so that
+  a machine slow to answer a question is not taken for a link that hangs.
+  A link that has just been let in is given all the time a connection
+  ever was, and a machine that has been seen to take long gets three times
+  that from then on.) It is not ended, since it may only be slow, and
+  those on it may be getting on well enough; if it is dead, its own ssh
+  finds that out, as each session's did before;
+- `~/.ssh/config` or `/etc/ssh/ssh_config` is not as it was when the link
+  was made: the name may be another machine's by now;
+- it takes no requests, its socket having been cleared away.
+
+A link with nobody on it ends after a minute, which is as long as it takes
+to pick a folder on a machine and start a session there.
+
+What goes wrong, and what comes of it:
+
+| what | what happens |
+| --- | --- |
+| the machine cannot be reached | one ssh tries for all who wait, and all are told why; each asks again in its own time (0.3 s to 8 s), and the first of them has the next try made |
+| the link dies, or its ssh is killed | every channel ends at once; the sessions ask again 0.3 s later, the first has a link made and the rest wait for that |
+| it hangs | its ssh notices in ten to fifteen seconds (`ServerAliveInterval`), as before. Nobody new waits for that: see above |
+| the machine refuses another channel (`MaxSessions`, 10 unless it is set) | that one has a connection of its own, and so has any other until somebody leaves the link (for five minutes; then it is tried again) |
+| sharing cannot be had at all (an ssh that does not know it, no place for a socket) | each has its own connection, and it is tried again after five minutes |
+| one session or errand ends, fails or is given up | its own `ssh -S` ends, and with it its channel; the others never hear of it |
+| the app quits, crashes or is killed | the link's ssh is ended (below); the sessions carry on under their agents |
+
+Whether an ssh that could not make a link failed for the machine's sake or
+for sharing's is told by what it said (`unmade`): only what is known to be
+about reaching a machine is taken for that, and for anything else a
+connection of one's own is the test.
+
+Two copies of the app have a link each: a link is numbered and its socket
+is in a folder of its own. Two entries in the list of machines for one
+host are one place (`same_host`), and share. A machine that is renamed
+changes nothing; one given another address, or taken off the list, keeps
+its link for as long as there are sessions on it, at the address they were
+started at.
+
+### Nothing outlives the app
+
+An ssh for each session ended when the app did, however that was: its
+input was a pipe from the app. A master has no input to lose. So it is
+started by a few lines of shell (`KEEP`), one half of which becomes ssh
+while the other waits for the end of a pipe that only the app holds. When
+that comes, it ends the process group the two are in (ssh, a
+`ProxyCommand` it may have started, a wrapper in ssh's place), with
+SIGKILL if that takes over a second and a half, and removes the socket and
+its folder. The app itself has no other way of ending a link than to let
+go of the pipe: so there is one way, and it is tried every time.
+
+The socket is `hexcode-ssh-<pid>-<number>-<random>/s` in the user's own
+temporary folder (mode 700), or in `/tmp` where that path would be longer
+than a socket's may be (104 bytes, of which ssh wants 17 for the name it
+first makes it under) or has something in it that ssh reads as its own.
+Folders left by an app that is no more (only the whole machine going down
+leaves one) are cleared away the first time a link is made.
+
+### Security
+
+A link is made with the same settings as each connection was, and reads
+the same `~/.ssh/config`: keys, agent, `ProxyJump`, host key checks and
+`BatchMode` are what they were, only once for all and not once for each.
+`ControlMaster`, `ControlPath` and `ControlPersist` there are overridden:
+the app neither uses nor touches a connection the user shares. One thing
+is different. While a link is up, any program run by the user can have a
+channel on it through its socket, without the key; with a key that has to
+be confirmed or touched for each use, that is a little more than such a
+program had before. It is what `ControlMaster` always means, and
+`share_connections` in the settings file turns it off.
+
+### Holding a busy session back
+
+ssh gives each channel a window of 2 MB and no way to change it, so it is
+done in `attach`, which is always the app's own build. One frame was added
+to the wire format, `G` (`Frame::Go`), JSON: from the app, `upto`, how many
+bytes of output may be sent over this connection in all, and `ping`, a
+number to be said back; from the agent, `pong`. `attach` answers it
+itself, as it does requests for pictures, and sends output no further than
+it was told, in frames of 16 KB at the most; a word asked for goes ahead of
+what is held (`Gate` and `send_as_let` in `src/agent/relay.rs`). What the
+session's daemon says meanwhile is taken from it and kept, up to 2 MB
+(`Hold`), as sshd did: the daemon takes an `attach` that reads nothing for
+two seconds for gone. Told nothing, `attach` holds nothing back, so a
+connection that is not shared is as it was, and so are an older app and an
+older agent (each skips the frame).
+
+How far to let each go is worked out in `src/remote/pace.rs`, from how long
+a word takes there and back while output is coming. The quickest there has
+been is what it must take; half as long again on top of that (20 ms at the
+least, 50 at the most) is what it may wait behind other things. Longer, and
+too much is on its way; not so long, with all of it used, and there may be
+more. A word that is late while a good deal less comes than the link has
+lately carried was kept waiting by something else, a machine busy at
+either end, and is not counted, unless it is so late (a quarter of a
+second) that it would be felt. (Without that, a Mac at work on a build
+had a quarter of its link.) The sum is shared out among the sessions that
+are busy. The module's tests run it on a model of a line, at speeds from 5
+to 900 Mbit/s, with machines that are prompt and machines that are not.
+
 ## How a picture on another machine gets here
 
 A picture's path in a session's terminal is a link (`Session::picture_link`
@@ -968,6 +1180,8 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `packaging/`, `scripts/` | The app bundle: name and identifier, icon, Info.plist, entitlements; building, signing, notarizing and publishing it |
 | `src/hooks.rs` | Hook socket and per-session settings for local sessions |
 | `src/remote.rs`, `src/protocol.rs` | The reconnecting link to other machines and its wire format |
+| `src/remote/link.rs` | The one ssh connection to a machine that its sessions and errands share: making it, who goes over it, what becomes of it when it hangs or goes, and that nothing of it outlives the app |
+| `src/remote/pace.rs` | How much of the sessions' output may be on its way over a link, so that a busy one does not hold up a key typed in another |
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
@@ -1027,6 +1241,24 @@ another machine what its connection is doing (`link=connected`,
 `connecting` or `reconnecting`) and whether the sign of no connection is
 on it (`mark=lost` or `unreached`, with where it goes on the preview and on
 the window, or `none`).
+
+A `connection to` line for each machine says what its links are doing (see
+[One ssh connection to a machine](#one-ssh-connection-to-a-machine)): each
+by its number, `being made`, `up` or `left to those on it`, and how many
+are on it; and whether the machine is `not to be shared` for now, or takes
+`no more than` so many on one. A stand-in for `ssh` that only runs its last
+argument, as the one in `scripts/screenshot.sh`, knows of no masters: each
+session then has a connection of its own, as before there were links. One
+that does know (`src/remote/link/stand_in_ssh.pl`) is what the tests of
+`remote::link` use, with failures that can be switched on. How typing
+fares over a real one is measured, not tested: put a copy of the program
+beside the test program as `hexcode-agent`, set `HEXCODE_LINK_SSH`,
+`HEXCODE_LINK_HOST` and `HEXCODE_LINK_DIR` (a folder on that machine, whose
+`claude` is a stand-in that prints N KB a second once it is sent
+`flood N`), and run `cargo test measures_a_real_machine -- --ignored
+--nocapture`; `HEXCODE_LINK_SHARE=no` has each session on its own
+connection, and `HEXCODE_LINK_SESSIONS`, `_FLOODS`, `_KBPS` and `_SECONDS`
+say how many, how many of them are busy, how fast in all and for how long.
 
 `dump` also has a `clipboard:` line for what would have been put on the
 system clipboard since the last one, whichever way it was asked for: a

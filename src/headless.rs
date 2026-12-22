@@ -1195,6 +1195,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     println!("{line}");
                 }
                 println!("{}", workspace.describe_font());
+                // The connections shared with other machines.
+                for line in crate::remote::link::dump() {
+                    println!("connection to {line}");
+                }
                 // What would have gone to the system clipboard. Tests never
                 // touch the real one.
                 workspace.pump();

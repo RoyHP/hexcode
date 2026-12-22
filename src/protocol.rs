@@ -160,6 +160,12 @@ pub enum Frame {
     /// A piece of a picture that was asked for, or word of it (agent to
     /// app): see [`Part`]. Sent only in answer to a [`Frame::Fetch`].
     Picture(Piece),
+    /// How far the session's output may go before more of it is known to
+    /// have arrived, and how long a word takes to get across (both ways):
+    /// see [`Go`]. For the process at the far end of the connection, not
+    /// for the session's daemon; one from before it was said passes it on
+    /// to the daemon, which skips it.
+    Go(Go),
     /// A kind of frame this build does not know: one from a newer build of
     /// the other side. It is skipped, so that a session started under one
     /// version can still be joined by another.
@@ -217,6 +223,23 @@ pub struct Can {
     /// Pictures on the session's machine can be fetched
     /// ([`Frame::Fetch`]).
     pub pictures: bool,
+}
+
+/// Word of how fast a session's output is to be sent (see
+/// [`Frame::Go`]). Said by the app over a connection that other sessions
+/// share (see `remote::pace`): one that floods is held to its part of
+/// what the connection carries, and the others' keys and echoes do not
+/// wait behind it. A connection nothing of the kind is said over is not
+/// held back at all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Go {
+    /// App to agent: so many bytes of output may be sent over this
+    /// connection in all, counted from its beginning.
+    pub upto: Option<u64>,
+    /// App to agent: say this number back, at once.
+    pub ping: Option<u64>,
+    /// Agent to app: the number, said back.
+    pub pong: Option<u64>,
 }
 
 /// The most folders a picture's path is looked for in, and the longest
@@ -418,6 +441,13 @@ impl Frame {
                 }
                 (b'P', payload)
             }
+            Frame::Go(go) => {
+                let said = [("upto", go.upto), ("ping", go.ping), ("pong", go.pong)];
+                let said = said
+                    .into_iter()
+                    .filter_map(|(name, n)| Some((name.to_owned(), json!(n?))));
+                (b'G', json(Value::Object(said.collect())))
+            }
             Frame::Unknown(kind) => (*kind, Vec::new()),
             Frame::Error(message) => (b'!', message.clone().into_bytes()),
         }
@@ -543,6 +573,15 @@ impl Frame {
                     _ => return Ok(Frame::Unknown(kind)),
                 };
                 Frame::Picture(Piece { id, part })
+            }
+            b'G' => {
+                let v = parse(&payload)?;
+                let number = |name: &str| v.get(name).and_then(Value::as_u64);
+                Frame::Go(Go {
+                    upto: number("upto"),
+                    ping: number("ping"),
+                    pong: number("pong"),
+                })
             }
             b'!' => Frame::Error(String::from_utf8_lossy(&payload).into_owned()),
             // Only a small one: a stream that has lost its place must
@@ -2559,7 +2598,20 @@ mod tests {
                 part: Part::Refused("failed:".to_owned() + &"x".repeat(200)),
             }),
         ];
-        for frame in new {
+        // (And what is new for sharing a connection, the same.)
+        let paced = [
+            Go {
+                upto: Some(u64::MAX),
+                ping: Some(u64::MAX),
+                pong: None,
+            },
+            Go {
+                pong: Some(u64::MAX),
+                ..Default::default()
+            },
+            Go::default(),
+        ];
+        for frame in new.into_iter().chain(paced.map(Frame::Go)) {
             let (kind, payload) = frame.encode();
             assert!(!KNOWN_BEFORE.contains(&kind), "{}", kind as char);
             assert!(payload.len() <= 64 * 1024, "{} bytes", payload.len());
@@ -2602,6 +2654,13 @@ mod tests {
         let mut odd = 7u64.to_be_bytes().to_vec();
         odd.extend(b"?whatever");
         assert_eq!(read(b'P', &odd).unwrap(), Some(Frame::Unknown(b'P')));
+        assert_eq!(
+            read(b'G', br#"{"upto":7,"later":true}"#).unwrap(),
+            Some(Frame::Go(Go {
+                upto: Some(7),
+                ..Default::default()
+            }))
+        );
         // A piece cut short of its number is a stream that has gone wrong.
         assert!(read(b'P', &[0, 0, 0]).is_err());
         assert!(read(b'F', b"not json").is_err());

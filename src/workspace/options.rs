@@ -164,6 +164,7 @@ impl Workspace {
                 panel.theme_reread(config.theme.clone(), config.custom_themes.clone());
             }
             self.options.config = config;
+            remote::link::share(self.options.config.share_connections);
             // What is worked out from the list before the next frame (how
             // many sessions each machine has, say) goes by its new names.
             self.follow_listed();

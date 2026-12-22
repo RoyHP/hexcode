@@ -1083,6 +1083,22 @@ so a machine that is not ready says why instead: Remote Login is off, there
 is no key login yet (`ssh-copy-id`), its host key is not known yet (run
 `ssh` to it once in a terminal), or it does not answer.
 
+All that HexCode does on one Mac goes over one ssh connection to it: every
+session there, and looking at its folders and past conversations. So a
+second session on a Mac starts at once, with no signing in again, and
+there is one connection to lose and not one for each session. It is made
+when it is first needed, kept while there is a session on that Mac and for
+a minute after, and ends when HexCode does, however it ends. It is
+HexCode's own: your `~/.ssh/config` says how the Mac is reached, as ever,
+but a connection you share yourself (`ControlMaster`) is neither used nor
+touched. A session whose output floods does not hold up the typing in the
+others; files dropped on a session go over a connection of their own, for
+the same reason. Where a Mac allows only so many sessions on one
+connection (ten, unless its `sshd` is told otherwise), any more have
+connections of their own, and there is nothing to do about it.
+`"share_connections": false` in the [settings file](#configuration) gives
+every session a connection of its own again.
+
 The program runs under an agent on the other machine, which the app
 installs there itself (`~/.local/share/hexcode/`). The agent is a copy of
 the app's own binary run under another name, so there is nothing else to
@@ -1119,6 +1135,12 @@ narrow for the line, the sign is alone):
 `connection to mini lost · reconnecting…`, and under that, say,
 `no answer: is it awake and on this network?`. The sign is only a sign: a
 click on it is a click on what is under it.
+
+Sessions on one Mac share its connection, so when it goes it goes for all
+of them, and they are back together too. A connection that dies without a
+word (your Mac slept, the Wi-Fi changed, a cable was pulled) is noticed
+after ten to fifteen seconds. A session you start in the meantime does not
+wait for that: after three seconds of silence it has a new connection made.
 
 The app reconnects on its own, trying again every few seconds for as long
 as it takes. The moment it is back the sign goes, the terminal resumes from
@@ -1465,6 +1487,7 @@ the installed app has open; its window is titled "HexCode (dev)".
   "billing_guard": true,
   "notify": true,
   "remote_clipboard": true,
+  "share_connections": true,
   "dictation": true,
   "dictation_language": "en-GB",
   "dictation_key": "cmd+l",
@@ -1516,6 +1539,11 @@ as Dracula and Solarized Dark, from their authors' own releases), and each one's
 author and licence is in `THIRD-PARTY-NOTICES.md` (in the app, under
 `Contents/Resources`). Colours a program sets for itself still win over the
 theme's, as in any terminal.
+
+`share_connections` is whether everything on another Mac goes over one ssh
+connection to it (see [Sessions on other machines](#sessions-on-other-machines));
+with `false` each session has its own. It is only in the file, and holds for
+connections made from then on.
 
 `same_plan` says a machine is signed in to this Mac's Claude plan (see
 [Plan usage](#plan-usage)). `host` is anything `ssh` accepts (an alias from `~/.ssh/config`, or

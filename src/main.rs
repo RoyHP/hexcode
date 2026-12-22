@@ -474,6 +474,7 @@ fn main() -> Result<()> {
             eprintln!("hexcode: {problem}; using defaults until it is fixed");
         }
         options.config = config;
+        remote::link::share(options.config.share_connections);
         options.config_path = Some(path.clone());
     }
     options.config.machines.extend(machines);
