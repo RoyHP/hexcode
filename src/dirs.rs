@@ -47,6 +47,27 @@ pub fn expand_path(text: &str) -> PathBuf {
     PathBuf::from(text)
 }
 
+/// A directory by the name it has on the disk, where it was written with
+/// other capitals: the disk of a Mac finds `~/Work` by `~/work` as well,
+/// but what Claude Code keeps of a directory is under the name it really
+/// has. Anything else about the path is left as it was written: a link
+/// on the way is not followed, and one that is not there stays.
+pub fn as_spelled(path: &Path) -> PathBuf {
+    let written: PathBuf = path.components().collect();
+    let lower = |path: &Path| path.to_str().map(str::to_lowercase);
+    match fs::canonicalize(&written) {
+        Ok(real) if real != written && lower(&real) == lower(&written) => real,
+        _ => path.to_owned(),
+    }
+}
+
+/// Whether two directories, as they are written, are one on a disk that
+/// does not tell capitals from small letters, as a Mac's does not.
+pub fn same_but_for_capitals(one: &str, other: &str) -> bool {
+    let plain = |text: &str| text.trim_end_matches('/').to_lowercase();
+    plain(one) == plain(other)
+}
+
 /// Where Claude Code keeps what it remembers: the file listing the
 /// directories it has worked in, and the folder of transcripts.
 pub fn claude_paths() -> Option<(PathBuf, PathBuf)> {
@@ -145,7 +166,18 @@ impl Listing {
                 .collect(),
             roots: roots
                 .iter()
-                .map(|root| (root.clone(), list_root(root)))
+                .map(|root| {
+                    // (By the name it has here, however it is written in
+                    // the settings.)
+                    let written = expand_path(root);
+                    let real = as_spelled(&written);
+                    let name = if real == written {
+                        root.clone()
+                    } else {
+                        display_path(&real)
+                    };
+                    (name, list_root(root))
+                })
                 .filter(|(_, dirs)| !dirs.is_empty())
                 .collect(),
         }

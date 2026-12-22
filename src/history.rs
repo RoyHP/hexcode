@@ -449,7 +449,7 @@ pub fn newest(dir: &str) -> Option<String> {
 }
 
 fn newest_in(folders: &Path, dir: &str) -> Option<String> {
-    let dir = expand_path(dir);
+    let dir = dirs::as_spelled(&expand_path(dir));
     let folder = folders.join(folder_name(dir.to_str()?));
     transcripts(&folder)
         .into_iter()
@@ -473,7 +473,7 @@ pub fn described_most(project: &str, most: usize) -> Vec<Described> {
 }
 
 fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
-    let project = expand_path(project);
+    let project = dirs::as_spelled(&expand_path(project));
     let Some(project) = project.to_str() else {
         return Vec::new();
     };
@@ -861,6 +861,48 @@ mod tests {
         assert_eq!(conversations_in(&scratch.folders(), project), titles);
         // Nothing an answer said is anywhere in it.
         assert!(!format!("{list:?}").contains("secret"));
+    }
+
+    #[test]
+    fn a_directory_written_with_other_capitals_has_its_own_conversations() {
+        let scratch = Scratch::new("capitals");
+        let base = fs::canonicalize(&scratch.0).unwrap();
+        let real = base.join("work/api");
+        fs::create_dir_all(&real).unwrap();
+        let written = base.join("WORK/Api");
+        // (A disk that tells capitals apart has no such directory.)
+        if !written.exists() {
+            return;
+        }
+        assert_eq!(dirs::as_spelled(&written), real);
+        assert_eq!(dirs::as_spelled(&real), real);
+        let (real, written) = (real.to_str().unwrap(), written.to_str().unwrap());
+        scratch.transcript(
+            real,
+            "one",
+            &[user(real, "x"), note("ai-title", "aiTitle", "Mine")],
+        );
+        for dir in [real, written] {
+            let list = conversations_in(&scratch.folders(), dir);
+            assert_eq!(list.len(), 1, "{dir}");
+            assert_eq!(list[0].title, "Mine");
+            assert_eq!(newest_in(&scratch.folders(), dir).as_deref(), Some("one"));
+        }
+        // What is not there stays as it is written, and so does a path
+        // through a link.
+        let gone = base.join("Gone/For/good");
+        assert_eq!(dirs::as_spelled(&gone), gone);
+        std::os::unix::fs::symlink(base.join("work"), base.join("link")).unwrap();
+        let linked = base.join("link/api");
+        assert_eq!(dirs::as_spelled(&linked), linked);
+        // The folders of the settings are named as they are here.
+        let list = dirs::Listing::local(&[
+            base.join("WORK").to_str().unwrap().to_owned(),
+            base.join("work").to_str().unwrap().to_owned() + "/",
+        ]);
+        let work = base.join("work").to_str().unwrap().to_owned();
+        assert_eq!(list.roots[0], (work.clone(), vec!["api".to_owned()]));
+        assert_eq!(list.roots[1].0, work + "/");
     }
 
     #[test]

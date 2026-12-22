@@ -27,7 +27,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     config::Favorite,
-    dirs::{Listing, display_path, expand_path},
+    dirs::{Listing, display_path, expand_path, same_but_for_capitals},
     history::{self, Conversation},
     remote::{Machine, same_machine},
     session::{
@@ -1151,13 +1151,18 @@ impl Launcher {
             .is_none_or(|scan| scan.machine != self.machine || scan.folder != parent)
         {
             let names: Vec<String> = if remote {
+                // (The folder of just that name, if there is one; or else
+                // the one that is the same but for its capitals, which
+                // that Mac's disk takes for the same.)
                 let folder = parent.trim_end_matches('/');
                 self.listing()
                     .and_then(|listing| {
-                        listing
-                            .roots
-                            .iter()
+                        let roots = &listing.roots;
+                        (roots.iter())
                             .find(|(root, _)| root.trim_end_matches('/') == folder)
+                            .or_else(|| {
+                                (roots.iter()).find(|(root, _)| same_but_for_capitals(root, folder))
+                            })
                     })
                     .map(|(_, names)| names.clone())
                     .unwrap_or_default()
@@ -4797,6 +4802,22 @@ mod tests {
             l.key(&press(Key::Enter)),
             Action::Start(Launch::Remote { dir, .. }) if dir == "~/work/ap"
         ));
+        // A folder is the same one whatever capitals it is typed with,
+        // unless both are there.
+        l.key(&press(Key::U).with_ctrl());
+        l.text("~/Work/a");
+        assert_eq!(l.matches, ["api", "app"]);
+        let both = Listing {
+            recent: Vec::new(),
+            roots: vec![
+                ("~/work".into(), vec!["app".into()]),
+                ("~/WORK/".into(), vec!["atlas".into()]),
+            ],
+        };
+        l.set_listing(&machine, Ok(both));
+        l.key(&press(Key::U).with_ctrl());
+        l.text("~/WORK/a");
+        assert_eq!(l.matches, ["atlas"]);
         // Elsewhere nothing is known, and the path is used as typed.
         l.key(&press(Key::U).with_ctrl());
         l.text("~/other/thi");
