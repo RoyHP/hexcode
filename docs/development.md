@@ -272,7 +272,8 @@ part of what the line carries in 80 ms before the app has said that it
 arrived: that is as good as connections of their own, and it is what was
 built. (Where the router keeps a queue for each connection, connections of
 their own do better than any sharing: 33 to 42 ms against 80 to 97. That
-is the price; it is not felt.)
+is the price: a key typed beside a flood is some fiftieth of a second
+later there.)
 
 A file going up does the same to the keys going up, with nothing at this
 end to hold it back: 2111 ms at 5 Mbit/s, 538 at 20, 160 at 100, against
@@ -292,6 +293,22 @@ sent):
 | 20 Mbit/s | 7 | 161 | 111 | 862 | 618 | 15.2 | 13.4 |
 | 100 Mbit/s | 1 | 57 | 72 | 590 | 331 | 40.5 | 16.4 |
 | 100 Mbit/s | 7 | 105 | 89 | 688 | 310 | 73.8 | 65.8 |
+
+That was as it was first built. Afterwards it was measured again beside
+0.14.2, by turns, over a line in user space that keeps better time, with a
+flood that is the same for both (a key's echo, median and 95th of 240):
+
+| line, there and back | nothing busy | link | beside one flood | link |
+| --- | --- | --- | --- | --- |
+| 600 Mbit/s, 3 ms; 64 Mbit/s of flood | 6.7 (11) ms | 6.7 (11) | 6.1 (10) | 6.4 (16) |
+| 100 Mbit/s, 1 ms, full | | | 22.5 (24) | 14.7 (21) |
+| 20 Mbit/s, 45 ms, full | 55.0 (62) | 54.8 (63) | 106 (119) | 115 (152) |
+
+A session after the first on a machine is there in 120 ms and not 171 over
+the first of these lines, and in 215 and not 572 over the last. On a way
+that became longer under the link, from 3 ms to 100 at 100 Mbit/s, 3 MB
+come in 0.36 s, as over a connection made there; before that was seen to,
+it took 2.6 to 7.
 
 On another Mac on the local network a session was up in 144 ms and not 244,
 the last of eight in 157 and not 304; the first after a while, for which
@@ -326,14 +343,18 @@ processes and is told the time. A link is *being made*, then *up*, and may
 be *left to those on it*: nobody new is given a place, and it ends with
 the last who has one. That happens when
 
-- nothing is heard over it. A new channel that has had no word for three
-  seconds, on a link over which nobody else has heard anything for as long
-  either, finds it hanging (`Lease::silent`) and asks again, and another
-  is made. (An errand's first word is one of its own, `UNDER_WAY`, so that
-  a machine slow to answer a question is not taken for a link that hangs.
-  A link that has just been let in is given all the time a connection
-  ever was, and a machine that has been seen to take long gets three times
-  that from then on.) It is not ended, since it may only be slow, and
+- nothing is heard over it. A new channel that has had no word for a
+  second and a half, on a link over which nobody else has heard anything
+  for as long either, finds it hanging (`Lease::silent`) and asks again,
+  and another is made. (An errand's first word is one of its own,
+  `UNDER_WAY`, so that a machine slow to answer a question is not taken
+  for a link that hangs. A link that has just been let in is given all the
+  time a connection ever was, and a machine that takes long gets four
+  times what the slowest of its last eight first words took.) If it was
+  the machine that stood still, and not the link, the first attempt goes
+  on there when the machine does, beside the second: see
+  [One daemon to a session](#one-daemon-to-a-session). The link is not
+  ended, since it may only be slow, and
   those on it may be getting on well enough; if it is dead, its own ssh
   finds that out, as each session's did before;
 - `~/.ssh/config` or `/etc/ssh/ssh_config` is not as it was when the link
@@ -348,6 +369,7 @@ What goes wrong, and what comes of it:
 | what | what happens |
 | --- | --- |
 | the machine cannot be reached | one ssh tries for all who wait, and all are told why; each asks again in its own time (0.3 s to 8 s), and the first of them has the next try made |
+| it can be again, while an attempt is under way that was begun too early | when that is two and a half seconds old, one of those somebody waits for (a new session, a list) goes ahead with a connection of its own. As soon as anybody gets through, over a link or not, all are told, also those that were waiting to try again (`link::reached`, `link::when_reached`); the old attempt is let be |
 | the link dies, or its ssh is killed | every channel ends at once; the sessions ask again 0.3 s later, the first has a link made and the rest wait for that |
 | it hangs | its ssh notices in ten to fifteen seconds (`ServerAliveInterval`), as before. Nobody new waits for that: see above |
 | the machine refuses another channel (`MaxSessions`, 10 unless it is set) | that one has a connection of its own, and so has any other until somebody leaves the link (for five minutes; then it is tried again) |
@@ -367,7 +389,7 @@ changes nothing; one given another address, or taken off the list, keeps
 its link for as long as there are sessions on it, at the address they were
 started at.
 
-### Nothing outlives the app
+### What becomes of a link when the app goes
 
 An ssh for each session ended when the app did, however that was: its
 input was a pipe from the app. A master has no input to lose. So it is
@@ -377,7 +399,13 @@ that comes, it ends the process group the two are in (ssh, a
 `ProxyCommand` it may have started, a wrapper in ssh's place), with
 SIGKILL if that takes over a second and a half, and removes the socket and
 its folder. The app itself has no other way of ending a link than to let
-go of the pipe: so there is one way, and it is tried every time.
+go of the pipe: so there is one way, and it is tried every time. So a link
+outlives the app by a moment, two seconds at the most, however the app
+went; it would stay only if that half were killed by itself. A setting of
+the user's that has ssh go on by itself once it is let in
+(`ForkAfterAuthentication`) is overridden, for that ssh would be in no
+group of ours; an ssh too old to know it (before 8.7) is asked first, with
+`ssh -G`, and is not told.
 
 The socket is `hexcode-ssh-<pid>-<number>-<random>/s` in the user's own
 temporary folder (mode 700), or in `/tmp` where that path would be longer
@@ -391,13 +419,54 @@ leaves one) are cleared away the first time a link is made.
 A link is made with the same settings as each connection was, and reads
 the same `~/.ssh/config`: keys, agent, `ProxyJump`, host key checks and
 `BatchMode` are what they were, only once for all and not once for each.
-`ControlMaster`, `ControlPath` and `ControlPersist` there are overridden:
+`ControlMaster`, `ControlPath`, `ControlPersist` and
+`ForkAfterAuthentication` there are overridden:
 the app neither uses nor touches a connection the user shares. One thing
 is different. While a link is up, any program run by the user can have a
 channel on it through its socket, without the key; with a key that has to
 be confirmed or touched for each use, that is a little more than such a
 program had before. It is what `ControlMaster` always means, and
 `share_connections` in the settings file turns it off.
+
+### One daemon to a session
+
+A session is started by the first `attach` that finds it not there. Two may
+at once: the app has given up on the first, or two copies of it ask. Until
+the app shared connections that was rare; a machine that stands still for
+longer than the app waits over a link makes it common. Two daemons would
+each run Claude Code, and only the one whose socket came last could ever be
+seen. So (`src/agent/single.rs`):
+
+- `attach` holds a lock on `<id>.start` from before it looks a second time
+  until the session answers. Another that comes meanwhile joins what the
+  first starts. One whose app has hung up starts nothing and joins
+  nothing;
+- the daemon holds a lock on `<id>.lock` for as long as it lives, taken
+  before anything else. One that finds it held leaves, having touched
+  nothing. The locks are the system's (`flock`) and go with whoever held
+  them;
+- its socket is bound under another name, listened on, and only then given
+  its own, with a hard link, which takes nobody's place. A socket that can
+  be seen answers, or its daemon is dead; clearing away what dead sessions
+  left (`sweep_dead_sessions`) goes by that, looks at none younger than a
+  minute, and takes the lock first.
+
+An agent from before all this may be starting the same session: it takes no
+lock, removes the socket it finds and binds its own, and clears all of the
+session's files away if it cannot. So `attach` waits where a description of
+the session (`<id>.spec`) was written within the last ten seconds and no
+daemon answers; a daemon looks whether its socket is still its own, four
+times a second for its first minute and every five seconds after that,
+puts everything back if it is gone, and in that first minute leaves if
+another answers there; and since all builds run sessions under
+one copy of the agent, `attach` sees to it afterwards that what it launched
+was this build. Under launchd a session's job is one by its label, and
+starting it ends one that was there: only whoever holds the lock does that.
+
+This was tried by holding `attach`, or the daemon, at each call of the
+system it makes on the way, for 1 to 30 seconds, with a second start 3
+seconds later or just as the first went on; by killing it there; and with
+two apps at once: with this build at both ends, and with 0.14.2 at either.
 
 ### Holding a busy session back
 
@@ -417,15 +486,29 @@ older agent (each skips the frame).
 
 How far to let each go is worked out in `src/remote/pace.rs`, from how long
 a word takes there and back while output is coming. The quickest there has
-been is what it must take; half as long again on top of that (20 ms at the
+been is what it must take; half as long again on top of that (10 ms at the
 least, 50 at the most) is what it may wait behind other things. Longer, and
 too much is on its way; not so long, with all of it used, and there may be
 more. A word that is late while a good deal less comes than the link has
 lately carried was kept waiting by something else, a machine busy at
 either end, and is not counted, unless it is so late (a quarter of a
 second) that it would be felt. (Without that, a Mac at work on a build
-had a quarter of its link.) The sum is shared out among the sessions that
-are busy. The module's tests run it on a model of a line, at speeds from 5
+had a quarter of its link.)
+
+What it must take can change under a link that stays up: a VPN that goes
+by another machine now, a Mac that was taken elsewhere with its address
+kept. So if six words in a row are late, and what was let go does not
+explain it at the best the link has ever done, the quickest of the six is
+what it must take from then on. (On a slow line even the least that is let
+go makes every word late; that is explained.) It falls again with the
+first word that is quicker, and since none is while a flood fills the
+longer way, it is looked at with next to nothing on its way after every ten
+seconds of a flood without a pause, once it has risen.
+
+The sum is shared out among the sessions that are busy. A picture being
+fetched is no part of it, being held to 128 KB ahead by a window of its
+own; its bytes are counted among what the link carries, or a link busy
+with one would be taken for one that something else keeps waiting. The module's tests run it on a model of a line, at speeds from 5
 to 900 Mbit/s, with machines that are prompt and machines that are not.
 
 ## How a picture on another machine gets here
@@ -1701,6 +1784,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/modes.rs` | What a program asked of its terminal once and for all, followed in the output the agent lets go of, for an app that joins late |
+| `src/agent/single.rs` | One daemon to a session: the locks round its start and for its life, and a socket that is seen only once it answers |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`broken.rs`) and finding its file (`gaps.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |

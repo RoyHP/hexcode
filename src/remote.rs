@@ -293,10 +293,9 @@ fn ssh_command(ssh: &Path, host: &str) -> Command {
         "ControlMaster=no",
         "-o",
         "ControlPath=none",
-        // Whatever the host is called, it is a host and not an option.
-        "--",
-        host,
     ]);
+    // Whatever the host is called, it is a host and not an option.
+    command.args(link::stay(ssh)).args(["--", host]);
     command
 }
 
@@ -520,7 +519,12 @@ fn errand_while(
     }
     let command = remote_sh(ssh, host, script);
     match output_over(command, input(), feed, left(), most, None, wanted)? {
-        Ran::Ended(output) => Ok(output),
+        Ran::Ended(output) => {
+            if output.status.code() != Some(SSH_FAILED) {
+                link::reached(ssh, host);
+            }
+            Ok(output)
+        }
         Ran::Silent => bail!("no answer from {host}"),
     }
 }
@@ -2128,7 +2132,13 @@ impl Worker {
             let delay = BACKOFF[failures.min(BACKOFF.len() - 1)];
             failures += 1;
             // While waiting, keep the window size current and notice a
-            // close; anything typed is dropped.
+            // close; anything typed is dropped. Should somebody else get
+            // through to the machine meanwhile, there is nothing more to
+            // wait for.
+            let tell = self.messages.clone();
+            link::when_reached(&self.ssh, &self.host, self.token, move || {
+                let _ = tell.send(Message::Linked);
+            });
             if let Pause::Closed = self.pause(inbox, Instant::now() + delay) {
                 return self.close();
             }
@@ -2162,14 +2172,16 @@ impl Worker {
     fn way(&mut self, inbox: &mpsc::Receiver<Message>) -> Option<link::Way> {
         loop {
             let tell = self.messages.clone();
-            let asked = link::ask(&self.ssh, &self.host, move || {
+            // (One that was there is patient: see there.)
+            let asked = link::ask(&self.ssh, &self.host, !self.started, move || {
                 let _ = tell.send(Message::Linked);
             });
-            if asked.is_some() {
-                return asked;
-            }
-            // (Word always comes; and is not waited for as if it did.)
-            if let Pause::Closed = self.pause(inbox, Instant::now() + LINK_UNHEARD) {
+            let limit = match asked {
+                link::Asked::Go(way) => return Some(way),
+                // (Word always comes; and is not waited for as if it did.)
+                link::Asked::Wait(limit) => limit.unwrap_or(LINK_UNHEARD),
+            };
+            if let Pause::Closed = self.pause(inbox, Instant::now() + limit) {
                 return None;
             }
         }
@@ -2309,6 +2321,8 @@ impl Worker {
         let mut gone = false;
         // Whether the link was found to hang.
         let mut silent = false;
+        // Whether anything was heard of the agent.
+        let mut heard = false;
 
         loop {
             if lease.as_ref().is_some_and(link::Lease::silent) {
@@ -2332,7 +2346,12 @@ impl Worker {
             } else {
                 WELCOME_DEADLINE.saturating_sub(began.elapsed())
             };
-            let message = match inbox.recv_timeout(left.min(ALIVE_CHECK)) {
+            // (Sooner while a link may yet be found to hang.)
+            let look = match &lease {
+                Some(lease) if !lease.was_heard() => ALIVE_CHECK / 5,
+                _ => ALIVE_CHECK,
+            };
+            let message = match inbox.recv_timeout(left.min(look)) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Disconnected) => Message::Close,
                 Err(RecvTimeoutError::Timeout) => {
@@ -2366,10 +2385,16 @@ impl Worker {
                     continue;
                 }
             };
-            if let (Message::Frame(from, _), Some(lease)) = (&message, &lease)
+            if let Message::Frame(from, _) = &message
                 && *from == connection
             {
-                lease.heard();
+                match &lease {
+                    Some(lease) => lease.heard(),
+                    // Others may be waiting to hear that somebody can.
+                    None if !heard => link::reached(&self.ssh, &self.host),
+                    None => {}
+                }
+                heard = true;
             }
             match message {
                 Message::Close => {
@@ -2412,6 +2437,9 @@ impl Worker {
                 Message::Frame(_, frame) => match frame {
                     Frame::Can(said) => can = said,
                     Frame::Picture(piece) => {
+                        if let (Some(paced), protocol::Part::Bytes(bytes)) = (&paced, &piece.part) {
+                            paced.came_besides(bytes.len());
+                        }
                         for frame in self.fetches.piece(piece, Instant::now()) {
                             let _ = outgoing.send(frame);
                         }

@@ -1,20 +1,37 @@
 #!/usr/bin/perl
 # A stand-in for the agent's `attach` in the tests of `link`: a session
-# that is always there, and says back what is typed.
-use strict; use warnings;
+# that is always there, and says back what is typed. Sent `{N}`, it prints
+# N bytes, no further than it is let go, as the real one does. How it was
+# spoken to goes to `log`: `paced` when it is first let go so far and no
+# further, `unpaced` when it is to print and never was.
+use strict; use warnings; use IO::Select;
 binmode STDIN; binmode STDOUT;
 exit 2 if ($ARGV[0] // '') ne 'attach';
-sub frame { my ($kind, $body) = @_; syswrite STDOUT, $kind . pack('N', length $body) . $body }
-sub take { my ($n, $all) = ($_[0], ''); while (length $all < $n) { sysread(STDIN, $all, $n - length $all, length $all) or exit 0 } $all }
+my ($upto, $sent, $owed, $held) = (undef, 0, 0, '');
+sub note { open my $log, '>>', "$ENV{HOME}/log" or die; syswrite $log, "$_[0] $$\n" }
+sub frame { my ($kind, $body) = @_; my $all = $kind . pack('N', length $body) . $body; while (length $all) { my $n = syswrite STDOUT, $all or exit 0; substr $all, 0, $n, '' } }
+sub output { frame('O', $_[0]); $sent += length $_[0] }
 syswrite STDOUT, "\x1eHEXCODE-AGENT-1\x1e\n";
+my $in = IO::Select->new(\*STDIN);
 while (1) {
-    my ($kind, $length) = unpack 'aN', take(5);
-    my $body = $length ? take($length) : '';
-    if ($kind eq 'H') {
-        my ($offset) = $body =~ /"offset":(\d+)/;
-        frame('W', qq({"offset":$offset,"gap":false,"live_from":$offset,"fresh":true,"sees_out":true}));
+    my $may = !defined $upto ? $owed : $upto - $sent;
+    if ($owed > 0 && $may > 0) { my $n = (sort { $a <=> $b } $owed, $may, 8192)[0]; output('x' x $n); $owed -= $n }
+    next if !$in->can_read($owed > 0 && $may > 0 ? 0 : 60);
+    sysread(STDIN, $held, 65536, length $held) or exit 0;
+    while (length $held >= 5) {
+        my ($kind, $length) = unpack 'aN', $held;
+        last if length $held < 5 + $length;
+        my $body = substr $held, 5, $length; substr $held, 0, 5 + $length, '';
+        if ($kind eq 'H') {
+            my ($offset) = $body =~ /"offset":(\d+)/;
+            frame('W', qq({"offset":$offset,"gap":false,"live_from":$offset,"fresh":true,"sees_out":true}));
+        }
+        elsif ($kind eq 'I' && $body =~ /^\{(\d+)\}$/) { note('unpaced') if !defined $upto; $owed += $1 }
+        elsif ($kind eq 'I') { output($body) }
+        elsif ($kind eq 'G') {
+            if ($body =~ /"upto":(\d+)/) { note('paced') if !defined $upto; $upto = $1 }
+            frame('G', qq({"pong":$1})) if $body =~ /"ping":(\d+)/;
+        }
+        elsif ($kind eq 'K') { frame('X', '{"code":0,"seen_out":true}'); exit 0 }
     }
-    elsif ($kind eq 'I') { frame('O', $body) }
-    elsif ($kind eq 'G' && $body =~ /"ping":(\d+)/) { frame('G', qq({"pong":$1})) }
-    elsif ($kind eq 'K') { frame('X', '{"code":0,"seen_out":true}'); exit 0 }
 }

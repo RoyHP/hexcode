@@ -44,8 +44,11 @@ use crate::protocol::Go;
 const WAIT: Duration = Duration::from_millis(50);
 /// And at the least, on a link where a word takes no time to speak of. To
 /// keep one busy takes about as much on its way again as there must be,
-/// so it goes by how long that is (see [`wait`]).
-const WAIT_LEAST: Duration = Duration::from_millis(20);
+/// so it goes by how long that is (see [`wait`]). (Measured over a line of
+/// 100 Mbit/s that a session filled: twice this, and a key in another took
+/// twice as long; half of it is little better, and a busy Mac then has
+/// less of its link.)
+const WAIT_LEAST: Duration = Duration::from_millis(10);
 /// A link is full that carries this part of the most it has carried
 /// within so long: a link may have become slower meanwhile.
 const FULL: f64 = 0.7;
@@ -70,6 +73,20 @@ const QUIET: u64 = 64 * 1024;
 /// long.
 const BUSY: u64 = 8 * 1024;
 const TURN: Duration = Duration::from_millis(200);
+/// So many words in a row that are late by a good part more than they may
+/// be ([`LATE`]), and the way there is taken to have become longer: a VPN
+/// that goes by another machine now, a Mac that was taken elsewhere.
+const LATE_WORDS: usize = 6;
+const LATE: f64 = 1.25;
+/// A way that became longer may become shorter again, which nothing shows
+/// while a session floods: what is let go for the longer way takes as long
+/// on the shorter. So every so often it is looked at anew, for one word,
+/// with the least there may be on its way. (On a way so long that this
+/// takes a while, less often: once in so many times that.) After a pause
+/// the first words show it by themselves.
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
+const LOOK_AGAIN_TIMES: u32 = 100;
+const PAUSE: Duration = Duration::from_secs(1);
 /// A word not said back in this long is not waited for any more.
 const UNSAID: Duration = Duration::from_secs(5);
 
@@ -113,8 +130,22 @@ struct Asked {
 pub struct Pace {
     /// How much may be on its way in all.
     total: u64,
-    /// The quickest a word was ever said back.
+    /// The quickest a word is said back when nothing is in its way.
     quickest: Option<Duration>,
+    /// How many in a row were late for no reason of ours, and the quickest
+    /// of those.
+    late: (usize, Duration),
+    /// The most the link was ever seen to carry twice in a row, in bytes a
+    /// second, and what it carried last.
+    fastest: f64,
+    rate: f64,
+    /// The way was found to be longer than it was, or to be so still; or
+    /// there was a pause since, which ended then.
+    longer: Option<Instant>,
+    /// When anything last came.
+    last: Option<Instant>,
+    /// It is being looked at: how much was let go before.
+    looking: Option<u64>,
     asked: Option<Asked>,
     come: u64,
     /// What the link carried while each word was on its way, in bytes a
@@ -131,6 +162,12 @@ impl Default for Pace {
         Self {
             total: START,
             quickest: None,
+            late: (0, Duration::MAX),
+            fastest: 0.0,
+            rate: 0.0,
+            longer: None,
+            last: None,
+            looking: None,
             asked: None,
             come: 0,
             carried: VecDeque::new(),
@@ -201,6 +238,11 @@ impl Pace {
                 member.recent = [0, member.recent[0]];
             }
         }
+        let paused = |at: Instant| now.saturating_duration_since(at) >= PAUSE;
+        if self.longer.is_some() && self.last.is_none_or(paused) {
+            self.longer = Some(now);
+        }
+        self.last = Some(now);
         self.come += bytes;
         let member = self.members.iter_mut().find(|m| m.number == number)?;
         member.come += bytes;
@@ -220,6 +262,20 @@ impl Pace {
         })
     }
 
+    /// So much came over the link that is no session's output and not held
+    /// back here (a picture). It is counted among what the link carries,
+    /// or a link that is full of it would be taken for one that something
+    /// else keeps waiting.
+    pub fn came_besides(&mut self, bytes: u64) {
+        self.come += bytes;
+    }
+
+    /// Whether any word was ever said back.
+    #[cfg(test)]
+    pub fn was_answered(&self) -> bool {
+        self.quickest.is_some()
+    }
+
     /// How much of the total is a session's: those that are busy share
     /// it, and one that is not is let have what it would if it were.
     fn part(&self, number: u64) -> u64 {
@@ -233,14 +289,59 @@ impl Pace {
         if is_busy { part } else { part.min(QUIET) }
     }
 
+    /// Take in a word that was sent to see how long the way is by now, if
+    /// one was: see [`LOOK_AGAIN`].
+    fn looks(&mut self, took: Duration, now: Instant) -> bool {
+        let Some(before) = self.looking.take() else {
+            return false;
+        };
+        let was = self.quickest.unwrap_or(took);
+        let is = was.min(took);
+        self.quickest = Some(is);
+        let part = (is + wait(is)).as_secs_f64() / (was + wait(was)).as_secs_f64();
+        self.total = ((before as f64 * part) as u64).clamp(least(is), MOST);
+        // (Shorter by a good part, it is as it was before.)
+        self.longer = (is > was / 2).then_some(now);
+        true
+    }
+
+    /// How long a word takes there and back now with nothing in its way,
+    /// the last having taken `took`. No longer than that, whatever was
+    /// thought. And longer than was thought, if one after the other is
+    /// late that need not be: the way there has become longer. One need be
+    /// late that waits for what we let go, if that takes as long to come at
+    /// the best the link has ever done: on a slow line even the least that
+    /// is let go does.
+    fn quickest(&mut self, took: Duration, now: Instant) -> Duration {
+        let known = self.quickest.map_or(took, |q| q.min(took));
+        let ours = Duration::from_secs_f64(self.total as f64 / self.fastest.max(1.0));
+        let most = (known + wait(known)).max(ours).mul_f64(LATE);
+        let quickest = if took <= most {
+            self.late = (0, Duration::MAX);
+            known
+        } else {
+            let (n, least) = self.late;
+            self.late = (n + 1, least.min(took));
+            if self.late.0 < LATE_WORDS {
+                known
+            } else {
+                self.longer = Some(now);
+                std::mem::replace(&mut self.late, (0, Duration::MAX)).1
+            }
+        };
+        self.quickest = Some(quickest);
+        quickest
+    }
+
     /// A word was said back.
     pub fn answered(&mut self, word: u64, now: Instant) {
         let Some(asked) = self.asked.take_if(|asked| asked.word == word) else {
             return;
         };
         let took = now.saturating_duration_since(asked.at);
-        let quickest = self.quickest.map_or(took, |q| q.min(took));
-        self.quickest = Some(quickest);
+        if self.looks(took, now) {
+            return;
+        }
         let came = self.come - asked.come;
         let seconds = took.as_secs_f64().max(1e-6);
         let rate = came as f64 / seconds;
@@ -248,9 +349,14 @@ impl Pace {
             .retain(|(at, _)| now.saturating_duration_since(*at) < LATELY);
         if took >= LUMP || self.carried.is_empty() {
             self.carried.push_back((now, rate));
+            // (Twice: what had piled up here while this Mac was busy comes
+            // faster, once, than any link brought it.)
+            self.fastest = self.fastest.max(rate.min(self.rate));
+            self.rate = rate;
         }
         let most = self.carried.iter().map(|(_, rate)| *rate);
         let full = rate >= FULL * most.fold(0.0, f64::max);
+        let quickest = self.quickest(took, now);
         // What was let go took `took` to come, and may take this long: so
         // it is made as much less, or more, as that is of the other. Not
         // below half or above half as much again for one answer, which
@@ -266,6 +372,12 @@ impl Pace {
         };
         if because {
             self.total = ((self.total as f64 * by) as u64).clamp(least(quickest), MOST);
+        }
+        let again = LOOK_AGAIN.max(quickest * LOOK_AGAIN_TIMES);
+        let due = |at: Instant| now.saturating_duration_since(at) >= again;
+        if came >= self.total / 2 && self.longer.is_some_and(due) {
+            self.looking = Some(self.total);
+            self.total = LEAST;
         }
     }
 }
@@ -504,6 +616,72 @@ mod tests {
         line.run(ms(4000));
         let (worst, full) = line.look(ms(2000));
         assert!(worst < ms(120) && full > 0.95, "{worst:?}, {full:.2}");
+    }
+
+    #[test]
+    fn a_link_whose_way_becomes_longer_is_as_fast_as_one_made_there() {
+        let ms = Duration::from_millis;
+        // Megabits, and milliseconds there and back before and after.
+        for (mbit, before, after) in [
+            (100.0, 3, 40),
+            (100.0, 5, 60),
+            (300.0, 2, 30),
+            (50.0, 10, 80),
+            (20.0, 3, 150),
+            (100.0, 1, 300),
+        ] {
+            let mut line = Line::new(mbit, before);
+            line.join(u64::MAX);
+            line.run(ms(3000));
+            line.half = ms(after) / 2;
+            // (Not at once: it takes six words to be sure of it.)
+            line.run(ms(4000 + 20 * after));
+            let (worst, full) = line.look(ms(10_000));
+            let what = format!("{mbit} Mbit/s, {before} to {after} ms: {worst:?}, {full:.2}");
+            let mut fresh = Line::new(mbit, after);
+            fresh.join(u64::MAX);
+            fresh.run(ms(7000));
+            let made_there = fresh.look(ms(10_000)).1;
+            assert!(
+                full > made_there * 0.92,
+                "{what}, and {made_there:.2} made there"
+            );
+            assert!(worst <= ms(110), "{what}");
+            // And back, in the middle of a flood: it is looked for every
+            // few seconds, and then nothing waits longer than it did.
+            line.half = ms(before) / 2;
+            line.run(ms(12_000.max(120 * after)));
+            let (worst, full) = line.look(ms(2000));
+            let what = format!("{mbit} Mbit/s, {after} back to {before} ms: {worst:?}, {full:.2}");
+            assert!(worst <= ms(100) && full > 0.9, "{what}");
+        }
+    }
+
+    #[test]
+    fn a_longer_way_is_looked_at_only_in_a_flood_without_a_pause() {
+        let ms = Duration::from_millis;
+        let mut line = Line::new(100.0, 3);
+        line.join(u64::MAX);
+        line.run(ms(3000));
+        line.half = ms(50);
+        line.run(ms(4000));
+        assert!(line.pace.longer.is_some());
+        // Three megabytes now and then: each is there as soon as the first
+        // was, none taking longer for the way being looked at.
+        line.far[0].to_say = 0;
+        line.run(ms(3000));
+        let mut took = Vec::new();
+        for _ in 0..6 {
+            let (before, began) = (line.come[0], line.now);
+            line.far[0].to_say = 3_000_000;
+            while line.come[0] < before + 3_000_000 {
+                line.run(ms(5));
+            }
+            took.push(line.now - began);
+            line.run(ms(12_000));
+        }
+        let (least, most) = (took.iter().min().unwrap(), took.iter().max().unwrap());
+        assert!(*most < *least + ms(60), "{took:?}");
     }
 
     #[test]

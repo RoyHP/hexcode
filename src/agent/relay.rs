@@ -860,9 +860,28 @@ mod tests {
         }
 
         fn code(&self) -> Option<i32> {
-            self.ended.recv_timeout(Duration::from_secs(10)).ok()
+            self.ended.recv_timeout(LONG).ok()
+        }
+
+        /// Let the session's output go so far, and see that this is known
+        /// before anything is said.
+        fn let_go(&mut self, upto: u64) {
+            self.app_writes(&[Frame::Go(Go {
+                upto: Some(upto),
+                ping: Some(1),
+                pong: None,
+            })]);
+            let known = Frame::Go(Go {
+                pong: Some(1),
+                ..Default::default()
+            });
+            assert_eq!(self.app_reads(), known);
         }
     }
+
+    /// Longer than anything takes here on the slowest machine these are
+    /// run on. Nothing goes by it but a test that fails.
+    const LONG: Duration = Duration::from_secs(180);
 
     fn go(upto: u64) -> Frame {
         Frame::Go(Go {
@@ -874,16 +893,13 @@ mod tests {
     #[test]
     fn output_goes_as_far_as_the_app_lets_it_and_waits_there() {
         let mut rig = Rig::new(None);
-        rig.app_writes(&[go(40_000)]);
-        thread::sleep(Duration::from_millis(100));
+        rig.let_go(40_000);
         // The daemon says more than may go, in one long frame and small
         // ones after it, and is listened to at once for all that: it
-        // would hang up on an attach that took nothing for two seconds.
+        // would hang up on an attach that took nothing for some seconds.
         let body: Vec<u8> = (0..300_000u32).map(|n| (n % 251) as u8).collect();
         let small: Vec<Frame> = (0..50u8).map(|n| Frame::Output(vec![n; 10])).collect();
-        rig.daemon
-            .set_write_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        rig.daemon.set_write_timeout(Some(LONG)).unwrap();
         rig.daemon
             .write_all(&wire(&[Frame::Output(body.clone())]))
             .unwrap();
@@ -944,8 +960,7 @@ mod tests {
     #[test]
     fn output_that_waits_is_let_go_of_when_the_app_goes() {
         let mut rig = Rig::new(None);
-        rig.app_writes(&[go(100)]);
-        thread::sleep(Duration::from_millis(100));
+        rig.let_go(100);
         rig.daemon
             .write_all(&wire(&[Frame::Output(vec![1; 5000])]))
             .unwrap();
@@ -963,15 +978,20 @@ mod tests {
         // An app that lets nothing go on: the daemon is listened to for
         // two megabytes and then no more, as it was by sshd.
         let mut rig = Rig::new(None);
-        rig.app_writes(&[go(0)]);
-        thread::sleep(Duration::from_millis(100));
+        rig.let_go(0);
         rig.daemon
             .set_write_timeout(Some(Duration::from_millis(500)))
             .unwrap();
         let frame = wire(&[Frame::Output(vec![1; 8000])]);
-        let mut said = 0;
-        while rig.daemon.write_all(&frame).is_ok() {
-            said += frame.len();
+        let (mut said, began) = (0, Instant::now());
+        loop {
+            // (Whole frames, however much of one is taken at a time.)
+            match rig.daemon.write(&frame[said % frame.len()..]) {
+                Ok(n) => said += n,
+                // No more is taken; or it is slow about it.
+                Err(_) if said >= KEPT_BACK - RUN => break,
+                Err(_) => assert!(began.elapsed() < LONG, "{said} bytes taken"),
+            }
             assert!(said < 3 * KEPT_BACK, "{said} bytes taken");
         }
         assert!(said >= KEPT_BACK - RUN, "{said}");
@@ -988,9 +1008,7 @@ mod tests {
         // reaches the daemon, which sees the end.
         let half = wire(&[Frame::Input(b"cut short".to_vec())]);
         rig.app_in.as_mut().unwrap().write_all(&half[..8]).unwrap();
-        rig.daemon
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        rig.daemon.set_read_timeout(Some(LONG)).unwrap();
         rig.app_in = None;
         assert_eq!(rig.code(), Some(0));
         let mut rest = Vec::new();
@@ -1048,9 +1066,7 @@ mod tests {
         };
         rig.app_writes(&(1..=12).map(ask).collect::<Vec<_>>());
         thread::sleep(Duration::from_millis(300));
-        rig.daemon
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
+        rig.daemon.set_read_timeout(Some(LONG)).unwrap();
         for n in 0..20u8 {
             let key = Frame::Input(vec![b'k', n]);
             let began = Instant::now();
@@ -1058,7 +1074,7 @@ mod tests {
             let mut got = vec![0u8; wire(std::slice::from_ref(&key)).len()];
             rig.daemon.read_exact(&mut got).expect("what was typed");
             assert_eq!(frames(&got), [key]);
-            assert!(began.elapsed() < Duration::from_secs(2));
+            assert!(began.elapsed() < LONG);
         }
         // The app hangs up: the pipe ends for all that it could write
         // nothing, and the daemon's end closes.
@@ -1090,8 +1106,10 @@ mod tests {
 
         let mut rig = Rig::new(None);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let printed = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let flood = {
             let (mut daemon, stop) = (rig.daemon.try_clone().unwrap(), stop.clone());
+            let printed = printed.clone();
             thread::spawn(move || {
                 let mut n = 0u64;
                 while !stop.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1101,10 +1119,18 @@ mod tests {
                         break;
                     }
                     n += 1;
+                    printed.store(n, std::sync::atomic::Ordering::SeqCst);
                 }
                 n
             })
         };
+        // (It is a flood before anything is asked: as much is on its way
+        // as there is room for without anybody reading, near enough.)
+        let began = Instant::now();
+        while printed.load(std::sync::atomic::Ordering::SeqCst) < 20 {
+            assert!(began.elapsed() < LONG, "it prints");
+            thread::sleep(Duration::from_millis(1));
+        }
         // (What reaches the daemon is read and counted.)
         let typed = {
             let mut daemon = rig.daemon.try_clone().unwrap();

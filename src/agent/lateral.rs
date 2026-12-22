@@ -405,6 +405,9 @@ fn state_folder(make: bool) -> Result<Option<PathBuf>, Refusal> {
     checked_state(&super::state_dir(), super::uid(), make).map_err(|why| Refusal::new(4, why))
 }
 
+/// What the turn to start a session is taken by, in the state folder.
+pub(super) const TURN: &str = "start.lock";
+
 /// Wait for the turn to start a session in `state`, which is held until
 /// what is returned is dropped. Without one (the file cannot be made) the
 /// start goes on as it would have.
@@ -414,7 +417,7 @@ fn turn(state: &Path) -> Option<fs::File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(state.join("start.lock"))
+        .open(state.join(TURN))
         .ok()?;
     // SAFETY: flock on a descriptor that is open for the whole call.
     (unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } == 0).then_some(file)

@@ -493,6 +493,9 @@ fn main() -> Result<()> {
         options.config_path = Some(path.clone());
     }
     options.config.machines.extend(machines);
+    if !options.config.machines.is_empty() {
+        remote::link::prepare(&options.ssh);
+    }
     options.config.repo_roots.extend(roots);
     options.config.prompts.extend(prompts);
     for (name, dir, shell) in remotes {

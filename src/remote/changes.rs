@@ -93,7 +93,8 @@ mod tests {
     }
 
     /// A folder with a stand-in for ssh in it: one that shares no connection,
-    /// and does as `script` says for whatever it is to run on the other Mac.
+    /// says it knows whatever it is asked about (`-G`), and does as `script`
+    /// says for whatever it is to run on the other Mac.
     fn stand_in(name: &str, script: &str) -> (PathBuf, PathBuf) {
         use std::os::unix::fs::PermissionsExt;
         let name = format!("hx-ask-{name}-{}", std::process::id());
@@ -101,7 +102,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let ssh = dir.join("ssh");
         let text = format!(
-            "#!/bin/sh\ncase \" $* \" in *' -M '*) echo 'no such option' >&2; exit 1;; esac\n\
+            "#!/bin/sh\ncase \" $* \" in *' -M '*) echo 'no such option' >&2; exit 1;; \
+             *' -G '*) exit;; esac\n\
              cd '{}' || exit 1\n{script}\n",
             dir.display()
         );

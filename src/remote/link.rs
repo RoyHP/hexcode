@@ -20,8 +20,8 @@
 //! which goes; every channel on it then ends at once, and the first to
 //! come for a way again has a new one made. Until the master notices, up
 //! to fifteen seconds, a link can hang without being dead. Nobody new is
-//! kept waiting for that: whoever hears nothing over a link for a few
-//! seconds says so ([`Lease::silent`]), and from then on nobody else is
+//! kept waiting for that: whoever hears nothing over a link for a second
+//! or two says so ([`Lease::silent`]), and from then on nobody else is
 //! sent that way. The link is left to those already on it until they
 //! have gone or it has, since it may only be slow, and what comes next
 //! goes over a new one.
@@ -37,6 +37,7 @@
 //! processes, and is told the time.
 
 use std::{
+    collections::VecDeque,
     fs, io,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt},
@@ -64,10 +65,22 @@ const MAKING: Duration = Duration::from_secs(20);
 /// folders to starting a session in one of them.
 const IDLE: Duration = Duration::from_secs(60);
 /// How long nothing is heard over a link before whoever waits for its
-/// first word takes it to hang. Longer for a machine that has been seen
-/// to take its time (three times that), up to the most.
-const PATIENCE: Duration = Duration::from_secs(3);
+/// first word takes it to hang. Longer for a machine that takes its time:
+/// so many times as long as the slowest of its last few first words, up to
+/// the most.
+const PATIENCE: Duration = Duration::from_millis(1500);
+const PATIENCE_TIMES: u32 = 4;
 const PATIENCE_MOST: Duration = Duration::from_secs(15);
+const WORDS: usize = 8;
+/// How old an attempt to make a link may get before one of those who wait
+/// for it, and are in a hurry, tries with a connection of its own. An
+/// attempt that takes longer was begun while there was no way to the
+/// machine, most likely, and tries again only now and then; a connection
+/// begun now may be there at once. If it is, all the others are told
+/// ([`reached`]), and share another link. (Longer for a machine whose last
+/// link took long to make.)
+const HURRY: Duration = Duration::from_millis(2500);
+const HURRY_TIMES: u32 = 3;
 /// A link this new was just let in by the machine, and is not taken to
 /// hang by the first to use it, however long that takes.
 const NEW: Duration = Duration::from_secs(2);
@@ -130,13 +143,52 @@ struct Place {
     failed: Option<(Instant, Failure)>,
     /// How many channels a link had when another was refused, and when.
     full: Option<(usize, Instant)>,
+    /// How long the last few channels took to say their first word, and
+    /// the last link to be made.
+    words: VecDeque<Duration>,
+    made_in: Duration,
+    limits: Limits,
+}
+
+/// How long is waited, at the least, for the first word of a channel
+/// before its link is taken to hang ([`PATIENCE`]), and at the most by
+/// whoever comes while a link is being made ([`HURRY`]); and for how long
+/// a link is new ([`NEW`]).
+#[derive(Clone, Copy)]
+struct Limits {
     patience: Duration,
+    hurry: Duration,
+    new: Duration,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        // (Tests go by what happens, however slow the machine they are run
+        // on is; those that are about waiting say how long: see there.)
+        if cfg!(test) {
+            Self {
+                patience: MAKING,
+                hurry: MAKING,
+                new: MAKING,
+            }
+        } else {
+            Self {
+                patience: PATIENCE,
+                hurry: HURRY,
+                new: NEW,
+            }
+        }
+    }
 }
 
 struct Known {
     number: u64,
+    /// When it was begun.
+    began: Instant,
     /// When it came up; nothing while it is being made.
     up: Option<Instant>,
+    /// While it is being made: somebody has gone ahead by themselves.
+    overtaken: bool,
     /// Nobody else is sent this way.
     retired: bool,
     channels: usize,
@@ -150,8 +202,9 @@ struct Known {
 enum Next {
     /// Make a link, and wait for it.
     Make,
-    /// Wait for the one being made.
-    Wait,
+    /// Wait for the one being made; and ask again after so long, if that
+    /// is said.
+    Wait(Option<Duration>),
     /// Go over this one.
     Over(u64),
     Own,
@@ -177,7 +230,9 @@ impl Place {
             rest: None,
             failed: None,
             full: None,
-            patience: PATIENCE,
+            words: VecDeque::new(),
+            made_in: Duration::ZERO,
+            limits: Limits::default(),
         }
     }
 
@@ -189,21 +244,27 @@ impl Place {
         self.links.iter_mut().find(|link| link.number == number)
     }
 
-    /// Somebody wants to say something. Told to go over a link, they are
-    /// counted as being on it.
-    fn ask(&mut self, now: Instant, stamp: Stamp) -> Next {
+    /// Somebody wants to say something, and is in a hurry or not (see
+    /// [`ask`]). Told to go over a link, they are counted as being on it.
+    fn ask(&mut self, now: Instant, stamp: Stamp, hurried: bool) -> Next {
         if self.rest.is_some_and(|until| now < until) {
             return Next::Own;
         }
+        let hurry = self.hurry();
         if let Some(link) = self.links.last_mut().filter(|link| !link.retired) {
             if link.stamp == stamp {
                 if link.up.is_none() {
-                    return Next::Wait;
+                    let taken = now.saturating_duration_since(link.began);
+                    if !hurried || link.overtaken {
+                        return Next::Wait(None);
+                    }
+                    if taken < hurry {
+                        return Next::Wait(Some(hurry - taken));
+                    }
+                    link.overtaken = true;
+                    return Next::Own;
                 }
-                let full = self.full.is_some_and(|(most, at)| {
-                    link.channels >= most && now.saturating_duration_since(at) < FULL_FOR
-                });
-                if full {
+                if no_more_than(self.full, now).is_some_and(|most| link.channels >= most) {
                     return Next::Own;
                 }
                 link.channels += 1;
@@ -224,7 +285,9 @@ impl Place {
     fn making(&mut self, number: u64, now: Instant, stamp: Stamp) {
         self.links.push(Known {
             number,
+            began: now,
             up: None,
+            overtaken: false,
             retired: false,
             channels: 0,
             idle: now,
@@ -237,14 +300,34 @@ impl Place {
         if let Some(link) = self.link(number) {
             link.up = Some(now);
             link.idle = now;
+            self.made_in = now.saturating_duration_since(link.began);
+        }
+    }
+
+    /// How old an attempt may get: see [`HURRY`].
+    fn hurry(&self) -> Duration {
+        self.limits.hurry.max(self.made_in * HURRY_TIMES)
+    }
+
+    /// Somebody got through to the machine by themselves. An attempt that
+    /// has not by now is let be: the next to come has another made.
+    fn reached(&mut self, now: Instant) {
+        let hurry = self.hurry();
+        if let Some(link) = self.links.last_mut()
+            && link.up.is_none()
+            && now.saturating_duration_since(link.began) >= hurry
+        {
+            link.retired = true;
         }
     }
 
     /// A link is no more, or never came to be: then `why` says whether
     /// the machine could not be reached, or it could not be shared.
     fn went(&mut self, number: u64, now: Instant, why: Option<Unmade>) {
+        // (What became of one that was let be is no news of the machine.)
+        let let_be = self.link(number).is_some_and(|link| link.retired);
         self.links.retain(|link| link.number != number);
-        match why {
+        match why.filter(|_| !let_be) {
             Some(Unmade::Unreached(why)) => self.failed = Some((now, why)),
             Some(Unmade::Unshared) => self.rest = Some(now + REST),
             None => {}
@@ -277,7 +360,19 @@ impl Place {
 
     /// The first word of a channel took this long to come.
     fn answered(&mut self, took: Duration) {
-        self.patience = self.patience.max((took * 3).min(PATIENCE_MOST));
+        self.words.push_back(took);
+        if self.words.len() > WORDS {
+            self.words.pop_front();
+        }
+    }
+
+    /// How long the next is waited for. It goes by the last few, and so
+    /// comes down again once a machine that was slow is not any more.
+    fn patience(&self) -> Duration {
+        let slowest = self.words.iter().max().copied().unwrap_or_default();
+        (slowest * PATIENCE_TIMES)
+            .min(PATIENCE_MOST)
+            .max(self.limits.patience)
     }
 
     /// Whether a link is to be kept. One that is to end is given to
@@ -296,6 +391,13 @@ impl Place {
         }
         Keep::For(left)
     }
+}
+
+/// How many channels a machine allows on one link, if it has refused one
+/// lately.
+fn no_more_than(full: Option<(usize, Instant)>, now: Instant) -> Option<usize> {
+    full.filter(|(_, at)| now.saturating_duration_since(*at) < FULL_FOR)
+        .map(|(most, _)| most)
 }
 
 /// Why a link did not come to be.
@@ -351,6 +453,9 @@ struct Entry {
     place: Place,
     kept: Vec<Kept>,
     waiting: Vec<Again>,
+    /// Those who were told that the machine cannot be reached, each by a
+    /// number of its own: told when it can.
+    hopeful: Vec<(u64, Again)>,
 }
 
 /// What it takes to be on a link.
@@ -389,7 +494,7 @@ enum Event {
 struct Live {
     /// When anything last came over it.
     heard: Mutex<Instant>,
-    /// How much of the sessions' output is on its way.
+    /// How much of the sessions' output may be on its way.
     pace: Mutex<Pace>,
 }
 
@@ -399,16 +504,9 @@ impl Live {
     }
 }
 
-/// The way to say something to a machine, if there is one now. If there
-/// is not, a link is being made, and `again` is called when it is time to
-/// ask again: when it is up, or cannot be made.
-pub fn ask(ssh: &Path, host: &str, again: impl FnOnce() + Send + 'static) -> Option<Way> {
-    if !SHARED.load(Ordering::SeqCst) {
-        return Some(Way::Own);
-    }
-    let stamp = stamp();
-    let now = Instant::now();
-    let mut all = links();
+/// The entry of a machine, which it has from the first time it is asked
+/// for.
+fn entry<'a>(all: &'a mut Vec<Entry>, ssh: &Path, host: &str) -> &'a mut Entry {
     let at = match all.iter().position(|entry| entry.place.is(ssh, host)) {
         Some(at) => at,
         None => {
@@ -416,31 +514,61 @@ pub fn ask(ssh: &Path, host: &str, again: impl FnOnce() + Send + 'static) -> Opt
                 place: Place::new(ssh, host),
                 kept: Vec::new(),
                 waiting: Vec::new(),
+                hopeful: Vec::new(),
             });
             all.len() - 1
         }
     };
-    let entry = &mut all[at];
-    match entry.place.ask(now, stamp) {
-        Next::Own => return Some(Way::Own),
-        Next::Down(why) => return Some(Way::Down(why)),
+    &mut all[at]
+}
+
+/// What whoever asks for a way is told.
+pub enum Asked {
+    Go(Way),
+    /// A link is being made. They are told when it is time to ask again;
+    /// and ask again by themselves after so long, if that is said.
+    Wait(Option<Duration>),
+}
+
+/// The way to say something to a machine, if there is one now. If there
+/// is not, a link is being made, and `again` is called when it is time to
+/// ask again: when it is up, or cannot be made.
+///
+/// Somebody waits for whoever is in a hurry: a new session, a list. If the
+/// attempt that was under way when they came does not come to anything
+/// soon, one of them goes ahead (see [`HURRY`]). A session that was there
+/// and is on its way back waits: all of a machine's are, and are to share
+/// what comes of it.
+pub fn ask(ssh: &Path, host: &str, hurried: bool, again: impl FnOnce() + Send + 'static) -> Asked {
+    if !SHARED.load(Ordering::SeqCst) {
+        return Asked::Go(Way::Own);
+    }
+    let stamp = stamp();
+    let now = Instant::now();
+    let mut all = links();
+    let entry = entry(&mut all, ssh, host);
+    let mut limit = None;
+    match entry.place.ask(now, stamp, hurried) {
+        Next::Own => return Asked::Go(Way::Own),
+        Next::Down(why) => return Asked::Go(Way::Down(why)),
         Next::Over(number) => {
             let up = entry.place.links.last().and_then(|link| link.up);
             let Some(kept) = entry.kept.iter().find(|kept| kept.number == number) else {
-                return Some(Way::Own);
+                return Asked::Go(Way::Own);
             };
-            return Some(Way::Over(Lease {
+            return Asked::Go(Way::Over(Lease {
                 number,
                 socket: kept.socket.clone(),
                 live: kept.live.clone(),
                 tell: kept.tell.clone(),
                 asked: now,
-                new: up.is_some_and(|up| now.saturating_duration_since(up) < NEW),
-                patience: entry.place.patience,
+                new: up
+                    .is_some_and(|up| now.saturating_duration_since(up) < entry.place.limits.new),
+                patience: entry.place.patience(),
                 heard: AtomicBool::new(false),
             }));
         }
-        Next::Wait => {}
+        Next::Wait(so_long) => limit = so_long,
         Next::Make => {
             // (One given out no more may have nobody on it.)
             for kept in &entry.kept {
@@ -463,18 +591,66 @@ pub fn ask(ssh: &Path, host: &str, again: impl FnOnce() + Send + 'static) -> Opt
             let started = thread::Builder::new()
                 .name("machine-link".into())
                 .spawn(move || {
-                    let why = keep_link(&ssh, &host, number, &live, tell, &events);
-                    gone(number, why);
+                    // (Said however this ends: a link that nobody keeps
+                    // any more would be waited for by all who come.)
+                    let mut end = Ending {
+                        number,
+                        why: Some(Unmade::Unshared),
+                    };
+                    end.why = keep_link(&ssh, &host, number, &live, tell, &events);
                 });
             if started.is_err() {
                 entry.place.went(number, now, Some(Unmade::Unshared));
                 entry.kept.retain(|kept| kept.number != number);
-                return Some(Way::Own);
+                return Asked::Go(Way::Own);
             }
         }
     }
     entry.waiting.push(Box::new(again));
-    None
+    Asked::Wait(limit)
+}
+
+/// Have `again` called as soon as anybody gets through to a machine that
+/// could not be reached: whoever is about to wait before they try again
+/// (`who`, by a number of their own) need not wait any longer then.
+pub fn when_reached(ssh: &Path, host: &str, who: u64, again: impl FnOnce() + Send + 'static) {
+    if !SHARED.load(Ordering::SeqCst) {
+        return;
+    }
+    let mut all = links();
+    let entry = entry(&mut all, ssh, host);
+    entry.hopeful.retain(|(one, _)| *one != who);
+    entry.hopeful.push((who, Box::new(again)));
+}
+
+/// Somebody got through to a machine over a connection of their own: all
+/// who wait, or wait to try again, may.
+pub fn reached(ssh: &Path, host: &str) {
+    let mut all = links();
+    let Some(entry) = all.iter_mut().find(|entry| entry.place.is(ssh, host)) else {
+        return;
+    };
+    entry.place.reached(Instant::now());
+    for kept in &entry.kept {
+        let _ = kept.tell.send(Event::Look);
+    }
+    let tell = everybody(entry);
+    drop(all);
+    tell.into_iter().for_each(|again| again());
+}
+
+/// Whether a link is given to nobody any more.
+fn is_let_be(number: u64) -> bool {
+    holding(&mut links(), number)
+        .and_then(|entry| entry.place.link(number).map(|link| link.retired))
+        .unwrap_or(true)
+}
+
+/// All who are to be told that a machine can be reached.
+fn everybody(entry: &mut Entry) -> Vec<Again> {
+    let mut all = std::mem::take(&mut entry.waiting);
+    all.extend(entry.hopeful.drain(..).map(|(_, again)| again));
+    all
 }
 
 /// The way to say something to a machine, waited for: no longer than
@@ -486,18 +662,22 @@ pub fn way(ssh: &Path, host: &str, limit: Duration, wanted: &dyn Fn() -> bool) -
     let until = Instant::now() + limit;
     loop {
         let (tell, again) = mpsc::channel();
-        let asked = ask(ssh, host, move || {
+        let asked = ask(ssh, host, true, move || {
             let _ = tell.send(());
         });
-        if let Some(way) = asked {
-            return way;
-        }
+        let anew = match asked {
+            Asked::Go(way) => return way,
+            Asked::Wait(limit) => limit.map(|limit| Instant::now() + limit),
+        };
         loop {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() || !wanted() {
                 return Way::Down(no_answer(host));
             }
-            if again.recv_timeout(left.min(LOOK_EVERY)) != Err(RecvTimeoutError::Timeout) {
+            // (No word by then: it is asked again.)
+            let anew = anew.map(|at| at.saturating_duration_since(Instant::now()));
+            let look = anew.unwrap_or(LOOK_EVERY).min(LOOK_EVERY).min(left);
+            if look.is_zero() || again.recv_timeout(look) != Err(RecvTimeoutError::Timeout) {
                 break;
             }
         }
@@ -511,7 +691,8 @@ fn no_answer(host: &str) -> Failure {
     }
 }
 
-/// A link is up: whoever waited is told to ask again.
+/// A link is up: whoever waited is told to ask again, and whoever waits
+/// to try again.
 fn up(number: u64, socket: &Path) {
     let mut all = links();
     let Some(entry) = holding(&mut all, number) else {
@@ -521,9 +702,9 @@ fn up(number: u64, socket: &Path) {
     if let Some(kept) = entry.kept.iter_mut().find(|kept| kept.number == number) {
         kept.socket = socket.to_owned();
     }
-    let waiting = std::mem::take(&mut entry.waiting);
+    let tell = everybody(entry);
     drop(all);
-    waiting.into_iter().for_each(|again| again());
+    tell.into_iter().for_each(|again| again());
 }
 
 /// A link has gone, or did not come to be.
@@ -539,6 +720,19 @@ fn gone(number: u64, why: Option<Unmade>) {
     let waiting = std::mem::take(&mut entry.waiting);
     drop(all);
     waiting.into_iter().for_each(|again| again());
+}
+
+/// The end of a link's thread, which is the end of the link: said when
+/// this is dropped, also by a thread that panicked.
+struct Ending {
+    number: u64,
+    why: Option<Unmade>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        gone(self.number, self.why.take());
+    }
 }
 
 /// What the links are doing, for tests: a line for each machine.
@@ -570,8 +764,8 @@ pub fn dump() -> Vec<String> {
                 "{}: {links}{}{}",
                 place.host,
                 if rest { "; not to be shared" } else { "" },
-                match place.full {
-                    Some((most, _)) => format!("; no more than {most} on one"),
+                match no_more_than(place.full, now) {
+                    Some(most) => format!("; no more than {most} on one"),
                     None => String::new(),
                 }
             )
@@ -607,6 +801,7 @@ impl Lease {
             .args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8"])
             .args(["-o", "ControlMaster=no", "-S"])
             .arg(&self.socket)
+            .args(stay(ssh))
             .args(["-o", "ProxyCommand=/usr/bin/false", "--", host]);
         command
     }
@@ -706,6 +901,13 @@ impl Paced {
         pace(&self.live).came(self.number, bytes as u64, Instant::now())
     }
 
+    /// So much of something else came over its connection, a picture:
+    /// that is part of what the link carries, and is held to no more than
+    /// a little ahead by itself (see `pictures::WINDOW`).
+    pub fn came_besides(&self, bytes: usize) {
+        pace(&self.live).came_besides(bytes as u64);
+    }
+
     /// Its agent said back a word.
     pub fn answered(&self, word: u64) {
         pace(&self.live).answered(word, Instant::now());
@@ -743,6 +945,55 @@ const KEEP: &str = r#"exec 3<&0
 ) </dev/null >/dev/null 2>&1 &
 shift 2
 exec "$@" </dev/null 3<&-"#;
+
+/// What has an ssh stay where it was started once it has been let in,
+/// though the user's own settings may say that it is to go on by itself:
+/// then what the app started ends at once, and what goes on ends with
+/// nothing. A word that ssh knows since 8.7. One that does not know it
+/// will not run with it, so it is asked, once: `-G` has it say what it
+/// would go by, and connects to nothing.
+pub(super) fn stay(ssh: &Path) -> &'static [&'static str] {
+    const STAY: &[&str] = &["-o", "ForkAfterAuthentication=no"];
+    static ASKED: Mutex<Vec<(PathBuf, bool)>> = Mutex::new(Vec::new());
+    let mut asked = ASKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let known = asked.iter().find(|(one, _)| one == ssh);
+    let knows = known.map(|(_, knows)| *knows).unwrap_or_else(|| {
+        // (If it does not say, it is asked again the next time.)
+        let said = says(
+            Command::new(ssh)
+                .arg("-G")
+                .args(STAY)
+                .args(["--", "localhost"]),
+        );
+        asked.extend(said.map(|knows| (ssh.to_owned(), knows)));
+        said == Some(true)
+    });
+    if knows { STAY } else { &[] }
+}
+
+/// Whether a short command succeeds: looked at all the time, for whoever
+/// waits for a connection waits for this too. Nothing if it does not end.
+fn says(command: &mut Command) -> Option<bool> {
+    let quiet = command.stdin(Stdio::null()).stdout(Stdio::null());
+    let mut child = quiet.stderr(Stdio::null()).spawn().ok()?;
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(5) {
+        if let Some(status) = child.try_wait().ok()? {
+            return Some(status.success());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    None
+}
+
+/// Have an ssh asked what it knows before anything waits for that (see
+/// [`stay`]): as the app starts, if it has any machines.
+pub fn prepare(ssh: &Path) {
+    let ssh = ssh.to_owned();
+    thread::spawn(move || stay(&ssh));
+}
 
 /// Make a link and keep it until it goes or is not wanted. Returns why it
 /// did not come to be, if it did not.
@@ -787,6 +1038,8 @@ fn keep_link(
                 }
                 return Some(why);
             }
+            // (Let be meanwhile: another is made, or will be.)
+            Ok(Event::Look) if is_let_be(number) => return None,
             Ok(Event::Look) | Err(_) => {}
         }
         if began.elapsed() > MAKING {
@@ -853,8 +1106,8 @@ fn start(
     command.args(["-c", KEEP, "hexcode-link"]);
     command.arg(socket).arg(folder).arg(ssh);
     command.args(super::SSH_ALWAYS).args(["-N", "-M", "-S"]);
-    command.arg(socket);
-    // Not to go on by itself, whatever the user's own settings say.
+    command.arg(socket).args(stay(ssh));
+    // Nor to go on by itself when those on it have gone.
     command.args(["-o", "ControlPersist=no", "--", host]);
     // One at a time. A program started in the instant between a pipe being
     // made and being kept from others has the pipe too: were two links to

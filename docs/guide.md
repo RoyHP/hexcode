@@ -1348,7 +1348,9 @@ Sessions on one Mac share its connection, so when it goes it goes for all
 of them, and they are back together too. A connection that dies without a
 word (your Mac slept, the Wi-Fi changed, a cable was pulled) is noticed
 after ten to fifteen seconds. A session you start in the meantime does not
-wait for that: after three seconds of silence it has a new connection made.
+wait for that: after a second or two of silence it has a new connection
+made. And when the Mac can be reached again, the first session to get
+through brings the others with it.
 
 The app reconnects on its own, trying again every few seconds for as long
 as it takes. The moment it is back the sign goes, the terminal resumes from

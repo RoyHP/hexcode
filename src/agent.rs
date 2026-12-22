@@ -19,6 +19,7 @@
 
 mod lateral;
 mod relay;
+mod single;
 
 use crate::{changes, dirs, history, protocol, window};
 
@@ -29,12 +30,12 @@ use std::{
     io::{self, Read, Write},
     net::Shutdown,
     os::unix::{
-        fs::PermissionsExt,
+        fs::{MetadataExt, PermissionsExt},
         net::{UnixListener, UnixStream},
         process::CommandExt,
     },
     path::{Path, PathBuf},
-    process::{Command, Stdio, exit},
+    process::{Child, Command, Stdio, exit},
     sync::{Arc, Condvar, Mutex, mpsc},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -44,6 +45,7 @@ use crate::modes::Modes;
 use crate::protocol::{Frame, HookNotice, RemoteSpec, Size, Welcome};
 use crate::pty::Groups;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use single::{Held, Is, Waited};
 
 /// Output kept for replay after a reconnect.
 const RING_BYTES: usize = 8 * 1024 * 1024;
@@ -104,22 +106,35 @@ const SETTLED_NAME: &str = "hexcode-agent";
 ///
 /// The copy is a file of its own put in place whole, never the old one
 /// written over: sessions already running under that go on undisturbed.
-fn settled_exe(exe: &Path) -> PathBuf {
+///
+/// With its path goes which file it is, of the one that was seen to be this
+/// build: another build may put its own there at any moment.
+fn settled_exe(exe: &Path) -> (PathBuf, Option<Which>) {
+    let itself = || {
+        (
+            exe.to_owned(),
+            fs::metadata(exe).ok().map(|meta| which(&meta)),
+        )
+    };
     let build = exe
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.starts_with("hexcode-agent-") && !name.starts_with(HELPER_PREFIX));
     if !build {
-        return exe.to_owned();
+        return itself();
     }
     let settled = exe.with_file_name(SETTLED_NAME);
     let same = || {
-        let (ours, theirs) = (fs::metadata(exe).ok()?, fs::metadata(&settled).ok()?);
-        (theirs.is_file() && ours.len() == theirs.len()).then_some(())?;
-        (fs::read(exe).ok()? == fs::read(&settled).ok()?).then_some(())
+        // (All of it asked of one open file, whatever becomes of the name.)
+        let mut theirs = fs::File::open(&settled).ok()?;
+        let meta = theirs.metadata().ok()?;
+        (meta.is_file() && fs::metadata(exe).ok()?.len() == meta.len()).then_some(())?;
+        let mut all = Vec::new();
+        theirs.read_to_end(&mut all).ok()?;
+        (fs::read(exe).ok()? == all).then(|| which(&meta))
     };
-    if same().is_some() {
-        return settled;
+    if let Some(it) = same() {
+        return (settled, Some(it));
     }
     // (Named as an upload is, so that one left behind is cleared out with
     // those.)
@@ -127,14 +142,22 @@ fn settled_exe(exe: &Path) -> PathBuf {
     let _ = fs::remove_file(&tmp);
     let put = fs::copy(exe, &tmp)
         .and_then(|_| fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)))
-        .and_then(|()| fs::rename(&tmp, &settled));
+        .and_then(|()| fs::metadata(&tmp))
+        .and_then(|meta| fs::rename(&tmp, &settled).map(|()| which(&meta)));
     match put {
-        Ok(()) => settled,
+        Ok(it) => (settled, Some(it)),
         Err(_) => {
             let _ = fs::remove_file(&tmp);
-            exe.to_owned()
+            itself()
         }
     }
+}
+
+/// Which file one is, whatever it is called.
+type Which = (u64, u64);
+
+fn which(meta: &fs::Metadata) -> Which {
+    (meta.dev(), meta.ino())
 }
 
 fn state_dir() -> PathBuf {
@@ -669,9 +692,20 @@ fn mark_in_use() {
 
 /// Remove what is left of sessions whose daemon is gone (it was killed, or
 /// the machine restarted): files with a socket nothing answers on.
+///
+/// A daemon that is only now starting is not taken for one that is gone.
+/// One of this build has its lock from the first, and its socket is not
+/// seen before it answers (see `single`); one from before that was so has
+/// a socket for a moment that nobody listens on yet, so a socket has to
+/// have been there for a while.
 fn sweep_dead_sessions(state: &Path) {
     let Ok(entries) = fs::read_dir(state) else {
         return;
+    };
+    let settled = |path: &Path| {
+        fs::symlink_metadata(path)
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > SETTLED))
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
@@ -679,12 +713,13 @@ fn sweep_dead_sessions(state: &Path) {
         // else of a session's `pbcopy` was left when a build that knows
         // nothing of it cleared the session away.
         if let Some(id) = name.to_str().and_then(leftover_of) {
-            let settled = fs::symlink_metadata(entry.path())
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Duration::from_secs(60)));
-            if settled && !state.join(format!("{id}.sock")).exists() {
-                if name.to_str().is_some_and(|n| n.ends_with(".bin")) {
+            if settled(&entry.path()) && !state.join(format!("{id}.sock")).exists() {
+                let name = name.to_str().unwrap_or_default();
+                if name.ends_with(".bin") {
                     remove_copier_dir(&entry.path());
+                } else if [".start", ".lock"].iter().any(|lock| name.ends_with(lock)) {
+                    // (Removed as it is let go of; not if somebody has it.)
+                    drop(Held::take(&entry.path()));
                 } else {
                     let _ = fs::remove_file(entry.path());
                 }
@@ -694,33 +729,53 @@ fn sweep_dead_sessions(state: &Path) {
         let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".sock")) else {
             continue;
         };
-        if id.ends_with(".hook") || !valid_id(id) || UnixStream::connect(entry.path()).is_ok() {
+        let answers = || UnixStream::connect(entry.path()).is_ok();
+        if id.ends_with(".hook") || !valid_id(id) || answers() || !settled(&entry.path()) {
+            continue;
+        }
+        // (Held while its files are removed: a daemon that comes for it
+        // now waits until that is done.)
+        let dead = Held::take(&daemon_lock(id, state));
+        if matches!(dead, Ok(None)) || answers() {
             continue;
         }
         remove_session_files(id, state);
         if cfg!(target_os = "macos") {
-            let _ = Command::new("/bin/launchctl")
-                .args(["bootout", &format!("gui/{}/{}", uid(), launchd_label(id))])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+            boot_out(id);
         }
     }
 }
 
+/// How long something has to have been in the state directory before it is
+/// taken for left over, and not for a session's that is only starting.
+const SETTLED: Duration = Duration::from_secs(60);
+
+/// What a session's daemon holds for as long as it lives, and what whoever
+/// starts one holds until it answers (see `single`).
+fn daemon_lock(id: &str, state: &Path) -> PathBuf {
+    state.join(format!("{id}.lock"))
+}
+
+fn start_lock(id: &str, state: &Path) -> PathBuf {
+    state.join(format!("{id}.start"))
+}
+
 /// The session a file in the state directory belonged to, if the file is
 /// one that can be left behind with no socket beside it to say whose it
-/// was: a session's links, and the script and folder of its `pbcopy`.
+/// was: a session's links, the script and folder of its `pbcopy`, and what
+/// a process was killed over that was starting it (see `single`).
 fn leftover_of(name: &str) -> Option<&str> {
     let link = name
         .strip_prefix(HELPER_PREFIX)
         .or_else(|| name.strip_prefix(COPIER_PREFIX));
-    let of_pbcopy = || {
-        name.strip_suffix(".env")
-            .or_else(|| name.strip_suffix(".bin"))
-            .filter(|id| valid_id(id))
+    let by_its_end = || {
+        [".env", ".bin", ".start", ".lock", ".sock.new"]
+            .iter()
+            .find_map(|end| name.strip_suffix(end))
+            // (The turn taken in `lateral` is no session's.)
+            .filter(|id| valid_id(id) && name != lateral::TURN)
     };
-    link.or_else(of_pbcopy)
+    link.or_else(by_its_end)
 }
 
 /// The link through which a session's hooks run the agent. Its name makes
@@ -772,36 +827,108 @@ fn attach(id: &str, spawn: Option<&str>) -> i32 {
             // missing session is gone for good (the machine restarted, say)
             // and must not be silently replaced by a fresh one.
             let Some(spec) = spawn.and_then(protocol::from_hex) else {
-                return fail("the session is no longer running on this machine", 3);
-            };
-            sweep_dead_sessions(&state);
-            // One that was started from this machine, by a command here,
-            // is still that when the app starts it again: or is not
-            // started, if it was ended here or there is no room for it.
-            let (spec, _turn) = match lateral::again(&state, id, &spec) {
-                Ok(found) => found,
-                Err(why) => return fail(&format!("{}{why}", protocol::REFUSED), 6),
-            };
-            if let Err(e) = start_daemon(id, &state, &spec) {
-                return fail(&format!("could not start the session: {e}"), 4);
-            }
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                match UnixStream::connect(&socket) {
-                    Ok(stream) => break stream,
-                    Err(_) if Instant::now() < deadline => {
-                        thread::sleep(Duration::from_millis(50));
+                // (Unless it is being started this very moment: by an
+                // attach that the app gave up on, say, and it now asks for
+                // the session to be ended.)
+                match when_started(id, &state, &socket) {
+                    Some(stream) => return join(id, &state, stream),
+                    None => {
+                        return fail("the session is no longer running on this machine", 3);
                     }
-                    Err(e) => return fail(&format!("the session did not start: {e}"), 4),
                 }
+            };
+            match start_or_join(id, &state, &socket, &spec) {
+                Ok(stream) => stream,
+                Err((why, code)) => return fail(&why, code),
             }
         }
     };
 
-    refresh_helper(id, &state);
+    join(id, &state, stream)
+}
 
+fn join(id: &str, state: &Path, stream: UnixStream) -> i32 {
+    refresh_helper(id, state);
     // From here on this process is a pipe between SSH and the daemon.
     relay::run(stream)
+}
+
+/// How long a session is waited for that was just started.
+const STARTING: Duration = Duration::from_secs(10);
+/// How long one is that somebody else is starting: as long, and what a
+/// machine that is slow over it may take besides, within what the app
+/// waits for an answer.
+const STARTED_BY_ANOTHER: Duration = Duration::from_secs(15);
+
+/// Look for a session until `until`.
+fn wait_for(socket: &Path, until: Instant) -> io::Result<UnixStream> {
+    loop {
+        match UnixStream::connect(socket) {
+            Err(_) if Instant::now() < until => thread::sleep(Duration::from_millis(50)),
+            found => return found,
+        }
+    }
+}
+
+/// The session, if somebody is starting it: waited for until they have, or
+/// have given up.
+fn when_started(id: &str, state: &Path, socket: &Path) -> Option<UnixStream> {
+    let lock = start_lock(id, state);
+    fs::symlink_metadata(&lock).ok()?;
+    let there = || UnixStream::connect(socket).ok();
+    match Held::wait(&lock, STARTED_BY_ANOTHER, there) {
+        Waited::Instead(stream) => Some(stream),
+        _ => there(),
+    }
+}
+
+/// Start a session that was not there, or join it if somebody else has
+/// started it by now or is about to: there is never more than one of it
+/// (see `single`). What to say if that fails, and with which code to end.
+fn start_or_join(
+    id: &str,
+    state: &Path,
+    socket: &Path,
+    spec: &[u8],
+) -> Result<UnixStream, (String, i32)> {
+    let there = || UnixStream::connect(socket).ok();
+    // Whoever asked for this may have gone while it stood still, and have
+    // asked again since: then it is not for this process to start the
+    // session, nor to take the place of the one that joined it.
+    let still_wanted = || match single::hung_up(&io::stdin()) {
+        true => Err(("nobody waits for this any more".to_owned(), 4)),
+        false => Ok(()),
+    };
+    let private = fs::Permissions::from_mode(0o700);
+    let _ = fs::create_dir_all(state).and_then(|()| fs::set_permissions(state, private));
+    let _starting = match Held::wait(&start_lock(id, state), STARTED_BY_ANOTHER, there) {
+        Waited::Held(held) => Some(held),
+        Waited::Instead(stream) => return still_wanted().map(|()| stream),
+        Waited::Not => return Err(("the session is still being started there".to_owned(), 4)),
+        Waited::Nowhere => None,
+    };
+    still_wanted()?;
+    // Looked for again now that nobody else can be starting it. But an
+    // agent from before there was a lock can; or somebody started it, and
+    // was gone before it answered. Either has just written down what the
+    // session is, and the session is given the time it would have had.
+    let written = fs::metadata(state.join(format!("{id}.spec"))).and_then(|meta| meta.modified());
+    let age = written.map_or(STARTING, |at| at.elapsed().unwrap_or(STARTING));
+    let until = Instant::now() + STARTING.saturating_sub(age);
+    if let Ok(stream) = wait_for(socket, until) {
+        return still_wanted().map(|()| stream);
+    }
+    still_wanted()?;
+    sweep_dead_sessions(state);
+    // One that was started from this machine, by a command here, is still
+    // that when the app starts it again: or is not started, if it was
+    // ended here or there is no room for it.
+    let (spec, _turn) = lateral::again(state, id, spec)
+        .map_err(|why| (format!("{}{why}", protocol::REFUSED), 6))?;
+    start_daemon(id, state, &spec).map_err(|e| (format!("could not start the session: {e}"), 4))?;
+    let stream = wait_for(socket, Instant::now() + STARTING)
+        .map_err(|e| (format!("the session did not start: {e}"), 4))?;
+    still_wanted().map(|()| stream)
 }
 
 /// Launch `serve` so that it outlives this SSH session.
@@ -845,7 +972,46 @@ fn start_daemon_in(
         let _ = fs::remove_file(&link);
         let _ = std::env::current_exe().and_then(|exe| point_helper(&link, &exe));
     }
-    let exe = settled_exe(&std::env::current_exe()?);
+    let ours = std::env::current_exe()?;
+    // Sessions run under a copy that every build shares, and a build that
+    // starts something at this very moment may have put its own there
+    // between that being seen to and the daemon being started. An older
+    // one knows nothing of there being one daemon to a session: so that
+    // what was started is this build is seen to afterwards.
+    for _ in 0..3 {
+        let (exe, this) = settled_exe(&ours);
+        let mut started = launch(id, state, &exe, given.clone())?;
+        if fs::metadata(&exe).ok().map(|meta| which(&meta)) == this {
+            return Ok(());
+        }
+        match &mut started {
+            Some(daemon) => {
+                let _ = daemon.kill();
+                let _ = daemon.wait();
+            }
+            None => boot_out(id),
+        }
+    }
+    launch(id, state, &ours, given).map(|_| ())
+}
+
+/// Have launchd end a session's job, if it has one.
+fn boot_out(id: &str) {
+    let _ = Command::new("/bin/launchctl")
+        .args(["bootout", &format!("gui/{}/{}", uid(), launchd_label(id))])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+/// Start the daemon of a session that has been described, with the program
+/// `exe`: through launchd, or as a process of its own, which is returned.
+fn launch(
+    id: &str,
+    state: &Path,
+    exe: &Path,
+    given: Option<Vec<(OsString, OsString)>>,
+) -> io::Result<Option<Child>> {
     let log = state.join(format!("{id}.log"));
 
     let desktop = format!("gui/{}", uid());
@@ -893,11 +1059,7 @@ fn start_daemon_in(
         )?;
         // A job of this name left over from a failed start would make the
         // new one be refused.
-        let _ = Command::new("/bin/launchctl")
-            .args(["bootout", &format!("{desktop}/{}", launchd_label(id))])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        boot_out(id);
         let started = Command::new("/bin/launchctl")
             .args(["bootstrap", &desktop])
             .arg(&plist)
@@ -906,7 +1068,7 @@ fn start_daemon_in(
             .status()
             .is_ok_and(|s| s.success());
         if started {
-            return Ok(());
+            return Ok(None);
         }
         // Fall through to starting it ourselves.
     }
@@ -934,7 +1096,7 @@ fn start_daemon_in(
             Ok(())
         });
     }
-    command.spawn().map(|_| ())
+    command.spawn().map(Some)
 }
 
 fn launchd_label(id: &str) -> String {
@@ -1113,21 +1275,43 @@ fn build_command(id: &str, state: &Path, spec: &RemoteSpec) -> io::Result<Comman
     Ok(command)
 }
 
+/// How long a daemon waits for its session's lock. Another daemon has it
+/// for good; whoever clears away what a dead one left has it for a moment.
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+
 fn serve(id: &str, state: &Path) -> io::Result<()> {
     let under_launchd = std::env::args().any(|a| a == "--launchd");
-    let result = run_session(id, state);
-    // Whatever happened, leave nothing behind.
-    remove_session_files(id, state);
+    let socket = state.join(format!("{id}.sock"));
+    let there = || UnixStream::connect(&socket).ok();
+    let result = match Held::wait(&daemon_lock(id, state), LOCK_WAIT, there) {
+        // The session is another daemon's.
+        Waited::Instead(_) | Waited::Not => Ok(Whose::Anothers),
+        lock => {
+            let result = run_session(id, state);
+            // Whatever happened, leave nothing behind: but for what is
+            // another's by now.
+            if !matches!(result, Ok(Whose::Anothers)) {
+                remove_session_files(id, state);
+            }
+            drop(lock);
+            result
+        }
+    };
     if under_launchd {
         // Remove our own launchd job so finished sessions do not pile up.
         // This ends the process, which is the intent.
-        let _ = Command::new("/bin/launchctl")
-            .args(["bootout", &format!("gui/{}/{}", uid(), launchd_label(id))])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        boot_out(id);
     }
-    result
+    result.map(|_| ())
+}
+
+/// Whose the files kept under a session's id are when a daemon is done.
+#[derive(Debug, PartialEq, Eq)]
+enum Whose {
+    /// This daemon's: it had the session, which is over.
+    Ours,
+    /// Those of another daemon, which has the session.
+    Anothers,
 }
 
 /// A session's description as its daemon runs it, with how it came to be
@@ -1145,15 +1329,25 @@ fn as_run(described: &[u8]) -> Option<(RemoteSpec, Option<protocol::Asked>)> {
     Some((spec, asked))
 }
 
-fn run_session(id: &str, state: &Path) -> io::Result<()> {
+/// How long after its start a session may find that an agent from before
+/// there were locks was starting it too, and has it now. Later than that
+/// nothing starts one that is there.
+const CONTESTED: Duration = Duration::from_secs(60);
+/// How often a daemon sees to it that it can be found, after that.
+const PLACE_LOOK: Duration = Duration::from_secs(5);
+
+fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
     let path = |suffix: &str| state.join(format!("{id}.{suffix}"));
-    let (spec, asked) = as_run(&fs::read(path("spec"))?).ok_or_else(|| {
+    let described = fs::read(path("spec"))?;
+    let (spec, asked) = as_run(&described).ok_or_else(|| {
         io::Error::new(io::ErrorKind::InvalidData, "malformed session description")
     })?;
 
-    let _ = fs::remove_file(path("sock"));
+    let Some((listener, mut place)) = single::publish(&path("sock"))? else {
+        return Ok(Whose::Anothers);
+    };
+    let began = Instant::now();
     let _ = fs::remove_file(path("hook.sock"));
-    let listener = UnixListener::bind(path("sock"))?;
     let hook_listener = UnixListener::bind(path("hook.sock"))?;
 
     // Started from an SSH session because nobody is logged in at the
@@ -1272,7 +1466,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
     });
 
     // Hook events from Claude Code.
-    {
+    let hear_events = |hook_listener: UnixListener| {
         let hub = hub.clone();
         thread::spawn(move || {
             for stream in hook_listener.incoming() {
@@ -1300,11 +1494,12 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
                 hub.changed.notify_all();
             }
         });
-    }
+    };
+    hear_events(hook_listener);
 
     // Connections from the app.
-    {
-        let hub = hub.clone();
+    let hear_apps = |listener: UnixListener| {
+        let (hub, input, master) = (hub.clone(), input.clone(), master.clone());
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(stream) = stream else { continue };
@@ -1314,11 +1509,54 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
                 thread::spawn(move || client(stream, &hub, &input, &master));
             }
         });
-    }
+    };
+    hear_apps(listener);
 
     // Wait for the session to be over.
     let mut marked = Instant::now();
+    let mut looked = Instant::now();
     loop {
+        let contested = began.elapsed() < CONTESTED;
+        let is = if contested || looked.elapsed() > PLACE_LOOK {
+            looked = Instant::now();
+            place.is()
+        } else {
+            Is::Ours
+        };
+        match is {
+            // (Another that came later than that has it for a reason of its
+            // own. This one's work is not to be ended for that.)
+            Is::Anothers if !contested => {}
+            Is::Ours => {}
+            Is::Anothers => {
+                // Another daemon has the session, and is where it is
+                // looked for: whoever is connected here is hung up on, and
+                // finds it there. This one's program goes, unseen by
+                // anybody.
+                if let Ok(mut s) = hub.shared.lock() {
+                    s.killed = true;
+                }
+                hub.changed.notify_all();
+                end_program(&hub, note, END_GRACE, END_WAIT);
+                return Ok(Whose::Anothers);
+            }
+            Is::Gone => {
+                // One that could not have it has gone, and cleared away
+                // all there was under the session's id, as those from
+                // before do; or somebody else did. It is put back as it
+                // was: the program looks for some of it, and nobody could
+                // reach the session, or start another in its place while
+                // this has its lock.
+                let _ = fs::write(path("spec"), &described);
+                let _ = build_command(id, state, &spec);
+                let _ = fs::remove_file(path("hook.sock"));
+                let _ = UnixListener::bind(path("hook.sock")).map(hear_events);
+                if let Ok(Some((listener, there))) = single::publish(&path("sock")) {
+                    hear_apps(listener);
+                    place = there;
+                }
+            }
+        }
         {
             // A quarter of a second at a time, and no time at all once
             // the app has asked for the session to be ended.
@@ -1373,13 +1611,13 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
             }
             s = match hub.changed.wait_timeout(s, left) {
                 Ok((guard, _)) => guard,
-                Err(_) => return Ok(()),
+                Err(_) => return Ok(Whose::Ours),
             };
         }
         s.killed = true;
     }
     hub.changed.notify_all();
-    Ok(())
+    Ok(Whose::Ours)
 }
 
 /// How long a program is given to go when its session is ended, before it
@@ -2123,7 +2361,7 @@ mod tests {
         };
         // The first build to start a session puts itself there.
         let first = build("hexcode-agent-1111111111111111", b"one build");
-        assert_eq!(settled_exe(&first), settled);
+        assert_eq!(settled_exe(&first).0, settled);
         assert_eq!(fs::read(&settled).unwrap(), b"one build");
         assert_eq!(
             fs::metadata(&settled).unwrap().permissions().mode() & 0o777,
@@ -2131,13 +2369,13 @@ mod tests {
         );
         // The same build again leaves the copy as it is.
         let before = fs::metadata(&settled).unwrap().ino();
-        assert_eq!(settled_exe(&first), settled);
+        assert_eq!(settled_exe(&first).0, settled);
         assert_eq!(fs::metadata(&settled).unwrap().ino(), before);
         // Another build takes its place, as a file of its own: what runs
         // under the old copy still has it.
         let mut held = fs::File::open(&settled).unwrap();
         let second = build("hexcode-agent-2222222222222222", b"another");
-        assert_eq!(settled_exe(&second), settled);
+        assert_eq!(settled_exe(&second).0, settled);
         assert_eq!(fs::read(&settled).unwrap(), b"another");
         assert_ne!(fs::metadata(&settled).unwrap().ino(), before);
         let mut old = Vec::new();
@@ -2155,7 +2393,7 @@ mod tests {
         for name in ["hexcode", "hexcode-agent", "hexcode-agent-helper-abc"] {
             let other = dir.join(name);
             fs::write(&other, b"other").unwrap();
-            assert_eq!(settled_exe(&other), other);
+            assert_eq!(settled_exe(&other).0, other);
         }
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2899,18 +3137,81 @@ mod tests {
         let _ = fs::remove_dir_all(&state);
     }
 
+    /// Have a file last changed long ago.
+    fn aged(path: &Path) {
+        let old = [libc::timeval {
+            tv_sec: 1_000_000_000,
+            tv_usec: 0,
+        }; 2];
+        let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        // SAFETY: a valid NUL-terminated path and two times.
+        assert_eq!(unsafe { libc::lutimes(path.as_ptr(), old.as_ptr()) }, 0);
+    }
+
+    #[test]
+    fn a_session_that_is_only_starting_is_not_cleared_away_for_a_dead_one() {
+        let state = PathBuf::from("/tmp").join(format!("hexcode-dead-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        fs::create_dir_all(&state).unwrap();
+        let socket = |id: &str| state.join(format!("{id}.sock"));
+        // A socket nobody listens on: bound and closed again.
+        let deaf = |id: &str| {
+            drop(UnixListener::bind(socket(id)).unwrap());
+            fs::write(state.join(format!("{id}.spec")), b"").unwrap();
+        };
+        // One whose daemon died long ago; one that an agent from before
+        // has just bound, and not listened on yet; one whose daemon has
+        // its lock, and cannot answer just now; and one that answers.
+        for id in ["dead", "new", "busy"] {
+            deaf(id);
+        }
+        for id in ["dead", "busy"] {
+            aged(&socket(id));
+        }
+        let busy = Held::take(&daemon_lock("busy", &state)).unwrap().unwrap();
+        let _answers = UnixListener::bind(socket("up")).unwrap();
+        aged(&socket("up"));
+        sweep_dead_sessions(&state);
+        let there = |name: &str| fs::symlink_metadata(state.join(name)).is_ok();
+        assert!(!there("dead.sock") && !there("dead.spec"));
+        assert!(!there("dead.lock"), "nothing is left of looking either");
+        for id in ["new", "busy"] {
+            assert!(there(&format!("{id}.sock")) && there(&format!("{id}.spec")));
+        }
+        assert!(there("up.sock"));
+        // It dies, and its lock with it.
+        drop(busy);
+        sweep_dead_sessions(&state);
+        assert!(!there("busy.sock") && !there("busy.spec") && !there("busy.lock"));
+        // What whoever was starting a session left when they were killed
+        // goes too, and what somebody has does not.
+        for id in ["killed", "had"] {
+            fs::write(start_lock(id, &state), b"").unwrap();
+            aged(&start_lock(id, &state));
+        }
+        let had = Held::take(&start_lock("had", &state)).unwrap().unwrap();
+        sweep_dead_sessions(&state);
+        assert!(!there("killed.start") && there("had.start"));
+        drop(had);
+        let _ = fs::remove_dir_all(&state);
+    }
+
     #[test]
     fn what_a_session_that_is_gone_left_of_its_pbcopy_is_cleared_away() {
         assert_eq!(leftover_of("hexcode-agent-helper-ab12"), Some("ab12"));
         assert_eq!(leftover_of("hexcode-agent-pbcopy-ab12"), Some("ab12"));
         assert_eq!(leftover_of("ab12.env"), Some("ab12"));
         assert_eq!(leftover_of("ab12.bin"), Some("ab12"));
+        assert_eq!(leftover_of("ab12.start"), Some("ab12"));
+        assert_eq!(leftover_of("ab12.lock"), Some("ab12"));
+        assert_eq!(leftover_of("ab12.sock.new"), Some("ab12"));
         for other in [
             "ab12.sock",
             "ab12.hook.sock",
             "ab12.spec",
             "ab12.settings.json",
             "ab12.log",
+            "start.lock",
             "notes.env.txt",
             "not an id.env",
             ".env",
@@ -2934,20 +3235,10 @@ mod tests {
             offer_pbcopy(id, &state, &socket(id), None).unwrap();
         }
         let _listener = UnixListener::bind(state.join("running.sock")).unwrap();
-        let old = [libc::timeval {
-            tv_sec: 1_000_000_000,
-            tv_usec: 0,
-        }; 2];
         for id in ["running", "gone"] {
-            for path in [
-                copier_link(id, &state),
-                copier_dir(id, &state),
-                state.join(format!("{id}.env")),
-            ] {
-                let path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-                // SAFETY: a valid NUL-terminated path and two times.
-                assert_eq!(unsafe { libc::lutimes(path.as_ptr(), old.as_ptr()) }, 0);
-            }
+            aged(&copier_link(id, &state));
+            aged(&copier_dir(id, &state));
+            aged(&state.join(format!("{id}.env")));
         }
         sweep_dead_sessions(&state);
         let mut left: Vec<String> = fs::read_dir(&state)
