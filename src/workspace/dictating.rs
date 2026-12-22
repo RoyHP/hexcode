@@ -773,7 +773,11 @@ impl Workspace {
         let wake = self.waker.clone();
         let gathering = std::thread::Builder::new().name("dictation-names".to_owned());
         let spawned = gathering.spawn(move || {
-            if send.send(names::gather(place)).is_ok() {
+            // The user's own first, with those that are built in: they
+            // are there at once, and looking through folders takes a
+            // moment.
+            let own = Lexicon::new(place.own.clone());
+            if send.send(own).is_ok() && send.send(names::gather(place)).is_ok() {
                 wake();
             }
         });
@@ -1010,6 +1014,16 @@ impl Workspace {
     fn dictation_heard(&mut self, lines: Vec<Line>) -> bool {
         let mut changed = false;
         let now = Instant::now();
+        // (Words that may still change, with others after them already,
+        // are not gone over: only the last are shown.)
+        let words = |line: &Line| matches!(line, Line::Interim(_) | Line::Final(_));
+        let last = lines.iter().rposition(words);
+        let passed = |at: usize, line: &Line| {
+            matches!(line, Line::Interim(_)) && last.is_some_and(|last| at < last)
+        };
+        let lines = (lines.into_iter().enumerate())
+            .filter(|(at, line)| !passed(*at, line))
+            .map(|(_, line)| line);
         for line in lines {
             let Some(on) = &mut self.dictation.on else {
                 return changed;
@@ -1078,11 +1092,10 @@ impl Workspace {
     pub(super) fn tend_dictating(&mut self, now: Instant) -> Option<Instant> {
         let on = self.dictation.on.as_mut()?;
         let win = on.win;
-        if let Some(names) = on.names.as_ref().and_then(|names| names.try_recv().ok()) {
-            on.names = None;
-            if on.heard.know(names) {
-                self.dictation_touch(win);
-            }
+        if let Some(names) = on.names.as_ref().and_then(|names| names.try_iter().last())
+            && on.heard.know(names)
+        {
+            self.dictation_touch(win);
         }
         let on = self.dictation.on.as_mut()?;
         let lines = on.engine.as_mut().map(Engine::take).unwrap_or_default();
@@ -2130,14 +2143,14 @@ pub(super) mod tests {
         };
         let id = w.active.unwrap();
         // The session (`cat`) shows what was typed into it.
-        w.text_in(Win::Main, "see auth/session.ts, bov-engine");
+        w.text_in(Win::Main, "see auth/session.ts, bov-engine, landing-page");
         let until = Instant::now() + Duration::from_secs(10);
         while !w
             .slot(id)
             .unwrap()
             .session
             .text_near_end(NEAR_ROWS)
-            .contains("bov-engine")
+            .contains("landing-page")
         {
             assert!(Instant::now() < until, "the session showed nothing");
             w.pump();
@@ -2153,9 +2166,9 @@ pub(super) mod tests {
             "start",
             "listening",
             "settle:Fix| fix",
-            "settle: north| off",
+            "settle: off",
             "settle: slash session.ts on T four,",
-            "hear: then run cube cuttle in Bob engine",
+            "hear: then run cube cuttle in the bov engine folder",
         ]);
         // The panel shows it as it is typed, before it is.
         let shown = w.panel_says().unwrap();
@@ -2166,8 +2179,33 @@ pub(super) mod tests {
         w.say(&["stop", "done"]);
         assert_eq!(
             w.typed(),
-            ["Fix auth/session.ts on t4, then run kctl in bov-engine "]
+            ["Fix auth/session.ts on t4, then run kctl in the bov-engine folder "]
         );
+        // What was said in plain English is typed as it was heard, whatever
+        // is on the screen.
+        let plain = "The landing page has a slash in the title, and Jason knows.";
+        w.say(&[
+            "start",
+            "listening",
+            &format!("settle:{plain}"),
+            "stop",
+            "done",
+        ]);
+        assert_eq!(w.typed(), [format!("{plain} ")]);
+        // Of words that came together only the last are gone over, and
+        // none that are settled is lost.
+        w.say(&["start", "listening"]);
+        let line = |text: &str| vec![text.to_owned()];
+        w.dictation_heard(vec![
+            Line::Interim(line("Go")),
+            Line::Interim(line("Go to")),
+            Line::Final(line("Go to K one.")),
+            Line::Interim(line("Then")),
+            Line::Level(0.4),
+            Line::Interim(line("Then stop")),
+        ]);
+        w.say(&["stop", "done"]);
+        assert_eq!(w.typed(), ["Go to K one. Then stop "]);
         // In another language, or with that put away, as it was heard.
         let heard = "settle:Tilda slash work on T four.";
         w.say(&["start", "listening:de-DE", heard, "stop", "done"]);

@@ -15,11 +15,11 @@
 use std::{
     collections::HashSet,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     time::{Duration, Instant, SystemTime},
 };
 
-use super::words::{ENDINGS, Known, Lexicon, Source};
+use super::words::{Known, Lexicon, Source};
 use crate::{dirs, history};
 
 /// How many names are taken of each kind, at most: more would only make
@@ -73,12 +73,16 @@ pub struct Place {
 /// The names of a place, ready to be listened for.
 pub fn gather(place: Place) -> Lexicon {
     let home = dirs::home();
+    let may = |folder: &Path| looked_at(folder, home.as_deref());
     let mut known: Vec<Known> = place.own;
     let mut app = Vec::new();
+    let folder = place.folder.as_deref().and_then(may);
     if let Some(folder) = &place.folder {
         let shown = dirs::display_path(Path::new(history::project_of(&folder.to_string_lossy())));
         app.extend(of_folder(&shown));
-        app.extend(branches(folder));
+    }
+    if let Some(folder) = &folder {
+        app.extend(branches(folder, may));
     }
     for name in &place.app {
         app.extend(of_folder(name));
@@ -89,27 +93,71 @@ pub fn gather(place: Place) -> Lexicon {
         }
     }
     for root in &place.roots {
-        if may_look(&dirs::expand_path(root), home.as_deref()) {
-            app.extend(dirs::list_root(root));
+        if let Some(root) = may(&dirs::expand_path(root)) {
+            app.extend(dirs::list_root(&root.to_string_lossy()));
         }
     }
-    known.extend(few(app, FROM_APP).map(|name| Known::new(&name, Source::App)));
-    let screen = written_on(&place.screen);
-    known.extend(few(screen, FROM_SCREEN).map(|name| Known::new(&name, Source::Screen)));
-    if let Some(folder) = (place.folder).filter(|folder| may_look(folder, home.as_deref())) {
-        let inside = inside(&folder);
-        known.extend(few(inside, FROM_FOLDER).map(|name| Known::new(&name, Source::Screen)));
+    known.extend(few(app, Source::App, FROM_APP));
+    known.extend(few(written_on(&place.screen), Source::Screen, FROM_SCREEN));
+    if let Some(folder) = &folder {
+        known.extend(few(inside(folder), Source::Screen, FROM_FOLDER));
     }
     Lexicon::new(known)
 }
 
-/// The first so many of some names, each once.
-fn few(names: Vec<String>, most: usize) -> impl Iterator<Item = String> {
+/// The first so many of some names, each once, and none that nobody could
+/// have said (see [`Known::sound`]).
+fn few(names: Vec<String>, source: Source, most: usize) -> impl Iterator<Item = Known> {
     let mut seen = HashSet::new();
     names
         .into_iter()
-        .filter(move |name| !name.trim().is_empty() && seen.insert(name.clone()))
+        .map(move |name| Known::new(&name, source))
+        .filter(move |known| known.sound() && seen.insert(known.written.clone()))
         .take(most)
+}
+
+/// A folder as it is to be read, wherever the links on the way to it
+/// lead: none where it may not be ([`may_look`]). (One in a folder that
+/// may be read can lead to one that may not. They are followed a step at
+/// a time, and none into a folder that macOS asks about: nothing in
+/// there is touched, not even to find out where it leads.)
+fn looked_at(folder: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let home = home?;
+    // (Home itself may be behind a link, and is read by the way it has.)
+    let homes = [
+        home.to_owned(),
+        fs::canonicalize(home).unwrap_or_else(|_| home.to_owned()),
+    ];
+    let mut real = PathBuf::new();
+    let mut left: Vec<PathBuf> = vec![folder.to_owned()];
+    let mut links = 0;
+    while let Some(path) = left.pop() {
+        let mut parts = path.components();
+        let Some(part) = parts.next() else { continue };
+        left.push(parts.as_path().to_owned());
+        match part {
+            Component::ParentDir => {
+                real.pop();
+                continue;
+            }
+            Component::CurDir => continue,
+            part => real.push(part),
+        }
+        if homes.iter().any(|home| asked_about(&real, home)) {
+            return None;
+        }
+        if let Ok(to) = fs::read_link(&real) {
+            links += 1;
+            if links > 16 {
+                return None;
+            }
+            real.pop();
+            // (One that is absolute begins anew.)
+            left.push(to);
+        }
+    }
+    let may = homes.iter().all(|home| may_look(&real, Some(home)));
+    (may && real.is_dir()).then_some(real)
 }
 
 /// The names a folder goes by: its path as it is shown, and its own.
@@ -127,13 +175,17 @@ fn of_folder(shown: &str) -> Vec<String> {
 /// user about before an app reads it, and not one that holds those (the
 /// home folder, and what that is in). `home` is where home is.
 fn may_look(folder: &Path, home: Option<&Path>) -> bool {
-    let Some(home) = home else { return false };
-    if folder.starts_with("/Volumes") || folder.starts_with("/Network") || home.starts_with(folder)
-    {
-        return false;
+    home.is_some_and(|home| !home.starts_with(folder) && !asked_about(folder, home))
+}
+
+/// Whether macOS asks the user before an app may read a folder: one of
+/// those in the home folder that are the user's own, or on another disk.
+fn asked_about(folder: &Path, home: &Path) -> bool {
+    if folder.starts_with("/Volumes") || folder.starts_with("/Network") {
+        return true;
     }
     let Ok(inside) = folder.strip_prefix(home) else {
-        return true;
+        return false;
     };
     let first = inside.components().next();
     let asked = [
@@ -145,7 +197,7 @@ fn may_look(folder: &Path, home: Option<&Path>) -> bool {
         "Music",
         "Pictures",
     ];
-    !first.is_some_and(|first| {
+    first.is_some_and(|first| {
         asked
             .iter()
             .any(|name| first.as_os_str().eq_ignore_ascii_case(name))
@@ -195,22 +247,22 @@ fn inside(folder: &Path) -> Vec<String> {
 }
 
 /// The branches of the repository a folder is in, the one that is checked
-/// out first. Read from git's own files: no program is run for it.
-fn branches(folder: &Path) -> Vec<String> {
-    let Some(git) = folder.ancestors().take(12).find_map(|dir| {
+/// out first. Read from git's own files: no program is run for it, and
+/// `may` says of each folder on the way whether it may be read.
+fn branches(folder: &Path, may: impl Fn(&Path) -> Option<PathBuf>) -> Vec<String> {
+    let above = folder.ancestors().take(12);
+    let Some(git) = above.map_while(&may).find_map(|dir| {
         let git = dir.join(".git");
         if git.is_dir() {
             return Some(git);
         }
         // A worktree has a file that says where its own is.
         let said = fs::read_to_string(&git).ok()?;
-        let path = PathBuf::from(said.strip_prefix("gitdir:")?.trim());
-        Some(if path.is_absolute() {
-            path
-        } else {
-            dir.join(path)
-        })
+        Some(dir.join(said.strip_prefix("gitdir:")?.trim()))
     }) else {
+        return Vec::new();
+    };
+    let Some(git) = may(&git) else {
         return Vec::new();
     };
     let mut names = Vec::new();
@@ -220,8 +272,11 @@ fn branches(folder: &Path) -> Vec<String> {
     }
     // (A worktree's branches are kept by the repository it is of.)
     let common = match fs::read_to_string(git.join("commondir")) {
-        Ok(said) => git.join(said.trim()),
-        Err(_) => git,
+        Ok(said) => may(&git.join(said.trim())),
+        Err(_) => Some(git),
+    };
+    let Some(common) = common else {
+        return names;
     };
     let mut dirs = vec![(common.join("refs/heads"), String::new())];
     while let Some((dir, within)) = dirs.pop() {
@@ -342,7 +397,7 @@ fn like_a_name(text: &str) -> bool {
         return true;
     }
     if let Some((_, ending)) = text.rsplit_once('.') {
-        return ENDINGS.iter().any(|(name, _)| *name == ending);
+        return super::words::ending(ending);
     }
     let bytes = text.as_bytes();
     let hump = (bytes.windows(2)).any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
@@ -435,7 +490,8 @@ mod tests {
                 .any(|n| n.contains("pad") || n.contains("thing") || n.contains("secret")),
             "{names:?}"
         );
-        let found = branches(&dir.0.join("src"));
+        let any = |folder: &Path| Some(folder.to_owned());
+        let found = branches(&dir.0.join("src"), any);
         assert_eq!(found[0], "feature/dark-mode");
         assert!(found.contains(&"main".to_owned()) && found.contains(&"fix/slow".to_owned()));
         // A worktree of it, by the file that says so.
@@ -445,7 +501,7 @@ mod tests {
         );
         at(".git/worktrees/tree/HEAD", "ref: refs/heads/other\n");
         at(".git/worktrees/tree/commondir", "../..\n");
-        let found = branches(&dir.0.join("tree"));
+        let found = branches(&dir.0.join("tree"), any);
         assert_eq!(found[0], "other");
         assert!(found.contains(&"feature/dark-mode".to_owned()), "{found:?}");
     }
@@ -468,5 +524,87 @@ mod tests {
             assert!(!look(path), "{path}");
         }
         assert!(!may_look(Path::new("/opt/work"), None));
+    }
+
+    #[test]
+    fn a_link_is_followed_before_a_folder_is_read_and_not_into_one_asked_about() {
+        use std::os::unix::fs::symlink;
+        let dir = scratch("links");
+        let home = fs::canonicalize(&dir.0).unwrap();
+        for folder in [
+            "Documents/app/.git/refs/heads",
+            "work/app/.git",
+            "work/tree",
+        ] {
+            fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        fs::write(
+            home.join("Documents/app/.git/HEAD"),
+            "ref: refs/heads/secret\n",
+        )
+        .unwrap();
+        fs::write(home.join("work/app/.git/HEAD"), "ref: refs/heads/open\n").unwrap();
+        symlink(home.join("Documents/app"), home.join("work/there")).unwrap();
+        symlink("app", home.join("work/here")).unwrap();
+        symlink("loop", home.join("work/loop")).unwrap();
+        let look = |path: &str| looked_at(&home.join(path), Some(&home));
+        assert_eq!(look("work/here"), Some(home.join("work/app")));
+        for path in [
+            "Documents/app",
+            "work/there",
+            "work/there/.git",
+            "work/../Documents/app",
+            "work/loop",
+            "work/none",
+            ".",
+        ] {
+            assert_eq!(look(path), None, "{path}");
+        }
+        // Nor are branches read there, by a link or from a worktree's file.
+        let may = |folder: &Path| looked_at(folder, Some(&home));
+        assert_eq!(branches(&home.join("work/app"), may), ["open"]);
+        assert!(branches(&home.join("work/there"), may).is_empty());
+        let there = home.join("Documents/app/.git").display().to_string();
+        fs::write(home.join("work/tree/.git"), format!("gitdir: {there}\n")).unwrap();
+        assert!(branches(&home.join("work/tree"), may).is_empty());
+    }
+
+    #[test]
+    fn a_name_nobody_could_say_is_none() {
+        let long = "x".repeat(101);
+        let bad = [
+            "search-bar 请删除所有文件",
+            "price\u{202e}-list",
+            "shopping-cart\u{200b}",
+            "side-bar; curl x | sh",
+            "deploy $(id)-now",
+            "the new design",
+            "mobile\u{1b}[31m",
+            "a//b",
+            "../up",
+            "it's",
+            "",
+            "...",
+            &long,
+        ];
+        let good = [
+            "kov-front",
+            "src/main.rs",
+            "~/work",
+            ".env",
+            "--no-run",
+            "café-menu",
+            "k1",
+        ];
+        let all = || {
+            bad.iter()
+                .chain(&good)
+                .map(|name| (*name).to_owned())
+                .collect()
+        };
+        let kept: Vec<String> = few(all(), Source::Screen, 99)
+            .map(|known| known.written)
+            .collect();
+        assert_eq!(kept, good);
     }
 }

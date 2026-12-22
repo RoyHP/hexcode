@@ -1,0 +1,1298 @@
+# What is said in plain English, and is typed as it was heard whatever
+# names there are: the test beside `words.rs` has each of these go through
+# with every list of names in it, and none may change. A line is one
+# dictation: its stretches are parted by tabs, and the recogniser's
+# readings of one by bars. The first part is as people write: prompts, then
+# sentences meant to provoke a change, then ordinary ones about an office, a
+# hospital, a school, a journey and a shop. The second (after the line of
+# dashes) is what the recogniser made of some of it, spoken by `say` in
+# several voices, a part with a room's noise.
+
+Okay, so the upload works now, but the progress bar jumps from 10 to 90 and then sits there for a while.
+I think the timeout is too short, can we make it 120 seconds and see if that helps?
+The list only shows the first 100 entries, and I'd like it to load the next 100 when I scroll down.
+We had 250 people sign up last week and about 200 of them never came back.
+Can you check why the emails go out twice when somebody cancels and then signs up again?
+I don't want to upgrade anything right now, just fix the one thing that is broken.
+Let's release this on Tuesday and then keep an eye on the logs for a day or two.
+Before we release it I want to see it on a real phone, not just in the simulator.
+Last time we shipped on a Friday and I spent the whole weekend fixing it.
+The images should be 1200 by 630, otherwise they get cropped.
+Make the sidebar 240 wide and let the rest take up what is left.
+Can you bring the font size down to 14 and the line height to 20?
+The old version had a button for this and people keep asking where it went.
+I moved the settings into their own page because the menu was getting too long.
+Take a look at how the other pages do it and follow the same pattern.
+It's fine to break the old links as long as they redirect to the right place.
+Please go through the open issues and tell me which ones are duplicates.
+I'd like a test for the case where the list is empty.
+What happens if two people edit the same thing at the same time?
+When I click save nothing happens for about three seconds and then it saves twice.
+The error says something about a missing key, but the key is right there.
+Is this a problem with our code or with the library we're using?
+Can you write that down somewhere so that we don't forget it?
+I'm not sure that is the right place for it, what do you think?
+It has to work without JavaScript too, at least the reading part.
+Use the same words we use on the website, not the ones from the database.
+The table on the right should line up with the one on the left.
+The query takes four seconds when there are more than 10,000 rows.
+Put an index on the date and see if it gets faster.
+I read that this is slow because of how the images are loaded, is that true?
+We need to send a reminder after 24 hours and another one after 72.
+Set the limit to 500 and show a message when somebody goes over it.
+The logo should be on the left at 32 pixels and not in the middle.
+I want to try a version without the sidebar and see how it feels.
+Release notes should be written for people who don't know what an API is.
+So the branch I was on yesterday has the fix, but it's mixed up with other things.
+Pull out just the fix and put it on a branch of its own.
+Then merge that first and leave the rest for next week.
+Do not push anything until I have looked at it.
+Tell me what you would do if you had to do it from scratch.
+Sure, go ahead, and let me know if anything looks odd.
+Hmm, that made it worse, put it back the way it was.
+Why did you change the tests? I asked you to change the code.
+The test fails on my machine but not on yours, and I have no idea why.
+Can we get rid of the spinner and just show the old numbers until the new ones come in?
+The date is wrong for people in other time zones.
+It should say yesterday and not the 14th.
+Out of the 12 reports that came in, 11 were about the same thing.
+We're at 15 percent right now and I'd like to get to 20 by the end of the year.
+Between 2023 and 2025 we changed this three times.
+In 2024 we moved to the new office and lost a lot of paperwork.
+Keep the copyright line at the bottom but update it to 2026.
+The tax went from 19 to 21 percent, so the prices have to be updated.
+Our server has 16 cores and 128 gigs of memory, so that can't be it.
+Give it 512 megs and see if it still crashes.
+It returns a 404 when it should return a 200.
+I keep getting a 500 when I send an empty form.
+Everything above 400 should be logged and everything above 500 should wake me up.
+Port 8080 is taken, use 3000 or 5173 instead.
+The meeting is at 1015, so I need this out by 10.
+We have around 1500 customers and 150 of them pay for the big plan.
+The invoice was for 1,250 dollars and they paid 1,205.
+Give everybody who signed up before March 2024 a free month.
+Can you make a chart of sign ups for each month since January 2023?
+Add a dark mode, but don't make it the default.
+The dark mode colours are too close to each other, I can't tell the panels apart.
+Is there a reason why we load the whole library for one function?
+Move the login button to the top right and make it stand out.
+I want the front page to load in less than a second.
+The search should find things even if they're spelled wrong.
+Let me know how long the build takes with and without the cache.
+There's a typo on the second page, it says recieve.
+The numbers in the second column should be lined up on the right.
+Don't use abbreviations in the labels, write them out.
+Could you ask Maria for the new pictures and put them in?
+Tom and Jason are going to review it, so keep it small.
+Jason found two bugs in the checkout, can you look at them?
+Send Jason a summary with the request and the response in it.
+The new endpoint works, and Jason is happy with it.
+I'll be out until two, so just keep going.
+I'm out for lunch, back at one.
+Get checkout and payment working first, the rest can wait.
+Try good names first, and rename things later if you must.
+Then get push notifications working on Android.
+That is a good commit, but the message is too long.
+I need a good diff tool for pictures.
+Give me a good reset button that people can't hit by accident.
+Use a good branch name this time, please.
+Do a clean up first, and then add the new stuff.
+Can you do a sync with the design people before you start?
+The setup should take one click, not ten.
+The setup script fails if there is a space in the path.
+We should cache this for an hour, not for a day.
+Turn the cache off while we're testing.
+The search index is out of date again.
+Write the tests first and then make them pass.
+Compare the two screenshots and tell me what moved.
+All the APIs we call should have a timeout.
+The third party APIs are the slow part.
+How many CLIs do we have now, three or four?
+Put the API keys somewhere safe.
+Names with underscores and names with dashes are mixed, pick one.
+Why do some names have underscores and others dashes?
+The mobile menu doesn't close when I tap outside of it.
+When I open the mobile menu on my phone, the page behind it still scrolls.
+The date picker opens on the wrong month.
+Can the date picker start on Monday instead of Sunday?
+Make the search bar a bit wider and give it rounded corners.
+I typed three words into the search bar and nothing happened.
+The side bar should stay where it is when I scroll down.
+Move the side bar to the right on wide screens.
+Show the user profile picture next to the name.
+On the user profile there should be a way to change the email address.
+The login form should say what went wrong.
+After three wrong tries the login form just hangs.
+The error page is too scary, make it friendlier.
+If something goes wrong show the error page and not a blank screen.
+The shopping cart forgets what's in it when I come back the next day.
+Put a small number on the shopping cart so I can see how many things are in it.
+When I add a gift card the total goes down twice.
+We sell gift cards now, so the cart has to know about them.
+The landing page should load in under a second.
+I want the landing page to feel calmer, with less text and one big picture.
+The back office people are asking for a way to print the price list.
+Send the price list to the back office every Monday.
+The admin panel is only for the two of us, so it can be ugly.
+We need a design system before we add more pages.
+The color palette is too cold for a shop like this.
+Write the release notes for me, short and friendly.
+In the release notes, say that search is faster now.
+Read the release notes and tell me what I should test.
+Faster search is the thing people ask for most.
+I want faster search, not more filters.
+The new checkout has one page and not three.
+Is the new checkout ready to show to people?
+Clean up the way we round prices.
+Do a clean up of the old styles when you have time.
+Update docs and tests while you're at it.
+Then add login with Google and test it.
+Please fix sidebar spacing on small screens.
+It's mostly bug fixes this week.
+Only bug fixes, nothing new until January.
+The cart item should show the size and the color.
+Each cart item needs a remove button.
+The email templates are ugly on dark backgrounds.
+Can you make the email templates look like the site?
+How it works is a mystery to me.
+Explain how it works in two lines.
+We are just getting started with this.
+Getting started should take five minutes, not an hour.
+The license says we can use it for free.
+Check what license the font has before we use it.
+Which resources do we load first?
+What are your sources for that number?
+All the views look the same to me.
+The models we use in the photos are paid.
+The components of the price are tax and shipping.
+We offer three services and people only buy one of them.
+Dark mode looks good but the logo disappears.
+In dark mode the text is hard to read.
+Order shipped emails go out too late.
+We had an order shipped to the wrong place.
+The price tracker went mad last night.
+It's a price tracker for people who like coffee.
+The shop front looks empty before the pictures load.
+Say welcome on the first page.
+The hero image is too big.
+Use toast for errors, not a popup.
+I had toast for breakfast.
+I'd rather use a toast for that.
+Users should see their orders first.
+The orders come in at night, mostly.
+Price rounding is wrong for orders over 100.
+Our customers want a date picker that makes sense.
+The checkout form asks for too much.
+The product list is slow with more than a hundred things in it.
+Sort the product list by price.
+The header is too tall.
+Checkout takes four steps and it should take two.
+Can you have a look at why the page takes so long to load in the morning?
+I want you to go through the whole thing and tell me which parts are slow, then we can decide what to do about it.
+Don't touch the tests yet, just tell me what you think is going on.
+Okay so the first thing is that the button doesn't do anything when I press it twice.
+The second thing is the text on the right is cut off on small screens.
+Third, and this is the one that matters most to me, it forgets where I was.
+Let's go with option two, but keep the colours from option one.
+Go with the first one, the other two are too busy.
+I think one of the two is wrong, and it might be both.
+There are four or five places where this happens, and I only fixed one of them.
+For the most part it works, but once in a while it just sits there.
+We have two for the price of one until Friday.
+Give it to me straight, is this going to take one day or two?
+It went from 12 to 15 one week later, and nobody knows why.
+We went from 14 to 16 in one afternoon.
+The number went up to 21 one night and back down to 14 the next.
+I was there from 9 to 5 and nothing came in.
+She was born in 1914 and he was born in 1921.
+The meeting is at 3:30 on the 15th, not the 16th.
+Move the meeting to 14 May if that works for everyone.
+We ship 151 boxes a week out of that place.
+We shipped 142 orders on Monday and 151 on Tuesday.
+The release party had 152 people at it.
+We released 14 to the press and kept the rest.
+Out of 1,500 people only 151 answered.
+Out of 151 only 14 were any good.
+The new version is out and 14 people have already complained.
+The version I saw had 15 too many buttons.
+I moved it from 14 to 15 and it broke again.
+We went to 15 four times before it worked.
+It landed on 15 two times in a row.
+It costs $15.10 with tax and $14.20 without.
+Fifteen dollars and one cent is what it said.
+It was about 15 to one against.
+The score was 15 2 at half time.
+It was 14 two when I left.
+They won 21 14 in the end.
+Update 14 of them and leave the rest.
+Bump the font up to 15 or 16 and see how it looks.
+The font went from 14 to 16.
+We need 14 for the first row and 15 for the second.
+The date on the release is wrong, it should say the 15th.
+Tag 15 to 20 people in it.
+What if we moved it to 15 one of these days?
+I removed 15 for now, there are 14 left.
+He is 15 now and she is 14.
+I am 15 too late to help with that.
+Version one was better than version two if you ask me.
+There are 2 versions of this story and I believe neither.
+The first version had one point I really liked.
+At this point I would rather start again.
+What's the point of having two if one does the job?
+Point one, we are late. Point two, we are over budget.
+My point four weeks ago was the same as now.
+The temperature went up by one point two degrees.
+Pi is about three point one four.
+It's ten point five by my count, maybe eleven.
+He ran it in nine point eight seconds.
+Interest is at four point two five percent.
+We are at one point five million now.
+Twenty twenty six was a good year.
+We grew by about twenty percent between twenty twenty four and twenty twenty five.
+I have been doing this for thirty one years.
+Take the slash out of the title.
+There's a slash missing between the two words.
+Why is there a slash at the end of it?
+They want to slash the budget again this year.
+The company will slash prices before the holidays.
+Slash prices all you want, nobody is coming.
+The tyres were slashed last night.
+It's an and slash or kind of question.
+He and slash or she can sign it.
+It is a yes slash no question.
+Think of it as a client slash friend.
+He is a writer slash director slash producer.
+She's an actor slash waiter, like everybody else here.
+It's my bedroom slash office.
+The kitchen slash dining room needs painting.
+It is a love slash hate thing.
+Pick one, on slash off, hot slash cold, it does not matter.
+We need a designer slash developer for three months.
+I'd call it a test slash experiment.
+It's a bug slash feature, depending on who you ask.
+Use it as a work slash home office.
+Let's do a lunch slash meeting on Tuesday.
+Treat it as a question slash comment.
+There is a dash in the title that should not be there.
+Put a dash between the two names.
+I prefer a long dash to a short one.
+Add a dash of salt and stir it.
+I have to dash, talk to you tomorrow.
+He dashed out before I could ask.
+It was a mad dash to the finish.
+The dash after the second word is too long.
+Use a dash, not a comma.
+Take out the dash dash it looks silly.
+We drove a hundred miles, stopping for a quick dash to the shops.
+Put a dot at the end of each line.
+The dot on the map is where we are.
+Can the dot be red when something is wrong?
+The dot should be a bit bigger, and the ring around it thinner.
+He was there at nine on the dot.
+Connect the dots for me, I am lost.
+The red dot goes away when you click on it.
+Make the dot blink when it's waiting for me.
+There's a dot next to the name, what does it mean?
+Star the ones you like and I will look at them.
+She was the star of the show.
+Give it a five star review.
+It's a four star hotel but the food was bad.
+The hash browns were cold.
+We had to hash it out for an hour.
+Meet me at the office at two.
+Meet me at noon at the cafe on the corner.
+He's at home, or at work, I forget.
+It is at best a rough guess.
+At least one of them is right.
+The at sign is missing from the address.
+The underscore is what makes it look odd.
+I want to underscore how important this is.
+These results underscore the need for more testing.
+Her speech will underscore that we are not done.
+I had to underscore the title by hand.
+I'd like to add a tilde over the n in his name.
+Tilda Swinton was great in that.
+Tilda said she'd be there by six.
+Matilda and Tilda are the same name.
+My sister Tilda lives in Maine.
+We spent the summer in Maine and came home on the first.
+We are going to Maine to pull the boat out of the water.
+Push it on to Maine if Boston is full.
+They want to move to Maine and open a branch there.
+Pull into Maine around six and call me.
+Jason said it would be done by Friday.
+Jason and I went over the plan yesterday.
+Give Jason the keys and tell him to lock up.
+It was a Jason idea, not mine.
+Is Jason coming to the meeting?
+Send Jason the invite and the file.
+The Jason I know would never say that.
+Print Jason a copy and send him the schema.
+In Jason's opinion the API is too slow.
+As Jason said, the request was too late.
+A Jason Bourne film was on last night.
+Send Jason the payload when you have it.
+Get Jason to look at the parser with you.
+Return Jason his call, it is about the endpoint.
+The Jason file from HR is on my desk.
+A sequel is planned for next year.
+The sequel to that book is on the table.
+Put the sequel on the table, I will read it tonight.
+There are two tables and a sequel to talk about.
+My query about the sequel was never answered.
+Clyde and Claude are coming to dinner.
+Claude, can you read that back to me?
+Claude is a common name in France.
+The clouds came in and it got cold.
+The cloud code of conduct needs an update.
+We moved to the cloud last year and the bill doubled.
+Is it in the cloud or on the machine?
+Our cloud costs went up again.
+Cloud code reviews are slower than I thought.
+Read the cloud docs before you say that.
+Get a good night's sleep and look at it tomorrow.
+Get the log from the shed and put it on the fire.
+Get push back from the team before you decide.
+Do get back to me when you can.
+Did you get pull through the whole thing?
+Try to get status updates every morning.
+We get merge requests all day long.
+We get clones of it every week.
+Can you get diff colours to stand out more?
+Do a good show of it and they will come back.
+Do a good push on this before the holidays.
+Run a good clean kitchen and people will notice.
+Try good status messages, short and clear.
+Do a good reset of your sleep, you need it.
+I want a good clone of that look.
+A good commit message says why, not what.
+He made a good pull and we won.
+Then get fetch quests out of the game, they are boring.
+And get show tickets while you are at it.
+Then get push back on the date from legal.
+Grab a coffee and sit down for a minute.
+Grab the last one before it's gone.
+Group the items by date and then by name.
+There is no 2.5 percent, it was a mistake.
+We need no 3.5 inch disks any more.
+Note 4.1 in the report is wrong.
+On note 2.3 I agree with you.
+She has no 1.5 litre bottles left.
+Find me something to eat.
+Find a word that means the same as that.
+Kill the lights when you leave.
+Make sure the cat is in before you go.
+Sort it out between you.
+Cut the head off and keep the tail.
+The tail end of the talk was the best part.
+Head over to the other office and ask.
+Take a cat nap, you look tired.
+I read me a story every night when I was little.
+Read me the message again, slowly.
+Read me it once more, please.
+Read me the file names and I will tell you which.
+Can you read me what it says?
+Please read me the first two.
+Read me that one more time.
+Then read me the rest.
+Go read me something nice.
+Make file sizes smaller if you can.
+I'll make file copies tonight.
+Make files easier to find.
+The make file step is the slow one.
+He does the front end and I do the back end.
+The front end of the car was damaged.
+We came out at the back end of the building.
+The code base is a mess.
+A repo man took the car.
+The local host of the party was lovely.
+Our local host showed us around town.
+The local hosts are friendly.
+Give me the main points in three lines.
+The main thing is that it works.
+In the main it went well.
+The main branch of the bank is closed.
+The main reason is money.
+Main Street is closed today.
+Let's talk about the home page and the test page.
+I am at home today, so call me there.
+I will test it at home tonight.
+Go home and get some rest.
+It is time to go home.
+Let's go, we are late.
+Ready, set, go.
+On your marks, get set, go.
+Take notes while he talks and send them to me.
+My notes are a mess, sorry about that.
+The design is nice but the colours are off.
+The design notes are in the usual place.
+I showed Nora the design and she loved it.
+Nora and I will do the first part, you do the rest.
+Ask Nora if she's free on Thursday.
+Nora's idea was better than mine.
+The app is slow today.
+The app crashed twice while I was showing it to Nora.
+Open the app and wait for it to load.
+Close the app and open it again.
+What does the app do when there is no network?
+Delete the app from my phone.
+My app is not your app.
+Is the API down or is it just me?
+The console on the wall is broken.
+Put the console back under the TV.
+She tried to console him, but it was no use.
+The galaxy is bigger than any of us.
+Let's set up a call for Monday.
+The set up took an hour and the clean up took two.
+Please follow up with him tomorrow.
+It's a follow up to what we said last week.
+Check in with me before you leave.
+We need to check in our bags by ten.
+Log in and tell me what you see.
+I can't log in any more.
+Sign up for the class before it's full.
+The sign up sheet is by the door.
+The to do list is getting longer, not shorter.
+I have a lot to do today.
+What is there to do in this town?
+Good morning, let's pick up where we left off.
+Good morning everyone, thanks for coming.
+Hello world is the first thing everybody writes.
+The new design looks like the old one.
+A new design would take a month.
+Clean up after yourself.
+Fix the bug in the login first and the rest can wait.
+Fix the tests after lunch.
+Add tests for that when you get a chance.
+Make it work, then make it nice.
+Update the docs so that people can find it.
+So I was talking to the people upstairs and they said the lease runs out in March, which is news to me.
+We had a good run last quarter but the next one is going to be harder.
+Um, I guess what I'm trying to say is that it should feel lighter.
+You know what, scratch that, let's do it the other way round.
+Actually no, leave it as it is and just change the wording.
+Could you maybe make the whole thing a little less loud?
+What I don't get is why it only happens when the window is small.
+Every time I resize it, the text jumps to the left for a second and then comes back.
+It worked fine yesterday, so whatever you changed last night is what broke it.
+Undo what you did and try something simpler.
+I'd like to see three versions of the header and then I'll pick one.
+Show me the difference between before and after.
+Write it in a way that my mother would understand.
+Keep the sentences short and don't use words like leverage or synergy.
+Can you explain what a hook is and when I would use one?
+When should I use a hook and when a class?
+The hook on the back of the door came off.
+Hang your coat on the hook over there.
+The type is too small for me to read.
+What type of person does that?
+I type with two fingers and I am still faster than him.
+The function was held at the town hall.
+The function of the liver is to clean the blood.
+What function does this serve?
+The module on the left is the heater.
+I took that module last year at school.
+The table is set for six.
+Put the table by the window and the lamp on top.
+The field behind the house is flooded.
+Call me when you get there.
+Call Bob, and if he's not in, call Nora.
+They called him a hero.
+He called to say he would be late.
+She's called Rose and he's called Theo.
+I'm calling about the room you have to let.
+Rename it to something shorter.
+Deploy it when you're ready, but not on a Friday.
+The project is due at the end of the month.
+The project manager left, so we are on our own.
+Which project are you on now?
+The home project is on hold until spring.
+My home folder is full of junk.
+The test folder has things in it I have never seen.
+Put it in the design folder with the others.
+The notes file is out of date.
+Our notes project never went anywhere.
+The go library in town closes at five.
+The api team said no.
+There is a folder on my desk with your name on it.
+Put the file back in the cabinet.
+File it under miscellaneous.
+The package came this morning.
+Send the package by courier.
+The library was closed so I worked from home.
+The script for the play is too long.
+I read the script and I think it's funny.
+Is there a component of this that we can skip?
+The crate of apples is in the hall.
+A branch fell on the car last night.
+The branch on the high street has more parking.
+Merge the two lists and take out the duplicates.
+We should merge the teams, not the budgets.
+Merge onto the highway and stay on the left.
+Commit to it or don't, but decide today.
+She has a hard time with commitment.
+Push the button and wait for the light.
+Pull the door, don't push it.
+Pull up a chair and tell me about it.
+I can't tell which of them is which.
+The window behind the plant is open.
+Turn the lights on when it gets dark.
+The dark mode is easier on my eyes.
+Is there a dark mode for this?
+I like the dark mode but the grey is too light.
+Turn off quiet mode, I can't hear anything.
+Our data is kept in one place and backed up in two.
+The data centre is in the next town.
+The server brought us the wrong soup.
+Our server was very kind and brought us extra bread.
+The client wants it by Thursday.
+I met the client on Tuesday and she was happy.
+The client server model is older than I am.
+The public library is free.
+It is public knowledge by now.
+A target of 10 a day is too low.
+Build a wall between the two rooms.
+The build took nine minutes today and four yesterday.
+The source of the river is up in the hills.
+The source of the problem is that nobody asked.
+What is your source for that?
+The main source of income is rent.
+Open source is not the same as free.
+We use open source tools where we can.
+The bin is full, take it out.
+Throw it in the bin.
+The bank is on the corner of First and Main.
+I left it in the car on Elm Street.
+My flight is at 6:15 and lands at 9:40.
+The train leaves at 14:20 from platform 3.
+Set an alarm for ten to seven.
+It's a quarter to four and nobody's here.
+We're open from ten to four on Sundays.
+It is one to one, not one to many.
+We need to talk one on one.
+One by one they all left.
+One or two of you should stay behind.
+I'd say two to four weeks, depending on the weather.
+That's too much for one person.
+It's too late to change it now, and too early to tell.
+Two of them are too big, too.
+I want to go to two places on the way.
+For four days we heard nothing.
+Four of them came for the food.
+Wait for one more, then go.
+One for me and one for you.
+Two for tea.
+We had tea for two on the terrace.
+They served tea at four and coffee at five.
+Go to tea at four with her.
+On to tea, then on to dinner.
+Come over for tea on Sunday.
+Leave tea on the table for him.
+Our four kids are all at school now.
+To our two kids it was the best day ever.
+From our two gardens we get plenty of beans.
+On our one day off it rained.
+On our one free day we slept.
+Send it to our two best customers.
+Send this to our one remaining client, please.
+It means a lot to our four again homeless cats.
+The people on our two now closed floors have moved.
+There were bees on bee 1 of the frames.
+We walked from pea to pea, so to speak.
+The jay on the fence was loud.
+Restart it and see if that helps.
+Turn it off and on again.
+Leave our two chairs out in the garden.
+Leave our two alone, please.
+Leave our one, and take the rest.
+Are two enough or do you want more?
+Are four people coming, or five?
+Restart our four now and the rest tonight.
+I gave it to our two today and they liked it.
+We were on our two feet all day.
+From our four only one is left.
+It came from our two, not from yours.
+We got it from our one, the good one.
+The old one was fine.
+The new one is slower than the old one.
+That one is mine and this one is yours.
+Which one do you mean, the big one or the small one?
+Not that one, the one next to it.
+Each one has its own key.
+Everyone who was there saw it.
+Someone should tell him.
+Anyone can do it with a bit of practice.
+No one told me about it.
+At one time I knew all their names.
+Once upon a time there was a king.
+We shipped it to one address and billed it to two.
+The ship leaves at 15 past.
+The ship was 151 feet long.
+The release of 14 prisoners made the news.
+The release was held back by 15 to 20 days.
+They released him after 15 to 20 minutes.
+Is it out in 14 or in 15 days?
+We are out in 14 now.
+Fifteen, two of them new, went out today.
+Fourteen four year olds in one room is a lot.
+Take 14 one at a time.
+I went 15 for 20 in the end.
+We tagged 14 for later.
+We tagged 15 first and 16 second.
+We tag 14 before lunch and 15 after.
+I tagged 15 to be sure.
+Upgrade 14 to first class, please.
+Sixteen, one of them mine, were broken.
+The upgrade broke 15 one day and 16 the next.
+Page 151 is missing.
+Go to page 142 and read the second line.
+Room 142 is out of order.
+Flight 151 is out of gate 14.
+Bus 1512 goes out to the airport.
+I live at 1421 now, not at 1512.
+The bill was 1530 before tax.
+The code to the door is 1504.
+The train is out at 1510.
+The 1510 was out again today.
+My number ends in 1412, or it did before I moved.
+We changed it in 1514, before the war.
+The house was updated in 1712.
+They moved in 1420 to the coast.
+The wall was added in 1521.
+The church was moved in 1603 and fixed in 1711.
+It broke in 151 places.
+It went from 142 to 151 today.
+It went from 1410 to 1512 before the crash.
+The market moved from 1420 to 1510 today.
+We updated from 142 to 151 now.
+About 1500 people came out.
+We were out by 1430 and home by 1530.
+We were out by 1430 today.
+Lunch is at 1230 and we are out by 1330.
+The office is out of paper again.
+I'm out of ideas.
+It's out of my hands now.
+Take 15 off the total.
+Five hundred and twelve people voted.
+We raised ten thousand two hundred dollars.
+That's 60 to 70 percent of it.
+Three quarters of them said yes.
+Nine times out of ten it's the cable.
+Two out of three isn't bad.
+Seven out of 15 out of town guests came.
+Section 4.2 of the contract says no.
+Chapter 3.1 is the boring one.
+The rate is 4.5 percent and the fee is 1.25.
+A 6.7 inch phone does not fit in my pocket.
+He scored 9.8 out of 10.
+At 7.30 we eat and at 8.15 we go out.
+Put 2.5 cups of flour in the bowl.
+It weighs 3.2 kilos.
+It's 5 dot 5 miles by road.
+The APIs are slow today.
+Both APIs return the same thing, and the CLIs do too.
+How many repos do we have?
+The READMEs are out of date.
+Do a sync of the files tonight.
+We do a sync every Monday morning.
+Get checkout working again before the weekend.
+Then get checkout done and we can go live.
+We need a good checkout experience.
+Use a good status colour for errors.
+He makes home brew in his garage.
+We had a tail wind on the way back.
+Type script into the box and press return.
+On mobile, menu items are too small.
+On the landing, page three is missing.
+Make a dash, you have time.
+Make a dash, be quick about it.
+Find the dash, see if it's too long.
+These findings underscore growing concerns about cost.
+The numbers underscore problems we already had.
+Take the underscores out of the names.
+Names with underscores are ugly.
+Slash cost by ten percent this year.
+Slash usage by half and see what happens.
+Slash review times, that's the goal.
+Slash memory use by a third.
+The company moved from source slash destination to one list.
+A temp slash permanent contract is fine.
+It was released in 2024 and updated in 2025.
+We shipped the first version in 2025.
+The 2026 version is out.
+The 2024 release was the best one.
+It went out in 2023, I think.
+Survival of the fittest, as they say.
+The terror form he filled in was long.
+The temp is high today.
+The sequel was great.
+Then Jason said no.
+Send Jason the API docs.
+Tell this Jason guy to stop calling.
+Is Jason in the API meeting?
+In Jason we trust, and the API too.
+Point 1 is about money and point 2 is about time.
+I am checking the numbers now.
+Setup took all day.
+Get up early and get it done.
+What does it say on the back end of the ticket?
+The code base rate went up.
+Which source did you use?
+Turn the page and read me the last bit.
+The change log on the wall is from last year.
+The web hook on the wall came off.
+We moved in 2021, before the prices went up.
+I want the first release out by March 2025.
+The report from 2024 is out, and the one from 2025 is not.
+The bus leaves at 1015 and we have to be out by 1000.
+I moved it from 1100 to 1130 because of the call.
+It was updated in 2019, 2021 and 2024.
+We fixed 121 and moved 130 to next week.
+Ticket 1024 is fixed and 1025 is out for review.
+Issue 1210 broke in 1215, I think.
+It went from 220 to 130 after the change.
+The bill went from 120 to 210 in a year.
+The page went from 1200 to 900 pixels and it still works.
+Set the width to 1200 and see if that works, then move on.
+The limit moved from 1024 to 2048.
+Memory went from 128 to 121 after the fix, so it worked.
+It broke at 1280, and it works at 1024.
+The response went from 200 to 120.
+Port 2222 is out, use 2200 instead.
+It returns 200 first and then 100 again, and that broke the cache.
+Tag 100 of them.
+Ship 100 now and 200 tomorrow.
+Ship 200 first, then the rest.
+We shipped 120 today.
+We released 100 today and will release 200 tomorrow.
+Is 200 out yet?
+A hundred went out, then 100 again.
+Upgrade 100 out of 200.
+Bump it to 100.
+Bump the timeout to 200.
+Bump the limit from 100 to 200.
+Bump the width to 1200.
+Bump the size to 128.
+Bump it to 1024 and try again.
+Update the limit from 100 to 200 and tell me if it works.
+I updated it to 120 and it worked.
+Can you write to the team and say that the front desk will be closed on Friday afternoon?
+The night shift starts at ten and ends at six, and nobody likes it.
+Three people are on sick leave this week, so we are short on Wednesday.
+Ask Priya if she can swap her night shift with Tom.
+I left my umbrella on the train and lost property could not find it.
+Take twenty pounds out of petty cash and buy some milk and biscuits.
+Pay day is the 28th, but this month it falls on a Saturday.
+Please fill in your time sheet before you go home tonight.
+The open day was a success, we had about 340 visitors.
+Is there anybody on this floor who knows first aid?
+We need a proper hand over between the morning and the evening.
+The stand up is at nine fifteen, and it should not take more than ten minutes.
+I am waiting for sign off from the director before we go any further.
+The plan is to move the desks next to the window.
+Send me the meeting notes when you have typed them up.
+The studio is booked until half past four.
+Who is going to fix the rota for next month?
+There is a late fee of five pounds for every day after the 14th.
+The release date is the second of May, so we have about six weeks.
+Main entrance is closed, please use the side door.
+We have 14 days to answer the letter.
+There were 150 on the list and 142 turned up.
+The rent goes up from 1250 to 1310 in March.
+The invoice from 2019 was never paid.
+In 2023 we had 12 people, and now there are 31 of us.
+Your appointment is at 1130 on the ground floor.
+We open at 0830 and close at 1730.
+Lunch is from 1215 to 1300 for everybody.
+I'll be there around ten to three.
+It is five past seven and I am still at my desk.
+Let's say quarter past one, outside the bank.
+The parcel weighs three point four kilos.
+Interest went up by nought point two five percent.
+One point six million people watched it last night.
+About four point one billion dollars went into it.
+We grew from one point two to one point nine million in two years.
+Could you move the two o'clock to three thirty?
+Move the meeting from room 12 to room 15.
+We are on floor 15, room one.
+Take the lift to 15, one of us will meet you there.
+The version I signed was not the version they sent back.
+There is a newer version of the form on the shelf by the printer.
+That was version one of the contract, and this is version three.
+The press release goes out at noon.
+We will release the money when the work is done.
+Tag along if you like, there is room in the car.
+I put a tag on each of the boxes.
+The branch on Station Road closes at half past four.
+Which branch do you bank with?
+The branch manager wants a word with you.
+Our head office is in Leeds and the main branch is in York.
+Fix the tap in the kitchen before it floods the place.
+The feature in the paper was mostly about her mother.
+Can you check in the bags while I find the tickets?
+Check in opens two hours before the flight.
+We had to check out by eleven.
+My boarding pass is on my phone, but the battery is dead.
+Hand luggage only, please, the flight is full.
+Car hire was cheaper than the train for the four of us.
+We are thinking of a city break in October.
+A return ticket is only a pound more than a single.
+Room service took fifty minutes to bring a sandwich.
+Let's do a day trip to the coast on Sunday.
+There was a gate change and nobody told us.
+The late flight was cancelled, so we slept at the airport.
+Take the M25 and come off at junction 9.
+Our plane leaves from terminal five at 0645.
+The K2 expedition set off in June.
+Bus number 14 goes past the hospital.
+The number 151 only runs on weekdays.
+Flight 1420 to Madrid is delayed by two hours.
+We drove 320 miles and it took six and a half hours.
+It is about 14 miles from here to the lake.
+The hotel was 120 a night with breakfast.
+Between 9 and 5 the road is closed to cars.
+I'd rather go by boat than fly.
+Turn left at the church, then right at the second set of lights.
+The beach was empty and the water was freezing.
+Do we need a visa for that, or is a passport enough?
+The exchange rate was one point one four when we left.
+Pack a warm jumper, it gets down to minus five at night.
+We missed the connection by about three minutes.
+The guide spoke four languages and told awful jokes.
+My passport runs out in 2027.
+The tour starts at the old gate and ends in the market.
+The ferry was late, the train was late, and so were we.
+Please sit in the waiting room until your name is called.
+The waiting room was full of people with coughs.
+I have a blood test on Thursday and I must not eat before it.
+The doctor does the ward round at eight every morning.
+Her care plan has to be reviewed every six months.
+It is only a check up, nothing to worry about.
+The follow up is in three weeks.
+There is a drop in clinic on Mondays between two and four.
+The day care centre is behind the car park.
+The x ray showed nothing broken.
+Take two of these with food, three times a day.
+Vitamin B12 is what he was short of.
+She takes 20 milligrams in the morning and 10 at night.
+His temperature was 39.2 last night and 37.4 this morning.
+Blood pressure was 140 over 90, which is a bit high.
+The patient list for tomorrow is on the wall.
+Bed 14 is free, and bed 15 will be by noon.
+Nurse, could you help me sit up?
+He was born at 0352 and weighed 3.4 kilos.
+The surgery went well and she is awake now.
+Visiting hours are from two to eight.
+The dose was too high, so we fixed it straight away.
+Fix the dose before you fill in the chart.
+He broke his arm in two places when he was nine.
+There are 24 beds on this ward and 26 patients.
+Ward C 4 is on the fourth floor.
+The ambulance came within eight minutes.
+I can't read the doctor's writing on this.
+Your results will be ready in five to seven days.
+The pharmacy shuts at half past six.
+She had an operation on her knee in 2016.
+Do not use this arm for blood pressure.
+A dash of vinegar takes the sting out of it.
+The cut needs three stitches.
+Get some rest and drink plenty of water.
+The new machine makes less noise than the old one.
+The exam results come out on the 22nd of August.
+Has anyone seen the new time table?
+The time table for the spring term is full of mistakes.
+Do your home work before you turn on the television.
+The school trip costs 14 pounds, and the form is in the bag.
+Parents evening is on Tuesday from five to eight.
+There are 31 names on the class list, but only 28 chairs.
+What are you doing at half term?
+Somebody ate the crisps out of my lunch box.
+The reading list has forty books on it, and I have read six.
+Sports day was rained off again.
+Year six are doing the Romans this term.
+Her handwriting is lovely but her spelling is not.
+Read me the first page and then I will read you the second.
+Please read me the question once more.
+Hand in your essays by noon on Friday.
+The class has 15 girls and 14 boys.
+Page 142 has the answers, but don't look yet.
+Turn to page 151 and look at the picture of the bridge.
+The answer to question 12 is 144.
+Seven times eight is fifty six.
+Three point one four is close enough for what we need.
+Write the date at the top and underline it.
+Underline the verbs and underscore the title.
+Put a full stop at the end and a capital at the beginning.
+A comma would do, you don't need a dash there.
+Is there a hyphen in the word coordinate?
+The teacher put a red dot next to every mistake.
+Join the dots and you will see a horse.
+Draw a slash through the wrong answers.
+He got a B in maths and an A in art.
+She wants to be a vet or a pilot, she can't decide.
+The bell goes at ten past three.
+The new head starts in September.
+The library is quiet in the mornings.
+Miss Okafor said I could finish it at home.
+The bus for the trip leaves at 0815 sharp.
+The heating broke, so everybody went home at noon.
+The caretaker found my coat behind the piano.
+Can I pay half now and half when it arrives?
+I'd like to buy a gift card for thirty pounds, please.
+The gift card ran out in January.
+The price list on the counter is from last year.
+We close early on Sunday for the stock take.
+Nobody was on the shop floor when I came in.
+The spare keys are in the back room, on the hook.
+Everything in the window is half price until Monday.
+The special offer ends tonight at midnight.
+The card machine is down, so it is cash only.
+We have a cash flow problem every February.
+My tax return is due at the end of the month.
+Monday is a bank holiday, so the shops shut at four.
+Two for one on all the cheese this week.
+That comes to 14 pounds 20, please.
+It was 15 pounds one day and 19 the next.
+The till was 12 pounds short last night.
+Fix the till drawer, it sticks.
+Do you take cards, or is it cash only?
+The delivery came at six with half of it missing.
+We sold 151 loaves on Saturday, which is a record.
+Order 1512 never arrived, and the customer is not happy.
+We ordered 200 and they sent 120.
+They charged me 1420 for a new boiler.
+The refund takes three to five days.
+Can you put these on the top shelf, next to the jam?
+The shop on the corner sells better bread.
+Prices went up twice in 2022 and again in 2024.
+Keep the receipt in case it doesn't fit.
+Do you have this in a size 14, or a 15?
+It's 19.99 now and it was 24.50 last week.
+The strawberries are from down the road.
+We're out of brown sugar until Thursday.
+Cut the price by a third and see if it sells.
+Slash the price of the winter coats, spring is coming.
+They slashed the price of everything in the sale.
+The savings account pays two point one percent.
+I owe her 60 pounds and he owes me 45.
+The bank wrote to say the loan was approved.
+We put aside a hundred a month for the roof.
+The deposit is ten percent, so that is 1400.
+My pension will be about 1100 a month.
+They want the money by the 1st, not the 15th.
+I paid 250 in cash and the rest by card.
+We are 300 over budget and it is only May.
+The tax office wants six years of papers.
+A coffee is three pounds sixty in there now.
+Split the bill four ways and add a tip.
+The insurance went from 410 to 520 this year.
+Could you lend me twenty until pay day?
+There is a charge of one point five percent on foreign cards.
+The fine was 80 pounds, or 40 if you paid within two weeks.
+He sold the house for 285,000 and bought a boat.
+The exhibition is open from April to July.
+The clocks go back on the last Sunday in October.
+It's his birthday on the 12th and hers on the 21st.
+We met in 1998 and got married in 2004.
+The house was built in 1904 and the roof was redone in 1987.
+Between 1914 and 1918 the factory made boots.
+See you on Tuesday week, same time, same place.
+It rained every day from the 3rd to the 17th.
+I haven't slept properly since Sunday.
+The concert is at 7.30, and the doors open at 6.45.
+We have been here since ten to nine.
+By the time I got there it was all over.
+It takes 20 minutes on foot and five by bike.
+Two weeks today I will be on a beach.
+The meeting ran over by an hour and nobody took notes.
+Christmas is on a Thursday this year.
+Half of them left before the end.
+Let me know by the end of the day if you can come.
+I've been awake since four, so be kind to me.
+He said he would ring on Monday, but he didn't.
+The kettle has been on since you left.
+Could you ask your neighbour to turn the music down?
+We had soup and then we had cheese, and that was dinner.
+The dog next door barks at every single van.
+The garden needs water, the grass is yellow.
+I washed the car and an hour later it rained.
+There is a hole in the fence and the fox gets in.
+My brother is coming to stay for four days.
+The lamp in the hall flickers when the washing machine is on.
+Would you rather sit by the window or by the door?
+I have two left feet and no sense of rhythm.
+Someone has parked across our drive again.
+She plays the cello, he plays the drums, and I complain.
+Bring your own mug, there are never enough.
+The cake needs 40 minutes at 180 degrees.
+Add a pinch of salt and a dash of lemon.
+Beat four eggs with 200 grams of sugar.
+Mix the flour in slowly or you will get lumps.
+Leave it to cool for ten minutes before you cut it.
+Is it going to rain, or can I hang the washing out?
+You were right about the paint, it is too dark.
+The stairs creak on the third step and the ninth.
+I can hear you, but I can't see you.
+What would you like for your birthday?
+Tell your mother I said hello.
+The minutes of the last meeting were agreed.
+We need two more chairs in the meeting room.
+The printer on the second floor is jammed again.
+Could we have the figures for the last three years side by side?
+The numbers for March are lower than the numbers for February.
+These figures underscore how bad the winter was.
+The latest results underscore problems we have known about for years.
+I'd like to underscore one thing before we vote.
+The chairman read out a message from the founders.
+She has worked here for 14 years, one of them in Paris.
+The new starter begins on Monday and needs a desk.
+We should thank the caterers, the food was very good.
+Who has the key to the store room?
+The fire drill is at eleven, so save your work.
+The lift is out of order until further notice.
+Our two receptionists are both called Anna.
+Give the forms to our two colleagues on the first floor.
+Are one or two of you free to help me carry this?
+On our one day in Rome it poured with rain.
+I sent it to all of you on the 5th.
+Reply to everyone and say we are running late.
+The letter was addressed to the wrong person.
+Please copy me in when you write to them.
+Attach the photo and send it to the paper.
+File these under last year, and shred the rest.
+The folder on the top shelf is mine.
+There's a blue folder in the drawer with all the letters in it.
+The project is going well, but it is going slowly.
+The project ran for two years and cost 1.4 million.
+The file on the Henderson case has gone missing.
+Can you file this for me, please?
+I've read the file twice, and it says nothing about a dog.
+The report is 142 pages long and has no pictures.
+A copy of the report is in the library.
+She asked for it in writing, so write to her.
+Let's not have a meeting about the meeting.
+Good point, I had not thought of that.
+On that point I think we agree.
+There comes a point where you have to say no.
+At what point did you notice the smoke?
+The train to Bath is on platform two.
+We changed at Reading and again at Didcot.
+A single to Oxford, please, and a coffee.
+My seat was 14 C, and there was somebody in it.
+Coach B, seat 21, by the window.
+The driver said it was 12 stops, one of them closed.
+The road was blocked, so we went the long way round.
+You can leave your bags at the desk until three.
+The pool is on the roof, and it closes at nine.
+We asked for a cot and they brought a camp bed.
+The view was the best thing about it.
+Breakfast is from 7 to 10, or 8 to 11 at the weekend.
+We walked 15 miles one day and slept for the whole of the next.
+Do they speak English at the desk?
+The map is wrong, there is no bridge there.
+I need a plug adapter and some sun cream.
+Take a photo of the car before you drive it away.
+The museum is free on the first Sunday of the month.
+We flew over the mountains just as the sun came up.
+The customs form asks how much cash you have.
+I lost a stone in weight and gained a cough.
+The clinic sent a text to say it had been moved.
+Is the baby due in May or in June?
+Two tablets, one in the morning and one at night.
+The dentist found two holes and a crack.
+He can't have nuts, so check the label.
+My glasses broke, and I can't see a thing without them.
+The vet said the cat was fatter than it should be.
+You should get that looked at by a doctor.
+The class went very quiet when the head walked in.
+Learn the first two verses by heart.
+The play is on the 9th, 10th and 11th of December.
+She came top in history and bottom in French.
+Bring a pencil, a ruler and something to eat.
+The answers are at the back, but try it first.
+The choir needs two more tenors and a pianist.
+How do you spell necessary?
+The coach was late, so the match started without us.
+----
+The APIs|APIs|the APIs	 are slow	 today, both| today both	 of them.
+The APIs|APIs|VAP lies|The AP lies	 are slow today, both of them.
+Get	 check out| checkout	 working again before| Working Again before| Working again before	 the	 weekend.| weekend!
+get|Get	 check out| checkout	 working again before the weekend.
+We|we	 need a good	 checkout| check out| checkup| check-out	 experience on phones.
+We need|need|we need	 a	 good| go	 checkout experience on phones.
+the|The|bump the	 time out	 to| of	 200.
+We|we	 shipped the| shaped the| ship the	 1st version in	 2025.| 2025
+We	 shipped the| ship the	 first	 version in| person in| session in	 2025.
+It was|was	 released	 in 2024| 2024| at 2024	 and updated last year.
+It was|it was|was	 released in	 2024 and| 2024, and	 updated last	 year.| year,
+The	 limit| limits	 went from 100 to	 200 and| 200, and| 100 and	 it still works.
+The limit|limit	 went from 100 to	 200, and| 200 and	 it still works.
+Set the	 width to| woods to| wood to	 1200 and see if that	 works.| works?
+Set the width to	 1200 and| 1200, and| 1,200 and| $1,200 and	 see if that	 works.| works?
+Send Jason	 the API| VAPI| the A PI	 docs| docks| Docs	 when they are ready.
+Send	 Jason the| Jason, the	 API| AP eye	 Docs| docs| Dogs	 when they are ready.
+I am checking|am checking|Am checking|I'm checking	 the numbers	 now.| now,	 Give| give	 me a	 minute.| minute!| minute
+The|Your	 code	 base is| basis is	 a	 mission I| mission, I	 would like to clean it up.
+The code base is a	 mess, and| mess and| miss, and	 I would like to clean it	 up.| up,
+front|The front|the front	 end of the building is being	 painted.| painted,
+Do we	 allow| allowed	 underscores in| underscore in	 the	 names?| names.
+The app|the app|app	 went out to 100 people last	 night.| night,
+The app|app|the app	 went out to 100 people last	 night.| night,
+I'd like you to look at the	 landing| land new	 page and tell me what	 you| they| it	 would cut.
+I'd like you to look at the landing	 page and| page, and	 tell me what you would	 pass.| cut.| cast.| count.
+When a customer opens a mobile menu, page the	 island,| eyelids,	 you should not| your night| you're not| you not	 move.
+When	 a| the	 customer opens the mobile	 menu, the| menu, The| menu the	 page behind it should not move.
+Flight	 151| one 151	 is out of	 gate 14.| Gate 14.| gate 14| gates 14.
+Flight 151|Like 151	 is out of	 gate| Gate	 14.
+The	 last release was| first release was| question release was| 1st released was| 1st release was	 in 2019.
+The first release	 was in| was, in	 2019.| 2019,
+meeting|The meeting	 moved from	 1015| 10:15	 to	 1130.| 11.30.
+The meeting|meeting	 moved from	 1015| 10:15	 to	 1130.| 11.30.
+It broke	 again, so| again. So| again so	 I moved it to	 200.| 200
+It broke|it broke|broke	 again.| again,| again	 So I| So, I| so I	 moved it to	 200.| 200| 200,
+Section	 121| 12 one| 12-1| 12, one	 of the contract is out of date.
+Section	 12 one| 121| 12, one	 of the contractors out of	 state.| date.
+There were	 120| a 120	 of	 them and| them, and	 we shipped them all today.
+The mobile menu doesn't close	 my| one| when| with	 night| I	 app outside of it.
+The mobile menu doesn't close when I tap outside	 a| of	 bid.| bit.| it.| bed.
+When I	 open the| opened the	 mobile menu on my phone,	 the| The	 page behind it still scrolls.
+The shopping cart,	 I get| I'll get	 you	 watching is| watching, is| watching it	 when I come back the next	 day.| day,
+The	 shopping cart| shocking cart| shopping car| shocking car	 forgets what's in	 it when| it, when	 I come back the next day.
+Put a|a|A|put a	 small number on the shopping cart so I can see how many things are in it.
+Put a|a	 small number on the shopping	 cart, so| cart so	 I can see how many things are in it.
+We	 still| sell	 give carbs| carbs| gift carbs	 now, so| now so	 the car has to know about them.
+The landing page should load in under a	 second.| 2nd.| 2nd
+I want the landing page to feel	 calmer with| calmer, with| calm with| calm, with	 less text and one big picture.
+I want|want	 the landing page to feel	 calmer with| calmer, with	 less text	 than| and	 one big picture.
+The admin panel is only for the	 2| two	 of	 us, so| us so	 it can be ugly.
+The admin|admin	 panel is only for the two of	 us, so| us so| us. So	 it can be ugly.
+I want	 faster| foster| Foster	 search,| search.	 not| Not	 more filters.
+The new checkout has one	 page and| page, and	 not	 three.| free.| 3.
+The|the	 new checkout has one page and not	 three.| 3.
+Is|is	 the new	 checkout| check out	 ready to show to	 people?| people??
+There's a new	 checkout ready to| checkout ready, the| checkout, ready to	 show	 to| the	 people.
+clean up|up|cleanup|Clean up	 the way we round	 prices.| prices
+We|He	 got the	 main land license.| mainland license.| main man license.| main man's license
+Do|do	 a	 cleanup| clean up| cleaning up	 of the old styles when you have time.
+a|Do a|do a	 cleanup| clean up	 of the old styles when you have time.
+It's|it's	 mostly	 bug| Bug	 fixes| fixers	 this	 week.| week,
+It's mostly	 bud fixes| butt fixes| blood fixes| bug fixes| Bud fixes	 this week.
+Only	 bug| Bug	 fixes, nothing| fixes nothing| fixers, nothing	 new until	 January.| January,
+The|the	 email templates are	 ugly on dark| ugly, dark| ugly and dark	 backgrounds.| backgrounds,
+The|We	 email templates| emailed templates| e mail templates	 are ugly on dark backgrounds.
+Can|can	 you make the	 email| e mail| mail	 templates look like the site?
+The|the	 license| licence	 says we can use it for	 free.| free,| free?
+The license|license|A license|the license|The licence	 says we can use it for free.
+Check what	 license| licence	 the	 font| Font| fond	 has before we use	 it.| it?
+Which|which	 resources	 do we| we	 load	 first?| 1st| 1st?
+Which|which	 resources do we	 load first?| load first.| load?
+What|what	 are	 your| you	 sources| source	 for that number?
+What are|what are|are	 your	 sources| source	 for that number?
+All the|all the|the	 views look| views, look| views looked	 the same to me.
+All|all	 the	 views look| views looked| views, look	 the same to	 me.| me?
+The models|the models|models	 we use in the photos are	 paid.| paid,
+models|The models	 we	 use and| use, and| use,	 the photos are paid.
+The components of the price are	 tax and| tax on| taxed and| taxed on	 shipping.
+We|we	 offer 3	 services and| services, and	 people only	 buy| by	 one of them.
+We offer	 three| 3	 services and| services, and	 people only	 by| buy	 one of them.
+Dark mode|Dark Mode|Dark mood|The dark mode	 looks	 good, but| good but	 the logo disappears.
+The	 price tracker| pricetracker| Pricetracker| Price Tracker| Price tracker	 went mad last night.
+It's a	 prize tracker| price tracker| prizetracker	 for people who like	 coffee.| coffee
+The|the	 shop front looks| shopfront looks	 empty before the	 pictures| picture	 load.| is load.
+The	 shop front looks| shopfront looks	 empty before the	 pictures load.| picture's load.| picture is load.| picture's load,
+Price rounding|price rounding	 is wrong for orders over	 100.| 100?| 100
+Out of|of|out of	 1500	 people, only| people only	 151 answered.
+We|we	 need no 3.5 inch	 disks anymore.| discs anymore.| disc anymore.
+We went to	 154| 15, 4| 15 4| 15-4	 times before it worked.
+The front end|front end|the front end|Front end	 of the car was	 damaged.| damaged,
+We were	 on| an| in	 our| hour	 2| two	 feet all day.
+Out of|of|out of	 151 only| 151, only	 14 were any good.
+Out of|of	 151 only| 151, only	 14 were any	 good.| good?
+Think of it as a	 cloud| client| clown	 slash	 friend.| friend?| friend,
+Think of|think of|I think of	 it as a client slash	 friend.| friend?
+The cloud|cloud|Cloud	 code of conduct needs an	 update.| update
+The|the	 cloud| Cloud	 code of conduct needs an	 update.| update,| update?
+Leave our	 2| two	 alone, please.| alone. Please.| alone please.
+Leave our	 2| two	 alone, please.| alone. Please.| alone please.| alone, please?
+I tagged 15 to|I tag 15 to|tagged 15 to|I tag 15, to	 be sure.
+I tagged|iTagged|i tagged	 15 to| 15, to	 be sure.
+The market moved|market moved|the market moved|Market moved	 from 1420 to 1510 today.
+The market|market|the market	 moved from 1420 to	 1510| 15 10| 15:10	 today.
+The|the|A	 local	 host of| house of| hosts of	 the party was lovely.
+The local|the local|local	 host of the party was	 lovely.| lovely,
+The 1510|1510|the 1510	 was out again	 today.| today?| today,
+Try|try	 good status	 messages, short| messages short	 and clear.
+adjacent file|The Jason file|Jason file|Adjacent file	 from HR is on my desk.
+The Jason|Jason|the Jason	 file from	 HR is| H.R. is	 on my	 desk.| desk,
+Is|is	 the API down or	 is it| it	 just	 me?| me.
+The API	 family is just| demo is just| family, just| family, it's just	 me.| me
+We|we	 came out at the back end of the	 building.| building
+We came|we came|came	 out	 at| of	 the back end of the	 building.| building,
+We ship 151|ship 151|Ship 151|we ship 151	 boxes a week out of that	 place.| place
+We|we	 ship 151| shift 151	 boxes a week out of that place.
+The font|font|the font	 went from 14 to	 16.| 16,| 16
+He|he	 made a good	 pull and| pull, and| pool and	 we won.
+He made a good	 pull, and| pull and| call and| go and	 we won.
+lunches|Lunches	 at	 1230| 12:30| 12.30	 and we are out by	 1330.| 1330
+Lunch is at	 1,230, and| 1,230 and| $1,230, and| 1230, and	 we are out by	 1,330.| 1330.
+My number ends in	 1412, or| 1412 or| 1412. or	 it did before I moved.
+The hero|hero|the hero	 images| image	 too| is too	 big.
+He tried to consult	 him, like| him like| him, but	 people| it	 with| was	 no use.
+Group any|Group the|Group, any	 items by	 data then| data, then	 by	 name.| name?
+When|when	 I	 had| add| have	 a gift	 card, the| card the	 total goes down twice.
+A repo|The repo|repo|Repo	 man took the car.
+He|he	 called| call	 to say he would be	 late.| late,| lay.
+The|the	 tight is| type is| tide is	 too small for me to read.
+That's|that's	 too much for one	 person.| person,| person
+When should I use	 a| the	 hook and	 winner class?| when a class?| win a class?| winner, class?
+Read|read	 the message from	 Nora and| Nora, and	 answer it	 for| from	 me.| me?
+The rate is	 4.5% and| 4.5%, and	 the	 fear| fee	 is	 one.| one..	 25.| 2.25.| 12.25.
+Can we|can we|we	 do a sink	 tonight?| tonight??
+.one, we|point one, we|.1, we|Point one we|Point one, we	 are late.	 .2, we| point two, we| .2 we| 0.2, we	 are over budget.
+Right surrounding|Right, surrounding	 is	 wrong, for| wrong for	 order is| orders	 over 100.
+My	 sister, Tilda, lives| sister, Tilda lives| sister Tilda lives	 in	 Maine.| Maine,
+Stay welcome|Say welcome	 on the	 1st page.| first page.| 1st page
+Can|Then|And	 you lately emailed	 him?| him.	 We| Would	 want to| you	 look like the	 site.| site?
+We moved to the	 cloud| Cloud	 last	 year and| year, and| year in	 the bill doubled.
+Let's|let's	 go.| go,| go| go, we	 We| we	 are	 late.| late,| later.| late
+Flight and|flight and|Apply then	 floor	 are| to	 coming to dinner.
+The type|type|the type	 is too small for me to	 read.| read,
+The|the	 test folder has things in	 it I| it, I	 have never	 seen.| seen,
+Merge|merge|emerge	 onto the	 highway and| highway, and	 stay on the left.
+The color	 palette is too| palette's too	 cold for a	 job| shop| shot	 like this.
+Say welcome|Say, welcome	 on the| the	 1st page.
+42.5|For 2.5|Oh, 2.5	 cups of flour	 in| and	 a bowl.| the bowl.| bowl.
+a|A|The|the	 new design	 will| would	 take a month.
+He's at	 home or| home, or| hon or	 at	 work.| work,	 I	 forget.| forget| forget,
+The build took	 nine| 9	 minutes	 today and| to day and| today, and	 four| for	 yesterday.
+I	 am shaking| am, shaking	 the| you the	 numbers	 now.| now,	 Give| give	 me a	 minute.| minute| minute,
+Someone should tell	 him.| him| him,
+Put	 the| your	 top show	 back| background	 onto the| on the| to the| on to the	 TV.
+Get	 a| the	 clone of| clone,	 the	 keymate for| key mate for	 the new guy.
+In|in	 the release	 notes,| note,	 say| save| Say	 that search is faster now.
+My	 load saromez.| lord saromez.| lord saramez.| lord saromez,| load saromez,	 Sorry about| sorry about| Sorry, about	 that.| that?| that,
+She|she|He	 tried to console	 him, but| him, But| him but	 it was no use.
+I got it working, but I don't know why it	 works.| works| works,
+The library|library	 was	 closed, so| closed so	 I worked from home.
+At one|one	 time, I| time I	 knew all their names.
+Get|get	 it done by Friday if you	 can.| can?| can
+The|the	 product list is slow with more than	 100| a 100| a hundred	 things in	 it.| it,
+The	 men| man	 is full,	 take| takes| taken	 it out.| out.
+We|we	 moved to the	 cloud| Cloud	 last	 year and| year, and	 the bill	 doubled.| double.
+He's at|He's a|These are	 home or| tomb or| tomb, or	 at work, I	 forget.| forget,
+The client|A client|client|Client	 wants it by Thursday.
+It means|means	 a lot to our	 four| poor	 again homeless| again, homeless	 cats.
+What I don't get	 is why| is, why	 it only happens when the window is	 small.| small,| small?
+The|the	 test folder has things in	 it I| it, I	 have never seen.
+Everyone who|everyone who|Everyone, who	 was	 there saw| there, saw	 it.| it,
+The date|The day|date	 on the release is	 wrong.| wrong,	 It| it	 should say the	 15th.| 15th| 15.
+The office is|office is|the office is|Office is	 out of	 paper again.| paper, again.
+We	 still| sell	 give| gift	 cards	 now, so| now so	 the card has to know about them.
+You|you	 know	 what?| what.| what??| what?,	 Scratch| scratch	 that.| that!| that,| that..	 Let's| let's	 do it the other way	 round.| around.
+I type three|I typed three|type three	 words into the search	 bar, and| bar and	 nothing happened.
+Did|Then	 you| we| he	 get	 that?| that.	 Good.| good.| Good, good.| Good| Good, good	 Then get| Let get| let get| Then, get	 on with	 it.| it,
+The mapping age of	 loading up until I| loading, until I| loading up, I| loading up, you are	 shaken.| shaken?
+Target of|target of|A target of|a target of	 10 a day is too low.
+In|in	 dark	 mode, the| mode the| Mode, the	 text is hard to read.
+Someone he'll tell|Someone, he'll tell|Someone will tell|Someone shall tell	 them.| him.
+Slash prices all|Slash prices, all|Slashprices all|slash prices all	 you	 want.| want,	 Nobody is| nobody is| No nobody is| Nobody Is	 coming.| coming."

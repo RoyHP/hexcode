@@ -91,18 +91,6 @@ fn silent(word: &[char], at: usize) -> bool {
             && is(at + 2, vowel)
 }
 
-/// How a letter is said by itself.
-pub fn letter(c: char) -> &'static str {
-    const SAID: [&str; 26] = [
-        "e", "bi", "si", "di", "i", "Ef", "Ji", "eC", "I", "Je", "ke", "El", "Em", "En", "o", "pi",
-        "kyu", "ar", "Es", "ti", "yu", "vi", "dublyu", "Eks", "wI", "zi",
-    ];
-    match c {
-        'a'..='z' => SAID[c as usize - 'a' as usize],
-        _ => "",
-    }
-}
-
 fn is_vowel_sound(c: u8) -> bool {
     matches!(c, b'a' | b'e' | b'E' | b'i' | b'I' | b'o' | b'u' | b'@')
 }
@@ -190,20 +178,4 @@ pub fn apart(a: &[u8], b: &[u8], most: f32) -> f32 {
         }
     }
     row[b.len()]
-}
-
-/// Which kinds of sound there are in it, a bit for each: what is far off
-/// is told by that at once.
-pub fn kinds(sounds: &[u8]) -> u16 {
-    sounds.iter().fold(0, |all, c| {
-        all | match c {
-            b'p' | b'b' | b'f' | b'v' => 1,
-            b't' | b'd' | b'T' => 2,
-            b'k' | b'g' => 4,
-            b's' | b'z' | b'S' | b'C' | b'J' => 8,
-            b'm' | b'n' | b'N' => 16,
-            b'l' => 32,
-            _ => 0,
-        }
-    })
 }

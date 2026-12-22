@@ -1228,18 +1228,41 @@ to be sent it.
 **Paths, names and commands** are written the way they are typed by
 `src/dictation/words.rs`, after the recogniser and in plain code: the
 framework writes "off slash session.ts" for `auth/session.ts`, and cannot
-be told of a name beforehand. Three things go into it. Its *other
-readings* (`alternativeTranscriptions`): "until to | until just | in
-Tilda" has what was said in third place, and another reading than the
-first is taken only where a name or a form comes of it. The *names*
-(`Lexicon`), found by how they sound: a rough key of their sounds
-(`words/sounds.rs`) and a distance in which "b" for "v" costs less than
-"b" for "s", with how far off a name may be in one place (`fits`). And
-the *spoken forms*: every one is in the table `FORMS` in that file's
-tests, with what it needs beside it, an example, and a sentence of plain
-English it must leave as it is, both of which are run. The words nearly
-everyone uses (`words/common.txt`) are not taken for a name by their
-sound. Only English is touched, and only with `dictation_tidy` on.
+be told of a name beforehand. One rule goes before all others there: what
+was said in plain English is typed as it was heard. Nothing is changed for
+being *like* something. (The first version went by likeness, with a score
+and thresholds. It got four in five technical words right and turned "from
+150 to 180" into "15.0 to 18.0", `src/users.ts` into the `src/user.ts`
+there was, and "Send Jason the docs" into "Send JSON the docs".) What is
+changed has one of these reasons:
+
+- A sign was said where one is typed. Every spoken form is in the table
+  `FORMS` in `words/tests.rs`, with what it needs beside it, an example, and
+  sentences of plain English it must leave as they are; all are run.
+- A known name was heard to the letter (`known`, `meant`): its letters and
+  the signs in it are looked up as they are, with no measure of likeness. A
+  name with a sign in it needs the sign to have been said, one that is all
+  ordinary words needs a word beside it that says it is a name, and one of
+  a program's (`useSession`) needs "function" or the like.
+- What was heard is no English and sounds like something the app has by
+  name (`like`, `words/sounds.rs`), all its other words being there to the
+  letter: "Kav Engine" for `kov-engine`. An English word is taken for one
+  only with a capital the recogniser gave it and another of the same
+  family beside it.
+
+Another reading than the recogniser's first (`alternativeTranscriptions`)
+is taken only where all it has otherwise is where the first has something
+that is no English, and it has a known name there: "until to | until just
+| in Tilda" before "slash KW".
+
+What English is, `words/english.rs` knows: the list of words that is on
+every Mac (`/usr/share/dict/web2`, Webster's Second International, whose
+copyright has lapsed) and the proper names beside it, read where they are
+as a dictation begins (some four megabytes in memory from then on), and
+`words/common.txt`, this project's own list of everyday and newer words;
+with the endings taken off. Without the system's list every word counts as
+English, and only signs and exact names are written. Only English is
+touched at all, and only with `dictation_tidy` on.
 
 `src/dictation/names.rs` gathers the names on a thread of its own as a
 dictation begins, from what `Workspace::dictation_place` hands it: the
@@ -1249,12 +1272,19 @@ favorites, folders used lately, what is in the repository folders), up to
 150 from the last 200 rows of the session's screen, the lowest first
 (only what looks like a name: a sign, a capital or a number in it), and
 up to 250 files and folders of the session's folder, those changed last
-first. A folder macOS would ask the user about is not looked through
-(`may_look`), and of a session on another machine there is its screen and
-title only. The names are in memory for one dictation; none is written,
-logged or handed to the framework. `Heard` keeps the readings and writes
-the sentence that is not over yet again as it grows, about a millisecond of work
-with 580 names, so the panel shows what will be typed.
+first. The user's own and those built in are there at once; the others
+follow. Files, folders, branches and screens hold what anyone may have
+written, and a name is typed for the user: so each goes through one check
+(`Known::sound`: letters and digits with `.`, `_`, `-`, `/` and `~`, a
+hundred characters at the most, nothing that could not have been said),
+and those of the screen and the folder count to the letter only. A folder
+macOS would ask the user about is not read, nor its branches, nor by a link
+(`looked_at` follows each step of the way itself). Of a session on another
+machine there is its screen and title only. The names are in memory for one
+dictation; none is written, logged or handed to the framework. `Heard`
+keeps the readings and writes the sentence that is not over yet again as it
+grows, a tenth of a millisecond or so of work for each line with 1,500
+names, so the panel shows what will be typed.
 
 What was measured, on macOS 27.2.1, before that was chosen: 105
 sentences as one dictates them to Claude Code, 67 with paths, names,
@@ -1272,16 +1302,16 @@ word.
 | with 20 `contextualStrings` | 32% | 34% | 29% | 75% | 0.16 s to start |
 | with 100 | 41% | 42% | 38% | 75% | 0.35 s to start |
 | with 500 | 40% | 41% | 38% | 75% | 1.9 s to start |
-| with 100, and `words.rs` after it | 65% | 70% | 56% | 75% | 0.35 s to start |
+| with 100, and `words.rs` after it | 46% | 49% | 41% | 75% | 0.35 s to start |
 | `SpeechTranscriber`, corrected by Apple's on-device model | 50% | 56% | 38% | 67% | 0.46 s to finish |
-| **`SpeechTranscriber` and `words.rs`** | **80%** | **90%** | **60%** | **83%** | 1 ms |
-| that, of the first reading only | 73% | 84% | 50% | 83% | |
-| that, with none of the names known | 62% | 71% | 44% | 83% | |
-| that, corrected by Apple's on-device model | 71% | 78% | 56% | 67% | 0.43 s to finish |
+| **`SpeechTranscriber` and `words.rs`** | **53%** | **64%** | **32%** | **83%** | under 1 ms |
+| that, of the first reading only | 52% | 62% | 32% | 83% | |
+| that, with none of the names known | 46% | 55% | 29% | 83% | |
+| `words.rs` as it was first, by likeness | 80% | 90% | 60% | 83% | 1 ms |
 | Whisper large-v3-turbo (4 bit) | 54% | 55% | 52% | 97% | 0.4 s a sentence |
 | the same with 100 words in its prompt | 57% | 57% | 57% | 97% | 0.5 s |
-| the same without them, and `words.rs` after it | 90% | 91% | 88% | 97% | |
-| Parakeet TDT 0.6b v2, and `words.rs` after it | 90% | 90% | 89% | 98% | 0.9 s, on the processor |
+| the same without them, and `words.rs` after it | 76% | 78% | 72% | 97% | |
+| Parakeet TDT 0.6b v2, and `words.rs` after it | 75% | 76% | 73% | 98% | 0.9 s, on the processor |
 
 What came of it. `SpeechTranscriber` takes `contextualStrings` without
 complaint and gives the same words to the letter with any number of them.
@@ -1299,16 +1329,25 @@ rest and a noisy room better; either would be a download of half a
 gigabyte or so and an engine to keep, and gives its words at the end of a
 sentence rather than as they are said.
 
-Two more lots of sentences, 45 and 30, were written before anything was
-tried on them: 34% and 31% right before, 77% and 72% the first time,
-and 80% and 79% with what they showed mended. No plain sentence of any lot
-was changed, and of 18,685 sentences of this repository's own prose 17
-were: nine have "SSH" in them, which is typed `ssh`, and eight are about
-dictating and hold examples of it. With this repository's own files and
-branches for the names 23 were; the rest of those are "hex code", which a
-project here is called. A
-voice made by a machine is clearer than a person's: these numbers compare
-one way with another, and a person will see lower ones.
+Two more lots of sentences, 45 and 30, have 58% and 52% right where 34%
+and 31% were. A voice made by a machine is clearer than a person's: these
+numbers compare one way with another, and a person will see lower ones.
+
+Harm was measured by itself, with several lists of names each time (none, a
+repository's files, numbers on the screen, a web shop's project, folders
+named after everyday words):
+
+| plain English | by likeness, as it was first | now |
+| --- | --- | --- |
+| 775 sentences typed to provoke it | 73 to 132 changed | none; one with "folder called" before a folder's name |
+| 534 clips, spoken by `say`, a part in noise | 29 to 99 | the same one, and "one.5 million" mended to "1.5 million" |
+| 20,019 sentences of documentation | 158 to 385 | 2: "Github" and "Postgresql" in their own capitals |
+| 337 new sentences about an office, a hospital, a school, a journey and a shop, written after the rules were done | 1 to 9 | none; "rota" as the user had listed it |
+| the same spoken, 674 clips | 11 to 30 | 7, all of them numbers the recogniser had left half in words ("2.one%"), mended |
+
+A good part of these are in `words/plain.txt`, some as the recogniser gave
+them with all its readings, and a test has every one go through with each
+of five lists of names: none may change.
 
 The sentences (`src/dictation/measure.tsv`) and the runner are in the
 repository. It makes the sounds with `say`, gives them to the real helper
@@ -1515,7 +1554,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
 | `src/dictation.rs`, `src/dictation/engine.rs`, `src/dictation/helper.swift`, `build.rs` | The app's own dictation: the key, what is heard, the panel and its place; the helper that listens, run as a program apart; the helper itself, in Swift; and how it is built |
-| `src/dictation/words.rs`, `src/dictation/words/`, `src/dictation/names.rs` | What was heard written the way it is typed: the rules, the lists and sounds they go by, and where the names come from |
+| `src/dictation/words.rs`, `src/dictation/words/`, `src/dictation/names.rs` | What was heard written the way it is typed, where it is technical: the rules, how what was heard is parted, what is English, the lists and sounds they go by, the plain sentences that may not change, and where the names come from |
 | `src/dictation/measure.rs`, `src/dictation/measure.tsv` | How well technical words are heard, measured when it is asked for |
 | `src/workspace/dictating.rs` | What the windows do with a dictation: the one that is on and its session, its keys, typing what was heard, its panel and tags |
 | `src/system_text.rs` | Text the system puts into a window with no key pressed (the system's dictation, an emoji chosen), caught in winit's view and handed to the app |

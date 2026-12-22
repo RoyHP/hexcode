@@ -1611,18 +1611,20 @@ mod tests {
         assert!(heard.know(names(&["~/kw", "bov-engine"])));
         assert_eq!(heard.settled(), "Look in ~/kw.");
         // A name whose end is still to come is open from where it begins.
-        heard.settle(&one(" Then try the Bob"));
-        assert_eq!(heard.settled(), "Look in ~/kw. Then try the Bob");
+        heard.settle(&one(" Then try the Bav"));
+        assert_eq!(heard.settled(), "Look in ~/kw. Then try the Bav");
         assert!(heard.interim(&one(" engine now")));
         assert_eq!(heard.settled(), "Look in ~/kw. Then try the");
         assert_eq!(heard.open(), "bov-engine now");
         assert_eq!(heard.typed(), "Look in ~/kw. Then try the bov-engine now ");
         heard.settle(&one(" engine now."));
         assert_eq!(heard.typed(), "Look in ~/kw. Then try the bov-engine now. ");
-        // Of several readings the one that makes a name.
-        heard.settle(&["Not Bobbin gin.".to_owned(), "Not Bob engine.".to_owned()]);
+        // Of several readings the one that has a name in it, where the
+        // first has something that is no English; and none other.
+        heard.settle(&["Not bovenjin.".to_owned(), "Not bov engine.".to_owned()]);
+        heard.settle(&["The oven gin.".to_owned(), "The bov engine.".to_owned()]);
         assert!(
-            heard.typed().ends_with("Not bov-engine. "),
+            heard.typed().ends_with(" Not bov-engine. The oven gin. "),
             "{}",
             heard.typed()
         );

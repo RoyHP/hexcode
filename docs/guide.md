@@ -1019,41 +1019,48 @@ only you press Return. Read it over, change it, dictate some more, and
 send it when it says what you mean.
 
 **Paths, names and commands** are written the way they are typed, in
-English: the panel shows them so as you speak, and so they go in.
+English, where that is plainly what you said: the panel shows them so as
+you speak, and so they go in.
 
 | You say | It types |
 | --- | --- |
 | "look in tilde slash work slash app" | `look in ~/work/app` |
-| "source slash main dot R S" | `src/main.rs` |
-| "the package dot jason and the read me" | `the package.json and the README` |
+| "open source slash main dot R S" | `open src/main.rs` |
+| "update the package dot jason" | `update the package.json` |
 | "run cargo test dash dash locked" | `run cargo test --locked` |
 | "rename load underscore config" | `rename load_config` |
 | "tag zero dot nine dot one" | `tag 0.9.1` |
 | "restart it on K one" | `restart it on k1`, if you have a machine `k1` |
+| "delete the landing page folder" | `delete the landing-page folder`, if there is one |
+
+Everything else is typed as it was heard. That comes first: a name it
+misses you will see, and a plain word changed behind your back you might
+send. So "a slash in the budget" and "a writer slash director" stay as they
+are; so does "the landing page is slow", whatever a folder is called, since
+nothing in it says that you mean the folder; and so do "Jason", "150" and
+"get checkout working".
 
 HexCode knows the names it already has: your projects, repository folders,
-favorites and machines, the session's title, the branches and files in its
-folder, and what is written on its screen, which is mostly what you are
-talking about. A name is found by how it sounds, so a folder called
-`fen-api` is written so though the speech model heard "Fenn API". (For a
-session on another machine it goes by the screen, the title and the names
-the app has; nothing is asked of that machine.) They are gathered when you
-begin, kept in memory for as long as you dictate, and are not stored,
-logged or sent.
+favorites and machines, the branches and files in the session's folder, the
+session's title, and what is written on its screen. A name is written where
+you said it to the letter ("kov API" for a project called `kov-api`), and,
+where it is one of your projects, branches or folders, also where what was
+heard is no English word and sounds like it ("Kav Engine" for
+`kov-engine`). A name made of everyday words is written only where a word
+beside it says that it is one: folder, file, branch, project, repository. (For a session on another
+machine it goes by the screen, the title and the names the app has;
+nothing is asked of that machine.) The names are gathered when you begin,
+kept in memory for as long as you dictate, and are not stored, logged or
+sent. What English is, it knows from the list of words that comes with
+macOS.
 
-Ordinary English is left as it was heard. "A slash in the budget" stays
-that, and so does "fifteen one-page notes": a sign is written for a word
-only where something beside it says so (a second slash, a file's ending, a
-name that is known), and another word for the one that was heard only
-where it sounds like a name that is known. "Fifteen one" is `15.1` only
-in a sentence about a version, with one close to it on the screen.
-
-It will still get some wrong, a name of one short, common word most of
-all. For one it keeps getting wrong, add it in the settings under **Words
-dictation should know**: the word as it is typed, and beside it, if it is
-not said as it is written, how you say it (`kubectl`, said "cube cuttle").
-Those are written whenever they are heard. To have everything typed as it
-was heard, turn off "Written as typed" there.
+It will miss some. For a name it keeps getting wrong, add it in the
+settings under **Words dictation should know**: the word as it is typed,
+and beside it, if it is not said as it is written, how you say it
+(`kubectl`, said "cube cuttle"). Those are written as you have them
+whenever they are heard to the letter, everyday words too, so list one of
+those only if you want that. To have everything typed as it was heard, turn
+off "Written as typed" there.
 
 A dictation belongs to the session it was begun in. If the keyboard goes
 somewhere else while it listens (you focus another session, open a panel,

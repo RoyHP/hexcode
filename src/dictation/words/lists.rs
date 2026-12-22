@@ -1,52 +1,74 @@
 //! The words the rules of [`super`] go by. (Kept several to a line: they
 //! are lists to read, not code.)
 
-/// The endings files have, and what else they are heard as.
+/// The endings files have that are no word when they are said: "dot t s"
+/// is one wherever it is said.
 #[rustfmt::skip]
-pub const ENDINGS: &[(&str, &[&str])] = &[
-    ("ts", &[]), ("tsx", &[]), ("js", &["jay s"]), ("jsx", &[]), ("mjs", &[]),
-    ("json", &["jason", "jayson", "j son", "jsun"]), ("rs", &["ars"]), ("py", &["pie", "pi"]),
-    ("md", &["markdown", "mark down"]),
-    ("toml", &["tomil", "tommel", "tomal", "tamil", "tumble", "tomo"]), ("yml", &[]),
-    ("yaml", &["yamel", "yammel", "yamal"]), ("swift", &[]), ("sh", &[]), ("zsh", &[]),
-    ("html", &[]), ("css", &[]), ("scss", &[]), ("txt", &["text"]), ("log", &[]), ("lock", &[]),
-    ("go", &[]), ("rb", &[]), ("java", &[]), ("kt", &[]), ("cpp", &[]), ("php", &[]),
-    ("sql", &["sequel"]), ("csv", &[]), ("xml", &[]), ("svg", &[]), ("png", &[]),
-    ("jpg", &["jpeg"]), ("gif", &[]), ("pdf", &[]), ("env", &[]), ("local", &[]), ("conf", &[]),
-    ("vue", &["view"]), ("wgsl", &[]), ("plist", &["p list"]), ("com", &[]), ("dev", &[]),
-    ("org", &[]), ("io", &[]), ("ai", &[]), ("net", &[]),
+pub const ENDINGS: &[&str] = &[
+    "ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "rs", "py", "md", "mdx", "toml", "yml", "yaml",
+    "sh", "zsh", "html", "css", "scss", "txt", "rb", "kt", "cpp", "hpp", "php", "sql", "csv",
+    "tsv", "xml", "svg", "png", "jpg", "jpeg", "gif", "webp", "pdf", "vue", "wgsl", "plist",
+    "conf", "ini", "ipynb", "cs", "hs", "tf", "env",
 ];
 
-/// Those of them that addresses have, not files.
+/// And those that are words as well ("the red dot goes local"): only
+/// where the recogniser has written the file as one, or it is known.
 #[rustfmt::skip]
-pub const ADDRESSES: &[&str] = &[
-    "com", "org", "io", "dev", "ai", "net",
+pub const ENDING_WORDS: &[&str] = &[
+    "go", "log", "lock", "java", "local", "example", "test", "spec", "config", "map", "dev", "com",
+    "org", "io", "ai", "net", "app", "uk", "lua", "text", "c", "h", "m", "s", "gz", "zip", "gs",
+    "swift", "svelte",
 ];
 
-/// Files whose name begins with a dot, as "dot env" is.
+/// How some endings are heard: no word anyone means after "dot".
 #[rustfmt::skip]
-pub const DOTTED: &[&str] = &[
-    "env", "gitignore", "gitattributes", "github", "claude", "vscode", "zshrc", "bashrc", "npmrc",
-    "nvmrc", "ssh", "config", "local", "dockerignore", "editorconfig", "prettierrc",
+pub const HEARD_ENDINGS: &[(&str, &str)] = &[
+    ("tomil", "toml"), ("tommel", "toml"), ("tomal", "toml"), ("yamel", "yaml"),
+    ("yammel", "yaml"), ("jayson", "json"),
 ];
 
-/// Folders whose name says that a slash after it is a path's; and what
-/// stands before the slash in a branch's name.
-#[rustfmt::skip]
-pub const FOLDERS: &[&str] = &[
-    "src", "source", "docs", "doc", "test", "tests", "lib", "bin", "scripts", "script", "app",
-    "apps", "packages", "components", "pages", "public", "assets", "examples", "crates", "cmd",
-    "internal", "target", "build", "dist", "repos", "repo", "work", "users", "library", "config",
-    "utils", "hooks", "api", "server", "client", "styles", "vendor", "tools", "home", "etc",
-    "tmp", "var", "usr", "opt", "fix", "bugfix", "hotfix", "feature", "features", "feat", "chore",
-    "refactor", "release", "origin",
-];
+/// Folders of source code that are no English: two slashes after one of
+/// these are a path's.
+pub const FOLDERS: &[&str] = &["src", "crates", "node_modules", "utils"];
 
-/// The folders at the top of a Mac or a Linux machine.
+/// The folders at the top of a Mac or a Linux machine, as they are
+/// written; and those of them that are no English word.
 #[rustfmt::skip]
 pub const TOP: &[&str] = &[
-    "etc", "tmp", "var", "usr", "opt", "bin", "users", "applications", "volumes", "private",
-    "dev",
+    "etc", "tmp", "var", "usr", "opt", "bin", "Users", "Applications", "Library", "Volumes",
+    "private", "dev", "home",
+];
+pub const TOP_ALONE: &[&str] = &["etc", "tmp", "var", "usr"];
+
+/// Those in the home folder.
+pub const HOME: &[&str] = &[
+    "Library",
+    "Documents",
+    "Desktop",
+    "Downloads",
+    "Pictures",
+    "Movies",
+];
+
+/// What is done with a path, and is no folder where a sentence begins
+/// with it.
+#[rustfmt::skip]
+pub const DONE: &[&str] = &[
+    "run", "open", "see", "look", "read", "use", "check", "compare", "delete", "move", "edit",
+    "show", "add", "create", "remove", "rename", "copy", "cut", "write", "put", "list", "find",
+    "make", "get", "go", "clear", "clean", "commit", "print", "update", "change", "start",
+];
+
+/// What a branch's name begins with.
+#[rustfmt::skip]
+pub const KINDS: &[&str] = &[
+    "fix", "bugfix", "hotfix", "feature", "feat", "chore", "refactor", "release",
+];
+
+/// What is right before a branch's name.
+#[rustfmt::skip]
+pub const TO_BRANCH: &[&str] = &[
+    "branch", "checkout", "switch", "merge", "rebase", "delete", "rename", "push", "b", "onto",
 ];
 
 /// Claude Code's own commands.
@@ -56,85 +78,88 @@ pub const COMMANDS: &[&str] = &[
     "mcp", "memory", "model", "permissions", "resume", "review", "rewind", "status", "usage",
     "agents", "hooks", "loop", "simplify",
 ];
+/// What may come after one of them, for it to be one: not what "slash
+/// prices" cuts.
+#[rustfmt::skip]
+pub const AFTER_COMMAND: &[&str] = &[
+    "and", "then", "now", "first", "again", "command", "before", "after", "on", "in", "there",
+    "here", "if", "when", "so",
+];
 
 /// Programs whose options are said after them.
 #[rustfmt::skip]
 pub const PROGRAMS: &[&str] = &[
-    "git", "grep", "tail", "head", "ls", "rm", "cp", "mv", "curl", "tar", "ssh", "cargo", "npm",
-    "npx", "node", "docker", "kubectl", "python", "pip", "chmod", "find", "ps", "kill", "make",
-    "bash", "zsh", "sed", "awk", "cat", "commit", "mkdir", "du", "df", "wc", "sort", "scp",
-    "rsync", "claude",
+    "git", "grep", "ls", "rm", "cp", "mv", "curl", "tar", "ssh", "cargo", "npm", "npx", "pnpm",
+    "docker", "kubectl", "python", "pip", "chmod", "ps", "bash", "zsh", "sed", "awk", "mkdir",
+    "du", "df", "wc", "scp", "rsync", "gh", "brew",
+];
+/// And those that are ordinary words: only right before the option.
+#[rustfmt::skip]
+pub const PROGRAM_WORDS: &[&str] = &[
+    "tail", "head", "cat", "sort", "find", "make", "node", "kill", "claude",
 ];
 
-/// Options of more than one word, or that a word near them is heard for.
-/// (Any other single word after "dash dash" is taken as it is.)
+/// What is right before an option by itself; and what is said after "dash
+/// dash" of the sign.
+#[rustfmt::skip]
+pub const TO_OPTION: &[&str] = &[
+    "with", "use", "using", "add", "pass", "try", "option", "flag", "run", "without", "needs",
+];
+#[rustfmt::skip]
+pub const NO_OPTION: &[&str] = &[
+    "and", "or", "it", "the", "a", "an", "is", "in", "then", "that", "which", "after", "before",
+    "between", "instead", "at", "to", "for", "here", "there", "but", "very", "not", "from",
+];
+
+/// Options of more than one word. (Any other word after "dash dash" is
+/// taken as it is.)
 #[rustfmt::skip]
 pub const FLAGS: &[&str] = &[
     "all-targets", "all-features", "no-edit", "no-verify", "no-cache", "no-commit", "dry-run",
     "force-with-lease", "set-upstream", "save-dev", "fail-fast", "name-only", "exit-code",
-    "allow-empty", "skip-permissions", "dangerously-skip-permissions", "output-format", "oneline",
-    "onto", "locked", "amend", "headless", "verbose", "rebase", "release", "continue", "abort",
-    "help", "version", "watch", "force", "config", "global", "staged", "cached", "hard", "soft",
-    "all", "json", "quiet", "resume", "print", "model", "port", "host", "prod",
+    "allow-empty", "onto", "skip-permissions", "dangerously-skip-permissions", "output-format", "oneline",
 ];
 
-/// git's commands: those that "get" or "good" before them can only be git
-/// for, and those that need more than that.
+/// git's commands.
 #[rustfmt::skip]
 pub const GIT: &[&str] = &[
     "stash", "rebase", "checkout", "status", "bisect", "cherry-pick", "reset", "fetch", "clone",
     "init", "commit", "push", "pull", "log", "diff", "merge", "add", "branch", "show", "tag",
     "switch", "restore", "blame", "worktree", "remote",
 ];
-
-/// The developer's words that are the same everywhere, as they are
-/// typed. (Case is what most of them are here for; and those the
-/// recogniser does not know.) One that is an ordinary word as well (Rust,
-/// React, Metal, Swift) is not here: whether it is meant cannot be told,
-/// and nothing is lost by a small letter.
+/// npm's, and those of the programs like it.
 #[rustfmt::skip]
-pub const BUILT_IN: &[&str] = &[
-    "Claude Code", "CLAUDE.md", "AGENTS.md", "Anthropic", "Haiku", "subagent", "subagents", "ssh",
-    "git", "GitHub", "GitLab", "GitHub Actions", "npm", "npx", "pnpm", "TypeScript", "JavaScript",
-    "Node.js", "Next.js", "Vue.js", "Postgres", "PostgreSQL", "SQLite", "Redis", "Vite", "Vitest",
-    "Tailwind", "wgpu", "WebGPU", "macOS", "iOS", "tmux", "YAML", "TOML", "API", "CLI", "UTF-8",
-    "WebSocket", "WebSockets", "clippy", "OAuth", "Kubernetes", "kubectl", "Terraform", "Xcode",
-    "Django", "FastAPI", "ESLint", "GraphQL", "nginx", "Ubuntu", "Homebrew", "cargo", "Docker",
-    "repo", "localhost", "stdout", "stderr", "stdin", "regex", "async", "README", "README.md",
-    "Makefile", "Dockerfile", "changelog", "CHANGELOG.md", "package.json", "package-lock.json",
+pub const NPM: &[&str] = &[
+    "run", "install", "test", "start", "ci", "init", "publish", "exec", "dev", "i",
+];
+
+/// Files that are called the same everywhere, as they are typed.
+#[rustfmt::skip]
+pub const FILES: &[&str] = &[
+    "CLAUDE.md", "AGENTS.md", "README.md", "CHANGELOG.md", "package.json", "package-lock.json",
     "tsconfig.json", "Cargo.toml", "Cargo.lock", "docker-compose.yml", "pyproject.toml",
     "requirements.txt", "settings.json", "index.html", "index.ts", "main.rs", "lib.rs", "main.py",
-    ".env", ".env.local", ".gitignore", ".zshrc", "/etc/hosts", "~/.zshrc", "~/.ssh/config",
-    "vite.config.ts", "getters", "middleware", "frontend", "backend", "monorepo", "codebase",
-    "webhook", "webhooks", "Ghostty", "Neovim",
+    ".env", ".env.local", ".env.example", ".gitignore", ".zshrc", "vite.config.ts", "/etc/hosts",
+    "~/.zshrc", "~/.ssh/config", "Node.js", "Next.js", "Vue.js",
 ];
 
-/// Those of them that are taken by their sound as well: long enough, and
-/// like nothing else that is said. (And the files among them. The rest
-/// have to be heard to the letter: "a clip" is no clippy, "red is" no
-/// Redis.)
+/// The developer's words that mean nothing else, in the capitals they are
+/// written with. (Nothing but the capitals is changed.)
 #[rustfmt::skip]
-pub const BY_SOUND: &[&str] = &[
-    "Claude Code", "Haiku", "subagent", "GitHub", "GitLab", "GitHub Actions", "TypeScript",
-    "JavaScript", "Postgres", "PostgreSQL", "SQLite", "Vitest", "Tailwind", "tmux", "WebSocket",
-    "WebSockets", "Kubernetes", "kubectl", "Terraform", "Docker", "Dockerfile", "GraphQL",
-    "Homebrew", "localhost",
+pub const CAPITALS: &[&str] = &[
+    "GitHub", "GitLab", "TypeScript", "JavaScript", "PostgreSQL", "SQLite", "WebSocket",
+    "WebSockets", "GraphQL", "FastAPI", "ESLint", "WebGPU",
 ];
+/// And those of them that are known by their sound, where what was heard
+/// is no word at all ("Gitab").
+pub const BY_SOUND: &[&str] = &["GitHub", "GitLab", "TypeScript", "Kubernetes"];
 
-/// How some of them are said, where that is neither as they are written
-/// nor letter by letter.
+/// How some names are said that are not said as they are written. (In a
+/// path: a word by itself is that word.)
 #[rustfmt::skip]
-pub const SAID: &[(&str, &[&str])] = &[
-    ("claude", &["cloud", "clawed"]), ("json", &["jason"]), ("sql", &["sequel", "s q l"]), ("sqlite", &["sequel lite", "s q lite"]),
-    ("postgresql", &["postgres q l"]), ("src", &["source", "s r c"]), ("tmux", &["t mux"]),
-    ("macos", &["mac o s"]), ("ios", &["i o s"]), ("oauth", &["o auth"]),
-    ("kubectl", &["cube control", "cube c t l", "cube cuttle"]), ("nginx", &["engine x"]),
-    ("toml", &["tomal"]), ("yaml", &["yammel"]), ("tsconfig", &["t s config"]),
-    ("pyproject", &["pie project"]), ("vitest", &["v test", "veet test", "vie test"]),
-    ("vite", &["veet"]), ("env", &["env", "e n v"]), ("etc", &["e t c", "etcetera"]),
-    ("tmp", &["temp", "t m p"]), ("eslint", &["e s lint"]), ("fastapi", &["fast a p i"]),
-    ("graphql", &["graph q l"]), ("webgpu", &["web g p u"]), ("wgpu", &["w g p u"]),
-    ("utf", &["u t f"]), ("zshrc", &["z s h r c"]),
+pub const SAID: &[(&str, &str)] = &[
+    ("source", "src"), ("temp", "tmp"), ("jason", "json"), ("jayson", "json"), ("sequel", "sql"),
+    ("etcetera", "etc"),
 ];
 
 /// Groups of letters that are said one by one although they could be
@@ -155,68 +180,89 @@ pub const LITTLE: &[&str] = &[
     "is", "are", "was", "were", "be", "been", "am", "do", "does", "did", "will", "would", "can",
     "could", "should", "must", "may", "might", "not", "no", "than", "then", "when", "while",
     "where", "what", "which", "who", "why", "how", "just", "there", "here", "until", "under",
-    "over", "about", "please", "open", "check", "checks", "see", "look", "run", "use", "move",
-    "read", "delete", "compare", "merge", "write", "has", "have", "had", "also", "only", "both",
+    "over", "about", "please", "has", "have", "had", "also", "only", "both", "all", "any", "off",
+    "out", "up", "down", "some", "too", "very", "now",
 ];
 
-/// Words that say a name comes next, or has just been said.
-#[rustfmt::skip]
-pub const BEFORE: &[&str] = &[
-    "function", "method", "variable", "class", "type", "component", "hook", "branch", "project",
-    "folder", "directory", "file", "package", "crate", "module", "table", "field", "command",
-    "repo", "repository", "library", "call", "calls", "called", "calling", "rename", "deploy",
-    "script", "constant", "struct", "enum",
-];
+/// Of those, the ones a folder's name is heard as before a slash, where
+/// it is a word nobody knows ("off slash session.ts" for `auth/…`).
+pub const FOR_A_NAME: &[&str] = &["off", "of", "or", "all", "on", "are", "our"];
+
+/// Words that say a name has just been said, or comes next: of things
+/// that have a name in a folder or a repository.
 #[rustfmt::skip]
 pub const AFTER: &[&str] = &[
-    "project", "repo", "repository", "branch", "folder", "directory", "file", "function",
-    "method", "package", "crate", "library", "module", "component", "class", "hook", "script",
-    "struct",
+    "folder", "directory", "repo", "repository", "project", "branch", "file", "component",
+];
+pub const BEFORE: &[&str] = &["branch", "repo", "repository"];
+/// "a folder called", "the branch named"
+pub const CALLED: &[&str] = &["called", "named"];
+
+/// What is said beside a machine's name, but for the words that hold a
+/// sentence together; and those of these that have a thing after them.
+#[rustfmt::skip]
+pub const MACHINES: &[&str] = &[
+    "machine", "machines", "mac", "session", "sessions", "server", "ssh", "restart", "reboot",
+    "leave", "use", "try", "check", "ping", "copy", "log", "run", "called", "named",
+];
+#[rustfmt::skip]
+pub const OF_A_THING: &[&str] = &[
+    "a", "an", "the", "this", "that", "these", "those", "my", "your", "our", "his", "her", "its",
+    "their", "some", "any", "no", "too", "very", "of", "all",
 ];
 
-/// Words in whose sentence two numbers run together can be a version.
+/// The same of what has a name in a program.
 #[rustfmt::skip]
-pub const SHIPPING: &[&str] = &[
-    "ship", "shipped", "ships", "shipping", "release", "released", "releases", "version",
-    "versions", "tag", "tagged", "bump", "bumped", "upgrade", "upgraded", "changelog", "out",
-];
-/// And those that say so of a number something went into, or came from.
-#[rustfmt::skip]
-pub const CHANGING: &[&str] = &[
-    "goes", "went", "landed", "broke", "broken", "fixed", "move", "moved", "update", "updated",
-    "added", "removed", "works", "worked",
-];
-/// What may follow a version and is not what there are so many of. (Nor
-/// are the words of [`LITTLE`].)
-#[rustfmt::skip]
-pub const UNCOUNTED: &[&str] = &[
-    "yet", "out", "now", "first", "before", "after", "instead", "today", "tomorrow", "again",
-    "next", "soon", "went", "came", "broke",
-];
-/// What there may be a status, a log or a commit of, and git is not meant.
-#[rustfmt::skip]
-pub const COUNTED: &[&str] = &[
-    "from", "of", "message", "messages", "notifications", "updates", "request", "requests",
-    "report", "reports", "names", "hashes", "files", "entries",
-];
-/// What there is of JSON, and what is spoken of with SQL.
-pub const OF_JSON: &[&str] = &[
-    "file", "files", "object", "schema", "response", "parser", "output", "config",
+pub const CODE_AFTER: &[&str] = &[
+    "function", "method", "variable", "class", "hook", "struct", "constant", "component", "enum",
 ];
 #[rustfmt::skip]
-pub const OF_SQL: &[&str] = &[
-    "query", "queries", "database", "databases", "table", "tables", "sqlite", "postgres", "mysql",
-    "sq", "migration", "migrations",
+pub const CODE_BEFORE: &[&str] = &[
+    "function", "method", "variable", "class", "hook", "struct", "constant", "type", "field",
+    "enum", "call", "calls", "rename",
 ];
-/// What gives JSON, and what it is spoken of with.
+
+/// What an identifier is spoken of with, before it.
 #[rustfmt::skip]
-pub const GIVING: &[&str] = &[
-    "returns", "return", "as", "is", "in", "parse", "parses", "send", "sends", "print", "prints",
+pub const IDENTIFIERS: &[&str] = &[
+    "rename", "call", "calls", "called", "named", "name", "function", "method", "variable",
+    "field", "column", "constant", "key", "set", "parameter", "argument", "run", "use",
 ];
+/// Words before "underscore" that do it, though they are not plurals: "the
+/// data underscore growing concerns". (And how one speaks of the sign
+/// itself: "a double underscore prefix".)
 #[rustfmt::skip]
-pub const LIKE_JSON: &[&str] = &[
-    "api", "yaml", "toml", "xml", "csv", "schema", "endpoint", "payload", "parser", "request",
+pub const UNDERSCORING: &[&str] = &[
+    "people", "children", "men", "women", "data", "media", "police", "staff", "further", "again",
+    "rather", "always", "never", "even", "still", "one", "double", "single", "leading", "trailing",
+    "extra", "missing", "another", "first", "last", "second", "third", "long", "wide", "each",
+    "every", "same", "next", "help", "helped",
 ];
+
+/// Folders, repositories and the like, spoken of in a sentence.
+#[rustfmt::skip]
+pub const PLACES: &[&str] = &[
+    "folder", "folders", "directory", "directories", "repo", "repos", "repository", "repositories",
+    "project", "projects", "branch", "branches",
+];
+
+/// Words right before a version's number.
+pub const VERSION: &[&str] = &["version", "release", "versions", "v"];
 
 /// What a thing has before it and what is done has not: "the read me".
-pub const ARTICLES: &[&str] = &["the", "our", "a", "this", "second", "nd", "new", "own"];
+pub const ARTICLES: &[&str] = &["the", "our", "a"];
+/// What may follow "the read me" for it to be the file.
+#[rustfmt::skip]
+pub const AFTER_README: &[&str] = &[
+    "file", "in", "and", "is", "says", "for", "has", "to", "of", "at", "with", "so", "then", "or",
+];
+
+/// The letters everyone knows for something that is no name here.
+#[rustfmt::skip]
+pub const INITIALS: &[&str] = &[
+    "api", "ui", "ux", "url", "id", "ip", "ai", "os", "cpu", "tv", "pc", "hr", "pr", "cv", "vat",
+    "gp", "pm", "am", "uk", "us", "usa", "eu", "un", "dvd", "cd", "gps", "pdf", "faq", "ceo", "cfo",
+    "cto", "diy", "sms", "atm", "bbc", "nhs", "vip", "led", "lcd", "mr", "mrs", "ms", "dr", "st",
+    "vs", "km", "kg", "cm", "mm", "mph", "mb", "gb", "tb", "ok", "ltd", "th", "nd", "rd", "hd",
+    "qr", "x", "i", "a", "cli", "sql", "db", "ci", "nt", "ll", "ve", "re", "d", "m", "s", "t",
+];
