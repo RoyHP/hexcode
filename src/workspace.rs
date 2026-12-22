@@ -48,9 +48,12 @@
 //!   one thing, `present:` say, is with that thing.)
 //!
 //! A type, a constant or a function that one module has and others use is
-//! `pub(super)`, and is named in the list below, so that each of them
-//! finds it with `use super::*`, as it does what several of them use of
-//! the rest of the app. What is private to a module is used nowhere else.
+//! `pub(super)`. Most are named in the list below, so that each module
+//! finds them with `use super::*`, as it does what several of them use of
+//! the rest of the app; those of `sections`, `dictating`, `drift`, `badge`,
+//! `eve`, `popout` and `turns` are mostly called by their module's name
+//! (`sections::grouped`). What is private to a module is used nowhere
+//! else.
 
 use std::{
     path::PathBuf,

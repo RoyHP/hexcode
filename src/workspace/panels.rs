@@ -10,6 +10,11 @@
 //! What takes time, a question to another machine or a folder of
 //! transcripts to read, is done on a thread, and the answer comes through
 //! `pump`.
+//!
+//! A panel has a few lines elsewhere as well, which a new one needs: its
+//! field in `Workspace`; clicks, the pointer and the wheel in `mouse`
+//! (`mouse_button`, `scroll`); text that is typed or pasted in `keys`; and
+//! the answers from its thread in `pumping`.
 
 use super::*;
 use crate::{dirs::Listing, launcher::Choices};

@@ -6,7 +6,8 @@
 //! what the workspace does about them. A session is asked to stop, and
 //! once its program has gone another takes its place on the same
 //! conversation: the same place in the stack, the same window, and the
-//! keyboard if it had it.
+//! keyboard if it had it. (One in a window of its own comes back to the
+//! main window first: see `pop_back_for_restart`.)
 
 use super::*;
 

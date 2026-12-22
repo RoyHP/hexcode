@@ -3,13 +3,14 @@
 //! goes.
 //!
 //! The list is written within a second or so of a change to it
-//! (`save_state`), and not only as the app quits, so that little is lost
-//! with an app that is killed. What is written of a session is what it
-//! takes to bring it back (`remembered`): on this Mac its conversation is
-//! resumed, and on another machine, where it runs on without the app, it
-//! is joined. Whether an update that has been fetched may go in by itself
-//! is here too (`update_due`), since that is the app going as well: the
-//! new copy brings the sessions back from the same list.
+//! (`save_state`; what is in the file is in `state`), and not only as the
+//! app quits, so that little is lost with an app that is killed. What is
+//! written of a session is what it takes to bring it back (`remembered`):
+//! on this Mac its conversation is resumed, and on another machine, where
+//! it runs on without the app, it is joined. Whether an update that has
+//! been fetched may go in by itself is here too (`update_due`), since that
+//! is the app going as well: the new copy brings the sessions back from
+//! the same list.
 
 use super::*;
 
