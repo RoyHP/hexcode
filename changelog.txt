@@ -4,6 +4,14 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.15.7 (2026-12-22)
+  - New, in the winter theme: a gift opened in mid-air has a shadow under it for as long as it is there.
+  - Changed, in the winter theme: a present stays where it stopped, also when a question from Claude or the line you type at comes to be under it. One click opens it, and the keyboard answers the question with it lying there. It is still never let go onto either.
+  - Changed, in the winter theme: a present that floats takes an empty place a little behind the sleigh before it covers any words.
+  - Fixed, in the winter theme: a present drifting down passed in front of an open panel, and presents were not back in their places once the window had been made smaller and larger again.
+  - Fixed: in the new-session panel, a folder marked with the arrow keys was no longer marked once all the names from another Mac had come, and Enter started the session in the folder above it.
+  - Fixed: a favorite or recent folder on another Mac that was edited and typed back showed nothing in it, and a folder whose name ends in a space showed the conversations of the one without it.
+
 0.15.6 (2026-12-22)
   - New, in the winter theme: presents float. Two in three drift down and stop in mid-air anywhere in the window, on an empty place where there is one, and hover there until you click them; the others land on the edges as before. None is ever over the line you type at or a question from Claude.
   - Changed, in the winter theme: 22 of the 43 gifts are drawn clearer, and three of the six boxes have a new bow.
