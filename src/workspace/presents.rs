@@ -776,7 +776,8 @@ impl Workspace {
     /// Whether the pointer is on the sleigh while it can be caught, and not
     /// busy with something else.
     fn over_santa(&self) -> bool {
-        let free = self.mouse_inside && !self.selecting && self.drag.is_none();
+        let busy = self.selecting || self.mouse_captured || self.drag.is_some();
+        let free = self.mouse_inside && !busy;
         free && self.santa.gives() && self.on_santa(Instant::now())
     }
 
@@ -2279,12 +2280,82 @@ mod tests {
         let look = t.w.santa.look(Instant::now(), t.w.viewport, t.w.scale);
         let look = look.unwrap();
         let size = look.pixel as f32;
-        t.w.mouse_move(look.x + 24.0 * size, look.y + 24.0 * size);
+        let on = Vec2::new(look.x + 24.0 * size, look.y + 24.0 * size);
+        // The whole of the terminal is links (what is typed at its program
+        // comes back).
+        t.w.santa.land();
+        let id = t.w.active.unwrap();
+        let guard_on = t.w.options.config.billing_guard;
+        let slot = t.w.slot_mut(id).unwrap();
+        let leave = slot.leave(guard_on, Sent::Passing).unwrap();
+        let line = "https://example.com/a/page ".repeat(3) + "\n";
+        slot.session.text(&line.repeat(40), leave);
+        t.w.mouse_move(on.x, on.y);
+        let began = Instant::now();
+        while !t.w.over_link() {
+            assert!(began.elapsed() < Duration::from_secs(60), "no link there");
+            thread::sleep(Duration::from_millis(5));
+            t.frame();
+            // (It may lie between two of them.)
+            let aside = (began.elapsed().as_millis() % 40) as f32;
+            t.w.mouse_move(on.x + aside - 20.0, on.y);
+        }
+        let on = t.w.mouse;
+        // He comes, and it is one all the while, and after.
+        t.w.santa_command("at:0.5").unwrap();
+        t.w.mouse_move(on.x, on.y);
         assert!(t.w.over_present() && !t.w.over_what_lies());
-        // Not a hand while something is being dragged or selected.
+        assert!(t.w.pointer_link().is_some());
+        // A press on it that is kept back is his if it comes to that: it is
+        // no click on the link any more.
+        t.w.santa.land();
+        t.w.mouse_button(MouseButton::Left, true);
+        assert!(t.w.clicks.holding());
+        t.w.santa_command("at:0.5").unwrap();
+        t.frame();
+        t.w.mouse_button(MouseButton::Left, true);
+        assert!(!t.w.clicks.holding());
+        assert_eq!(t.w.gift.present.each().count(), 1);
+        t.w.mouse_button(MouseButton::Left, false);
+        assert!(t.w.take_links().is_empty());
+        // Not a hand while something is being dragged or selected, here or in
+        // a program that has the mouse.
+        t.w.santa_command("at:0.5").unwrap();
+        assert!(t.w.over_present());
         t.w.selecting = true;
-        assert!(!t.w.over_present());
-        t.w.selecting = false;
+        assert!(!t.w.over_what_lies() && !t.w.over_santa());
+        (t.w.selecting, t.w.mouse_captured) = (false, true);
+        assert!(!t.w.over_santa());
+        t.w.mouse_captured = false;
+    }
+
+    #[test]
+    fn a_present_the_sleigh_lets_go_that_is_not_taken_is_not_given() {
+        let Some(mut t) = Wintry::new() else { return };
+        // Five are there: the one it lets go is not taken, and it has it
+        // still, to be caught for once there is room.
+        for n in 0..santa::present::MOST {
+            t.w.survey_for_present();
+            t.frame();
+            let at = 60 + 130 * n;
+            t.w.present_command(&format!(
+                "{}:at:{at},300",
+                ["add", "rest"][usize::from(n == 0)]
+            ))
+            .unwrap();
+        }
+        t.frame();
+        assert_eq!(t.w.gift.present.each().count(), santa::present::MOST);
+        let before: Vec<u64> = t.w.gift.present.each().collect();
+        t.w.santa.fly(Instant::now(), 1, None);
+        t.w.santa.carry(santa::present::Drop {
+            along: 0.0,
+            design: 1,
+        });
+        t.frame();
+        assert!(!t.w.santa.carries() && t.w.santa.gives());
+        assert_eq!(t.w.gift.present.each().collect::<Vec<_>>(), before);
+        assert!(t.w.gift.gave.is_none());
     }
 
     #[test]

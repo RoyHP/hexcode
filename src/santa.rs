@@ -670,9 +670,9 @@ impl Santa {
     }
 
     /// The present the flight in the air gives if it is caught now, as it
-    /// leaves the sleigh where that is, or at the window's edge while only the
-    /// team before it has come in: it is seen at once. It is still there
-    /// until it `gave` it.
+    /// leaves the sleigh where that is, or at the window's edge while its pile
+    /// is outside (only the team before it has come in, or its end is all that
+    /// is left): it is seen at once. It is still there until it `gave` it.
     pub fn caught(
         &self,
         now: Instant,
@@ -685,7 +685,7 @@ impl Santa {
         let sleigh = flight.way.place(flight.along(now)?, viewport, pixel);
         let left = present::Leaving::off(sleigh, pixel, design, now);
         Some(present::Leaving {
-            from: (left.from.0.max(0.0), left.from.1),
+            from: (left.from.0.clamp(0.0, viewport.0 as f32), left.from.1),
             sure: true,
             ..left
         })
@@ -1525,7 +1525,7 @@ mod tests {
             let mut santa = Santa::new(SEED, true);
             assert!(santa.caught(start, WINDOW, 2.0).is_none() && !santa.gives());
             santa.tend(start, Some(Wall { hour, into: at }), None);
-            for after in [0.4, 2.0, 4.0, 7.5] {
+            for after in [0.4, 2.0, 4.0, 7.5, 7.98] {
                 let now = start + Duration::from_secs_f64(after);
                 let left = santa.caught(now, WINDOW, 2.0).unwrap();
                 // The one it would let go, or would have.
@@ -1535,9 +1535,9 @@ mod tests {
                 let along = after as f32 / CROSSING.as_secs_f32();
                 let sleigh = Way::of(SEED, hour, 0).place(along, WINDOW, 6);
                 let pile = present::Leaving::off(sleigh, 6, left.design, now).from;
-                let off = (left.from.0 - pile.0.max(0.0)).abs() + (left.from.1 - pile.1).abs();
+                let edge = pile.0.clamp(0.0, WINDOW.0 as f32);
+                let off = (left.from.0 - edge).abs() + (left.from.1 - pile.1).abs();
                 assert!(off < 1.0, "{after}: {left:?} {pile:?}");
-                assert!(left.from.0 >= 0.0);
                 designs[left.design] = true;
             }
             // Asked is not given; and given, there is no other, by itself
