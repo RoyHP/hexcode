@@ -1290,10 +1290,9 @@ impl Workspace {
                 true
             }
             // Tab types it as it was heard, or with the names again: only
-            // where the panel says so, for some of it is not as it was.
-            (Key::Tab, Phase::Listening)
-                if plain && (on.heard.as_heard() || !on.heard.changed().is_empty()) =>
-            {
+            // where the panel has said so, for some of it was not as it
+            // was heard.
+            (Key::Tab, Phase::Listening) if plain && on.heard.offered() => {
                 self.dictation_as_heard();
                 true
             }
@@ -1329,6 +1328,13 @@ impl Workspace {
         self.dictation.taken.push(key);
     }
 
+    /// Whether the dictation that is on is held to talk by a key together
+    /// with Cmd or the like.
+    fn held_with_more(&self) -> bool {
+        let down = self.dictation.key_down.as_ref();
+        down.is_some_and(|down| down.began) && !self.dictation_chord().mods.is_empty()
+    }
+
     /// What the panel in a window is to say: how far the dictation there
     /// has got, or which words are kept for the session. None where no
     /// dictation is on there and no words are kept, or none can be shown
@@ -1356,6 +1362,7 @@ impl Workspace {
                 open: String::new(),
                 changed: Vec::new(),
                 as_heard: false,
+                tab: false,
                 runs_on: false,
                 copied: held.copied,
                 bars: 0,
@@ -1373,6 +1380,9 @@ impl Workspace {
             open: on.heard.open(),
             changed: on.heard.changed().to_vec(),
             as_heard: on.heard.as_heard(),
+            // (Not while a key is held with Cmd or the like to talk: Tab
+            // is then another key, and with Cmd macOS's own.)
+            tab: on.heard.offered() && !self.held_with_more(),
             runs_on: on.heard.runs_on(),
             copied: false,
             bars: on.meter.shown,
@@ -2303,6 +2313,38 @@ pub(super) mod tests {
             w.typed(),
             ["Look there. Run cargo test dash dash locked. And dash dash release "]
         );
+        // While the last words are settled it is nobody's.
+        w.say(&[
+            "start",
+            "listening",
+            "settle:Use dash dash release.",
+            "stop",
+        ]);
+        let shown = w.panel_says();
+        assert!(tab(&mut w) && w.panel_says() == shown);
+        w.say(&["done"]);
+        assert_eq!(w.typed(), ["Use --release. "]);
+        // Offered once, it stays: what is changed comes and goes as the
+        // words do, and the key is not the session's in between.
+        w.say(&["start", "listening", "hear:Use dash dash release"]);
+        assert!(w.panel_says().unwrap().contains("tab as heard"));
+        w.say(&["hear:Use a dash"]);
+        assert!(w.panel_says().unwrap().contains("tab as heard"));
+        assert!(tab(&mut w));
+        w.say(&["stop", "done"]);
+        assert_eq!(w.typed(), ["Use a dash "]);
+        // With Cmd held to talk there is no Tab to press.
+        assert!(w.down(Key::L, Mods::SUPER));
+        w.say(&["listening", "settle:Use dash dash release."]);
+        let shown = w.panel_says().unwrap();
+        assert!(
+            shown.contains("--release") && !shown.contains("tab"),
+            "{shown}"
+        );
+        w.held_long();
+        assert!(w.up(Key::L));
+        w.say(&["done"]);
+        assert_eq!(w.typed(), ["Use --release. "]);
         // The next one has the names again.
         w.say(&[
             "start",

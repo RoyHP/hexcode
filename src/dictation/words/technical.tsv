@@ -1,7 +1,8 @@
 # Technical sentences as the recogniser may give them, and how each is typed
 # with the names that the first lines have. One with nothing beside it stays
 # as it was heard: it is missed, and it is seen to be. (Most are a
-# reviewer's; every name is made up.)
+# reviewer's; every name is made up. Some come out by half, the rest as it
+# was heard: that is how it is, and no more than that is held here.)
 
 names	app	~/repos/tidepool tidepool ~/kw kw ~/kw/kov-api kov-api ~/kw/kov-engine kov-engine landing-page ~/work/billing billing shed-lights studio-mini k1 t1 t2
 names	branch	main feature/voice-input fix/login-timeout
@@ -63,7 +64,8 @@ Check out fix slash login dash timeout.	Check out fix/login-timeout.
 Merge fix slash login dash time out into main.
 Rename load underscore config to read underscore config.	Rename load_config to read_config.
 Call it max underscore retries.
-Where is get underscore user underscore by underscore ID used?	Where is get_user_by_ID used?
+Is it user underscore ID, API underscore base underscore URL or parse underscore HTML underscore body?	Is it user underscore ID, api_base_url or parse_html_body?
+Where is get underscore user underscore by underscore ID used?	Where is get_user_by_id used?
 Set TIDEPOOL underscore MONTH to 6.	Set TIDEPOOL_MONTH to 6.
 Look at dot git ignore.	Look at .gitignore.
 Add it to dot ENV.	Add it to .env.

@@ -473,8 +473,9 @@ mod tests {
         let most = Taker::ShellHere.files_most();
         let count = hold(most);
         let began = Instant::now();
-        let Paste::Files(files) = read_own(&own, Taker::ShellHere, count) else {
-            panic!("no files");
+        let files = match read_own(&own, Taker::ShellHere, count) {
+            Paste::Files(files) => files,
+            other => panic!("{other:?} in {:?}", began.elapsed()),
         };
         println!("{most} files: {:?}", began.elapsed());
         assert_eq!(files.len(), most);

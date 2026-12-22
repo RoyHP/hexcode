@@ -558,6 +558,11 @@ pub struct Heard {
     /// not as they were heard.
     typed: (String, String),
     changed: Vec<usize>,
+    /// Some of it has been other than it was heard. (From then on it can
+    /// be had as it was, to the end: what is changed comes and goes as the
+    /// words are gone over, and a key offered for it is not to be another
+    /// one the next moment.)
+    offered: bool,
 }
 
 /// A sentence is over after so many stretches, whether or not it says so.
@@ -634,6 +639,12 @@ impl Heard {
         self.as_heard
     }
 
+    /// Whether it can be had as it was heard, or with the names again:
+    /// where some of it was not as it was heard at some time.
+    pub fn offered(&self) -> bool {
+        self.offered
+    }
+
     /// The names, where it is to be written with them.
     fn with(&self) -> Option<&Lexicon> {
         let names = self.names.as_ref();
@@ -700,6 +711,11 @@ impl Heard {
 
     /// Bring what is typed up to what has been heard.
     fn write(&mut self) {
+        self.write_all();
+        self.offered |= !self.changed.is_empty();
+    }
+
+    fn write_all(&mut self) {
         let open = self.interim.first().map_or("", String::as_str).trim();
         // One of Claude Code's commands, and nothing else (yet).
         let first = |readings: &Stretch| readings.first().cloned().unwrap_or_default();
@@ -984,6 +1000,9 @@ pub struct Look {
     pub changed: Vec<usize>,
     /// They are all as they were heard, because the user asked for it.
     pub as_heard: bool,
+    /// Tab has them as they were heard, or with the names again (see
+    /// `Heard::offered`).
+    pub tab: bool,
     /// The open words follow the settled ones with no space between (see
     /// `Heard::runs_on`).
     pub runs_on: bool,
@@ -1228,10 +1247,11 @@ pub fn panel(look: &Look, cols: u16) -> Panel {
         }
         Phase::Listening => {
             keys = format!("esc cancel · {} or return types it", look.key);
-            if look.as_heard {
-                keys.push_str(" · tab names and paths");
-            } else if !look.changed.is_empty() {
-                keys.push_str(" · tab as heard");
+            if look.tab {
+                keys.push_str(match look.as_heard {
+                    true => " · tab names and paths",
+                    false => " · tab as heard",
+                });
             }
             head.put("● ", LIVE, 0).put("listening", TEXT, 0);
             if !look.language.is_empty() {
@@ -2038,6 +2058,7 @@ mod tests {
             open: String::new(),
             changed: Vec::new(),
             as_heard: false,
+            tab: false,
             runs_on: false,
             copied: false,
             bars: 0,
@@ -2103,6 +2124,7 @@ mod tests {
         // What is not as it was heard has a line under it, all of it and
         // nothing else; and the panel says how to have it back.
         listening.changed = vec![2, 3];
+        listening.tab = true;
         let marked = panel(&listening, PANEL_COLS);
         let lined: String = (marked.rows.iter().flatten())
             .filter(|cell| cell.underline != UnderlineStyle::None)

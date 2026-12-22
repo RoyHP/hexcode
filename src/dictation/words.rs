@@ -617,7 +617,7 @@ impl Lexicon {
         let slash = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Slash);
         // (Not the rest of something that is none; and two slashes are an
         // address's.)
-        if from > 0 && (slash(from - 1) || all[from - 1].kind == Kind::Tilde) {
+        if from > 0 && (slash(from - 1) || all[from - 1].kind == Kind::Tilde) || said.within(from) {
             return None;
         }
         let until = self.until(said, from);
@@ -819,6 +819,9 @@ impl Lexicon {
         let all = &said.atoms;
         let first = &all[from];
         if !first.said() || from > 0 && first.glued && all[from - 1].kind == Kind::Hyphen {
+            return None;
+        }
+        if said.within(from) {
             return None;
         }
         let step = self.step(said, from).filter(|step| step.file)?;
@@ -1465,6 +1468,12 @@ impl<'a> Said<'a> {
         !self.raw(at, at + 1).contains(char::is_lowercase)
     }
 
+    /// Whether an atom is the rest of a word, and not where it begins:
+    /// one with a capital inside it, as GitHub, is two of them.
+    fn within(&self, at: usize) -> bool {
+        at > 0 && self.atoms[at].said() && self.atoms[at].glued && self.atoms[at - 1].said()
+    }
+
     /// The atom so many before another.
     fn before(&self, at: usize, back: usize) -> Option<&Atom> {
         at.checked_sub(back).map(|at| &self.atoms[at])
@@ -1770,6 +1779,9 @@ fn identifier(said: &Said, from: usize) -> Option<Found> {
     let under = |at: usize| all.get(at).is_some_and(|a| a.kind == Kind::Under);
     let part = |at: usize| all.get(at).filter(|a| a.said());
     part(from).filter(|_| under(from + 1) && (from == 0 || !under(from - 1)))?;
+    if said.within(from) {
+        return None;
+    }
     let mut to = from + 1;
     let mut parts = 1;
     while under(to) && part(to + 1).is_some() {
@@ -1808,10 +1820,20 @@ fn identifier(said: &Said, from: usize) -> Option<Found> {
     } else {
         said.raw(from, from + 1)
     };
+    // (Initials are always heard in capitals: "user underscore ID". All of
+    // it in capitals is a constant's name, some of it is not.)
+    let constant = (from..to).step_by(2).all(|at| said.shouted(at));
     let mut out = start.to_owned();
     for at in (from + 2..to).step_by(2) {
         out.push('_');
         out.push_str(said.raw(at, at + 1));
+        if said.shouted(at) && !constant {
+            let from = out.len() - said.raw(at, at + 1).len();
+            out[from..].make_ascii_lowercase();
+        }
+    }
+    if said.shouted(from) && !constant {
+        out[..start.len()].make_ascii_lowercase();
     }
     one.then(|| found(to, out))?
 }
