@@ -29,8 +29,10 @@ use super::wire::Build;
 /// other apps, which the app's own has.
 const ALONE: &str = "hexcode-agent";
 /// How the folder a copy is made in is named, before the number of the
-/// process whose it is.
+/// process whose it is: that of the one that decodes, and that of the app's
+/// own program. (Each has its own: the one is not the other.)
 const COPY_PREFIX: &str = "hexcode-decoder-";
+const APP_PREFIX: &str = "hexcode-itself-";
 /// How much of a program's beginning is read for its number: the list of
 /// what is in it is far shorter.
 const HEAD: usize = 32 * 1024;
@@ -82,8 +84,10 @@ pub(super) fn build() -> Option<Build> {
 pub(super) struct Own {
     file: File,
     which: (u64, u64),
-    /// The copy made of it, once it was nowhere to be found.
+    /// The copy made of it, once it was nowhere to be found; and how the
+    /// folder that is in is named.
     copy: Mutex<Option<PathBuf>>,
+    prefix: &'static str,
 }
 
 impl Own {
@@ -95,6 +99,7 @@ impl Own {
             file,
             which: (meta.dev(), meta.ino()),
             copy: Mutex::new(None),
+            prefix: COPY_PREFIX,
         };
         own.is(build).then_some(own)
     }
@@ -160,11 +165,13 @@ impl Own {
     fn copied(&self) -> io::Result<PathBuf> {
         let temp = std::env::temp_dir();
         sweep(&temp);
-        let dir = temp.join(format!("{COPY_PREFIX}{}", std::process::id()));
+        let dir = temp.join(format!("{}{}", self.prefix, std::process::id()));
         // (One left by an earlier process of the same number.)
         let _ = fs::remove_dir_all(&dir);
         fs::DirBuilder::new().mode(0o700).create(&dir)?;
-        let path = dir.join(ALONE);
+        // (Under the agent's name the app's own would be the agent.)
+        let app = self.prefix == APP_PREFIX;
+        let path = dir.join(if app { "hexcode" } else { ALONE });
         let mut to = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -196,7 +203,11 @@ fn sweep(temp: &Path) {
         let name = entry.file_name();
         let pid = name
             .to_str()
-            .and_then(|name| name.strip_prefix(COPY_PREFIX))
+            .and_then(|name| {
+                [COPY_PREFIX, APP_PREFIX]
+                    .iter()
+                    .find_map(|p| name.strip_prefix(p))
+            })
             .and_then(|pid| pid.parse::<libc::pid_t>().ok());
         let Some(pid) = pid.filter(|pid| *pid > 0) else {
             continue;
@@ -235,7 +246,11 @@ static ITSELF: OnceLock<Option<Own>> = OnceLock::new();
 fn app() -> Option<&'static Own> {
     let find = || {
         let path = std::env::current_exe().ok()?;
-        Own::hold(&fs::canonicalize(&path).unwrap_or(path), build()?)
+        let own = Own::hold(&fs::canonicalize(&path).unwrap_or(path), build()?)?;
+        Some(Own {
+            prefix: APP_PREFIX,
+            ..own
+        })
     };
     ITSELF.get_or_init(find).as_ref()
 }
@@ -342,18 +357,47 @@ mod tests {
     }
 
     #[test]
+    fn the_apps_own_copy_is_beside_the_decoders_and_goes_by_the_apps_name() {
+        let ours = build().expect("a number");
+        let dir = std::env::temp_dir().join(format!("hexcode-both-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // (The decoder's is held under a prefix of this test's own: another
+        // test has the usual one made and taken away.)
+        let held = |name: &str, prefix| {
+            let path = dir.join(name);
+            fs::copy(std::env::current_exe().unwrap(), &path).unwrap();
+            let own = Own::hold(&path, ours).unwrap();
+            fs::remove_file(&path).unwrap();
+            Own { prefix, ..own }
+        };
+        let (alone, app) = (held("alone", "hexcode-both-"), held("app", APP_PREFIX));
+        let copies = [&alone, &app].map(|own| own.find(ours).unwrap());
+        let names = copies.each_ref().map(|copy| copy.file_name().unwrap());
+        assert_eq!(names, [ALONE, "hexcode"]);
+        for (own, copy) in [&alone, &app].into_iter().zip(&copies) {
+            assert!(copy.is_file(), "{copy:?}");
+            assert_eq!(own.find(ours).as_ref(), Ok(copy));
+        }
+        for copy in &copies {
+            let _ = fs::remove_dir_all(copy.parent().unwrap());
+        }
+    }
+
+    #[test]
     fn copies_left_by_processes_that_are_no_more_are_cleared_away_and_no_other() {
         let dir = std::env::temp_dir().join(format!("hexcode-sweep-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         // (No process has a number this large.)
         let gone = dir.join(format!("{COPY_PREFIX}99999999"));
+        let app_gone = dir.join(format!("{APP_PREFIX}99999999"));
         let ours = dir.join(format!("{COPY_PREFIX}{}", std::process::id()));
         let other = dir.join("99999999");
-        for folder in [&gone, &ours, &other] {
+        for folder in [&gone, &app_gone, &ours, &other] {
             fs::create_dir_all(folder.join("inside")).unwrap();
         }
         sweep(&dir);
-        assert!(!gone.exists() && ours.exists() && other.exists());
+        assert!(!gone.exists() && !app_gone.exists() && ours.exists() && other.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

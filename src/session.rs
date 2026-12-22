@@ -246,6 +246,14 @@ pub struct KeyInput {
     pub consumed_mods: Mods,
 }
 
+impl KeyInput {
+    /// What it types, if anything: a shortcut does not, whatever is on it.
+    pub fn typed(&self) -> Option<&str> {
+        let shortcut = self.mods.intersects(Mods::CTRL | Mods::SUPER);
+        self.text.as_deref().filter(|_| !shortcut)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct MouseInput {
     pub action: MouseAction,
@@ -597,13 +605,33 @@ fn ends_in_a_word(text: &str) -> bool {
     (text.chars().next_back()).is_some_and(|c| !c.is_whitespace() && !c.is_control())
 }
 
+/// Whether rows of a screen show a list to choose from, by how Claude Code
+/// draws one: the last pointer among them is at a choice with a number
+/// (`❯ 1. Yes`), and the next is under it, or the one before it over it.
+/// (Where a prompt is typed has that pointer too: under a list that is
+/// done with, that one is the last.)
+fn list_to_choose_from(rows: &[String]) -> bool {
+    let edge = |c: char| c.is_whitespace() || c == '\u{2502}';
+    let plain = |row: &String| row.trim_start_matches(edge).to_owned();
+    let rows: Vec<String> = rows.iter().map(plain).collect();
+    let pointer = |row: &String| row.starts_with(['\u{276f}', '>']);
+    let Some(at) = rows.iter().rposition(pointer) else {
+        return false;
+    };
+    let number = |text: &str| text.trim_start().split_once('.')?.0.parse::<u32>().ok();
+    let Some(here) = number(rows[at].trim_start_matches(['\u{276f}', '>'])) else {
+        return false;
+    };
+    let among = |rows: &[String], wanted| rows.iter().any(|row| number(row) == Some(wanted));
+    among(&rows[at + 1..], here.saturating_add(1)) || here > 1 && among(&rows[..at], here - 1)
+}
+
 /// Whether what is typed after this key would be run together with what
 /// it typed. A key that types nothing (an arrow, a shortcut, Backspace)
 /// has nothing it could be run together with: where the cursor is then,
 /// nobody here knows.
 fn key_types_up_to(input: &KeyInput) -> bool {
-    let types = !(input.mods).intersects(Mods::CTRL | Mods::SUPER);
-    types && input.text.as_deref().is_some_and(ends_in_a_word)
+    input.typed().is_some_and(ends_in_a_word)
 }
 
 /// Have a terminal keep what its program asks to put on the clipboard.
@@ -884,6 +912,15 @@ impl Session {
         match &self.backend {
             Backend::Local(pty) => pty.editing(),
             Backend::Remote(_) => false,
+        }
+    }
+
+    /// Whether its screen is still being brought up to date, after it was
+    /// joined or its connection was down.
+    pub fn replaying(&self) -> bool {
+        match &self.backend {
+            Backend::Local(_) => false,
+            Backend::Remote(link) => link.replaying(),
         }
     }
 
@@ -1988,6 +2025,22 @@ impl Session {
         text
     }
 
+    /// Whether Claude Code has the user choose from a list, as far as its
+    /// screen shows (whatever part of the past is scrolled to).
+    pub fn asks_to_choose(&self) -> bool {
+        let Ok(bar) = self.term.scrollbar() else {
+            return false;
+        };
+        // (Half drawn, it may be about to.)
+        if self.mode(Mode::SYNC_OUTPUT) {
+            return true;
+        }
+        let (end, shown) = (bar.total as usize, bar.len as usize);
+        let rows = (end.saturating_sub(shown)..end).filter_map(|row| self.kept_row_text(row));
+        let rows: Vec<String> = rows.map(|row| row.cells.iter().collect()).collect();
+        list_to_choose_from(&rows)
+    }
+
     /// The cell some text begins at, where it is written on screen: its
     /// column and row. Rows the terminal wrapped are read as the one line
     /// they are. For the offscreen steps that point at something by what
@@ -2924,6 +2977,57 @@ mod tests {
         ] {
             assert!(!key_types_up_to(&key(blank, text)));
         }
+    }
+
+    #[test]
+    fn a_list_to_choose_from_is_known_from_where_a_prompt_is_typed() {
+        let list = |rows: &str| {
+            let rows: Vec<String> = rows.split('|').map(str::to_owned).collect();
+            list_to_choose_from(&rows)
+        };
+        for rows in [
+            " May I?|| \u{276f} 1. Yes|   2. No|| Esc to cancel",
+            " \u{276f} 1. Yes, and more|   that wraps||   2. No",
+            "   1. Yes|   2. Always| \u{276f} 3. No, and say what to do||",
+            "\u{2502} \u{276f} 1. [ ] One \u{2502}|\u{2502}   2. [x] Two \u{2502}",
+            "> 1. Yes|  2. No",
+        ] {
+            assert!(list(rows), "{rows:?}");
+        }
+        for rows in [
+            "",
+            "  1. Yes|  2. No",
+            // Where a prompt is typed, under a list that is done with, and
+            // with something in it.
+            "\u{276f} 1. a prompt with|  2. a list in it||\u{276f} ",
+            "Three things:|1. one|2. two||\u{276f} Try \"fix lint errors\"",
+            "Three things:|1. one|2. two||\u{276f} 1. do the first|  ? for shortcuts",
+            "\u{276f} 12 apples|  13. no",
+            "\u{276f} . and a stop|  1. no",
+        ] {
+            assert!(!list(rows), "{rows:?}");
+        }
+        let mut session = quiet_session(theme::named(None));
+        let mut shows = |text: &str| {
+            session.term.vt_write(text.as_bytes());
+            session.asks_to_choose()
+        };
+        assert!(!shows(""));
+        assert!(!shows(
+            "\u{276f} 1. a prompt with\r\n  2. a list in it\r\n\r\n\u{276f} "
+        ));
+        assert!(shows(
+            "\x1b[2J\x1b[HMay I?\r\n\r\n\u{276f} 1. Yes\r\n  2. No\r\n\r\nEsc to cancel"
+        ));
+        // Whatever part of the past the user looks at meanwhile.
+        assert!(shows(&format!(
+            "{}\u{276f} 1. Yes\r\n  2. No",
+            "line\r\n".repeat(200)
+        )));
+        session.term.scroll_viewport(ScrollViewport::Top);
+        assert!(session.asks_to_choose());
+        session.term.vt_write("\x1b[2J\x1b[H\u{276f} ".as_bytes());
+        assert!(!session.asks_to_choose());
     }
 
     #[test]

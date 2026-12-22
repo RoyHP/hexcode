@@ -912,6 +912,7 @@ impl Workspace {
             on.behind.push(piece);
             return true;
         }
+        self.letters_come(session, Some(piece.words()));
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(session) else {
             return true;
@@ -940,6 +941,7 @@ impl Workspace {
             return;
         }
         self.disarm();
+        self.letters_come(session, Some(piece.words()));
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(session) else {
             return;

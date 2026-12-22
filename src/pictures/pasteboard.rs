@@ -5,7 +5,10 @@
 //! from it ([`Board`]), for a paste. (What is made of that is in
 //! `crate::clipboard`.)
 
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use objc2::{
     msg_send,
@@ -133,15 +136,27 @@ impl Board {
         self.string(TEXT)
     }
 
+    /// The things on it, as many as there are by now.
+    fn items(&self) -> Option<Retained<NSArray<AnyObject>>> {
+        // SAFETY: a pasteboard has the method: it takes nothing, and
+        // gives a list of the things on it, or nothing.
+        unsafe { msg_send![&*self.0, pasteboardItems] }
+    }
+
+    /// The files on it, once all of them are: when many were copied, they
+    /// go on arriving after it counts as written to, and nothing says that
+    /// the last has. So they are read until there are as many a moment
+    /// later. None if that never comes.
+    pub fn files(&self, most: usize) -> Option<Files> {
+        let there = || self.items().map_or(0, |items| items.len());
+        all_there(|| self.files_by_now(most), there)
+    }
+
     /// The files on it, in their order, each with the text that is there
     /// for it (the Finder puts its name), and the text of what is there and
     /// is no file. If there are more than `most`, only how many.
-    pub fn files(&self, most: usize) -> Files {
-        // SAFETY: a pasteboard has the method: it takes nothing, and
-        // gives a list of the things on it, or nothing.
-        let items: Option<Retained<NSArray<AnyObject>>> =
-            unsafe { msg_send![&*self.0, pasteboardItems] };
-        let Some(items) = items else {
+    fn files_by_now(&self, most: usize) -> Files {
+        let Some(items) = self.items() else {
             return Files::default();
         };
         let count = items.len();
@@ -188,6 +203,18 @@ impl Board {
         }
         found
     }
+}
+
+/// The files that are read, once there are as many a moment later: read
+/// again until there are, and given up after a while.
+fn all_there(mut read: impl FnMut() -> Files, there: impl Fn() -> usize) -> Option<Files> {
+    const TRIES: usize = 100;
+    const MOMENT: Duration = Duration::from_millis(20);
+    (0..TRIES).find_map(|_| {
+        let found = read();
+        std::thread::sleep(MOMENT);
+        (found.count > 0 && found.count == there()).then_some(found)
+    })
 }
 
 /// What the Finder calls a file, where that is not its name.
@@ -339,7 +366,7 @@ pub(crate) mod tests {
         let own = Own::new();
         assert!(own.0.kinds().is_empty());
         assert_eq!(own.0.held("public.png", 100), Held::Nothing);
-        assert_eq!(own.0.files(10), Files::default());
+        assert_eq!(own.0.files_by_now(10), Files::default());
         assert_eq!((own.0.address(), own.0.text()), (None, None));
         let count = own.0.count();
         let png = b"\x89PNG\r\n\x1a\n and the rest".to_vec();
@@ -392,7 +419,7 @@ pub(crate) mod tests {
             // (Something that is no file is no file.)
             &[(ADDRESS, "https://example.com/a.png"), (TEXT, "a page")],
         ]);
-        let found = own.0.files(3);
+        let found = own.0.files(3).unwrap();
         // (What the system shows a line break as is its own affair.)
         let read = |file: &File| (file.path.clone(), file.beside.clone());
         let both = [
@@ -403,14 +430,40 @@ pub(crate) mod tests {
         assert_eq!(found.files.iter().map(read).collect::<Vec<_>>(), both);
         assert_eq!(found.other, "a page\n");
         // More than are asked for: how many, and no more is read.
-        let many = own.0.files(2);
+        let many = own.0.files(2).unwrap();
         assert_eq!((many.count, many.files.len()), (3, 0));
         // An address is read as one, and is not a file.
         own.hold(&[&[(ADDRESS, "https://example.com/a.png")]]);
         let address = own.0.address();
         assert_eq!(address.as_deref(), Some("https://example.com/a.png"));
-        assert!(own.0.files(10).files.is_empty());
+        assert!(own.0.files_by_now(10).files.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_still_arriving_is_read_again_until_it_has_all_come() {
+        use std::cell::Cell;
+        let of = |count| Files {
+            count,
+            ..Files::default()
+        };
+        // Three more come after each time they are read, until there are ten.
+        let (there, reads) = (Cell::new(0), Cell::new(0));
+        let read = || {
+            reads.set(reads.get() + 1);
+            of(there.replace((there.get() + 3).min(10)))
+        };
+        assert_eq!(all_there(read, || there.get()), Some(of(10)));
+        assert_eq!(reads.get(), 5);
+        // None is there yet, the first time; and what never stops coming, or
+        // never comes, is said not to have.
+        let late = Cell::new(0);
+        let read = || of(late.replace(late.get() + 1) / 2);
+        assert_eq!(all_there(read, || late.get() / 2), Some(of(1)));
+        let on = Cell::new(0);
+        let read = || of(on.replace(on.get() + 1));
+        assert_eq!(all_there(read, || on.get()), None);
+        assert_eq!(all_there(|| of(0), || 0), None);
     }
 
     #[test]

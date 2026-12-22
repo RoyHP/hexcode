@@ -899,19 +899,29 @@ something new is dropped. A folder is not copied, nor a file over 200 MB,
 and if one of several dropped together is either, none of them is. A copy
 cut off part way leaves nothing behind.
 
-No more than 100 files are copied to another Mac at once, and no more than
-1,000 paths typed on this one: of more than that none is, and the title says
-so. For the whole of a folder, give Claude the folder's own path.
+No more than 100 files are copied to another Mac at once: of more than that
+none is, and the title says in how many goes they can be. (Or put them in one
+zip file, and ask Claude to unpack it there.) On this Mac no more than 1,000
+paths are typed at once; for the whole of a folder, drop the folder itself.
 
 You can go on typing while a copy is on its way: what you type goes in at
 once, and the path comes after it, in one piece (in a shell with a space
-before it, where one is needed). If the session takes no typing when the
-copy is done, the title says what the path waits for, and it is typed as
-soon as that is over: Claude is asking you something, or is still starting
-(its first question, whether to trust the folder, is part of that), the
-connection is down, or typing is held back (see [Billing](#billing)). While
-the session is being restarted it waits too. If the session is closed
-first, nothing is typed, and the copying stops where it is.
+before it, where one is needed). Wait for it before you press Enter, or your
+message goes without it.
+
+A path is no answer to a question, and is not typed while Claude asks you
+one. If a session takes no typing when a path is there, on this Mac or on
+another, the title says what it waits for (`waits for your answer: 1 file
+copied`), and it is typed as soon as that is over: Claude is asking you
+something, or is still starting (its first question, whether to trust the
+folder, is part of that), the connection is down, or typing is held back (see
+[Billing](#billing)). While the session is being restarted it waits too.
+
+If you refused what Claude asked from your phone, HexCode may not know: type
+on, and the path goes in before what you type. After ten minutes it is not
+typed any more, and the title says so until you type there (or for ten
+minutes); a file that was copied is still in the folder above. If the session
+is closed first, nothing is typed, and the copying stops where it is.
 
 A folder dropped on the new-session panel becomes the directory to start
 in, in place of what the field held; a file dropped there puts in the
@@ -978,7 +988,8 @@ on an iPhone, or on another Mac beside this one, is fetched as you paste it.
 Nothing stands still meanwhile (`reading clipboard…` in the title, or
 `sending picture…`), and it is given up after 30 seconds. What is pasted is
 what was on the clipboard when you pressed Cmd+V: if you copy something else
-before it has been read, the title says so, and nothing is pasted.
+before it has been read, or it is gone by then, the title says so, and
+nothing is pasted.
 
 The clipboard is looked at when you press Cmd+V and never otherwise. In a
 panel's field and in the find bar only text is pasted, and nothing is while

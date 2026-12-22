@@ -40,6 +40,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use crate::modes::Modes;
 use crate::protocol::{Frame, HookNotice, RemoteSpec, Size, Welcome};
 use crate::pty::Groups;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
@@ -958,6 +959,8 @@ struct Shared {
     /// Recent output, ending at byte `total` of the session's output.
     ring: VecDeque<u8>,
     total: u64,
+    /// How the terminal stood where that begins.
+    before: Modes,
     client: Option<Client>,
     next_client: u64,
     /// The number given by the first link to say hello.
@@ -985,6 +988,16 @@ struct Shared {
     killed: bool,
     /// How the session was started, if not by the app (see `lateral`).
     asked: Option<protocol::Asked>,
+}
+
+impl Shared {
+    /// Keep what the program has printed, and no more than `most` in all.
+    fn keep(&mut self, output: &[u8], most: usize) {
+        self.ring.extend(output);
+        let excess = self.ring.len().saturating_sub(most);
+        self.before.read(self.ring.drain(..excess));
+        self.total += output.len() as u64;
+    }
 }
 
 /// Session state plus a signal that something in it changed.
@@ -1170,6 +1183,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
         shared: Mutex::new(Shared {
             ring: notice.iter().copied().collect(),
             total: notice.len() as u64,
+            before: Modes::default(),
             client: None,
             next_client: 1,
             first_token: None,
@@ -1213,10 +1227,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<()> {
                     Ok(n) => n,
                 };
                 let Ok(mut s) = hub.shared.lock() else { return };
-                s.ring.extend(&chunk[..n]);
-                let excess = s.ring.len().saturating_sub(RING_BYTES);
-                s.ring.drain(..excess);
-                s.total += n as u64;
+                s.keep(&chunk[..n], RING_BYTES);
                 drop(s);
                 hub.changed.notify_all();
             }
@@ -1770,6 +1781,12 @@ fn client(
         } else {
             hello.offset
         };
+        // And what the program had asked of its terminal before that.
+        let modes = gap.then(|| {
+            let mut before = s.before.clone();
+            before.read(s.ring.iter().take((from - base) as usize).copied());
+            before.told()
+        });
         // The link that started the session is the first to say hello, and
         // says so again on each of its connections (the first may have
         // been lost before its welcome arrived). A build that sends no
@@ -1795,6 +1812,7 @@ fn client(
                 live_from: s.total,
                 fresh,
                 sees_out: true,
+                modes,
             }),
             exit_sent: false,
         });
@@ -1849,6 +1867,7 @@ mod tests {
             shared: Mutex::new(Shared {
                 ring: VecDeque::new(),
                 total: 0,
+                before: Modes::default(),
                 client: None,
                 next_client: 1,
                 first_token: None,
@@ -1973,6 +1992,58 @@ mod tests {
         assert_eq!(said_over(ended, true, Some(true)), Some((Some(0), true)));
         assert_eq!(said_over(ended, true, Some(false)), Some((Some(0), false)));
         assert_eq!(said_over(None, true, Some(false)), Some((None, false)));
+    }
+
+    #[test]
+    fn an_app_that_is_not_given_all_there_was_is_told_what_was_asked_in_the_rest() {
+        let hub = quiet_hub();
+        let print = |text: &str| {
+            let mut s = hub.shared.lock().unwrap();
+            s.keep(text.as_bytes(), 40);
+        };
+        print("\x1b[?2004h\x1b[>1uhello\r\n");
+        let welcomed = |offset: u64| {
+            let (mut app, agent) = UnixStream::pair().unwrap();
+            let pair = native_pty_system()
+                .openpty(pty_size(Size::default()))
+                .unwrap();
+            let master: Mutex<Box<dyn MasterPty + Send>> = Mutex::new(pair.master);
+            let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
+            thread::scope(|scope| {
+                scope.spawn(|| client(agent, &hub, &input, &master));
+                let hello = protocol::Hello {
+                    offset,
+                    ..Default::default()
+                };
+                Frame::Hello(hello).write(&mut app).unwrap();
+                let Frame::Welcome(welcome) = Frame::read(&mut app).unwrap().unwrap() else {
+                    panic!("not welcomed");
+                };
+                let Frame::Output(output) = Frame::read(&mut app).unwrap().unwrap() else {
+                    panic!("sent nothing");
+                };
+                let _ = app.shutdown(Shutdown::Both);
+                (welcome, String::from_utf8(output).unwrap())
+            })
+        };
+        // All of it is there still: nothing is to be told.
+        let (welcome, output) = welcomed(0);
+        assert_eq!((welcome.gap, welcome.modes), (false, None));
+        assert!(output.starts_with("\x1b[?2004h"));
+        // The beginning is let go of, and what is sent begins with a line:
+        // what was asked before that line is told, and nothing of after it.
+        print("one\x1b[?1004h\r\ntwo\x1b[?2031h and all that comes after\r\n");
+        let (welcome, output) = welcomed(0);
+        assert!(
+            welcome.gap && output.starts_with("two\x1b[?2031h"),
+            "{output:?}"
+        );
+        let told = "\x1b[<8u\x1b[>1u\x1b[?2004h\x1b[?1004h";
+        assert_eq!(welcome.modes.as_deref(), Some(told));
+        assert_eq!(welcome.offset + output.len() as u64, welcome.live_from);
+        // (And one that was there until a moment ago is told nothing.)
+        let (welcome, _) = welcomed(welcome.offset);
+        assert_eq!((welcome.gap, welcome.modes), (false, None));
     }
 
     #[test]
@@ -2362,6 +2433,7 @@ mod tests {
             shared: Mutex::new(Shared {
                 ring: VecDeque::new(),
                 total: 0,
+                before: Modes::default(),
                 client: Some(Client {
                     id: 1,
                     cursor: 0,

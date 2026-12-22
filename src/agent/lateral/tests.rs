@@ -1005,6 +1005,7 @@ fn hub(asked: Option<Asked>) -> Arc<Hub> {
         shared: Mutex::new(Shared {
             ring: VecDeque::new(),
             total: 0,
+            before: crate::modes::Modes::default(),
             client: None,
             next_client: 1,
             first_token: None,

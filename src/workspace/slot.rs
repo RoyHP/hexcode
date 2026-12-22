@@ -461,8 +461,16 @@ impl Slot {
         if what != Sent::Passing && !self.exited {
             self.unrestarted = None;
         }
+        // Nor does a note wait any longer than others do for somebody to
+        // read it: they are here.
+        let now = Instant::now();
+        if what == Sent::Typed
+            && let Some(until) = self.note.as_mut().and_then(|note| note.until.as_mut())
+        {
+            *until = (*until).min(now + NOTE_SHOWN);
+        }
         let billed = self.billed();
-        self.guard.leave(billed, on, what, Instant::now())
+        self.guard.leave(billed, on, what, now)
     }
 
     /// What is said above the session's terminal about how it is billed,
@@ -628,9 +636,11 @@ impl Slot {
                     "reconnecting"
                 };
                 text.chip = Some((machine.name.clone(), Some(doing), CHIP_OFFLINE));
-                // While the connection is down, say why if known; or what
-                // waits for it to be back. (Why is said on its window too.)
-                if let Some(problem) = problem.filter(|_| !self.coming.waits()) {
+                // While the connection is down, say why if known; but not
+                // over something that is to be read, as that a paste has
+                // failed, or waits for it to be back. (Why is said on its
+                // window too.)
+                if let Some(problem) = problem.filter(|_| self.to_be_read().is_none()) {
                     text.title = Some(problem.to_lowercase());
                     text.problem = true;
                 }
@@ -706,6 +716,15 @@ pub(super) fn problem_note(text: String) -> Note {
         text,
         problem: true,
         until: Some(Instant::now() + NOTE_SHOWN),
+    }
+}
+
+/// The same, up for longer: whoever it is for may not be there. (Once they
+/// type here it stays no longer than any other.)
+pub(super) fn unread_note(text: String, shown: Duration) -> Note {
+    Note {
+        until: Some(Instant::now() + shown),
+        ..problem_note(text)
     }
 }
 

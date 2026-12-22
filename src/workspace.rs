@@ -181,7 +181,7 @@ use signs::{
 use sky::{SantaView, heed_sleigh, sleigh_grounded};
 use slot::{
     Fate, Note, Slot, calls_for, coming_note, copied_note, fate, problem_note, reading_note,
-    shows_working,
+    shows_working, unread_note,
 };
 use stack::{
     BAR_FADES, BAR_STAYS, DRAG_SCROLL_SPEED, DRAG_SCROLL_ZONE, Placed, StackDrag, StackScroll,

@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 
 use crate::{
     dirs::Listing,
-    history,
+    history, modes,
     protocol::{self, Frame, Hello, RemoteSpec, Size},
     pty::Waker,
 };
@@ -160,6 +160,8 @@ struct Shared {
     fresh: AtomicBool,
     /// The session's daemon has answered at some time.
     welcomed: AtomicBool,
+    /// It has yet to send some of what was printed before it answered.
+    behind: AtomicBool,
     /// The session was heard to be over from an agent that had seen its
     /// program out (see `Frame::Exit`). Not so of one whose agent said
     /// only that it is over, or could not see the program go, or had
@@ -1629,6 +1631,7 @@ impl RemoteLink {
             noted: Mutex::new(Vec::new()),
             fresh: AtomicBool::new(false),
             welcomed: AtomicBool::new(false),
+            behind: AtomicBool::new(false),
             sees_out: AtomicBool::new(false),
             stop: Mutex::new(Ask::No),
             ending: Mutex::new((false, false)),
@@ -1769,6 +1772,14 @@ impl RemoteLink {
     /// there was, at any time, a session there to be shown.
     pub fn welcomed(&self) -> bool {
         self.shared.welcomed.load(Ordering::SeqCst)
+    }
+
+    /// Whether the session's terminal is still being brought up to date:
+    /// what is on its screen is of some time ago.
+    pub fn replaying(&self) -> bool {
+        let old = |output: &VecDeque<Chunk>| output.iter().any(|chunk| chunk.replay);
+        self.shared.behind.load(Ordering::SeqCst)
+            || self.shared.output.lock().is_ok_and(|output| old(&output))
     }
 
     pub fn try_read(&self) -> Option<Chunk> {
@@ -2001,6 +2012,20 @@ impl Worker {
             if was_empty {
                 (self.waker)();
             }
+        }
+    }
+
+    /// What the session's terminal is told in the place of output that the
+    /// agent no longer holds: what the program asked of it there, once and
+    /// for all (see `modes`).
+    fn before_gap(&self, said: Option<String>) -> String {
+        match said {
+            Some(modes) => modes,
+            // An agent from before that was followed. A terminal that was
+            // there until now stands as it did; a new one is told what
+            // Claude Code always asks. Nothing is known of a shell.
+            None if self.started || self.spec.shell => String::new(),
+            None => modes::CLAUDE_ASKS.to_owned(),
         }
     }
 
@@ -2413,8 +2438,13 @@ impl Worker {
                                 lost.div_ceil(1024)
                             ));
                         }
+                        if welcome.gap {
+                            self.push(self.before_gap(welcome.modes).into(), true);
+                        }
                         self.offset = welcome.offset;
                         self.live_from = welcome.live_from;
+                        let behind = self.offset < self.live_from;
+                        self.shared.behind.store(behind, Ordering::SeqCst);
                         self.started = true;
                         self.shared.welcomed.store(true, Ordering::SeqCst);
                         self.joined.get_or_insert_with(Instant::now);
@@ -2438,6 +2468,9 @@ impl Worker {
                         let live = data.split_off(replayed as usize);
                         self.push(data, true);
                         self.push(live, false);
+                        if self.offset >= self.live_from {
+                            self.shared.behind.store(false, Ordering::SeqCst);
+                        }
                     }
                     Frame::Go(go) => {
                         if let (Some(paced), Some(word)) = (&paced, go.pong) {
@@ -2757,6 +2790,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_file_that_is_cut_off_on_its_way_is_not_taken_for_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("hexcode-cut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, b"all of a picture").unwrap();
+        // A stand-in for ssh, to a machine that is this folder: so many
+        // bytes get there, and then what is sent just ends.
+        let ssh = |bytes: usize| {
+            let path = dir.join("ssh");
+            let script = format!(
+                "#!/bin/sh\nfor last; do :; done\nexport HOME='{}'\n\
+                 head -c {bytes} | /bin/sh -c \"$last\"\n",
+                dir.display()
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let there = || std::fs::read_dir(dir.join(".cache/hexcode/drops")).unwrap();
+        for bytes in [0, 5, 15] {
+            let why = upload(&ssh(bytes), "mini", &file, &|| true).unwrap_err();
+            assert_eq!(why.to_string(), "cut off part way", "{bytes}");
+            assert_eq!(there().count(), 0);
+        }
+        let path = upload(&ssh(16), "mini", &file, &|| true).unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"all of a picture");
+        assert_eq!(there().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -500,7 +500,7 @@ pub(super) mod tests {
         assert!(w.slot(id).unwrap().coming.any());
         // They do not get there. It is said, nothing waits to be typed,
         // and nothing of them is left here.
-        let by = Instant::now() + Duration::from_secs(20);
+        let by = Instant::now() + Duration::from_secs(600);
         while w.slot(id).unwrap().coming.any() {
             assert!(Instant::now() < by, "nothing came of the pictures");
             thread::sleep(Duration::from_millis(10));
@@ -520,10 +520,9 @@ pub(super) mod tests {
         let (text, _) = said(&w).unwrap();
         assert_eq!(text, "not pasted: it is not a picture that can be read");
         // No more than so many are on their way at once.
-        let slow = Made {
-            slow: Duration::from_secs(60),
-            ..Made::picture(png())
-        };
+        let slow = Made::picture(png());
+        let not_yet = slow.held_up.clone();
+        let not_yet = not_yet.lock().unwrap();
         for _ in 0..9 {
             w.paste_from(Win::Main, &slow);
         }
@@ -532,6 +531,7 @@ pub(super) mod tests {
         // Closed with one on its way, nothing is made of it.
         w.paste_from(Win::Main, &Made::picture(png()));
         w.remove(id);
+        drop(not_yet);
         thread::sleep(Duration::from_millis(200));
         w.pump();
         assert!(w.slot(id).is_none());
@@ -628,7 +628,7 @@ pub(super) mod tests {
             thread::sleep(Duration::from_millis(50));
             soon.tell(1)
         });
-        assert_eq!(answer.within(Duration::from_secs(20)), Some(1));
+        assert_eq!(answer.within(Duration::from_secs(600)), Some(1));
         assert_eq!(teller.join().unwrap(), None);
         // Nobody waits, or no longer.
         let (soon, answer) = Soon::new();

@@ -732,7 +732,9 @@ which has none of the app's entitlements) and keeps it open: `F_GETPATH`
 says where that file has been moved or renamed to, and when it is nowhere,
 because an update took its place, what is held is copied to
 `hexcode-decoder-<pid>` under the temporary folder (mode 700, gone when
-the app quits, or when the next is made) and started from there. A build
+the app quits, or when the next is made) and started from there. (The app's
+own program, started to read the clipboard, is held and copied the same way,
+to `hexcode-itself-<pid>`: the two are not the same file.) A build
 is known by its Mach-O file's `LC_UUID`, which the linker makes from what
 is in it and signing leaves alone. It is looked at in the file before that
 is started and said by the child after, so another version is sent
@@ -1041,15 +1043,46 @@ itself if the app goes.
 
 It is told how often the clipboard had been written to when Cmd+V was
 pressed. If that is another number when it begins, or when it has read,
-something else was copied meanwhile, and nothing is pasted. The window
-waits for it no longer than 0.3 seconds, and only where files are pasted, so
-that a path is typed ahead of the next key; what takes longer goes in when
-it comes. Everything after that (a picture made ready, files copied) is on
-threads too, and each session has what it is sent in the order it was pasted
-or dropped in (`Coming` in `src/workspace/drops.rs`).
+something else was copied meanwhile, and nothing is pasted. The number goes
+up before what was copied is there, and the things on a pasteboard arrive one
+after another, with nothing to say which is the last: of a thousand files,
+half were seen to be there. So the files are read until there are as many a
+moment later (`all_there` in `src/pictures/pasteboard.rs`), and if that never
+comes it is said.
+
+The window waits for it no longer than 0.3 seconds, and only where files are
+pasted into a session on this Mac, so that a path is typed ahead of the next
+key; what takes longer goes in when it comes. Everything after that (a
+picture made ready, files copied) is on threads too, and each session has
+what it is sent in the order it was pasted or dropped in (`Coming` in
+`src/workspace/drops.rs`, whose comment says what may hold it up).
+
+`read-clipboard` answers only a process that is the same program, by the hash
+the system knows a signed program by (`same_program`), over a socket; and
+the agent, which is this program on another Mac, does not know the word. So
+the command is of no use to another program that would read the clipboard in
+HexCode's name. It does not keep out one that means to: that could start the
+app itself with a socket of its own, or read the clipboard in its own name.
 
 The tests read pasteboards of their own by the same way, by name; the
 process that reads is then the tests' program (`the_reader`).
+
+## What a program asked of its terminal, for an app that comes late
+
+Claude Code asks for a few things once, as it starts: that pastes be marked,
+how keys are to be sent, that it be told of the window's focus, and (in its
+full-screen form) of the mouse. The agent keeps the last 8 MB of what a
+session prints; an app that joins after more than that is sent those, and
+what was asked before them would be lost. Its terminal would not mark a
+paste, and each line break in one would be a Return.
+
+So the agent looks through what it lets go of (`src/modes.rs`), and where
+there is a gap says in its welcome what the terminal is to be told first
+(`modes`). A session goes on under the agent it was started by, which may be
+from before this and says nothing: a session of Claude Code's is then given
+what Claude Code asks of every terminal (`CLAUDE_ASKS`), and a shell nothing.
+What is lost with an agent like that is what cannot be known: that Claude
+Code has the whole screen, and the mouse with it.
 
 ## How a session started on the machine reaches the app
 
@@ -1667,6 +1700,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/pace.rs` | How much of the sessions' output may be on its way over a link, so that a busy one does not hold up a key typed in another |
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
+| `src/modes.rs` | What a program asked of its terminal once and for all, followed in the output the agent lets go of, for an app that joins late |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`broken.rs`) and finding its file (`gaps.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |

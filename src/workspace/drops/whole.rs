@@ -8,13 +8,20 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 use super::*;
 use crate::{
-    clipboard::Made,
+    clipboard::{self, Made},
     popout::Win,
     workspace::dictating::tests::{Alone, workspace},
 };
 
-const LONG: Duration = Duration::from_secs(30);
+/// (What takes this long does not come: no test is to fail for a Mac that
+/// has much else to do.)
+const LONG: Duration = Duration::from_secs(600);
 const MARKS: &str = "\u{1b}[?2004h";
+/// A question, as Claude Code draws one, and where a prompt is typed.
+const CHOICE: &str = "\u{1b}[2J\u{1b}[HMay I run this?\r\n\u{276f} 1. Yes\r\n  2. No\r\n";
+const PROMPT: &str = "\u{1b}[2J\u{1b}[HDone.\r\n\u{276f} ";
+const BEGUN: &str = r#"{"hook_event_name":"SessionStart","source":"startup"}"#;
+const ASKS: &str = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
 
 /// What a paste of this is sent as, to a program that has pastes marked.
 fn marked(text: &str) -> String {
@@ -66,6 +73,26 @@ impl Far {
         fs::rename(self.dir.join("new"), self.dir.join(what)).unwrap();
     }
 
+    fn unset(&self, what: &str) {
+        fs::remove_file(self.dir.join(what)).unwrap();
+    }
+
+    /// Have each copy to it of something named like this wait, once it is
+    /// under way (when there is a file `begun`), for a file `go`.
+    fn hold(&self, name: &str) {
+        let ssh = fs::read_to_string(self.dir.join("ssh")).unwrap();
+        let held = format!(
+            "sub run {{ if ($command =~ /drops/ && $command =~ /{name}/) {{ \
+             open my $begun, '>', \"$dir/begun\"; close $begun; \
+             select undef, undef, undef, 0.01 while !-e \"$dir/go\"; }} "
+        );
+        program(&self.dir.join("ssh"), &ssh.replace("sub run { ", &held));
+    }
+
+    fn has(&self, what: &str) -> bool {
+        self.dir.join(what).exists()
+    }
+
     /// What the program there was sent, since this was last asked.
     fn typed(&self) -> String {
         let typed = fs::read(self.dir.join("typed")).unwrap_or_default();
@@ -74,18 +101,17 @@ impl Far {
     }
 
     /// The files that were copied there, by their names without the time
-    /// they are given.
+    /// they are given: whichever came first.
     fn copied(&self) -> Vec<String> {
-        let mut all: Vec<String> = fs::read_dir(self.dir.join(".cache/hexcode/drops"))
-            .map(|all| all.flatten().collect())
-            .unwrap_or_else(|_| Vec::new())
-            .iter()
-            .map(|file: &fs::DirEntry| file.file_name().to_string_lossy().into_owned())
-            .collect();
-        all.sort();
-        (all.iter().filter_map(|name| name.split_once('-')))
-            .map(|(_, name)| name.to_owned())
-            .collect()
+        let all = fs::read_dir(self.dir.join(".cache/hexcode/drops"));
+        let all = all.map_or_else(|_| Vec::new(), |all| all.flatten().collect());
+        let names = all.iter().filter_map(|file: &fs::DirEntry| {
+            let name = file.file_name().to_string_lossy().into_owned();
+            Some(name.split_once('-')?.1.to_owned())
+        });
+        let mut names: Vec<String> = names.collect();
+        names.sort();
+        names
     }
 
     /// The path a file that was copied there is typed as.
@@ -113,7 +139,8 @@ impl Alone {
         }
     }
 
-    /// As long as anything that was to come would take, and more.
+    /// As long as anything that was to come would take, and more. (Where
+    /// this is too short, what should not have come is not seen.)
     fn a_while(&mut self) {
         let began = Instant::now();
         while began.elapsed() < Duration::from_millis(400) {
@@ -137,6 +164,28 @@ impl Alone {
     fn hear(&mut self, id: SessionId, event: &str) {
         let event = HookEvent::from_payload(id, event.as_bytes()).unwrap();
         self.apply_hook(&event);
+    }
+
+    /// The same, of something from before the app joined the session.
+    fn hear_of_old(&mut self, id: SessionId, event: &str) {
+        let event = HookEvent::from_payload(id, event.as_bytes()).unwrap();
+        let ago = self.slot(id).unwrap().session.age() + Duration::from_secs(5);
+        self.apply_hook_at(&event, Instant::now().checked_sub(ago).unwrap());
+    }
+
+    /// Until the program there was sent this, and no more than this.
+    fn until_typed(&mut self, far: &Far, what: &str) {
+        let mut typed = String::new();
+        self.until(what, |_| {
+            typed += &far.typed();
+            typed.len() >= what.len()
+        });
+        assert_eq!(typed, what);
+    }
+
+    fn update_waits(&mut self) -> bool {
+        self.last_key = None;
+        !self.update_due()
     }
 
     /// Its program prints something, which is waited for to have come.
@@ -169,10 +218,7 @@ impl Alone {
     fn claude_on(&mut self, far: &Far) -> SessionId {
         let id = self.session_on(far, false);
         self.prints(id, far, MARKS);
-        self.hear(
-            id,
-            r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
-        );
+        self.hear(id, BEGUN);
         far.typed();
         id
     }
@@ -260,10 +306,9 @@ fn two_pictures_and_a_file_arrive_in_the_order_they_were_pasted_in() {
     let id = w.claude_on(&far);
     // The first is not on the clipboard yet; what comes after it is there
     // at once, and waits for it.
-    let slow = Made {
-        slow: Duration::from_millis(1500),
-        ..Made::picture(picture())
-    };
+    let slow = Made::picture(picture());
+    let not_yet = slow.held_up.clone();
+    let not_yet = not_yet.lock().unwrap();
     w.paste_from(Win::Main, &slow);
     assert_eq!(w.note(id).as_deref(), Some("sending picture\u{2026}"));
     w.paste_from(Win::Main, &Made::picture(picture()));
@@ -273,6 +318,7 @@ fn two_pictures_and_a_file_arrive_in_the_order_they_were_pasted_in() {
     });
     w.a_while();
     assert_eq!(far.typed(), "");
+    drop(not_yet);
     w.until("all there", |w| !w.slot(id).unwrap().coming.any());
     let mut all = String::new();
     w.until("all typed", |_| {
@@ -294,32 +340,255 @@ fn a_path_waits_for_claude_to_be_up_and_to_have_its_answer() {
     let id = w.session_on(&far, false);
     w.drop_files(None, vec![file.clone()]);
     // Not up yet.
-    w.says(id, "copied: waits for Claude to start");
+    w.says(id, "waits for Claude to start: 1 file copied");
     // Up, and maybe asking whether the folder is to be trusted.
     w.prints(id, &far, MARKS);
     w.a_while();
-    w.says(id, "copied: waits for Claude to start");
+    w.says(id, "waits for Claude to start: 1 file copied");
     // It says it has begun; and at once asks something.
-    w.hear(
-        id,
-        r#"{"hook_event_name":"SessionStart","source":"startup"}"#,
-    );
-    w.hear(
-        id,
-        r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#,
-    );
-    w.says(id, "copied: waits for your answer");
+    w.hear(id, BEGUN);
+    w.hear(id, ASKS);
+    w.says(id, "waits for your answer: 1 file copied");
+    w.prints(id, &far, CHOICE);
     w.a_while();
     assert_eq!(far.typed(), "");
-    // Answered: the path follows the answer.
+    // Answered, and there is another in its place: the path is no answer to
+    // that either.
     w.press(Key::Enter, Some("\r"));
+    w.until_typed(&far, "\r");
+    w.a_while();
+    w.says(id, "waits for your answer: 1 file copied");
+    assert_eq!(far.typed(), "");
+    // Answered too, and nothing more is asked.
+    w.press(Key::Digit1, Some("1"));
+    w.prints(id, &far, PROMPT);
     let path = marked(&format!("{} ", far.path("a.png")));
-    let mut typed = String::new();
-    w.until("the path", |_| {
-        typed += &far.typed();
-        typed == format!("\r{path}")
-    });
+    w.until_typed(&far, &format!("1{path}"));
     assert_eq!(w.note(id), None);
+}
+
+#[test]
+fn a_path_waits_until_the_tool_that_asks_has_asked_all_its_questions() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("questions");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    // (Drawn in a way that is not known for a question's.)
+    w.prints(id, &far, PROMPT);
+    let tool =
+        |event: &str| format!(r#"{{"hook_event_name":"{event}","tool_name":"AskUserQuestion"}}"#);
+    w.hear(id, &tool("PermissionRequest"));
+    w.drop_files(None, vec![file]);
+    w.says(id, "waits for your answer: 1 file copied");
+    for _ in 0..2 {
+        w.press(Key::Digit1, Some("1"));
+        w.until_typed(&far, "1");
+        w.a_while();
+        assert_eq!(far.typed(), "");
+        w.says(id, "waits for your answer: 1 file copied");
+    }
+    w.hear(id, &tool("PostToolUse"));
+    let path = marked(&format!("{} ", far.path("a.png")));
+    w.until_typed(&far, &path);
+}
+
+#[test]
+fn a_question_from_before_the_app_joined_is_waited_for_only_if_it_is_to_be_seen() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("before");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    let path = |far: &Far| marked(&format!("{} ", far.path("a.png")));
+    // It was refused, which nothing tells: there is none on the screen.
+    w.prints(id, &far, PROMPT);
+    w.hear_of_old(id, ASKS);
+    assert!(w.slot(id).unwrap().tracker.asking());
+    w.drop_files(None, vec![file.clone()]);
+    w.until("the copy", |w| !w.slot(id).unwrap().coming.any());
+    w.until_typed(&far, &path(&far));
+    let _ = fs::remove_dir_all(far.dir.join(".cache"));
+    // It is there still.
+    w.prints(id, &far, CHOICE);
+    w.drop_files(None, vec![file]);
+    w.says(id, "waits for your answer: 1 file copied");
+    w.a_while();
+    assert_eq!(far.typed(), "");
+    // Refused now, from a phone.
+    w.prints(id, &far, PROMPT);
+    w.until_typed(&far, &path(&far));
+    assert_eq!(w.note(id), None);
+}
+
+#[test]
+fn letters_typed_as_a_prompt_say_that_no_question_is_open_and_the_path_goes_before_them() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("letters");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    type Types = fn(&mut Alone);
+    let ways: [Types; 3] = [
+        |w| w.press(Key::L, Some("l")),
+        |w| w.text_in(Win::Main, "look"),
+        |w| w.paste_in(Win::Main, "look"),
+    ];
+    let sent = ["l".to_owned(), "look".to_owned(), marked("look")];
+    for (way, sent) in ways.into_iter().zip(sent) {
+        // While it is to be seen, they may be of an answer to it.
+        w.hear(id, ASKS);
+        w.prints(id, &far, CHOICE);
+        w.drop_files(None, vec![file.clone()]);
+        w.says(id, "waits for your answer: 1 file copied");
+        way(&mut w);
+        w.until_typed(&far, &sent);
+        w.a_while();
+        assert_eq!(far.typed(), "");
+        w.says(id, "waits for your answer: 1 file copied");
+        // It was refused from a phone. What moves in a list says nothing
+        // of that, nor a shortcut; a letter does.
+        w.prints(id, &far, PROMPT);
+        w.press(Key::ArrowDown, None);
+        w.until_typed(&far, "\u{1b}[B");
+        w.a_while();
+        assert_eq!(far.typed(), "");
+        way(&mut w);
+        let path = marked(&format!("{} ", far.path("a.png")));
+        w.until_typed(&far, &format!("{path}{sent}"));
+        assert_eq!(w.note(id), None);
+        assert!(!w.slot(id).unwrap().tracker.asking());
+        let _ = fs::remove_dir_all(far.dir.join(".cache"));
+    }
+    // What only a notification tells of may be a form, which has letters
+    // typed into it.
+    w.hear(
+        id,
+        r#"{"hook_event_name":"Notification","notification_type":"elicitation_dialog"}"#,
+    );
+    w.drop_files(None, vec![file]);
+    w.says(id, "waits for your answer: 1 file copied");
+    w.text_in(Win::Main, "look");
+    w.until_typed(&far, "look");
+    w.a_while();
+    assert_eq!(far.typed(), "");
+    w.says(id, "waits for your answer: 1 file copied");
+}
+
+#[test]
+fn nothing_waits_for_ever_and_what_became_of_it_is_said_until_it_is_read() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("ever");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    // (A shell at its prompt keeps no update waiting.)
+    let shell = w.slots[0].session.id;
+    w.slot_mut(shell).unwrap().launch = Launch::Shell { cwd: None };
+    w.update_command("ready").unwrap();
+    assert!(!w.update_waits());
+    w.hear(id, ASKS);
+    w.drop_files(None, vec![file.clone()]);
+    // (On its way, and there: an update waits for either.)
+    assert!(w.update_waits());
+    w.says(id, "waits for your answer: 1 file copied");
+    assert!(w.update_waits());
+    // The app comes back to it by itself.
+    let wakes = w.slot(id).unwrap().coming.wakes;
+    assert!(wakes.is_some_and(|at| at > Instant::now()));
+    // Its ten minutes are over.
+    let over = |w: &mut Alone| {
+        for lot in &mut w.slot_mut(id).unwrap().coming.lots {
+            if let Some((_, until)) = &mut lot.ready {
+                *until = Instant::now();
+            }
+        }
+    };
+    over(&mut w);
+    w.pump();
+    let note = w.slot(id).unwrap().note.clone().unwrap();
+    assert_eq!(
+        (note.text.as_str(), note.problem),
+        ("not typed in 10 minutes: Claude is asking something", true)
+    );
+    assert!(!w.slot(id).unwrap().coming.any());
+    w.a_while();
+    assert_eq!(far.typed(), "");
+    // It is up for longer than others are, and an update waits for that;
+    // whoever types there has read it soon.
+    let left = |w: &Alone| {
+        let until = w.slot(id).unwrap().note.as_ref().unwrap().until.unwrap();
+        until.saturating_duration_since(Instant::now())
+    };
+    assert!(left(&w) > Duration::from_secs(60) && w.update_waits());
+    w.text_in(Win::Main, "1");
+    assert!(left(&w) < Duration::from_secs(10));
+    w.slot_mut(id).unwrap().note.as_mut().unwrap().until = Some(Instant::now());
+    assert!(!w.update_waits());
+    // With more that waits it is up no longer than that needs.
+    w.slot_mut(id).unwrap().note = None;
+    w.drop_files(None, vec![file.clone()]);
+    w.says(id, "waits for your answer: 1 file copied");
+    over(&mut w);
+    far.hold("b.png");
+    let other = far.dir.join("b.png");
+    fs::write(&other, picture()).unwrap();
+    w.drop_files(None, vec![other]);
+    w.until("the first let go", |w| {
+        w.slot(id).unwrap().note.as_ref().is_some_and(|n| n.problem)
+    });
+    assert!(left(&w) < Duration::from_secs(10) && w.slot(id).unwrap().coming.any());
+    far.set("go", "");
+}
+
+#[test]
+fn a_session_joined_after_its_beginning_is_gone_marks_pastes_if_it_asked_for_that() {
+    let Some(mut w) = workspace() else { return };
+    let lines = "two\nlines";
+    let sent = |w: &mut Alone, far: &Far, marks: bool| {
+        w.paste_in(Win::Main, lines);
+        // (Not marked, a line break is a Return.)
+        let as_keys = "two\rlines".to_owned();
+        let sent = if marks { marked(lines) } else { as_keys };
+        w.until("the text", |_| far.has("typed"));
+        w.until_typed(far, &sent);
+    };
+    // An agent from before it said what was asked: of Claude Code that is
+    // known, of a shell it is not.
+    let far = Far::new("gap");
+    far.set("gap", "");
+    let id = w.session_on(&far, false);
+    w.until("told", |w| w.slot(id).unwrap().session.marks_pastes());
+    let session = &w.slot(id).unwrap().session;
+    assert!(session.kitty_keyboard_flags() == 1 && !session.wants_mouse());
+    sent(&mut w, &far, true);
+    // And a file dropped on it gets there.
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    w.hear(id, BEGUN);
+    w.drop_files(None, vec![file]);
+    w.until("the copy", |w| !w.slot(id).unwrap().coming.any());
+    let path = marked(&format!("{} ", far.path("a.png")));
+    w.until_typed(&far, &path);
+    let far = Far::new("gap-shell");
+    far.set("gap", "");
+    let id = w.session_on(&far, true);
+    w.prints(id, &far, "a line");
+    assert!(!w.slot(id).unwrap().session.marks_pastes());
+    sent(&mut w, &far, false);
+    // One that says it is believed, whatever is in the session.
+    let far = Far::new("gap-told");
+    far.set("gap", r#""\u001b[?1049h\u001b[?2004h\u001b[?1003h""#);
+    let id = w.session_on(&far, true);
+    w.prints(id, &far, "a line");
+    let session = &w.slot(id).unwrap().session;
+    assert!(session.marks_pastes() && session.wants_mouse() && session.full_screen());
+    sent(&mut w, &far, true);
+    let far = Far::new("gap-none");
+    far.set("gap", r#""""#);
+    let id = w.session_on(&far, false);
+    w.prints(id, &far, "a line");
+    assert!(!w.slot(id).unwrap().session.marks_pastes());
 }
 
 #[test]
@@ -333,7 +602,7 @@ fn what_came_while_typing_was_held_back_is_typed_once_it_is_let_through() {
     let billed = r#"{"hook_event_name":"StatusLine","auth":"api_key"}"#;
     w.hear(id, billed);
     assert!(w.slot(id).unwrap().guarded(true));
-    w.says(id, "copied: waits, typing is held back");
+    w.says(id, "waits, typing is held back: 1 file copied");
     w.a_while();
     assert_eq!(far.typed(), "");
     // (With nothing else that has the app look again.)
@@ -351,6 +620,26 @@ fn what_came_while_typing_was_held_back_is_typed_once_it_is_let_through() {
 }
 
 #[test]
+fn with_typing_held_back_the_clipboard_is_not_read_and_nothing_is_sent() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("held-paste");
+    let id = w.claude_on(&far);
+    w.hear(id, r#"{"hook_event_name":"StatusLine","auth":"api_key"}"#);
+    assert!(w.slot(id).unwrap().guarded(true));
+    for board in [
+        Made::picture(picture()),
+        Made::files(vec![far.dir.join("a.png")]),
+        Made::text("words"),
+    ] {
+        w.paste_from(Win::Main, &board);
+        assert!(!w.slot(id).unwrap().coming.any());
+        w.a_while();
+        assert!(board.asked.lock().unwrap().is_empty());
+    }
+    assert_eq!(far.typed(), "");
+}
+
+#[test]
 fn what_waits_for_a_session_goes_into_the_one_that_takes_its_place() {
     let Some(mut w) = workspace() else { return };
     let far = Far::new("again");
@@ -360,7 +649,7 @@ fn what_waits_for_a_session_goes_into_the_one_that_takes_its_place() {
     // One waits there, and one is on its way.
     w.hear(id, r#"{"hook_event_name":"PermissionRequest"}"#);
     w.drop_files(None, vec![file.clone()]);
-    w.says(id, "copied: waits for your answer");
+    w.says(id, "waits for your answer: 1 file copied");
     let other = far.dir.join("b.png");
     fs::write(&other, picture()).unwrap();
     far.set("slow", "1");
@@ -370,9 +659,13 @@ fn what_waits_for_a_session_goes_into_the_one_that_takes_its_place() {
     w.until("another in its place", |w| w.slot(id).is_none());
     let new = w.active.unwrap();
     w.until("connected", |w| !w.slot(new).unwrap().offline());
-    w.says(new, "copied: waits for Claude to start");
+    w.says(new, "waits for Claude to start: 2 files copied");
     assert_eq!(far.typed(), "");
     w.prints(new, &far, MARKS);
+    // (Without a word from it the app has to come back by itself.)
+    w.pump();
+    let wakes = w.slot(new).unwrap().coming.wakes;
+    assert!(wakes.is_some_and(|at| at > Instant::now()));
     w.hear(
         new,
         r#"{"hook_event_name":"SessionStart","source":"resume"}"#,
@@ -394,7 +687,7 @@ fn a_session_that_ends_has_nothing_more_on_its_way_and_says_nothing_of_it() {
     fs::write(&file, picture()).unwrap();
     let id = w.session_on(&far, false);
     w.drop_files(None, vec![file.clone()]);
-    w.says(id, "copied: waits for Claude to start");
+    w.says(id, "waits for Claude to start: 1 file copied");
     far.set("end", "");
     w.until("ended", |w| w.slot(id).unwrap().exited);
     w.a_while();
@@ -411,29 +704,233 @@ fn closing_a_session_ends_the_copying_of_its_files_where_it_is() {
         fs::write(file, picture()).unwrap();
     }
     let id = w.claude_on(&far);
-    // Each takes a moment: the machine is far away.
-    let ssh = fs::read_to_string(far.dir.join("ssh")).unwrap();
-    let slower = "sub run { select undef, undef, undef, 0.5 if $command =~ /drops/; ";
-    program(&far.dir.join("ssh"), &ssh.replace("sub run { ", slower));
-    w.drop_files(None, files);
-    w.until("the first there", |_| far.copied() == ["0.png"]);
-    w.remove(id);
-    // Not the one that was under way, and none after it.
-    for _ in 0..5 {
-        w.a_while();
-    }
+    // The second is under way as the session is closed, and would get there.
+    far.hold("-1.png");
+    w.drop_files(None, files.clone());
+    w.until("the second under way", |_| far.has("begun"));
     assert_eq!(far.copied(), ["0.png"]);
+    w.remove(id);
+    // What is dropped after that waits its turn: when it is there, all of
+    // the others were or never will be. (On a shell: what is printed for
+    // Claude Code might be taken by whoever ends the first session.)
+    let next = w.session_on(&far, true);
+    let last = far.dir.join("last.png");
+    fs::write(&last, picture()).unwrap();
+    w.drop_files(None, vec![last]);
+    w.until("the next there", |w| !w.slot(next).unwrap().coming.any());
+    far.set("go", "");
+    w.a_while();
+    assert_eq!(far.copied(), ["0.png", "last.png"]);
+}
+
+#[test]
+fn quitting_ends_what_is_on_its_way() {
+    let _turn = pasting::tests::folder_turn();
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("quit");
+    let id = w.claude_on(&far);
+    far.hold("pasted");
+    w.paste_from(Win::Main, &Made::picture(picture()));
+    w.until("under way", |_| far.has("begun"));
+    let wanted = Arc::downgrade(&w.slot(id).unwrap().coming.lots[0].wanted);
+    w.shutdown();
+    assert!(wanted.upgrade().is_none());
+    assert!(!w.slot(id).unwrap().coming.any());
+    far.set("go", "");
+}
+
+#[test]
+fn what_cannot_be_copied_is_refused_before_anything_is() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("unfit");
+    let id = w.claude_on(&far);
+    let fit = far.dir.join("a.png");
+    fs::write(&fit, picture()).unwrap();
+    let gone = far.dir.join("gone.png");
+    let many = vec![fit.clone(); 101];
+    let too_many = "not copied: 101 files (100 at a time: in 2 goes)";
+    for (files, says) in [
+        (vec![far.dir.clone()], "not copied: it is a folder"),
+        (
+            vec![fit.clone(), far.dir.clone()],
+            "nothing copied: one is a folder",
+        ),
+        (
+            vec![fit.clone(), gone],
+            "nothing copied: one cannot be read",
+        ),
+        (many.clone(), too_many),
+    ] {
+        w.drop_files(None, files);
+        // (At once: nobody was asked.)
+        assert_eq!(w.note(id).as_deref(), Some(says));
+        assert!(!w.slot(id).unwrap().coming.any());
+    }
+    // Pasted, that is known once they are read.
+    w.paste_from(Win::Main, &Made::files(many));
+    w.says(id, "not pasted: 101 files (100 at a time: in 2 goes)");
+    w.a_while();
+    assert!(far.copied().is_empty() && far.typed().is_empty());
+}
+
+#[test]
+fn of_several_files_those_that_got_there_are_typed_and_what_is_wrong_is_said() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("some");
+    let files = ["a.png", "b.png", "c.png"].map(|name| far.dir.join(name));
+    for file in &files {
+        fs::write(file, picture()).unwrap();
+    }
+    let id = w.claude_on(&far);
+    far.hold("-a.png");
+    w.drop_files(None, files.to_vec());
+    w.until("the first under way", |_| far.has("begun"));
+    fs::remove_file(&files[1]).unwrap();
+    far.set("go", "");
+    w.says(id, "not copied: it cannot be read");
+    let path = marked(&format!("{} ", far.path("a.png")));
+    w.until_typed(&far, &path);
+    assert_eq!(far.copied(), ["a.png"]);
+    assert!(w.slot(id).unwrap().note.as_ref().unwrap().problem);
+}
+
+#[test]
+fn what_goes_wrong_while_a_session_is_started_again_is_said_when_it_has_been() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("said-late");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    far.hold("-a.png");
+    // (It takes the first, and there is no second.)
+    let ssh = fs::read_to_string(far.dir.join("ssh")).unwrap();
+    let fails = "0.01 while !-e \"$dir/go\"; fail('no room there');";
+    program(
+        &far.dir.join("ssh"),
+        &ssh.replace("0.01 while !-e \"$dir/go\";", fails),
+    );
+    w.drop_files(None, vec![file]);
+    w.until("under way", |_| far.has("begun"));
+    far.set("stay", "");
+    assert!(w.restart_session(id, ["--effort", "max"].map(str::to_owned).to_vec()));
+    let restarting = w.note(id).unwrap();
+    assert_eq!(restarting, session_options::RESTARTING);
+    far.set("go", "");
+    w.until("it fails", |w| !w.slot(id).unwrap().coming.any());
+    assert_eq!(w.note(id).as_deref(), Some(restarting.as_str()));
+    far.unset("stay");
+    w.until("another in its place", |w| w.slot(id).is_none());
+    let new = w.active.unwrap();
+    w.says(new, "not copied: no room there");
+}
+
+#[test]
+fn what_is_to_be_read_is_said_over_why_the_connection_is_down() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("unlinked");
+    let file = far.dir.join("a.png");
+    fs::write(&file, picture()).unwrap();
+    let id = w.claude_on(&far);
+    let title = |w: &Workspace| {
+        let text = w.slot(id).unwrap().label_text();
+        (text.title.unwrap_or_default(), text.problem)
+    };
+    // One waits for an answer as the connection goes.
+    w.hear(id, ASKS);
+    w.drop_files(None, vec![file.clone()]);
+    w.says(id, "waits for your answer: 1 file copied");
+    far.set("down", "");
+    far.set("most", "0");
+    let log = fs::read_to_string(far.dir.join("log")).unwrap();
+    let mut channels = log.lines().rev();
+    let channel = channels.find_map(|line| line.strip_prefix("channel "));
+    far.set("cut", channel.expect("a channel"));
+    w.until("known to be down, and why", |w| {
+        let slot = w.slot(id).unwrap();
+        slot.offline() && matches!(slot.session.link(), Some((_, Some(_))))
+    });
+    w.says(id, "waits for the connection: 1 file copied");
+    let waits = ("waits for the connection: 1 file copied".to_owned(), false);
+    assert_eq!(title(&w), waits);
+    // What is dropped now cannot be copied: that is said for as long as
+    // any such thing is, and then the rest again.
+    w.drop_files(None, vec![file]);
+    w.until("it fails", |w| {
+        w.slot(id).unwrap().note.as_ref().is_some_and(|n| n.problem)
+    });
+    let (said, problem) = title(&w);
+    assert!(problem && said.starts_with("not copied: "), "{said}");
+    w.slot_mut(id).unwrap().note = None;
+    w.pump();
+    assert_eq!(title(&w), waits);
+    // With nothing to say, why it is down.
+    w.slot_mut(id).unwrap().coming = Coming::default();
+    w.slot_mut(id).unwrap().note = None;
+    let (said, problem) = title(&w);
+    let (_, why) = w.slot(id).unwrap().session.link().unwrap();
+    assert_eq!((said, problem), (why.unwrap().to_lowercase(), true));
+}
+
+#[test]
+fn no_more_pictures_wait_at_once_than_there_is_room_for() {
+    let _turn = pasting::tests::folder_turn();
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("room");
+    let id = w.claude_on(&far);
+    let (big, _) = w.expect(id, Doing::Picture(WAITING_MOST - 10)).unwrap();
+    w.paste_from(Win::Main, &Made::picture(picture()));
+    w.says(id, "not pasted: wait for the pictures on their way");
+    w.lot_gone(big, None);
+    w.paste_from(Win::Main, &Made::picture(picture()));
+    w.until("the picture there", |w| !w.slot(id).unwrap().coming.any());
+    let copied = far.copied();
+    assert_eq!(copied.len(), 1);
+    let path = marked(&format!("{} ", far.path(&copied[0])));
+    w.until_typed(&far, &path);
+}
+
+/// A clipboard that had something on it when Cmd+V was pressed, and has
+/// nothing by the time it is read.
+struct Gone(&'static str);
+
+impl clipboard::Front for Gone {
+    fn kinds(&self) -> Vec<String> {
+        vec![self.0.to_owned()]
+    }
+
+    fn text(&self) -> String {
+        String::new()
+    }
+
+    fn read(&self, _: Taker, _: Weak<()>, done: clipboard::Done) {
+        thread::spawn(move || done(Paste::Text(String::new())));
+    }
+}
+
+#[test]
+fn what_was_there_and_is_gone_when_it_is_read_is_said() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("gone");
+    let id = w.claude_on(&far);
+    for kind in ["public.png", "public.file-url"] {
+        w.paste_from(Win::Main, &Gone(kind));
+        w.says(id, "not pasted: it is not there any more");
+        w.slot_mut(id).unwrap().note = None;
+    }
 }
 
 /// Claude Code on this Mac: a program that writes down what it is sent in
-/// a file, which is given.
+/// a file, which is given. It is up, and has been heard of, if it marks
+/// pastes; with a file `slow` in its folder it does not until that is gone.
 fn claude_here(w: &mut Alone, dir: &Path, marks: bool) -> (SessionId, PathBuf) {
     let says = if marks { "\\033[?2004h" } else { "" };
     let typed = dir.join(format!("typed-{marks}"));
     program(
         &dir.join("claude"),
         &format!(
-            "#!/bin/sh\nstty raw -echo\nprintf '{says}\\033]2;up\\007'\nexec cat > '{}'\n",
+            "#!/bin/sh\nstty raw -echo\nprintf '\\033]2;up\\007'\n\
+             while [ -e slow ]; do sleep 0.01; done\nprintf '{says}\\033]2;on\\007'\n\
+             exec cat > '{}'\n",
             typed.display()
         ),
     );
@@ -443,7 +940,12 @@ fn claude_here(w: &mut Alone, dir: &Path, marks: bool) -> (SessionId, PathBuf) {
         args: Vec::new(),
     };
     let id = w.spawn(here).unwrap();
-    w.until("up", |w| w.slot(id).unwrap().session.title() == "up");
+    let slow = dir.join("slow").exists();
+    let title = if slow { "up" } else { "on" };
+    w.until("up", |w| w.slot(id).unwrap().session.title() == title);
+    if marks && !slow {
+        w.hear(id, BEGUN);
+    }
     (id, typed)
 }
 
@@ -467,12 +969,50 @@ fn an_empty_paste_is_only_sent_to_a_program_that_has_pastes_marked() {
 }
 
 #[test]
+fn an_empty_paste_is_not_sent_to_an_editor_that_has_the_prompt() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("editor");
+    let typed = far.dir.join("draft");
+    // (The editor of every Mac, which marks pastes too.)
+    program(
+        &far.dir.join("claude"),
+        &format!(
+            "#!/bin/sh\nprintf '\\033[?2004h'\n/usr/bin/vim -u NONE -i NONE -N -n '{}'\n",
+            typed.display()
+        ),
+    );
+    w.options.claude_bin = Some(far.dir.join("claude"));
+    let here = Launch::Claude {
+        cwd: Some(far.dir.clone()),
+        args: Vec::new(),
+    };
+    let id = w.spawn(here).unwrap();
+    w.until("the editor", |w| {
+        let session = &w.slot(id).unwrap().session;
+        session.editing() && session.marks_pastes()
+    });
+    let board = Made::picture(picture());
+    w.paste_from(Win::Main, &board);
+    let why = "not pasted: an editor has Claude's prompt";
+    assert_eq!(w.note(id).as_deref(), Some(why));
+    // A path is for the editor, at once: it is where the user is typing.
+    w.slot_mut(id).unwrap().note = None;
+    w.drop_files(None, vec!["/w/a.png".into()]);
+    assert!(!w.slot(id).unwrap().coming.any());
+    assert_eq!(w.note(id), None);
+}
+
+#[test]
 fn files_pasted_on_this_mac_are_typed_before_the_next_key_is() {
     let Some(mut w) = workspace() else { return };
     let far = Far::new("here");
     let (id, typed) = claude_here(&mut w, &far.dir, true);
-    let files = Made::files(vec!["/w/a chart.png".into(), "/w/b.txt".into()]);
-    w.paste_from(Win::Main, &files);
+    let board = |paths: Vec<PathBuf>, patience| Made {
+        patience: Some(patience),
+        ..Made::files(paths)
+    };
+    let files = vec!["/w/a chart.png".into(), "/w/b.txt".into()];
+    w.paste_from(Win::Main, &board(files, LONG));
     w.text_in(Win::Main, "after");
     let paths = marked("/w/a\\ chart.png /w/b.txt ");
     w.until("both", |_| read(&typed).ends_with("after"));
@@ -480,22 +1020,75 @@ fn files_pasted_on_this_mac_are_typed_before_the_next_key_is() {
     assert_eq!(w.note(id), None);
     // Too many of them: said, and none is.
     let many = (0..1001).map(|n| format!("/w/{n}").into()).collect();
-    w.paste_from(Win::Main, &Made::files(many));
+    w.paste_from(Win::Main, &board(many, LONG));
     let note = w.note(id);
     assert_eq!(
         note.as_deref(),
         Some("not pasted: 1001 files at once (1000 at most)")
     );
     // A clipboard that takes its time holds nothing up, and says so.
-    let slow = Made {
-        slow: Duration::from_millis(1500),
-        ..Made::files(vec!["/w/c".into()])
-    };
+    let slow = board(vec!["/w/c".into()], Duration::ZERO);
     w.slot_mut(id).unwrap().note = None;
-    let began = Instant::now();
+    let not_yet = slow.held_up.clone();
+    let not_yet = not_yet.lock().unwrap();
     w.paste_from(Win::Main, &slow);
-    assert!(began.elapsed() < Duration::from_millis(1400));
     assert_eq!(w.note(id).as_deref(), Some("reading clipboard\u{2026}"));
+    w.a_while();
+    assert!(read(&typed).ends_with("after"));
+    drop(not_yet);
     w.until("the path", |_| read(&typed).ends_with(&marked("/w/c ")));
+    assert_eq!(w.note(id), None);
+}
+
+#[test]
+fn on_this_mac_a_file_is_typed_at_once_or_waits_as_one_on_another_does() {
+    let Some(mut w) = workspace() else { return };
+    let far = Far::new("alike");
+    let (id, typed) = claude_here(&mut w, &far.dir, true);
+    // At its prompt: at once, before anything else is looked at.
+    w.drop_files(None, vec!["/w/a.png".into()]);
+    assert!(!w.slot(id).unwrap().coming.any());
+    w.text_in(Win::Main, "after");
+    let first = format!("{}after", marked("/w/a.png "));
+    w.until("the path", |_| read(&typed) == first);
+    // It asks something.
+    w.hear(id, ASKS);
+    w.drop_files(None, vec!["/w/b.png".into(), "/w/c.png".into()]);
+    let waits = "waits for your answer: 2 files";
+    assert_eq!(w.note(id).as_deref(), Some(waits));
+    w.a_while();
+    assert_eq!(read(&typed), first);
+    w.press(Key::Enter, Some("\r"));
+    let second = format!("{first}\r{}", marked("/w/b.png /w/c.png "));
+    w.until("the paths", |_| read(&typed) == second);
+    // Typing is held back by the time the clipboard has been read.
+    let slow = Made {
+        patience: Some(Duration::ZERO),
+        ..Made::files(vec!["/w/d.png".into()])
+    };
+    let not_yet = slow.held_up.clone();
+    let not_yet = not_yet.lock().unwrap();
+    w.paste_from(Win::Main, &slow);
+    w.hear(id, r#"{"hook_event_name":"StatusLine","auth":"api_key"}"#);
+    assert!(w.slot(id).unwrap().guarded(true));
+    drop(not_yet);
+    w.says(id, "waits, typing is held back: 1 file");
+    assert!(w.accept_guard(id));
+    let third = format!("{second}{}", marked("/w/d.png "));
+    w.until("the last", |_| read(&typed) == third);
+    // One that is not up yet, and is then asking its first question.
+    far.set("slow", "");
+    let _ = fs::remove_file(&typed);
+    let (id, typed) = claude_here(&mut w, &far.dir, true);
+    w.drop_files(None, vec!["/w/a.png".into()]);
+    let starting = "waits for Claude to start: 1 file";
+    assert_eq!(w.note(id).as_deref(), Some(starting));
+    far.unset("slow");
+    w.until("on", |w| w.slot(id).unwrap().session.title() == "on");
+    w.a_while();
+    assert_eq!(w.note(id).as_deref(), Some(starting));
+    assert_eq!(read(&typed), "");
+    w.hear(id, BEGUN);
+    w.until("the path", |_| read(&typed) == marked("/w/a.png "));
     assert_eq!(w.note(id), None);
 }

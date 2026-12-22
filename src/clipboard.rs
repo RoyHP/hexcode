@@ -64,6 +64,10 @@ pub use apart::{asked, run};
 /// some 130 MB, and to a tenth of that as the PNG that is sent.)
 pub const PICTURE_MOST: u64 = crate::remote::UPLOAD_LIMIT;
 
+/// How long a window waits for the clipboard to be read (see
+/// [`Front::at_once`]).
+const AT_ONCE: Duration = Duration::from_millis(300);
+
 /// The kinds a picture is read from, the best first: a file of a kind
 /// that Claude Code takes, as it is; then what has to be made into one.
 /// (Some have an older name beside the one they have now.)
@@ -103,8 +107,9 @@ pub trait Clipboard {
     fn kinds(&self) -> Vec<String>;
     /// The text on it, or nothing.
     fn text(&self) -> String;
-    /// The files on it, if there are no more than `most`.
-    fn files(&self, most: usize) -> Files;
+    /// The files on it, if there are no more than `most`. None if they had
+    /// not all arrived however long that was waited for.
+    fn files(&self, most: usize) -> Option<Files>;
     /// The address on it, if there is one.
     fn address(&self) -> Option<String>;
     /// What it has of a kind, if that is no more than `most` bytes.
@@ -145,6 +150,12 @@ pub trait Front {
     /// pressed, or that there is something else there by now. Given up
     /// once nobody has what `wanted` is of.
     fn read(&self, taker: Taker, wanted: Weak<()>, done: Done);
+    /// How long the window waits for that. It is over in a moment, but for
+    /// what is not there yet: a path is then typed before the next key is,
+    /// as text would be.
+    fn at_once(&self) -> Duration {
+        AT_ONCE
+    }
 }
 
 /// Who is told what a paste comes to.
@@ -305,7 +316,9 @@ fn paste(board: &dyn Clipboard, taker: Taker) -> Paste {
     let mut pictures = pictures_of(&kinds);
     if has(&kinds, FILE) {
         let most = taker.files_most();
-        let found = board.files(most);
+        let Some(found) = board.files(most) else {
+            return Paste::Refused("the files were still being copied: paste again".to_owned());
+        };
         if found.count > most {
             return Paste::TooMany(found.count);
         }
@@ -357,7 +370,7 @@ fn pictures_of(kinds: &[String]) -> Vec<&'static str> {
 
 /// Whether text on the clipboard says anything. (Some programs put a mark
 /// that stands for the picture, or a space, beside a picture.)
-fn says_something(text: &str) -> bool {
+pub fn says_something(text: &str) -> bool {
     text.chars().any(|c| {
         !(c.is_whitespace() || c.is_control() || matches!(c, '\u{fffc}' | '\u{200b}' | '\u{feff}'))
     })
@@ -495,7 +508,7 @@ impl Clipboard for Board {
         Board::text(self).unwrap_or_default()
     }
 
-    fn files(&self, most: usize) -> Files {
+    fn files(&self, most: usize) -> Option<Files> {
         Board::files(self, most)
     }
 
@@ -519,6 +532,12 @@ pub struct Made {
     pub held: Vec<(String, Vec<u8>)>,
     /// How long whoever reads it waits for it.
     pub slow: Duration,
+    /// Whoever reads it waits for this too, which a test may hold; and how
+    /// long the window waits for them.
+    #[cfg(test)]
+    pub held_up: Arc<Mutex<()>>,
+    #[cfg(test)]
+    pub patience: Option<Duration>,
     /// What was read from it, in order.
     pub asked: Arc<Mutex<Vec<String>>>,
 }
@@ -601,10 +620,17 @@ impl Front for Made {
         let board = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(board.slow);
+            #[cfg(test)]
+            drop(board.held_up.lock());
             if wanted.strong_count() > 0 {
                 done(paste(&board, taker));
             }
         });
+    }
+
+    #[cfg(test)]
+    fn at_once(&self) -> Duration {
+        self.patience.unwrap_or(AT_ONCE)
     }
 }
 
@@ -617,10 +643,10 @@ impl Clipboard for Made {
         Front::text(self)
     }
 
-    fn files(&self, most: usize) -> Files {
+    fn files(&self, most: usize) -> Option<Files> {
         self.ask("files");
         let count = self.files.len();
-        Files {
+        Some(Files {
             count,
             files: if count <= most {
                 self.files.clone()
@@ -628,7 +654,7 @@ impl Clipboard for Made {
                 Vec::new()
             },
             other: self.text.clone(),
-        }
+        })
     }
 
     fn address(&self) -> Option<String> {
@@ -649,7 +675,6 @@ impl Clipboard for Made {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
 
     const ALL: [Taker; 3] = Taker::ALL;
 
@@ -945,15 +970,24 @@ mod tests {
             file.beside = "not its name".to_owned();
         }
         files.files[0].beside = String::new();
-        let began = Instant::now();
+        // (By how much this thread has worked, and not by the clock: that is
+        // the same however much else the Mac has to do.)
+        let worked = || {
+            let mut at = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            // SAFETY: the call writes down a time where it is told to, and
+            // does nothing else.
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut at) };
+            Duration::new(at.tv_sec.cast_unsigned(), at.tv_nsec as u32)
+        };
+        let began = worked();
         assert!(!are_what_is_pasted(&files));
         files.files.iter_mut().for_each(|f| f.beside.clear());
         assert!(are_what_is_pasted(&files));
-        assert!(
-            began.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            began.elapsed()
-        );
+        let took = worked() - began;
+        assert!(took < Duration::from_secs(5), "{took:?}");
     }
 
     #[test]
@@ -1005,8 +1039,8 @@ mod tests {
         fn text(&self) -> String {
             String::new()
         }
-        fn files(&self, _most: usize) -> Files {
-            Files::default()
+        fn files(&self, _most: usize) -> Option<Files> {
+            None
         }
         fn address(&self) -> Option<String> {
             None

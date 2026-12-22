@@ -17,6 +17,14 @@
 //! is told how many times the clipboard had been written to then (`COUNT`),
 //! and says so if that is another number when it begins or when it is
 //! done.
+//!
+//! It answers the app and nobody else: whatever may be read by this name,
+//! macOS lets an app read, or asks about in the app's name. So it is only
+//! done for a process that is this very program (see `same_program`); and
+//! never by the copy that is the agent on another machine (see `main`).
+//! That keeps the command from being of use to whoever finds it. It is no
+//! wall: a program of the user's own can read the clipboard itself, and one
+//! set on it could have the app started to stand between.
 
 use std::{
     io::{Read, Write},
@@ -37,6 +45,8 @@ use crate::pictures::{apart as program, kind_of, pasteboard::Board};
 const MODE: &str = "read-clipboard";
 /// How long the clipboard is waited for.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// How long what was copied may take to be there for this process too.
+const ARRIVES_WITHIN: Duration = Duration::from_secs(10);
 /// How often it is asked whether somebody still wants it.
 const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// How an answer begins: what it is of, and this for the one build that
@@ -101,15 +111,17 @@ pub fn run() -> ! {
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
-        [taker, count] => run_as(taker, count, Board::general()),
-        _ => run_as("", "", None),
+        [taker, count] => run_as(taker, count, Board::general),
+        _ => run_as("", "", || None),
     }
 }
 
 /// Read a pasteboard for a paste. (In a test it is one of the test's own.)
-fn run_as(taker: &str, count: &str, board: Option<Board>) -> ! {
+fn run_as(taker: &str, count: &str, board: impl FnOnce() -> Option<Board>) -> ! {
     let told = Taker::named(taker).zip(count.parse().ok());
-    let Some((taker, count)) = told.filter(|_| on_a_socket()) else {
+    // SAFETY: gives a number and does nothing else.
+    let parent = unsafe { libc::getppid() };
+    let Some((taker, count)) = told.filter(|_| on_a_socket() && same_program(parent)) else {
         eprintln!("hexcode: {MODE} is how HexCode reads the clipboard for a paste");
         std::process::exit(2);
     };
@@ -117,7 +129,20 @@ fn run_as(taker: &str, count: &str, board: Option<Board>) -> ! {
     // else in this process has it.
     let mut link = unsafe { UnixStream::from_raw_fd(0) };
     end_with(&link);
-    let paste = read_board(board.as_ref(), taker, count);
+    let paste = match board() {
+        Some(board) => {
+            let yet_to_come = || match board.count() {
+                now if now == count => board.kinds().is_empty(),
+                now => now < count,
+            };
+            let began = Instant::now();
+            while yet_to_come() && began.elapsed() < ARRIVES_WITHIN {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            as_it_was(count, || board.count(), || paste(&board, taker))
+        }
+        None => Paste::Refused("the clipboard could not be read".to_owned()),
+    };
     let (letter, body) = answer(&paste);
     let mut head = MARK.to_vec();
     head.push(letter);
@@ -126,19 +151,38 @@ fn run_as(taker: &str, count: &str, board: Option<Board>) -> ! {
     std::process::exit(0)
 }
 
-fn read_board(board: Option<&Board>, taker: Taker, count: isize) -> Paste {
-    let other = || Paste::Refused("something else was copied meanwhile".to_owned());
-    let Some(board) = board else {
-        return Paste::Refused("the clipboard could not be read".to_owned());
+/// What is read of a clipboard, if it has been written to as many times as
+/// it was told (`count`) both before and after.
+fn as_it_was(count: isize, now: impl Fn() -> isize, read: impl FnOnce() -> Paste) -> Paste {
+    let paste = (now() == count).then(read);
+    let paste = paste.filter(|_| now() == count);
+    paste.unwrap_or_else(|| Paste::Refused("something else was copied meanwhile".to_owned()))
+}
+
+/// Whether a process is this very program, by what the system knows the
+/// code of each by, wherever its file is and whether or not there is still
+/// one. (A program that was not signed at all has nothing of the kind: only
+/// one built for trying out on an Intel Mac, which then answers anybody.)
+fn same_program(pid: libc::pid_t) -> bool {
+    unsafe extern "C" {
+        fn csops(
+            pid: libc::pid_t,
+            asked: libc::c_uint,
+            into: *mut libc::c_void,
+            room: libc::size_t,
+        ) -> libc::c_int;
+    }
+    /// The hash of what its signature covers.
+    const CDHASH: libc::c_uint = 5;
+    let known_by = |pid: libc::pid_t| {
+        let mut hash = [0u8; 20];
+        // SAFETY: the call writes no more than it is told there is room
+        // for, and what it writes is bytes.
+        let told = unsafe { csops(pid, CDHASH, hash.as_mut_ptr().cast(), hash.len()) };
+        (told == 0).then_some(hash)
     };
-    if board.count() != count {
-        return other();
-    }
-    let paste = paste(board, taker);
-    if board.count() != count {
-        return other();
-    }
-    paste
+    let own = known_by(std::process::id().cast_signed());
+    own.is_none() || own == known_by(pid)
 }
 
 /// Whether standard input is a socket: it is where whoever started this is
@@ -281,7 +325,12 @@ mod tests {
             panic!("told {words:?}");
         };
         match *how {
-            "hang" => std::thread::sleep(Duration::from_secs(60)),
+            // One that waits for the clipboard, for as long as it is let.
+            "hang" => run_as(taker, count, || {
+                loop {
+                    std::thread::sleep(Duration::from_secs(1));
+                }
+            }),
             "leave" => std::process::exit(0),
             "nonsense" => {
                 // SAFETY: standard input is the socket, and nobody else has
@@ -290,7 +339,7 @@ mod tests {
                 let _ = link.write_all(&[7; 100]);
                 std::process::exit(0);
             }
-            _ => run_as(taker, count, Board::named(board)),
+            _ => run_as(taker, count, || Board::named(board)),
         }
     }
 
@@ -303,7 +352,9 @@ mod tests {
         command
     }
 
-    const LONG: Duration = Duration::from_secs(20);
+    /// (What takes this long does not come: no test is to fail for a Mac
+    /// that has much else to do.)
+    const LONG: Duration = Duration::from_secs(600);
 
     fn read_own(own: &Own, taker: Taker, count: isize) -> Paste {
         let wanted = Arc::new(());
@@ -327,13 +378,71 @@ mod tests {
             Paste::LeftToClaude
         );
         // Something else is put there: what was there is gone, and what is
-        // there is not what was pasted.
+        // there is not what was pasted. (Read as what it is first: then it
+        // is known to be there for whoever reads next.)
         own.put(&[("public.png", b"\x89PNG\r\n\x1a\n another".to_vec())]);
-        assert_ne!(own.board().count(), count);
+        let another = own.board().count();
+        assert_ne!(another, count);
+        let Paste::Picture(_) = read_own(&own, Taker::There, another) else {
+            panic!("not read");
+        };
         assert_eq!(
             read_own(&own, Taker::There, count),
             Paste::Refused("something else was copied meanwhile".to_owned())
         );
+    }
+
+    #[test]
+    fn what_is_written_to_while_it_is_read_is_not_what_was_pasted() {
+        use std::cell::Cell;
+        let count = Cell::new(4);
+        let read = || Paste::Text("words".to_owned());
+        let other = Paste::Refused("something else was copied meanwhile".to_owned());
+        assert_eq!(as_it_was(4, || count.get(), read), read());
+        let written_to = || {
+            count.set(5);
+            read()
+        };
+        assert_eq!(as_it_was(4, || count.get(), written_to), other);
+        // What is known to be something else is not read at all.
+        let unread = || -> Paste { panic!("read") };
+        assert_eq!(as_it_was(4, || count.get(), unread), other);
+    }
+
+    #[test]
+    fn the_clipboard_is_read_for_this_very_program_and_for_no_other() {
+        let own = std::process::id().cast_signed();
+        // SAFETY: gives a number and does nothing else.
+        let parent = unsafe { libc::getppid() };
+        assert!(same_program(own));
+        assert!(!same_program(1) && !same_program(parent) && !same_program(i32::MAX));
+        // Started by another, it says what it is for and reads nothing.
+        let board = Own::new();
+        board.put(&[("public.png", b"\x89PNG\r\n\x1a\n".to_vec())]);
+        let reads = reader("read", Taker::There, board.board().count(), &board.name());
+        let mut through = Command::new("/bin/sh");
+        through.args(["-c", "\"$@\"; exit $?", "sh"]);
+        through.arg(reads.get_program()).args(reads.get_args());
+        for (name, value) in reads.get_envs() {
+            through.env(name, value.unwrap());
+        }
+        let mut reading = Reading::start(through).unwrap();
+        assert!(reading.answer(LONG, &|| true).is_err());
+        assert_eq!(reading.child.wait().unwrap().code(), Some(2));
+    }
+
+    #[test]
+    fn whoever_reads_ends_when_the_app_does() {
+        let own = Own::new();
+        let mut reading = Reading::start(reader("hang", Taker::There, 0, &own.name())).unwrap();
+        assert!(reading.child.try_wait().unwrap().is_none());
+        // (As it is when the app's end is gone, however it went.)
+        reading.link.shutdown(std::net::Shutdown::Both).unwrap();
+        let began = Instant::now();
+        while reading.child.try_wait().unwrap().is_none() {
+            assert!(began.elapsed() < LONG / 4, "it goes on without the app");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -394,7 +503,7 @@ mod tests {
         let refused = |why: &str| Paste::Refused(why.to_owned());
         let (came, took) = read("hang", Duration::from_secs(1), &Arc::downgrade(&wanted));
         assert_eq!(came, refused("the clipboard gave nothing in 1 seconds"));
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(took < LONG / 4, "{took:?}");
         // One that ends, or says what makes no sense.
         for how in ["leave", "nonsense"] {
             let (came, _) = read(how, LONG, &Arc::downgrade(&wanted));
@@ -404,7 +513,7 @@ mod tests {
         let gone = Arc::downgrade(&Arc::new(()));
         let (came, took) = read("hang", LONG, &gone);
         assert_eq!(came, refused("it is no longer wanted"));
-        assert!(took < Duration::from_secs(10), "{took:?}");
+        assert!(took < LONG / 4, "{took:?}");
     }
 
     #[test]

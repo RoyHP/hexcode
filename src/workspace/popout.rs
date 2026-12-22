@@ -2982,6 +2982,7 @@ impl Workspace {
         }
         if pressed {
             self.last_key = Some(now);
+            self.letters_come(id, input.typed());
         }
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(id) else {

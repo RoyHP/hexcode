@@ -18,16 +18,24 @@
 //!
 //! What becomes of a lot when something happens meanwhile is this:
 //!
-//! - What is typed or pasted as text goes in at once, as ever; the paths
-//!   come after it, all of a lot in one piece.
+//! - What is typed or pasted as text goes in at once, as ever; what is in
+//!   a lot comes after it, all of it in one piece.
 //! - The session closes: nothing is typed, and no more is read, made ready
 //!   or sent. So too if its program ends, and what it left stays on screen.
 //! - It is started again: the new one has what was on its way to the old,
 //!   and says it if something did not get there.
 //! - It takes no typing when a lot is there (`waits`: it is being started
 //!   again, its connection is down, typing is held back from it, Claude
-//!   Code in it asks a question or is not up yet): the paths are kept, its
-//!   label says what they wait for, and they are typed as soon as it does.
+//!   Code in it asks a question or is not up yet): the lot is kept, on
+//!   this Mac as on another, its label says what it waits for, and it goes
+//!   in as soon as that is over. After ten minutes (`WAITS_MOST`) it is let
+//!   go, and that is said.
+//!
+//! Whether Claude Code asks a question is known from its hooks, which say
+//! when one is asked and not that it was refused, nor how many more there
+//! are. So what they say is believed as it happens; and of a question that
+//! was answered, or that the app did not hear asked itself (it is sent the
+//! past of a session it joins), the screen is looked at for it.
 //!
 //! Nothing here ever presses Return. And to a program that has pastes
 //! marked nothing is sent but inside the marks: outside them a path is a
@@ -40,19 +48,18 @@ use std::sync::{Arc, Weak};
 
 use super::*;
 use crate::{
-    clipboard::{Paste, Taker},
+    clipboard::{self, Paste, Taker},
     dictation::Barred,
+    stage::Question,
 };
 
 /// How long Claude Code is waited to say something of itself in a session
 /// before it is taken to be one that never does (its hooks are turned
 /// off). Until then it may be asking whether the folder is to be trusted,
 /// which it does before all else.
-const UNHEARD: Duration = Duration::from_secs(60);
-/// How long the window waits for the clipboard to be read where that is
-/// over in a moment (it is but for what is not there yet): a path is then
-/// typed before the next key is, as text would be.
-const AT_ONCE: Duration = Duration::from_millis(300);
+const UNHEARD: Duration = Duration::from_secs(if cfg!(test) { 3600 } else { 60 });
+/// The longest that something waits to go into a session, whatever for.
+const WAITS_MOST: Duration = Duration::from_secs(600);
 /// The most bytes of pasted pictures that wait at once to be sent: they
 /// are in memory until their turn comes. And how many pictures.
 const WAITING_MOST: u64 = 2 * crate::clipboard::PICTURE_MOST;
@@ -135,11 +142,13 @@ enum Doing {
 /// What a lot has come to, and goes into the session as.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Ready {
-    /// Paths, as they are to be typed, which wait for the session to take
-    /// them.
-    Paths(String),
-    /// What goes in as a paste of text does: at once.
-    Piece(Piece),
+    /// So many paths, as they are to be typed.
+    Paths(usize, String),
+    /// Text that was beside files, and is what was copied.
+    Text(String),
+    /// An empty paste, at which Claude Code looks at the clipboard itself:
+    /// now or not at all, as later on something else is there.
+    Empty,
 }
 
 /// What was dropped on a session or pasted into it at once.
@@ -148,7 +157,8 @@ struct Lot {
     doing: Doing,
     /// What a picture is called, by when it was pasted.
     called: Option<String>,
-    ready: Option<Ready>,
+    /// What it has come to, and until when that may wait to go in.
+    ready: Option<(Ready, Instant)>,
     /// Held for as long as somebody waits for it.
     wanted: Arc<()>,
 }
@@ -159,11 +169,11 @@ struct Lot {
 #[derive(Default)]
 pub(super) struct Coming {
     lots: Vec<Lot>,
-    /// What the session's label says the first of them waits for.
-    waits: Option<&'static str>,
-    /// The app is to be woken when Claude Code has been given long enough
-    /// to say something.
-    woken: bool,
+    /// What the session's label says, while the first of them waits.
+    waits: Option<String>,
+    /// When the app is woken to look at this again: nothing else may bring
+    /// it back.
+    wakes: Option<Instant>,
     /// What went wrong with a lot while the session was being started
     /// again, when its label had that to say.
     unsaid: Option<String>,
@@ -178,55 +188,122 @@ enum Wait {
     Asking,
     /// Claude Code is not up yet.
     Starting,
-    /// It has not said anything of itself, and may be given this much
-    /// longer: it may be asking its first question.
-    Unheard(Duration),
+}
+
+/// What is known of a question on the screen of Claude Code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asked {
+    Nothing,
+    /// It has asked one, and the app was there to hear it.
+    Now,
+    /// It had asked one before the app joined the session.
+    Before,
+    /// One was answered or refused by a key, and may be there this much
+    /// longer (see `Question::closing`).
+    Closing(Duration),
 }
 
 /// How a session stands to what is to be typed into it.
 #[derive(Clone, Copy, Debug)]
 struct Stands {
     barred: Option<Barred>,
-    /// It is Claude Code's.
+    /// It is Claude Code that is typed at (and not an editor that has its
+    /// prompt, nor a shell).
     claude: bool,
     /// Its program has asked for pastes to be marked: Claude Code does as
     /// it comes up, and what is typed before that is not taken for a paste.
     marks: bool,
     /// Something has been heard of Claude Code in it.
     heard: bool,
-    asking: bool,
+    asked: Asked,
     age: Duration,
 }
 
-/// Whether what has arrived for a session waits, and for what.
-fn waits(stands: Stands) -> Option<Wait> {
+impl Stands {
+    fn of(slot: &Slot, guard_on: bool) -> Self {
+        let age = slot.session.age();
+        let asked = match slot.tracker.question() {
+            None => Asked::Nothing,
+            Some(asked) => match asked.closing(Instant::now()) {
+                Some(left) => Asked::Closing(left),
+                None if asked.at.elapsed() <= age => Asked::Now,
+                None => Asked::Before,
+            },
+        };
+        // (What was printed while the app was not there is still coming:
+        // the screen is not yet as it is.)
+        let behind = slot.session.replaying().then_some(Barred::Unlinked);
+        Self {
+            barred: dictating::barred(slot, guard_on).or(behind),
+            claude: slot.is_claude() && !slot.session.editing(),
+            marks: slot.session.marks_pastes(),
+            heard: slot.heard(),
+            asked,
+            age,
+        }
+    }
+}
+
+/// Whether what has arrived for a session waits, for what, and for how long
+/// at the most where that is known. `seen` says whether there is a question
+/// on its screen, where nothing else can.
+fn waits(stands: Stands, seen: impl Fn() -> bool) -> Option<(Wait, Option<Duration>)> {
     if let Some(barred) = stands.barred {
-        return Some(Wait::Barred(barred));
+        return Some((Wait::Barred(barred), None));
     }
     if !stands.claude {
         return None;
     }
-    // (However long: what is not marked is a row of keys to it, whatever
-    // it has on its screen as it starts.)
+    // (What is not marked is a row of keys to it, whatever it has on its
+    // screen as it starts.)
     if !stands.marks {
-        return Some(Wait::Starting);
+        return Some((Wait::Starting, None));
     }
-    if stands.asking {
-        return Some(Wait::Asking);
+    let unheard = UNHEARD.saturating_sub(stands.age);
+    match stands.asked {
+        Asked::Now => Some((Wait::Asking, None)),
+        Asked::Closing(left) if !left.is_zero() => Some((Wait::Asking, Some(left))),
+        Asked::Nothing if stands.heard => None,
+        // (It may be asking whether the folder is to be trusted.)
+        Asked::Nothing if !unheard.is_zero() => Some((Wait::Starting, Some(unheard))),
+        _ => seen().then_some((Wait::Asking, None)),
     }
-    let left = UNHEARD.saturating_sub(stands.age);
-    (!stands.heard && !left.is_zero()).then_some(Wait::Unheard(left))
 }
 
-/// What a session's label says while something that has arrived waits.
-/// (While it is started again its label says that, which is why.)
-fn waiting_words(wait: Wait) -> Option<&'static str> {
+/// What a session's label says of what waits. (While it is started again
+/// its label says that, which is why.)
+fn waiting_words(wait: Wait, what: &str) -> Option<String> {
+    let why = match wait {
+        Wait::Barred(Barred::Restarting) => return None,
+        Wait::Barred(Barred::Unlinked) => "waits for the connection",
+        Wait::Barred(Barred::Billed) => "waits, typing is held back",
+        Wait::Asking => "waits for your answer",
+        Wait::Starting => "waits for Claude to start",
+    };
+    Some(format!("{why}: {what}"))
+}
+
+/// What was in the way of something that has been let go.
+fn in_the_way(wait: Wait) -> &'static str {
     match wait {
-        Wait::Barred(Barred::Restarting) => None,
-        Wait::Barred(Barred::Unlinked) => Some("copied: typed once connected"),
-        Wait::Barred(Barred::Billed) => Some("copied: waits, typing is held back"),
-        Wait::Asking => Some("copied: waits for your answer"),
-        Wait::Starting | Wait::Unheard(_) => Some("copied: waits for Claude to start"),
+        Wait::Barred(Barred::Restarting) => "the session is being restarted",
+        Wait::Barred(Barred::Unlinked) => "the connection is down",
+        Wait::Barred(Barred::Billed) => "typing is held back",
+        Wait::Asking => "Claude is asking something",
+        Wait::Starting => "Claude has not started",
+    }
+}
+
+/// Say on a session's label that something was not typed or pasted: once it
+/// has been started again, if it is being that, which is said until then.
+/// What had waited is said for whoever comes back to it.
+fn say(slot: &mut Slot, text: String, had_waited: bool) {
+    if slot.restart.is_some() {
+        slot.coming.unsaid = Some(text);
+    } else if had_waited && !slot.coming.any() {
+        slot.note = Some(unread_note(text, WAITS_MOST));
+    } else {
+        slot.note = Some(problem_note(text));
     }
 }
 
@@ -260,9 +337,9 @@ impl Coming {
     /// What the session's label says of all this, if there is any of it:
     /// what the first of it waits for, or else what is on its way.
     pub(super) fn note(&self) -> Option<Note> {
-        if let Some(waits) = self.waits {
+        if let Some(waits) = &self.waits {
             return Some(Note {
-                text: waits.to_owned(),
+                text: waits.clone(),
                 problem: false,
                 until: None,
             });
@@ -279,11 +356,52 @@ impl Coming {
             _ => Some(coming_note(pictures, files)),
         }
     }
+
+    /// What has arrived and waits, in words; `there`: on another machine.
+    fn what_waits(&self, there: bool) -> String {
+        let ready = self.lots.iter().filter_map(|lot| lot.ready.as_ref());
+        let files: usize = ready
+            .map(|(ready, _)| match ready {
+                Ready::Paths(count, _) => *count,
+                _ => 0,
+            })
+            .sum();
+        let copied = if there { " copied" } else { "" };
+        match files {
+            0 => "what you pasted".to_owned(),
+            1 => format!("1 file{copied}"),
+            _ => format!("{files} files{copied}"),
+        }
+    }
+
+    /// Have the app come back to this after so long.
+    fn wake_after(&mut self, left: Duration, waker: &Waker) {
+        let now = Instant::now();
+        let left = left + Duration::from_millis(20);
+        // (Woken before then, it looks how long there is left.)
+        if self.wakes.is_some_and(|at| at > now && at <= now + left) {
+            return;
+        }
+        self.wakes = Some(now + left);
+        let waker = waker.clone();
+        thread::spawn(move || {
+            thread::sleep(left);
+            waker();
+        });
+    }
 }
 
-/// How many files at once are too many, said of them.
-fn too_many(count: usize, most: usize) -> String {
-    format!("{count} files at once ({most} at most)")
+/// How many files at once are too many, said of them; `there`: for another
+/// machine, to which they can go some at a time.
+fn too_many(count: usize, taker: Taker) -> String {
+    let most = taker.files_most();
+    match taker {
+        Taker::There => {
+            let goes = count.div_ceil(most);
+            format!("{count} files ({most} at a time: in {goes} goes)")
+        }
+        _ => format!("{count} files at once ({most} at most)"),
+    }
 }
 
 /// A path as it is typed at a prompt, so that a shell or Claude Code reads
@@ -403,9 +521,9 @@ impl Workspace {
         };
         // Nothing is copied if any of it cannot be: half of what was
         // dropped is not what was meant.
-        let (count, most) = (paths.len(), taker.files_most());
-        if count > most {
-            return self.lot_failed(lot, &too_many(count, most));
+        let count = paths.len();
+        if count > taker.files_most() {
+            return self.lot_failed(lot, &too_many(count, taker));
         }
         let Some(machine) = machine else {
             // On this Mac the files are where they are. (Pasted as they
@@ -414,11 +532,12 @@ impl Workspace {
             let typed: Vec<String> = names.iter().filter_map(|name| typed_path(name)).collect();
             if typed.len() < count {
                 let what = if count == 1 { "its name" } else { "one name" };
-                slot.note = Some(problem_note(format!("not typed: {what} cannot be")));
+                say(slot, format!("not typed: {what} cannot be"), false);
             }
-            let piece = Piece::Pasted(in_a_row(&typed));
-            self.lot_ready(lot, Ready::Piece(piece));
-            return;
+            if typed.is_empty() {
+                return self.lot_gone(lot, None);
+            }
+            return self.lot_ready(lot, Ready::Paths(typed.len(), in_a_row(&typed)));
         };
         if let Some(why) = paths
             .iter()
@@ -488,7 +607,7 @@ impl Workspace {
         if let Some((id, at)) = self.lot(number)
             && let Some(slot) = self.slot_mut(id)
         {
-            slot.coming.lots[at].ready = Some(ready);
+            slot.coming.lots[at].ready = Some((ready, Instant::now() + WAITS_MOST));
             self.type_arrived(id);
             self.pops.touch(id);
         }
@@ -517,11 +636,8 @@ impl Workspace {
             return;
         };
         slot.coming.lots.remove(at);
-        match said {
-            // (What is said of a session being started again stays said.)
-            Some(text) if slot.restart.is_some() => slot.coming.unsaid = Some(text),
-            Some(text) => slot.note = Some(problem_note(text)),
-            None => {}
+        if let Some(text) = said {
+            say(slot, text, false);
         }
         // (What came after it may have waited for it.)
         self.type_arrived(id);
@@ -571,9 +687,12 @@ impl Workspace {
             }
         };
         front.read(taker, wanted, Box::new(done));
-        // (A picture is said to be on its way at once, and is not waited
-        // for.)
-        let read = answer.within(if picture { Duration::ZERO } else { AT_ONCE });
+        // (What goes to another machine is not typed before the next key
+        // however soon it is read.)
+        let read = answer.within(match taker {
+            Taker::There => Duration::ZERO,
+            _ => front.at_once(),
+        });
         match read {
             Some(paste) => {
                 self.was_read(lot, paste);
@@ -599,17 +718,17 @@ impl Workspace {
             None => Taker::ShellHere,
         };
         match (paste, machine) {
-            (Paste::Text(text), _) => {
-                self.lot_ready(lot, Ready::Piece(Piece::Pasted(text)));
+            // (There was a file or a picture when Cmd+V was pressed.)
+            (Paste::Text(text), _) if !clipboard::says_something(&text) => {
+                self.lot_failed(lot, "it is not there any more");
             }
+            (Paste::Text(text), _) => self.lot_ready(lot, Ready::Text(text)),
             (Paste::LeftToClaude, _) => match self.slot(id).map(|slot| slot.session.editing()) {
                 Some(true) => self.lot_failed(lot, pasting::EDITING),
-                _ => self.lot_ready(lot, Ready::Piece(Piece::Empty(Instant::now()))),
+                _ => self.lot_ready(lot, Ready::Empty),
             },
             (Paste::Files(files), _) => self.dropped(lot, files),
-            (Paste::TooMany(count), _) => {
-                self.lot_failed(lot, &too_many(count, taker.files_most()));
-            }
+            (Paste::TooMany(count), _) => self.lot_failed(lot, &too_many(count, taker)),
             (Paste::Refused(why), _) => self.lot_failed(lot, &why),
             // (Not asked for on this Mac.)
             (Paste::Picture(_), None) => self.lot_gone(lot, None),
@@ -729,13 +848,9 @@ impl Workspace {
                     && let Some((id, _)) = self.lot(lot)
                     && let Some(slot) = self.slot_mut(id)
                 {
-                    let said = format!("not copied: {why}");
-                    match slot.restart {
-                        Some(_) => slot.coming.unsaid = Some(said),
-                        None => slot.note = Some(problem_note(said)),
-                    }
+                    say(slot, format!("not copied: {why}"), false);
                 }
-                self.lot_ready(lot, Ready::Paths(in_a_row(&typed)));
+                self.lot_ready(lot, Ready::Paths(typed.len(), in_a_row(&typed)));
             }
         }
         true
@@ -765,7 +880,7 @@ impl Workspace {
     }
 
     /// The first of a session's lots, taken from it, if it is there and
-    /// the session takes it now.
+    /// the session takes it now. One that has waited long enough is let go.
     fn first_ready(&mut self, id: SessionId) -> Option<Ready> {
         let guard_on = self.options.config.billing_guard;
         let waker = self.waker.clone();
@@ -777,31 +892,51 @@ impl Workspace {
             slot.coming = Coming::default();
             return None;
         }
-        let ready = slot.coming.lots.first()?.ready.as_ref()?;
-        if matches!(ready, Ready::Paths(_)) {
-            let wait = waits(Stands {
-                barred: dictating::barred(slot, guard_on),
-                claude: slot.is_claude(),
-                marks: slot.session.marks_pastes(),
-                heard: slot.heard(),
-                asking: slot.tracker.asking(),
-                age: slot.session.age(),
-            });
-            if let Some(Wait::Unheard(left)) = wait
-                && !std::mem::replace(&mut slot.coming.woken, true)
-            {
-                // (Nothing else may bring the app back here.)
-                thread::spawn(move || {
-                    thread::sleep(left + Duration::from_millis(20));
-                    waker();
-                });
-            }
-            if let Some(wait) = wait {
-                slot.coming.waits = waiting_words(wait);
+        loop {
+            let (ready, until) = slot.coming.lots.first()?.ready.as_ref()?;
+            let seen = || slot.session.asks_to_choose();
+            let Some((wait, left)) = waits(Stands::of(slot, guard_on), seen) else {
+                return slot.coming.lots.remove(0).ready.map(|(ready, _)| ready);
+            };
+            let patience = until.saturating_duration_since(Instant::now());
+            let now_or_never = *ready == Ready::Empty;
+            if !patience.is_zero() && !now_or_never {
+                let what = slot.coming.what_waits(slot.machine().is_some());
+                slot.coming.waits = waiting_words(wait, &what);
+                let left = left.map_or(patience, |left| left.min(patience));
+                slot.coming.wake_after(left, &waker);
                 return None;
             }
+            slot.coming.lots.remove(0);
+            let why = in_the_way(wait);
+            let minutes = WAITS_MOST.as_secs() / 60;
+            let said = match now_or_never {
+                true => format!("not pasted: {why}"),
+                false => format!("not typed in {minutes} minutes: {why}"),
+            };
+            say(slot, said, !now_or_never);
         }
-        slot.coming.lots.remove(0).ready
+    }
+
+    /// Letters are being typed into a session, or put into it: they are of
+    /// a prompt, if there is no question on its screen that they could be
+    /// for. Then there is none, whatever was heard of one, and what waited
+    /// for its answer goes in before them.
+    pub(super) fn letters_come(&mut self, id: SessionId, text: Option<&str>) {
+        let guard_on = self.options.config.billing_guard;
+        let letters = text.is_some_and(|text| text.contains(char::is_alphabetic));
+        let Some(slot) = self.slot_mut(id).filter(|_| letters) else {
+            return;
+        };
+        let asked = slot.tracker.question();
+        if slot.coming.waits()
+            && asked.is_some_and(Question::takes_no_letters)
+            && Stands::of(slot, guard_on).barred.is_none()
+            && !slot.session.asks_to_choose()
+        {
+            slot.tracker.unasked();
+            self.type_arrived(id);
+        }
     }
 
     /// Put into a session what is there for it.
@@ -810,8 +945,9 @@ impl Workspace {
             return;
         };
         let piece = match ready {
-            Ready::Piece(piece) => piece,
-            Ready::Paths(paths) => {
+            Ready::Text(text) => Piece::Pasted(text),
+            Ready::Empty => Piece::Empty(Instant::now()),
+            Ready::Paths(_, paths) => {
                 let parted = slot.session.typed_up_to();
                 match (slot.session.marks_pastes(), slot.is_claude()) {
                     (true, false) if parted => Piece::Pasted(format!(" {paths}")),
@@ -825,6 +961,7 @@ impl Workspace {
                 }
             }
         };
+        // (Were typing held back, it would wait: see `first_ready`.)
         self.put_in(id, piece);
     }
 
@@ -939,63 +1076,111 @@ mod tests {
             claude: true,
             marks: true,
             heard: true,
-            asking: false,
+            asked: Asked::Nothing,
             age: Duration::ZERO,
         };
-        assert_eq!(waits(up), None);
+        let every_question = [
+            Asked::Nothing,
+            Asked::Now,
+            Asked::Before,
+            Asked::Closing(Duration::ZERO),
+            Asked::Closing(Duration::from_millis(300)),
+        ];
+        // (Where the screen need not be looked at, it is not.)
+        let unseen = || -> bool { panic!("looked at the screen") };
+        assert_eq!(waits(up, unseen), None);
         // A shell is asked nothing of the kind.
-        for (marks, asking) in [(true, false), (false, false), (false, true)] {
-            let shell = Stands {
-                claude: false,
-                heard: false,
-                marks,
-                asking,
-                ..up
-            };
-            assert_eq!(waits(shell), None);
-        }
-        // Whatever stands in the way, it waits for as long as that does.
-        let long = UNHEARD * 100;
-        for barred in [Barred::Billed, Barred::Restarting, Barred::Unlinked] {
-            for claude in [true, false] {
-                for marks in [true, false] {
-                    let stands = Stands {
-                        barred: Some(barred),
-                        claude,
-                        marks,
-                        age: long,
-                        ..up
-                    };
-                    assert_eq!(waits(stands), Some(Wait::Barred(barred)));
-                }
+        for asked in every_question {
+            for marks in [true, false] {
+                let shell = Stands {
+                    claude: false,
+                    heard: false,
+                    marks,
+                    asked,
+                    ..up
+                };
+                assert_eq!(waits(shell, unseen), None);
             }
         }
-        // A question is answered by the user and not by a path.
-        let asking = Stands { asking: true, ..up };
-        assert_eq!(waits(asking), Some(Wait::Asking));
-        // Before it has pastes marked, what is typed is keys to it: never.
-        for age in [Duration::ZERO, long] {
+        // Whatever stands in the way is waited for, whoever is behind it.
+        for barred in [Barred::Billed, Barred::Restarting, Barred::Unlinked] {
+            for (claude, marks) in [(true, true), (true, false), (false, true), (false, false)] {
+                let stands = Stands {
+                    barred: Some(barred),
+                    claude,
+                    marks,
+                    ..up
+                };
+                assert_eq!(waits(stands, unseen), Some((Wait::Barred(barred), None)));
+            }
+        }
+        // Before it has pastes marked, what is typed is keys to it.
+        for asked in every_question {
             let starting = Stands {
                 marks: false,
-                age,
+                asked,
                 ..up
             };
-            assert_eq!(waits(starting), Some(Wait::Starting));
+            assert_eq!(waits(starting, unseen), Some((Wait::Starting, None)));
+        }
+        // A question is answered by the user and not by a path: one that
+        // was heard as it was asked, and one that was just answered, for as
+        // long as another may come up in its place.
+        let asked = |asked| Stands { asked, ..up };
+        let asking = |left| Some((Wait::Asking, left));
+        assert_eq!(waits(asked(Asked::Now), unseen), asking(None));
+        let left = Duration::from_millis(300);
+        assert_eq!(
+            waits(asked(Asked::Closing(left)), unseen),
+            asking(Some(left))
+        );
+        // Of any other, the screen says whether it is there.
+        for doubtful in [Asked::Before, Asked::Closing(Duration::ZERO)] {
+            assert_eq!(waits(asked(doubtful), || true), asking(None));
+            assert_eq!(waits(asked(doubtful), || false), None);
         }
         // One that has said nothing may be asking its first question; one
-        // that never does is not waited for for ever.
-        let unheard = |age| {
-            waits(Stands {
-                heard: false,
-                age,
-                ..up
-            })
+        // that never does is not waited for for longer than that.
+        let unheard = |age| Stands {
+            heard: false,
+            age,
+            ..up
         };
         let second = Duration::from_secs(1);
-        assert_eq!(unheard(Duration::ZERO), Some(Wait::Unheard(UNHEARD)));
-        assert_eq!(unheard(UNHEARD - second), Some(Wait::Unheard(second)));
-        assert_eq!(unheard(UNHEARD), None);
-        assert_eq!(unheard(long), None);
+        let starting = |left| Some((Wait::Starting, Some(left)));
+        assert_eq!(waits(unheard(Duration::ZERO), unseen), starting(UNHEARD));
+        assert_eq!(waits(unheard(UNHEARD - second), unseen), starting(second));
+        for age in [UNHEARD, UNHEARD * 100] {
+            assert_eq!(waits(unheard(age), || false), None);
+            assert_eq!(waits(unheard(age), || true), asking(None));
+        }
+    }
+
+    #[test]
+    fn the_app_is_woken_when_something_that_waits_is_to_be_looked_at_again() {
+        let (woken, hears) = mpsc::channel();
+        let waker: Waker = Arc::new(move || {
+            let _ = woken.send(());
+        });
+        let hour = Duration::from_secs(3600);
+        let mut coming = Coming::default();
+        coming.wake_after(hour, &waker);
+        let late = coming.wakes.unwrap();
+        // Sooner, where that is sooner; and no more often than that.
+        coming.wake_after(hour / 3, &waker);
+        let soon = coming.wakes.unwrap();
+        assert!(soon < late);
+        coming.wake_after(hour / 2, &waker);
+        assert_eq!(coming.wakes, Some(soon));
+        // It is, and again once that is over.
+        let mut coming = Coming::default();
+        for _ in 0..2 {
+            coming.wake_after(Duration::from_millis(1), &waker);
+            hears.recv_timeout(hour).unwrap();
+            while coming.wakes.unwrap() >= Instant::now() {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     fn lot(number: u64, doing: Doing) -> Lot {
@@ -1039,31 +1224,74 @@ mod tests {
         }
         // One that is there is on its way no longer.
         let there = Lot {
-            ready: Some(Ready::Paths("/a ".to_owned())),
+            ready: Some((Ready::Paths(1, "/a ".to_owned()), Instant::now())),
             ..lot(1, picture)
         };
         assert_eq!(says(vec![there]), None);
         // Every wait says what for, but for one its label says already;
         // and each in words that say what is waited for.
-        let words = [
-            Wait::Barred(Barred::Unlinked),
-            Wait::Barred(Barred::Billed),
-            Wait::Asking,
-            Wait::Starting,
-        ]
-        .map(|wait| waiting_words(wait).unwrap());
-        let different: std::collections::HashSet<&str> = words.into_iter().collect();
-        assert_eq!(different.len(), words.len());
-        let (starting, unheard) = (Wait::Starting, Wait::Unheard(UNHEARD));
-        assert_eq!(waiting_words(starting), waiting_words(unheard));
-        assert_eq!(waiting_words(Wait::Barred(Barred::Restarting)), None);
+        // (The reason is first: it is what is left where there is no room.)
+        for (wait, words) in [
+            (
+                Wait::Barred(Barred::Unlinked),
+                "waits for the connection: X",
+            ),
+            (
+                Wait::Barred(Barred::Billed),
+                "waits, typing is held back: X",
+            ),
+            (Wait::Asking, "waits for your answer: X"),
+            (Wait::Starting, "waits for Claude to start: X"),
+        ] {
+            assert_eq!(waiting_words(wait, "X").as_deref(), Some(words));
+        }
+        assert_eq!(waiting_words(Wait::Barred(Barred::Restarting), "X"), None);
+    }
+
+    #[test]
+    fn a_label_says_how_much_waits_and_whether_it_was_copied() {
+        let ready = |ready| Lot {
+            ready: Some((ready, Instant::now())),
+            ..lot(1, Doing::Files)
+        };
+        let paths = |count| ready(Ready::Paths(count, String::new()));
+        let says = |lots: Vec<Lot>, there| {
+            let coming = Coming {
+                lots,
+                ..Coming::default()
+            };
+            coming.what_waits(there)
+        };
+        assert_eq!(says(vec![paths(1)], true), "1 file copied");
+        assert_eq!(says(vec![paths(1)], false), "1 file");
+        // (One that is still on its way is not there.)
+        let lots = vec![paths(2), lot(2, Doing::Files), paths(1)];
+        assert_eq!(says(lots, true), "3 files copied");
+        let text = Ready::Text("words".to_owned());
+        assert_eq!(says(vec![ready(text)], false), "what you pasted");
+    }
+
+    #[test]
+    fn too_many_files_are_said_with_what_can_be_done() {
+        assert_eq!(
+            too_many(1001, Taker::ShellHere),
+            "1001 files at once (1000 at most)"
+        );
+        assert_eq!(
+            too_many(101, Taker::There),
+            "101 files (100 at a time: in 2 goes)"
+        );
+        assert_eq!(
+            too_many(300, Taker::There),
+            "300 files (100 at a time: in 3 goes)"
+        );
     }
 
     #[test]
     fn what_went_wrong_during_a_restart_is_said_after_it_and_once() {
         let mut coming = Coming {
             unsaid: Some("not pasted: no room".to_owned()),
-            waits: Some("copied: waits"),
+            waits: Some("waits".to_owned()),
             ..Coming::default()
         };
         let said = coming.note_after_restart().unwrap();
@@ -1071,7 +1299,7 @@ mod tests {
         assert_eq!(said.text, "not pasted: no room");
         // Then the rest of it.
         let rest = coming.note_after_restart().unwrap();
-        assert_eq!((rest.text.as_str(), rest.problem), ("copied: waits", false));
+        assert_eq!((rest.text.as_str(), rest.problem), ("waits", false));
         assert_eq!(Coming::default().note_after_restart(), None);
     }
 

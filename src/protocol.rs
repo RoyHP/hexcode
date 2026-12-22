@@ -214,6 +214,10 @@ pub struct Welcome {
     /// once, so its word that a session is over is no word that the
     /// program has ended.
     pub sees_out: bool,
+    /// Where there is a gap: what the program had asked of its terminal by
+    /// `offset`, as it is to be told that (see `modes`). An agent from
+    /// before this was followed says nothing here.
+    pub modes: Option<String>,
 }
 
 /// What a connection can be asked besides the session itself (see
@@ -379,6 +383,7 @@ impl Frame {
                     "live_from": w.live_from,
                     "fresh": w.fresh,
                     "sees_out": w.sees_out,
+                    "modes": w.modes,
                 })),
             ),
             Frame::Output(data) => (b'O', data.clone()),
@@ -484,6 +489,7 @@ impl Frame {
                     live_from: number(&v, "live_from"),
                     fresh: v.get("fresh").and_then(Value::as_bool).unwrap_or(false),
                     sees_out: v.get("sees_out").and_then(Value::as_bool).unwrap_or(false),
+                    modes: v.get("modes").and_then(Value::as_str).map(str::to_owned),
                 })
             }
             b'O' => Frame::Output(payload),
@@ -2708,6 +2714,7 @@ mod tests {
             live_from: 120,
             fresh: true,
             sees_out: true,
+            modes: Some("\x1b[?2004h".to_owned()),
         }));
         // A kind of frame from a newer build is skipped, not an error; and
         // a welcome from an older one, which says nothing of whether the
@@ -2728,6 +2735,7 @@ mod tests {
                 live_from: 9,
                 fresh: false,
                 sees_out: false,
+                modes: None,
             }))
         );
         round_trip(Frame::Output(vec![0, 27, b'[', 255, b'\n']));

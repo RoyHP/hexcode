@@ -383,9 +383,15 @@ impl Workspace {
         // Nor while something is being dictated, into whichever session,
         // or was and could not be typed: it would be lost.
         let busy = busy || self.dictation_pending();
-        // Nor while something dropped or pasted is on its way to another
-        // machine: it would not be typed when it is there.
-        let busy = busy || self.slots.iter().any(|slot| slot.coming.any());
+        // Nor while something dropped or pasted is on its way into a
+        // session, or waits to go in: it would never be there; nor while
+        // it is said that something came to nothing, which would be said to
+        // nobody. (Neither lasts: see `drops`.)
+        let unread = |slot: &Slot| {
+            let up = slot.note.as_ref().filter(|note| note.problem);
+            (up.and_then(|note| note.until)).is_some_and(|until| Instant::now() < until)
+        };
+        let busy = busy || (self.slots.iter()).any(|slot| slot.coming.any() || unread(slot));
         // Nor while a picture is being looked at: it would vanish.
         let busy = busy || self.viewer.is_open();
         // Nor while a project's changes are: the panel would.

@@ -53,17 +53,67 @@ pub enum UserKey {
     Other,
 }
 
+/// How long a question may still be on its screen after a key that answered
+/// or dismissed it: a key takes that long to get to the program, and the
+/// program to draw what comes after.
+const ANSWER_SETTLES: Duration = Duration::from_millis(700);
+/// The tool that asks the user questions, more than one of them at times:
+/// it is known to be done only by its own end. And how long after a key
+/// that is waited for, if no word of it comes.
+const ASKS_ON: &str = "AskUserQuestion";
+const ASKS_ON_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 30 });
+
+/// A question the program asked, from when it did until something is known
+/// to have come after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Question {
+    /// The tool that asked, when known.
+    tool: Option<String>,
+    /// When it asked.
+    pub at: Instant,
+    /// The key that was last pressed as an answer to it, or to be rid of
+    /// it, and when. No hook tells of either.
+    key: Option<(UserKey, Instant)>,
+}
+
+impl Question {
+    /// How much longer it may still be there, or another of the same
+    /// tool's, after a key that answered it. (Nothing for one that was not
+    /// answered.)
+    pub fn closing(&self, now: Instant) -> Option<Duration> {
+        let (_, at) = self.key?;
+        let takes = if self.asks_on() {
+            ASKS_ON_FOR
+        } else {
+            ANSWER_SETTLES
+        };
+        Some(takes.saturating_sub(now.saturating_duration_since(at)))
+    }
+
+    /// Whether letters typed at it would be no answer: a tool's question is
+    /// a list to choose from, and one of which only a notification tells may
+    /// be a form.
+    pub fn takes_no_letters(&self) -> bool {
+        self.tool.is_some()
+    }
+
+    /// Whether it was answered, and may have been the first of several.
+    fn asks_on(&self) -> bool {
+        matches!(self.key, Some((UserKey::Confirm, _))) && self.tool.as_deref() == Some(ASKS_ON)
+    }
+}
+
 /// Tracks one session's status from its hook events.
 #[derive(Clone, Debug)]
 pub struct Tracker {
     status: Status,
     since: Instant,
-    /// Awaiting because of a permission or question prompt, as opposed to a
-    /// finished turn. Holds the tool that asked, when known.
+    /// The last permission or question prompt. While it is open, the
+    /// session is awaiting because of it, as opposed to a finished turn.
     ///
     /// No hook fires when the user answers such a prompt, so a confirming
     /// key press is taken as the answer.
-    prompt: Option<Option<String>>,
+    question: Option<Question>,
     /// Status to return to when a compaction finishes.
     before_compact: Option<Status>,
     /// When the session's prompt cache goes cold, if Claude Code has said.
@@ -338,7 +388,7 @@ impl Tracker {
         Self {
             status: Status::Unknown,
             since: now,
-            prompt: None,
+            question: None,
             before_compact: None,
             cache_expiry: None,
             interrupted: None,
@@ -380,7 +430,24 @@ impl Tracker {
     /// work: it will carry on by itself when they report. Not so while it
     /// has a question open, which only the user can answer.
     pub fn waiting_on_agents(&self) -> bool {
-        self.status == Status::Awaiting && self.prompt.is_none() && self.agents() > 0
+        self.status == Status::Awaiting && self.open().is_none() && self.agents() > 0
+    }
+
+    /// The question that is open, as far as is known.
+    fn open(&self) -> Option<&Question> {
+        self.question.as_ref().filter(|asked| asked.key.is_none())
+    }
+
+    /// The last question it asked, if one may be on its screen still:
+    /// answered or not, as long as nothing is known to have come after it.
+    pub fn question(&self) -> Option<&Question> {
+        self.question.as_ref()
+    }
+
+    /// There is no question on its screen, whatever was heard of one: it
+    /// was refused in a way that no hook tells of (from a phone, say).
+    pub fn unasked(&mut self) {
+        self.question = None;
     }
 
     fn set(&mut self, status: Status, now: Instant) {
@@ -389,7 +456,7 @@ impl Tracker {
             self.status = status;
             self.since = now;
         }
-        self.prompt = None;
+        self.question = None;
         self.interrupted = None;
     }
 
@@ -422,20 +489,29 @@ impl Tracker {
             }
             "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
                 let finished = event.name != "PreToolUse";
-                match (&self.prompt, self.status) {
+                let asked = self.question.as_ref().and_then(|q| q.tool.as_deref());
+                let its_end =
+                    finished && asked.is_some_and(|a| Some(a) == tool) && !event.from_subagent;
+                match (self.open(), self.status) {
                     // A prompt is on screen. Only the tool that asked
                     // finishing means it was answered; other tools (parallel
                     // calls, subagents) say nothing about it.
-                    (Some(asking), _) => {
-                        let same_tool = asking.as_deref().is_some_and(|a| Some(a) == tool);
-                        if finished && same_tool && !event.from_subagent {
+                    (Some(_), _) => {
+                        if its_end {
                             self.set(Status::Working, now);
                         }
                     }
                     // Background subagents keep running after the main turn
                     // ends; that does not take the turn back from the user.
                     (None, Status::Awaiting) if event.from_subagent => {}
-                    (None, _) => self.set(Status::Working, now),
+                    (None, _) => {
+                        // (Nor do they, or other tools, say that the one
+                        // that asks has asked the last of its questions.)
+                        let on = self.question.take();
+                        let on = on.filter(|asked| asked.asks_on() && !its_end);
+                        self.set(Status::Working, now);
+                        self.question = on;
+                    }
                 }
             }
             "PermissionRequest" => self.await_prompt(tool, now),
@@ -446,7 +522,7 @@ impl Tracker {
             "Notification" => match event.notification_type.as_deref() {
                 Some("permission_prompt" | "elicitation_dialog" | "agent_needs_input") => {
                     // Usually follows a PermissionRequest; keep its tool.
-                    if self.prompt.is_none() {
+                    if self.open().is_none() {
                         self.await_prompt(None, now);
                     }
                 }
@@ -463,19 +539,28 @@ impl Tracker {
 
     fn await_prompt(&mut self, tool: Option<&str>, now: Instant) {
         self.set(Status::Awaiting, now);
-        self.prompt = Some(tool.map(str::to_owned));
+        self.question = Some(Question {
+            tool: tool.map(str::to_owned),
+            at: now,
+            key: None,
+        });
     }
 
     /// The user pressed a key in this session. Returns true if the status
     /// changed.
     pub fn on_user_key(&mut self, key: UserKey, now: Instant) -> bool {
         let before = self.status;
-        match (self.status, self.prompt.is_some(), key) {
-            // Answering a prompt lets the turn continue.
+        let open = self.open().is_some();
+        // (It may be on the screen for a moment yet, or another after it.)
+        let mut question = self.question.take();
+        if let Some(asked) = question.as_mut().filter(|_| key != UserKey::Other) {
+            asked.key = Some((key, now));
+        }
+        match (self.status, open, key) {
+            // Answering a prompt lets the turn continue. (Dismissing it
+            // hands the turn back: still awaiting, but as a finished turn
+            // rather than an open question.)
             (Status::Awaiting, true, UserKey::Confirm) => self.set(Status::Working, now),
-            // Dismissing it hands the turn back: still awaiting, but as a
-            // finished turn rather than an open question.
-            (Status::Awaiting, true, UserKey::Cancel) => self.prompt = None,
             // Interrupting a running turn fires no hook. If the turn in
             // fact carries on, its next tool event says so.
             (Status::Working, _, UserKey::Cancel) => {
@@ -485,6 +570,7 @@ impl Tracker {
             }
             _ => {}
         }
+        self.question = question;
         self.status != before
     }
 
@@ -503,7 +589,7 @@ impl Tracker {
                 // interrupted after all (see `seen_idle`).
                 self.status = Status::Working;
                 self.since = now;
-                self.prompt = None;
+                self.question = None;
                 self.agents.doubt(false);
                 true
             }
@@ -526,7 +612,7 @@ impl Tracker {
 
     /// Whether a question the program asked is still open.
     pub fn asking(&self) -> bool {
-        self.status == Status::Awaiting && self.prompt.is_some()
+        self.status == Status::Awaiting && self.open().is_some()
     }
 
     /// Whether the turn it now waits after ended on an error rather than
@@ -538,7 +624,7 @@ impl Tracker {
     /// The tool the open question is about, if there is one and it is
     /// known which.
     pub fn asking_about(&self) -> Option<&str> {
-        self.asking().then(|| self.prompt.as_ref()?.as_deref())?
+        self.asking().then(|| self.open()?.tool.as_deref())?
     }
 
     /// Move the start of the current status into the past, and with it the
@@ -577,7 +663,7 @@ impl Tracker {
             // do: it will carry on by itself.
             Status::Awaiting if self.waiting_on_agents() => 1,
             // A question left open is waited on however long it has been.
-            Status::Awaiting if self.prompt.is_some() || self.awaiting_fresh(now) => 0,
+            Status::Awaiting if self.open().is_some() || self.awaiting_fresh(now) => 0,
             Status::Working => 1,
             _ => 2,
         }
@@ -1259,6 +1345,64 @@ mod tests {
         let later = t0 + Duration::from_secs(60);
         t.on_hook(&event("Notification", Some("idle_prompt")), later);
         assert_eq!(t.glow_expiry(), Some(t0 + AWAITING_GLOW));
+    }
+
+    #[test]
+    fn a_question_may_be_there_a_moment_after_its_answer_and_one_that_asks_more_until_its_end() {
+        let t0 = Instant::now();
+        let after = |ms: u64| t0 + Duration::from_millis(ms);
+        let ms = |left: Option<Duration>| left.map(|left| left.as_millis());
+        let closing = |t: &Tracker, now| t.question().map(|asked| ms(asked.closing(now)));
+        let asked = |tool: &str| {
+            let mut t = Tracker::new(t0);
+            t.on_hook(&event("UserPromptSubmit", None), t0);
+            t.on_hook(&tool_event("PermissionRequest", tool, false), t0);
+            t
+        };
+        assert_eq!(closing(&Tracker::new(t0), t0), None);
+        // Open for as long as nothing was pressed; then for a moment more,
+        // answered or refused.
+        for key in [UserKey::Confirm, UserKey::Cancel] {
+            let mut t = asked("Bash");
+            t.on_user_key(UserKey::Other, after(50));
+            assert_eq!(closing(&t, after(90_000)), Some(None));
+            t.on_user_key(key, after(100));
+            assert!(!t.asking());
+            assert_eq!(closing(&t, after(100)), Some(Some(700)));
+            assert_eq!(closing(&t, after(500)), Some(Some(300)));
+            assert_eq!(closing(&t, after(900)), Some(Some(0)));
+            // Whatever is heard next came after it.
+            t.on_hook(&tool_event("PreToolUse", "Edit", false), after(1000));
+            assert_eq!(closing(&t, after(1000)), None);
+        }
+        // The tool that asks questions may ask another after each answer.
+        let whole = ASKS_ON_FOR.as_millis();
+        let mut t = asked(ASKS_ON);
+        t.on_user_key(UserKey::Confirm, t0);
+        assert_eq!(t.status(), Status::Working);
+        assert_eq!(closing(&t, t0), Some(Some(whole)));
+        t.on_user_key(UserKey::Confirm, after(500));
+        assert_eq!(closing(&t, after(1500)), Some(Some(whole - 1000)));
+        // What others do meanwhile says nothing of it; its own end does.
+        t.on_hook(&tool_event("PostToolUse", "Bash", false), after(1500));
+        t.on_hook(&tool_event("PostToolUse", ASKS_ON, true), after(1500));
+        assert_eq!(closing(&t, after(1500)), Some(Some(whole - 1000)));
+        t.on_hook(&tool_event("PostToolUse", ASKS_ON, false), after(1500));
+        assert_eq!(closing(&t, after(1500)), None);
+        // So does Escape at the second of them, and the end of the turn.
+        let mut t = asked(ASKS_ON);
+        t.on_user_key(UserKey::Confirm, t0);
+        t.on_user_key(UserKey::Cancel, t0);
+        assert_eq!(closing(&t, t0), Some(Some(700)));
+        let mut t = asked(ASKS_ON);
+        t.on_user_key(UserKey::Confirm, t0);
+        t.on_hook(&event("Stop", None), t0);
+        assert_eq!(closing(&t, t0), None);
+        // One that is known not to be there after all is a turn that ended.
+        let mut t = asked("Bash");
+        t.unasked();
+        assert!(!t.asking() && t.question().is_none());
+        assert_eq!(t.status(), Status::Awaiting);
     }
 
     #[test]

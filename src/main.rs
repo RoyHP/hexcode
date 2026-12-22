@@ -25,6 +25,7 @@ mod lights;
 mod links;
 mod machines;
 mod menu;
+mod modes;
 mod notify;
 mod perch;
 mod pet;
@@ -296,15 +297,16 @@ fn main() -> Result<()> {
     if pictures::apart::asked() {
         pictures::apart::run();
     }
-    // Or by the app, to read the clipboard for one paste.
-    if clipboard::asked() {
-        clipboard::run();
-    }
     // Copied to another machine under the agent's name, this program is
     // the agent.
     if agent::invoked() {
         agent::main();
         return Ok(());
+    }
+    // Or started by the app, to read the clipboard for one paste. (Which
+    // the agent never does.)
+    if clipboard::asked() {
+        clipboard::run();
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
 

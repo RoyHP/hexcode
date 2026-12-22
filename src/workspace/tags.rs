@@ -494,6 +494,32 @@ mod tests {
     }
 
     #[test]
+    fn the_tags_leave_the_label_its_room_with_the_one_for_options_among_them() {
+        let Some(mut w) = workspace() else { return };
+        let shell = w.active.unwrap();
+        w.options.claude_bin = Some("/bin/cat".into());
+        let claude = w
+            .spawn(Launch::Claude {
+                cwd: Some(std::env::temp_dir()),
+                args: Vec::new(),
+            })
+            .unwrap();
+        for id in [shell, claude] {
+            w.activate(id);
+            assert_eq!(w.options_offered().is_some(), id == claude);
+            for width in (400..1800).step_by(7) {
+                w.set_viewport((width, 600), 1.0, 28.0).unwrap();
+                let form = w.tags_form();
+                let room = w.label_room(form);
+                assert!(
+                    form == Form::Gone || room >= 29,
+                    "{width}: {room} by {form:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn what_is_to_be_read_is_not_cut_short_for_the_tags_at_any_width() {
         let Some(mut w) = workspace() else { return };
         let id = w.active.unwrap();
