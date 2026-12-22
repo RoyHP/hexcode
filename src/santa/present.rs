@@ -71,8 +71,8 @@ const CARRY: f32 = 20.0;
 /// sleigh is small and a present is not): room for the widest of them to
 /// lie beyond two others. It is about as far as the sleigh goes itself
 /// while the present is in the air. Only where there is no place at all
-/// within that is one further on taken; and none behind where it left ever
-/// is.
+/// within that is one further on taken; and one behind where it left only for
+/// a present that is `sure` to come, where there is none ahead either.
 const REACH: f32 = 60.0;
 const REACH_AT_LEAST: f32 = 3.0 * art::BOX_WIDTH as f32;
 /// What a place costs, that the best may be taken: one for each present's
@@ -923,8 +923,8 @@ impl Present {
 
     /// The sleigh lets one go, at `wall` by the clock, whose pixels are to
     /// be `pixel` across. It is not taken if `MOST` are to be seen already,
-    /// or if there is nowhere ahead for it to land clear of the others and
-    /// of all else it is never over (which hardly ever is so): then there
+    /// or if there is nowhere for it to land (see `Ground::landing`) clear of
+    /// the others and of all else it is never over (which hardly ever is so): then there
     /// is none this flight. One that lies out of sight stays for
     /// it, unless there are `MOST` already: then the oldest of those out
     /// of sight gives way. `held` keeps it at that much of its fall, for
@@ -2882,6 +2882,46 @@ mod tests {
         assert_eq!(tend(&mut present, 9000), Next::Nothing);
         assert!(present.lies());
         let _ = middle;
+    }
+
+    #[test]
+    fn one_that_is_sure_to_come_lands_behind_where_there_is_no_place_ahead() {
+        // Let go beyond the end of every edge there is.
+        let ground = one_window();
+        let far = Leaving {
+            sure: false,
+            ..leaving((2560.0, 400.0), 0, Instant::now())
+        };
+        assert_eq!(ground.landing(&far, PIXEL), None);
+        let sure = Leaving { sure: true, ..far };
+        let (home, share) = ground.landing(&sure, PIXEL).unwrap();
+        let place = ground.place(home, share, 0, PIXEL).unwrap();
+        // The nearest there is, no further back than it must be.
+        let x = stands_at(place, PIXEL).0;
+        assert!((2400.0..2560.0).contains(&x), "{home:?} {x}");
+        // With a place ahead it goes on, as any does.
+        let near = leaving((900.0, 640.0), 0, Instant::now());
+        let sure = Leaving { sure: true, ..near };
+        assert_eq!(ground.landing(&sure, PIXEL), ground.landing(&near, PIXEL));
+        // Those of the Eve and the Day are, by themselves too; another's not.
+        for (glows, hour) in [(true, HOUR), (false, HOUR)] {
+            let start = Instant::now();
+            let mut santa = Santa::new(SEED, false);
+            santa.set_span(glows.then_some(crate::santa::Span {
+                from: hour,
+                to: hour + 86_400,
+                till: 0,
+                before: None,
+                after: None,
+            }));
+            santa.fly(start, 1, None);
+            santa.carry(Drop {
+                along: 0.5,
+                design: 1,
+            });
+            let left = santa.lets_go(start + secs(4.5), WINDOW, 2.0).unwrap();
+            assert_eq!(left.sure, glows);
+        }
     }
 
     #[test]

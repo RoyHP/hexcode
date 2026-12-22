@@ -391,9 +391,9 @@ pub const SAYINGS: &[(When, &str)] = &[
         When::ChristmasDay,
         "Merry Christmas! There goes the sleigh.",
     ),
-    (When::ChristmasDay, "Still at it. He never tires."),
+    (When::ChristmasDay, "Christmas Day, and still flying."),
     (When::ChristmasDay, "Merry Christmas. Glad you’re here."),
-    (When::ChristmasDay, "A present every time today. I counted."),
+    (When::ChristmasDay, "A present every time today. Look up!"),
     // Reindeer: one has stopped at the bottom of the window to look up.
     (When::Reindeer, "A reindeer! Hello, reindeer."),
     (When::Reindeer, "That nose is very red."),
@@ -763,14 +763,14 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Eve, "*tail wags at the sky* There he goes."),
     // ChristmasDay: the same, the day after.
     (When::ChristmasDay, "Merry Christmas! *wags all over*"),
-    (When::ChristmasDay, "Sleigh again! Woof! Best day."),
+    (When::ChristmasDay, "Sleigh! Woof! Best day of the year."),
     (
         When::ChristmasDay,
         "Merry Christmas. Is there a bone in it?",
     ),
     (
         When::ChristmasDay,
-        "*ears up* He dropped one! He dropped one!",
+        "*ears up* Here he comes! Here he comes!",
     ),
     // Reindeer: one has stopped at the bottom of the window to look up.
     (When::Reindeer, "Woof! A big dog with branches!"),

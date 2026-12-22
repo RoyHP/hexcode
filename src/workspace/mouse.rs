@@ -4,8 +4,8 @@
 //! What is under a point is decided in one place, `hover_at`, in the order
 //! things lie over one another; what lights up under the pointer and what
 //! a click is on both go by it. A press is offered in turn to whatever
-//! may have it (`mouse_button`): an open picture, a panel, the title bar,
-//! a present, what is on the stage, and last the terminal, where the
+//! may have it (`mouse_button`): the sleigh as it flies over all of it, an
+//! open picture, a panel, the title bar, a present, what is on the stage, and last the terminal, where the
 //! program has it if it asked for the mouse and text is selected if not.
 //!
 //! A press on a link in the terminal is kept back until it is plain
@@ -396,7 +396,7 @@ impl Workspace {
     /// link could be clicked: on the terminal itself, with nothing lying
     /// over it there and nothing being dragged.
     fn link_point(&self, hover: Hover) -> Option<Vec2> {
-        let clear = hover == Hover::None && !self.over_present();
+        let clear = hover == Hover::None && !self.over_what_lies();
         let idle = self.mouse_inside
             && !self.panel_open()
             && self.drag.is_none()

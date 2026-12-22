@@ -56,7 +56,7 @@ const LATE: f64 = 2.0;
 const STALL: f64 = 1.0;
 /// How far from what is drawn of it a click may be and still be on it, in
 /// its pixels: it flies, and is seen where it was a moment ago.
-const NEAR: usize = 4;
+const NEAR: usize = 3;
 /// Where its middle comes in at the left edge and where it goes out at the
 /// right, as shares of the window's height from the top: low, then high,
 /// so that it always climbs.
@@ -298,7 +298,7 @@ pub struct Look {
 impl Look {
     /// Whether a point is on it: on the sleigh, those in it or the team
     /// before it, or so near that whoever clicked there meant it, but not in
-    /// the empty parts of its picture.
+    /// the empty parts of its picture that are larger than that.
     pub fn holds(&self, (x, y): (f32, f32)) -> bool {
         let at = |place: f32, from: f32| ((place - from) / self.pixel.max(1) as f32).floor();
         let (x, y) = (at(x, self.x), at(y, self.y));
@@ -670,8 +670,9 @@ impl Santa {
     }
 
     /// The present the flight in the air gives if it is caught now, as it
-    /// leaves the sleigh where that is. It is still there until it `gave`
-    /// it.
+    /// leaves the sleigh where that is, or at the window's edge while only the
+    /// team before it has come in: it is seen at once. It is still there
+    /// until it `gave` it.
     pub fn caught(
         &self,
         now: Instant,
@@ -682,9 +683,11 @@ impl Santa {
         let design = flight.spare?;
         let pixel = pixel(viewport, scale)?;
         let sleigh = flight.way.place(flight.along(now)?, viewport, pixel);
+        let left = present::Leaving::off(sleigh, pixel, design, now);
         Some(present::Leaving {
+            from: (left.from.0.max(0.0), left.from.1),
             sure: true,
-            ..present::Leaving::off(sleigh, pixel, design, now)
+            ..left
         })
     }
 
@@ -1476,6 +1479,77 @@ mod tests {
         let end = santa.look(now, WINDOW, 2.0);
         santa.fly(now, 3, Some(f32::INFINITY));
         assert_eq!(santa.look(now, WINDOW, 2.0), end);
+    }
+
+    #[test]
+    fn a_click_is_on_it_where_it_is_drawn_or_near_and_not_in_the_empty_parts() {
+        let look = Look {
+            x: 100.0,
+            y: 200.0,
+            pixel: 6,
+            frame: 0,
+        };
+        let rows = &art::FRAMES[0];
+        let solid = |x: i64, y: i64| {
+            let row = usize::try_from(y).ok().and_then(|y| rows.get(y));
+            let at = usize::try_from(x).ok();
+            row.zip(at)
+                .and_then(|(row, x)| row.as_bytes().get(x))
+                .is_some_and(|c| *c != b'.')
+        };
+        let near = NEAR as i64;
+        let mut taken = 0;
+        for y in -10..HEIGHT as i64 + 10 {
+            for x in -10..WIDTH as i64 + 10 {
+                let at = |n: i64, from: f32| from + (n as f32 + 0.5) * 6.0;
+                let holds = look.holds((at(x, 100.0), at(y, 200.0)));
+                let drawn = (-near..=near).any(|dy| (-near..=near).any(|dx| solid(x + dx, y + dy)));
+                assert_eq!(holds, drawn, "{x},{y}");
+                taken += usize::from(holds && (0..WIDTH as i64).contains(&x));
+            }
+        }
+        // (A good part of its picture is empty, and takes none.)
+        assert!(taken < WIDTH * HEIGHT * 3 / 4, "{taken}");
+        for nowhere in [f32::NAN, f32::INFINITY, -1e30] {
+            assert!(!look.holds((nowhere, 300.0)) && !look.holds((300.0, nowhere)));
+        }
+    }
+
+    #[test]
+    fn caught_it_gives_the_present_of_that_flight_from_where_it_is_and_one_only() {
+        let start = Instant::now();
+        let mut designs = [false; present::DESIGNS];
+        for count in 0..60 {
+            let hour = HOUR + count * 3600;
+            let at = Moments::of(SEED, hour).first;
+            let mut santa = Santa::new(SEED, true);
+            assert!(santa.caught(start, WINDOW, 2.0).is_none() && !santa.gives());
+            santa.tend(start, Some(Wall { hour, into: at }), None);
+            for after in [0.4, 2.0, 4.0, 7.5] {
+                let now = start + Duration::from_secs_f64(after);
+                let left = santa.caught(now, WINDOW, 2.0).unwrap();
+                // The one it would let go, or would have.
+                assert_eq!(left.design, present::Drop::sure(SEED, hour, 0).design);
+                assert!(left.sure && left.at == now);
+                // From the pile, or the window's edge while that is outside.
+                let along = after as f32 / CROSSING.as_secs_f32();
+                let sleigh = Way::of(SEED, hour, 0).place(along, WINDOW, 6);
+                let pile = present::Leaving::off(sleigh, 6, left.design, now).from;
+                let off = (left.from.0 - pile.0.max(0.0)).abs() + (left.from.1 - pile.1).abs();
+                assert!(off < 1.0, "{after}: {left:?} {pile:?}");
+                assert!(left.from.0 >= 0.0);
+                designs[left.design] = true;
+            }
+            // Asked is not given; and given, there is no other, by itself
+            // or caught.
+            assert!(santa.gives());
+            santa.gave();
+            assert!(!santa.gives() && !santa.carries());
+            assert!(santa.caught(start, WINDOW, 2.0).is_none());
+            let late = start + Duration::from_secs_f64(7.9);
+            assert_eq!(santa.lets_go(late, WINDOW, 2.0), None);
+        }
+        assert_eq!(designs, [true; present::DESIGNS]);
     }
 
     #[test]
