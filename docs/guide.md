@@ -945,11 +945,13 @@ Code:
 The picture is sent as it is if it is a PNG, a JPEG, a GIF or a WebP, which
 are the kinds Claude Code takes from a file. A HEIC photograph is sent as a
 JPEG, and anything else (many apps leave a TIFF) as a PNG, as large as it
-was: Claude Code itself makes one smaller that is larger than it needs. A
-picture over 200 MB as it lies on the clipboard is not sent, nor is one of
-more than 120 million pixels that would have to be made into a PNG. (The
-largest screen there is comes to 130 MB as a TIFF, and to a small part of
-that as it is sent.)
+was: Claude Code itself makes one smaller that is larger than it needs.
+That is done in a process of its own, as pictures are decoded to be looked
+at: one that crashes the system's decoder is a picture that is `not
+pasted`, and nothing else. A picture over 200 MB as it lies on the
+clipboard is not sent, nor is one of more than 120 million pixels that
+would have to be made into a PNG. (The largest screen there is comes to
+130 MB as a TIFF, and to a small part of that as it is sent.)
 
 It is called `pasted-1.png` and so on, with the time before it, and is kept
 on the other Mac with the dropped files, for a week. On this Mac it is

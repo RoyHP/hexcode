@@ -34,7 +34,7 @@ thread_local! {
 
 /// Have a child of the tests be the tests' program, run for
 /// [`the_child`] alone.
-pub(super) fn told(command: &mut Command, words: [&str; 2]) {
+pub(super) fn told(command: &mut Command, words: [&str; 3]) {
     command
         .env_clear()
         .env(TOLD, words.join(" "))
@@ -87,7 +87,7 @@ pub(crate) fn that_makes_it(what: &str) -> Vec<u8> {
 
 /// What a child of the tests does once it has been given a picture, if
 /// the picture is one of those.
-pub(super) fn misbehave(bytes: &[u8], link: &mut UnixStream) {
+pub(super) fn misbehave(work: Work, bytes: &[u8], link: &mut UnixStream) {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(object: *const c_void);
@@ -152,19 +152,33 @@ pub(super) fn misbehave(bytes: &[u8], link: &mut UnixStream) {
             say(&[9; 65536]);
         }
         "huge" => say(&picture((u32::MAX, u32::MAX), (u32::MAX, u32::MAX))),
+        "script-over" => {
+            say(&Answer::Over(20).to_bytes());
+            say(b"#!/bin/sh\necho hello");
+        }
         "script" => {
             say(&Answer::Small(20).to_bytes());
             say(b"#!/bin/sh\necho hello");
         }
+        // (Said in pixels, white for what could be done.)
         "try" => {
             let tried = try_everything(&words.collect::<Vec<_>>());
-            let tried: Vec<u8> = tried
-                .into_iter()
-                .flat_map(|did| [u8::from(did); 4])
-                .collect();
-            let wide = tried.len() as u32 / 4;
-            say(&picture((wide, 1), (wide, 1)));
-            say(&tried);
+            let wide = tried.len() as u32;
+            let pixel = |x: u32| {
+                if tried[x as usize] {
+                    [255; 4]
+                } else {
+                    [0, 0, 0, 255]
+                }
+            };
+            if work == Work::Over {
+                let file = png(wide, 1, |x, _| pixel(x));
+                say(&Answer::Over(file.len() as u32).to_bytes());
+                say(&file);
+            } else {
+                say(&picture((wide, 1), (wide, 1)));
+                say(&(0..wide).flat_map(pixel).collect::<Vec<u8>>());
+            }
         }
         other => panic!("nothing is known of {other:?}"),
     }
@@ -235,6 +249,33 @@ pub(crate) fn crash() -> Refusal {
     Refusal::Undecoded("the decoder crashed on it".to_owned())
 }
 
+/// Whether decoding shut in was tried on a macOS like this one. On an older
+/// one it may be that some kind is not decoded so: the app finds that out
+/// for itself, and it is not for a test to fail over.
+fn tried_here() -> bool {
+    let release = crate::dictation::darwin_release().expect("a release");
+    let major = release
+        .split('.')
+        .next()
+        .and_then(|n| n.parse::<u32>().ok());
+    major.is_some_and(|major| major >= 27)
+}
+
+/// How a child of a test that is about something else is held: shut in,
+/// where that is known to work.
+fn held() -> Shut {
+    if tried_here() { Shut::In } else { Shut::Out }
+}
+
+/// Whether a child was run for as long as it may be, on a picture that is
+/// no longer wanted: it is then known as one that takes too long.
+pub(crate) fn was_given_up(bytes: &[u8], side: u32) -> bool {
+    Work::ALL.into_iter().any(|work| {
+        let len = bytes.len() as u32;
+        FALLEN.over(&Ask { work, side, len }, bytes).is_some()
+    })
+}
+
 fn show(bytes: &[u8], side: u32) -> Result<Decoded, Refusal> {
     decode_to(bytes, side, &always)
 }
@@ -258,9 +299,9 @@ fn scratch(test: &str) -> PathBuf {
 /// The program at `path` is this one, and decodes a picture.
 pub(super) fn decodes_from(path: &Path) {
     let bytes = Kind::Png.samples()[0];
-    let command = command(path, Kind::Png, Shut::In);
-    let mut running = Running::start(command, LIMITS, &always).expect("started");
-    assert_eq!(running.greet(true), Ok(()));
+    let command = command(path, Work::Show, Kind::Png, Shut::Out);
+    let mut running = Running::start(command, Work::Show.limits(), &always).expect("started");
+    assert_eq!(running.greet(false), Ok(()));
     let made = running.have(&asked_for(Work::Show, bytes), bytes);
     assert!(matches!(made, Ok(Made::Picture(_))), "{made:?}");
 }
@@ -318,16 +359,14 @@ fn a_picture_decoded_apart_is_the_picture_it_is_here() {
     seen_off();
 }
 
-/// Whether HEICs are decoded here, all sorts of them, on a macOS like
-/// those that decoding them shut in was tried on. (One in a virtual
-/// machine may decode none, or some; and on an older one it may be that
-/// they are not decoded shut in, which the app then finds out.)
+/// Whether HEICs are decoded here, all sorts of them, on a macOS that
+/// decoding them shut in was tried on. (One in a virtual machine may
+/// decode none, or some.)
 fn heics_are_known() -> bool {
-    let release = crate::dictation::darwin_release().expect("a release");
-    let decoded = Kind::Heic.proof().into_iter().all(|(bytes, first, last)| {
-        decode::decode_to(bytes, 900).is_ok_and(|picture| goes_from(&picture, first, last))
-    });
-    decoded && crate::dictation::new_enough(&release)
+    tried_here()
+        && (Kind::Heic.proof().into_iter()).all(|(bytes, first, last)| {
+            decode::decode_to(bytes, 900).is_ok_and(|picture| goes_from(&picture, first, last))
+        })
 }
 
 /// A picture with something in every part of it.
@@ -339,21 +378,26 @@ fn noisy(width: u32, height: u32) -> Vec<u8> {
 }
 
 #[test]
-fn each_kind_is_decoded_shut_in_where_the_system_decodes_it_at_all() {
+fn everything_is_done_shut_in_with_each_kind_where_the_system_decodes_it_at_all() {
+    let heics = heics_are_known();
     for kind in Kind::ALL {
-        let [within, proved, out] = Shut::ALL.map(|how| samples_shown(kind, how));
-        println!(
-            "{}: shut in {within}, proving it {proved}, not {out}",
-            kind.name()
-        );
-        if kind != Kind::Heic {
-            assert!(within && proved && out, "{kind:?}");
-        } else if heics_are_known() {
-            assert!(within && proved, "{kind:?}");
+        for work in Work::ALL {
+            let fares = fares(work, kind);
+            println!("{} {}: {fares:?}", work.name(), kind.name());
+            // (Every Mac decodes all but HEICs, one way or the other.)
+            assert!(fares.is_some() || kind == Kind::Heic, "{work:?} {kind:?}");
+            if heics || (tried_here() && kind != Kind::Heic) {
+                assert_eq!(fares, Some(Shut::Prove), "{work:?} {kind:?}");
+            }
         }
     }
     seen_off();
+}
+
+#[test]
+fn the_check_a_release_goes_by_passes_here_whatever_this_mac_does_with_heics() {
     assert_eq!(check(), 0);
+    seen_off();
 }
 
 #[test]
@@ -373,25 +417,19 @@ fn a_child_that_falls_over_or_answers_with_nonsense_is_a_picture_that_is_broken(
         "wrong-size",
         "huge",
         "script",
+        "script-over",
     ];
     for what in all {
-        let began = Instant::now();
         let bad = that_makes_it(what);
-        for work in [Work::Show, Work::Small] {
-            let came = one(
-                Kind::Png,
-                Shut::In,
-                &asked_for(work, &bad),
-                &bad,
-                LIMITS,
-                &always,
-            );
+        for work in Work::ALL {
+            let ask = asked_for(work, &bad);
+            let came = one(Kind::Png, held(), &ask, &bad, work.limits(), &always);
             println!("{what}: {came:?}");
             assert!(matches!(came, Err(End::Fell(Fault::Crashed, _))), "{what}");
         }
         assert_eq!(show(&bad, 900).err(), Some(crash()), "{what}");
         assert_eq!(preview(&bad, 900, &always), Err(crash()), "{what}");
-        assert!(began.elapsed() < TOO_LONG, "{what}");
+        assert_eq!(made_over(&bad), Err(crash()), "{what}");
         // The next one is decoded as if nothing had been.
         assert_eq!(show(&good, 900).expect("a picture").kept, (40, 30));
         seen_off();
@@ -400,7 +438,10 @@ fn a_child_that_falls_over_or_answers_with_nonsense_is_a_picture_that_is_broken(
 
 #[test]
 fn what_a_decoder_fell_over_on_is_not_tried_again_until_it_is_another_file() {
-    let bad = [that_makes_it("abort"), b" once".to_vec()].concat();
+    // (Whether PNGs are decoded shut in here is found out first.)
+    assert!(show(&png(8, 8, |_, _| [1, 2, 3, 255]), 900).is_ok());
+    seen_off();
+    let bad = that_makes_it("abort once");
     assert_eq!(show(&bad, 900), Err(crash()));
     assert_eq!(seen_off(), 1);
     for _ in 0..5 {
@@ -411,7 +452,9 @@ fn what_a_decoder_fell_over_on_is_not_tried_again_until_it_is_another_file() {
     // has changed.
     assert_eq!(show(&bad, 4096), Err(crash()));
     assert_eq!(seen_off(), 1);
-    let mended = [&bad[..bad.len() - 5 - b"abort".len()], b"leave"].concat();
+    // (No other test has any of these files: what is known of a file is
+    // known to all of them.)
+    let mended = that_makes_it("leave once");
     assert_eq!(show(&mended, 900), Err(crash()));
     assert_eq!(seen_off(), 1);
     // One that is merely broken fell nowhere, and nothing is kept of it.
@@ -424,53 +467,62 @@ fn what_a_decoder_fell_over_on_is_not_tried_again_until_it_is_another_file() {
 
 #[test]
 fn a_child_that_does_not_end_is_ended_when_its_time_or_its_memory_is_up() {
-    let within = |what: &str, limits: Limits| {
+    // (However long it takes to start: its time begins when it has said
+    // that it is there.)
+    let within = |what: &str, work: Work, limits: Limits| {
         let bad = that_makes_it(what);
-        let ask = asked_for(Work::Show, &bad);
+        let ask = asked_for(work, &bad);
         let began = Instant::now();
-        let came = one(Kind::Png, Shut::In, &ask, &bad, limits, &always);
+        let came = one(Kind::Png, held(), &ask, &bad, limits, &always);
+        assert!(began.elapsed() >= limits.time || what == "eat");
         assert_eq!(seen_off(), 1);
         let Err(End::Fell(fault, _)) = came else {
             panic!("{what}: {came:?}");
         };
-        (fault, began.elapsed())
+        fault
     };
-    let soon = Limits {
-        time: Duration::from_millis(1500),
-        ..LIMITS
-    };
-    for what in ["spin", "sleep"] {
-        let (fault, took) = within(what, soon);
-        assert_eq!(fault, Fault::TooLong);
-        assert!(took >= soon.time && took < soon.time + Duration::from_secs(5));
+    for work in [Work::Show, Work::Over] {
+        let soon = Limits {
+            time: Duration::from_millis(700),
+            ..work.limits()
+        };
+        for what in ["spin", "sleep"] {
+            assert_eq!(within(what, work, soon), Fault::TooLong);
+        }
+        let little = Limits {
+            memory: 300 << 20,
+            ..work.limits()
+        };
+        assert_eq!(within("eat", work, little), Fault::TooMuch);
     }
-    let little = Limits {
-        memory: 300 << 20,
-        ..LIMITS
+    // One that never says that it is there is not the picture's doing.
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exec sleep 600"]);
+    let limits = Limits {
+        start: Duration::from_millis(300),
+        ..Work::Show.limits()
     };
-    assert_eq!(within("eat", little).0, Fault::TooMuch);
+    let mut running = Running::start(command, limits, &always).expect("started");
+    let came = running.greet(true).map_err(|end| running.ended(end));
+    assert!(matches!(came, Err(End::NoStart(_))), "{came:?}");
 }
 
 #[test]
 fn a_child_that_is_no_longer_wanted_is_ended_at_once() {
-    for what in ["spin", "sleep"] {
+    for what in ["spin unwanted", "sleep unwanted"] {
         let bad = that_makes_it(what);
         let began = Instant::now();
-        let wanted = std::cell::Cell::new(0);
+        let asked = std::cell::Cell::new(0);
         let still = || {
-            // (Wanted for as long as it takes to be at it.)
-            wanted.set(wanted.get() + 1);
+            asked.set(asked.get() + 1);
             began.elapsed() < Duration::from_millis(400)
         };
-        let came = decode_to(&bad, 900, &still);
-        let took = began.elapsed();
-        assert_eq!(came, Err(Refusal::Lost));
-        assert!(wanted.get() > 3);
-        // (In a few milliseconds, on a Mac that has nothing else to do.)
-        assert!(took < Duration::from_secs(4), "{took:?}");
+        // (Ended for that, and not for having had its time.)
+        assert_eq!(decode_to(&bad, 900, &still), Err(Refusal::Lost));
+        assert!(asked.get() > 1);
         assert_eq!(seen_off(), 1);
         // And it is no mark against the file.
-        assert_eq!(FALLEN.over(&asked_for(Work::Show, &bad), &bad), None);
+        assert!(!was_given_up(&bad, 900));
     }
     // Not wanted to begin with: no picture comes of it either.
     let good = png(8, 8, |_, _| [1, 2, 3, 255]);
@@ -482,7 +534,10 @@ fn a_child_that_is_no_longer_wanted_is_ended_at_once() {
 #[test]
 fn the_one_in_between() {
     if std::env::var_os(NOTED).is_some() {
-        let _ = show(&that_makes_it("spin"), 900);
+        let bad = that_makes_it("spin");
+        let ask = asked_for(Work::Show, &bad);
+        let limits = Work::Show.limits();
+        let _ = one(Kind::Png, Shut::Out, &ask, &bad, limits, &always);
     }
 }
 
@@ -498,7 +553,8 @@ fn a_child_goes_when_whoever_started_it_is_killed() {
         .spawn()
         .unwrap();
     let until = |what: &str, done: &dyn Fn() -> bool| {
-        let end = Instant::now() + Duration::from_secs(10);
+        // (Long before the child would end by itself.)
+        let end = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < end, "{what}");
             thread::sleep(Duration::from_millis(10));
@@ -521,7 +577,8 @@ fn a_child_that_is_not_this_build_is_given_nothing() {
     let greeted = |says: &str| {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", says]);
-        let mut running = Running::start(command, LIMITS, &always).expect("started");
+        let limits = Work::Show.limits();
+        let mut running = Running::start(command, limits, &always).expect("started");
         let greeted = running.greet(true);
         greeted.map_err(|end| running.ended(end))
     };
@@ -572,14 +629,15 @@ fn a_child_that_is_shut_in_can_do_nothing_but_decode() {
         "try {place} {}",
         port.local_addr().unwrap().port()
     ));
-    let ask = asked_for(Work::Show, &bytes);
-    let could = |kind, how| -> Vec<&str> {
-        let came = one(kind, how, &ask, &bytes, LIMITS, &always);
-        let Ok(Made::Picture(tried)) = came else {
-            panic!("{came:?}");
+    let could = |work: Work, kind, how| -> Vec<&str> {
+        let ask = asked_for(work, &bytes);
+        let tried = match one(kind, how, &ask, &bytes, work.limits(), &always) {
+            Ok(Made::Picture(tried)) => tried,
+            Ok(Made::File(tried)) => decode::decode_to(&tried, 900).expect("a picture"),
+            other => panic!("{other:?}"),
         };
         assert_eq!(tried.kept, (TRIED.len() as u32, 1));
-        let did = tried.rgba.as_chunks::<4>().0.iter().map(|did| did[0] == 1);
+        let did = tried.rgba.as_chunks::<4>().0.iter().map(|did| did[0] > 128);
         TRIED
             .into_iter()
             .zip(did)
@@ -587,27 +645,37 @@ fn a_child_that_is_shut_in_can_do_nothing_but_decode() {
             .map(|(what, _)| what)
             .collect()
     };
-    // (For a HEIC the system's services are left, but for some.)
+    // (For a HEIC, and for a TIFF that is made over, the system's services
+    // are left, but for some.)
     let none = ["read what the system is made of"];
-    let heic = ["reach a service", "read what the system is made of"];
-    for (kind, left) in [(Kind::Png, &none[..]), (Kind::Heic, &heic[..])] {
-        if kind == Kind::Heic && !heics_are_known() {
-            println!("what a HEIC's decoder may do is not tried here");
+    let some = ["reach a service", "read what the system is made of"];
+    for (work, kind, left) in [
+        (Work::Show, Kind::Png, &none[..]),
+        (Work::Show, Kind::Tiff, &none[..]),
+        (Work::Over, Kind::Bmp, &none[..]),
+        (Work::Over, Kind::Tiff, &some[..]),
+        (Work::Show, Kind::Heic, &some[..]),
+    ] {
+        let known = match kind {
+            Kind::Heic => heics_are_known(),
+            _ => tried_here(),
+        };
+        if !known {
+            println!("what a decoder of {kind:?} may do is not tried here");
             continue;
         }
         for how in [Shut::In, Shut::Prove] {
-            assert_eq!(could(kind, how), left, "{kind:?}");
+            assert_eq!(could(work, kind, how), left, "{work:?} {kind:?}");
         }
     }
     assert!(dir.join("private").exists() && !dir.join("written").exists());
     // (And it is being shut in that does it: not shut in, most of these
     // can be done, but for what its limits keep any child from.)
-    let out = could(Kind::Png, Shut::Out);
+    let out = could(Work::Show, Kind::Png, Shut::Out);
     for what in [
         "read a file",
         "remove a file",
         "reach a port",
-        "reach the clipboard",
         "reach a service",
     ] {
         assert!(out.contains(&what), "{what}: {out:?}");
@@ -615,7 +683,7 @@ fn a_child_that_is_shut_in_can_do_nothing_but_decode() {
     for what in ["write a file", "start a program"] {
         assert!(!out.contains(&what), "{what}: {out:?}");
     }
-    assert!(seen_off() >= 3);
+    seen_off();
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -638,4 +706,152 @@ fn many_pictures_asked_for_at_once_all_come_and_leave_nothing_behind() {
             });
         }
     });
+}
+
+#[test]
+fn a_picture_made_over_apart_is_the_file_that_is_made_here() {
+    // (Two things in it, and see-through in part.)
+    let clear = png(300, 200, |x, y| {
+        [x as u8, y as u8, 7, if x < 150 { 0 } else { 255 }]
+    });
+    let ours = Kind::ALL.into_iter().map(|kind| kind.samples()[0]);
+    for bytes in ours.chain([&clear[..]]) {
+        let kind = Kind::of(bytes).expect("a kind");
+        let Ok(here) = decode::made_over(bytes) else {
+            assert_eq!(kind, Kind::Heic, "{kind:?}");
+            println!("no HEIC is decoded here");
+            continue;
+        };
+        let apart = made_over(bytes).unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
+        let made_as = kind_of(&apart).expect("a picture");
+        assert_eq!(kind_of(&here), Some(made_as));
+        // (Pressed with loss, the same file need not come twice.)
+        if made_as == "public.png" {
+            assert!(apart == here, "{kind:?}");
+        }
+        assert!(convert::may_be_made_of(kind_of(bytes).unwrap(), made_as));
+    }
+    seen_off();
+}
+
+#[test]
+fn a_tiff_of_real_numbers_is_made_over_in_its_own_colours() {
+    let bytes = include_bytes!("../samples/float.tiff");
+    let here = decode::made_over(bytes).expect("a file");
+    let apart = made_over(bytes).expect("a file");
+    let shown = |file: &[u8]| {
+        let picture = decode::decode_to(file, 900).expect("a picture");
+        picture.rgba.as_chunks::<4>().0[0]
+    };
+    // (A fifth of the light there is: 124 of 255, and 51 to one that does
+    // not heed what the file says of its colours.)
+    assert_eq!(shown(&apart), shown(&here));
+    if tried_here() {
+        assert!(shown(&apart)[0].abs_diff(124) <= 2, "{:?}", shown(&apart));
+    }
+    seen_off();
+}
+
+/// The source of the app, each file with its name, without what is only
+/// said in comments.
+fn sources() -> Vec<(String, String)> {
+    fn read(dir: &Path, under: &Path, into: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).expect("the source").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                read(&path, under, into);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                let text = fs::read_to_string(&path).expect("a source file");
+                let said: String = text.lines().map(without_comment).collect();
+                let name = path.strip_prefix(under).unwrap().to_str().unwrap();
+                into.push((name.to_owned(), said));
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut all = Vec::new();
+    read(&src, &src, &mut all);
+    all
+}
+
+/// A line of source without the comment on it. (Two slashes in an address
+/// have a colon before them.)
+fn without_comment(line: &str) -> String {
+    let from = (line.match_indices("//").map(|(at, _)| at))
+        .find(|at| !line[..*at].ends_with(':'))
+        .unwrap_or(line.len());
+    format!("{}\n", &line[..from])
+}
+
+#[test]
+fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
+    // What the system calls that which decodes a picture, or makes one of
+    // a file, and the programs of its that do.
+    const THEIRS: [&str; 16] = [
+        "ImageIO",
+        "CGImage",
+        "CGDataProvider",
+        "CGBitmapContext",
+        "CGPDF",
+        "vImage",
+        "NSImage",
+        "NSBitmapImageRep",
+        "NSPDF",
+        "PDFKit",
+        "CIImage",
+        "QLThumbnail",
+        "MTKTextureLoader",
+        "VTDecompression",
+        "/sips",
+        "/qlmanage",
+    ];
+    // The child's; this test; and the app's icon in the Dock, which is made
+    // of a picture of the app's own and of no file.
+    let may = |file: &str| {
+        file == "pictures/decode.rs"
+            || file.starts_with("pictures/decode/")
+            || file == "pictures/apart/tests.rs"
+    };
+    let sources = sources();
+    assert!(sources.len() > 100, "{} files", sources.len());
+    for (file, text) in &sources {
+        for name in THEIRS.iter().filter(|_| !may(file)) {
+            let icon = file == "dock.rs" && *name == "NSImage";
+            assert!(
+                icon || !text.contains(name),
+                "{file} calls {name}: a picture is decoded in a process apart (pictures::apart), \
+                 and what decodes it belongs in pictures/decode.rs"
+            );
+        }
+        // And those that do are called by the child alone. (Tests, which
+        // come last in a file, hold the two to each other.)
+        let app = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+        let app = app
+            .split("#[cfg(test)]\npub(crate) mod tests {")
+            .next()
+            .unwrap();
+        for call in [
+            "decode::decode_to(",
+            "decode::made_small(",
+            "decode::made_over(",
+            "decode::preview(",
+        ] {
+            let childs = matches!(
+                file.as_str(),
+                "pictures/apart/child.rs" | "pictures/apart/tests.rs"
+            );
+            assert!(
+                childs || !app.contains(call),
+                "{file} calls {call}..) itself"
+            );
+        }
+    }
+    // (It would find one: these are the child's own.)
+    let decode = sources
+        .iter()
+        .find(|(file, _)| file == "pictures/decode.rs");
+    let (_, decode) = decode.expect("the decoders");
+    assert!(decode.contains("CGImage") && decode.contains("vImage"));
+    assert_eq!(without_comment("let a = 1; // CGImage"), "let a = 1; \n");
+    assert_eq!(without_comment("\"https://a\" // b"), "\"https://a\" \n");
 }

@@ -809,10 +809,10 @@ mod tests {
 
     #[test]
     fn a_picture_that_crashes_or_holds_up_its_decoder_is_refused_and_the_next_is_sent() {
-        use crate::pictures::apart::tests::{crash, that_makes_it};
+        use crate::pictures::apart::tests::{crash, that_makes_it, was_given_up};
         let dir = scratch("crashes");
         std::fs::write(dir.join("trap.png"), that_makes_it("trap")).unwrap();
-        std::fs::write(dir.join("sleep.png"), that_makes_it("sleep")).unwrap();
+        std::fs::write(dir.join("sleep.png"), that_makes_it("sleep served")).unwrap();
         let good = crate::pictures::decode::tests::png(8, 8, |_, _| [9, 9, 9, 255]);
         std::fs::write(dir.join("good.png"), &good).unwrap();
         let preview = |id: u64, name: &str| Fetch {
@@ -837,6 +837,8 @@ mod tests {
         for id in ids.clone() {
             server.ask(preview(id, "sleep.png"));
         }
+        // (Long enough to be at them, or not: they are given up all the
+        // same.)
         thread::sleep(Duration::from_millis(300));
         assert_eq!(server.reading.lock().unwrap().len(), AT_ONCE);
         let began = Instant::now();
@@ -848,11 +850,13 @@ mod tests {
             });
         }
         while !server.reading.lock().unwrap().is_empty() {
-            assert!(began.elapsed() < Duration::from_secs(10));
+            assert!(began.elapsed() < Duration::from_secs(120));
             thread::sleep(Duration::from_millis(5));
         }
+        // (Not one of them was run until it had had its time.)
+        assert!(!was_given_up(&that_makes_it("sleep served"), 600));
         server.ask(preview(99, "good.png"));
-        let Ok(Frame::Picture(piece)) = taken.recv_timeout(Duration::from_secs(20)) else {
+        let Ok(Frame::Picture(piece)) = taken.recv_timeout(Duration::from_secs(120)) else {
             panic!("a piece of a picture");
         };
         assert!(piece.id == 99 && matches!(piece.part, Part::Begins { .. }));

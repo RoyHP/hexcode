@@ -1,6 +1,7 @@
 //! The process that decodes one picture: this same program, started
-//! again as `hexcode decode-picture KIND in|prove|out` by the app or the
-//! agent (see `apart`), with its end of a socket as its standard input.
+//! again as `hexcode decode-picture show|small|over KIND in|prove|out` by
+//! the app or the agent (see `apart`), with its end of a socket as its
+//! standard input.
 //!
 //! It is here that the system's decoders run, on files that may have
 //! been made to break them, and all this does before it is given a
@@ -15,15 +16,17 @@ use std::{
     net::Shutdown,
     os::{fd::FromRawFd, unix::net::UnixStream},
     thread,
+    time::Duration,
 };
 
 use super::{
-    Kind, Shut, TOO_LONG, Work,
+    Kind, Shut, Work,
+    convert::MOST_BYTES,
     program::build,
     wire::{Answer, Ask, Hello},
 };
 use crate::pictures::{
-    MAX_BYTES, PREVIEW_SIDE, Refusal,
+    PREVIEW_SIDE, Refusal,
     decode::{self, Decoded},
 };
 
@@ -32,11 +35,11 @@ use crate::pictures::{
 pub(super) const MODE: &str = "decode-picture";
 const CHECK: &str = "check";
 
-/// How much processor time it may take, in seconds: more than whoever
-/// started it waits for it, since several threads may be at it at once.
-/// (It is what ends one that nobody is there to end, and that cannot be
-/// got to end itself.)
-const PROCESSOR_SECONDS: libc::rlim_t = 90;
+/// How much processor time it may take, for each second that whoever
+/// started it waits for it: several threads may be at it at once. (It is
+/// what ends one that nobody is there to end, and that cannot be got to
+/// end itself.)
+const PROCESSORS: u64 = 4;
 /// How many files it may have open: it needs its socket, and what the
 /// system's frameworks open for themselves.
 const OPEN_FILES: libc::rlim_t = 64;
@@ -62,14 +65,16 @@ pub fn run() -> ! {
     }
 }
 
-/// Decode the picture this process is given, being told of what kind it
-/// is and whether to be shut in (see [`Shut`]).
+/// Decode the picture this process is given, being told what is wanted of
+/// it, of what kind it is and whether to be shut in (see [`Shut`]).
 pub(super) fn run_as(words: &[&str]) -> ! {
     let told = match words {
-        [kind, how] => Kind::named(kind).zip(Shut::named(how)),
+        [work, kind, how] => Work::named(work)
+            .zip(Kind::named(kind))
+            .zip(Shut::named(how)),
         _ => None,
     };
-    let Some((kind, how)) = told.filter(|_| on_a_socket()) else {
+    let Some(((work, kind), how)) = told.filter(|_| on_a_socket()) else {
         eprintln!("hexcode: {MODE} is how HexCode decodes a picture in a process of its own;");
         eprintln!("by hand there is only: {MODE} {CHECK}");
         std::process::exit(2);
@@ -77,7 +82,7 @@ pub(super) fn run_as(words: &[&str]) -> ! {
     // SAFETY: standard input is a socket, as was just seen, and nothing
     // else in this process has it.
     let link = unsafe { UnixStream::from_raw_fd(0) };
-    let _ = answer(link, kind, how);
+    let _ = answer(link, work, kind, how);
     end(0)
 }
 
@@ -99,16 +104,19 @@ fn end(code: c_int) -> ! {
     unsafe { libc::_exit(code) }
 }
 
-fn answer(mut link: UnixStream, kind: Kind, how: Shut) -> std::io::Result<()> {
+fn answer(mut link: UnixStream, work: Work, kind: Kind, how: Shut) -> std::io::Result<()> {
+    let limits = work.limits();
+    // (Some time after it would have been given up.)
+    let most = limits.start + limits.time + Duration::from_secs(5);
     end_quietly();
-    let_go();
-    end_with_the_parent();
+    let_go(most.as_secs() * PROCESSORS);
+    end_with_the_parent(most);
     let _ = std::env::set_current_dir("/");
     let hello = Hello {
         build: build().unwrap_or_default(),
         shut_in: how != Shut::Out && {
-            begin(kind);
-            shut(kind) && (how == Shut::In || still_able(kind))
+            begin(work, kind);
+            shut(work, kind) && (how == Shut::In || still_able(work, kind))
         },
     };
     link.write_all(&hello.to_bytes())?;
@@ -118,13 +126,13 @@ fn answer(mut link: UnixStream, kind: Kind, how: Shut) -> std::io::Result<()> {
     // (Only from here on is there anything of the picture here.)
     let mut head = [0; Ask::LEN];
     link.read_exact(&mut head)?;
-    let Some(ask) = Ask::read(&head).filter(|ask| u64::from(ask.len) <= MAX_BYTES) else {
+    let Some(ask) = Ask::read(&head).filter(|ask| ask.work == work) else {
         return Ok(());
     };
     let mut bytes = vec![0; ask.len as usize];
     link.read_exact(&mut bytes)?;
     #[cfg(test)]
-    super::tests::misbehave(&bytes, &mut link);
+    super::tests::misbehave(work, &bytes, &mut link);
     let refused = |why| match why {
         Refusal::TooManyPixels(w, h) => Answer::TooManyPixels(w, h),
         _ => Answer::Broken,
@@ -147,6 +155,13 @@ fn answer(mut link: UnixStream, kind: Kind, how: Shut) -> std::io::Result<()> {
         Work::Small => match decode::preview(&bytes, ask.side) {
             Ok(Some(small)) => (Answer::Small(small.len() as u32), Some(small)),
             Ok(None) => (Answer::AsItIs, None),
+            Err(why) => (refused(why), None),
+        },
+        Work::Over => match decode::made_over(&bytes) {
+            Ok(made) if made.len() as u64 > MOST_BYTES => {
+                (Answer::TooLong(made.len() as u64), None)
+            }
+            Ok(made) => (Answer::Over(made.len() as u32), Some(made)),
             Err(why) => (refused(why), None),
         },
     };
@@ -193,9 +208,9 @@ fn end_quietly() {
 }
 
 /// End when whoever started this ends, however it does, and in any case
-/// some time after it would have given this up: by a thread that waits
-/// for nothing else, whatever the decoder is doing.
-fn end_with_the_parent() {
+/// after `most`: by a thread that waits for nothing else, whatever the
+/// decoder is doing.
+fn end_with_the_parent(most: Duration) {
     // SAFETY: the calls take numbers, and a list of one event each, which
     // outlives them; a time of nothing and a list of none may be null.
     let queue = unsafe {
@@ -222,7 +237,7 @@ fn end_with_the_parent() {
         unsafe {
             let mut event: libc::kevent = std::mem::zeroed();
             let most = libc::timespec {
-                tv_sec: TOO_LONG.as_secs() as libc::time_t + 5,
+                tv_sec: most.as_secs() as libc::time_t,
                 tv_nsec: 0,
             };
             libc::kevent(
@@ -242,10 +257,11 @@ fn end_with_the_parent() {
 }
 
 /// Let go of what was open in whoever started this and came along, and
-/// be held to little: no core written, no file, no other process.
+/// be held to little: no core written, no file, no other process, and so
+/// many seconds of a processor's time.
 /// (There is no limit on memory that macOS holds a process to: whoever
 /// started this looks at how much it has.)
-fn let_go() {
+fn let_go(seconds: u64) {
     let open: Vec<c_int> = std::fs::read_dir("/dev/fd")
         .into_iter()
         .flatten()
@@ -262,7 +278,7 @@ fn let_go() {
         (libc::RLIMIT_FSIZE, 0),
         (libc::RLIMIT_NPROC, 0),
         (libc::RLIMIT_NOFILE, OPEN_FILES),
-        (libc::RLIMIT_CPU, PROCESSOR_SECONDS),
+        (libc::RLIMIT_CPU, seconds),
     ] {
         let limit = libc::rlimit {
             rlim_cur: most,
@@ -273,52 +289,75 @@ fn let_go() {
     }
 }
 
-/// Have the system's decoders begin, by a picture of the app's own. They
-/// do some things the first time they are used that cannot be done shut
-/// in, and may well end the process if they are refused them (on macOS 27
-/// by not being let look at the folder of the program they run in).
-/// (Any picture will do for that, and a HEIC takes longest.)
-fn begin(kind: Kind) {
-    let kind = if kind == Kind::Heic { Kind::Png } else { kind };
-    let _ = decode::decode_to(kind.samples()[0], PREVIEW_SIDE);
+/// Do what will be wanted of a picture to one of the app's own, and have
+/// what came of it as a picture.
+fn tried(work: Work, bytes: &[u8]) -> Result<Decoded, Refusal> {
+    let shown = |bytes: &[u8]| decode::decode_to(bytes, PREVIEW_SIDE);
+    match work {
+        Work::Show => shown(bytes),
+        Work::Small => shown(&decode::made_small(bytes, PREVIEW_SIDE)?),
+        Work::Over => shown(&decode::made_over(bytes)?),
+    }
 }
 
-/// Whether this process, shut in, still decodes a kind of picture.
+/// Have the system's decoders begin, and what writes a picture out, by a
+/// picture of the app's own. They do some things the first time they are
+/// used that cannot be done shut in, and may well end the process if they
+/// are refused them (on macOS 27 by not being let look at the folder of
+/// the program they run in). (Any picture will do for that, and a HEIC
+/// takes longest.)
+fn begin(work: Work, kind: Kind) {
+    let kind = if kind == Kind::Heic { Kind::Png } else { kind };
+    let _ = tried(work, kind.samples()[0]);
+}
+
+/// Whether this process, shut in, can still do what is wanted of a kind of
+/// picture.
 ///
 /// What a decoder needs of the system is the system's business, and one
 /// that is refused something does not always say so: what comes may be a
-/// picture with nothing in it. So some of the app's own are decoded, and
-/// looked at. If they are not what they are known to be, whoever started
-/// this is told that it is not shut in, before there is any file here to
-/// have a say in it.
-fn still_able(kind: Kind) -> bool {
+/// picture with nothing in it. So it is done to some of the app's own,
+/// and what came is looked at. If they are not what they are known to be,
+/// whoever started this is told that it is not shut in, before there is
+/// any file here to have a say in it.
+fn still_able(work: Work, kind: Kind) -> bool {
     kind.proof().iter().all(|(bytes, first, last)| {
-        let picture = decode::decode_to(bytes, PREVIEW_SIDE);
-        picture.is_ok_and(|picture| super::goes_from(&picture, *first, *last))
+        tried(work, bytes).is_ok_and(|picture| super::goes_from(&picture, *first, *last))
     })
+}
+
+/// Whether what is wanted of a kind of picture is only sums, for which the
+/// system's own files are all there is to have.
+///
+/// A HEIC is decoded by services of the system's, by way of the graphics
+/// processor and memory shared through the kernel. And a TIFF may hold its
+/// pixels as real numbers, which the system makes over by the graphics
+/// processor: refused that, it does it all the same, and leaves the
+/// picture's own colours out of it. (Its pixels to be shown are come by in
+/// another way, which needs none of that.)
+fn only_sums(work: Work, kind: Kind) -> bool {
+    !(kind == Kind::Heic || (kind == Kind::Tiff && work == Work::Over))
 }
 
 /// What the process may still do once it is shut in, in the words of the
 /// system's sandbox.
 ///
-/// Decoding is all sums, but for a HEIC, and so nothing is left but to
-/// read what the system itself is made of, which is the same on every Mac
-/// and written by nobody. No file of the user's is read, none is written,
-/// nothing is reached over the network or on this Mac, and no program is
-/// started.
+/// Where it is [`only_sums`] nothing is left but to read what the system
+/// itself is made of, which is the same on every Mac and written by
+/// nobody. No file of the user's is read, none is written, nothing is
+/// reached over the network or on this Mac, and no program is started.
 ///
-/// A HEIC is decoded by services of the system's, by way of the graphics
-/// processor and memory shared through the kernel, and what it wants of
-/// all that is not written down anywhere: refused some of it, it came out
-/// black, or took seconds. So for a HEIC it is the other way round: what
-/// no decoder has any business with is refused, by name, and the rest is
-/// left. That is the same four things (files, the network, programs,
-/// other processes), and those of the system's services that would do
-/// them for whoever asks, or that see what is on the screen or the
-/// clipboard. It is about what the system refuses every app that comes
-/// from its store, in which HEICs are decoded all the same.
-fn rules(kind: Kind) -> &'static CStr {
-    if kind != Kind::Heic {
+/// Where it is not, what is wanted of the system is not written down
+/// anywhere: refused some of it, a HEIC came out black, or took seconds.
+/// So it is the other way round: what no decoder has any business with is
+/// refused, by name, and the rest is left. That is the same four things
+/// (files, the network, programs, other processes), and those of the
+/// system's services that would do them for whoever asks, or that see what
+/// is on the screen or the clipboard. It is about what the system refuses
+/// every app that comes from its store, in which such pictures are decoded
+/// all the same.
+fn rules(work: Work, kind: Kind) -> &'static CStr {
+    if only_sums(work, kind) {
         return c"(version 1)
             (deny default (with no-log))
             (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))";
@@ -339,7 +378,7 @@ fn rules(kind: Kind) -> &'static CStr {
 
 /// Give up whatever the [`rules`] do not leave. Returns whether that was
 /// done; it cannot be undone.
-fn shut(kind: Kind) -> bool {
+fn shut(work: Work, kind: Kind) -> bool {
     unsafe extern "C" {
         /// `<sandbox.h>`: puts the process under a profile, for good.
         /// With no flags the profile is its text and not the name of
@@ -348,7 +387,7 @@ fn shut(kind: Kind) -> bool {
         fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
         fn sandbox_free_error(error: *mut c_char);
     }
-    let rules = rules(kind);
+    let rules = rules(work, kind);
     let mut why: *mut c_char = std::ptr::null_mut();
     // SAFETY: the text ends in a zero and outlives the call; what is said
     // to have gone wrong is let go once, as the system asks, if there is

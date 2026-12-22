@@ -23,7 +23,11 @@
 //! back as a refusal, and nothing here trusts a size the file states
 //! beyond asking the system for a picture no larger than is kept.
 
-use std::ffi::c_void;
+mod made_over;
+
+use std::ffi::{CStr, c_void};
+
+pub use made_over::made_over;
 
 use super::{MAX_PIXELS, MAX_SIDE, Pixels, Refusal, kept_side};
 
@@ -116,6 +120,7 @@ unsafe extern "C" {
         encoding: u32,
     ) -> Ref;
     fn CFGetTypeID(object: Ref) -> usize;
+    fn CFEqual(one: Ref, other: Ref) -> u8;
     fn CFStringGetCString(
         text: Ref,
         buffer: *mut std::ffi::c_char,
@@ -146,6 +151,16 @@ unsafe extern "C" {
     static kCGImageDestinationLossyCompressionQuality: Ref;
     fn CGImageDestinationCreateWithData(data: Ref, kind: Ref, count: usize, options: Ref) -> Ref;
     fn CGImageDestinationAddImage(destination: Ref, image: Ref, properties: Ref);
+    fn CGImageDestinationAddImageFromSource(
+        destination: Ref,
+        source: Ref,
+        index: usize,
+        properties: Ref,
+    );
+    static kCGImagePropertyHasAlpha: Ref;
+    static kCGImagePropertyDepth: Ref;
+    static kCGImagePropertyColorModel: Ref;
+    static kCGImagePropertyColorModelGray: Ref;
     fn CGImageDestinationFinalize(destination: Ref) -> u8;
 }
 
@@ -804,14 +819,21 @@ unsafe fn drawn(image: Ref, mut ground: Pixels) -> Result<Pixels, Refusal> {
     }
 }
 
-/// A small picture made of a picture's bytes, for a preview: no more
-/// than `side` pixels on its longer side, the right way up, written
-/// out again as a file of its own (a PNG if it is see-through
-/// anywhere, and otherwise a JPEG). This is what is sent from another
-/// machine for a preview, in the place of the file. None where the
-/// file itself is as small as what would be made of it: then it is the
-/// file that is sent.
+/// A small picture made of a picture's bytes, for a preview: see
+/// [`made_small`]. This is what is sent from another machine for a
+/// preview, in the place of the file. None where the file itself is as
+/// small as what would be made of it: then it is the file that is sent.
 pub fn preview(bytes: &[u8], side: u32) -> Result<Option<Vec<u8>>, Refusal> {
+    let small = made_small(bytes, side)?;
+    // (No smaller than the file: the file will do, and is the picture as
+    // it is.)
+    Ok((small.len() < bytes.len()).then_some(small))
+}
+
+/// A picture made small: no more than `side` pixels on its longer side,
+/// the right way up, written out again as a file of its own (a PNG if it
+/// is see-through anywhere, and otherwise a JPEG).
+pub fn made_small(bytes: &[u8], side: u32) -> Result<Vec<u8>, Refusal> {
     let _pool = Pool::new();
     // SAFETY: as in `decoded`; the pixels a picture is made over
     // outlive it (`plain` is let go after `image`); the text handed
@@ -877,12 +899,29 @@ pub fn preview(bytes: &[u8], side: u32) -> Result<Option<Vec<u8>>, Refusal> {
         } else {
             c"public.jpeg"
         };
-        let kind = Held::of(CFStringCreateWithCString(
-            std::ptr::null(),
-            name.as_ptr(),
-            UTF8,
-        ))
-        .ok_or(Refusal::Broken)?;
+        written(name, PREVIEW_QUALITY, |into, how| {
+            CGImageDestinationAddImage(into, image.0, how);
+        })
+    }
+}
+
+/// A picture written out as a file of the kind the system calls `name`,
+/// pressed as well as `quality` says (of 1) if it is a kind that is. `add`
+/// puts the picture in: it is told where to, and how.
+///
+/// # Safety
+/// `add` puts in a picture of the system's, by a function that takes these
+/// two.
+unsafe fn written(
+    name: &CStr,
+    quality: f64,
+    add: impl FnOnce(Ref, Ref),
+) -> Result<Vec<u8>, Refusal> {
+    // SAFETY: as in `source`; the name ends in a zero, and what is read of
+    // the data written is read while the data is held.
+    unsafe {
+        let kind = CFStringCreateWithCString(std::ptr::null(), name.as_ptr(), UTF8);
+        let kind = Held::of(kind).ok_or(Refusal::Broken)?;
         let written = Held::of(CFDataCreateMutable(std::ptr::null(), 0)).ok_or(Refusal::Broken)?;
         let destination = Held::of(CGImageDestinationCreateWithData(
             written.0,
@@ -891,25 +930,14 @@ pub fn preview(bytes: &[u8], side: u32) -> Result<Option<Vec<u8>>, Refusal> {
             std::ptr::null(),
         ))
         .ok_or(Refusal::Broken)?;
-        let quality = PREVIEW_QUALITY;
         let quality = Held::of(CFNumberCreate(
             std::ptr::null(),
             NUMBER_F64,
             (&raw const quality).cast(),
         ))
         .ok_or(Refusal::Broken)?;
-        let keys = [kCGImageDestinationLossyCompressionQuality];
-        let values = [quality.0];
-        let how = Held::of(CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            keys.len() as isize,
-            &raw const kCFTypeDictionaryKeyCallBacks,
-            &raw const kCFTypeDictionaryValueCallBacks,
-        ))
-        .ok_or(Refusal::Broken)?;
-        CGImageDestinationAddImage(destination.0, image.0, how.0);
+        let how = dictionary(&[(kCGImageDestinationLossyCompressionQuality, quality.0)])?;
+        add(destination.0, how.0);
         if CGImageDestinationFinalize(destination.0) == 0 {
             return Err(Refusal::Broken);
         }
@@ -917,11 +945,29 @@ pub fn preview(bytes: &[u8], side: u32) -> Result<Option<Vec<u8>>, Refusal> {
         if at.is_null() || len <= 0 {
             return Err(Refusal::Broken);
         }
-        let small = std::slice::from_raw_parts(at, len as usize);
-        // (No smaller than the file: the file will do, and is the
-        // picture as it is.)
-        Ok((small.len() < bytes.len()).then(|| small.to_vec()))
+        Ok(std::slice::from_raw_parts(at, len as usize).to_vec())
     }
+}
+
+/// A dictionary of the system's, for how something is to be done.
+///
+/// # Safety
+/// The keys and values are objects of the system's.
+unsafe fn dictionary(entries: &[(Ref, Ref)]) -> Result<Held, Refusal> {
+    let (keys, values): (Vec<Ref>, Vec<Ref>) = entries.iter().copied().unzip();
+    // SAFETY: as many keys as values, by the caller's word objects of the
+    // system's; the dictionary holds on to them.
+    Held::of(unsafe {
+        CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            keys.len() as isize,
+            &raw const kCFTypeDictionaryKeyCallBacks,
+            &raw const kCFTypeDictionaryValueCallBacks,
+        )
+    })
+    .ok_or(Refusal::Broken)
 }
 
 #[cfg(test)]

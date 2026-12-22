@@ -41,7 +41,7 @@ use std::{
 use super::*;
 use crate::{
     clipboard::{self, Front, Look, Picture, Taker},
-    pictures::{Refusal, convert},
+    pictures::{Refusal, bytes_words, convert},
     popout::Win,
 };
 
@@ -115,10 +115,14 @@ fn unmade_words(why: Refusal) -> String {
         Refusal::TooManyPixels(width, height) => {
             format!("it has too many pixels: {width} \u{d7} {height}")
         }
-        Refusal::TooLarge(bytes) => {
-            format!("it is too large: {}", crate::pictures::bytes_words(bytes))
-        }
-        // (In the words of whoever did not get anywhere with it.)
+        Refusal::TooLarge(bytes) => format!(
+            "it is too large: {} ({} at most)",
+            bytes_words(bytes),
+            bytes_words(convert::MOST_BYTES)
+        ),
+        // (In the words of whoever did not get anywhere with it: the
+        // process it is decoded in came to nothing over it, or was never
+        // there.)
         Refusal::Undecoded(how) if !how.is_empty() => how,
         Refusal::Failed(how) if !how.is_empty() => format!("it could not be read: {how}"),
         Refusal::Lost => UNWANTED.to_owned(),
@@ -541,6 +545,12 @@ pub(super) mod tests {
             unmade_words(Refusal::TooManyPixels(20_000, 10_000)),
             "it has too many pixels: 20000 \u{d7} 10000"
         );
+        assert_eq!(
+            unmade_words(Refusal::TooLarge(230 * 1024 * 1024)),
+            "it is too large: 230.0 MB (200.0 MB at most)"
+        );
+        let crashed = Refusal::Undecoded("the decoder crashed on it".to_owned());
+        assert_eq!(unmade_words(crashed), "the decoder crashed on it");
         for why in [Refusal::Broken, Refusal::NotPicture] {
             assert_eq!(unmade_words(why), "it is broken, or not a picture");
         }

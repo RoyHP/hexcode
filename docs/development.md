@@ -54,7 +54,9 @@ Once it is signed the script has the app in the bundle decode a small
 picture of each kind (`hexcode decode-picture check`: see
 [Decoding in a process apart](#decoding-in-a-process-apart)), and refuses
 a bundle in which that does not work: what a signed program may do is not
-what a freshly built one may.
+what a freshly built one may. HEICs are left out of that: whether they are
+decoded is the Mac's affair (a virtual machine may have no way to), and is
+only said.
 
 `scripts/release.sh` does all of that and publishes the result as a GitHub
 release: the disk image (also as `<Name>.dmg`, so that
@@ -659,22 +661,37 @@ none while it is open and nothing changes.
 The system's decoders are given files nobody has looked at, at times only
 because the pointer rested on a path, and one that traps or overruns takes
 its process with it. So they are never called in the app, nor in `attach`:
-`pictures::decode` can be reached from the child alone (`mod decode` is
-private to `src/pictures.rs`), and for each picture this program is
-started once more, as `hexcode decode-picture KIND in|prove|out`, which
-`main` looks for before anything else. The app and the agent ask for a
-picture by `pictures::apart::decode_to` and `apart::preview`.
+`pictures::decode` is called by the child alone, and for each picture this
+program is started once more, as `hexcode decode-picture show|small|over
+KIND in|prove|out`, which `main` looks for before anything else. A test
+reads the source and fails if any of the system's names for decoding is
+used anywhere else, or `pictures::decode` by anyone else
+(`the_systems_decoders_are_called_in_the_child_and_nowhere_else`; the
+app's icon in the Dock is an `NSImage`, made of a picture of the app's
+own).
+
+Three things are done so (`apart::Work`). The viewer has a picture's
+pixels to *show* (`apart::decode_to`). The agent has a *small* one made for
+a preview (`apart::preview`). And a picture pasted into a session on another
+Mac that is of a kind Claude Code does not take from a file is written out
+as another kind, *over*, as large as it is (`apart::made_over`):
+`pictures::convert` says which of the pictures in a file is taken, that a
+HEIC becomes a JPEG and all else a PNG, and what is too large, and
+`decode::made_over` does it. (A HEIC in greys with ten bits to each becomes
+a PNG too: the system writes the white of those as green in a JPEG, on
+macOS 27.)
 
 **What passes.** One end of a socket pair is the child's standard input,
 and both speak over it (`src/pictures/apart/wire.rs`); its standard output
 and error go nowhere, since the system's frameworks print to them. The
 child begins: a fixed word, the version of the format, which build it is,
-whether it is shut in. Only then is it sent what is wanted (pixels or a
-small file, how many pixels on the longer side at the most, how many bytes
-follow) and the file. It answers with one head of seventeen bytes, the
-pixels or the small file after it, and the end of the stream. The size it
-gives is held to what was asked for (and to 4096 a side, and 120 million
-pixels) before room is made for it, the length is worked out from that
+whether it is shut in. Only then is it sent what is wanted (which of the
+three, how many pixels on the longer side at the most, how many bytes
+follow) and the file: up to 25 MB of it, or 200 MB for one to be made
+over. It answers with one head of seventeen bytes, the pixels or the file
+it made after it, and the end of the stream. The size it gives is held to
+what was asked for (and to 4096 a side, 120 million pixels, and 200 MB for
+a file) before room is made for it, the length is worked out from that
 size, and anything else at any point is no answer. With 256 KB of room in
 the socket 64 MB of pixels cross in 4 ms (a pipe takes 9, a socket pair as
 it comes 38, and shared memory copied out of, as it has to be, 5), so
@@ -697,15 +714,18 @@ nothing.
 and shutting it in costs 10 to 20 ms over decoding in the app, and a
 HEIC's 60 to 100 (it has to reach the system's video decoder anew). One
 kept for the next picture would save that, and would let one file have a
-say in how another is decoded. The viewer reads two pictures at a time
-and a connection four, so there are never more children than that. The
-one who waits looks up every 20 ms, and ends the child (SIGKILL, and it is waited for) when the
-picture is no longer wanted (`Reads::keep_only`, `Flow::stop`), when it
-has taken twenty seconds, and when it has 3 GB of memory
-(`proc_pid_rusage`; macOS refuses any useful `RLIMIT_AS`, `RLIMIT_DATA` or
-`RLIMIT_RSS`). The child has a thread that waits for the process that
+say in how another is decoded. The viewer reads two pictures at a time, a
+connection four, and pasted ones go one after another, so there are never
+more children than that. The one who waits looks up every 20 ms, and ends
+the child (SIGKILL, and it is waited for) when the picture is no longer
+wanted (`Reads::keep_only`, `Flow::stop`), when it has taken twenty
+seconds, and when it has 3 GB of memory (`proc_pid_rusage`; macOS refuses
+any useful `RLIMIT_AS`, `RLIMIT_DATA` or `RLIMIT_RSS`). One to be made over
+has three minutes and 5 GB (`Work::limits`). A picture's time begins when the
+child has said that it is there, for which it has a minute: how long a busy
+Mac takes to start it is not the picture's doing. The child has a thread that waits for the process that
 started it to go (`kqueue`, `NOTE_EXIT`) and ends it then, however that
-went, or five seconds after it would have been given up. It may write no
+went, or some time after it would have been given up. It may write no
 file, start no process and leave no core (`setrlimit`), and a trap or a
 bad address ends it by a handler that only exits, so that macOS writes no
 crash report for a picture made to do that.
@@ -720,12 +740,13 @@ another file.
 
 **Shut in.** Before it says it is ready the child gives up what it can do
 besides decoding, by the system's sandbox (`sandbox_init` with a profile
-of its own, `child::rules`; it needs no entitlement). For every kind but
-HEIC nothing is left but reading what is under `/System/Library` and
+of its own, `child::rules`; it needs no entitlement). Where it is all sums
+(`only_sums`: every kind but HEIC, except for a TIFF that is made over)
+nothing is left but reading what is under `/System/Library` and
 `/usr/lib`: no other file is read, none written, no network, socket,
 service of the system's or other process reached, and nothing started.
-Decoding those is all sums. (There is no hardware to decode a JPEG with
-then, and the processor does it: a few pixels differ by a step or two.)
+(There is no hardware to decode a JPEG with then, and the processor does
+it: a few pixels differ by a step or two.)
 
 A HEIC is decoded by the system's video decoder, a service of its own, by
 way of IOSurface and the graphics processor. Rules that name what is let
@@ -737,26 +758,36 @@ own, writing, the network, programs, other processes, the microphone and
 camera, sending Apple events, opening apps, and the services that keep the
 clipboard, the screen, the keychain and the user's permissions or that
 fetch things for others. With those 754 HEICs came out to the last bit as
-they do unconfined. The rest of the system's services and the graphics
-processor's driver can be reached by whoever takes over a HEIC's decoder,
-and by no other's. A test has a child of either sort try each thing
+they do unconfined. A TIFF that is made over has the same rules: one of
+real numbers (what an app may leave of a picture brighter than white) is
+turned into whole ones by the graphics processor, and without it the
+system does that and forgets the colour space the file is in. The rest of
+the system's services and the graphics processor's driver can be reached
+by whoever takes over one of those decoders, and by no other's. A test has
+a child of either sort try each thing
 (`a_child_that_is_shut_in_can_do_nothing_but_decode`).
 
 What another macOS needs is not known here, so the first child for each
-kind proves it (`Shut::Prove`): shut in, it decodes small pictures of the
-app's own of that kind, and if they are not what they are known to be it
-says that it is not shut in. It is then sent nothing, and that kind is
-decoded by children that are not shut in until the app ends (`KNOWN`),
-which the log says. No file has a part in that. `hexcode decode-picture
-check` says for each kind whether it is decoded on a Mac, and whether shut
-in.
+work and kind proves it (`Shut::Prove`): shut in, it does what is wanted to
+small pictures of the app's own of that kind, and if what comes of them is
+not what it is known to be it says that it is not shut in. It is then sent
+nothing, and that is done by children that are not shut in until the app
+ends (`KNOWN`), which the log says. No file has a part in that.
+`hexcode decode-picture check` says for each kind whether it is shown and
+made over on a Mac, and whether shut in; it fails only if a kind other
+than HEIC is not done at all, which every Mac can do.
 
 **In a test** the child is the tests' own program, told to run one test
 that is the child and never returns (`apart/tests.rs`: `told`,
 `the_child`), so what is tested is the build that is tested, wherever
 cargo puts it. A picture that has the words `HEXCODE-TEST:trap` after its
 last byte makes that child do as it says: trap, hang, answer with too
-much, and so on (`misbehave`, which is in no other build).
+much, and so on (`misbehave`, which is in no other build). Where a test is
+not about how long something takes, nothing in it is held to a clock that a
+slow machine could lose to: a child has ten times its time there, and that
+one was ended and did not run its course is told by what became of it
+(`was_given_up`), not by how soon. What is shut in is asserted on macOS 27
+and later, where it was tried, and only said on an older one.
 
 ## How a project's changes are read
 
@@ -1451,7 +1482,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/remote/fetch.rs` | Pictures being fetched over a link: put together from their pieces, held to what was asked, and whoever asked told |
 | `src/agent.rs` | The agent that runs on other machines (this same binary, run under the agent's name) |
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
-| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), one of a kind Claude Code does not take made into one it does (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
+| `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |

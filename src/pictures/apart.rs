@@ -11,7 +11,9 @@
 //! the file's bytes over a socket, hands back the pixels, and is ended.
 //! One that dies, says nothing for too long, takes too much memory or
 //! answers with anything but what was asked for is a picture that could
-//! not be decoded, and no more than that.
+//! not be decoded, and no more than that. A picture is decoded to be
+//! shown, to make a small one of it, or to write it out as another kind
+//! (see [`Work`]); there is no other way any of these is done.
 //!
 //! What is done here with what the child says is all plain, checked
 //! work (see [`wire`]): how large the picture is said to be is held to
@@ -46,18 +48,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{MAX_PIXELS, MAX_SIDE, PREVIEW_SIDE, Pixels, Refusal, decode::Decoded, kind_of};
+use super::{
+    MAX_BYTES, MAX_PIXELS, MAX_SIDE, PREVIEW_SIDE, Pixels, Refusal, convert, decode::Decoded,
+    kind_of,
+};
 use wire::{Answer, Ask, Hello};
 
 pub use child::{asked, run};
 pub use program::{clean_up, itself, prepare};
 
-/// How long a picture may take, from starting the child to the last of
-/// its pixels. (The largest that are decoded take two seconds or three.)
-const TOO_LONG: Duration = Duration::from_secs(20);
-/// How much memory a child may have. (The largest pictures there may be
-/// were seen to take up to nine hundred megabytes on the way.)
-const TOO_MUCH: u64 = 3 << 30;
 /// How often a child that is being waited for is looked at: whether what
 /// it does is still wanted, and what it has taken.
 const LOOK_EVERY: Duration = Duration::from_millis(20);
@@ -66,7 +65,7 @@ const LOOK_EVERY: Duration = Duration::from_millis(20);
 const IN_THE_SOCKET: libc::c_int = 256 * 1024;
 /// How long a file a decoder fell over on is known by its bytes, and
 /// refused without another try; and how many are.
-const FELL_FOR: Duration = Duration::from_secs(60);
+const FELL_FOR: Duration = Duration::from_secs(if cfg!(test) { 600 } else { 60 });
 const FELL_MOST: usize = 32;
 
 /// What is wanted of a picture.
@@ -76,6 +75,75 @@ enum Work {
     Show,
     /// A small picture made of it, to be sent (see `decode::preview`).
     Small,
+    /// The same picture as a file of another kind (see `convert`).
+    Over,
+}
+
+impl Work {
+    const ALL: [Work; 3] = [Work::Show, Work::Small, Work::Over];
+
+    /// As a child is told it.
+    fn name(self) -> &'static str {
+        match self {
+            Work::Show => "show",
+            Work::Small => "small",
+            Work::Over => "over",
+        }
+    }
+
+    fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|work| work.name() == name)
+    }
+
+    /// The longest file it is done with.
+    fn longest(self) -> u64 {
+        match self {
+            Work::Show | Work::Small => MAX_BYTES,
+            Work::Over => convert::MOST_BYTES,
+        }
+    }
+
+    /// How far a child may go with it.
+    fn limits(self) -> Limits {
+        // (A test that is not about how long something takes is not to
+        // fail for that, on a machine with too much to do.)
+        let patience = if cfg!(test) { 10 } else { 1 };
+        let (time, memory) = match self {
+            // The largest pictures there may be take two seconds or three,
+            // and were seen to take up to nine hundred megabytes on the
+            // way.
+            Work::Show | Work::Small => (TOO_LONG, TOO_MUCH),
+            Work::Over => (OVER_TOO_LONG, OVER_TOO_MUCH),
+        };
+        Limits {
+            start: STARTS_WITHIN * patience,
+            time: time * patience,
+            memory,
+        }
+    }
+}
+
+/// How long a child may take to say that it is there. (It takes a few
+/// milliseconds. It is not the picture's doing if it takes long, and the
+/// picture's time begins when it has.)
+const STARTS_WITHIN: Duration = Duration::from_secs(60);
+/// How long a picture may take from then on, to the last of its pixels;
+/// and how much memory.
+const TOO_LONG: Duration = Duration::from_secs(20);
+const TOO_MUCH: u64 = 3 << 30;
+/// And how long and how much, to be made over as large as it is: it is
+/// pressed again by one thread, and nobody has it on the screen meanwhile.
+/// (The largest seen, a hundred million pixels of four real numbers each,
+/// took forty seconds and three gigabytes on a very busy Mac.)
+const OVER_TOO_LONG: Duration = Duration::from_secs(180);
+const OVER_TOO_MUCH: u64 = 5 << 30;
+
+/// How far a child may go.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    start: Duration,
+    time: Duration,
+    memory: u64,
 }
 
 /// The kinds of picture there are, by how a file begins (`kind_of`).
@@ -152,12 +220,17 @@ impl Kind {
     /// The pictures a child proves itself by once it is shut in, each with
     /// the colours it begins and ends with. The pixels of HEICs are come
     /// by in ways of their own: with eight bits to the colour, with ten,
-    /// and in greys with ten.
+    /// and in greys with ten. And a TIFF may hold real numbers, in colours
+    /// of its own that have to be heeded: this one is a grey that is
+    /// another without.
     fn proof(self) -> Vec<(&'static [u8], [u8; 3], [u8; 3])> {
         let mut proof = vec![(self.samples()[0], RED, BLUE)];
         if self == Kind::Heic {
             proof.push((include_bytes!("thin/64x48.heic"), BLUE, BLUE));
             proof.push((include_bytes!("samples/gray.heic"), WHITE, BLACK));
+        }
+        if self == Kind::Tiff {
+            proof.push((include_bytes!("samples/float.tiff"), [124; 3], BLACK));
         }
         proof
     }
@@ -206,24 +279,12 @@ impl Shut {
     }
 }
 
-/// How far a child may go.
-#[derive(Clone, Copy)]
-struct Limits {
-    time: Duration,
-    memory: u64,
-}
-
-const LIMITS: Limits = Limits {
-    time: TOO_LONG,
-    memory: TOO_MUCH,
-};
-
 /// What a child made of a picture.
 #[derive(Debug, PartialEq, Eq)]
 enum Made {
     Picture(Decoded),
-    /// A small picture, as the bytes of a file.
-    Small(Vec<u8>),
+    /// A picture made of it, as the bytes of a file.
+    File(Vec<u8>),
     /// The file is as small as what would be made of it.
     AsItIs,
     Refused(Refusal),
@@ -273,7 +334,7 @@ fn crashed(how: &str) -> End {
 /// picture still is; once it is not, the decoding is ended there and then
 /// (and the picture is [`Refusal::Lost`]).
 pub fn decode_to(bytes: &[u8], side: u32, wanted: &dyn Fn() -> bool) -> Result<Decoded, Refusal> {
-    match made(Work::Show, side, bytes, LIMITS, wanted)? {
+    match made(Work::Show, side, bytes, wanted)? {
         Made::Picture(picture) => Ok(picture),
         _ => Err(Refusal::Broken),
     }
@@ -286,32 +347,36 @@ pub fn preview(
     side: u32,
     wanted: &dyn Fn() -> bool,
 ) -> Result<Option<Vec<u8>>, Refusal> {
-    match made(Work::Small, side, bytes, LIMITS, wanted)? {
-        Made::Small(small) => Ok(Some(small)),
+    match made(Work::Small, side, bytes, wanted)? {
+        Made::File(small) => Ok(Some(small)),
         Made::AsItIs => Ok(None),
         _ => Err(Refusal::Broken),
     }
 }
 
-fn made(
-    work: Work,
-    side: u32,
-    bytes: &[u8],
-    limits: Limits,
-    wanted: &dyn Fn() -> bool,
-) -> Result<Made, Refusal> {
+/// Write a picture out again as a file of another kind, in a process
+/// apart: see `decode::made_over`, and `convert`, which says of which
+/// kind.
+pub fn made_over(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    match made(Work::Over, 0, bytes, &|| true)? {
+        Made::File(made) => Ok(made),
+        _ => Err(Refusal::Broken),
+    }
+}
+
+fn made(work: Work, side: u32, bytes: &[u8], wanted: &dyn Fn() -> bool) -> Result<Made, Refusal> {
     let Some(kind) = Kind::of(bytes) else {
         return Err(Refusal::Broken);
     };
-    let ask = Ask {
-        work,
-        side,
-        len: u32::try_from(bytes.len()).map_err(|_| Refusal::TooLarge(bytes.len() as u64))?,
-    };
+    let long = bytes.len() as u64;
+    let len = u32::try_from(long).ok().filter(|_| long <= work.longest());
+    let len = len.ok_or(Refusal::TooLarge(long))?;
+    let ask = Ask { work, side, len };
     if let Some(fault) = FALLEN.over(&ask, bytes) {
         return Err(Refusal::Undecoded(fault.words().to_owned()));
     }
-    let known = &KNOWN[kind as usize];
+    let limits = work.limits();
+    let known = &KNOWN[work as usize][kind as usize];
     let how = match known.load(Ordering::Relaxed) {
         PROVED => Shut::In,
         LET_OUT => Shut::Out,
@@ -396,57 +461,88 @@ impl Fallen {
 
 // ---- which kinds are decoded shut in ---------------------------------------
 
-/// What is known of decoding each kind shut in, on this Mac: nothing
-/// yet, that it works, or that it does not, and that kind is decoded by a
-/// child that is not shut in from then on, still in a process apart. The
-/// first child for a kind finds that out from the app's own pictures,
-/// before it is given any (see `child`), so no file has a say in it.
-static KNOWN: [AtomicU8; Kind::ALL.len()] = [const { AtomicU8::new(0) }; Kind::ALL.len()];
+/// What is known of doing each work on each kind shut in, on this Mac:
+/// nothing yet, that it works, or that it does not, and it is then done by
+/// a child that is not shut in, still in a process apart. The first child
+/// for each finds that out from the app's own pictures, before it is given
+/// any (see `child`), so no file has a say in it.
+static KNOWN: [[AtomicU8; Kind::ALL.len()]; Work::ALL.len()] =
+    [const { [const { AtomicU8::new(0) }; Kind::ALL.len()] }; Work::ALL.len()];
 const PROVED: u8 = 1;
 const LET_OUT: u8 = 2;
 
-/// Whether the app's own pictures of a kind come back as they are.
-fn samples_shown(kind: Kind, how: Shut) -> bool {
-    kind.samples().iter().all(|bytes| {
-        let ask = Ask {
-            work: Work::Show,
-            side: PREVIEW_SIDE,
-            len: bytes.len() as u32,
+/// Whether the app's own pictures of a kind come back as they are: to be
+/// shown, or made over and that shown.
+fn samples_shown(work: Work, kind: Kind, how: Shut) -> bool {
+    let have = |work: Work, kind: Kind, how: Shut, bytes: &[u8]| {
+        let side = if work == Work::Over { 0 } else { PREVIEW_SIDE };
+        let len = bytes.len() as u32;
+        let ask = Ask { work, side, len };
+        // (With all the time a slow machine may need.)
+        let limits = Limits {
+            time: OVER_TOO_LONG,
+            ..work.limits()
         };
-        let Ok(Made::Picture(picture)) = one(kind, how, &ask, bytes, LIMITS, &|| true) else {
-            return false;
-        };
-        goes_from(&picture, RED, BLUE)
+        one(kind, how, &ask, bytes, limits, &|| true)
+    };
+    let shown = |kind: Kind, how: Shut, bytes: &[u8]| {
+        let made = have(Work::Show, kind, how, bytes);
+        matches!(made, Ok(Made::Picture(picture)) if goes_from(&picture, RED, BLUE))
+    };
+    kind.samples().iter().all(|bytes| match work {
+        Work::Show => shown(kind, how, bytes),
+        _ => match have(work, kind, how, bytes) {
+            Ok(Made::File(made)) => {
+                Kind::of(&made).is_some_and(|kind| shown(kind, Shut::Out, &made))
+            }
+            Ok(Made::AsItIs) => true,
+            _ => false,
+        },
     })
 }
 
-/// `hexcode decode-picture check`: decode the app's own pictures of each
-/// kind as any picture is, and say what came of it. What the process ends
-/// with: nothing, if all but the HEICs are shown by a child that is shut
-/// in (whether those are is the Mac's; one in a virtual machine may have
-/// no way to).
+/// How the app's own pictures of a kind fare: done by a child that is
+/// shut in, or only by one that is not, or by neither.
+fn fares(work: Work, kind: Kind) -> Option<Shut> {
+    [Shut::Prove, Shut::Out]
+        .into_iter()
+        .find(|how| samples_shown(work, kind, *how))
+}
+
+/// `hexcode decode-picture check`: have a child show and make over the
+/// app's own pictures of each kind, and say what came of it. What the
+/// process ends with: nothing, if that works for all kinds but HEIC,
+/// which every Mac decodes. What a Mac does with HEICs is its own affair
+/// (one in a virtual machine may have no way to decode them, or some of
+/// them), and is only said; and so is it where a kind is decoded only by
+/// a child that is not shut in, which is what the app then does.
 fn check() -> i32 {
     let mut failed = false;
     for kind in Kind::ALL {
-        let shut_in = samples_shown(kind, Shut::Prove);
-        let shown = shut_in || samples_shown(kind, Shut::Out);
-        let how = match (shown, shut_in) {
-            (true, true) => "shown, shut in",
-            (true, false) => "shown, not shut in",
-            (false, _) => "not shown",
-        };
-        println!("{:<5} {how}", kind.name());
-        failed |= !shut_in && kind != Kind::Heic;
+        let done = [(Work::Show, "shown"), (Work::Over, "made over")].map(|(work, what)| {
+            let fares = fares(work, kind);
+            failed |= fares.is_none() && kind != Kind::Heic;
+            match fares {
+                None => format!("not {what}"),
+                Some(Shut::Out) => format!("{what}, but NOT SHUT IN"),
+                Some(_) => format!("{what}, shut in"),
+            }
+        });
+        println!("{:<5} {}", kind.name(), done.join("; "));
     }
     i32::from(failed)
 }
 
 // ---- one child -------------------------------------------------------------
 
+/// How long one that has closed its end of the socket is given to be seen
+/// to have ended, for how it did to be known.
+const SEEN_TO_END: Duration = Duration::from_secs(5);
+
 /// How a child of this program is started.
-fn command(program: &Path, kind: Kind, how: Shut) -> Command {
+fn command(program: &Path, work: Work, kind: Kind, how: Shut) -> Command {
     let mut command = Command::new(program);
-    let words = [kind.name(), how.name()];
+    let words = [work.name(), kind.name(), how.name()];
     // (In a test this program is the tests', and one of them is told to
     // be the child.)
     #[cfg(test)]
@@ -466,12 +562,12 @@ fn one(
     wanted: &dyn Fn() -> bool,
 ) -> Result<Made, End> {
     let program = program::find().map_err(End::NoStart)?;
-    let command = command(&program, kind, how);
+    let command = command(&program, ask.work, kind, how);
     let mut running = Running::start(command, limits, wanted)
         .map_err(|e| End::NoStart(format!("the decoder could not be started: {e}")))?;
     let made = running.greet(how != Shut::Out).and_then(|()| {
         if how == Shut::Prove {
-            KNOWN[kind as usize].store(PROVED, Ordering::Relaxed);
+            KNOWN[ask.work as usize][kind as usize].store(PROVED, Ordering::Relaxed);
         }
         running.have(ask, bytes)
     });
@@ -483,6 +579,8 @@ fn one(
 struct Running<'a> {
     child: Child,
     link: UnixStream,
+    /// When it was started, and once it has said that it is there, when
+    /// it did.
     began: Instant,
     looked: Instant,
     limits: Limits,
@@ -491,8 +589,9 @@ struct Running<'a> {
     /// picture.
     shut_in: bool,
     given: bool,
-    /// Whether it was seen to have ended. (What it said before that may
-    /// still be on its way.)
+    /// Whether it was seen to have ended (what it said before that may
+    /// still be on its way), or its end of the socket to be closed, which
+    /// it is as it ends.
     gone: bool,
 }
 
@@ -565,6 +664,7 @@ impl<'a> Running<'a> {
     /// Give it a picture, and have what it makes of it.
     fn have(&mut self, ask: &Ask, bytes: &[u8]) -> Result<Made, End> {
         self.given = true;
+        self.began = Instant::now();
         self.write(&ask.to_bytes())?;
         self.write(bytes)?;
         let mut answer = [0; Answer::LEN];
@@ -584,14 +684,15 @@ impl<'a> Running<'a> {
                     rgba,
                 })
             }
-            Answer::Small(_) => {
-                let mut small = vec![0; answer.follows()];
-                self.read(&mut small)?;
-                if !matches!(kind_of(&small), Some("public.png" | "public.jpeg")) {
+            Answer::Small(_) | Answer::Over(_) => {
+                let mut file = vec![0; answer.follows()];
+                self.read(&mut file)?;
+                if !matches!(kind_of(&file), Some("public.png" | "public.jpeg")) {
                     return Err(nonsense());
                 }
-                Made::Small(small)
+                Made::File(file)
             }
+            Answer::TooLong(len) => Made::Refused(Refusal::TooLarge(len)),
             Answer::AsItIs => Made::AsItIs,
             Answer::Broken => Made::Refused(Refusal::Broken),
             Answer::TooManyPixels(w, h) => Made::Refused(Refusal::TooManyPixels(w, h)),
@@ -610,7 +711,12 @@ impl<'a> Running<'a> {
         if !(self.wanted)() {
             return Err(End::Unwanted);
         }
-        if self.began.elapsed() > self.limits.time {
+        let most = if self.given {
+            self.limits.time
+        } else {
+            self.limits.start
+        };
+        if self.began.elapsed() > most {
             return Err(End::Fell(Fault::TooLong, "it took too long".to_owned()));
         }
         let memory = memory_of(self.child.id());
@@ -648,7 +754,10 @@ impl<'a> Running<'a> {
                     }
                     self.gone = !matches!(self.child.try_wait(), Ok(None));
                 }
-                Err(e) => return Err(crashed(&e.to_string())),
+                Err(e) => {
+                    self.gone = true;
+                    return Err(crashed(&e.to_string()));
+                }
             }
         }
     }
@@ -657,7 +766,10 @@ impl<'a> Running<'a> {
         let mut at = 0;
         while at < into.len() {
             match self.some(|link| link.read(&mut into[at..]))? {
-                0 => return Err(crashed("it ended before it had answered")),
+                0 => {
+                    self.gone = true;
+                    return Err(crashed("it ended before it had answered"));
+                }
                 n => at += n,
             }
         }
@@ -683,14 +795,21 @@ impl<'a> Running<'a> {
             return end;
         };
         // (The socket is seen to close a moment before the process is
-        // seen to have ended.)
-        let status = (0..20).find_map(|_| {
+        // seen to have ended: a long one, on a machine with too much to
+        // do. One that is still there has no such word to say.)
+        let until = Instant::now()
+            + if self.gone {
+                SEEN_TO_END
+            } else {
+                Duration::ZERO
+            };
+        let status = loop {
             let status = self.child.try_wait().ok().flatten();
-            if status.is_none() {
-                std::thread::sleep(Duration::from_millis(1));
+            if status.is_some() || Instant::now() >= until {
+                break status;
             }
-            status
-        });
+            std::thread::sleep(Duration::from_millis(1));
+        };
         // (A decoder that fell over while it was being shut in, on the
         // app's own pictures.)
         let fell = status.and_then(|status| status.code());

@@ -2637,7 +2637,8 @@ mod tests {
     /// Wait until nothing is being read, taking in what comes of it as
     /// at `now`. The windows that were to be drawn for it.
     fn settle(viewer: &mut Viewer, now: Instant) -> Vec<Win> {
-        let end = Instant::now() + Duration::from_secs(20);
+        // (Long, for a machine with too much to do.)
+        let end = Instant::now() + Duration::from_secs(240);
         let mut wins = Vec::new();
         loop {
             wins.extend(viewer.pump(|_| None, now));
@@ -2923,12 +2924,14 @@ mod tests {
 
     #[test]
     fn a_picture_no_longer_shown_is_decoded_no_further() {
-        use crate::pictures::apart::tests::that_makes_it;
+        use crate::pictures::apart::tests::{that_makes_it, was_given_up};
         let dir = scratch("stopped");
+        // (Each a file of its own.)
+        let endless = |n: usize| that_makes_it(&format!("sleep {n}"));
         let paths: Vec<String> = (0..12)
             .map(|n| {
                 let file = dir.join(format!("{n}.png"));
-                std::fs::write(&file, that_makes_it("sleep")).unwrap();
+                std::fs::write(&file, endless(n)).unwrap();
                 file.to_str().unwrap().to_owned()
             })
             .collect();
@@ -2946,13 +2949,14 @@ mod tests {
             assert!(viewer.reads.going.len() <= READ_AT_ONCE);
             thread::sleep(Duration::from_millis(40));
         }
-        // None is waited for: the one that is opened then is shown, long
-        // before any of the others would have been given up.
+        // None is waited for until it has had its time: each is ended, and
+        // the one that is opened then is shown.
         let (state, _) = viewer.want(&named_as(good), (1, None), began);
         viewer.open = Some(open_on(&[good], 0, None, state));
         viewer.reads.keep_only(|other| *other == named_as(good));
         settle(&mut viewer, began);
-        assert!(began.elapsed() < Duration::from_secs(15));
+        let given_up = |n| was_given_up(&endless(n), pictures::PREVIEW_SIDE);
+        assert!(!(0..paths.len()).any(given_up));
         assert_eq!(shown(&viewer), Some((8, 6)));
         assert_eq!(viewer.kept.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
