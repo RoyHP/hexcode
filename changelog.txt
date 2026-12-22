@@ -4,6 +4,25 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.15.1 (2026-12-22)
+  - New: a project's files and what has changed in it. A tag under the focused window counts what is not committed ("changes 7 +182 −46"); click it or press Cmd+B, and a panel opens with the staged, changed and new files, the diff of each with the changed words marked, and the whole project as a tree (Tab). It works for projects on your other Macs too. It is only for looking: it stages, commits and writes nothing, and runs no program a repository names. It needs git 2.31 or later on the Mac the project is on; without it you have the files alone.
+  - New: paste a picture. In a Claude session on this Mac, Cmd+V with a screenshot or a copied picture has Claude attach it. In a session on another Mac the picture is sent there and its path is typed; it is kept there for a week. Pictures of a kind Claude Code does not take, such as TIFF and HEIC, are converted first.
+  - New: all sessions on one of your other Macs share one ssh connection, so another session there starts in a fraction of the time and there is far less traffic while nothing happens. If the connection cannot be shared, each session has one of its own as before ("share_connections": false in the settings file turns sharing off).
+  - New: dictation in English knows the names around it (your projects, folders, branches, files and Macs, and versions on the screen) and writes paths, options and versions the way they are typed, where it is certain of them. Everything else is typed as it was heard. The words it changed are underlined in the panel before anything is typed, and Tab shows them as they were heard. In Settings you can add words of your own ("Words dictation should know") or turn this off ("Written as typed").
+  - Changed: files copied in the Finder are pasted as their paths, where before it was their names. For a session on another Mac they are copied there first.
+  - Changed: a path or a file waits while Claude is asking you something, and is typed once you have answered; the title says what it waits for, and after ten minutes it is no longer typed. No more than 100 files go to another Mac at once, and no more than 1,000 paths are typed at once on this one.
+  - Changed: Cmd+B opens the new panel. If you had made it the key for dictation, that is Cmd+L again; choose another in Settings.
+  - Changed: pictures are decoded in a process of their own, shut in by macOS's sandbox where macOS allows it, so a broken or hostile picture cannot take HexCode or a session's connection with it.
+  - Changed: the button for dictation is under the window only, beside the one for the prompts.
+  - Changed, in the winter theme: a new reindeer, larger presents that move more often (and hold still while you type), and all 43 gifts drawn anew. A gift counts from the click, so none is lost by looking away.
+  - Changed: the licences of everything HexCode is built from come with it.
+  - Fixed: a folder written with other capitals than the disk's ("~/WORK" for "~/work") showed nothing in the new-session panel on another Mac, and could stand in the stack as two projects. It is one, with one star, however it is written.
+  - Fixed: the path of a picture that Claude Code breaks over several rows was no link, or a link to another file.
+  - Fixed: after a restart of HexCode, text of several lines pasted into a session with a great deal of output behind it could be sent a line at a time.
+  - Fixed: a session started on another Mac could, rarely, be started twice when several were started at once, and leave one running unseen.
+  - Fixed: HexCode opened again in the moment another copy was quitting could come up without your sessions.
+  - Sessions running on your other Macs go on through this update. HexCode brings its helper there up to date by itself; there is nothing for you to do.
+
 0.14.2 (2026-12-21)
   - Changed, in the winter theme: a present nobody opens stays twenty minutes, where it was ten, so more of them gather: up to five at once on Christmas Eve.
   - Fixed: an update that was ready could restart HexCode while a picture was open over the window. It now waits until the picture is closed.
