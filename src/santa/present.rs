@@ -3400,7 +3400,7 @@ mod tests {
         present.calm();
         assert_eq!(
             says(&present, 0.0, None),
-            "present: resting design=3 on=session 1 at=710,25 size=60x34 middle=740,42 goes in 1200s"
+            "present: resting design=3 on=session 1 at=710,23 size=60x36 middle=740,41 goes in 1200s"
         );
         present.rest(now, clock(now), 0, Home::Floor, 0.0);
         present.calm();

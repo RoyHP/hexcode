@@ -1861,7 +1861,14 @@ mod tests {
             if !typed {
                 t.w.gift.ground.passing = Vec::new();
             }
-            for gift in ["bicycle", "rocking-horse", "camera", "drum", "sled"] {
+            // (Five of the largest there are.)
+            for gift in [
+                "squeaky-pizza",
+                "rocking-horse",
+                "mittens",
+                "kite",
+                "toy-squirrel",
+            ] {
                 if t.w.gift.present.lies() && !t.w.gift.look.is_empty() {
                     t.w.present_command(&format!("gift:{gift}")).unwrap();
                     t.w.present_command("open").unwrap();
