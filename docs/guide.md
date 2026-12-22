@@ -1851,23 +1851,32 @@ is none at all). Ordinary snow builds none. Where the snowball has rolled throug
 few minutes. Once or twice an hour in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it; a click where it is goes to what is under it. About one time in
-two it lets something go, which grows as it falls and comes to rest on top of a session's window or at the bottom of
-the app's. Lying there it is 40 points high, as tall as the pet, and it may cover part of a session's title, a tag, a
-button, the title bar or the edge of a window: a click on it is its own, the pointer is a hand over it, and once it
-has been opened what was under it is there again. It lands where it covers least, though, and never on another
+two it lets something go, which grows as it comes. Two times in three that drifts down slowly, swaying a little, and
+stops in mid-air, where it hovers, up and down by a few points, with a small shadow under it; the third time it falls
+and comes to rest on top of a session's window or at the bottom of
+the app's. Either way it is 40 points high, as tall as the pet. One that floats goes to an empty part of the window if
+there is one ahead of where it was let go, beside what is written and not on it, and over the text only where the
+window is full of it; once it has stopped it stays there, whatever Claude writes under it, at the same place in the
+window if you make that larger or smaller, and whichever session is shown, closed or popped out. One that lands may
+cover part of a session's title, a tag, a
+button, the title bar or the edge of a window, though it lands where it covers least. A click on either is its own, the
+pointer is a hand over it, and once it
+has been opened what was under it is there again. Neither is ever on another
 one, on the line being typed at in a session, on a question Claude is asking, on something open over a session's window (the
 find bar, what a dictation has heard, the notice that holds typing back) or on the window's red, yellow and green
 buttons; an open panel, such as the settings, is in front of it. So that it is noticed it glows
 faintly, and every three to five seconds it makes a small move, less than a second long: it rocks and gives a hop, its lid lifts with a
 sparkle, it bounces with its bow bobbing, or a glint runs across it. Beside your typing it keeps still: one on the window of
-the session you type in, and every one at the bottom, begins no move until a second and a half after the last key (a key
+the session you type in, every one at the bottom and every one that floats (which stops going up and down as well)
+begins no move until a second and a half after the last key (a key
 held down, what an input method composes and what you dictate are typing too), and then moves when its next is due.
-Where a question or a panel in the session comes up under one, it moves aside, and is back when that has gone.
-Click it to open it (a click in the first third of a second after it has come to be there still goes to what is under
-it); left alone, it is gone after twenty minutes. Up to five can be
+Where a question, a panel in the session or the line you type comes to be under one, it moves aside, and is back when
+that has gone.
+Click it to open it, once it has landed or stopped (a click in the first third of a second after it has come to be there
+still goes to what is under it); left alone, it is gone after twenty minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
-(confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, one of forty-three: toys,
+(confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, in mid-air too, one of forty-three: toys,
 things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Each is as large
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given

@@ -765,9 +765,12 @@ impl Workspace {
             .collect();
         let (mut resting, mut over) = (Vec::new(), Vec::new());
         for look in &present {
-            let (at_rest, above) = present_layers(self.present_tile(Some(*look)));
-            resting.extend(at_rest);
-            over.extend(above);
+            // (Its shadow, if it floats, just under it.)
+            for tile in [self.present_shadow(look), self.present_tile(Some(*look))] {
+                let (at_rest, above) = present_layers(tile);
+                resting.extend(at_rest);
+                over.extend(above);
+            }
         }
         // The elf peeks out from behind the windows, with the snow; a bird
         // sits in front of them, with what has settled.

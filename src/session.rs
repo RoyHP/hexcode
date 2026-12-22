@@ -1885,6 +1885,19 @@ impl Session {
         self.row_text_at(|x| self.grid_ref(x, y))
     }
 
+    /// Where on screen something is written: the row of each stretch of it,
+    /// its first column and the one after its last. Words a space or two
+    /// apart are one stretch.
+    pub fn words(&self) -> Vec<(u16, u16, u16)> {
+        let rows = (0..self.grid.rows).filter_map(|y| Some((y, self.row_text(usize::from(y))?)));
+        rows.flat_map(|(y, row)| {
+            stretches(&row.cells)
+                .into_iter()
+                .map(move |(from, to)| (y, from, to))
+        })
+        .collect()
+    }
+
     /// A row of everything the terminal holds, counted from the top of
     /// its scrollback, read the same way.
     fn kept_row_text(&self, row: usize) -> Option<links::Row> {
@@ -2351,6 +2364,21 @@ impl Session {
             self.needs_frame = true;
         }
     }
+}
+
+/// The stretches of a row that something is written in, those no more than
+/// two cells apart as one: the first column of each, and the one after its
+/// last.
+fn stretches(cells: &[char]) -> Vec<(u16, u16)> {
+    let mut found: Vec<(u16, u16)> = Vec::new();
+    for (x, _) in cells.iter().enumerate().filter(|(_, c)| **c != ' ') {
+        let x = x as u16;
+        match found.last_mut() {
+            Some((_, to)) if x <= *to + 2 => *to = x + 1,
+            _ => found.push((x, x + 1)),
+        }
+    }
+    found
 }
 
 // ---- find ---------------------------------------------------------------

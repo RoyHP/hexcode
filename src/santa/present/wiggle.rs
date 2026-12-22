@@ -5,7 +5,8 @@
 //! The glow is part of its picture: a few of its pixels of soft light
 //! about its edge, drawn behind it. It is there for as long as the present
 //! lies there, and costs nothing, since the present is drawn anyway. None
-//! of it is below the edge the present lies on: the picture ends there.
+//! of it is below the edge the present lies on: the picture ends there. Under
+//! one that floats it goes on.
 //!
 //! The moves are four (`Move`): it rocks from side to side and gives a
 //! little hop; its lid shakes and lifts, with light out of the gap and a
@@ -29,7 +30,8 @@
 //! It does not move in the air, as it opens or as it fades, nor where it
 //! cannot be seen; nor does it begin to for a while (`HUSH`) after something
 //! is typed beside it (a key, one held down, text being composed or
-//! dictated), into the session whose window it lies on or, for one at the
+//! dictated), into the session whose window it lies on or, for one that floats
+//! or one at the
 //! bottom, just under what is typed, into any: a move that falls due in
 //! that time does not come, and the next is due in its own time. So it lies
 //! still all through a sentence, the pauses in it too. A move under way is
@@ -100,6 +102,8 @@ pub struct Pose {
     pub sparkle: u8,
     /// How many steps on a glint across it is, if one is.
     pub glint: u8,
+    /// Whether it floats: then its glow goes on under its foot.
+    pub floats: bool,
 }
 
 impl Pose {
@@ -113,12 +117,24 @@ impl Pose {
         glow: 0,
         sparkle: 0,
         glint: 0,
+        floats: false,
     };
     /// One lying still: with its glow.
     pub const STILL: Pose = Pose {
         glow: REST,
         ..Pose::BARE
     };
+
+    /// One on its way down: leaning so far, if it drifts to where it
+    /// `floats`, and glowing, once it does.
+    pub(super) const fn falling(self, floats: bool, glows: bool, lean: i8) -> Pose {
+        Pose {
+            floats,
+            lean,
+            glow: if glows { REST } else { 0 },
+            ..self
+        }
+    }
 
     const fn glows(glow: u8) -> Pose {
         Pose { glow, ..Pose::BARE }
@@ -312,7 +328,7 @@ pub(super) struct Wiggle {
     /// For a still: which it is kept in, and how far through it.
     held: Option<(Move, f32)>,
     /// When a key was last typed beside it, if one has been.
-    typed: Option<Instant>,
+    pub(super) typed: Option<Instant>,
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
     pub(super) flakes: Option<bool>,
@@ -446,7 +462,9 @@ impl Present {
     /// Something was last typed at `at` into `session` (the focused one): a
     /// present on that session's window does not begin a move for a while
     /// after it (see `HUSH`), and nor does one at the bottom, whichever
-    /// session it is: it lies just under the line that is typed at.
+    /// session it is: it lies just under the line that is typed at. Nor does
+    /// one that floats, over whichever it is; and that stops going up and down
+    /// as well.
     pub fn heard(&mut self, session: Option<u64>, at: Option<Instant>) {
         for gift in &mut self.gifts {
             gift.wiggle.typed = match gift.home {
@@ -517,6 +535,7 @@ fn leaning(lean: i8, row: usize) -> isize {
 /// What a present is painted on: its picture, before its glow.
 struct Paper {
     pixels: Vec<Option<[u8; 3]>>,
+    high: usize,
 }
 
 impl Paper {
@@ -529,7 +548,7 @@ impl Paper {
         );
         if let (Ok(x), Ok(y)) = at
             && x < WIDTH
-            && y < HEIGHT
+            && y < self.high
         {
             self.pixels[y * WIDTH + x] = Some(rgb);
         }
@@ -537,8 +556,10 @@ impl Paper {
 
     /// The present itself in a pose, without its glow and its sparkles.
     fn of(design: usize, pose: Pose) -> Paper {
+        let high = rows(pose);
         let mut paper = Paper {
-            pixels: vec![None; WIDTH * HEIGHT],
+            pixels: vec![None; WIDTH * high],
+            high,
         };
         let rows = &art::PRESENTS[design];
         let (lid, under) = art::LIDS[design];
@@ -603,13 +624,26 @@ fn drawn_from(design: usize) -> usize {
     super::drawn_in(design).0 - art::INSET.0
 }
 
+/// How many rows the picture of one that floats has under its foot, for its
+/// glow; and how many there are in all, in a pose.
+pub const GLOWS_UNDER: usize = REACH as usize;
+
+pub fn rows(pose: Pose) -> usize {
+    if pose.floats {
+        HEIGHT + GLOWS_UNDER
+    } else {
+        HEIGHT
+    }
+}
+
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels (premultiplied,
-/// as every picture here is drawn), in a pose: leaning, hopping, with its
+/// as every picture here is drawn), or a few rows more for one that floats
+/// (see `rows`), in a pose: leaning, hopping, with its
 /// glow about it and its sparkles out, as that says.
 pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
     let design = design % super::DESIGNS;
     let paper = Paper::of(design, pose);
-    let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
+    let mut rgba = vec![0u8; WIDTH * paper.high * 4];
     for (at, rgb) in paper.pixels.iter().enumerate() {
         if let Some([r, g, b]) = rgb {
             rgba[at * 4..][..4].copy_from_slice(&[*r, *g, *b, 0xff]);
@@ -649,18 +683,19 @@ pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
 fn distances(paper: &Paper) -> Vec<usize> {
     let reach = REACH as usize;
     let solid = |x: usize, y: usize| paper.pixels[y * WIDTH + x].is_some();
-    let mut near = vec![usize::MAX; WIDTH * HEIGHT];
-    for y in 0..HEIGHT {
+    let high = paper.high;
+    let mut near = vec![usize::MAX; WIDTH * high];
+    for y in 0..high {
         for x in 0..WIDTH {
             if !solid(x, y) {
                 continue;
             }
             near[y * WIDTH + x] = 0;
-            let within = (1..WIDTH - 1).contains(&x) && (1..HEIGHT - 1).contains(&y);
+            let within = (1..WIDTH - 1).contains(&x) && (1..high - 1).contains(&y);
             if within && solid(x - 1, y) && solid(x + 1, y) && solid(x, y - 1) && solid(x, y + 1) {
                 continue;
             }
-            for ny in y.saturating_sub(reach)..(y + reach + 1).min(HEIGHT) {
+            for ny in y.saturating_sub(reach)..(y + reach + 1).min(high) {
                 for nx in x.saturating_sub(reach)..(x + reach + 1).min(WIDTH) {
                     let away = nx.abs_diff(x).pow(2) + ny.abs_diff(y).pow(2);
                     let at = &mut near[ny * WIDTH + nx];

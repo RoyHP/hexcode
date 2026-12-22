@@ -359,9 +359,9 @@ struct Flight {
     /// The present it has still to let go by itself, if it has one.
     drop: Option<present::Drop>,
     /// The present it gives if it is caught, whether or not it would have let
-    /// one go: which of them. None once it has given one, by itself or
+    /// one go: which of them, and where it goes. None once it has given one, by itself or
     /// caught: a flight has one present at the most.
-    spare: Option<usize>,
+    spare: Option<present::Drop>,
     /// Whether it set out on Christmas Eve or Christmas Day: then its nose
     /// glows, and its present is sure to find a place.
     glows: bool,
@@ -425,7 +425,7 @@ impl Next {
 struct Booked {
     way: Way,
     drop: Option<present::Drop>,
-    spare: usize,
+    spare: present::Drop,
     glows: bool,
 }
 
@@ -535,7 +535,7 @@ impl Santa {
             let booked = Booked {
                 way: Way::of(self.seed, hour, way),
                 drop,
-                spare: drop.unwrap_or_else(sure).design,
+                spare: drop.unwrap_or_else(sure),
                 glows: self.is_best(wall.hour),
             };
             match self.booked {
@@ -610,7 +610,7 @@ impl Santa {
         let booked = Booked {
             way: Way::of(seed, 0, 0),
             drop: None,
-            spare: present::Drop::sure(seed, 0, 0).design,
+            spare: present::Drop::sure(seed, 0, 0),
             glows: self.span.is_some_and(|span| span.best()),
         };
         if turns.due(Act::Sleigh, now) == Word::Go {
@@ -646,7 +646,7 @@ impl Santa {
             looked: (now, None),
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
-            spare: Some(present::Drop::sure(seed, 0, 0).design),
+            spare: Some(present::Drop::sure(seed, 0, 0)),
             glows: self.span.is_some_and(|span| span.best()),
         });
     }
@@ -680,13 +680,14 @@ impl Santa {
         scale: f32,
     ) -> Option<present::Leaving> {
         let flight = self.flight.as_ref()?;
-        let design = flight.spare?;
+        let spare = flight.spare?;
         let pixel = pixel(viewport, scale)?;
         let sleigh = flight.way.place(flight.along(now)?, viewport, pixel);
-        let left = present::Leaving::off(sleigh, pixel, design, now);
+        let left = present::Leaving::off(sleigh, pixel, spare.design, now);
         Some(present::Leaving {
             from: (left.from.0.clamp(0.0, viewport.0 as f32), left.from.1),
             sure: true,
+            aim: spare.aim,
             ..left
         })
     }
@@ -702,7 +703,7 @@ impl Santa {
     /// way. (One set out by `fly` has none of its own.)
     pub fn carry(&mut self, drop: present::Drop) {
         if let Some(flight) = &mut self.flight {
-            (flight.drop, flight.spare) = (Some(drop), Some(drop.design));
+            (flight.drop, flight.spare) = (Some(drop), Some(drop));
         }
     }
 
@@ -728,6 +729,7 @@ impl Santa {
         let at = flight.began + CROSSING.mul_f32(drop.along);
         Some(present::Leaving {
             sure: flight.glows,
+            aim: drop.aim,
             ..present::Leaving::off(sleigh, pixel, drop.design, at)
         })
     }
@@ -1113,7 +1115,7 @@ mod tests {
         santa.booked = Some(Booked {
             way: Way::of(SEED, HOUR - 3600, 0),
             drop: None,
-            spare: 0,
+            spare: present::Drop::sure(SEED, HOUR, 0),
             glows: false,
         });
         // The Eve's first falls due while it does: still one flight
@@ -1149,7 +1151,7 @@ mod tests {
         let waiting = Booked {
             way: Way::of(SEED, HOUR, 5),
             drop: None,
-            spare: 0,
+            spare: present::Drop::sure(SEED, HOUR, 0),
             glows: true,
         };
         other.booked = Some(waiting);
@@ -1529,7 +1531,8 @@ mod tests {
                 let now = start + Duration::from_secs_f64(after);
                 let left = santa.caught(now, WINDOW, 2.0).unwrap();
                 // The one it would let go, or would have.
-                assert_eq!(left.design, present::Drop::sure(SEED, hour, 0).design);
+                let own = present::Drop::sure(SEED, hour, 0);
+                assert_eq!((left.design, left.aim), (own.design, own.aim));
                 assert!(left.sure && left.at == now);
                 // From the pile, or the window's edge while that is outside.
                 let along = after as f32 / CROSSING.as_secs_f32();

@@ -347,6 +347,7 @@ fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
             sleigh: 6,
             at: now,
             sure: false,
+            aim: super::super::Aim::LANDS,
         },
         wall: WALL,
         held: Some(0.5),

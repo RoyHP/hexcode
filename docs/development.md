@@ -2182,6 +2182,25 @@ there is none and why (`it is not the season`, `Snow is off`, `the window
 is too small`, `the window cannot be seen`); or that there is none and, if
 it flies by the clock, how long until the next may set out.
 
+What it lets go (`src/santa/present.rs`) lands on an edge one time in three and
+floats the others (`src/santa/present/air.rs`), as the flight's seed has it.
+`present:fly` sets the sleigh out with a present to let go on its way,
+`present:fall:FRACTION` keeps one that much of its way down for a picture;
+`:SEED`, `:DESIGN` (1 to 6), `:ALONG` (0 to 1) and `:floats` or `:lands` after
+either, in that order, say which flight, which present, where it is let go
+and what it does. `present:rest:air:X,Y[:DESIGN]` has one float with the
+middle of its foot at that point of the window, in points (or the nearest
+place that is clear and in sight), `present:rest[:ID|:bottom][:DESIGN]` puts
+one on an edge, and `present:rest:at:X,Y[:DESIGN]` at a point whatever is
+there; each takes the place of any there are, and `present:add:` with the same
+after it puts one more beside them, up to five. `present:open`,
+`present:gift:GIFT`, `present:send`, `present:wiggle`, `present:age:SECONDS`
+and `present:off` do the rest (`--help` has them all). `dump` has a
+`present:` line: of each, whether it is `drifting` or `falling`, `floating`
+or `resting`, or `opening`; on what, or how far across the window and down it
+one floats (`on=the air (0.58,0.42)`, shares of as far as it can be with all
+of it in sight); where it is drawn, and where to click it.
+
 The sleigh, the plow, the bird, the elf, the owl and what crosses the bottom each
 have a timetable of their own, a function of a seed and the clock that
 knows nothing of the others. Which of them is on is decided in one place,

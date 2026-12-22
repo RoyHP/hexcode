@@ -31,6 +31,10 @@
 //! - Then, or at once if it is clicked, it goes: it twinkles away, floats
 //!   up as it fades, or goes in a puff (0.8 s).
 //!
+//! One opened where it floated is opened in mid-air: nothing here stands on
+//! anything, and only its glow (`Plan::floats`) and its shadow (`shadow`)
+//! tell of it.
+//!
 //! The gift may cover what is under it for those seconds, but as a present
 //! does it keeps off a few things, the line being typed at above all (see
 //! `Room::clear_of`): it comes to rest as near over its box as it can
@@ -197,6 +201,8 @@ pub struct Plan {
     going: Going,
     /// Which way the lid flies.
     lid_right: bool,
+    /// Whether the present floated: its glow goes on under its foot.
+    pub floats: bool,
 }
 
 /// One number from 0 to 1 for one thing about an opening.
@@ -239,6 +245,7 @@ impl Plan {
             ),
             going: one_of(seed, 0xa4, &[Going::Twinkle, Going::FloatUp, Going::Puff]),
             lid_right: draw(seed, 0, 0xa5) < 0.5,
+            floats: false,
         }
     }
 
@@ -1055,6 +1062,14 @@ fn draw_gift(canvas: &mut Canvas, gift: &Gift, pose: &Pose, seed: u64) {
     }
 }
 
+/// How much of the shadow is there of a present that was opened where it
+/// floated, so long after the click: all of it until its box falls away.
+pub fn shadow(since: Duration) -> f32 {
+    let (from, to) = BOX_GOES;
+    let left = to.saturating_sub(ms(since)) as f32 / (to - from) as f32;
+    left.min(1.0)
+}
+
 /// The row of the open box's rim, by which present it was.
 fn rim_of(design: usize) -> i32 {
     PRESENT_AT.1 + present::lid(design).1 as i32 - 1
@@ -1197,6 +1212,7 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
     let going = going_from(t, sent);
     let mut canvas = Canvas::new();
     let wrapped = Wrapped::of(plan.design);
+    let floats = plan.floats;
     let (wide, high) = (present::WIDTH, present::HEIGHT);
     let (top, under) = wrapped.lid;
     let rim = rim_of(plan.design);
@@ -1232,7 +1248,11 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
         canvas.clip = HEIGHT as i32;
     }
     if t < POP {
-        let lying = present::posed(plan.design, shaken(plan.shake, t));
+        let lying = Lying {
+            floats,
+            ..shaken(plan.shake, t)
+        };
+        let lying = present::posed(plan.design, lying);
         for (at, px) in lying.as_chunks::<4>().0.iter().enumerate() {
             if *px != [0; 4] {
                 canvas.put_presents((at % wide) as i32, (at / wide) as i32, *px);

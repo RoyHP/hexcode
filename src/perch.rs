@@ -3647,7 +3647,7 @@ mod tests {
 
     #[test]
     fn a_present_let_go_over_a_sitting_bird_comes_down_clear_of_it() {
-        use crate::santa::present::{Leaving, Present};
+        use crate::santa::present::{Aim, Leaving, Present};
         let around = one_window();
         let ground = &around.ground;
         let mut perching = bird(6, None);
@@ -3671,6 +3671,7 @@ mod tests {
                 sleigh,
                 at: sitting,
                 sure: false,
+                aim: Aim::LANDS,
             };
             if !present.let_go(leaving, 0.0, landing, pixel, None) {
                 return None;

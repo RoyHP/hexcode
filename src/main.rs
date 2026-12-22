@@ -172,11 +172,13 @@ Testing (no window):
                        reindeer's nose glows; on 12-21, 12-22 and 12-23
                        every 20, 15 and 10; HEXCODE_DAY=12-24 in a
                        development build) |
-                       present:fly[:SEED[:DESIGN[:ALONG]]] |
-                       present:fall:FRACTION[:SEED[:DESIGN[:ALONG]]] |
-                       present:rest[:ID|bottom|at:X,Y[:DESIGN]] |
-                       present:add[:ID|bottom|at:X,Y[:DESIGN]] (one more,
-                       beside those there are, up to five) |
+                       present:fly[:SEED[:DESIGN[:ALONG[:floats|lands]]]] |
+                       present:fall:FRACTION[:SEED[:DESIGN[:ALONG
+                       [:floats|lands]]]] |
+                       present:rest[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]
+                       (air: it floats there) |
+                       present:add[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]
+                       (one more, beside those there are, up to five) |
                        present:open[:MS] | present:age:SECS | present:off |
                        present:wiggle[:MOVE[:FRACTION]] (each at rest
                        makes a move now: rock, lid, bounce or glint; or is

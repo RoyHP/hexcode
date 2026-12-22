@@ -204,10 +204,10 @@ impl Workspace {
 
     /// The window as the visitors find it, given the tiles this frame
     /// draws in it: the edges in it and all that is to be kept clear of (the
-    /// presents, `present`, among it), and the windows and previews there are to hide
+    /// presents, `present`, among it, but for those that float), and the windows and previews there are to hide
     /// behind, whole and at rest. While a panel is open over the windows,
     /// only which sessions there are: no edge to land on or peek from.
-    fn perch_survey(
+    pub(super) fn perch_survey(
         &self,
         tiles: &[(&TileGpu, TileParams)],
         present: &[santa::present::Look],
@@ -242,7 +242,7 @@ impl Workspace {
             .filter_map(|(_, p)| tile_block(self.viewport, p))
             .collect();
         let mut ground = self.window_ground(&staying);
-        let at_rest = present.iter().filter(|look| !look.over);
+        let at_rest = (present.iter()).filter(|look| !look.over && !look.floats());
         ground.taken.extend(at_rest.map(|look| look.bounds()));
         // The title bar is not taken as a whole after all: only its buttons
         // are. It has nothing else in it, and the elf

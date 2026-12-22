@@ -12,7 +12,9 @@
 //! is on show on its own for seven seconds, and then goes. A left click
 //! on the gift once it is out sends it away at once, and a press of
 //! another button there does nothing; a click anywhere else goes where it
-//! would have gone. An opening is the user's doing, not a visit: it is
+//! would have gone. A present that floats is opened in mid-air, and its gift
+//! comes out there: its shadow is under it until its box falls away. An
+//! opening is the user's doing, not a visit: it is
 //! in no queue, and it may lie over nearly anything. Where its gift comes
 //! to rest is chosen at the click, clear of what a present is never over
 //! (the line being typed at above all) and of other gifts if there is a
@@ -36,6 +38,7 @@
 //! as it was: the window resized, or the session window it lay on closed,
 //! put away or moved from under it.
 
+use super::presents::shadow_params;
 use super::*;
 use crate::pet;
 use crate::santa::gift::{self, GIFTS, opening};
@@ -67,6 +70,8 @@ pub(super) struct Opened {
     /// Whether the file had no record of it before this, and so its tag
     /// has "NEW".
     new: bool,
+    /// The shadow it had, if it floated, and its picture.
+    shadow: Option<(santa::present::Shadow, TileGpu)>,
     canvas: TileGpu,
     canvas_pixels: wgpu::Texture,
     tag: TileGpu,
@@ -229,14 +234,16 @@ impl Workspace {
         state.lately.push(chosen);
         let excess = state.lately.len().saturating_sub(gift::NOT_AGAIN);
         state.lately.drain(..excess);
-        let plan = opening::Plan::new(seed, look.design, chosen, burst);
+        let mut plan = opening::Plan::new(seed, look.design, chosen, burst);
+        plan.floats = look.floats();
         let pixel = look.pixel;
         let size = pixel as f32;
         // The middle of its foot, and how far that is from the window's
         // edges (the title bar's lower edge above), in its pixels; and
         // from there, what the gift is to keep off: what a present is never
         // over (see `santa::present::Ground`), and the other gifts there
-        // are, or are about to be.
+        // are, or are about to be; and of the presents that float, or beside
+        // which it did, those near it.
         let foot = (look.x + look.size().0 / 2.0, look.y + look.size().1);
         let least = |length: f32| (length / size).floor() as i32;
         let most = |length: f32| (length / size).ceil() as i32;
@@ -255,8 +262,16 @@ impl Workspace {
                 opening::resting(&opened.plan, opened.room)
                     .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
             });
+        let beside = (self.gift.look.iter())
+            .filter(|other| other.of != look.of && !other.over)
+            .filter(|other| look.floats() || other.floats())
+            .map(|other| {
+                let santa::present::Block { from, to } = other.bounds();
+                let (x0, y0) = (least(from.0 - foot.0), least(from.1 - foot.1));
+                (x0, y0, most(to.0 - foot.0), most(to.1 - foot.1))
+            });
         let (taken, others): (Vec<opening::Area>, Vec<opening::Area>) =
-            (taken.collect(), others.collect());
+            (taken.collect(), others.chain(beside).collect());
         let room = opening::Room {
             up: least(foot.1 - self.top_inset),
             down: least(self.viewport.1 as f32 - foot.1),
@@ -281,6 +296,12 @@ impl Workspace {
             self.scene
                 .create_pixels(&self.gpu, label.wide as u32, label.high as u32);
         Scene::write_pixels(&self.gpu, &tag_pixels, &label.rgba);
+        let shadow = look.shadow.map(|shadow| {
+            let (tile, pixels) = self.shadow_pixels();
+            let picture = santa::present::Shadow::picture(look.design, shadow.wide);
+            Scene::write_pixels(&self.gpu, &pixels, &picture);
+            (shadow, tile)
+        });
         let state = &mut self.gift.unwrapping;
         // (One opened again under the same number is not; but a test may
         // open one held, and then another.)
@@ -299,6 +320,7 @@ impl Workspace {
             sent: None,
             told: false,
             new: false,
+            shadow,
             canvas,
             canvas_pixels,
             tag,
@@ -526,13 +548,22 @@ impl Workspace {
             && (corner.x.min(opposite.x)..=corner.x.max(opposite.x)).contains(&opened.foot.0)
     }
 
-    /// The openings' tiles: each opening's picture, in the order they
+    /// The openings' tiles: the shadows of those opened in mid-air, each
+    /// opening's picture, in the order they
     /// were opened, and then the tags over them all, each in its place.
     pub(super) fn unwrapping_tiles(&self) -> Vec<(&TileGpu, TileParams)> {
         let shown: Vec<&Opened> = (self.gift.unwrapping.opened.iter())
             .filter(|opened| opened.shown)
             .collect();
         let mut tiles = Vec::new();
+        let now = Instant::now();
+        for opened in &shown {
+            if let Some((shadow, tile)) = &opened.shadow {
+                let opacity = shadow.opacity * opening::shadow(opened.since(now));
+                let shadow = santa::present::Shadow { opacity, ..*shadow };
+                tiles.push((tile, shadow_params(&shadow, opened.pixel)));
+            }
+        }
         for opened in &shown {
             let canvas =
                 Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * opened.pixel as f32;
@@ -606,9 +637,8 @@ impl Workspace {
         last.map(|opened| opened.new)
     }
 
-    /// For tests: where each gift rests, and where its name is, in physical
-    /// pixels.
-    #[cfg(test)]
+    /// Where each gift that is out or about to be rests, and where its name
+    /// is, in physical pixels.
     pub(super) fn gifts_rest(&self) -> Vec<[(Vec2, Vec2); 2]> {
         let opened = self.gift.unwrapping.opened.iter();
         opened

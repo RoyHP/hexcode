@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.15.6 (2026-12-22)
+  - New, in the winter theme: presents float. Two in three drift down and stop in mid-air anywhere in the window, on an empty place where there is one, and hover there until you click them; the others land on the edges as before. None is ever over the line you type at or a question from Claude.
+  - Changed, in the winter theme: 22 of the 43 gifts are drawn clearer, and three of the six boxes have a new bow.
+  - Changed: in the new-session panel, a folder typed on another Mac says how it stands: that the Mac is being asked, that the folder is empty or not there, or that macOS there keeps it closed. All the folders in it are offered, however many there are, and hidden ones once a dot is typed.
+  - Fixed: Tab pressed before a folder on another Mac had answered hid what was in it, and "/" there showed nothing.
+
 0.15.5 (2026-12-22)
   - New, in the winter theme: click the sleigh as it flies by and it drops a present there and then, whether or not it was going to. One present a flight at the most.
   - Changed, in the winter theme: on Christmas Eve every flight drops a present, where one in two did, and Christmas Day is now as the Eve is: the sleigh comes every five minutes, drops a present every time, and the first reindeer's nose glows.

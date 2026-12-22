@@ -837,11 +837,13 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // its way, and present:fall:FRACTION keeps one that much of
             // the way through its fall for a picture (`:SEED` after either
             // is which way the sleigh goes, `:DESIGN` after that which of
-            // the six presents it is, 1 to 6, and `:ALONG` after that how
-            // far along its way the sleigh lets it go). present:rest puts
+            // the six presents it is, 1 to 6, `:ALONG` after that how
+            // far along its way the sleigh lets it go, and `:floats` or
+            // `:lands` after that which it does). present:rest puts
             // one at rest on the focused session's window, present:rest:ID on
             // that session's, present:rest:bottom at the bottom of the
-            // app's window, and present:rest:at:X,Y wherever it is told,
+            // app's window, present:rest:air:X,Y floating there, and
+            // present:rest:at:X,Y wherever it is told,
             // over whatever is there (`:DESIGN` after any of them), each in
             // place of any there are; present:add and the same after it
             // put one more beside those there are, clear of them (up to

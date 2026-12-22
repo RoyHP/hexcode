@@ -1736,12 +1736,16 @@ impl Workspace {
     }
 
     /// A present as it is drawn and found under the pointer: on the drift
-    /// of the window it lies on, as a bird is.
+    /// of the window it lies on, as a bird is. (One that floats lies on
+    /// nothing.)
     pub(super) fn present_on_the_drift(
         &self,
         look: Option<santa::present::Look>,
     ) -> Option<santa::present::Look> {
         let look = look?;
+        if look.floats() {
+            return Some(look);
+        }
         let bounds = look.bounds();
         // (And no higher than leaves all of it in sight.)
         let lift = self.lift_on_the_drift(bounds.from, bounds.to).round();
