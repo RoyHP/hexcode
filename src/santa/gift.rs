@@ -136,6 +136,9 @@ pub const NOT_AGAIN: usize = 8;
 /// How many times as likely a dog toy is as another gift with the
 /// shepherd for a pet.
 const DOGGED: f64 = 3.0;
+/// How many times as likely a gift not had yet is as one had: presents and
+/// cookies alike.
+pub(super) const NOT_HAD: f64 = 3.0;
 
 impl Gift {
     /// Its name as the pet says it: "A bicycle", "Socks".
@@ -190,8 +193,9 @@ pub const OUTLINE: [u8; 3] = [0x3a, 0x2c, 0x3c];
 /// Which gift a present holds whose seed is `seed`: chance from that, of
 /// all that are not among `lately` (the gifts given last, newest last;
 /// only the last `NOT_AGAIN` count), a dog toy `DOGGED` times as likely as
-/// another with the shepherd for a pet (`dog`).
-pub fn pick(seed: u64, lately: &[usize], dog: bool) -> usize {
+/// another with the shepherd for a pet (`dog`), and one not `had` yet
+/// `NOT_HAD` times as likely as it is once it was.
+pub fn pick(seed: u64, lately: &[usize], dog: bool, had: impl Fn(usize) -> bool) -> usize {
     let shut = &lately[lately.len().saturating_sub(NOT_AGAIN)..];
     let weight = |index: usize| {
         let base = if dog && GIFTS[index].kind == Kind::Dog {
@@ -199,7 +203,11 @@ pub fn pick(seed: u64, lately: &[usize], dog: bool) -> usize {
         } else {
             1.0
         };
-        if shut.contains(&index) { 0.0 } else { base }
+        match (shut.contains(&index), had(index)) {
+            (true, _) => 0.0,
+            (false, true) => base,
+            (false, false) => base * NOT_HAD,
+        }
     };
     weighed(GIFTS.len(), chance(seed, 0, 0x91f7), weight)
 }
@@ -521,7 +529,7 @@ mod tests {
         for dog in [false, true] {
             let mut counts = vec![0usize; GIFTS.len()];
             for seed in 0..draws {
-                counts[pick(seed.wrapping_mul(0x9e37_79b9), &[], dog)] += 1;
+                counts[pick(seed.wrapping_mul(0x9e37_79b9), &[], dog, |_| true)] += 1;
             }
             let dogs: usize = (0..GIFTS.len())
                 .filter(|at| GIFTS[*at].kind == Kind::Dog)
@@ -555,13 +563,44 @@ mod tests {
     fn a_gift_given_lately_is_not_given_again() {
         let mut lately: Vec<usize> = Vec::new();
         for seed in 0..500u64 {
-            let next = pick(seed, &lately, seed % 2 == 0);
+            let next = pick(seed, &lately, seed % 2 == 0, |index| index % 3 == 0);
             let recent = &lately[lately.len().saturating_sub(NOT_AGAIN)..];
             assert!(!recent.contains(&next));
             lately.push(next);
         }
         // The same seed, the same gift.
-        assert_eq!(pick(77, &[], false), pick(77, &[], false));
+        let again = || pick(77, &[], false, |_| false);
+        assert_eq!(again(), again());
+    }
+
+    #[test]
+    fn a_gift_not_had_yet_is_three_times_as_likely_as_once_it_was() {
+        let draws = 60_000u64;
+        for dog in [false, true] {
+            let shares = |had: &dyn Fn(usize) -> bool| {
+                let mut counts = vec![0f64; GIFTS.len()];
+                for seed in 0..draws {
+                    counts[pick(seed.wrapping_mul(0x9e37_79b9), &[], dog, had)] += 1.0;
+                }
+                counts
+            };
+            // Of every kind of gift some are had and some are not: each is
+            // had in one half of it, and not in the other.
+            let (even, odd) = (shares(&|at| at % 2 == 0), shares(&|at| at % 2 == 1));
+            let sum = |of: &[f64], which: usize| -> f64 {
+                (0..GIFTS.len())
+                    .filter(|at| at % 2 == which)
+                    .map(|at| of[at])
+                    .sum()
+            };
+            let new = sum(&even, 1) * sum(&odd, 0);
+            let old = sum(&even, 0) * sum(&odd, 1);
+            let ratio = (new / old).sqrt();
+            assert!((2.8..=3.2).contains(&ratio), "{dog}: {ratio}");
+            // With all of them had it is as with none.
+            let (all, none) = (shares(&|_| true), shares(&|_| false));
+            assert_eq!(all, none, "{dog}");
+        }
     }
 
     #[test]

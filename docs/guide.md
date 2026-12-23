@@ -1964,7 +1964,8 @@ still goes to what is under it); left alone, it is gone after twenty minutes. Up
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, in mid-air too, one of forty-three: toys,
-things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). Each is as large
+things to wear or have, treats, and now and then a toy for a dog (more often with Cosmo for a pet). One you have not
+had yet is three times as likely as it is once you have. Each is as large
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
 a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after

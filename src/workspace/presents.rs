@@ -2401,6 +2401,31 @@ mod tests {
     }
 
     #[test]
+    fn a_gift_that_has_not_been_had_comes_out_more_often_than_one_that_has() {
+        let Some(mut t) = Wintry::new() else { return };
+        let all = santa::gift::GIFTS.len();
+        let new = |t: &Wintry| {
+            let draws = 20_000u64;
+            let chosen = (0..draws).map(|seed| t.w.choose_gift(seed * 0x9e37_79b9, false));
+            chosen.filter(|gift| *gift < 10).count() as f64 / draws as f64
+        };
+        // None had: the first ten come as often as any ten do.
+        let even = 10.0 / all as f64;
+        assert!((new(&t) - even).abs() < 0.02, "{}", new(&t));
+        // All the others had, as the settings file has it: each of the ten is
+        // three times as likely as one of those.
+        for gift in &santa::gift::GIFTS[10..] {
+            let number = u64::from(gift.number);
+            t.w.options
+                .config
+                .achievements
+                .had(Gifts, number, 1_798_000_000);
+        }
+        let more = 30.0 / (30.0 + (all - 10) as f64);
+        assert!((new(&t) - more).abs() < 0.02, "{} {more}", new(&t));
+    }
+
+    #[test]
     fn a_cookie_is_written_to_the_settings_file_at_the_click_and_is_new_only_once() {
         let Some(mut t) = Wintry::new() else { return };
         let name = format!("hexcode-cookie-had-{}.json", std::process::id());

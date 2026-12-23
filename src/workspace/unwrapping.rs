@@ -413,11 +413,11 @@ impl Workspace {
             .pet
             .as_ref()
             .is_some_and(|view| view.life.look().skin == pet::Skin::Shepherd);
-        let state = &mut self.gift.unwrapping;
-        let (chosen, burst) = match state.next.take() {
+        let (chosen, burst) = match self.gift.unwrapping.next.take() {
             Some((gift, burst)) => (gift, burst),
-            None => (gift::pick(seed, &state.lately, dog), None),
+            None => (self.choose_gift(seed, dog), None),
         };
+        let state = &mut self.gift.unwrapping;
         state.lately.push(chosen);
         let excess = state.lately.len().saturating_sub(gift::NOT_AGAIN);
         state.lately.drain(..excess);
@@ -571,6 +571,15 @@ impl Workspace {
         self.had(look.of);
         // (Now that it is known whether "NEW" is beside it.)
         self.place_tag(look.of, never);
+    }
+
+    /// Which gift comes out of a present, drawn from a seed: see `gift::pick`.
+    pub(super) fn choose_gift(&self, seed: u64, dog: bool) -> usize {
+        let had = &self.options.config.achievements;
+        gift::pick(seed, &self.gift.unwrapping.lately, dog, |index| {
+            let number = u64::from(gift::GIFTS[index].number);
+            had.has(achievements::Group::Gifts, number)
+        })
     }
 
     /// Which cookie the sleigh lets go now, drawn from a seed: see

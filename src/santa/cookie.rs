@@ -279,18 +279,16 @@ fn drawn(seed: u64, (hour, which): (i64, usize), of: u64) -> f64 {
 
 /// How many of the cookies let go last do not come again yet.
 pub const NOT_AGAIN: usize = 6;
-/// How many times as likely one not had yet is as one had.
-const NOT_HAD: f64 = 3.0;
 
 /// Which cookie comes, from a seed: any that is not among `lately` (those let
 /// go last, the newest last; only the last `NOT_AGAIN` count), one not `had`
-/// yet `NOT_HAD` times as likely as one had.
+/// yet `gift::NOT_HAD` times as likely as one had.
 pub fn pick(seed: u64, lately: &[usize], had: impl Fn(usize) -> bool) -> usize {
     let shut = &lately[lately.len().saturating_sub(NOT_AGAIN)..];
     let weight = |index: usize| match (shut.contains(&index), had(index)) {
         (true, _) => 0.0,
         (false, true) => 1.0,
-        (false, false) => NOT_HAD,
+        (false, false) => super::gift::NOT_HAD,
     };
     super::gift::weighed(COOKIES.len(), chance(seed, 0, 0xc00c), weight)
 }
