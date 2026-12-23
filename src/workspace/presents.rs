@@ -3585,11 +3585,27 @@ mod tests {
 
     #[test]
     fn a_gift_opened_over_a_question_has_its_name_right_under_it() {
-        for at in ["560,420", "900,80", "640,300"] {
+        // (With the lowest gift there is, the highest, the widest and some
+        // between: how much of it is on the question goes by that.)
+        let sizes = |gift: usize| santa::gift::GIFTS[gift].size();
+        let mut gifts: Vec<usize> = (0..santa::gift::GIFTS.len()).collect();
+        gifts.sort_by_key(|gift| (sizes(*gift).1, sizes(*gift).0));
+        gifts.dedup_by_key(|gift| sizes(*gift).1);
+        let places = ["560,420", "900,80", "640,300"];
+        for (at, gift) in places
+            .iter()
+            .flat_map(|at| gifts.iter().map(move |gift| (at, *gift)))
+        {
             let Some(mut t) = Wintry::new() else { return };
             t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
             t.resize();
             let id = t.w.active.unwrap();
+            let named = santa::gift::GIFTS[gift]
+                .name
+                .to_lowercase()
+                .replace(' ', "-");
+            t.w.present_command(Kind::Present, &format!("gift:{named}"))
+                .unwrap();
             t.present(&format!("rest:air:{at}:1"));
             asks(&mut t, id, true);
             t.stood(ITS_OWN);
