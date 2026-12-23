@@ -522,6 +522,7 @@ fn pipe(
         pictures: true,
         joins: true,
         films: true,
+        texts: true,
     }));
     let gate = Arc::new(Gate::default());
     let hold = Arc::new(Hold::default());
@@ -845,6 +846,7 @@ mod tests {
                 pictures: true,
                 joins: true,
                 films: true,
+                texts: true,
             };
             assert_eq!(rig.app_reads(), Frame::Can(can));
             rig

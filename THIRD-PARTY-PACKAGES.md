@@ -103,6 +103,7 @@ else under Apache-2.0.
 - [pollster 1.0.3](https://github.com/zesterer/pollster): MIT OR Apache-2.0
 - [portable-pty 0.9.0](https://github.com/wezterm/wezterm): MIT
 - [profiling 1.0.18](https://github.com/aclysma/profiling): MIT OR Apache-2.0
+- [pulldown-cmark 0.13.6](https://github.com/raphlinus/pulldown-cmark): MIT
 - [rangemap 1.10.0](https://github.com/jeffparsons/rangemap): MIT/Apache-2.0
 - [raw-window-handle 0.6.2](https://github.com/rust-windowing/raw-window-handle): MIT OR Apache-2.0 OR Zlib
 - [raw-window-metal 1.1.0](https://github.com/rust-windowing/raw-window-metal): MIT OR Apache-2.0
@@ -136,6 +137,7 @@ else under Apache-2.0.
 - [tracing 0.1.45](https://github.com/tokio-rs/tracing): MIT
 - [tracing-core 0.1.37](https://github.com/tokio-rs/tracing): MIT
 - [ttf-parser 0.25.1](https://github.com/harfbuzz/ttf-parser): MIT OR Apache-2.0
+- [unicase 2.10.0](https://github.com/seanmonstar/unicase): MIT OR Apache-2.0
 - [unicode-bidi 0.3.18](https://github.com/servo/unicode-bidi): MIT OR Apache-2.0
 - [unicode-ident 1.0.27](https://github.com/dtolnay/unicode-ident): (MIT OR Apache-2.0) AND Unicode-3.0
 - [unicode-linebreak 0.1.5](https://github.com/axelf4/unicode-linebreak): Apache-2.0
@@ -2350,6 +2352,32 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ~~~
 
+### pulldown-cmark 0.13.6
+
+~~~
+The MIT License
+
+Copyright 2015 Google Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~
+
 ### rangemap 1.10.0
 
 ~~~
@@ -2721,6 +2749,30 @@ DEALINGS IN THE SOFTWARE.
 
 ~~~
 Copyright (c) 2018 Yevhenii Reizner
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~
+
+### unicase 2.10.0
+
+~~~
+Copyright (c) 2014-2026 Sean McArthur
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

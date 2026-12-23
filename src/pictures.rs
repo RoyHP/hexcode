@@ -34,7 +34,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::links::{self, PathText, Row, Span};
+use crate::{
+    links::{self, PathText, Row, Span},
+    reading,
+};
 
 use broken::Broken;
 pub use lines::ROWS_BACK;
@@ -137,9 +140,9 @@ pub fn named_as_picture(path: &str) -> bool {
 }
 
 /// Whether a path is named as what is looked at in the viewer is: a
-/// picture, or a film.
+/// picture, a film, or a Markdown file.
 pub fn named_to_be_seen(path: &str) -> bool {
-    named_as_picture(path) || film::named_as_film(path)
+    named_as_picture(path) || film::named_as_film(path) || reading::named_as_text(path)
 }
 
 /// What kind of picture a file is, by how it begins: the system's name
@@ -217,6 +220,27 @@ pub fn from_target(target: &str) -> Option<&str> {
     target.strip_prefix(TARGET).filter(|path| !path.is_empty())
 }
 
+/// What stands in such a link between the path and the line of the file that
+/// was written after it (`docs/guide.md:120`): in no terminal's text.
+const PLACE: char = '\u{4}';
+
+/// A path as the target of a link, to be opened at a line of the file, if one
+/// was written after it.
+pub fn to_target_at(path: &str, line: Option<u32>) -> String {
+    match line {
+        Some(line) => format!("{}{PLACE}{line}", to_target(path)),
+        None => to_target(path),
+    }
+}
+
+/// The two again, of what [`from_target`] gives.
+pub fn placed(path: &str) -> (&str, Option<u32>) {
+    match path.split_once(PLACE) {
+        Some((path, line)) => (path, line.parse().ok()),
+        None => (path, None),
+    }
+}
+
 /// The name of a picture, to say which it is: the last part of its path.
 pub fn name_of(path: &str) -> String {
     let path = &gaps::plain(path);
@@ -279,6 +303,10 @@ pub enum Refusal {
     TooLarge(u64),
     /// It is a film larger than is played: so many bytes.
     FilmTooLarge(u64),
+    /// It is named as a Markdown file is, and is no text.
+    NotText,
+    /// It is a Markdown file larger than is laid out: so many bytes.
+    TextTooLarge(u64),
     /// The system would not let it be read.
     Denied,
     /// Too many pictures are being read from that machine at once.
@@ -323,6 +351,8 @@ impl Refusal {
             Refusal::NotFilm => "not-film".to_owned(),
             Refusal::TooLarge(bytes) => format!("too-large:{bytes}"),
             Refusal::FilmTooLarge(bytes) => format!("film-too-large:{bytes}"),
+            Refusal::NotText => "not-text".to_owned(),
+            Refusal::TextTooLarge(bytes) => format!("text-too-large:{bytes}"),
             Refusal::Denied => "denied".to_owned(),
             Refusal::Busy => "busy".to_owned(),
             Refusal::Away => "away".to_owned(),
@@ -350,6 +380,8 @@ impl Refusal {
             "not-film" => Refusal::NotFilm,
             "too-large" => Refusal::TooLarge(rest.parse().unwrap_or(0)),
             "film-too-large" => Refusal::FilmTooLarge(rest.parse().unwrap_or(0)),
+            "not-text" => Refusal::NotText,
+            "text-too-large" => Refusal::TextTooLarge(rest.parse().unwrap_or(0)),
             "denied" => Refusal::Denied,
             "busy" => Refusal::Busy,
             "away" => Refusal::Away,
@@ -392,6 +424,12 @@ impl Refusal {
                 };
                 format!("too large to play{large} ({} at most)", bytes_words(most))
             }
+            Refusal::NotText => "not text, whatever it is called".to_owned(),
+            Refusal::TextTooLarge(bytes) => format!(
+                "too large to show here: {} ({} at most)",
+                larger_words(*bytes, reading::MAX_BYTES),
+                bytes_words(reading::MAX_BYTES)
+            ),
             Refusal::TooLarge(0) => {
                 format!("too large to show ({} at most)", bytes_words(MAX_BYTES))
             }
@@ -494,7 +532,8 @@ fn refused(e: &std::io::Error) -> Option<Refusal> {
 /// there is. It must be named as a picture, be a regular file (whatever
 /// links lead to it), be no longer than `most` bytes (and never more
 /// than [`MAX_BYTES`]), and begin as a picture does. The same goes for a
-/// film, which has a most of its own ([`film::MAX_HERE`]). Nothing that is
+/// film, which has a most of its own ([`film::MAX_HERE`]), and for a Markdown
+/// file ([`reading::MAX_BYTES`]), which is to begin as text. Nothing that is
 /// not a regular file is so much as opened: a device or a pipe may do
 /// something for being opened. With `lightly`, for a look nobody
 /// clicked for, a file that would have to be downloaded first is
@@ -508,10 +547,15 @@ pub fn open_checked(
     use std::os::macos::fs::MetadataExt;
     use std::os::unix::fs::OpenOptionsExt;
     let is_film = film::named_as_film(named);
-    if !is_film && !named_as_picture(named) {
+    let is_text = reading::named_as_text(named);
+    if !is_film && !is_text && !named_as_picture(named) {
         return Err(Refusal::Name);
     }
-    let most = most.min(if is_film { film::MAX_HERE } else { MAX_BYTES });
+    let most = most.min(match (is_film, is_text) {
+        (true, _) => film::MAX_HERE,
+        (_, true) => reading::MAX_BYTES,
+        _ => MAX_BYTES,
+    });
     let mut why = Refusal::Missing;
     for path in candidates {
         match std::fs::metadata(path) {
@@ -561,9 +605,10 @@ pub fn open_checked(
             }
         };
         if size > most {
-            return Err(match is_film {
-                true => Refusal::FilmTooLarge(size),
-                false => Refusal::TooLarge(size),
+            return Err(match (is_film, is_text) {
+                (true, _) => Refusal::FilmTooLarge(size),
+                (_, true) => Refusal::TextTooLarge(size),
+                _ => Refusal::TooLarge(size),
             });
         }
         let mut head = Vec::with_capacity(HEAD);
@@ -576,7 +621,10 @@ pub fn open_checked(
         if is_film && !film::begins_as_film(&head) {
             return Err(Refusal::NotFilm);
         }
-        if !is_film && !begins_as_picture(&head) {
+        if is_text && !reading::may_be_text(&head) {
+            return Err(Refusal::NotText);
+        }
+        if !is_film && !is_text && !begins_as_picture(&head) {
             return Err(Refusal::NotPicture);
         }
         return Ok(Opened {
@@ -605,10 +653,10 @@ pub fn same_as(have: Option<Stamp>, size: u64, modified: u64) -> bool {
     modified != 0 && have == Some((size, modified))
 }
 
-/// Read a picture on this Mac whole, by the same checks (`lightly` as
-/// for [`open_checked`]). (A film never is: see [`film::Source`].) With `have`, the size and time of a copy
-/// already held, nothing is read of a file that is still that one, and
-/// none is given back.
+/// Read a picture on this Mac whole, or a Markdown file, by the same checks
+/// (`lightly` as for [`open_checked`]). (A film never is: see
+/// [`film::Source`].) With `have`, the size and time of a copy already held,
+/// nothing is read of a file that is still that one, and none is given back.
 pub fn read_checked(
     named: &str,
     candidates: &[PathBuf],
@@ -616,7 +664,7 @@ pub fn read_checked(
     have: Option<Stamp>,
     lightly: bool,
 ) -> Result<Option<Whole>, Refusal> {
-    if !named_as_picture(named) {
+    if !named_as_picture(named) && !reading::named_as_text(named) {
         return Err(Refusal::Name);
     }
     let Opened {
@@ -820,6 +868,28 @@ pub fn in_line(line: &[char]) -> Vec<Found> {
     found
 }
 
+/// The line of a Markdown file that is written after its path (`:120`, or
+/// `:120:7` with the place in it), and where that ends.
+fn place_after(line: &[char], found: &Found) -> (Option<u32>, usize) {
+    let number = |from: usize| {
+        let digits = line.get(from + 1..)?.iter();
+        let digits: String = digits.take_while(|c| c.is_ascii_digit()).collect();
+        let is = line[from] == ':' && !digits.is_empty();
+        let end = from + 1 + digits.len();
+        is.then(|| Some((digits.parse::<u32>().ok()?, end)))?
+    };
+    if !reading::named_as_text(&found.path) || found.end >= line.len() {
+        return (None, found.end);
+    }
+    match number(found.end) {
+        None => (None, found.end),
+        Some((at, end)) => {
+            let column = (end < line.len()).then(|| number(end)).flatten();
+            (Some(at), column.map_or(end, |(_, end)| end))
+        }
+    }
+}
+
 /// Rows read once each, however often they are asked for.
 fn once(mut read: impl FnMut(usize) -> Option<Row>) -> impl FnMut(usize) -> Option<Row> {
     let mut rows: std::collections::HashMap<usize, Option<Row>> = Default::default();
@@ -881,16 +951,20 @@ pub fn written(row: usize, col: usize, mut read: impl FnMut(usize) -> Option<Row
         let (chars, cells) = line.chars();
         let pointed = line.cell_at(row, col)?;
         let of_mark = marked(&chars).is_some();
-        let found = in_line(&chars).into_iter().find(|found| {
-            let (from, to) = (cells[found.start], cells[found.end - 1]);
+        let placed = in_line(&chars).into_iter().map(|found| {
+            let (place, end) = place_after(&chars, &found);
+            (found, place, end)
+        });
+        let (found, place, end) = { placed }.find(|(found, _, end)| {
+            let (from, to) = (cells[found.start], cells[end - 1]);
             (from..=to).contains(&pointed)
         })?;
         let text = PathText {
-            shown: chars[found.start..found.end].iter().collect(),
+            shown: chars[found.start..end].iter().collect(),
             path: found.path,
-            line: None,
+            line: place,
             column: None,
-            spans: line.spans(cells[found.start]..=cells[found.end - 1]),
+            spans: line.spans(cells[found.start]..=cells[end - 1]),
         };
         Some(match of_mark {
             true => Written::Marked(text),
@@ -1736,7 +1810,7 @@ mod tests {
         assert_eq!(paths("see out/a.mov:3, and b.M4V"), ["out/a.mov", "b.M4V"]);
         assert_eq!(paths("[file] out/a b.mp4"), ["b.mp4"]);
         for none in [
-            "\u{203a} [file] /tmp/notes of mine.md (3KB)",
+            "\u{203a} [file] /tmp/notes of mine.txt (3KB)",
             "[file] /tmp/clip.webm (3MB)",
             "https://example.com/tour.mp4",
         ] {
@@ -1757,7 +1831,7 @@ mod tests {
         // it still is.
         let rows = screen(&[
             "\u{203a} [file] /private/tmp/work/out/the-notes- (3KB)",
-            "         of-the-day.md",
+            "         of-the-day.txt",
         ]);
         for (row, col) in [(0, 12), (1, 12)] {
             let read = |row: usize| rows.get(row).cloned();
@@ -1767,7 +1841,7 @@ mod tests {
         let rows = screen(&[
             "\u{203a} [image] /tmp/a.png (2KB)",
             "\u{203a} [file] /tmp/b.mp4 (2MB)",
-            "\u{203a} [file] /tmp/notes.md (2KB)",
+            "\u{203a} [file] /tmp/notes.txt (2KB)",
             film[0],
             film[1],
             "\u{203a} [image] /tmp/c.png (2KB)",
@@ -1776,6 +1850,130 @@ mod tests {
         let near: Vec<String> = near.iter().map(|path| gaps::plain(path)).collect();
         let film = "/private/tmp/work/out/film-valentine.mp4";
         assert_eq!(near, ["/tmp/a.png", "/tmp/b.mp4", film, "/tmp/c.png"]);
+    }
+
+    #[test]
+    fn a_markdown_file_is_found_as_a_picture_is_and_stepped_to_among_them() {
+        assert_eq!(
+            paths("\u{203a} [file] /tmp/the plan, one.md (4.8KB)"),
+            ["/tmp/the plan, one.md"]
+        );
+        assert_eq!(
+            paths("see docs/a.md, ~/b.MARKDOWN and (README.md)."),
+            ["docs/a.md", "~/b.MARKDOWN", "README.md"]
+        );
+        for none in ["https://example.org/README.md", "a.mdx", "notes.md~", ".md"] {
+            assert!(paths(none).is_empty(), "{none}");
+        }
+        // As the owner of this saw one, broken over rows and not.
+        let line = "\u{203a} [file] /private/tmp/work/scratchpad/android-rewrite-prompt.md (4.8KB)";
+        let rows = screen(&[
+            line,
+            "\u{203a} [image] /tmp/a.png (2KB)",
+            "\u{203a} [file] /private/tmp/work/out/the-notes- (3KB)",
+            "         of-the-day.md",
+            "and docs/plan.md:12",
+            "\u{203a} [file] /tmp/b.mp4 (2MB)",
+        ]);
+        let whole = "/private/tmp/work/scratchpad/android-rewrite-prompt.md";
+        let notes = "/private/tmp/work/out/the-notes-of-the-day.md";
+        for (row, col, path) in [(0, 20, whole), (2, 12, notes), (3, 12, notes)] {
+            assert_eq!(at(&rows, row, col).expect("a path").path, path);
+        }
+        assert_eq!(
+            about(1, &rows),
+            [whole, "/tmp/a.png", notes, "docs/plan.md", "/tmp/b.mp4"]
+        );
+        // A name that goes on with an `x` is another kind of file.
+        let rows = screen(&[
+            "\u{203a} [file] /private/tmp/work/out/the-page.md (3KB)",
+            "         x",
+        ]);
+        assert!(at(&rows, 0, 20).is_none());
+    }
+
+    #[test]
+    fn the_line_that_is_written_after_a_markdown_file_is_known_and_is_part_of_the_link() {
+        let of = |line: &str, needle: &str| {
+            let rows = screen(&[line]);
+            let col = line.find(needle).unwrap();
+            let found = find(0, col, |row| rows.get(row).cloned())?;
+            assert_eq!(
+                found.spans[0].end - found.spans[0].start,
+                found.shown.len() as u16
+            );
+            Some((found.path, found.line, found.shown))
+        };
+        let is = |path: &str, line, shown: &str| Some((path.to_owned(), line, shown.to_owned()));
+        for needle in ["docs", "12", ":12"] {
+            assert_eq!(
+                of("in docs/a.md:12:7: here", needle),
+                is("docs/a.md", Some(12), "docs/a.md:12:7")
+            );
+        }
+        assert_eq!(
+            of("docs/a.md:3", "a.md"),
+            is("docs/a.md", Some(3), "docs/a.md:3")
+        );
+        assert_eq!(
+            of("docs/a.md: so", "a.md"),
+            is("docs/a.md", None, "docs/a.md")
+        );
+        assert_eq!(
+            of("docs/a.md:99999999999", "a.md"),
+            is("docs/a.md", None, "docs/a.md")
+        );
+        // (Of a picture there is no line.)
+        assert_eq!(
+            of("shots/a.png:12", "a.png"),
+            is("shots/a.png", None, "shots/a.png")
+        );
+        assert_eq!(of("shots/a.png:12", "12"), None);
+        // As the target of a link and back.
+        for line in [None, Some(12)] {
+            let target = to_target_at("/w/a.md", line);
+            assert_eq!(placed(from_target(&target).unwrap()), ("/w/a.md", line));
+            assert!(!links::valid_target(&target));
+        }
+    }
+
+    #[test]
+    fn a_markdown_file_is_read_by_the_checks_a_picture_is() {
+        let dir = std::env::temp_dir().join(format!("hexcode-texts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("folder.md")).unwrap();
+        let most = reading::MAX_BYTES as usize;
+        std::fs::write(dir.join("a.md"), "# One\n").unwrap();
+        std::fs::write(dir.join("none.md"), b"\x89PNG\r\n\x1a\n\0\0").unwrap();
+        std::fs::write(dir.join("most.md"), vec![b'a'; most]).unwrap();
+        std::fs::write(dir.join("large.md"), vec![b'a'; most + 1]).unwrap();
+        std::fs::write(dir.join("empty.md"), "").unwrap();
+        std::fs::write(dir.join("a.txt"), "text").unwrap();
+        let read = |name: &str, have| {
+            let at = [dir.join(name)];
+            read_checked(name, &at, MAX_BYTES, have, false)
+        };
+        let whole = read("a.md", None).unwrap().unwrap();
+        assert_eq!(whole.bytes, b"# One\n");
+        assert_eq!(read("a.md", Some((6, whole.modified))), Ok(None));
+        assert_eq!(read("most.md", None).unwrap().unwrap().bytes.len(), most);
+        assert!(read("empty.md", None).unwrap().unwrap().bytes.is_empty());
+        for (name, why) in [
+            ("none.md", Refusal::NotText),
+            ("large.md", Refusal::TextTooLarge(most as u64 + 1)),
+            ("folder.md", Refusal::NotFile),
+            ("gone.md", Refusal::Missing),
+            ("a.txt", Refusal::Name),
+        ] {
+            assert_eq!(read(name, None), Err(why.clone()), "{name}");
+            // (And it crosses from another Mac as what it is.)
+            assert_eq!(Refusal::from_code(&why.code()), why);
+        }
+        assert_eq!(
+            Refusal::TextTooLarge(most as u64 + 1).words(None),
+            "too large to show here: a little over 2.0 MB (2.0 MB at most)"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

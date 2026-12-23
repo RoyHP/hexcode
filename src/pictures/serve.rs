@@ -12,7 +12,8 @@
 //!
 //! A film is sent as a picture is, and played there as it comes; and for a
 //! preview it is a still picture of its beginning that is sent (see
-//! [`super::film`]).
+//! [`super::film`]). A Markdown file is sent as it is, and its beginning for a
+//! preview (see [`crate::reading`]).
 
 use std::{
     io::Read,
@@ -25,6 +26,7 @@ use std::{
 use crate::{
     links,
     protocol::{Fetch, Frame, Part, Piece},
+    reading,
 };
 
 use super::{
@@ -250,7 +252,12 @@ fn serve_within(
         same = film::Same::of(&opened.file, whole).ok();
         rest = Box::new(head.chain(opened.file).take(whole));
     }
-    if lightly && !is_film {
+    let is_text = reading::named_as_text(&named);
+    if lightly && is_text {
+        size = whole.min(reading::PREVIEW_BYTES);
+        rest = Box::new(rest.take(size));
+    }
+    if lightly && !is_film && !is_text {
         // For a preview the file is read here and a small picture made
         // of it, which is what crosses: a few tens of kilobytes for a
         // picture of any size. (A file no larger than what would be
@@ -1236,6 +1243,48 @@ mod tests {
             });
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_markdown_file_is_sent_whole_and_for_a_preview_its_beginning() {
+        let dir = scratch("text");
+        let text = "# One\n\nsome words\n".repeat(5_000);
+        std::fs::write(dir.join("the plan.md"), &text).unwrap();
+        std::fs::write(dir.join("short.md"), "short").unwrap();
+        std::fs::write(dir.join("none.md"), [0u8; 40]).unwrap();
+        let large = std::fs::File::create(dir.join("large.md")).unwrap();
+        large.set_len(reading::MAX_BYTES + 1).unwrap();
+        let fetch = ask("the plan.md", &[&dir]);
+        let (bytes, path) = whole(&answer(&fetch, None));
+        assert!(bytes == text.as_bytes() && Path::new(&path) == dir.join("the plan.md"));
+        let small = |name: &str| Fetch {
+            preview: 900,
+            ..ask(name, &[&dir])
+        };
+        let parts = answer(&small("the plan.md"), None);
+        let Some(Part::Begins { size, whole, .. }) = parts.first() else {
+            panic!("{parts:?}");
+        };
+        let most = reading::PREVIEW_BYTES;
+        assert_eq!((*size, *whole), (most, text.len() as u64));
+        let [_, Part::Bytes(bytes), Part::Ends] = parts.as_slice() else {
+            panic!("{parts:?}");
+        };
+        assert_eq!(bytes, &text.as_bytes()[..most as usize]);
+        assert_eq!(
+            super::tests::whole(&answer(&small("short.md"), None)).0,
+            b"short"
+        );
+        for (name, why) in [
+            ("none.md", Refusal::NotText),
+            ("large.md", Refusal::TextTooLarge(reading::MAX_BYTES + 1)),
+            ("gone.md", Refusal::Missing),
+        ] {
+            for fetch in [ask(name, &[&dir]), small(name)] {
+                assert_eq!(answer(&fetch, None), [Part::Refused(why.code())], "{name}");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     const FILM: &[u8] = include_bytes!("film/samples/sample.mp4");

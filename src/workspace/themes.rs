@@ -39,6 +39,7 @@ impl Workspace {
         if same {
             return false;
         }
+        self.viewer.dress(&self.theme);
         self.pops.redraw_all();
         true
     }

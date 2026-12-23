@@ -1292,7 +1292,10 @@ impl View {
         let film = (self.shown.as_ref()).is_some_and(|(wanted, content)| {
             !matches!(content, Content::Page(..)) && self.is_film(wanted.of.path())
         });
-        let opens = list && (picture || film || !self.remote()) && self.chosen.is_some();
+        let reads = (self.chosen.as_ref())
+            .is_some_and(|of| crate::reading::named_as_text(&of.path().text()));
+        let anywhere = picture || film || reads;
+        let opens = list && (anywhere || !self.remote()) && self.chosen.is_some();
         let other = if files {
             "tab changes"
         } else {
@@ -1316,6 +1319,7 @@ impl View {
                 match (picture, film) {
                     (_, true) => "⏎ play",
                     (true, false) => "⏎ full size",
+                    (false, _) if reads => "⏎ laid out",
                     (false, _) => "⏎ open",
                 },
             ),

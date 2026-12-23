@@ -3294,6 +3294,7 @@ impl Workspace {
     fn pop_scroll(&mut self, id: SessionId, pixels: f32) {
         let guard_on = self.options.config.billing_guard;
         if self.viewer_over(Win::Pop(id)) {
+            self.viewer_scroll(Win::Pop(id), pixels);
             return;
         }
         let Some((pop, slot)) = self.pop_parts(id) else {
@@ -3627,10 +3628,9 @@ impl Workspace {
         match win {
             Win::Main => self.over_link() || self.over_present(),
             Win::Pop(id) => {
+                let on_link = |slot: &Slot| slot.session.pointer_link().is_some();
                 self.pops.has(id)
-                    && self
-                        .slot(id)
-                        .is_some_and(|slot| slot.session.pointer_link().is_some())
+                    && (self.viewer.points_at_link(win) || self.slot(id).is_some_and(on_link))
             }
         }
     }

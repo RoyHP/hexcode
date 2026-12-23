@@ -55,6 +55,7 @@ struct Px {
     fg: Rgb,
     bg: Option<Rgb>,
     flags: u8,
+    under: bool,
 }
 
 pub struct Canvas {
@@ -121,6 +122,7 @@ impl Canvas {
             fg: FG,
             bg: None,
             flags: 0,
+            under: false,
         };
         Self {
             cols,
@@ -244,6 +246,24 @@ impl Canvas {
         }
     }
 
+    /// Have what is there written in this colour.
+    pub fn ink(&mut self, across: Range<u16>, y: u16, fg: Rgb) {
+        for x in across.start..across.end.min(self.cols) {
+            if let Some(px) = self.at(x, y) {
+                px.fg = fg;
+            }
+        }
+    }
+
+    /// Draw a line under what is there, and under the room between.
+    pub fn underline(&mut self, across: Range<u16>, y: u16) {
+        for x in across.start..across.end.min(self.cols) {
+            if let Some(px) = self.at(x, y) {
+                px.under = true;
+            }
+        }
+    }
+
     /// Text on a ground of its own.
     pub fn chip(&mut self, x: u16, y: u16, end: u16, text: &str, (fg, bg): (Rgb, Rgb)) -> u16 {
         let to = self.put(x, y, end, text, fg, cell_flags::BOLD);
@@ -278,14 +298,17 @@ impl Canvas {
             .map(|y| {
                 let row = px.by_ref().take(cols).zip(0u16..);
                 let cells = row
-                    .filter(|(px, _)| px.text != CellText::None || px.bg.is_some())
+                    .filter(|(px, _)| px.text != CellText::None || px.bg.is_some() || px.under)
                     .map(|(px, x)| Cell {
                         x,
                         text: px.text,
                         fg: px.fg,
                         bg: px.bg,
                         flags: px.flags,
-                        underline: UnderlineStyle::None,
+                        underline: match px.under {
+                            true => UnderlineStyle::Single,
+                            false => UnderlineStyle::None,
+                        },
                         underline_color: px.fg,
                     })
                     .collect();

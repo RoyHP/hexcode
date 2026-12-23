@@ -2033,7 +2033,7 @@ impl Session {
             file.then(|| found.to_str().map(str::to_owned))??
         };
         Some(Link {
-            target: crate::pictures::to_target(&path),
+            target: crate::pictures::to_target_at(&path, text.line),
             spans: text.spans,
             shown: text.shown,
         })
@@ -3991,6 +3991,48 @@ mod tests {
         session.shows(&CUT_OFF.replace("under", "over"));
         session.point(13, 1);
         assert_eq!(session.rests(), None);
+    }
+
+    #[test]
+    fn a_markdown_files_path_is_a_link_to_it_in_the_app_with_the_line_after_it() {
+        let files = [
+            "notes.md",
+            "shots/the plan.md",
+            "shots/tag-under-the-window.md",
+        ];
+        let (works, mut session) = Works::on("texts", &files);
+        std::fs::create_dir(works.0.join("folder.md")).unwrap();
+        session.shows("notes.md:12 gone.md folder.md\n[file] shots/the plan.md (3KB)\n");
+        session.point(3, 0);
+        let link = session.pointer_link().expect("a link").clone();
+        let path = crate::pictures::from_target(&link.target).expect("the app's own");
+        let (path, line) = crate::pictures::placed(path);
+        assert_eq!(
+            (path, line),
+            (works.0.join("notes.md").to_str().unwrap(), Some(12))
+        );
+        assert_eq!((link.shown.as_str(), link.masked()), ("notes.md:12", false));
+        // It is one of those there are to step through, by its path alone.
+        let near = session.pictures_near_pointer(path);
+        assert_eq!(near[0], path);
+        assert!(near.len() == 2 && near[1].ends_with("shots/the plan.md"));
+        // The number after it is part of it; one that is not there is none; and
+        // a folder is shown in the Finder.
+        session.point(9, 0);
+        assert_eq!(session.pointed().as_ref(), Some(&link.target));
+        session.point(14, 0);
+        assert_eq!(session.pointed(), None);
+        session.point(23, 0);
+        assert!(session.pointer_link().unwrap().file().is_some());
+        // The line Claude Code writes, with a space in it; and broken over rows.
+        session.point(17, 1);
+        assert_eq!(session.pointed(), works.picture("shots/the plan.md"));
+        session.shows("\u{203a} [file] shots/tag-under- (3KB)\n         the-window.md\n");
+        session.point(12, 1);
+        assert_eq!(
+            session.rests(),
+            works.picture("shots/tag-under-the-window.md")
+        );
     }
 
     #[test]

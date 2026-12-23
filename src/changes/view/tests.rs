@@ -520,7 +520,7 @@ fn return_and_a_double_click_open_a_file_on_this_mac_alone() {
     answer(&mut view, &status());
     assert_eq!(
         key(&mut view, Key::Enter),
-        Action::Look(Name::new("public/img/gift-card.png"))
+        Action::Look(Name::new("public/img/gift-card.png"), None)
     );
     assert!(view.picture_place().is_some());
     assert!(all(&mut view).contains("640 × 400 · 17.6 KB"));
@@ -530,6 +530,34 @@ fn return_and_a_double_click_open_a_file_on_this_mac_alone() {
     answer(&mut view, &status());
     assert_eq!(key(&mut view, Key::Enter), Action::None);
     assert!(all(&mut view).contains("only files on this Mac are opened"));
+}
+
+#[test]
+fn a_markdown_file_is_shown_as_it_is_written_and_return_has_it_laid_out_on_any_mac() {
+    for machine in [None, Some("mini".to_owned())] {
+        let mut view = storefront(168, 52);
+        view.tabs[0].machine = machine;
+        key(&mut view, Key::Tab);
+        answer(&mut view, &status());
+        click(&mut view, "README.md");
+        // (As text, and not as a picture is asked for.)
+        assert!(
+            matches!(&view.asks[..], [What::File { .. }]),
+            "{:?}",
+            view.asks
+        );
+        answer(&mut view, &status());
+        let said = all(&mut view);
+        assert!(
+            said.contains("line 14") && said.contains("⏎ laid out"),
+            "{said}"
+        );
+        // At the first line that has changed.
+        assert_eq!(
+            key(&mut view, Key::Enter),
+            Action::Look(Name::new("README.md"), Some(3))
+        );
+    }
 }
 
 #[test]
@@ -817,7 +845,7 @@ fn a_film_is_said_to_be_so_long_and_is_played_whatever_is_known_of_it() {
         assert_eq!(view.picture_of(), None);
         assert_eq!(
             key(&mut view, Key::Enter),
-            Action::Look(Name::new("public/tour.mp4"))
+            Action::Look(Name::new("public/tour.mp4"), None)
         );
     }
 }

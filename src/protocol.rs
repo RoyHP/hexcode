@@ -236,6 +236,8 @@ pub struct Can {
     pub joins: bool,
     /// And films (see `pictures::film`), and a picture that stands for one.
     pub films: bool,
+    /// And Markdown files (see `reading`), and the beginning of one.
+    pub texts: bool,
 }
 
 /// Word of how fast a session's output is to be sent (see
@@ -282,7 +284,8 @@ pub struct Fetch {
     /// arrived of one.
     pub window: Option<u64>,
     /// Not the file but a small picture made of it, no more than so many
-    /// pixels on its longer side: for a preview. Nothing, for the file.
+    /// pixels on its longer side: for a preview. (Of a Markdown file, its
+    /// beginning, whatever the number.) Nothing, for the file.
     pub preview: u32,
     /// The path as it was written in the session's terminal: a full one,
     /// one from the home folder (`~/…`), or one to be looked for in
@@ -433,6 +436,7 @@ impl Frame {
                     "pictures": can.pictures,
                     "joins": can.joins,
                     "films": can.films,
+                    "texts": can.texts,
                 })),
             ),
             Frame::Fetch(fetch) if fetch.cancel => {
@@ -577,6 +581,7 @@ impl Frame {
                     pictures: v.get("pictures").and_then(Value::as_bool).unwrap_or(false),
                     joins: v.get("joins").and_then(Value::as_bool).unwrap_or(false),
                     films: v.get("films").and_then(Value::as_bool).unwrap_or(false),
+                    texts: v.get("texts").and_then(Value::as_bool).unwrap_or(false),
                 })
             }
             b'F' => {
@@ -2631,6 +2636,7 @@ mod tests {
                 pictures: true,
                 joins: true,
                 films: true,
+                texts: true,
             }),
             Frame::Fetch(Fetch {
                 id: u64::MAX,
@@ -2720,6 +2726,7 @@ mod tests {
                 pictures: true,
                 joins: false,
                 films: false,
+                texts: false,
             }))
         );
         assert_eq!(
@@ -2728,6 +2735,7 @@ mod tests {
                 pictures: false,
                 joins: false,
                 films: false,
+                texts: false,
             }))
         );
         assert_eq!(
@@ -2810,6 +2818,7 @@ mod tests {
             pictures: true,
             joins: true,
             films: true,
+            texts: true,
         }));
         round_trip(Frame::Fetch(Fetch {
             id: 9,

@@ -270,6 +270,7 @@ pub(super) fn standing_for(
             at,
             film: None,
             moves: None,
+            text: None,
         },
     };
     Ok(Picture {
@@ -696,7 +697,7 @@ mod tests {
         workspace::{
             Launch, Workspace,
             dictating::tests::{Alone, workspace},
-            viewer::{After, Named, Over, caption_lines, chip_words},
+            viewer::{After, Named, Over, Page, caption_lines, chip_words},
         },
     };
     use std::time::Duration;
@@ -1159,6 +1160,7 @@ mod tests {
             after: After::default(),
             texture: None,
             reel: Reel::default(),
+            page: Page::default(),
             asked: true,
             caption: None,
             caption_cells: 0,

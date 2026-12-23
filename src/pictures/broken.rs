@@ -1,6 +1,6 @@
 //! The line Claude Code writes of a picture, `› [image] PATH (SIZE)`, where
 //! it broke it over rows of its own; or of any other file, `› [file] PATH
-//! (SIZE)`, which is read here if it is a film.
+//! (SIZE)`, which is read here if it is a film or a Markdown file.
 //!
 //! It sets such a line out with the mark, the path and the size side by
 //! side, each in a column that goes on below itself when it is too narrow,
@@ -365,10 +365,11 @@ impl Size {
 /// Whether what there is of a path is a picture's name that ends here: with
 /// what follows on the next line, if anything does.
 fn is_done(path: &str, after: Option<&str>) -> bool {
-    // (`.tif`, which may be `.tiff`.)
+    // (`.tif`, which may be `.tiff`; and `.md`, which may be `.mdx`.)
     let more = after.is_some_and(|after| {
+        let (path, after) = (path.to_ascii_lowercase(), after.to_ascii_lowercase());
         let after = after.split(' ').next().unwrap_or_default();
-        path.to_ascii_lowercase().ends_with(".tif") && after.eq_ignore_ascii_case("f")
+        (path.ends_with(".tif") && after == "f") || (path.ends_with(".md") && after == "x")
     });
     named_to_be_seen(path) && !more
 }

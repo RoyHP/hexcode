@@ -22,8 +22,12 @@
 //! A film is found, opened, stepped to and closed as a picture is, and
 //! played while it is open (see [`films`]): it is then the film that asks for
 //! frames, one for each of its own.
+//!
+//! A Markdown file is too, and is laid out to be read while it is open (see
+//! [`reading`]).
 
 mod films;
+mod reading;
 
 use std::{
     path::PathBuf,
@@ -58,6 +62,7 @@ use super::{
 };
 
 use films::Reel;
+use reading::{Go, Page};
 
 /// How long the pointer rests on a picture's path before the preview of
 /// it is asked for.
@@ -120,6 +125,11 @@ impl Named {
     fn plays(&self) -> bool {
         !self.small && film::named_as_film(&pictures::gaps::plain(&self.path))
     }
+
+    /// Whether it is a Markdown file, to be read.
+    fn reads(&self) -> bool {
+        crate::reading::named_as_text(&pictures::gaps::plain(&self.path))
+    }
 }
 
 /// A picture read and decoded.
@@ -145,6 +155,9 @@ pub(super) struct Picture {
     /// The file again, for a GIF with more than one picture in it: it is
     /// played like a film.
     moves: Option<Arc<Source>>,
+    /// It is no picture but a Markdown file, or the beginning of one: this
+    /// is what it says.
+    text: Option<Arc<crate::reading::Doc>>,
 }
 
 impl Picture {
@@ -163,6 +176,7 @@ impl Picture {
         self.levels.iter().map(|level| level.len()).sum::<usize>()
             + self.file.as_ref().map_or(0, |f| f.len())
             + self.moves.as_ref().map_or(0, |film| film.weight())
+            + self.text.as_ref().map_or(0, |doc| doc.weight())
     }
 }
 
@@ -236,6 +250,14 @@ impl After {
     fn heard(&mut self, new: bool, now: Instant) {
         self.same = if new { 0 } else { self.same + 1 };
         self.at = (self.same < ASKED_MOST).then(|| now + TRUSTED_FOR * (1 << self.same));
+    }
+
+    /// Somebody reads on in it: if it was left alone, it is asked after once
+    /// more, in a moment.
+    fn read_on(&mut self, now: Instant) {
+        if self.at.is_none() && self.same >= ASKED_MOST {
+            (self.at, self.same) = (Some(now + TRUSTED_FOR), ASKED_MOST - 1);
+        }
     }
 
     /// When to ask next (now, if that is not after `now`). `up` is
@@ -513,6 +535,8 @@ struct Open {
     texture: Option<Texture>,
     /// What is played, if it is a film.
     reel: Reel,
+    /// The page there is of it, if it is a Markdown file.
+    page: Page,
     /// Somebody asked for just this one, and has not had it played yet: not
     /// one that was only stepped to.
     asked: bool,
@@ -549,6 +573,8 @@ struct Preview {
     state: Option<State>,
     after: After,
     texture: Option<Texture>,
+    /// The beginning of it, if it is a Markdown file.
+    page: Page,
     /// What is said while there is no picture to show: that it is on
     /// its way, or why it is not coming.
     chip: Option<Label>,
@@ -562,6 +588,8 @@ struct Pending {
     machine: Option<String>,
     list: Vec<Named>,
     index: usize,
+    /// The line of a Markdown file that was written after its path.
+    line: Option<u32>,
     due: Instant,
 }
 
@@ -635,6 +663,8 @@ pub(super) struct Viewer {
     dragging: Option<Win>,
     /// What plays the sound of films; nothing, where none is to be heard.
     speakers: Option<film::sound::Speakers>,
+    /// What the pages of Markdown files are drawn in: the terminals' own.
+    colours: crate::reading::colours::Colours,
 }
 
 /// Word of how reading a picture went, owed by the thread that reads it:
@@ -771,6 +801,7 @@ fn pictured(
         at,
         film: None,
         moves: moves.map(Arc::new),
+        text: None,
     })
 }
 
@@ -808,9 +839,64 @@ fn copy_forms(picture: &Picture, file: Option<Vec<u8>>) -> Vec<(&'static str, Ve
     forms
 }
 
+/// How far something has come that is on its way.
+fn loading_words(state: &State) -> String {
+    match state {
+        State::Loading { got, of } if *of > 0 => format!(
+            "loading\u{2026} {} of {}",
+            pictures::bytes_words(*got),
+            pictures::bytes_words(*of)
+        ),
+        _ => "loading\u{2026}".to_owned(),
+    }
+}
+
+/// A key as it is said, and whether there is any use for it now: in four
+/// forms, each of fewer words than the one before.
+type KeyWords = (bool, [&'static str; 4]);
+
+const CLOSE_WORDS: KeyWords = (true, ["Esc: close", "Esc: close", "esc close", "esc"]);
+
+fn others_words(open: &Open) -> KeyWords {
+    let words = [
+        "Left/Right: the others",
+        "Left/Right: others",
+        "\u{2190}\u{2192} others",
+        "\u{2190}\u{2192}",
+    ];
+    (open.list.len() > 1, words)
+}
+
+fn back_words(open: &Open) -> KeyWords {
+    let words = [
+        "Backspace: back",
+        "Backspace: back",
+        "\u{232b} back",
+        "\u{232b}",
+    ];
+    (open.page.has_trail(), words)
+}
+
+/// The keys there is a use for, in the form there is room for. `all`: the
+/// third is among those, which is for where there are many.
+fn keys_words(keys: &[KeyWords], cols: usize, all: bool) -> String {
+    let forms: Vec<String> = (0..4)
+        .filter(|form| *form != 2 || all)
+        .map(|form| {
+            let there = keys.iter().filter(|(on, _)| *on);
+            let words: Vec<&str> = there.map(|(_, forms)| forms[form]).collect();
+            words.join("  \u{b7}  ")
+        })
+        .collect();
+    fitting_form(&forms, cols).unwrap_or("").to_owned()
+}
+
 /// The lines under an open picture: its name, what there is to say of
 /// it, and the keys. `cols` is how many cells there are for them.
 fn caption_lines(open: &Open, cols: usize, now: Instant) -> Vec<(String, NoteStyle)> {
+    if let Some(lines) = reading::caption_lines(open, cols) {
+        return lines;
+    }
     let mut about: Vec<String> = Vec::new();
     let mut style = NoteStyle::plain(TITLE_COLOR);
     match &open.state {
@@ -820,12 +906,7 @@ fn caption_lines(open: &Open, cols: usize, now: Instant) -> Vec<(String, NoteSty
             about.push(pictures::bytes_words(picture.bytes));
         }
         State::Film(film) => about.extend(films::about_words(open, film, now)),
-        State::Loading { got, of } if *of > 0 => about.push(format!(
-            "loading\u{2026} {} of {}",
-            pictures::bytes_words(*got),
-            pictures::bytes_words(*of)
-        )),
-        State::Loading { .. } => about.push("loading\u{2026}".to_owned()),
+        state @ State::Loading { .. } => about.push(loading_words(state)),
         State::Failed(why) => {
             about.push(why.words(open.machine.as_deref()));
             style = NoteStyle::plain(PROBLEM_COLOR);
@@ -838,20 +919,12 @@ fn caption_lines(open: &Open, cols: usize, now: Instant) -> Vec<(String, NoteSty
         about.push(format!("on {machine}"));
     }
     let ready = matches!(open.state, State::Ready(_));
-    let several = open.list.len() > 1;
     let film = films::keys(open);
     // The keys, in fewer words where the window is narrow.
     let on = film.sound == Some(true);
-    let shown: [(bool, [&str; 4]); 8] = [
-        (
-            several,
-            [
-                "Left/Right: the others",
-                "Left/Right: others",
-                "\u{2190}\u{2192} others",
-                "\u{2190}\u{2192}",
-            ],
-        ),
+    let shown: [KeyWords; 9] = [
+        back_words(open),
+        others_words(open),
         (
             film.plays,
             match film.paused {
@@ -897,18 +970,9 @@ fn caption_lines(open: &Open, cols: usize, now: Instant) -> Vec<(String, NoteSty
             ready || film.opens,
             ["Cmd+C: copy", "Cmd+C: copy", "\u{2318}C copy", "\u{2318}C"],
         ),
-        (true, ["Esc: close", "Esc: close", "esc close", "esc"]),
+        CLOSE_WORDS,
     ];
-    let keys: Vec<String> = (0..4)
-        // (The third is for the many there are of what plays.)
-        .filter(|form| *form != 2 || film.plays)
-        .map(|form| {
-            let there = shown.iter().filter(|(on, _)| *on);
-            let words: Vec<&str> = there.map(|(_, forms)| forms[form]).collect();
-            words.join("  \u{b7}  ")
-        })
-        .collect();
-    let keys = fitting_form(&keys, cols).unwrap_or("").to_owned();
+    let keys = keys_words(&shown, cols, film.plays);
     vec![
         (open.name(), NoteStyle::bold(LABEL_COLOR)),
         (about.join("  \u{b7}  "), style),
@@ -921,12 +985,7 @@ fn chip_words(state: &State, machine: Option<&str>) -> Option<String> {
     match state {
         State::Ready(picture) => picture.film.map(films::sign),
         State::Film(_) => None,
-        State::Loading { got, of } if *of > 0 => Some(format!(
-            "loading\u{2026} {} of {}",
-            pictures::bytes_words(*got),
-            pictures::bytes_words(*of)
-        )),
-        State::Loading { .. } => Some("loading\u{2026}".to_owned()),
+        State::Loading { .. } => Some(loading_words(state)),
         State::Failed(why) => Some(why.words(machine)),
     }
 }
@@ -1016,6 +1075,7 @@ impl Viewer {
             unseen: Vec::new(),
             dragging: None,
             speakers: None,
+            colours: crate::reading::colours::Colours::of(crate::theme::named(None)),
         }
     }
 
@@ -1037,6 +1097,7 @@ impl Viewer {
             state: State::Loading { got: 0, of: 0 },
             texture: None,
             reel: Reel::default(),
+            page: Page::default(),
             asked: true,
             caption: None,
             caption_cells: 0,
@@ -1174,11 +1235,13 @@ impl Viewer {
                 }
                 let read =
                     file.and_then(|file| pictures::read_checked(&path, &[file], most, have, small));
+                let text = crate::reading::named_as_text(&path);
                 owed.done(read.map_err(|why| (why, None)).and_then(|whole| {
                     let Some(whole) = whole else { return Ok(None) };
                     let at = whole.path.to_string_lossy().into_owned();
                     let stamp = (whole.bytes.len() as u64, whole.modified);
-                    let picture = pictured(whole.bytes, at, stamp, small, false, &stop);
+                    let made = if text { reading::taken } else { pictured };
+                    let picture = made(whole.bytes, at, stamp, small, false, &stop);
                     picture.map(Some).map_err(|why| (why, Some(stamp)))
                 }));
             };
@@ -1192,6 +1255,11 @@ impl Viewer {
             return;
         };
         let (path, bases) = (named.path.clone(), named.bases.clone());
+        let made = if named.reads() {
+            reading::taken
+        } else {
+            pictured
+        };
         let stopped = stop.clone();
         let reply = fetch::Reply::new(move |heard| match heard {
             fetch::News::Coming { got, of } => tell(News::Coming(named.clone(), got, of)),
@@ -1216,7 +1284,7 @@ impl Viewer {
                     let stamp = (whole, modified);
                     let picture = match film {
                         Some(film) => films::standing_for(bytes, path, stamp, film, &stop),
-                        None => pictured(bytes, path, stamp, small, !small, &stop),
+                        None => made(bytes, path, stamp, small, !small, &stop),
                     };
                     owed.done(picture.map(Some).map_err(|why| (why, Some(stamp))));
                 };
@@ -1250,6 +1318,7 @@ impl Viewer {
             let (named, word) = match news {
                 News::Moved => {
                     wins.extend(self.open.as_ref().map(|open| open.win));
+                    wins.extend(self.preview.as_ref().map(|preview| preview.win));
                     continue;
                 }
                 News::Written(path) => {
@@ -1382,14 +1451,15 @@ impl Viewer {
 
     /// A picture's path was clicked in `slot`'s terminal, in `win`: the
     /// viewer opens on it in a moment, unless a second click comes.
-    /// `near` are the paths of the pictures written about it. Returns
+    /// `near` are the paths of the pictures written about it, and `line` what
+    /// stood after the path (see `pictures::placed`). Returns
     /// the window the viewer was open over until now, if another: it is
     /// open there no longer.
     fn clicked(
         &mut self,
         win: Win,
         slot: &Slot,
-        path: &str,
+        (path, line): (&str, Option<u32>),
         near: Vec<String>,
         now: Instant,
     ) -> Option<Win> {
@@ -1412,6 +1482,7 @@ impl Viewer {
             machine: slot.machine().map(|machine| machine.name.clone()),
             list,
             index,
+            line,
             due: now + FILE_OPEN_AFTER,
         });
         let elsewhere = (self.open.as_ref().map(|open| open.win)).filter(|at| *at != win);
@@ -1440,10 +1511,14 @@ impl Viewer {
             after: After::first(ask_at),
             texture: None,
             reel: Reel::default(),
+            page: Page::default(),
             asked: true,
             caption: None,
             caption_cells: 0,
         });
+        if let Some(open) = &mut self.open {
+            open.page.go = pending.line.map(Go::Line);
+        }
     }
 
     /// Open the viewer over the main window on a picture chosen in the
@@ -1456,7 +1531,7 @@ impl Viewer {
         &mut self,
         machine: Option<&Machine>,
         by: Option<&Session>,
-        path: &str,
+        (path, line): (&str, Option<u32>),
         now: Instant,
     ) -> Option<Win> {
         let elsewhere = (self.open.as_ref().map(|open| open.win)).filter(|at| *at != Win::Main);
@@ -1471,6 +1546,7 @@ impl Viewer {
                 small: false,
             }],
             index: 0,
+            line,
             due: now,
         };
         self.pending = None;
@@ -1507,16 +1583,29 @@ impl Viewer {
         if to >= open.list.len() {
             return false;
         }
-        let (named, id) = (open.list[to].clone(), open.session);
-        let (state, ask_at) = self.want(&named, (id, session), now);
         if let Some(open) = &mut self.open {
             open.index = to;
+            open.page = Page::default();
+        }
+        self.show_named(session, now);
+        if let Some(open) = &mut self.open {
+            open.asked = false;
+        }
+        true
+    }
+
+    /// Show the file that is chosen of those there are to step through, in the
+    /// place of what was shown.
+    fn show_named(&mut self, session: Option<&Session>, now: Instant) {
+        let Some(open) = &self.open else { return };
+        let (named, id) = (open.list[open.index].clone(), open.session);
+        let (state, ask_at) = self.want(&named, (id, session), now);
+        if let Some(open) = &mut self.open {
             open.state = state;
             open.after = After::first(ask_at);
-            (open.reel, open.asked) = (Reel::default(), false);
+            (open.reel, open.asked) = (Reel::default(), true);
         }
         self.dragging = None;
-        true
     }
 
     /// A window is no more: nothing waits to open over it, and nothing
@@ -1634,6 +1723,7 @@ impl Viewer {
                 f32::from(span.end.saturating_sub(span.start)) * cell.x,
                 rows * cell.y,
             );
+            let (path, _) = pictures::placed(path);
             Some((slot, named(slot, path), (at, size, cell.y)))
         });
         // (The path the viewer was opened from, with the pointer still
@@ -1666,6 +1756,7 @@ impl Viewer {
                     state: None,
                     after: After::default(),
                     texture: None,
+                    page: Page::default(),
                     chip: None,
                 });
             }
@@ -1816,7 +1907,10 @@ impl Viewer {
             let levels = texture.picture.levels.iter();
             levels.map(|level| level.len()).sum::<usize>()
         };
-        let film = self.open.as_ref().map_or(0, |open| open.reel.weight());
+        let film = self.open.as_ref().map_or(0, |open| {
+            // (Or the page, laid out.)
+            open.reel.weight() + open.page.weight()
+        });
         open.map_or(0, bytes) + preview.map_or(0, bytes) + film
     }
 
@@ -1824,9 +1918,11 @@ impl Viewer {
     pub(super) fn forget_labels(&mut self) {
         if let Some(open) = &mut self.open {
             open.caption = None;
+            open.page.forget();
         }
         if let Some(preview) = &mut self.preview {
             preview.chip = None;
+            preview.page.forget();
         }
     }
 
@@ -1851,6 +1947,8 @@ impl Viewer {
                 line: std::array::from_fn(|_| scene.create_button(gpu)),
             });
         }
+        // (First: what is written under a page says how far down one is.)
+        self.draw_pages(canvas, term, gpu, scene, encoder);
         let textured = |texture: &mut Option<Texture>, state: Option<&State>| match state {
             Some(State::Ready(picture)) if picture.is_drawn() => {
                 let drawn = texture.as_ref();
@@ -1966,6 +2064,7 @@ impl Viewer {
     fn open_place(&self, canvas: Canvas) -> Option<(Vec2, Vec2)> {
         let open = self.open.as_ref().filter(|open| open.win == canvas.win)?;
         let picture = match &open.state {
+            State::Ready(picture) if picture.text.is_some() => return self.page_place(canvas),
             State::Ready(picture) => picture,
             // (The small one shown meanwhile: see `draw`.)
             State::Loading { .. } => &open.texture.as_ref()?.picture,
@@ -2030,6 +2129,7 @@ impl Viewer {
                 let (w, h) = pictures::fit(picture.size, (room.x, room.y), canvas.scale);
                 Vec2::new(w, h)
             }
+            (Some(State::Ready(_)), None) => preview.page.size()?,
             (Some(_), Some(chip)) => {
                 Vec2::new(chip.surface.width() as f32, chip.surface.height() as f32)
             }
@@ -2057,7 +2157,7 @@ impl Viewer {
                 },
             ));
             let still = open.texture.as_ref().map(|texture| &texture.tile);
-            let shown = open.reel.tile().or(still);
+            let shown = open.reel.tile().or(open.page.tile()).or(still);
             if let (Some(tile), Some((center, size))) = (shown, self.open_place(canvas)) {
                 tiles.push((
                     tile,
@@ -2072,6 +2172,7 @@ impl Viewer {
                 ));
             }
             tiles.extend(self.line_tiles(canvas, faces));
+            tiles.extend(self.page_tiles(canvas, faces));
             if let (Some(label), Some((center, size))) = (&open.caption, self.caption_place(canvas))
             {
                 // What is written stands on a face of its own: whatever
@@ -2124,7 +2225,10 @@ impl Viewer {
                     ));
                     tiles.push((&chip.tile, TileParams::plain(center.extend(0.0), size)));
                 }
-                _ => {}
+                (None, None) => {
+                    let page = preview.page.tile();
+                    tiles.extend(page.map(|tile| (tile, framed)));
+                }
             }
         }
         tiles
@@ -2147,6 +2251,9 @@ impl Viewer {
         }
         let mut asked = Asked::Nothing;
         if input.action != KeyAction::Release {
+            if let Some(asked) = self.page_key(input) {
+                return Some((KeyOutcome::Handled, asked));
+            }
             match input.key {
                 key if !cmd && self.film_key(key, input) => {}
                 Key::Escape if input.action == KeyAction::Press => {
@@ -2205,10 +2312,18 @@ impl Viewer {
         let _ = thread::Builder::new().name("picture".into()).spawn(work);
     }
 
-    /// The file to open in Preview for the picture shown: the file
-    /// itself on this Mac, or a copy of one that was fetched, written
-    /// now to a folder of the app's own.
-    fn file_to_open(&mut self) -> Option<PathBuf> {
+    /// The file to open in Preview for the picture shown, or in the editor (at
+    /// a line of it) for a Markdown file: the file itself on this Mac, or a
+    /// copy of one that was fetched, written now to a folder of the app's own.
+    fn file_to_open(&mut self) -> Option<(PathBuf, Option<u32>)> {
+        if let Some(text) = self.text_to_open() {
+            return text;
+        }
+        let path = self.picture_to_open()?;
+        Some((path, None))
+    }
+
+    fn picture_to_open(&mut self) -> Option<PathBuf> {
         if let Some(path) = self.film_to_open() {
             return path;
         }
@@ -2266,6 +2381,9 @@ impl Viewer {
             Win::Pop(id) => format!("session {id}'s own window"),
         };
         let said = |state: &State, machine: Option<&str>| match state {
+            State::Ready(picture) if picture.text.is_some() => {
+                format!("text of {} bytes at={:?}", picture.bytes, picture.at)
+            }
             State::Ready(picture) => format!(
                 "ready {}x{} {} bytes kept={}x{} at={:?}",
                 picture.size.0,
@@ -2357,6 +2475,7 @@ impl Viewer {
                 from(&preview.named, machine),
             ));
         }
+        lines.extend(self.describe_page());
         lines.push(format!(
             "pictures kept: {} ({} bytes), being read: {}",
             self.kept.len(),
@@ -2374,7 +2493,7 @@ impl Drop for Viewer {
 }
 
 /// What a key asks of the window besides what the viewer did with it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
     Nothing,
     /// The viewer closed on this key: the rest of the key (held on, let
@@ -2382,6 +2501,8 @@ enum Asked {
     Closed,
     /// The picture shown is to be opened in Preview.
     Opened,
+    /// Something of a Markdown file's page.
+    Page(crate::reading::sheet::Asked),
 }
 
 /// What a label was drawn from, as one line.
@@ -2678,11 +2799,12 @@ impl Workspace {
         let Some(slot) = id.and_then(|id| slots.iter().find(|slot| slot.session.id == id)) else {
             return;
         };
+        let (path, line) = pictures::placed(path);
         let near = slot.session.pictures_near_pointer(path);
         // (Open over another window until now: that one shows it no
         // longer, and is drawn to say so.)
         if viewer
-            .clicked(win, slot, path, near, Instant::now())
+            .clicked(win, slot, (path, line), near, Instant::now())
             .is_some()
         {
             self.pops.redraw_all();
@@ -2693,7 +2815,12 @@ impl Workspace {
     /// path on a Mac (`machine`, or none for this one), whichever session
     /// has the focus. One on another Mac is had by the connection of a
     /// session there: false if there is none, and nothing is opened.
-    pub(super) fn viewer_look(&mut self, machine: Option<&Machine>, path: &str) -> bool {
+    pub(super) fn viewer_look(
+        &mut self,
+        machine: Option<&Machine>,
+        path: &str,
+        line: Option<u32>,
+    ) -> bool {
         let Self { viewer, slots, .. } = self;
         let by = lending(slots, machine.map(|machine| machine.host.as_str()));
         if machine.is_some() && by.is_none() {
@@ -2702,7 +2829,8 @@ impl Workspace {
         let by = by.map(|slot| &slot.session);
         // (Open over another window until now: that one shows it no
         // longer, and is drawn to say so.)
-        if viewer.look(machine, by, path, Instant::now()).is_some() {
+        let what = (path, line);
+        if viewer.look(machine, by, what, Instant::now()).is_some() {
             self.pops.redraw_all();
         }
         true
@@ -2721,19 +2849,34 @@ impl Workspace {
             Asked::Nothing => {}
             Asked::Closed => self.viewer_swallow(win, input.key),
             Asked::Opened => {
-                if let Some(path) = self.viewer.file_to_open() {
+                if let Some((path, line)) = self.viewer.file_to_open() {
                     self.files_out.push(links::FileTarget {
                         path,
-                        line: None,
+                        line,
                         column: None,
                     });
                 }
             }
+            Asked::Page(asked) => self.page_asked(asked),
         }
         if let Win::Pop(id) = win {
             self.pops.touch(id);
         }
         Some(outcome)
+    }
+
+    /// Do what a Markdown file's page asks for: go to another file, copy, or
+    /// open a web address as one in a session is.
+    fn page_asked(&mut self, asked: crate::reading::sheet::Asked) {
+        let Self { viewer, slots, .. } = self;
+        let id = viewer.open.as_ref().map(|open| open.session);
+        let slot = id.and_then(|id| slots.iter().find(|slot| slot.session.id == id));
+        let session = slot.map(|slot| &slot.session);
+        let (copied, address) = viewer.page_asked(asked, session, Instant::now());
+        if copied.is_some() {
+            self.clipboard_out = copied;
+        }
+        self.links_out.extend(address);
     }
 
     /// The key that closed the viewer is nobody's while it is held on,
@@ -2757,6 +2900,14 @@ impl Workspace {
         }
         if !pressed && button == MouseButton::Left && self.viewer.dragging == Some(win) {
             self.viewer.dragging = None;
+            if let Some(canvas) = self.viewer_canvas(win) {
+                let at = self.viewer_pointer(win);
+                let asked = self.viewer.release_page(canvas, at);
+                self.page_asked(asked);
+            }
+            if let Win::Pop(id) = win {
+                self.pops.touch(id);
+            }
             return true;
         }
         if pressed {
@@ -2773,10 +2924,7 @@ impl Workspace {
             let Some(canvas) = self.viewer_canvas(win) else {
                 return true;
             };
-            let at = match win {
-                Win::Main => self.mouse,
-                Win::Pop(id) => self.pops.pointer(id).unwrap_or(Vec2::ZERO),
-            };
+            let at = self.viewer_pointer(win);
             let on_picture = self
                 .viewer
                 .open_place(canvas)
@@ -2788,6 +2936,7 @@ impl Workspace {
             // or goes on.)
             if self.viewer.pressed_line(canvas, at) {
                 self.viewer.dragging = Some(win);
+            } else if self.viewer.press_page(canvas, at, Instant::now()) {
             } else if on_picture {
                 self.viewer.toggle_film();
             } else {
@@ -2801,14 +2950,35 @@ impl Workspace {
         true
     }
 
-    /// The pointer moved in a window the viewer is open over: along a film's
-    /// line, if it was pressed there. Whether it was.
-    pub(super) fn viewer_dragged(&mut self, win: Win, at: Vec2) -> bool {
-        if self.viewer.dragging != Some(win) {
-            return false;
+    /// Where the pointer is in a window.
+    fn viewer_pointer(&self, win: Win) -> Vec2 {
+        match win {
+            Win::Main => self.mouse,
+            Win::Pop(id) => self.pops.pointer(id).unwrap_or(Vec2::ZERO),
         }
-        let canvas = self.viewer_canvas(win);
-        canvas.is_some_and(|canvas| self.viewer.dragged_to(canvas, at))
+    }
+
+    /// The pointer moved in a window the viewer is open over: along a film's
+    /// line, if it was pressed there, or over a page. Whether that is anything
+    /// to be drawn.
+    pub(super) fn viewer_dragged(&mut self, win: Win, at: Vec2) -> bool {
+        let held = self.viewer.dragging == Some(win);
+        let Some(canvas) = self.viewer_canvas(win) else {
+            return false;
+        };
+        match self.viewer.move_on_page(canvas, at, held) {
+            Some(changed) => changed,
+            None => held && self.viewer.dragged_to(canvas, at),
+        }
+    }
+
+    /// Scroll what the viewer has open over a window by so many pixels.
+    pub(super) fn viewer_scroll(&mut self, win: Win, pixels: f32) {
+        if self.viewer.scroll_page(win, pixels)
+            && let Win::Pop(id) = win
+        {
+            self.pops.touch(id);
+        }
     }
 
     /// Let the sound of films be heard: for the app with a window, and
@@ -2982,6 +3152,7 @@ mod tests {
             after: After::default(),
             texture: None,
             reel: Reel::default(),
+            page: Page::default(),
             asked: true,
             caption: None,
             caption_cells: 0,
@@ -3007,6 +3178,7 @@ mod tests {
             at: "/tmp/shots/compare-normal.png".to_owned(),
             film: None,
             moves: None,
+            text: None,
         });
         let list = ["/tmp/shots/compare-normal.png", "/tmp/shots/b.png"];
         let ready = open_on(&list, 0, Some("mini"), State::Ready(picture.clone()));
@@ -3254,7 +3426,7 @@ mod tests {
         let mut viewer = viewer();
         let now = Instant::now();
         let cut = pictures::gaps::joined(&rows, true, "");
-        assert_eq!(viewer.look(None, None, &cut, now), None);
+        assert_eq!(viewer.look(None, None, (&cut, None), now), None);
         settle(&mut viewer, now);
         assert_eq!(shown(&viewer), Some((5, 4)));
         assert_eq!(viewer.open.as_ref().unwrap().name(), "tag-under.png");
@@ -3300,6 +3472,7 @@ mod tests {
                     state: Some(state),
                     after: After::default(),
                     texture: None,
+                    page: Page::default(),
                     chip: None,
                 });
             } else {
@@ -3530,6 +3703,7 @@ mod tests {
             at: "/work/a.png".to_owned(),
             film: None,
             moves: None,
+            text: None,
         });
         for why in [Refusal::Lost, Refusal::Ended] {
             let (mut state, mut after) = (State::Ready(picture.clone()), After::default());
@@ -4133,7 +4307,7 @@ mod tests {
         let now = Instant::now();
         let Workspace { viewer, slots, .. } = &mut *w;
         let slot = slots.iter().find(|slot| slot.session.id == id).unwrap();
-        viewer.clicked(Win::Main, slot, clicked, near, now);
+        viewer.clicked(Win::Main, slot, (clicked, None), near, now);
         w.viewer_tend(now + FILE_OPEN_AFTER);
         let settled = |w: &mut Alone| {
             let began = Instant::now();

@@ -584,10 +584,11 @@ for that:
 
 - `C` (`Frame::Can`), agent to app, JSON: what the connection can be
   asked besides the session itself, now
-  `{"pictures":true,"joins":true,"films":true}`
+  `{"pictures":true,"joins":true,"films":true,"texts":true}`
   (`joins`: it finds the file of a path that was cut off on the app's
   screen, see below; `films`: see
-  [the section on those](#playing-a-film-in-a-process-apart)). It is the first frame of a connection, before the
+  [the section on those](#playing-a-film-in-a-process-apart); `texts`:
+  [Markdown files](#how-a-markdown-file-is-shown)). It is the first frame of a connection, before the
   daemon's welcome.
 - `F` (`Frame::Fetch`), app to agent, JSON: a number of the app's
   choosing, the path as written, the folders the session works in there
@@ -851,6 +852,76 @@ The viewer asks for a frame when a click has waited long enough, when the
 pointer has rested long enough, and when a picture arrives
 (`Workspace::viewer_pump`, by the app's ordinary wake-up); it asks for
 none while it is open and nothing changes.
+
+## How a Markdown file is shown
+
+A Markdown file is a picture to the viewer until it is there: its path is found
+by the same reading (`pictures::named_to_be_seen`), it is read by the same
+checks (`pictures::open_checked`, with a most of its own, 2 MB, and no byte 0 in
+it) or fetched by the same frames, and is kept, asked after and let go as one
+(`Picture::text`). Only an agent that says `texts` is asked for one
+(`fetch::Line::Seen`); for a preview it sends the first 16 KB. What stands after
+the path as its line (`:120`) goes with the link's target
+(`pictures::to_target_at`).
+
+`src/reading.rs` and what is under it know nothing of windows. `blocks.rs` takes
+the file apart with pulldown-cmark (no default features: a reader, and nothing
+that writes HTML), on the thread that read it: what it makes is one string with
+all that is said on the page, the runs in it that are written one way, each with
+where it begins in the file, and a list of blocks, each in a quote or an item
+that is known by its number. Nothing there or later calls itself, so no depth is
+too deep for the stack. HTML, and what a file says of itself between two lines
+of dashes at its top, are text. If the crate should ever panic over a file, or
+the file has more than 250 quotes or lists begun on one line (for which the
+crate takes as long as there are lines times how deep they are), it is shown as
+it is written and not laid out.
+
+`lay.rs` lays it out for a width: rows of pieces that say which bytes of that
+string they are, and in which cell. No text is copied, so two megabytes of
+whatever takes the most (a heading of one letter, over and over) come to about
+110 MB, and ordinary text to a few. It is done on a thread of its own
+(`workspace::viewer::reading::Page::tend`), for each width once; until it is
+done the page as it was stays, and one that is no longer wanted is told to stop.
+`sheet.rs` is what is open of it: the first row in sight, what is selected and
+found, the keys. It draws the rows in sight and no others, as cells, by the same
+canvas the panel of a project's changes has (`changes::canvas`), into a
+texture that is written again only when something on it changes. Where one is in
+it is kept as a place in the file and not as a row, so that it stays through
+another width, the text as it is written, and a file that has changed before or
+after it (`reading::moved`).
+
+The colours are worked out of the terminals' theme (`colours.rs`): its ground,
+its text and its sixteen colours, each moved towards the colour of the text for
+as long as it does not stand out from what is behind it by 4.5 to 1. A test goes
+through every theme there is, and two light ones.
+
+Where a link leads is told by its words alone (`reading::leads`), and nothing is
+looked for or asked before it is clicked: what passes `links::valid_target` is
+opened as a link in a session is; a path that is named as something the viewer
+shows is opened there; `#name` is a heading of the same file; and all else,
+`file:` and any other scheme among it, does nothing. A path is looked for from
+the folder the file is in, on the machine the file is on: a file on one Mac
+cannot name one on another.
+
+Return gives the editor the file itself, or for a fetched one a copy beside
+those of pictures, with mode 400.
+
+The tests are in `src/reading/tests.rs` and at the end of
+`src/workspace/viewer/reading.rs`. One lays out a file with everything in it
+(`src/reading/everything.md`) in every width from 12 to 40 and some more, and
+holds it to nothing left out and nothing over the edge; another goes through two
+megabytes each of what is hardest to read, and fails if one of them does not
+come to an end within twenty minutes or takes more than 400 MB, which has
+nothing to do with how fast the machine is. In `dump` the rows in sight of a
+page that is open are printed under `viewer page:`, and those of a preview under
+`preview page:`.
+
+The panel of a project's files shows such a file as it is written, with its
+numbers and the marks by what has changed, and Return lays it out in the viewer
+over the panel. To have it laid out in the panel itself a `Sheet` would have to
+stand in for the page there (`changes::view::Content`), with its own scrolling,
+selection and bar beside those the panel has for rows of a file, and the marks by
+changed lines brought over to rows that are not lines.
 
 ## Decoding in a process apart
 
@@ -2162,6 +2233,8 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`lines.rs`, `broken.rs`), finding its file (`gaps.rs`) and when (`sought.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
 | `src/pictures/film.rs`, `src/pictures/film/` | Films: which files are, where the bytes of one are had from (`source.rs`), its index (`index.rs`), the process that decodes it (`child.rs`, `start.rs`, `wire.rs`; the decoders are called in `src/pictures/decode/moving.rs`), looking one through before anything of it is decoded (`open.rs`), waiting for the decoder no longer than makes sense (`watch.rs`), those that were given up (`fell.rs`), playing one (`player.rs`, `sound.rs`), what stands for one by the pointer (`still.rs`), and what a release is checked by (`check.rs`) |
+| `src/reading.rs`, `src/reading/` | Markdown files: which are, where a link in one leads, taking one apart (`blocks.rs`), laying it out in cells (`lay.rs`), what is open of it and its keys (`sheet.rs`), its colours (`colours.rs`) |
+| `src/workspace/viewer/reading.rs` | A Markdown file in the viewer: having it laid out, drawing the page and the find bar over it, what is written under it, going to another by a link and back |
 | `src/workspace/viewer/films.rs` | A film in the viewer: what is drawn and written of it, its line and its keys |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`, with the group of processes it is run in, `group.rs`, and the settings it is given, `settings.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`; `read/lfs.rs` for files kept with git-lfs), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |

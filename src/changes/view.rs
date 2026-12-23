@@ -238,8 +238,8 @@ pub enum Action {
     Reread,
     /// Open a file in the editor, at a line.
     Open(Name, Option<u32>),
-    /// Look at a picture by itself.
-    Look(Name),
+    /// Look at a picture by itself, or read a Markdown file, at a line.
+    Look(Name, Option<u32>),
     Copy(String),
     /// Go to the machines view.
     Machines,
@@ -801,7 +801,9 @@ impl View {
 
     /// Whether a file is to be looked at as a picture: one, or a film.
     fn is_picture(&self, path: &Name) -> bool {
-        pictures::named_to_be_seen(&path.text()) && !self.not_pictures.contains(path)
+        let name = &path.text();
+        (pictures::named_as_picture(name) || pictures::film::named_as_film(name))
+            && !self.not_pictures.contains(path)
     }
 
     fn is_film(&self, path: &Name) -> bool {
@@ -1579,8 +1581,8 @@ impl View {
         }
     }
 
-    /// Open the file that is chosen: a picture by itself in the app, and
-    /// anything else in the editor, on this Mac.
+    /// Open the file that is chosen: a picture by itself in the app, a Markdown
+    /// file laid out to be read, and anything else in the editor, on this Mac.
     fn open_chosen(&mut self) -> Action {
         let Some(of) = &self.chosen else {
             return Action::None;
@@ -1597,7 +1599,17 @@ impl View {
         // (A film nothing can be said of here too: there it is said why, and it
         // can be had in the Mac's own player.)
         if matches!(&self.shown, Some((_, Content::Picture(..)))) || self.is_film(&path) {
-            return Action::Look(path);
+            return Action::Look(path, None);
+        }
+        // At what has changed, if it is what is shown.
+        let line = self.page().and_then(|page| {
+            let changed = |row: &&page::Row| row.is_change() || row.margin.is_some();
+            let row = page.rows.iter().filter(changed).find_map(|row| row.new);
+            row.filter(|_| self.wanted.is_none())
+        });
+        // (From there it is one key more to the editor.)
+        if crate::reading::named_as_text(&path.text()) {
+            return Action::Look(path, line);
         }
         if self.remote() {
             self.note = Some(format!(
@@ -1606,12 +1618,6 @@ impl View {
             ));
             return Action::None;
         }
-        // At what has changed, if it is what is shown.
-        let line = self.page().and_then(|page| {
-            let changed = |row: &&page::Row| row.is_change() || row.margin.is_some();
-            let row = page.rows.iter().filter(changed).find_map(|row| row.new);
-            row.filter(|_| self.wanted.is_none())
-        });
         Action::Open(path, line)
     }
 

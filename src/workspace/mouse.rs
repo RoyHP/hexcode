@@ -460,7 +460,7 @@ impl Workspace {
 
     /// Whether the pointer is on a link, to be shown as a pointing hand.
     pub fn over_link(&self) -> bool {
-        self.pointer_link().is_some()
+        self.pointer_link().is_some() || self.viewer.points_at_link(crate::popout::Win::Main)
     }
 
     /// The links clicked since this was last asked, for the host to open.
@@ -957,6 +957,8 @@ impl Workspace {
     /// by; anywhere else it is three lines of the terminal.
     pub fn wheel(&mut self, notches: f32) {
         if self.viewer_over(crate::popout::Win::Main) {
+            let lines = 3.0 * self.term.cell_metrics().height as f32;
+            self.viewer_scroll(crate::popout::Win::Main, notches * lines);
             return;
         }
         if !self.panel_open() && self.over_stack() {
@@ -972,6 +974,7 @@ impl Workspace {
     /// that.
     pub fn scroll(&mut self, pixels: f32) {
         if self.viewer_over(crate::popout::Win::Main) {
+            self.viewer_scroll(crate::popout::Win::Main, pixels);
             return;
         }
         self.pet_input();

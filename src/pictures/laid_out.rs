@@ -120,7 +120,7 @@ fn texts(shape: usize, path: &str, size: &str, of: usize) -> (Vec<(Text, bool)>,
     let path = inked(path, of);
     let tail = mark(&format!(" ({size})"));
     let whole = [path.clone(), tail.clone()].concat();
-    let word = if film::named_as_film(name) {
+    let word = if film::named_as_film(name) || crate::reading::named_as_text(name) {
         "[file]"
     } else {
         "[image]"
@@ -264,7 +264,15 @@ pub fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Ve
 }
 
 const SHOT: &str = "/private/tmp/work/shots/button-3-tag-under-the-window.png";
-const LISTS: [&[(&str, &str)]; 11] = [
+const LISTS: [&[(&str, &str)]; 12] = [
+    &[
+        (
+            "/private/tmp/work/5d1e7c42-90ab-4f36-a1c8/scratchpad/android-rewrite-prompt.md",
+            "4.8KB",
+        ),
+        ("docs/what is left of the plan.markdown", "1.2MB"),
+        ("/tmp/b.md", "12 bytes"),
+    ],
     &[(
         "/private/tmp/work/5d1e7c42-90ab-4f36-a1c8/out/film-valentine.mp4",
         "3.2MB",

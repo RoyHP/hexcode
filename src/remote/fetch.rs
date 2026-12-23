@@ -19,7 +19,9 @@
 //!
 //! A film is fetched the same way, and handed over as it begins to come
 //! ([`News::Begins`]), to be played while the rest of it does: what has come
-//! is put where whoever plays it reads it (`pictures::film::Source`).
+//! is put where whoever plays it reads it (`pictures::film::Source`). (A
+//! Markdown file is fetched as a picture is, and is no longer than one that is
+//! laid out may be.)
 
 use std::{
     sync::{
@@ -37,6 +39,7 @@ use crate::{
         gaps,
     },
     protocol::{Can, FETCH_BASES_MAX, FETCH_PATH_MAX, Fetch, Frame, Part, Piece},
+    reading,
 };
 
 /// How long a picture being fetched may go with nothing more of it
@@ -154,6 +157,8 @@ pub enum Line {
     Whole,
     /// Its agent is from before films could be asked of it.
     Still,
+    /// Its agent is from before Markdown files could be.
+    Seen,
     Ready,
 }
 
@@ -167,6 +172,7 @@ impl Line {
             }) => Line::Old,
             Some(Can { joins: false, .. }) => Line::Whole,
             Some(Can { films: false, .. }) => Line::Still,
+            Some(Can { texts: false, .. }) => Line::Seen,
             Some(_) => Line::Ready,
         }
     }
@@ -189,6 +195,8 @@ struct Fetching {
     /// Whether it is a film, to be played as it comes; and where that is
     /// put, once it does.
     plays: bool,
+    /// Whether it is a Markdown file.
+    reads: bool,
     film: Option<Arc<Source>>,
     window: Window,
     begun: Option<Begun>,
@@ -205,6 +213,7 @@ impl Fetching {
     fn most(&self) -> (u64, Duration) {
         match self.plays {
             true => (film::MAX_BYTES, FILM_MOST),
+            false if self.reads => (reading::MAX_BYTES, WHOLE_MOST),
             false => (MAX_BYTES, WHOLE_MOST),
         }
     }
@@ -246,6 +255,11 @@ fn plays(ask: &Ask) -> bool {
     ask.preview == 0 && film::named_as_film(&gaps::plain(&ask.path))
 }
 
+/// Whether it is a Markdown file, or the beginning of one.
+fn reads(ask: &Ask) -> bool {
+    reading::named_as_text(&gaps::plain(&ask.path))
+}
+
 /// The pictures being fetched over one link, and those that wait.
 #[derive(Default)]
 pub struct Fetches {
@@ -279,13 +293,15 @@ impl Fetches {
             ask.reply.end(News::Not(Refusal::OldAgent));
             return None;
         }
+        if reads(&ask) && matches!(line, Line::Whole | Line::Still | Line::Seen) {
+            ask.reply.end(News::Not(Refusal::OldAgent));
+            return None;
+        }
         match line {
             Line::Down => ask.reply.end(News::Not(Refusal::Offline)),
             Line::Old => ask.reply.end(News::Not(Refusal::OldAgent)),
-            Line::Whole | Line::Still | Line::Ready if self.going.len() < AT_ONCE => {
-                return Some(self.send(ask, now));
-            }
-            Line::Whole | Line::Still | Line::Ready => {
+            _ if self.going.len() < AT_ONCE => return Some(self.send(ask, now)),
+            Line::Whole | Line::Still | Line::Seen | Line::Ready => {
                 self.waiting.push(ask);
                 if self.waiting.len() > WAITING_MOST {
                     let longest = self.waiting.remove(0);
@@ -299,12 +315,13 @@ impl Fetches {
     fn send(&mut self, ask: Ask, now: Instant) -> Frame {
         self.next += 1;
         let id = self.next;
-        let plays = plays(&ask);
+        let (plays, reads) = (plays(&ask), reads(&ask));
         self.going.push(Fetching {
             id,
             reply: ask.reply,
             stop: ask.stop,
             plays,
+            reads,
             film: None,
             window: Window::new(now),
             begun: None,
@@ -321,6 +338,7 @@ impl Fetches {
             most: match (plays, film::named_as_film(&gaps::plain(&ask.path))) {
                 (true, _) => film::MAX_BYTES,
                 (_, true) => film::MAX_HERE,
+                _ if reads => reading::MAX_BYTES,
                 _ => MAX_BYTES,
             },
             path: ask.path,
@@ -372,6 +390,7 @@ impl Fetches {
             Part::Begins { size, .. } if size > one.most().0 => {
                 let why = match one.plays {
                     true => Refusal::FilmTooLarge(size),
+                    false if one.reads => Refusal::TextTooLarge(size),
                     false => Refusal::TooLarge(size),
                 };
                 out.push(self.give_up(at, why));
@@ -934,6 +953,38 @@ mod tests {
     }
 
     #[test]
+    fn a_markdown_file_is_held_to_its_own_bound_and_not_asked_of_an_agent_from_before() {
+        let now = Instant::now();
+        let mut fetches = Fetches::default();
+        for path in ["docs/a.md", "~/b.MARKDOWN"] {
+            for preview in [0, 900] {
+                for line in [Line::Whole, Line::Still, Line::Seen, Line::Old] {
+                    let (mut asked, told) = ask(path);
+                    asked.preview = preview;
+                    assert_eq!(fetches.ask(asked, line, now), None);
+                    assert_eq!(heard(&told), [News::Not(Refusal::OldAgent)]);
+                }
+            }
+        }
+        // (Pictures and films still are.)
+        for path in ["a.png", "a.mp4"] {
+            assert!(fetches.ask(ask(path).0, Line::Seen, now).is_some());
+        }
+        let mut fetches = Fetches::default();
+        let (asked, told) = ask("docs/a.md");
+        let frame = fetches.ask(asked, Line::Ready, now).unwrap();
+        let Frame::Fetch(fetch) = &frame else {
+            panic!("{frame:?}");
+        };
+        let most = reading::MAX_BYTES;
+        assert_eq!((fetch.most, fetch.window), (most, None));
+        let id = fetch.id;
+        let sent = fetches.piece(piece(id, begins(most + 1)), now);
+        assert_eq!(cancels(&sent), [id]);
+        assert_eq!(heard(&told), [News::Not(Refusal::TextTooLarge(most + 1))]);
+    }
+
+    #[test]
     fn a_film_is_handed_over_as_it_begins_and_filled_as_it_comes() {
         let mut fetches = Fetches::default();
         let now = Instant::now();
@@ -1032,15 +1083,19 @@ mod tests {
 
     #[test]
     fn what_an_agent_can_be_asked_goes_by_what_it_says_it_can() {
-        let can = |pictures, joins, films| {
+        let says = |pictures, joins, films, texts| {
             Line::to(Some(Can {
                 pictures,
                 joins,
                 films,
+                texts,
             }))
         };
+        let can = |pictures, joins, films| says(pictures, joins, films, true);
         assert_eq!(Line::to(None), Line::Down);
         assert_eq!(can(true, true, true), Line::Ready);
+        assert_eq!(says(true, true, true, false), Line::Seen);
+        assert_eq!(says(true, true, false, false), Line::Still);
         assert_eq!(can(true, true, false), Line::Still);
         assert_eq!(can(true, false, false), Line::Whole);
         assert_eq!(can(false, false, false), Line::Old);

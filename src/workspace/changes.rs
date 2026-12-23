@@ -763,7 +763,7 @@ impl Workspace {
                     });
                 }
             }
-            Action::Look(path) => self.look_at_picture(&path),
+            Action::Look(path, line) => self.look_at_picture(&path, line),
         }
         self.ask_changes();
     }
@@ -789,14 +789,15 @@ impl Workspace {
         Some(top.join(std::ffi::OsStr::from_bytes(path.bytes())))
     }
 
-    /// Open a picture of the project that is looked at by itself, over the
-    /// panel, whichever session has the focus; or say why it cannot be.
-    fn look_at_picture(&mut self, path: &Name) {
+    /// Open a picture of the project that is looked at by itself, or a
+    /// Markdown file at a line of it, over the panel, whichever session has
+    /// the focus; or say why it cannot be.
+    fn look_at_picture(&mut self, path: &Name, line: Option<u32>) {
         let machine = (self.changes.open.as_ref())
             .and_then(|open| open.projects.get(open.view.at)?.machine.clone());
         let path = self.path_on_disk(path);
         let why = match path.as_deref().map(std::path::Path::to_str) {
-            Some(Some(path)) if self.viewer_look(machine.as_ref(), path) => None,
+            Some(Some(path)) if self.viewer_look(machine.as_ref(), path, line) => None,
             Some(Some(_)) => machine.map(|machine| {
                 let name = machine.name;
                 format!("no session on {name} any more to fetch it by: open one there first")
@@ -1814,7 +1815,7 @@ mod tests {
         let other = w.one_in("~/work/web", Some(mini()));
         w.activate(here);
         w.open_changes_of(far);
-        w.look_at_picture(&Name::new("shot.png"));
+        w.look_at_picture(&Name::new("shot.png"), None);
         assert!(w.viewer_over(Win::Main));
         w.a_while_on();
         assert!(w.viewer_over(Win::Main));
@@ -1827,7 +1828,7 @@ mod tests {
         assert!(w.viewer.close(Win::Main));
         // None is left there: that is said, and nothing opens.
         w.remove(other);
-        w.look_at_picture(&Name::new("shot.png"));
+        w.look_at_picture(&Name::new("shot.png"), None);
         w.a_while_on();
         assert!(!w.viewer_over(Win::Main));
         let says = w.changes_say();

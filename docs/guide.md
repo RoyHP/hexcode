@@ -666,7 +666,10 @@ the lines that are not as they were last committed.
   Option+Up and Option+Down go from change to change, Shift+Up and Shift+Down
   scroll, as Page Up and Page Down and the wheel do.
 - **Return, or a double click,** opens the file in your editor, as a click on
-  its path in a session does, for a project on this Mac.
+  its path in a session does, for a project on this Mac. A
+  [Markdown file](#markdown-files) it lays out over the panel, to be read, at
+  the first place that has changed, for a project on any Mac; Return once more
+  opens that in the editor.
 - **Drag** over the text to select it (a double click takes a word) and press
   Cmd+C to copy it, without the numbers and the signs. With nothing selected,
   Cmd+C copies the file's path.
@@ -767,12 +770,14 @@ editor, or in the one you name as `editor` in the
 one. It opens a moment after the click, not at once: a double click
 selects the word as it does anywhere, and opens nothing. A folder is shown
 in the Finder, a PDF in Preview, and a film or a sound in QuickTime
-Player; a picture opens in the app itself (see
-[Looking at pictures](#looking-at-pictures)). A file is never run by a
+Player; a picture and a Markdown file open in the app itself (see
+[Looking at pictures](#looking-at-pictures) and
+[Markdown files](#markdown-files)). A file is never run by a
 click, whatever kind it is and whatever it says of itself. Paths are links
 only in sessions on this Mac, and not while `ssh` has the terminal: a path
 printed on another Mac names a file there. The one exception is the path
-of a picture or a video, which is a link in a session on another Mac too.
+of a picture, a video or a Markdown file, which is a link in a session on
+another Mac too.
 
 ### Scrolling sideways
 
@@ -816,8 +821,8 @@ link (on another Mac the picture says `its path is cut off on the screen, and
 several files could be it`), nor is any part of such a path a link to a file
 that happens to be called so. A web address that ends in `.png` stays a web address.
 
-Left and Right step through the other pictures named near that one in the
-session: whatever is on screen and within 200 rows above and below it,
+Left and Right step through the other pictures, videos and Markdown files
+named near that one in the session: whatever is on screen and within 200 rows above and below it,
 each once, in the order they are written (`2 of 5` under the picture says
 which it is). In a session on this Mac a file written in several ways
 (`shots/a.png`, and the whole path of it) is one picture. Return opens the picture in Preview, and Cmd+C copies it, to
@@ -987,6 +992,63 @@ nor when there is a new file in its place; click its path to try it once more.
 A good one whose file is written over while it plays stops, and the new one is
 played. Unlike a picture, a video is never decoded outside of that process: on
 a Mac where it does not work, it says so.
+
+#### Markdown files
+
+The path of a Markdown file (`.md` or `.markdown`) opens it as a picture's
+does, on this Mac and on another, laid out to be read: headings, lists, quotes,
+code and tables as they are meant, in the terminal's own font and the colours of
+your theme, on lines of 96 letters at the most, or as many as the window has
+room for. It is found in the same places, the line Claude Code writes of a file
+it has made among them (`[file] /tmp/out/the plan.md (4.8KB)`, however it is
+broken over rows). With a line of the file after it, as in `docs/guide.md:120`,
+it opens at that line. Left and Right step through it with the pictures and
+videos about it.
+
+| With a Markdown file open | |
+| --- | --- |
+| Up / Down, the trackpad or the wheel | Scroll |
+| Space, Page Down / Shift+Space, Page Up | A page on / back |
+| Home / End, or Cmd+Up / Cmd+Down | To the beginning / the end |
+| R | The text as it is written, and laid out again |
+| Cmd+F | Find in it: Return goes to the next, Shift+Return to the one before |
+| Drag, or a double click | Select text, or a word |
+| Cmd+C | Copy what is selected; with nothing selected, the whole file as it is written |
+| Cmd+A | Select all of it |
+| Return | Open it in your editor, at the line that is at the top |
+| Backspace, or Cmd+[ | Back to the file you came from by a link |
+| Left / Right | The file before / after it |
+| Esc / Cmd+W, or a click beside it | Close it |
+
+Under it are its name, how long the file is and how far down you are; or, while
+you point at a link, where that goes. A click on a link opens a web address in
+your browser, as in a session, and another Markdown file, a picture or a video
+in the viewer, looked for from the folder this file is in, on the Mac it is on;
+a link to a heading of the file goes there. Any other link does nothing, and says
+that it is not opened from here. Nothing is opened, fetched or run until you
+click it. A picture named in the file is a line that says so (`▣ The home
+screen  shots/home.png`), and a click opens it; one on the web is not loaded.
+
+Nothing is cut off. A cell of a table goes on over rows, and a table with more
+columns than there is room for is written out as a list; a long line of code
+goes on in the next row, with a ↪ there that it does, and is copied as the one
+line it is. HTML is shown as it is written, and so is whatever else is not
+Markdown, and a control character is shown as its picture (␛).
+
+Rest the pointer on its path and the beginning of it comes up, laid out. A file
+that is written again while it is open is shown as it is now, at the same place:
+it is asked after as a picture is, and once more when you go on reading.
+
+**In a session on another Mac** the file is fetched as a picture is, and only
+its beginning for the preview. Return opens a copy of it in the editor, which
+cannot be written to: what you change in it would not reach that Mac. The copy
+is in the app's own temporary folder and goes when the app quits.
+
+One of more than 2 MB is not laid out, and says so; on this Mac Return still
+opens it in the editor. `not text, whatever it is called` is a file with
+something else in it. A file that is not all UTF-8 is shown as well as it can be,
+and says that it is not. One whose quotes or lists are hundreds deep in each
+other is shown as it is written.
 
 ### Dropping files
 

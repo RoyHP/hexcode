@@ -133,6 +133,13 @@ fn luminance(rgb: Rgb) -> f64 {
     0.2126 * channel(rgb[0]) + 0.7152 * channel(rgb[1]) + 0.0722 * channel(rgb[2])
 }
 
+/// How far one colour stands out from another, as WCAG works it out: from 1,
+/// not at all, to 21.
+pub fn contrast(a: Rgb, b: Rgb) -> f64 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 pub fn color(rgb: Rgb) -> RgbColor {
     RgbColor {
         r: rgb[0],

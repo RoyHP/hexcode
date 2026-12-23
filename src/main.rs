@@ -34,6 +34,7 @@ mod pictures;
 mod popout;
 mod protocol;
 mod pty;
+mod reading;
 mod remote;
 mod runners;
 mod santa;

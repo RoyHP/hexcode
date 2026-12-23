@@ -469,7 +469,8 @@ impl Workspace {
         let new_button = scene.create_button(&gpu);
         let backdrop = scene.create_button(&gpu);
         let pops = popout::Pops::new(&scene, &gpu);
-        let viewer = viewer::Viewer::new(waker.clone());
+        let mut viewer = viewer::Viewer::new(waker.clone());
+        viewer.dress(&theme);
         let scroll = StackScroll {
             offset: 0.0,
             followed: None,
