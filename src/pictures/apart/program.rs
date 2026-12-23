@@ -63,7 +63,7 @@ pub(super) fn build_of(head: &[u8]) -> Option<Build> {
 }
 
 /// The number of the build that is running.
-pub(super) fn build() -> Option<Build> {
+pub(in crate::pictures) fn build() -> Option<Build> {
     unsafe extern "C" {
         /// Where the program that is running begins in memory: put there
         /// by the linker, in every program.
@@ -280,7 +280,7 @@ pub fn itself() -> Result<PathBuf, String> {
 }
 
 /// The path to start this build from.
-pub(super) fn find() -> Result<PathBuf, String> {
+pub(in crate::pictures) fn find() -> Result<PathBuf, String> {
     let build = build().ok_or("this build of HexCode has no number")?;
     let own = own().ok_or("this build of HexCode could not be found again")?;
     own.find(build)

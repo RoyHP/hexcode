@@ -781,6 +781,32 @@ fn a_name_with_its_accents_apart_is_one_file_in_both_lists() {
 }
 
 #[test]
+fn a_film_is_looked_at_by_a_picture_of_it_and_played() {
+    let mut view = storefront(168, 52);
+    let mut with = status();
+    with.files.push(change(Side::New, 'U', "public/tour.mp4"));
+    view.reread();
+    answer(&mut view, &with);
+    click(&mut view, "tour.mp4");
+    assert!(matches!(&view.take_asks()[..], [What::Picture { path, .. }]
+        if *path == Name::new("public/tour.mp4")));
+    click(&mut view, "gift-card.png");
+    answer(&mut view, &with);
+    assert!(all(&mut view).contains("⏎ full size"));
+    click(&mut view, "tour.mp4");
+    answer(&mut view, &with);
+    let said = all(&mut view);
+    assert!(
+        said.contains("new video") && said.contains("⏎ play"),
+        "{said}"
+    );
+    assert_eq!(
+        key(&mut view, Key::Enter),
+        Action::Look(Name::new("public/tour.mp4"))
+    );
+}
+
+#[test]
 fn what_is_only_called_a_picture_is_looked_at_as_any_file_is() {
     let mut view = storefront(168, 52);
     click(&mut view, "gift-card.png");

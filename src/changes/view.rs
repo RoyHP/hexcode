@@ -795,9 +795,14 @@ impl View {
             .find(|change| change.side == side && change.path.is(path))
     }
 
-    /// Whether a file is to be looked at as a picture.
+    /// Whether a file is to be looked at as a picture: one, or a film, for
+    /// which a picture of it stands here.
     fn is_picture(&self, path: &Name) -> bool {
-        pictures::named_as_picture(&path.text()) && !self.not_pictures.contains(path)
+        pictures::named_to_be_seen(&path.text()) && !self.not_pictures.contains(path)
+    }
+
+    fn is_film(&self, path: &Name) -> bool {
+        self.is_picture(path) && pictures::film::named_as_film(&path.text())
     }
 
     fn show(&mut self, wanted: Wanted, content: Content) {

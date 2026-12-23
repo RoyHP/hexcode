@@ -1046,6 +1046,9 @@ fn not_shown(why: &pictures::Refusal) -> Why {
 fn picture(project: &Project, path: &Name, side: u32, limit: &Limit) -> Result<Picture, Why> {
     let inside = project.inside()?;
     let (file, stat) = inside.file(path).map_err(|e| unread(&e))?;
+    if pictures::film::named_as_film(&path.text()) {
+        return film(file, &stat, path, limit);
+    }
     if stat.size > pictures::MAX_BYTES {
         return Err(not_shown(&pictures::Refusal::TooLarge(stat.size)));
     }
@@ -1077,6 +1080,34 @@ fn picture(project: &Project, path: &Name, side: u32, limit: &Limit) -> Result<P
         bytes: small.unwrap_or(bytes),
         size,
         across,
+    })
+}
+
+/// What stands for a film: a picture of its beginning (see
+/// `pictures::film`), said to be as large as the film.
+fn film(
+    file: std::fs::File,
+    stat: &inside::Stat,
+    path: &Name,
+    limit: &Limit,
+) -> Result<Picture, Why> {
+    use pictures::film;
+    let mut head = [0; 64];
+    let read = std::os::unix::fs::FileExt::read_at(&file, &mut head, 0).map_err(|e| unread(&e))?;
+    if stat.size > film::MAX_HERE {
+        return Err(not_shown(&pictures::Refusal::FilmTooLarge(stat.size)));
+    }
+    if !film::begins_as_film(&head[..read]) {
+        return Err(Why::NotPicture);
+    }
+    let source = film::Source::here(file, stat.size, stat.modified, path.text().into_owned());
+    let wanted = || !limit.over();
+    let still = film::still(&source, pictures::PREVIEW_SIDE, &wanted);
+    let still = still.map_err(|why| not_shown(&why))?;
+    Ok(Picture {
+        bytes: still.file,
+        size: stat.size,
+        across: Some(still.about.size),
     })
 }
 

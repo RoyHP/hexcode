@@ -589,7 +589,8 @@ impl Scene {
     }
 
     /// Put a picture (RGBA, see-through or solid) into a pixel art tile's
-    /// texture, the same size as the texture.
+    /// texture, or a film's (in the order that has), the same size as the
+    /// texture.
     pub fn write_pixels(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
         gpu.write_texture(
             texture.as_image_copy(),
@@ -601,6 +602,29 @@ impl Scene {
             },
             texture.size(),
         );
+    }
+
+    /// A tile for a film, `width` by `height` pixels, each blue, green, red
+    /// and a byte more, as the system decodes them. Its picture is given,
+    /// and changed, with [`Scene::write_pixels`].
+    pub fn create_film(&self, gpu: &Gpu, width: u32, height: u32) -> (TileGpu, wgpu::Texture) {
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("film"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let tile = self.create_tile(gpu, &texture.create_view(&Default::default()));
+        (tile, texture)
     }
 
     /// Camera that maps the z = 0 plane to pixel coordinates.

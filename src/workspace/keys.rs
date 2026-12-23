@@ -39,6 +39,7 @@ impl Workspace {
     /// The window has come into sight, or gone out of it.
     pub fn set_window_visible(&mut self, visible: bool) {
         self.window_visible = visible;
+        self.viewer.seen(crate::popout::Win::Main, visible);
         if !visible {
             // Unseen, no frame comes to send them off: they go now.
             self.perch_unseen();

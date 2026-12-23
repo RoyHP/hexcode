@@ -24,7 +24,7 @@ use std::{
 
 use unicode_normalization::UnicodeNormalization;
 
-use super::{Refusal, named_as_picture};
+use super::{Refusal, named_to_be_seen};
 
 /// Where the last letter of a row may be covered. (No character of a
 /// terminal's text is one of these: they are never in a cell.)
@@ -295,7 +295,7 @@ impl Look<'_> {
         match rest {
             Some(rest) => self.down(at, rest, guessed),
             None => {
-                let named = at.to_str().is_some_and(named_as_picture);
+                let named = at.to_str().is_some_and(named_to_be_seen);
                 if let Some(size) = (self.files.size)(at).filter(|_| named) {
                     self.found.push(May {
                         path: at.to_owned(),

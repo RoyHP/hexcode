@@ -13,7 +13,10 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::window::{Files, Word};
+use crate::{
+    pictures::film,
+    window::{Files, Word},
+};
 
 /// Largest payload either side accepts.
 pub const MAX_FRAME: usize = 4 * 1024 * 1024;
@@ -231,6 +234,8 @@ pub struct Can {
     /// `pictures::gaps`) the file is found. An agent that has not said so
     /// is only asked for paths as they stand.
     pub joins: bool,
+    /// And films (see `pictures::film`), and a picture that stands for one.
+    pub films: bool,
 }
 
 /// Word of how fast a session's output is to be sent (see
@@ -316,6 +321,8 @@ pub enum Part {
         /// How long the file itself is: the same as `size`, but for a
         /// preview, where what follows is a small picture made of it.
         whole: u64,
+        /// What is known of the film that is a picture of.
+        film: Option<film::About>,
     },
     Bytes(Vec<u8>),
     Ends,
@@ -325,6 +332,23 @@ pub enum Part {
     /// It will not be sent, or no more of it: why, as a word and what
     /// goes with it (see `pictures::Refusal::code`).
     Refused(String),
+}
+
+/// What is said of a film a picture is of, if it makes sense.
+fn about_film(v: &Value) -> Option<film::About> {
+    let side = |n: usize| v.get("size")?.get(n)?.as_u64();
+    let said = |name: &str| v.get(name).and_then(Value::as_bool).unwrap_or(false);
+    film::About {
+        size: (u32::try_from(side(0)?).ok()?, u32::try_from(side(1)?).ok()?),
+        length: v.get("length")?.as_u64()?,
+        sound: if said("sound") {
+            film::Sound::Some
+        } else {
+            film::Sound::None
+        },
+        moves: said("moves"),
+    }
+    .sensible()
 }
 
 /// How each [`Part`] is marked, after the picture's number.
@@ -401,7 +425,11 @@ impl Frame {
             Frame::About(said) => (b'A', said.clone().into_bytes()),
             Frame::Can(can) => (
                 b'C',
-                json(json!({ "pictures": can.pictures, "joins": can.joins })),
+                json(json!({
+                    "pictures": can.pictures,
+                    "joins": can.joins,
+                    "films": can.films,
+                })),
             ),
             Frame::Fetch(fetch) if fetch.cancel => {
                 (b'F', json(json!({ "id": fetch.id, "cancel": true })))
@@ -432,14 +460,24 @@ impl Frame {
                         path,
                         modified,
                         whole,
+                        film,
                     } => {
                         payload.push(PART_BEGINS);
-                        payload.extend(json(json!({
+                        let mut begins = json!({
                             "size": size,
                             "path": path,
                             "modified": modified,
                             "whole": whole,
-                        })));
+                        });
+                        if let Some(film) = film {
+                            begins["film"] = json!({
+                                "size": [film.size.0, film.size.1],
+                                "length": film.length,
+                                "sound": film.sound == film::Sound::Some,
+                                "moves": film.moves,
+                            });
+                        }
+                        payload.extend(json(begins));
                     }
                     Part::Bytes(bytes) => {
                         payload.push(PART_BYTES);
@@ -522,6 +560,7 @@ impl Frame {
                 Frame::Can(Can {
                     pictures: v.get("pictures").and_then(Value::as_bool).unwrap_or(false),
                     joins: v.get("joins").and_then(Value::as_bool).unwrap_or(false),
+                    films: v.get("films").and_then(Value::as_bool).unwrap_or(false),
                 })
             }
             b'F' => {
@@ -578,6 +617,7 @@ impl Frame {
                                 Some(whole) => whole,
                                 None => number(&v, "size"),
                             },
+                            film: v.get("film").and_then(about_film),
                         }
                     }
                     PART_BYTES => Part::Bytes(rest.to_vec()),
@@ -2573,6 +2613,7 @@ mod tests {
             Frame::Can(Can {
                 pictures: true,
                 joins: true,
+                films: true,
             }),
             Frame::Fetch(Fetch {
                 id: u64::MAX,
@@ -2601,6 +2642,12 @@ mod tests {
                     path: longest.clone(),
                     modified: u64::MAX,
                     whole: u64::MAX,
+                    film: Some(film::About {
+                        size: (8192, 8192),
+                        length: film::LONGEST,
+                        sound: film::Sound::Some,
+                        moves: true,
+                    }),
                 },
             }),
             Frame::Picture(Piece {
@@ -2650,17 +2697,19 @@ mod tests {
             Frame::read(&mut wire.as_slice())
         };
         assert_eq!(
-            read(b'C', br#"{"pictures":true,"films":true}"#).unwrap(),
+            read(b'C', br#"{"pictures":true,"dances":true}"#).unwrap(),
             Some(Frame::Can(Can {
                 pictures: true,
                 joins: false,
+                films: false,
             }))
         );
         assert_eq!(
-            read(b'C', br#"{"films":true}"#).unwrap(),
+            read(b'C', br#"{"dances":true}"#).unwrap(),
             Some(Frame::Can(Can {
                 pictures: false,
                 joins: false,
+                films: false,
             }))
         );
         assert_eq!(
@@ -2742,6 +2791,7 @@ mod tests {
         round_trip(Frame::Can(Can {
             pictures: true,
             joins: true,
+            films: true,
         }));
         round_trip(Frame::Fetch(Fetch {
             id: 9,
@@ -2779,12 +2829,19 @@ mod tests {
                 path: "/work/site/shots/a b.png".into(),
                 modified: 1_797_000_000_123,
                 whole: 489_574,
+                film: None,
             },
             Part::Begins {
                 size: 48_000,
                 path: "/work/site/shots/a b.png".into(),
                 modified: 1_797_000_000_123,
                 whole: 25 * 1024 * 1024,
+                film: Some(film::About {
+                    size: (1920, 1080),
+                    length: 27_000_000,
+                    sound: film::Sound::Some,
+                    moves: true,
+                }),
             },
             Part::Bytes(vec![0x89, b'P', b'N', b'G', 0, 255]),
             Part::Bytes(Vec::new()),

@@ -521,6 +521,7 @@ fn pipe(
     say(Frame::Can(Can {
         pictures: true,
         joins: true,
+        films: true,
     }));
     let gate = Arc::new(Gate::default());
     let hold = Arc::new(Hold::default());
@@ -843,6 +844,7 @@ mod tests {
             let can = Can {
                 pictures: true,
                 joins: true,
+                films: true,
             };
             assert_eq!(rig.app_reads(), Frame::Can(can));
             rig

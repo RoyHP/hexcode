@@ -1,5 +1,6 @@
 //! The line Claude Code writes of a picture, `› [image] PATH (SIZE)`, where
-//! it broke it over rows of its own.
+//! it broke it over rows of its own; or of any other file, `› [file] PATH
+//! (SIZE)`, which is read here if it is a film.
 //!
 //! It sets such a line out with the mark, the path and the size side by
 //! side, each in a column that goes on below itself when it is too narrow,
@@ -23,9 +24,9 @@
 use crate::links::{Row, SPACER, Span, path_char};
 
 use super::{
-    MARK, begins_path, gaps,
+    MARKS, begins_path, gaps,
     lines::{Line, Lines},
-    named_as_picture,
+    named_to_be_seen,
 };
 
 /// How many lines a path may be broken over, the first with them.
@@ -36,7 +37,9 @@ const POINTERS: &str = "\u{203a}\u{276f}>\u{2022}\u{25cf}\u{23fa}\u{23bf}*-+";
 const SIDES: &str = "\u{2502}\u{2503}\u{2551}|";
 /// Files that are pictures and are not shown here: a name that ends so is
 /// whole, and what is under it is another.
-const OTHERS: [&str; 8] = ["svg", "avif", "ico", "icns", "pdf", "psd", "jxl", "jp2"];
+const OTHERS: [&str; 11] = [
+    "svg", "avif", "ico", "icns", "pdf", "psd", "jxl", "jp2", "webm", "mkv", "avi",
+];
 
 /// A marked line that was broken over several, as it is on the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +113,8 @@ fn text(cells: &[char]) -> String {
 
 /// How a marked line begins.
 struct Begins {
+    /// The mark it has.
+    word: &'static str,
     /// The first cell of its text, and that of the mark; and where the
     /// path begins, unless the line has nothing after the mark.
     base: usize,
@@ -122,24 +127,26 @@ struct Begins {
 }
 
 /// How much of the mark is written from a cell on.
-fn mark_at(cells: &[char], at: usize) -> usize {
+fn mark_at(cells: &[char], at: usize, word: &str) -> usize {
     let same = |(c, m): &(&char, char)| c.eq_ignore_ascii_case(m);
     let cells = cells.get(at..).unwrap_or_default();
-    cells.iter().zip(MARK.chars()).take_while(same).count()
+    cells.iter().zip(word.chars()).take_while(same).count()
 }
 
+/// Whether there is any mark on a line.
 fn has_mark(cells: &[char]) -> bool {
-    (0..cells.len()).any(|at| mark_at(cells, at) == MARK.len())
+    let at = |at: usize| (MARKS.iter()).any(|word| mark_at(cells, at, word) == word.len());
+    (0..cells.len()).any(at)
 }
 
 /// Whether the rows of the mark's column, so many, come to the mark, put
 /// together: the last letter of each may be covered.
-fn is_mark(text: &str, rows: usize) -> bool {
+fn is_mark(text: &str, rows: usize, word: &str) -> bool {
     let mut rest = text.chars().map(|c| c.to_ascii_lowercase()).peekable();
-    let there = (MARK.chars())
+    let there = (word.chars())
         .filter(|m| rest.next_if_eq(m).is_some())
         .count();
-    let covered = MARK.len() - there;
+    let covered = word.len() - there;
     rest.peek().is_none() && there >= 4 && (covered <= rows || text.ends_with(']'))
 }
 
@@ -154,22 +161,22 @@ impl Begins {
         let margin = text(cells.get(first..left.min(cells.len()))?).to_ascii_lowercase();
         // (With its beginning on it, it is the mark of another line.)
         let another = margin.contains('[') && !(self.lead && n == 1);
-        match MARK.contains(margin.trim()) && !another {
+        match self.word.contains(margin.trim()) && !another {
             true => next(cells, left),
             false => Some(first),
         }
     }
 
     /// The marked line that begins with one, given that and those after it.
-    fn on(cells: &[char], room: Room, below: &[&[char]]) -> Option<Self> {
+    fn on(cells: &[char], room: Room, below: &[&[char]], word: &'static str) -> Option<Self> {
         let base = next(cells, room.from)?;
         let pointed = POINTERS.contains(cells[base]);
-        if let Some(mark) = (base..cells.len()).find(|at| mark_at(cells, *at) == MARK.len()) {
+        if let Some(mark) = (base..cells.len()).find(|at| mark_at(cells, *at, word) == word.len()) {
             // (After a pointer or the like, at the most: not in a sentence.)
             if cells[base..mark].iter().any(|c| c.is_alphanumeric()) {
                 return None;
             }
-            let after = mark + MARK.len();
+            let after = mark + word.len();
             let left = next(cells, after);
             // (Right after it, nothing but a path.)
             let close = cells.get(after).filter(|c| **c != ' ');
@@ -177,6 +184,7 @@ impl Begins {
                 return None;
             }
             return Some(Self {
+                word,
                 base,
                 mark,
                 left,
@@ -190,7 +198,7 @@ impl Begins {
             true => next(cells, base + 1)?,
             false => base,
         };
-        let marked = mark_at(cells, mark);
+        let marked = mark_at(cells, mark, word);
         let left = match marked {
             0 if pointed => mark,
             1 if pointed => next(cells, mark + 1)?,
@@ -210,7 +218,7 @@ impl Begins {
         let mut margin = text(cells.get(mark..left.min(mark + marked))?);
         let mut below = below.iter().take(3);
         let mut rows = usize::from(!margin.is_empty());
-        while !is_mark(&margin, rows) {
+        while !is_mark(&margin, rows, word) {
             let cells = room.cells(below.next()?)?;
             if next(cells, room.from)? < base {
                 return None;
@@ -220,6 +228,7 @@ impl Begins {
             margin.extend(part.iter().filter(|c| **c != ' '));
         }
         Some(Self {
+            word,
             base,
             mark: base,
             left: Some(left),
@@ -361,7 +370,7 @@ fn is_done(path: &str, after: Option<&str>) -> bool {
         let after = after.split(' ').next().unwrap_or_default();
         path.to_ascii_lowercase().ends_with(".tif") && after.eq_ignore_ascii_case("f")
     });
-    named_as_picture(path) && !more
+    named_to_be_seen(path) && !more
 }
 
 /// Whether a name is that of a file that is not shown as a picture.
@@ -431,7 +440,7 @@ impl Broken {
         // (Nearly every line is none, and the rest is not read for it.)
         let marked = |line: &Line| {
             let mut twos = line.cells.windows(2);
-            twos.any(|two| two[0] == '[' && matches!(two[1], 'i' | 'I'))
+            twos.any(|two| two[0] == '[' && matches!(two[1], 'i' | 'I' | 'f' | 'F'))
         };
         let here = lines.get(n, read)?;
         let begins = next(&here.cells, 0)?;
@@ -453,10 +462,27 @@ impl Broken {
         let cells: Vec<&[char]> = all.iter().map(|line| line.cells.as_slice()).collect();
         let room = Room::of(cells[0])?;
         let first = room.cells(cells[0])?;
-        let begins = Begins::on(first, room, &cells[1..]);
-        let read = begins
-            .as_ref()
-            .and_then(|begins| Self::read(&cells, room, begins));
+        let read_as = |word| {
+            let begins = Begins::on(first, room, &cells[1..], word);
+            let read = begins
+                .as_ref()
+                .and_then(|begins| Self::read(&cells, room, begins));
+            // (A file of any other kind is not for here, and its line is read
+            // like any text, unless it ends as what is.)
+            let ours = |(reading, done, _): &(Reading, bool, usize)| {
+                let seen = |part: &Part| named_to_be_seen(part.text.trim());
+                word == MARKS[0] || *done || reading.parts.iter().any(seen)
+            };
+            (begins, read.filter(ours))
+        };
+        let mut found = read_as(MARKS[0]);
+        if found.1.is_none() {
+            let other = read_as(MARKS[1]);
+            if other.1.is_some() || found.0.is_none() {
+                found = other;
+            }
+        }
+        let (begins, read) = found;
         let Some((reading, done, lost)) = read else {
             let left = begins.and_then(|begins| begins.left);
             return (top && (left.is_some() || !mark))
@@ -520,7 +546,7 @@ impl Broken {
                 }
             } else if !done
                 && (is_other(&path)
-                    || (named_as_picture(word) && word != path)
+                    || (named_to_be_seen(word) && word != path)
                     || !(begins_path(word) || (sized && word == path)))
             {
                 return None;
@@ -715,7 +741,8 @@ impl Broken {
         let begins = next(first, room.from)?;
         // (The end of the mark may be before them, in its own column.)
         let word = text(first[begins..].split(|c| *c == ' ').next()?);
-        let rest_of_mark = word.ends_with(']') && MARK.ends_with(&word.to_ascii_lowercase());
+        let small = word.to_ascii_lowercase();
+        let rest_of_mark = word.ends_with(']') && MARKS.iter().any(|mark| mark.ends_with(&small));
         // (A marked line that is whole is what it says, if it has its size
         // where it belongs.)
         let is_marked = left.is_some();

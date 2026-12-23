@@ -18,6 +18,7 @@ pub mod convert;
 mod decode;
 #[cfg(test)]
 pub mod decode;
+pub mod film;
 pub mod gaps;
 #[cfg(test)]
 pub mod laid_out;
@@ -88,6 +89,12 @@ pub fn named_as_picture(path: &str) -> bool {
         .extension()
         .and_then(|kind| kind.to_str())
         .is_some_and(|kind| KINDS.contains(&kind.to_ascii_lowercase().as_str()))
+}
+
+/// Whether a path is named as what is looked at in the viewer is: a
+/// picture, or a film.
+pub fn named_to_be_seen(path: &str) -> bool {
+    named_as_picture(path) || film::named_as_film(path)
 }
 
 /// What kind of picture a file is, by how it begins: the system's name
@@ -188,8 +195,10 @@ pub fn bytes_words(bytes: u64) -> String {
         format!("{bytes} B")
     } else if n < KB * KB {
         format!("{:.1} KB", n / KB)
-    } else {
+    } else if n < KB * KB * KB {
         format!("{:.1} MB", n / (KB * KB))
+    } else {
+        format!("{:.1} GB", n / (KB * KB * KB))
     }
 }
 
@@ -209,8 +218,12 @@ pub enum Refusal {
     NotFile,
     /// It does not begin as a picture does, whatever it is called.
     NotPicture,
+    /// It is named as a film is, and does not begin as one does.
+    NotFilm,
     /// It is larger than is read: so many bytes.
     TooLarge(u64),
+    /// It is a film larger than is played: so many bytes.
+    FilmTooLarge(u64),
     /// The system would not let it be read.
     Denied,
     /// Too many pictures are being read from that machine at once.
@@ -227,6 +240,9 @@ pub enum Refusal {
     Undecoded(String),
     /// It has more pixels than are decoded: so many across and down.
     TooManyPixels(u64, u64),
+    /// It is a film, and none that is played here: why, in words that go
+    /// after "not played here".
+    Unplayed(String),
     /// There is no connection to the session's machine.
     Offline,
     /// The agent on the session's machine is from before pictures could
@@ -249,7 +265,9 @@ impl Refusal {
             Refusal::Unsure => "unsure".to_owned(),
             Refusal::NotFile => "not-file".to_owned(),
             Refusal::NotPicture => "not-picture".to_owned(),
+            Refusal::NotFilm => "not-film".to_owned(),
             Refusal::TooLarge(bytes) => format!("too-large:{bytes}"),
+            Refusal::FilmTooLarge(bytes) => format!("film-too-large:{bytes}"),
             Refusal::Denied => "denied".to_owned(),
             Refusal::Busy => "busy".to_owned(),
             Refusal::Away => "away".to_owned(),
@@ -257,6 +275,7 @@ impl Refusal {
             Refusal::Broken => "broken".to_owned(),
             Refusal::Undecoded(why) => format!("undecoded:{}", one_line(why)),
             Refusal::TooManyPixels(w, h) => format!("too-many-pixels:{w}x{h}"),
+            Refusal::Unplayed(why) => format!("unplayed:{}", one_line(why)),
             // (The rest are found out on this side, and never travel.)
             other => format!("failed:{}", other.words(None)),
         }
@@ -273,13 +292,16 @@ impl Refusal {
             "unsure" => Refusal::Unsure,
             "not-file" => Refusal::NotFile,
             "not-picture" => Refusal::NotPicture,
+            "not-film" => Refusal::NotFilm,
             "too-large" => Refusal::TooLarge(rest.parse().unwrap_or(0)),
+            "film-too-large" => Refusal::FilmTooLarge(rest.parse().unwrap_or(0)),
             "denied" => Refusal::Denied,
             "busy" => Refusal::Busy,
             "away" => Refusal::Away,
             "failed" => Refusal::Failed(one_line(rest)),
             "broken" => Refusal::Broken,
             "undecoded" => Refusal::Undecoded(one_line(rest)),
+            "unplayed" => Refusal::Unplayed(one_line(rest)),
             "too-many-pixels" => {
                 let (w, h) = rest.split_once('x').unwrap_or(("0", "0"));
                 Refusal::TooManyPixels(w.parse().unwrap_or(0), h.parse().unwrap_or(0))
@@ -303,6 +325,18 @@ impl Refusal {
             }
             Refusal::NotFile => "not a file".to_owned(),
             Refusal::NotPicture => "not a picture, whatever it is called".to_owned(),
+            Refusal::NotFilm => "not a video, whatever it is called".to_owned(),
+            Refusal::FilmTooLarge(bytes) => {
+                let most = match machine {
+                    Some(_) => film::MAX_BYTES,
+                    None => film::MAX_HERE,
+                };
+                let large = match bytes {
+                    0 => String::new(),
+                    bytes => format!(": {}", bytes_words(*bytes)),
+                };
+                format!("too large to play{large} ({} at most)", bytes_words(most))
+            }
             Refusal::TooLarge(0) => {
                 format!("too large to show ({} at most)", bytes_words(MAX_BYTES))
             }
@@ -326,6 +360,7 @@ impl Refusal {
             Refusal::TooManyPixels(w, h) => {
                 format!("too many pixels to show: {w} \u{d7} {h}")
             }
+            Refusal::Unplayed(why) => format!("not played here: {why}"),
             Refusal::Offline => match machine {
                 Some(machine) => format!("no connection to {machine}"),
                 None => "no connection".to_owned(),
@@ -403,7 +438,8 @@ fn refused(e: &std::io::Error) -> Option<Refusal> {
 /// likeliest first, see [`links::path_candidates`]): the first of them
 /// there is. It must be named as a picture, be a regular file (whatever
 /// links lead to it), be no longer than `most` bytes (and never more
-/// than [`MAX_BYTES`]), and begin as a picture does. Nothing that is
+/// than [`MAX_BYTES`]), and begin as a picture does. The same goes for a
+/// film, which has a most of its own ([`film::MAX_HERE`]). Nothing that is
 /// not a regular file is so much as opened: a device or a pipe may do
 /// something for being opened. With `lightly`, for a look nobody
 /// clicked for, a file that would have to be downloaded first is
@@ -416,10 +452,11 @@ pub fn open_checked(
 ) -> Result<Opened, Refusal> {
     use std::os::macos::fs::MetadataExt;
     use std::os::unix::fs::OpenOptionsExt;
-    if !named_as_picture(named) {
+    let is_film = film::named_as_film(named);
+    if !is_film && !named_as_picture(named) {
         return Err(Refusal::Name);
     }
-    let most = most.min(MAX_BYTES);
+    let most = most.min(if is_film { film::MAX_HERE } else { MAX_BYTES });
     let mut why = Refusal::Missing;
     for path in candidates {
         match std::fs::metadata(path) {
@@ -469,7 +506,10 @@ pub fn open_checked(
             }
         };
         if size > most {
-            return Err(Refusal::TooLarge(size));
+            return Err(match is_film {
+                true => Refusal::FilmTooLarge(size),
+                false => Refusal::TooLarge(size),
+            });
         }
         let mut head = Vec::with_capacity(HEAD);
         if let Err(e) = (&mut file).take(HEAD as u64).read_to_end(&mut head) {
@@ -478,7 +518,10 @@ pub fn open_checked(
                 _ => Refusal::Failed(one_line(&e.to_string())),
             });
         }
-        if !begins_as_picture(&head) {
+        if is_film && !film::begins_as_film(&head) {
+            return Err(Refusal::NotFilm);
+        }
+        if !is_film && !begins_as_picture(&head) {
             return Err(Refusal::NotPicture);
         }
         return Ok(Opened {
@@ -508,7 +551,7 @@ pub fn same_as(have: Option<Stamp>, size: u64, modified: u64) -> bool {
 }
 
 /// Read a picture on this Mac whole, by the same checks (`lightly` as
-/// for [`open_checked`]). With `have`, the size and time of a copy
+/// for [`open_checked`]). (A film never is: see [`film::Source`].) With `have`, the size and time of a copy
 /// already held, nothing is read of a file that is still that one, and
 /// none is given back.
 pub fn read_checked(
@@ -518,6 +561,9 @@ pub fn read_checked(
     have: Option<Stamp>,
     lightly: bool,
 ) -> Result<Option<Whole>, Refusal> {
+    if !named_as_picture(named) {
+        return Err(Refusal::Name);
+    }
     let Opened {
         file,
         size,
@@ -569,12 +615,14 @@ fn is_size(text: &[char]) -> bool {
         )
 }
 
-/// How Claude Code marks the line it writes of a picture.
-const MARK: &str = "[image]";
+/// How Claude Code marks the line it writes of a picture; and of any other
+/// file, a film among them.
+const MARKS: [&str; 2] = ["[image]", "[file]"];
 
 /// What follows the mark in a line Claude Code writes of a picture it
-/// was sent or sends, `[image] PATH (SIZE)`: where what may be the path
-/// begins and ends in the line, and whether a size ended it.
+/// was sent or sends, `[image] PATH (SIZE)`, or of another file, `[file]
+/// PATH (SIZE)`: where what may be the path begins and ends in the line, and
+/// whether a size ended it.
 struct Marked {
     start: usize,
     end: usize,
@@ -595,7 +643,11 @@ fn size_tail(text: &[char]) -> Option<usize> {
 
 /// What stands after the mark in a line, if the line has the mark.
 fn after_mark(line: &[char]) -> Option<Marked> {
-    let mark: Vec<char> = MARK.chars().collect();
+    MARKS.iter().find_map(|mark| after(line, mark))
+}
+
+fn after(line: &[char], mark: &str) -> Option<Marked> {
+    let mark: Vec<char> = mark.chars().collect();
     let at = line.windows(mark.len()).position(|window| {
         window
             .iter()
@@ -633,7 +685,7 @@ fn after_mark(line: &[char]) -> Option<Marked> {
 fn may_be_path(path: &str) -> bool {
     !path.chars().any(char::is_control)
         && path.chars().count() <= MAX_PATH
-        && named_as_picture(path)
+        && named_to_be_seen(path)
 }
 
 /// The path in a line that Claude Code writes of a picture: all there
@@ -699,7 +751,7 @@ pub fn in_line(line: &[char]) -> Vec<Found> {
         {
             let part: String = line[from..stop].iter().collect();
             let address = from > start && part.starts_with("//");
-            if !address && stop - from <= MAX_PATH && named_as_picture(&part) {
+            if !address && stop - from <= MAX_PATH && named_to_be_seen(&part) {
                 found.push(Found {
                     start: from,
                     end: stop,
@@ -1580,6 +1632,58 @@ mod tests {
             assert_eq!(found.as_deref(), Some("logo.png"), "{marked}");
             assert_eq!(about(0, &screen), ["logo.png"], "{marked}");
         }
+    }
+
+    #[test]
+    fn a_film_is_found_in_the_line_of_a_file_and_other_files_are_left_as_they_were() {
+        assert_eq!(
+            paths("\u{203a} [file] /tmp/out/the tour, one.mp4 (3.2MB)"),
+            ["/tmp/out/the tour, one.mp4"]
+        );
+        // As a plain path; and with no size, it ends at a space.
+        assert_eq!(paths("see out/a.mov:3, and b.M4V"), ["out/a.mov", "b.M4V"]);
+        assert_eq!(paths("[file] out/a b.mp4"), ["b.mp4"]);
+        for none in [
+            "\u{203a} [file] /tmp/notes of mine.md (3KB)",
+            "[file] /tmp/clip.webm (3MB)",
+            "https://example.com/tour.mp4",
+        ] {
+            assert!(paths(none).is_empty(), "{none}");
+        }
+        // Broken over rows by Claude Code, in a column of its own.
+        let film = [
+            "\u{203a} [file] /private/tmp/work/out/film- (3.2MB)",
+            "         valentine.mp4",
+        ];
+        let rows = screen(&film);
+        for (row, col) in [(0, 12), (1, 12)] {
+            let found = at(&rows, row, col).expect("a path");
+            let path = "/private/tmp/work/out/film-valentine.mp4";
+            assert_eq!(gaps::plain(&found.path), path);
+        }
+        // Another file's line is read as any text is: what it was a link to
+        // it still is.
+        let rows = screen(&[
+            "\u{203a} [file] /private/tmp/work/out/the-notes- (3KB)",
+            "         of-the-day.md",
+        ]);
+        for (row, col) in [(0, 12), (1, 12)] {
+            let read = |row: usize| rows.get(row).cloned();
+            assert_eq!(written(row, col, read), Written::Nothing, "{row},{col}");
+        }
+        // Both kinds are stepped through, in the order they are written.
+        let rows = screen(&[
+            "\u{203a} [image] /tmp/a.png (2KB)",
+            "\u{203a} [file] /tmp/b.mp4 (2MB)",
+            "\u{203a} [file] /tmp/notes.md (2KB)",
+            film[0],
+            film[1],
+            "\u{203a} [image] /tmp/c.png (2KB)",
+        ]);
+        let near = near(1, 200, |row| rows.get(row).cloned());
+        let near: Vec<String> = near.iter().map(|path| gaps::plain(path)).collect();
+        let film = "/private/tmp/work/out/film-valentine.mp4";
+        assert_eq!(near, ["/tmp/a.png", "/tmp/b.mp4", film, "/tmp/c.png"]);
     }
 
     #[test]

@@ -18,6 +18,12 @@
 //! connection of any session there is on the project's Mac. Nothing
 //! here asks for a frame while nothing changes: a frame is asked for
 //! when the pointer has rested long enough and when a picture arrives.
+//!
+//! A film is found, opened, stepped to and closed as a picture is, and
+//! played while it is open (see [`films`]): it is then the film that asks for
+//! frames, one for each of its own.
+
+mod films;
 
 use std::{
     path::PathBuf,
@@ -36,7 +42,10 @@ use crate::{
     dirs,
     gpu::{Gpu, Icon, Scene, TermRenderer, TileParams, scene::TileGpu},
     links,
-    pictures::{self, Kept, Pixels, Refusal, Stamp},
+    pictures::{
+        self, Kept, Pixels, Refusal, Stamp,
+        film::{self, Source},
+    },
     popout::Win,
     pty::Waker,
     remote::{LinkState, Machine, fetch, same_host},
@@ -47,6 +56,8 @@ use super::{
     CAP_COLOR, FILE_OPEN_AFTER, KeyOutcome, LABEL_COLOR, Label, Launch, NoteStyle, PROBLEM_COLOR,
     Slot, TITLE_COLOR, Workspace, fitting_form, lines_cells, note_label, note_rows,
 };
+
+use films::Reel;
 
 /// How long the pointer rests on a picture's path before the preview of
 /// it is asked for.
@@ -103,6 +114,12 @@ impl Named {
             ..self.clone()
         }
     }
+
+    /// Whether it is a film, to be played (and not the picture that stands
+    /// for one).
+    fn plays(&self) -> bool {
+        !self.small && film::named_as_film(&pictures::gaps::plain(&self.path))
+    }
 }
 
 /// A picture read and decoded.
@@ -123,6 +140,11 @@ pub(super) struct Picture {
     file: Option<Arc<Vec<u8>>>,
     /// Where the file is, on the machine it is on.
     at: String,
+    /// What is known of the film it is a picture of, if it is of one.
+    film: Option<film::About>,
+    /// The file again, for a GIF with more than one picture in it: it is
+    /// played like a film.
+    moves: Option<Arc<Source>>,
 }
 
 impl Picture {
@@ -134,6 +156,7 @@ impl Picture {
     fn weight(&self) -> usize {
         self.levels.iter().map(|level| level.len()).sum::<usize>()
             + self.file.as_ref().map_or(0, |f| f.len())
+            + self.moves.as_ref().map_or(0, |film| film.weight())
     }
 }
 
@@ -147,6 +170,8 @@ enum State {
         of: u64,
     },
     Ready(Arc<Picture>),
+    /// It is a film, and is there to be played, or has begun to come.
+    Film(Arc<Source>),
     Failed(Refusal),
 }
 
@@ -161,6 +186,14 @@ enum News {
     Done(Named, Result<Picture, Unshown>),
     /// A picture that was copied is ready for the clipboard.
     Copied(PictureCopy),
+    /// A film is there, or has begun to come; and that is all of it.
+    Film(Named, Arc<Source>),
+    FilmWhole(Named),
+    /// Something came of the film that is played.
+    Moved,
+    /// A film that was fetched has been written to a file, for the Mac's
+    /// own player to open.
+    Written(PathBuf),
 }
 
 /// Why there is no picture, and which file there is none of, where that
@@ -218,6 +251,9 @@ impl After {
 enum Word {
     Same,
     Here(Arc<Picture>),
+    /// It is a film, and there; or all of it is.
+    Film(Arc<Source>),
+    Whole,
     Not(Refusal, Option<Stamp>),
 }
 
@@ -261,6 +297,16 @@ fn take_in(
             after.heard(new, now);
             Came::Anew
         }
+        Word::Film(film) => {
+            *state = State::Film(film.clone());
+            // (Whether it has changed is asked once all of it is here.)
+            (after.unshown, after.at) = (None, None);
+            Came::Anew
+        }
+        Word::Whole => {
+            after.heard(true, now);
+            Came::Anew
+        }
         Word::Not(why, file) => {
             if may_pass(why) {
                 after.heard(file.is_some() && *file != after.unshown, now);
@@ -270,7 +316,7 @@ fn take_in(
             // (There is no asking now whether the file has changed: the
             // one there is, is still what is shown.)
             if no_way(why) {
-                if let State::Ready(_) = state {
+                if matches!(state, State::Ready(_)) || is_whole(state) {
                     return Came::Nothing;
                 }
                 if let Some(kept) = kept {
@@ -286,6 +332,11 @@ fn take_in(
             Came::Anew
         }
     }
+}
+
+/// Whether it is a film of which there is no more to come.
+fn is_whole(state: &State) -> bool {
+    matches!(state, State::Film(film) if film.is_whole())
 }
 
 /// A picture as it is drawn: which, and its tile.
@@ -436,6 +487,8 @@ struct Open {
     /// When its file is to be asked after, if it is still shown then.
     after: After,
     texture: Option<Texture>,
+    /// What is played, if it is a film.
+    reel: Reel,
     caption: Option<Label>,
     /// How many cells across the longest line under it takes.
     caption_cells: usize,
@@ -448,6 +501,7 @@ impl Open {
         let path = &self.list[self.index].path;
         match &self.state {
             State::Ready(picture) if pictures::gaps::any(path) => pictures::name_of(&picture.at),
+            State::Film(film) if pictures::gaps::any(path) => pictures::name_of(film.at()),
             _ => pictures::name_of(path),
         }
     }
@@ -506,11 +560,13 @@ pub struct PictureCopy {
 
 /// The flat tiles the viewer draws with: what dims the window behind an
 /// open picture, what stands behind a preview's words, and what stands
-/// behind what is written under an open picture.
+/// behind what is written under an open picture; and the line under a film,
+/// in its three parts, with the knob on it.
 struct Faces {
     backdrop: TileGpu,
     chip: TileGpu,
     caption: TileGpu,
+    line: [TileGpu; 4],
 }
 
 pub(super) struct Viewer {
@@ -544,6 +600,14 @@ pub(super) struct Viewer {
     /// once one has been.
     temp: Option<PathBuf>,
     copied: Option<PictureCopy>,
+    /// Films written to a file since this was last asked, to be opened.
+    written: Vec<PathBuf>,
+    /// The windows that cannot be seen: no film plays in those.
+    unseen: Vec<Win>,
+    /// The window the pointer drags along a film's line in.
+    dragging: Option<Win>,
+    /// What plays the sound of films; nothing, where none is to be heard.
+    speakers: Option<film::sound::Speakers>,
 }
 
 /// Word of how reading a picture went, owed by the thread that reads it:
@@ -571,6 +635,16 @@ impl<F: Fn(News)> Owed<F> {
                 Ok(Some(picture)) => News::Done(named, Ok(picture)),
                 Err(why) => News::Done(named, Err(why)),
             });
+        }
+    }
+}
+
+impl<F: Fn(News)> Owed<F> {
+    /// It is a film, and all of it is here.
+    fn film(mut self, film: Source) {
+        if let Some(named) = self.named.take() {
+            (self.tell)(News::Film(named.clone(), Arc::new(film)));
+            (self.tell)(News::FilmWhole(named));
         }
     }
 }
@@ -607,8 +681,10 @@ fn may_pass(why: &Refusal) -> bool {
         why,
         Refusal::Missing
             | Refusal::NotPicture
+            | Refusal::NotFilm
             | Refusal::Broken
             | Refusal::Undecoded(_)
+            | Refusal::Unplayed(_)
             | Refusal::Failed(_)
             | Refusal::Busy
             | Refusal::Offline
@@ -655,14 +731,19 @@ fn pictured(
         levels.push(smaller);
         (w, h) = (nw, nh);
     }
+    let bytes = Arc::new(bytes);
+    let moves = !small && film::gif_moves(&bytes);
+    let moves = moves.then(|| Source::of_bytes(bytes.clone(), modified, at.clone()));
     Ok(Picture {
         size: (decoded.width, decoded.height),
         kept: decoded.kept,
         levels,
         bytes: whole,
         modified,
-        file: keep_file.then(|| Arc::new(bytes)),
+        file: keep_file.then_some(bytes),
         at,
+        film: None,
+        moves: moves.map(Arc::new),
     })
 }
 
@@ -702,14 +783,16 @@ fn copy_forms(picture: &Picture, file: Option<Vec<u8>>) -> Vec<(&'static str, Ve
 
 /// The lines under an open picture: its name, what there is to say of
 /// it, and the keys. `cols` is how many cells there are for them.
-fn caption_lines(open: &Open, cols: usize) -> Vec<(String, NoteStyle)> {
+fn caption_lines(open: &Open, cols: usize, now: Instant) -> Vec<(String, NoteStyle)> {
     let mut about: Vec<String> = Vec::new();
     let mut style = NoteStyle::plain(TITLE_COLOR);
     match &open.state {
         State::Ready(picture) => {
             about.push(format!("{} \u{d7} {}", picture.size.0, picture.size.1));
+            about.extend(open.reel.words(now));
             about.push(pictures::bytes_words(picture.bytes));
         }
+        State::Film(film) => about.extend(films::about_words(open, film, now)),
         State::Loading { got, of } if *of > 0 => about.push(format!(
             "loading\u{2026} {} of {}",
             pictures::bytes_words(*got),
@@ -729,37 +812,75 @@ fn caption_lines(open: &Open, cols: usize) -> Vec<(String, NoteStyle)> {
     }
     let ready = matches!(open.state, State::Ready(_));
     let several = open.list.len() > 1;
+    let film = films::keys(open);
     // The keys, in fewer words where the window is narrow.
-    let keys: Vec<String> = [
+    let on = film.sound == Some(true);
+    let shown: [(bool, [&str; 4]); 8] = [
         (
             several,
-            "Left/Right: the others",
-            "Left/Right: others",
-            "\u{2190}\u{2192}",
+            [
+                "Left/Right: the others",
+                "Left/Right: others",
+                "\u{2190}\u{2192} others",
+                "\u{2190}\u{2192}",
+            ],
+        ),
+        (
+            film.plays,
+            match film.paused {
+                true => ["Space: go on", "Space: go on", "space go on", "space"],
+                false => ["Space: pause", "Space: pause", "space pause", "space"],
+            },
+        ),
+        (
+            film.plays,
+            [
+                "Shift+Left/Right: 5 seconds",
+                "Shift+\u{2190}\u{2192}: 5 s",
+                "\u{21e7}\u{2190}\u{2192} 5 s",
+                "\u{21e7}\u{2190}\u{2192}",
+            ],
+        ),
+        (
+            film.sound.is_some(),
+            match on {
+                true => ["M: sound off", "M: sound off", "M sound off", "M"],
+                false => ["M: sound on", "M: sound on", "M sound on", "M"],
+            },
         ),
         (
             ready,
-            "Return: open in Preview",
-            "Return: Preview",
-            "\u{23ce}",
+            [
+                "Return: open in Preview",
+                "Return: Preview",
+                "\u{23ce} Preview",
+                "\u{23ce}",
+            ],
         ),
-        (ready, "Cmd+C: copy", "Cmd+C: copy", "\u{2318}C"),
-        (true, "Esc: close", "Esc: close", "esc"),
-    ]
-    .into_iter()
-    .filter(|(on, ..)| *on)
-    .fold(
-        vec![Vec::new(), Vec::new(), Vec::new()],
-        |mut forms, key| {
-            forms[0].push(key.1);
-            forms[1].push(key.2);
-            forms[2].push(key.3);
-            forms
-        },
-    )
-    .into_iter()
-    .map(|form: Vec<&str>| form.join("  \u{b7}  "))
-    .collect();
+        (
+            film.opens,
+            [
+                "Return: open in QuickTime Player",
+                "Return: QuickTime",
+                "\u{23ce} QuickTime",
+                "\u{23ce}",
+            ],
+        ),
+        (
+            ready || film.opens,
+            ["Cmd+C: copy", "Cmd+C: copy", "\u{2318}C copy", "\u{2318}C"],
+        ),
+        (true, ["Esc: close", "Esc: close", "esc close", "esc"]),
+    ];
+    let keys: Vec<String> = (0..4)
+        // (The third is for the many there are of what plays.)
+        .filter(|form| *form != 2 || film.plays)
+        .map(|form| {
+            let there = shown.iter().filter(|(on, _)| *on);
+            let words: Vec<&str> = there.map(|(_, forms)| forms[form]).collect();
+            words.join("  \u{b7}  ")
+        })
+        .collect();
     let keys = fitting_form(&keys, cols).unwrap_or("").to_owned();
     vec![
         (open.name(), NoteStyle::bold(LABEL_COLOR)),
@@ -771,7 +892,8 @@ fn caption_lines(open: &Open, cols: usize) -> Vec<(String, NoteStyle)> {
 /// What a preview says while it has no picture.
 fn chip_words(state: &State, machine: Option<&str>) -> Option<String> {
     match state {
-        State::Ready(_) => None,
+        State::Ready(picture) => picture.film.map(films::sign),
+        State::Film(_) => None,
         State::Loading { got, of } if *of > 0 => Some(format!(
             "loading\u{2026} {} of {}",
             pictures::bytes_words(*got),
@@ -863,6 +985,10 @@ impl Viewer {
             idle_since: None,
             temp: None,
             copied: None,
+            written: Vec::new(),
+            unseen: Vec::new(),
+            dragging: None,
+            speakers: None,
         }
     }
 
@@ -883,6 +1009,7 @@ impl Viewer {
             index: 0,
             state: State::Loading { got: 0, of: 0 },
             texture: None,
+            reel: Reel::default(),
             caption: None,
             caption_cells: 0,
             after: After::default(),
@@ -1007,6 +1134,11 @@ impl Viewer {
                 // look nobody clicked for.)
                 let most = pictures::MAX_BYTES;
                 let path = pictures::gaps::plain(&path);
+                if film::named_as_film(&path) {
+                    let found = file.and_then(|file| films::opened(&path, file, small));
+                    films::read_here(owed, found, have, small, &stop);
+                    return;
+                }
                 let read =
                     file.and_then(|file| pictures::read_checked(&path, &[file], most, have, small));
                 owed.done(read.map_err(|why| (why, None)).and_then(|whole| {
@@ -1030,6 +1162,8 @@ impl Viewer {
         let stopped = stop.clone();
         let reply = fetch::Reply::new(move |heard| match heard {
             fetch::News::Coming { got, of } => tell(News::Coming(named.clone(), got, of)),
+            fetch::News::Begins(film) => tell(News::Film(named.clone(), film)),
+            fetch::News::Whole => tell(News::FilmWhole(named.clone())),
             fetch::News::Same => tell(News::Same(named.clone())),
             fetch::News::Not(why) => tell(News::Done(named.clone(), Err((why, None)))),
             // (Decoded in a thread of its own: this one is the link's,
@@ -1039,6 +1173,7 @@ impl Viewer {
                 bytes,
                 modified,
                 whole,
+                film,
             } => {
                 let owed = Owed::new(named.clone(), tell.clone());
                 let stop = stopped.clone();
@@ -1047,6 +1182,7 @@ impl Viewer {
                 let work = move || {
                     let stamp = (whole, modified);
                     let picture = pictured(bytes, path, stamp, small, !small, &stop);
+                    let picture = picture.map(|picture| films::standing_for(picture, film));
                     owed.done(picture.map(Some).map_err(|why| (why, Some(stamp))));
                 };
                 let _ = thread::Builder::new().name("picture".into()).spawn(work);
@@ -1077,15 +1213,39 @@ impl Viewer {
         let mut wins = Vec::new();
         while let Ok(news) = self.news.1.try_recv() {
             let (named, word) = match news {
+                News::Moved => {
+                    wins.extend(self.open.as_ref().map(|open| open.win));
+                    continue;
+                }
+                News::Written(path) => {
+                    self.written.push(path);
+                    continue;
+                }
+                // (It is still being read: there is more to come.)
+                News::Film(named, film) => {
+                    if let Some(open) = &mut self.open
+                        && open.list[open.index] == named
+                    {
+                        open.reel = Reel::default();
+                        let word = Word::Film(film);
+                        take_in(&mut open.state, &mut open.after, &word, None, now);
+                        wins.push(open.win);
+                    }
+                    continue;
+                }
+                News::FilmWhole(named) => (named, Word::Whole),
                 News::Coming(named, got, of) => {
                     // (How far one has come is said only where nothing
                     // of it is shown yet: a kept one being read again
                     // stays up meanwhile.)
                     if let Some(open) = &mut self.open
                         && open.list[open.index] == named
-                        && matches!(open.state, State::Loading { .. })
+                        && matches!(open.state, State::Loading { .. } | State::Film(_))
                     {
-                        open.state = State::Loading { got, of };
+                        // (A film says so itself.)
+                        if !matches!(open.state, State::Film(_)) {
+                            open.state = State::Loading { got, of };
+                        }
                         wins.push(open.win);
                     }
                     if let Some(preview) = &mut self.preview
@@ -1137,7 +1297,12 @@ impl Viewer {
             if let Some(open) = &mut self.open
                 && open.list[open.index] == named
             {
-                match take_in(&mut open.state, &mut open.after, &word, kept.as_ref(), now) {
+                let came = take_in(&mut open.state, &mut open.after, &word, kept.as_ref(), now);
+                // (What was played is not what there is now.)
+                if came == Came::Anew && matches!(word, Word::Not(..)) {
+                    open.reel = Reel::default();
+                }
+                match came {
                     Came::Nothing if open.after.at.is_none() => {}
                     // (With nothing new to draw, but the file to be asked
                     // after once more, it is a frame that sees to when.)
@@ -1215,6 +1380,7 @@ impl Viewer {
 
     /// Open the viewer on what was clicked.
     fn open_now(&mut self, pending: Pending, over: Over, session: Option<&Session>, now: Instant) {
+        self.dragging = None;
         let by = (pending.session, session);
         let (state, ask_at) = self.want(&pending.list[pending.index], by, now);
         self.preview = None;
@@ -1230,6 +1396,7 @@ impl Viewer {
             state,
             after: After::first(ask_at),
             texture: None,
+            reel: Reel::default(),
             caption: None,
             caption_cells: 0,
         });
@@ -1302,7 +1469,9 @@ impl Viewer {
             open.index = to;
             open.state = state;
             open.after = After::first(ask_at);
+            open.reel = Reel::default();
         }
+        self.dragging = None;
         true
     }
 
@@ -1317,6 +1486,7 @@ impl Viewer {
         self.hushed.take_if(|(on, _)| *on == win);
         self.release.take_if(|on| *on == win);
         self.moved.retain(|on| *on != win);
+        self.unseen.retain(|on| *on != win);
     }
 
     /// The windows anything is kept for.
@@ -1477,6 +1647,11 @@ impl Viewer {
                 due = Some(due.map_or(at, |due| due.min(at)));
             }
         }
+        // A film has the picture that is due shown, and says when the next
+        // is.
+        if let Some(at) = self.tend_film(win, now) {
+            due = Some(due.map_or(at, |due| due.min(at)));
+        }
         // A picture that stays on screen has its file asked after again,
         // whether it was just read or is shown on trust (its file was
         // seen a moment ago to be the one that is kept): a moment later,
@@ -1550,6 +1725,7 @@ impl Viewer {
             after.at = None;
             let have = match &*state {
                 State::Ready(picture) => Some(picture.stamp()),
+                State::Film(film) => Some(film.stamp()),
                 State::Failed(_) => after.unshown,
                 State::Loading { .. } => None,
             };
@@ -1596,7 +1772,8 @@ impl Viewer {
             let levels = texture.picture.levels.iter();
             levels.map(|level| level.len()).sum::<usize>()
         };
-        open.map_or(0, bytes) + preview.map_or(0, bytes)
+        let film = self.open.as_ref().map_or(0, |open| open.reel.weight());
+        open.map_or(0, bytes) + preview.map_or(0, bytes) + film
     }
 
     /// The glyphs moved: what is written is written again.
@@ -1627,6 +1804,7 @@ impl Viewer {
                 backdrop: scene.create_button(gpu),
                 chip: scene.create_button(gpu),
                 caption: scene.create_button(gpu),
+                line: std::array::from_fn(|_| scene.create_button(gpu)),
             });
         }
         let textured = |texture: &mut Option<Texture>, state: Option<&State>| match state {
@@ -1650,7 +1828,8 @@ impl Viewer {
             // a slow link the wait is long, and what was pointed at
             // has been seen already.)
             let meanwhile = match &open.state {
-                State::Loading { .. } => {
+                // (Or of a film nothing has come of yet.)
+                State::Loading { .. } | State::Film(_) if !open.reel.is_shown() => {
                     let small = open.list[open.index].small();
                     let kept = self.kept.peek_mut(&small);
                     kept.map(|(picture, _)| State::Ready(picture.clone()))
@@ -1663,7 +1842,7 @@ impl Viewer {
             );
             let room = (view.x - 2.0 * MARGIN * canvas.scale) / cell.width.max(1) as f32;
             let cols = (room.max(1.0) as usize).clamp(8, 120);
-            let lines = caption_lines(open, cols);
+            let lines = caption_lines(open, cols, Instant::now());
             open.caption_cells = (lines.iter())
                 .map(|(line, _)| lines_cells(line))
                 .max()
@@ -1695,6 +1874,9 @@ impl Viewer {
                 open.caption = Some(note_label(term, gpu, scene, encoder, rows, key, grid));
             }
         }
+        // (Once there is what is written under it: it has the room that
+        // leaves.)
+        self.draw_film(canvas, gpu, scene);
         if let Some(preview) = &mut self.preview
             && preview.win == canvas.win
         {
@@ -1725,7 +1907,8 @@ impl Viewer {
                             Some(State::Failed(_)) => PROBLEM_COLOR,
                             _ => LABEL_COLOR,
                         };
-                        let rows = note_rows(&[(words.as_str(), NoteStyle::plain(color))], cols);
+                        let style = NoteStyle::plain(color);
+                        let rows = note_rows(&[(words.as_str(), style)], cols);
                         preview.chip =
                             Some(note_label(term, gpu, scene, encoder, rows, words, grid));
                     }
@@ -1742,8 +1925,17 @@ impl Viewer {
             State::Ready(picture) => picture,
             // (The small one shown meanwhile: see `draw`.)
             State::Loading { .. } => &open.texture.as_ref()?.picture,
+            State::Film(_) => {
+                return self.fitted(canvas, films::size_of(open)?);
+            }
             State::Failed(_) => return None,
         };
+        self.fitted(canvas, picture.size)
+    }
+
+    /// The room there is for what is open: its middle, and how large it is.
+    fn room(&self, canvas: Canvas) -> Option<(Vec2, Vec2)> {
+        let open = self.open.as_ref().filter(|open| open.win == canvas.win)?;
         let view = Vec2::new(canvas.viewport.0 as f32, canvas.viewport.1 as f32);
         let margin = MARGIN * canvas.scale;
         let top = margin.max(canvas.top_inset + 8.0 * canvas.scale);
@@ -1751,12 +1943,18 @@ impl Viewer {
             .caption
             .as_ref()
             .map_or(0.0, |label| label.surface.height() as f32);
-        let gap = 12.0 * canvas.scale;
+        // (Under a film there is a line.)
+        let gap = if open.reel.moves() { films::GAP } else { 12.0 } * canvas.scale;
         let room = Vec2::new(view.x - 2.0 * margin, view.y - top - margin - caption - gap);
-        let (w, h) = pictures::fit(picture.size, (room.x, room.y), canvas.scale);
-        let size = Vec2::new(w, h);
         let center = Vec2::new(view.x / 2.0, top + room.y.max(1.0) / 2.0);
-        Some((center.round(), size))
+        Some((center, room))
+    }
+
+    /// Where something so large is drawn, and how large, fitted to the room.
+    fn fitted(&self, canvas: Canvas, size: (u32, u32)) -> Option<(Vec2, Vec2)> {
+        let (center, room) = self.room(canvas)?;
+        let (w, h) = pictures::fit(size, (room.x, room.y), canvas.scale);
+        Some((center.round(), Vec2::new(w, h)))
     }
 
     /// Where the caption is drawn: its centre.
@@ -1814,10 +2012,11 @@ impl Viewer {
                     ..TileParams::plain((view / 2.0).extend(0.0), view)
                 },
             ));
-            if let (Some(texture), Some((center, size))) = (&open.texture, self.open_place(canvas))
-            {
+            let still = open.texture.as_ref().map(|texture| &texture.tile);
+            let shown = open.reel.tile().or(still);
+            if let (Some(tile), Some((center, size))) = (shown, self.open_place(canvas)) {
                 tiles.push((
-                    &texture.tile,
+                    tile,
                     TileParams {
                         radius: 4.0 * s,
                         border_color: [1.0, 1.0, 1.0, 0.16],
@@ -1828,6 +2027,7 @@ impl Viewer {
                     },
                 ));
             }
+            tiles.extend(self.line_tiles(canvas, faces));
             if let (Some(label), Some((center, size))) = (&open.caption, self.caption_place(canvas))
             {
                 // What is written stands on a face of its own: whatever
@@ -1862,7 +2062,13 @@ impl Viewer {
                 ..TileParams::plain(center.extend(0.0), size)
             };
             match (&preview.texture, &preview.chip) {
-                (Some(texture), _) => tiles.push((&texture.tile, framed)),
+                (Some(texture), chip) => {
+                    tiles.push((&texture.tile, framed));
+                    // (That it is a film, and how long: in its corner.)
+                    if let Some(chip) = chip {
+                        tiles.extend(films::sign_tiles(chip, &faces.chip, (center, size), s));
+                    }
+                }
                 (None, Some(chip)) => {
                     tiles.push((
                         &faces.chip,
@@ -1898,6 +2104,7 @@ impl Viewer {
         let mut asked = Asked::Nothing;
         if input.action != KeyAction::Release {
             match input.key {
+                key if !cmd && self.film_key(key, input) => {}
                 Key::Escape if input.action == KeyAction::Press => {
                     self.open = None;
                     asked = Asked::Closed;
@@ -1929,6 +2136,9 @@ impl Viewer {
     /// ready off this thread, a file on this Mac being read for it, and
     /// arrives as news like a picture does.
     fn copy(&mut self) {
+        if self.copy_film() {
+            return;
+        }
         let Some(open) = &self.open else { return };
         let State::Ready(picture) = &open.state else {
             return;
@@ -1955,13 +2165,25 @@ impl Viewer {
     /// itself on this Mac, or a copy of one that was fetched, written
     /// now to a folder of the app's own.
     fn file_to_open(&mut self) -> Option<PathBuf> {
+        if let Some(path) = self.film_to_open() {
+            return path;
+        }
         let open = self.open.as_ref()?;
         let State::Ready(picture) = &open.state else {
             return None;
         };
-        let Some(file) = &picture.file else {
+        let Some(file) = picture.file.clone() else {
             return Some(PathBuf::from(&picture.at));
         };
+        let at = picture.at.clone();
+        let path = self.place_for(&at)?;
+        std::fs::write(&path, file.as_slice()).ok()?;
+        Some(path)
+    }
+
+    /// Where a copy of what is shown is to be written, that is at `at` on
+    /// its own machine.
+    fn place_for(&mut self, at: &str) -> Option<PathBuf> {
         let dir = match &self.temp {
             Some(dir) => dir.clone(),
             None => {
@@ -1972,14 +2194,12 @@ impl Viewer {
         };
         // (Under the name it has, in a folder for where it came from: two
         // of one name from two places do not take each other's place.)
+        let open = self.open.as_ref()?;
         let named = &open.list[open.index];
-        let from = origin_folder(named.host.as_deref().unwrap_or(""), &picture.at);
+        let from = origin_folder(named.host.as_deref().unwrap_or(""), at);
         let folder = dir.join(from);
         std::fs::create_dir_all(&folder).ok()?;
-        let name = safe_name(&pictures::name_of(&picture.at));
-        let path = folder.join(name);
-        std::fs::write(&path, file.as_slice()).ok()?;
-        Some(path)
+        Some(folder.join(safe_name(&pictures::name_of(at))))
     }
 
     /// Clear away what was written for Preview. (The folder is the
@@ -2010,6 +2230,12 @@ impl Viewer {
                 picture.kept.0,
                 picture.kept.1,
                 picture.at
+            ),
+            State::Film(film) => format!(
+                "film of {} bytes, {} of them here, at={:?}",
+                film.size(),
+                film.got(),
+                film.at()
             ),
             State::Loading { got, of } => format!("loading {got}/{of}"),
             State::Failed(why) => format!("failed: {}", why.words(machine)),
@@ -2048,6 +2274,7 @@ impl Viewer {
             if let Some(label) = &open.caption {
                 lines.push(format!("viewer caption: {}", label_words(label)));
             }
+            lines.extend(self.describe_film(&canvas_of));
         } else if let Some(pending) = &self.pending {
             lines.push(format!(
                 "viewer: about to open in {} session={}",
@@ -2135,7 +2362,7 @@ fn safe_name(name: &str) -> String {
         })
         .collect();
     let clean = clean.trim_start_matches('.').to_owned();
-    if clean.is_empty() || !pictures::named_as_picture(&clean) {
+    if clean.is_empty() || !pictures::named_to_be_seen(&clean) {
         "picture.png".to_owned()
     } else {
         clean
@@ -2309,6 +2536,12 @@ impl Workspace {
                 Win::Pop(id) => pops.touch(id),
             }
         }
+        let written = self.viewer.written.drain(..);
+        self.files_out.extend(written.map(|path| links::FileTarget {
+            path,
+            line: None,
+            column: None,
+        }));
         main
     }
 
@@ -2478,8 +2711,13 @@ impl Workspace {
             self.viewer.release = None;
             return true;
         }
+        if !pressed && button == MouseButton::Left && self.viewer.dragging == Some(win) {
+            self.viewer.dragging = None;
+            return true;
+        }
         if pressed {
             self.viewer.release = None;
+            self.viewer.dragging = None;
             if self.viewer.pending.as_ref().is_some_and(|p| p.win == win) {
                 self.viewer.pending = None;
             }
@@ -2502,7 +2740,13 @@ impl Workspace {
                     let local = (at - center).abs();
                     local.x <= size.x / 2.0 && local.y <= size.y / 2.0
                 });
-            if !on_picture {
+            // (On a film's line, it goes to there; on the film, it is paused
+            // or goes on.)
+            if self.viewer.pressed_line(canvas, at) {
+                self.viewer.dragging = Some(win);
+            } else if on_picture {
+                self.viewer.toggle_film();
+            } else {
                 self.viewer.close(win);
                 self.viewer.release = Some(win);
             }
@@ -2511,6 +2755,23 @@ impl Workspace {
             }
         }
         true
+    }
+
+    /// The pointer moved in a window the viewer is open over: along a film's
+    /// line, if it was pressed there. Whether it was.
+    pub(super) fn viewer_dragged(&mut self, win: Win, at: Vec2) -> bool {
+        if self.viewer.dragging != Some(win) {
+            return false;
+        }
+        let canvas = self.viewer_canvas(win);
+        canvas.is_some_and(|canvas| self.viewer.dragged_to(canvas, at))
+    }
+
+    /// Let the sound of films be heard: for the app with a window, and
+    /// nothing else.
+    pub fn let_films_be_heard(&mut self) {
+        self.viewer
+            .let_be_heard(film::sound::Speaker::system as film::sound::Speakers);
     }
 
     /// Whether the viewer is open over a window: the pointer and the
@@ -2676,13 +2937,14 @@ mod tests {
             state,
             after: After::default(),
             texture: None,
+            reel: Reel::default(),
             caption: None,
             caption_cells: 0,
         }
     }
 
     fn said(open: &Open, cols: usize) -> Vec<String> {
-        caption_lines(open, cols)
+        caption_lines(open, cols, Instant::now())
             .into_iter()
             .map(|(line, _)| line)
             .collect()
@@ -2698,6 +2960,8 @@ mod tests {
             modified: 1,
             file: None,
             at: "/tmp/shots/compare-normal.png".to_owned(),
+            film: None,
+            moves: None,
         });
         let list = ["/tmp/shots/compare-normal.png", "/tmp/shots/b.png"];
         let ready = open_on(&list, 0, Some("mini"), State::Ready(picture.clone()));
@@ -2760,7 +3024,7 @@ mod tests {
         );
         // Not coming: why, in the colour of something gone wrong.
         let failed = open_on(&list, 0, Some("mini"), State::Failed(Refusal::Missing));
-        let lines = caption_lines(&failed, 100);
+        let lines = caption_lines(&failed, 100, Instant::now());
         assert_eq!(lines[1].0, "no such file on mini  \u{b7}  1 of 2");
         assert_eq!(lines[1].1, NoteStyle::plain(PROBLEM_COLOR));
         assert_eq!(lines[2].0, "Left/Right: the others  \u{b7}  Esc: close");
@@ -3219,6 +3483,8 @@ mod tests {
             modified: 1,
             file: None,
             at: "/work/a.png".to_owned(),
+            film: None,
+            moves: None,
         });
         for why in [Refusal::Lost, Refusal::Ended] {
             let (mut state, mut after) = (State::Ready(picture.clone()), After::default());

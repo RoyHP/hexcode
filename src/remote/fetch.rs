@@ -14,6 +14,10 @@
 //! sends no more than a little past that (`pictures::WINDOW`): so a
 //! picture is never far ahead of the session's own output on a slow
 //! connection, however much ssh would hold in hand.
+//!
+//! A film is fetched the same way, and handed over as it begins to come
+//! ([`News::Begins`]), to be played while the rest of it does: what has come
+//! is put where whoever plays it reads it (`pictures::film::Source`).
 
 use std::{
     sync::{
@@ -24,7 +28,11 @@ use std::{
 };
 
 use crate::{
-    pictures::{MAX_BYTES, Refusal, Stamp, gaps},
+    pictures::{
+        MAX_BYTES, Refusal, Stamp,
+        film::{self, Source},
+        gaps,
+    },
     protocol::{FETCH_BASES_MAX, FETCH_PATH_MAX, Fetch, Frame, Part, Piece},
 };
 
@@ -34,6 +42,9 @@ pub const QUIET_MOST: Duration = Duration::from_secs(20);
 /// How long one may take in all, however steadily it comes: a picture of
 /// the most bytes there may be, over a slow connection, comes sooner.
 pub const WHOLE_MOST: Duration = Duration::from_secs(10 * 60);
+/// And a film: the largest there may be comes within that at half a megabit
+/// a second, which is slower than any is played.
+pub const FILM_MOST: Duration = Duration::from_secs(60 * 60);
 /// How many are fetched at once over one connection; any more wait
 /// their turn, the latest asked for first (it is the one being looked
 /// at).
@@ -44,7 +55,8 @@ const WAITING_MOST: usize = 8;
 const TOLD_EVERY: Duration = Duration::from_millis(120);
 
 /// What is heard of a picture that was asked for.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub enum News {
     /// So much of it has come, of so much.
     Coming { got: u64, of: u64 },
@@ -56,7 +68,13 @@ pub enum News {
         bytes: Vec<u8>,
         modified: u64,
         whole: u64,
+        /// What is known of the film it is a picture of, if it is of one.
+        film: Option<film::About>,
     },
+    /// It is a film, and has begun to come: here is where.
+    Begins(Arc<Source>),
+    /// All of the film has.
+    Whole,
     /// It is the one held already ([`Ask::unless`]): nothing was sent.
     Same,
     /// It is not coming, and why.
@@ -77,6 +95,13 @@ impl Reply {
     fn coming(&mut self, got: u64, of: u64) {
         if let Some(tell) = &mut self.0 {
             tell(News::Coming { got, of });
+        }
+    }
+
+    /// A film has begun to come.
+    fn begins(&mut self, film: Arc<Source>) {
+        if let Some(tell) = &mut self.0 {
+            tell(News::Begins(film));
         }
     }
 
@@ -124,7 +149,18 @@ pub enum Line {
     /// Its agent is from before it could find the file of a path that has
     /// something missing (see `pictures::gaps`).
     Whole,
+    /// Its agent is from before films could be asked of it.
+    Still,
     Ready,
+}
+
+/// What is said of what is coming, once it begins to.
+struct Begun {
+    size: u64,
+    path: String,
+    modified: u64,
+    whole: u64,
+    film: Option<film::About>,
 }
 
 /// One being fetched.
@@ -132,15 +168,63 @@ struct Fetching {
     id: u64,
     reply: Reply,
     stop: Arc<AtomicBool>,
-    /// How many bytes are coming, where the file is, when it was last
-    /// changed and how long it is, once said.
-    begun: Option<(u64, String, u64, u64)>,
+    /// Whether it is a film, to be played as it comes; and where that is
+    /// put, once it does.
+    plays: bool,
+    film: Option<Arc<Source>>,
+    begun: Option<Begun>,
     bytes: Vec<u8>,
     /// When it was asked for, when more of it last came, and when it
     /// was last told how far it had come.
     asked: Instant,
     heard: Instant,
     told: Instant,
+}
+
+impl Fetching {
+    /// The most bytes there may be of it, and how long it may take.
+    fn most(&self) -> (u64, Duration) {
+        match self.plays {
+            true => (film::MAX_BYTES, FILM_MOST),
+            false => (MAX_BYTES, WHOLE_MOST),
+        }
+    }
+
+    fn got(&self) -> u64 {
+        let film = self.film.as_ref();
+        film.map_or(self.bytes.len() as u64, |film| film.got())
+    }
+
+    /// How it ended, for whoever asked.
+    fn end(mut self, news: News) {
+        std::mem::replace(&mut self.reply, Reply(None)).end(news);
+    }
+
+    /// Put some of it with what has come. False if there is no room for it.
+    fn take(&mut self, bytes: &[u8]) -> bool {
+        match &self.film {
+            Some(film) => film.push(bytes),
+            None => {
+                self.bytes.extend_from_slice(bytes);
+                true
+            }
+        }
+    }
+}
+
+impl Drop for Fetching {
+    /// (Whoever plays what there is of it is not left waiting for the rest.)
+    fn drop(&mut self) {
+        if let Some(film) = &self.film {
+            film.end();
+        }
+    }
+}
+
+/// Whether what is asked for is a film, to be played: and not a picture, or
+/// the picture that stands for a film.
+fn plays(ask: &Ask) -> bool {
+    ask.preview == 0 && film::named_as_film(&gaps::plain(&ask.path))
 }
 
 /// The pictures being fetched over one link, and those that wait.
@@ -168,13 +252,18 @@ impl Fetches {
             ask.reply.end(News::Not(Refusal::OldAgent));
             return None;
         }
+        let film = film::named_as_film(&gaps::plain(&ask.path));
+        if film && matches!(line, Line::Whole | Line::Still) {
+            ask.reply.end(News::Not(Refusal::OldAgent));
+            return None;
+        }
         match line {
             Line::Down => ask.reply.end(News::Not(Refusal::Offline)),
             Line::Old => ask.reply.end(News::Not(Refusal::OldAgent)),
-            Line::Whole | Line::Ready if self.going.len() < AT_ONCE => {
+            Line::Whole | Line::Still | Line::Ready if self.going.len() < AT_ONCE => {
                 return Some(self.send(ask, now));
             }
-            Line::Whole | Line::Ready => {
+            Line::Whole | Line::Still | Line::Ready => {
                 self.waiting.push(ask);
                 if self.waiting.len() > WAITING_MOST {
                     let longest = self.waiting.remove(0);
@@ -188,10 +277,13 @@ impl Fetches {
     fn send(&mut self, ask: Ask, now: Instant) -> Frame {
         self.next += 1;
         let id = self.next;
+        let plays = plays(&ask);
         self.going.push(Fetching {
             id,
             reply: ask.reply,
             stop: ask.stop,
+            plays,
+            film: None,
             begun: None,
             bytes: Vec::new(),
             asked: now,
@@ -201,9 +293,14 @@ impl Fetches {
         Frame::Fetch(Fetch {
             id,
             cancel: false,
-            path: ask.path,
             bases: ask.bases,
-            most: MAX_BYTES,
+            // (Of a film the agent makes a picture whatever its size.)
+            most: match (plays, film::named_as_film(&gaps::plain(&ask.path))) {
+                (true, _) => film::MAX_BYTES,
+                (_, true) => film::MAX_HERE,
+                _ => MAX_BYTES,
+            },
+            path: ask.path,
             unless: ask.unless,
             got: None,
             preview: ask.preview,
@@ -227,9 +324,10 @@ impl Fetches {
     /// send no more of it.
     fn give_up(&mut self, at: usize, why: Refusal) -> Frame {
         let gone = self.going.swap_remove(at);
-        gone.reply.end(News::Not(why));
+        let id = gone.id;
+        gone.end(News::Not(why));
         Frame::Fetch(Fetch {
-            id: gone.id,
+            id,
             cancel: true,
             ..Default::default()
         })
@@ -246,8 +344,12 @@ impl Fetches {
         };
         let one = &mut self.going[at];
         match piece.part {
-            Part::Begins { size, .. } if size > MAX_BYTES => {
-                out.push(self.give_up(at, Refusal::TooLarge(size)));
+            Part::Begins { size, .. } if size > one.most().0 => {
+                let why = match one.plays {
+                    true => Refusal::FilmTooLarge(size),
+                    false => Refusal::TooLarge(size),
+                };
+                out.push(self.give_up(at, why));
             }
             Part::Begins { .. } if one.begun.is_some() => {
                 out.push(self.give_up(at, Refusal::Failed("it was sent twice".to_owned())));
@@ -257,60 +359,81 @@ impl Fetches {
                 path,
                 modified,
                 whole,
+                film,
             } => {
                 one.heard = now;
-                one.begun = Some((size, path, modified, whole));
-                one.bytes.reserve_exact(size as usize);
-                one.reply.coming(0, size);
+                match one.plays {
+                    true => {
+                        let film = Arc::new(Source::coming(size, modified, path.clone()));
+                        one.film = Some(film.clone());
+                        one.reply.begins(film);
+                    }
+                    false => {
+                        one.bytes.reserve_exact(size as usize);
+                        one.reply.coming(0, size);
+                    }
+                }
+                one.begun = Some(Begun {
+                    size,
+                    path,
+                    modified,
+                    whole,
+                    film,
+                });
             }
-            Part::Bytes(bytes) => match &one.begun {
-                Some((size, ..)) if one.bytes.len() as u64 + bytes.len() as u64 <= *size => {
-                    // (Only bytes are something heard of it: a piece
-                    // with none in it does not keep it from being given
-                    // up as gone quiet.)
-                    if !bytes.is_empty() {
-                        one.heard = now;
-                    }
-                    one.bytes.extend_from_slice(&bytes);
-                    if now.saturating_duration_since(one.told) >= TOLD_EVERY {
-                        one.told = now;
-                        one.reply.coming(one.bytes.len() as u64, *size);
-                    }
-                    // The agent is told that so much has arrived: it
-                    // sends no more than a little past that.
-                    out.push(Frame::Fetch(Fetch {
-                        id: one.id,
-                        got: Some(one.bytes.len() as u64),
-                        ..Default::default()
-                    }));
+            Part::Bytes(bytes) => {
+                let size = one.begun.as_ref().map(|begun| begun.size);
+                let fits = size.is_some_and(|size| one.got() + bytes.len() as u64 <= size);
+                if !fits || !one.take(&bytes) {
+                    let why = match fits {
+                        true => "there is no memory for it",
+                        false => "more came than was said",
+                    };
+                    out.push(self.give_up(at, Refusal::Failed(why.to_owned())));
+                    out.extend(self.next_waiting(now));
+                    return out;
                 }
-                _ => {
-                    let why = Refusal::Failed("more came than was said".to_owned());
-                    out.push(self.give_up(at, why));
+                // (Only bytes are something heard of it: a piece
+                // with none in it does not keep it from being given
+                // up as gone quiet.)
+                if !bytes.is_empty() {
+                    one.heard = now;
                 }
-            },
+                let got = one.got();
+                if now.saturating_duration_since(one.told) >= TOLD_EVERY {
+                    one.told = now;
+                    one.reply.coming(got, size.unwrap_or(0));
+                }
+                // The agent is told that so much has arrived: it
+                // sends no more than a little past that.
+                out.push(Frame::Fetch(Fetch {
+                    id: one.id,
+                    got: Some(got),
+                    ..Default::default()
+                }));
+            }
             Part::Ends => {
-                let done = self.going.swap_remove(at);
-                let news = match done.begun {
-                    Some((size, path, modified, whole)) if done.bytes.len() as u64 == size => {
-                        News::Here {
-                            path,
-                            bytes: done.bytes,
-                            modified,
-                            whole,
-                        }
-                    }
-                    _ => News::Not(Refusal::Failed("not all of it came".to_owned())),
+                let mut done = self.going.swap_remove(at);
+                let got = done.got();
+                let news = match done.begun.take().filter(|begun| begun.size == got) {
+                    Some(_) if done.plays => News::Whole,
+                    Some(begun) => News::Here {
+                        path: begun.path,
+                        bytes: std::mem::take(&mut done.bytes),
+                        modified: begun.modified,
+                        whole: begun.whole,
+                        film: begun.film,
+                    },
+                    None => News::Not(Refusal::Failed("not all of it came".to_owned())),
                 };
-                done.reply.end(news);
+                done.end(news);
             }
             Part::Same => {
-                let done = self.going.swap_remove(at);
-                done.reply.end(News::Same);
+                self.going.swap_remove(at).end(News::Same);
             }
             Part::Refused(why) => {
-                let done = self.going.swap_remove(at);
-                done.reply.end(News::Not(Refusal::from_code(&why)));
+                let why = Refusal::from_code(&why);
+                self.going.swap_remove(at).end(News::Not(why));
             }
         }
         out.extend(self.next_waiting(now));
@@ -327,7 +450,7 @@ impl Fetches {
             if one.stop.load(Ordering::SeqCst) {
                 Some(Refusal::Lost)
             } else if now.saturating_duration_since(one.heard) > QUIET_MOST
-                || now.saturating_duration_since(one.asked) > WHOLE_MOST
+                || now.saturating_duration_since(one.asked) > one.most().1
             {
                 Some(Refusal::NoAnswer)
             } else {
@@ -362,7 +485,7 @@ impl Fetches {
     /// and none that waited will be asked for.
     pub fn lose(&mut self, why: &Refusal) {
         for one in self.going.drain(..) {
-            one.reply.end(News::Not(why.clone()));
+            one.end(News::Not(why.clone()));
         }
         for ask in self.waiting.drain(..) {
             ask.reply.end(News::Not(why.clone()));
@@ -422,6 +545,7 @@ mod tests {
             path: "/work/a.png".to_owned(),
             modified: 77,
             whole: size,
+            film: None,
         }
     }
 
@@ -473,6 +597,7 @@ mod tests {
                     bytes: vec![1, 2, 3, 4, 5],
                     modified: 77,
                     whole: 5,
+                    film: None,
                 }
             ]
         );
@@ -769,5 +894,118 @@ mod tests {
         fetches.ask(asked, Line::Ready, Instant::now());
         drop(fetches);
         assert_eq!(heard(&told), [News::Not(Refusal::Lost)]);
+    }
+
+    fn begins_film(size: u64) -> Part {
+        Part::Begins {
+            size,
+            path: "/work/a.mp4".to_owned(),
+            modified: 77,
+            whole: size,
+            film: None,
+        }
+    }
+
+    #[test]
+    fn a_film_is_handed_over_as_it_begins_and_filled_as_it_comes() {
+        let mut fetches = Fetches::default();
+        let now = Instant::now();
+        let (asked, told) = ask("a.mp4");
+        let frame = fetches.ask(asked, Line::Ready, now).unwrap();
+        let Frame::Fetch(fetch) = &frame else {
+            panic!("{frame:?}");
+        };
+        assert_eq!((fetch.most, fetch.preview), (film::MAX_BYTES, 0));
+        let id = fetch.id;
+        assert!(fetches.piece(piece(id, begins_film(5)), now).is_empty());
+        let news = heard(&told);
+        let [News::Begins(film)] = news.as_slice() else {
+            panic!("{news:?}");
+        };
+        assert_eq!((film.size(), film.got(), film.at()), (5, 0, "/work/a.mp4"));
+        // Every piece of it is said to have arrived, as a picture's is.
+        for (bytes, all) in [(vec![1, 2, 3], 3), (vec![4, 5], 5)] {
+            let sent = fetches.piece(piece(id, Part::Bytes(bytes)), now);
+            let said = |frame: &Frame| matches!(frame, Frame::Fetch(f) if f.got == Some(all));
+            assert!(sent.len() == 1 && said(&sent[0]), "{sent:?}");
+            assert_eq!(film.got(), all);
+        }
+        fetches.piece(piece(id, Part::Ends), now);
+        assert_eq!(heard(&told), [News::Whole]);
+        assert_eq!(
+            film.read(0, 5, 9),
+            crate::pictures::film::Read::Bytes(vec![1, 2, 3, 4, 5])
+        );
+    }
+
+    #[test]
+    fn a_film_is_held_to_its_own_bounds_and_nobody_waits_for_one_given_up() {
+        let now = Instant::now();
+        let mut fetches = Fetches::default();
+        let (asked, told) = ask("a.mp4");
+        let id = id_of(&fetches.ask(asked, Line::Ready, now).unwrap());
+        let large = film::MAX_BYTES + 1;
+        let sent = fetches.piece(piece(id, begins_film(large)), now);
+        assert_eq!(cancels(&sent), [id]);
+        assert_eq!(heard(&told), [News::Not(Refusal::FilmTooLarge(large))]);
+        // However it is given up, whoever plays it knows that there is no
+        // more of it to come.
+        for how in 0..5 {
+            let (asked, told) = ask("a.mp4");
+            let stop = asked.stop.clone();
+            let id = id_of(&fetches.ask(asked, Line::Ready, now).unwrap());
+            fetches.piece(piece(id, begins_film(5)), now);
+            let Some(News::Begins(film)) = heard(&told).pop() else {
+                panic!("it began");
+            };
+            fetches.piece(piece(id, Part::Bytes(vec![1, 2])), now);
+            assert_eq!(film.read(0, 3, 3), crate::pictures::film::Read::NotYet);
+            match how {
+                0 => drop(fetches.piece(piece(id, Part::Bytes(vec![0; 4])), now)),
+                1 => fetches.lose(&Refusal::Lost),
+                2 => drop(fetches.overdue(now + QUIET_MOST + Duration::from_secs(1))),
+                3 => {
+                    stop.store(true, Ordering::SeqCst);
+                    fetches.overdue(now);
+                }
+                _ => drop(std::mem::take(&mut fetches)),
+            }
+            assert_eq!(
+                film.read(0, 3, 3),
+                crate::pictures::film::Read::Gone,
+                "{how}"
+            );
+            assert!(matches!(heard(&told).as_slice(), [News::Not(_)]), "{how}");
+        }
+        // One may take longer than a picture, as long as it comes.
+        let (asked, told) = ask("a.mp4");
+        let id = id_of(&fetches.ask(asked, Line::Ready, now).unwrap());
+        fetches.piece(piece(id, begins_film(1_000_000)), now);
+        let mut at = now;
+        let mut sent = Vec::new();
+        while sent.is_empty() {
+            at += Duration::from_secs(10);
+            fetches.piece(piece(id, Part::Bytes(vec![0])), at);
+            sent.extend(fetches.overdue(at));
+        }
+        assert!(at > now + FILM_MOST && at < now + FILM_MOST * 2);
+        assert_eq!(heard(&told).last(), Some(&News::Not(Refusal::NoAnswer)));
+    }
+
+    #[test]
+    fn an_agent_from_before_films_is_not_asked_for_one_and_that_is_said() {
+        let now = Instant::now();
+        for line in [Line::Whole, Line::Still] {
+            let mut fetches = Fetches::default();
+            for preview in [0, 900] {
+                let (mut asked, told) = ask("a.mov");
+                asked.preview = preview;
+                assert!(fetches.ask(asked, line, now).is_none(), "{line:?}");
+                assert_eq!(heard(&told), [News::Not(Refusal::OldAgent)]);
+            }
+            // It is asked for pictures as ever.
+            let (asked, _told) = ask("a.png");
+            assert!(fetches.ask(asked, line, now).is_some());
+        }
     }
 }

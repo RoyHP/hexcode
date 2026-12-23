@@ -310,7 +310,9 @@ impl Workspace {
         // on when the picture opened is let go, once.
         if self.viewer_over(crate::popout::Win::Main) {
             self.mouse_inside = false;
-            return woke || self.hover != Hover::None || self.pointer_link().is_some();
+            let dragged = self.viewer_dragged(crate::popout::Win::Main, self.mouse);
+            let was_on = self.hover != Hover::None || self.pointer_link().is_some();
+            return woke || dragged || was_on;
         }
         if self.changes_dragged() {
             return true;

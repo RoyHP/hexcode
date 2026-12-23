@@ -66,7 +66,13 @@ a bundle in which that does not work, or in which no kind is decoded shut in:
 what a signed program may do is not what a freshly built one may. HEICs are
 left out of that: whether they are decoded is the Mac's affair (a virtual
 machine may have no way to), and is only said. So is it if some kinds are
-decoded shut in and others are not, which the last lines name.
+decoded shut in and others are not, which the last lines name. The same
+goes for videos (`hexcode decode-film check`: see
+[Playing a film in a process apart](#playing-a-film-in-a-process-apart)):
+H.264 with its sound, HEVC and a GIF that moves are each played by a process
+that is shut in and by one that is not, and the bundle is refused if
+anything comes out of the second that does not of the first. On a macOS from
+before the one the rules were tried on (27) that is only said, but for a GIF.
 
 `scripts/release.sh` does all of that and publishes the result as a GitHub
 release: the disk image (also as `<Name>.dmg`, so that
@@ -570,9 +576,11 @@ connection the session has. Three frames were added to the wire format
 for that:
 
 - `C` (`Frame::Can`), agent to app, JSON: what the connection can be
-  asked besides the session itself, now `{"pictures":true,"joins":true}`
+  asked besides the session itself, now
+  `{"pictures":true,"joins":true,"films":true}`
   (`joins`: it finds the file of a path that was cut off on the app's
-  screen, see below). It is the first frame of a connection, before the
+  screen, see below; `films`: see
+  [the section on those](#playing-a-film-in-a-process-apart)). It is the first frame of a connection, before the
   daemon's welcome.
 - `F` (`Frame::Fetch`), app to agent, JSON: a number of the app's
   choosing, the path as written, the folders the session works in there
@@ -586,7 +594,8 @@ for that:
   byte for the part, and the part. `b` begins (JSON: how many bytes
   follow, where the file was found, when it was last changed, in
   milliseconds since 1970, and under `whole` how long the file is where
-  what follows is a small copy of it), `d` is bytes (32 KiB at most,
+  what follows is a small copy of it, and under `film` how large and long
+  the film is that it is a picture of), `d` is bytes (32 KiB at most,
   `pictures::PIECE`), `e` ends, `s` says the file is still the one the
   app holds and nothing follows, `x` refuses (a word and what goes with
   it: `pictures::Refusal::code`).
@@ -1029,6 +1038,120 @@ one was ended and did not run its course is told by what became of it
 asserted on macOS 27 and later, where they were tried, and only said on an
 older one; that some kind is decoded shut in, and that no child that is
 reads, writes, reaches or starts anything, is asserted on any.
+
+## Playing a film in a process apart
+
+A film (the guide says video) is found, named, opened and fetched by what
+does that for a picture. What differs is that it is never read whole: whoever
+plays it has a `film::Source` (`src/pictures/film/source.rs`), which is an
+open file on this Mac or what has come so far of one from another, and gives
+parts of that to a process that decodes. All of what is here is in
+`src/pictures/film.rs` and `src/pictures/film/`; the viewer's part is
+`src/workspace/viewer/films.rs`.
+
+**The process.** `hexcode decode-film movie|gif close|wide prove|at-once` is
+this program started once more, one for each film, as `decode-picture` is for
+a picture, and by the same functions: found again the same way, shut in by
+the same two sets of rules, ended with whoever started it, no core, no file,
+no other process (`film/start.rs`, `film/child.rs`). The rules are not
+widened for films. `SERVICES`, what a HEIC has, does for them: the system's
+video decoder is the same service. A GIF has `SUMS`. Two things follow from
+being shut in:
+
+- The system's own readers of films (AVFoundation) want files, or services
+  that are refused. So the index of a film is read here
+  (`film/index.rs`: nothing but sums on bytes, in the child), and the system
+  is asked only to decode one picture after another
+  (`VTDecompressionSession`, in `decode/moving.rs`). A film whose index is
+  not in one place, as for streaming, is not played.
+- Which decoders of sound there are the system finds out from a service that
+  is refused too. It asks that once. So before it is shut in the child
+  decodes the app's own film, sound and all, and has the answer by then.
+
+The first child for each kind proves itself by that same film once it is shut
+in (`Hello::able`): its pictures are looked at and its sound is not silence.
+Where the closer rules do not do, the wider are tried; and where neither
+does, no film is played. There is no third way as there is for pictures, by a
+process that is not shut in: a film has another player to be opened in.
+
+**What passes** (`film/wire.rs`). The child is told how long the file is and
+asks for what it wants (`Want`), 256 KB at a time while it plays. It answers
+with what the film is (`About`), its pictures (`Frame`, blue, green, red and a
+byte more, already as large as they are drawn and never over four million
+pixels) and its sound (`Heard`, whole numbers of two bytes, left and right).
+Each message has a head of 33 bytes. `wire::Held` is what the app holds the
+child to: no picture that there was not said to be room for, none larger than
+the room or the film, none before the one before it, no part of the file that
+there is none of. Anything else is a decoder that was taken over, and the
+film is given up.
+
+The pictures cross by the socket, as a picture's pixels do and for the same
+reason (see above): 8 MB, one of 1080p, take about half a millisecond each
+way, 250 MB a second at thirty of them. Shared memory would save one copy of
+two, and be memory that a process nobody trusts can change while the app
+reads it.
+
+**The app's side** is a `Player` (`film/player.rs`), with two threads. One
+hears the child. The other tells it what to do, gives it the parts of the
+file it asked for as soon as they are there, and ends it when something is
+owed and does not come for twenty seconds, or when it has 2 GB. What is owed
+is known: pictures there is room for, of which there are never more than
+five ahead. So nothing is timed while a film is paused, nor while the child
+waits for a part of the file that is still on its way. A child that dies,
+hangs, floods or lies is `Refusal::Undecoded`, and no more than that.
+
+The clock is the player's own (`sound::Clock`): a frame of the window has the
+picture shown that is due (`Player::tend`) and is told when the next is. A
+picture whose time went by unseen is left out. When there is none to show the
+clock stands where the last one ends and goes on when the next comes, so a
+film that catches up with what has been fetched, or a Mac that has too much
+to do, never makes it run on or hurry. (One that has caught up with what was
+fetched goes on once there are some three seconds more, `RESERVE`, and not
+picture by picture.) Moving in a film is a new *turn*:
+everything the child sends carries the number of the one it is of, and what
+is of another is let go. While one is on its way only the last place asked
+for is remembered, so a line that is dragged along shows something as it
+goes.
+
+**Sound** is decoded where the pictures are and played by the app
+(`film/sound.rs`), by the system's audio queue. The process apart has no way
+to be heard, and needs none: what comes of it is numbers, of which any is a
+place a loudspeaker can be. The queue asks for what is to be heard in 80 ms
+and is given what belongs to the picture there will be then; where the two
+are off by more than 60 ms, the sound is what gives. It plays nothing unless
+the app was given a way to (`Workspace::let_films_be_heard`, which only the
+app with a window calls), so neither `--headless` nor a test can be heard,
+whatever is asked of it. The tests play the queue into memory
+(`AudioQueueOfflineRender`).
+
+**From another Mac.** An `F` for a film is one like any other, for up to
+200 MB (`film::MAX_BYTES`: it is all in memory, one at a time, as much as the
+app ever has of pictures), and may take an hour. It is held to the same
+window of 128 KB, so the session's own output waits no longer than for a
+picture. What is new is that it is handed over as it begins
+(`fetch::News::Begins`) and filled as it comes. An index at the front is read
+at once, and one at the end when the last of it is here, which is the child's
+own doing: it asks for the part, and is given it when there is one. For the
+preview the agent has a child make a still picture there (`film/still.rs`),
+the first that is not black; that and what the film is are all that crosses.
+An agent that does not say `films` is not asked for either (`Line::Still`),
+and the viewer says that it is older.
+
+**What it costs**, for one of 1080p at 30 to the second, in a release build:
+the process apart takes some 3% of one processor and 10 MB, and the app 8%
+and 60 MB more than it did; the system's decoder does its part in a service
+of its own. Paused or unseen, neither takes anything. How many pictures were
+shown, how many missed and how often the clock had to stand is in `dump`'s
+`viewer film:` line. A picture is due every 33 ms, and a Mac that is building
+something has ten times as much to do as it has processors: the child and the
+two threads say that they are urgent (`start::in_haste`), without which one of
+4K at 60 to the second fell behind there and with which it does not.
+
+**In a test** the child is the tests' own program, as for pictures
+(`film/tests.rs`), and what goes wrong in it is said in a box of its own at
+the beginning of a film (`that_makes_it`). No clock on the wall is asserted
+by: a `Watch` has its own, and the pictures of the samples say which of them
+each is.
 
 ## How a folder typed on another machine is completed
 
@@ -1981,6 +2104,8 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/agent/relay.rs` | `attach`, the pipe between ssh and a session's daemon, a frame at a time; it answers requests for pictures itself |
 | `src/pictures.rs`, `src/pictures/` | Pictures a session names: which files are, where one is written in a terminal's text, the checks one is read by, fitting one to a window; one whose line Claude Code broke over rows (`lines.rs`, `broken.rs`), finding its file (`gaps.rs`) and when (`sought.rs`); decoding (`decode.rs`, the system's ImageIO), what is made of one of a kind Claude Code does not take (`convert.rs`), the agent's side of sending one (`serve.rs`), the clipboard (`pasteboard.rs`) |
 | `src/pictures/apart.rs`, `src/pictures/apart/` | Having a picture decoded in a process apart: starting it, holding it to its limits, seeing it off; the child itself (`child.rs`), what passes between the two (`wire.rs`), finding this build's own program again (`program.rs`) |
+| `src/pictures/film.rs`, `src/pictures/film/` | Films: which files are, where the bytes of one are had from (`source.rs`), its index (`index.rs`), the process that decodes it (`child.rs`, `start.rs`, `wire.rs`; the decoders are called in `src/pictures/decode/moving.rs`), playing one (`player.rs`, `sound.rs`), a still picture of one (`still.rs`), and what a release is checked by (`check.rs`) |
+| `src/workspace/viewer/films.rs` | A film in the viewer: what is drawn and written of it, its line and its keys |
 | `src/workspace/viewer.rs` | The picture viewer over a window and the preview by a path: what is open, what is being read and kept, drawing, keys and clicks |
 | `src/changes.rs`, `src/changes/` | A project's files and what has changed in it: running git (`git.rs`, with the group of processes it is run in, `group.rs`, and the settings it is given, `settings.rs`), reading files (`inside.rs`) and answering questions about both (`read.rs`; `read/lfs.rs` for files kept with git-lfs), the questions and answers (`wire.rs`); and the panel: its pages (`page.rs`, `words.rs`, `ink.rs`), its lists (`list.rs`), what it does (`view.rs`) and its picture (`view/drawing.rs`) |
 | `src/workspace/changes.rs`, `src/remote/changes.rs` | Which project each session is of, asking about it and when, the tag, and the panel in the window; asking on another Mac |
@@ -2384,7 +2509,13 @@ screen and pointed at, so both go the whole way a real pointer does (an
 error if it is not written there). The viewer opens a third of a second
 after the click and the preview comes 350 ms after the pointer, so give
 either a `wait:`. `view:next`, `view:prev`, `view:open`, `view:copy` and
-`view:close` are the viewer's keys (Right, Left, Return, Cmd+C, Esc).
+`view:close` are the viewer's keys (Right, Left, Return, Cmd+C, Esc), and
+`view:pause`, `view:back`, `view:on` and `view:sound` those of a video in it
+(Space, Shift+Left, Shift+Right, M: nothing is ever heard offscreen). With one
+open `dump` has a `viewer film:` line: its size, length and sound, where it
+is, whether it plays, is paused, waits or is unseen, how many of its pictures
+were shown and missed and how often it had to stand and wait, how many are
+ready, the number of its process, and where its line is, in points.
 `dump` has a `viewer:` line (closed; or the window and session it is open
 in, the path, which of how many, `from=` the machine or `here`, and
 `ready` with the picture's size, the file's length, the size it is kept

@@ -273,7 +273,7 @@ pub(super) fn misbehave(work: Work, bytes: &[u8], link: &mut UnixStream) {
 /// listened to, a process of the test's with [`SECRET`] in its environment,
 /// and a file that was open in whoever started this (the number it had, and
 /// which file it is).
-fn try_everything(told: &[&str]) -> Vec<bool> {
+pub(in crate::pictures) fn try_everything(told: &[&str]) -> Vec<bool> {
     unsafe extern "C" {
         static bootstrap_port: u32;
         fn bootstrap_look_up(from: u32, name: *const c_char, port: *mut u32) -> c_int;
@@ -351,7 +351,7 @@ fn try_everything(told: &[&str]) -> Vec<bool> {
     ]
 }
 
-const TRIED: [&str; 26] = [
+pub(in crate::pictures) const TRIED: [&str; 26] = [
     "read a file",
     "look at a file",
     "list a folder",
@@ -486,7 +486,7 @@ pub(crate) fn crash() -> Refusal {
 /// Whether decoding shut in was tried on a macOS like this one. On an older
 /// one it may be that some kind is not decoded so: the app finds that out
 /// for itself, and it is not for a test to fail over.
-fn tried_here() -> bool {
+pub(in crate::pictures) fn tried_here() -> bool {
     let release = crate::dictation::darwin_release().expect("a release");
     let major = release
         .split('.')
@@ -872,7 +872,7 @@ fn a_child_that_is_not_this_build_is_given_nothing() {
 /// What a child may try things on, all of it the test's own: a folder with a
 /// file and a socket in it, a port, another process, and a file that is open
 /// here and comes along to every child.
-struct Trial {
+pub(in crate::pictures) struct Trial {
     dir: PathBuf,
     port: TcpListener,
     _socket: UnixListener,
@@ -881,7 +881,7 @@ struct Trial {
 }
 
 impl Trial {
-    fn new(test: &str) -> Self {
+    pub(in crate::pictures) fn new(test: &str) -> Self {
         let dir = scratch(test);
         fs::write(dir.join("private"), "a file of the user's").unwrap();
         fs::write(dir.join("open"), "open in the app").unwrap();
@@ -923,16 +923,28 @@ impl Trial {
         trial
     }
 
-    /// A picture that has whatever decodes it try everything on these.
-    fn picture(&self) -> Vec<u8> {
-        that_makes_it(&format!(
+    /// The words that have whatever decodes something try everything on
+    /// these.
+    pub(in crate::pictures) fn words(&self) -> String {
+        format!(
             "try {} {} {} {} {}",
             self.dir.to_str().unwrap(),
             self.port.local_addr().unwrap().port(),
             self.bystander.id(),
             self.open.as_raw_fd(),
             self.open.metadata().unwrap().ino(),
-        ))
+        )
+    }
+
+    /// A picture that does.
+    fn picture(&self) -> Vec<u8> {
+        that_makes_it(&self.words())
+    }
+
+    /// Whether the test's own file is as it was, and no other beside it.
+    pub(in crate::pictures) fn is_untouched(&self) -> bool {
+        let there = |name: &str| self.dir.join(name).exists();
+        there("private") && !there("written")
     }
 
     /// What of [`TRIED`] could be done, by what came of that picture.
@@ -969,9 +981,9 @@ impl Drop for Trial {
 }
 
 /// What the closest rules leave, whatever is decoded.
-const LEFT: [&str; 1] = ["read what the system is made of"];
+pub(in crate::pictures) const LEFT: [&str; 1] = ["read what the system is made of"];
 /// What none leaves, on any macOS.
-const NEVER: [&str; 8] = [
+pub(in crate::pictures) const NEVER: [&str; 8] = [
     "read a file",
     "list a folder",
     "write a file",
@@ -982,7 +994,7 @@ const NEVER: [&str; 8] = [
     "read what was open in the app",
 ];
 /// And what the wider ones do besides, which name what they refuse.
-const LEFT_BY_WIDE: [&str; 8] = [
+pub(in crate::pictures) const LEFT_BY_WIDE: [&str; 8] = [
     "reach alerts",
     "reach settings",
     "reach contacts and photos",
@@ -1407,7 +1419,7 @@ fn a_tiff_of_real_numbers_is_made_over_in_its_own_colours() {
 
 /// The source of the app and of the helper that goes with it, each file with
 /// its name, without what is only said in comments.
-fn sources() -> Vec<(String, String)> {
+pub(in crate::pictures) fn sources() -> Vec<(String, String)> {
     fn read(dir: &Path, under: &Path, into: &mut Vec<(String, String)>) {
         for entry in fs::read_dir(dir).expect("the source").flatten() {
             let path = entry.path();
@@ -1473,7 +1485,7 @@ fn names_the_decoders(text: &str) -> Vec<String> {
 fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
     // What the system calls that which decodes a picture, or makes one of
     // a file, or shows one by itself, and the programs of its that do.
-    const THEIRS: [&str; 40] = [
+    const THEIRS: [&str; 44] = [
         "ImageIO",
         "CGImage",
         "CGAnimateImage",
@@ -1503,6 +1515,10 @@ fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
         "SKTexture",
         "SCNMaterial",
         "VTDecompression",
+        "CMVideoFormat",
+        "CMAudioFormat",
+        "CVPixelBuffer",
+        "AudioConverterNew",
         "AVAssetImage",
         "AVAssetReader",
         "AVURLAsset",
@@ -1521,6 +1537,7 @@ fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
         file == "pictures/decode.rs"
             || file.starts_with("pictures/decode/")
             || file == "pictures/apart/tests.rs"
+            || file == "pictures/film/tests.rs"
     };
     let sources = sources();
     assert!(sources.len() > 100, "{} files", sources.len());
@@ -1536,8 +1553,10 @@ fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
         }
         // And those that do are called by the child alone. (Tests, which
         // come last in a file, hold the two to each other.)
+        let file = file.as_str();
         let near = file == "pictures.rs" || file.starts_with("pictures/");
-        if !near || childs(file) || file == "pictures/apart/child.rs" {
+        let child = matches!(file, "pictures/apart/child.rs" | "pictures/film/child.rs");
+        if !near || childs(file) || child {
             continue;
         }
         let tests = [
@@ -1556,6 +1575,7 @@ fn the_systems_decoders_are_called_in_the_child_and_nowhere_else() {
     };
     let decode = of("pictures/decode.rs");
     assert!(decode.contains("CGImage") && decode.contains("vImage"));
+    assert!(of("pictures/decode/moving.rs").contains("VTDecompression"));
     assert!(!names_the_decoders(of("pictures/apart/child.rs")).is_empty());
     assert!(of("pictures.rs").contains("#[cfg(not(test))]\nmod decode;\n"));
     assert_eq!(without_comment("let a = 1; // CGImage"), "let a = 1; \n");

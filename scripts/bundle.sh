@@ -151,6 +151,10 @@ codesign --verify --deep --strict "$app"
 # said.)
 echo "== decoding a picture of each kind"
 "$app/Contents/MacOS/hexcode" decode-picture check
+# And videos, with their sound: whatever this Mac decodes at all has to come
+# out the same from a process that is shut in.
+echo "== decoding a video of each kind"
+"$app/Contents/MacOS/hexcode" decode-film check
 
 archive() {
     rm -f "$zip"

@@ -96,7 +96,7 @@ pub(super) fn run_as(words: &[&str]) -> ! {
 
 /// Whether standard input is a socket: it is where whoever started this
 /// is heard and answered.
-fn on_a_socket() -> bool {
+pub(in crate::pictures) fn on_a_socket() -> bool {
     // SAFETY: a `stat` is numbers, for which nothing will do until the
     // call has filled it in.
     unsafe {
@@ -107,7 +107,7 @@ fn on_a_socket() -> bool {
 
 /// End now, with nothing more done: what a decoder left behind is not
 /// tidied up after.
-fn end(code: c_int) -> ! {
+pub(in crate::pictures) fn end(code: c_int) -> ! {
     // SAFETY: ends the process.
     unsafe { libc::_exit(code) }
 }
@@ -123,8 +123,8 @@ fn answer(
     // (Some time after it would have been given up.)
     let most = limits.start + limits.time + Duration::from_secs(5);
     end_quietly();
-    let_go(most.as_secs() * PROCESSORS);
-    end_with_the_parent(most);
+    let_go(Some(most.as_secs() * PROCESSORS));
+    end_with_the_parent(Some(most));
     let _ = std::env::set_current_dir("/");
     let shut_in = match how {
         Shut::Out => false,
@@ -199,7 +199,7 @@ fn answer(
 /// A decoder that traps, or reaches where it may not, ends the process
 /// and that is all: no report of a crash is written for a picture that
 /// was made to do that, and none is shown.
-fn end_quietly() {
+pub(in crate::pictures) fn end_quietly() {
     extern "C" fn fell(signal: c_int) {
         end(FELL + signal);
     }
@@ -232,9 +232,9 @@ fn end_quietly() {
 }
 
 /// End when whoever started this ends, however it does, and in any case
-/// after `most`: by a thread that waits for nothing else, whatever the
-/// decoder is doing.
-fn end_with_the_parent(most: Duration) {
+/// after `most`, if that is said: by a thread that waits for nothing else,
+/// whatever the decoder is doing.
+pub(in crate::pictures) fn end_with_the_parent(most: Option<Duration>) {
     // SAFETY: the calls take numbers, and a list of one event each, which
     // outlives them; a time of nothing and a list of none may be null.
     let queue = unsafe {
@@ -260,17 +260,17 @@ fn end_with_the_parent(most: Duration) {
         // SAFETY: as above; whatever the call says, this ends.
         unsafe {
             let mut event: libc::kevent = std::mem::zeroed();
-            let most = libc::timespec {
+            let most = most.map(|most| libc::timespec {
                 tv_sec: most.as_secs() as libc::time_t,
                 tv_nsec: 0,
-            };
+            });
             libc::kevent(
                 queue,
                 std::ptr::null(),
                 0,
                 &raw mut event,
                 1,
-                &raw const most,
+                most.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
             );
         }
         end(1);
@@ -282,10 +282,10 @@ fn end_with_the_parent(most: Duration) {
 
 /// Let go of what was open in whoever started this and came along, and
 /// be held to little: no core written, no file, no other process, and so
-/// many seconds of a processor's time.
+/// many seconds of a processor's time, if that is said.
 /// (There is no limit on memory that macOS holds a process to: whoever
 /// started this looks at how much it has.)
-fn let_go(seconds: u64) {
+pub(in crate::pictures) fn let_go(seconds: Option<u64>) {
     let open: Vec<c_int> = std::fs::read_dir("/dev/fd")
         .into_iter()
         .flatten()
@@ -302,7 +302,7 @@ fn let_go(seconds: u64) {
         (libc::RLIMIT_FSIZE, 0),
         (libc::RLIMIT_NPROC, 0),
         (libc::RLIMIT_NOFILE, OPEN_FILES),
-        (libc::RLIMIT_CPU, seconds),
+        (libc::RLIMIT_CPU, seconds.unwrap_or(libc::RLIM_INFINITY)),
     ] {
         let limit = libc::rlimit {
             rlim_cur: most,
@@ -428,7 +428,7 @@ fn rules(work: Work, kind: Kind, by: Rules) -> &'static CStr {
 /// are processors: told of none, it comes out black, with nothing said. The
 /// other driver is what has a JPEG decoded by what there is for that in the
 /// Mac, if it may look at what that can do.)
-const SUMS: &CStr = c"(version 1)
+pub(in crate::pictures) const SUMS: &CStr = c"(version 1)
     (deny default (with no-log))
     (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))
     (allow iokit-open
@@ -440,7 +440,7 @@ const SUMS: &CStr = c"(version 1)
     (allow sysctl-read (sysctl-name-prefix \"hw.\"))
     (deny sysctl-read (sysctl-name-prefix \"kern.proc\") (with no-log))";
 
-const SERVICES: &CStr = c"(version 1)
+pub(in crate::pictures) const SERVICES: &CStr = c"(version 1)
     (allow default)
     (deny file-read* file-write* network* process-exec* process-fork signal
           appleevent-send lsopen job-creation user-preference-read user-preference-write
@@ -454,7 +454,7 @@ const SERVICES: &CStr = c"(version 1)
     (deny sysctl-read (sysctl-name-prefix \"kern.proc\") (with no-log))
     (allow file-read* (subpath \"/System/Library\") (subpath \"/usr/lib\"))";
 
-const WIDE: &CStr = c"(version 1)
+pub(in crate::pictures) const WIDE: &CStr = c"(version 1)
     (allow default)
     (deny file-read* file-write* network* process-exec* process-fork signal
           appleevent-send lsopen job-creation user-preference-write mach-register
@@ -471,7 +471,7 @@ const WIDE: &CStr = c"(version 1)
 
 /// Give up whatever the [`rules`] do not leave. Returns whether that was
 /// done; it cannot be undone.
-fn shut(rules: &CStr) -> bool {
+pub(in crate::pictures) fn shut(rules: &CStr) -> bool {
     unsafe extern "C" {
         /// `<sandbox.h>`: puts the process under a profile, for good.
         /// With no flags the profile is its text and not the name of

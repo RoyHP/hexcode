@@ -25,8 +25,8 @@
 //! path before anything is read; and with nothing kept from one picture
 //! to the next, one file has no say in how another is decoded.
 
-mod child;
-mod program;
+pub(super) mod child;
+pub(super) mod program;
 #[cfg(test)]
 pub(crate) mod tests;
 mod wire;
@@ -49,14 +49,16 @@ use super::{
     MAX_BYTES, MAX_PIXELS, MAX_SIDE, PREVIEW_SIDE, Pixels, Refusal, convert, decode::Decoded,
     kind_of,
 };
-use wire::{Answer, Ask, Hello};
+use wire::{Answer, Ask};
+
+pub(super) use wire::Hello;
 
 pub use child::{asked, run};
 pub use program::{clean_up, itself, prepare};
 
 /// How often a child that is being waited for is looked at: whether what
 /// it does is still wanted, and what it has taken.
-const LOOK_EVERY: Duration = Duration::from_millis(20);
+pub(super) const LOOK_EVERY: Duration = Duration::from_millis(20);
 /// How much may lie in the socket either way: with this much a large
 /// picture's pixels cross in a few milliseconds.
 const IN_THE_SOCKET: libc::c_int = 256 * 1024;
@@ -66,7 +68,7 @@ const FELL_MOST: usize = 32;
 /// (A test that is not about how long something takes is not to fail for
 /// that, on a machine with too much to do: it is given this many times as
 /// long.)
-const PATIENCE: u32 = if cfg!(test) { 10 } else { 1 };
+pub(super) const PATIENCE: u32 = if cfg!(test) { 10 } else { 1 };
 
 /// What is wanted of a picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,10 +126,10 @@ impl Work {
 /// milliseconds, or some hundreds where it proves itself first. It is not
 /// the picture's doing if it takes long, and the picture's time begins when
 /// it has.)
-const STARTS_WITHIN: Duration = Duration::from_secs(60);
+pub(super) const STARTS_WITHIN: Duration = Duration::from_secs(60);
 /// How long a picture may take from then on, to the last of its pixels;
 /// and how much memory.
-const TOO_LONG: Duration = Duration::from_secs(20);
+pub(super) const TOO_LONG: Duration = Duration::from_secs(20);
 const TOO_MUCH: u64 = 3 << 30;
 /// And how long and how much, to be made over as large as it is: it is
 /// pressed again by one thread, and nobody has it on the screen meanwhile.
@@ -268,7 +270,7 @@ fn goes_from(picture: &Decoded, first: [u8; 3], last: [u8; 3]) -> bool {
 
 /// By which rules a child is shut in (see `child::rules`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Rules {
+pub(super) enum Rules {
     /// Those that leave it as little as may be, as they were tried on macOS
     /// 27.
     Close,
@@ -278,7 +280,7 @@ enum Rules {
 }
 
 impl Rules {
-    const ALL: [Rules; 2] = [Rules::Close, Rules::Wide];
+    pub(super) const ALL: [Rules; 2] = [Rules::Close, Rules::Wide];
 }
 
 /// Whether a child gives up what it can do besides decoding, before it is
@@ -309,8 +311,8 @@ impl Shut {
 /// What a child is told to do before it is given a picture, or in the place
 /// of that: to see for itself, by the app's own pictures of the kind, what
 /// it still decodes held as it is; or nothing.
-const PROVE: &str = "prove";
-const AT_ONCE: &str = "at-once";
+pub(super) const PROVE: &str = "prove";
+pub(super) const AT_ONCE: &str = "at-once";
 
 /// What a child made of a picture.
 #[derive(Debug, PartialEq, Eq)]
@@ -341,7 +343,7 @@ enum End {
 
 /// What a child did instead of answering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     /// It ended, or what it answered makes no sense.
     Crashed,
     TooLong,
@@ -349,7 +351,7 @@ enum Fault {
 }
 
 impl Fault {
-    fn words(self) -> &'static str {
+    pub(super) fn words(self) -> &'static str {
         match self {
             Fault::Crashed => "the decoder crashed on it",
             Fault::TooLong => "it takes too long",
@@ -784,6 +786,29 @@ fn one(
     made.map_err(|end| running.ended(end))
 }
 
+/// The two ends of a socket, with room in it for as much as is to cross.
+pub(super) fn sockets() -> io::Result<(UnixStream, UnixStream)> {
+    let (link, theirs) = UnixStream::pair()?;
+    let room = IN_THE_SOCKET;
+    for end in [&link, &theirs] {
+        for what in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            // SAFETY: the socket is open, and the option is a number
+            // as long as it is said to be. (Refused, the socket is
+            // as large as it was.)
+            unsafe {
+                libc::setsockopt(
+                    end.as_raw_fd(),
+                    libc::SOL_SOCKET,
+                    what,
+                    (&raw const room).cast(),
+                    size_of_val(&room) as libc::socklen_t,
+                )
+            };
+        }
+    }
+    Ok((link, theirs))
+}
+
 /// A child at work, ended and seen off when this is let go, however far
 /// it had got.
 struct Running<'a> {
@@ -809,24 +834,7 @@ impl<'a> Running<'a> {
         limits: Limits,
         wanted: &'a dyn Fn() -> bool,
     ) -> io::Result<Self> {
-        let (link, theirs) = UnixStream::pair()?;
-        let room = IN_THE_SOCKET;
-        for end in [&link, &theirs] {
-            for what in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
-                // SAFETY: the socket is open, and the option is a number
-                // as long as it is said to be. (Refused, the socket is
-                // as large as it was.)
-                unsafe {
-                    libc::setsockopt(
-                        end.as_raw_fd(),
-                        libc::SOL_SOCKET,
-                        what,
-                        (&raw const room).cast(),
-                        size_of_val(&room) as libc::socklen_t,
-                    )
-                };
-            }
-        }
+        let (link, theirs) = sockets()?;
         // (Nothing is waited for longer than this at a time.)
         link.set_read_timeout(Some(LOOK_EVERY))?;
         link.set_write_timeout(Some(LOOK_EVERY))?;

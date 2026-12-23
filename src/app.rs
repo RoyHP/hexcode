@@ -382,6 +382,9 @@ impl App {
             waker.clone(),
             self.options.clone(),
         )?;
+        // (Nothing else ever does: offscreen, and in a test, no film is heard
+        // whatever is asked of it.)
+        workspace.let_films_be_heard();
         workspace.start(std::mem::take(&mut self.launches), self.nowhere)?;
         // Opened behind another app, it is told of no focus to lose.
         workspace.set_window_focused(window.has_focus());

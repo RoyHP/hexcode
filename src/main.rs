@@ -274,6 +274,8 @@ Testing (no window):
                        written on screen) | hover:PATH (rest the pointer
                        on it) | view:next | view:prev | view:open |
                        view:copy | view:close (the viewer's keys) |
+                       view:pause | view:back | view:on | view:sound (those
+                       of a video that is open in it) |
                        popout:ID[:WxH[:SCALE]] (pop a session out into a
                        window of its own, so many points large on a
                        display of that scale) | popin:ID |
@@ -304,6 +306,10 @@ fn main() -> Result<()> {
     // more: before anything else, and with nothing else set up.
     if pictures::apart::asked() {
         pictures::apart::run();
+    }
+    // Or a film.
+    if pictures::film::asked() {
+        pictures::film::run();
     }
     // Copied to another machine under the agent's name, this program is
     // the agent.

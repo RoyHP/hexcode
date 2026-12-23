@@ -489,7 +489,9 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // window the steps are for, and hover:PATH the pointer coming
             // to rest on it: found by what it says, wherever it is on
             // screen. view:next, view:prev, view:open, view:copy and
-            // view:close are the keys of the viewer that the click opens.
+            // view:close are the keys of the viewer that the click opens,
+            // and view:pause, view:back, view:on and view:sound those of a
+            // film in it.
             "view" | "hover" => {
                 let key = match (verb, arg) {
                     ("view", "next") => Some("right"),
@@ -497,6 +499,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                     ("view", "open") => Some("enter"),
                     ("view", "copy") => Some("cmd+c"),
                     ("view", "close") => Some("escape"),
+                    // (Of a film.)
+                    ("view", "pause") => Some("space"),
+                    ("view", "back") => Some("shift+left"),
+                    ("view", "on") => Some("shift+right"),
+                    ("view", "sound") => Some("m"),
                     _ => None,
                 };
                 if let Some(key) = key {

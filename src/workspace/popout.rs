@@ -3058,6 +3058,7 @@ impl Workspace {
         let guard_on = self.options.config.billing_guard;
         // (Under an open picture the pointer is on nothing.)
         let covered = self.viewer_over(Win::Pop(id));
+        let dragged = covered && self.viewer_dragged(Win::Pop(id), Vec2::new(x, y));
         let Some((pop, slot)) = self.pop_parts(id) else {
             return false;
         };
@@ -3065,7 +3066,8 @@ impl Workspace {
         pop.mouse_inside = !covered;
         if covered {
             // (What it was on when the picture opened is let go, once.)
-            return pop.hover != PopHover::None || slot.session.pointer_link().is_some();
+            let was_on = pop.hover != PopHover::None || slot.session.pointer_link().is_some();
+            return dragged || was_on;
         }
         let at = pop.panel_cell(pop.mouse);
         if let Some(picker) = &mut pop.prompts {
@@ -3541,6 +3543,7 @@ impl Workspace {
         match win {
             Win::Main => self.set_window_visible(visible),
             Win::Pop(id) => {
+                self.viewer.seen(win, visible);
                 if let Some(pop) = self.pops.get_mut(id) {
                     pop.visible = visible;
                     pop.redraw |= visible;

@@ -24,6 +24,7 @@
 //! beyond asking the system for a picture no larger than is kept.
 
 mod made_over;
+pub mod moving;
 
 use std::ffi::{CStr, c_void};
 
@@ -93,6 +94,7 @@ unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: Table;
     static kCFTypeDictionaryValueCallBacks: Table;
     fn CFRelease(object: Ref);
+    fn CFRetain(object: Ref) -> Ref;
     fn CFDataCreateWithBytesNoCopy(
         allocator: Ref,
         bytes: *const u8,
@@ -374,6 +376,9 @@ struct Source {
     /// Which way up it is stored, as the system numbers the eight ways
     /// (1 is the right way up; from 5 on it lies on its side).
     turn: i64,
+    /// Which of its pictures is decoded: the first, but for one that moves
+    /// (see [`moving`]).
+    frame: usize,
     source: Held,
     /// (What the source was made over, held for as long as it is.)
     _data: Held,
@@ -444,6 +449,7 @@ unsafe fn source(bytes: &[u8]) -> Result<Source, Refusal> {
             width,
             height,
             turn,
+            frame: 0,
             source,
             _data: data,
         })
@@ -484,7 +490,7 @@ unsafe fn thumbnail(from: &Source, side: u32) -> Result<Held, Refusal> {
         .ok_or(Refusal::Broken)?;
         let image = Held::of(CGImageSourceCreateThumbnailAtIndex(
             from.source.0,
-            0,
+            from.frame,
             options.0,
         ))
         .ok_or(Refusal::Broken)?;
@@ -598,7 +604,8 @@ unsafe fn straight(from: &Source, side: u32) -> Option<Plain> {
             &raw const kCFTypeDictionaryKeyCallBacks,
             &raw const kCFTypeDictionaryValueCallBacks,
         ))?;
-        let image = Held::of(CGImageSourceCreateImageAtIndex(from.source.0, 0, options.0))?;
+        let image = CGImageSourceCreateImageAtIndex(from.source.0, from.frame, options.0);
+        let image = Held::of(image)?;
         let (width, height) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
         if width == 0 || height == 0 || (width as u64).saturating_mul(height as u64) > MAX_PIXELS {
             return None;
@@ -762,13 +769,22 @@ pub fn decode_to(bytes: &[u8], side: u32) -> Result<Decoded, Refusal> {
 fn decoded(bytes: &[u8], side: u32, straight_first: bool) -> Result<Decoded, Refusal> {
     let _pool = Pool::new();
     // SAFETY: `bytes` outlives what is opened of it, which goes when
-    // this returns; the system's functions are called as they are
-    // declared, on what `source` made, and the context that draws into
-    // the pixels goes before the pixels are given back.
+    // this returns.
+    unsafe { decoded_from(&source(bytes)?, side, straight_first) }
+}
+
+/// The same, of one that has been opened: the picture its `frame` says.
+///
+/// # Safety
+/// `from` is a source [`source`] gave.
+unsafe fn decoded_from(from: &Source, side: u32, straight_first: bool) -> Result<Decoded, Refusal> {
+    let _pool = Pool::new();
+    // SAFETY: by the caller's word; the system's functions are called as
+    // they are declared, on what `source` made, and the context that draws
+    // into the pixels goes before the pixels are given back.
     unsafe {
-        let from = source(bytes)?;
         let (width, height) = (from.width as u32, from.height as u32);
-        if straight_first && let Some(plain) = straight(&from, side) {
+        if straight_first && let Some(plain) = straight(from, side) {
             return Ok(Decoded {
                 width,
                 height,
@@ -776,7 +792,7 @@ fn decoded(bytes: &[u8], side: u32, straight_first: bool) -> Result<Decoded, Ref
                 rgba: grounded(plain),
             });
         }
-        let image = thumbnail(&from, side)?;
+        let image = thumbnail(from, side)?;
         let (kept_w, kept_h) = (CGImageGetWidth(image.0), CGImageGetHeight(image.0));
         // (One that is solid all over needs no ground, and is drawn on
         // nothing: that it left no mark is then seen, and said, and not

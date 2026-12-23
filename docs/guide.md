@@ -772,7 +772,7 @@ Player; a picture opens in the app itself (see
 click, whatever kind it is and whatever it says of itself. Paths are links
 only in sessions on this Mac, and not while `ssh` has the terminal: a path
 printed on another Mac names a file there. The one exception is the path
-of a picture, which is a link in a session on another Mac too.
+of a picture or a video, which is a link in a session on another Mac too.
 
 ### Looking at pictures
 
@@ -784,8 +784,9 @@ it. As with any path, it opens a moment after the click, and a double
 click selects the word and opens nothing.
 
 A picture is a file whose name ends in `.png`, `.jpg`, `.jpeg`, `.gif`
-(its first frame is shown), `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic` or
-`.heif`. The line Claude Code writes of a picture it was sent or has made,
+(one that moves plays), `.webp`, `.bmp`, `.tif`, `.tiff`, `.heic` or
+`.heif`. Videos open the same way, and play: see
+[Videos](#videos). The line Claude Code writes of a picture it was sent or has made,
 `[image] /tmp/shots/before.png (478.1KB)`, is read whole, so a path there
 may have spaces in it: it ends where the size begins. Anywhere else, and
 after `[image]` with no size at the end, a path ends at a space, as it
@@ -896,6 +897,77 @@ on this Mac a picture's path is a link only if the file is there, as with
 any file; on another Mac every path named as a picture is one, since what
 is there cannot be seen from here. All of this works in the focused
 full-size window, in either of two, and in a session's own window.
+
+#### Videos
+
+The path of a video opens it as a picture's does, on this Mac and on
+another: a file whose name ends in `.mp4`, `.m4v` or `.mov`. It is found in
+the same places, the line Claude Code writes of any file it was sent or has
+made among them (`[file] /tmp/out/film.mp4 (3.2MB)`, however it is broken
+over rows), and in the panel of a project's files, where a picture of its
+beginning stands for it and Return plays it. Left and Right step through
+pictures and videos alike, in the order they are written.
+
+It is fitted to the window as a picture is, starts by itself, and starts
+over when it ends. Under it are its name, its size in pixels, where it is
+and how long it is (`0:07 / 0:27`), and how long the file is; and between
+the two a thin line, to click on or drag along.
+
+| With a video open | |
+| --- | --- |
+| Space, or a click on it | Pause it, and go on |
+| Shift+Left / Shift+Right | Five seconds back / on |
+| M | Its sound on, or off again |
+| Left / Right | The picture or video before / after it |
+| Return | Open it in QuickTime Player |
+| Cmd+C | Copy the file, to be pasted in the Finder or a message |
+| Esc / Cmd+W, or a click beside it | Close it |
+
+A video is silent when it opens. If it has sound, `sound off` stands under
+it, and M turns it on for as long as that video is open.
+
+Rest the pointer on its path and a still picture of its beginning comes up
+(the first that is not black), with a sign that it is a video and how long
+it is. Nothing plays for that.
+
+**In a session on another Mac** a video is fetched as a picture is, a little
+at a time, behind whatever the session prints, and the caption says how much
+of it has come. It begins to play as soon as there is enough of it, if the
+file has its index at the front (what `ffmpeg` writes with `-movflags
++faststart`); if the index is at the end, as many programs leave it, it
+begins when all of it is here. Should it catch up with what has come, it
+waits until there is enough to go on for a few seconds. For the still picture by the pointer only that small picture crosses,
+made there. Return and Cmd+C work once all of it has come: a copy is then
+written to the app's own temporary folder, as for a picture.
+
+A video of up to 200 MB is fetched: all of it is held in memory while it is
+open, never on the disk, and let go as soon as the viewer closes or steps on.
+From this Mac's own disk one of up to 16 GB is played, of which no more is
+read than is being shown.
+
+It plays only while it can be seen: in a window that is hidden, minimised or
+wholly covered it stands still, and goes on when the window is back. Paused,
+it costs nothing.
+
+What this Mac's own decoders play is played: H.264 and HEVC on any, and on
+some others besides. A 4K video is shown with fewer pixels than it has (four
+million at the most), and one filmed with a brighter light than a window
+shows is made over for it. What cannot be played says so (`not played here:
+AV1 video is not decoded on this Mac`, or `it is stored in pieces, as for
+streaming`, or `it is broken, or no video`), and Return still opens it in QuickTime Player, which may know better. `too large to
+play` is one over those bounds, and `not a video, whatever it is called` a
+file that is something else under a video's name.
+
+An animated GIF is a picture that plays: the same keys pause it and go back
+and on in it, Return opens it in Preview, and Cmd+C copies it as the picture
+it is.
+
+Like pictures, videos are decoded in a process of their own that can do
+nothing else: it has no files, no network and no other program, and is not
+even given the file, but asks for the parts of it that it wants. One that
+crashes or hangs its decoder is a video that cannot be played, and nothing
+more. Unlike a picture, a video is never decoded outside of that: on a Mac
+where it does not work, it says so.
 
 ### Dropping files
 
@@ -1654,7 +1726,9 @@ the file: without it they are taken for not yet given, and come back.
 | Cmd+, | Settings: machines, repository folders, favorites and prompts |
 | Cmd+C / Cmd+V | Copy the selection (with a picture open, the picture) / paste text, files or a picture (see [Pasting](#pasting)) |
 | Left / Right | With a picture open: the picture named before / after it (see [Looking at pictures](#looking-at-pictures)) |
-| Return | With a picture open: open it in Preview |
+| Return | With a picture open: open it in Preview; a video, in QuickTime Player |
+| Space / M | With a video open: pause it or go on / its sound on or off (see [Videos](#videos)) |
+| Shift+Left / Shift+Right | With a video open: five seconds back / on |
 | Esc / Cmd+W | With a picture open: close it |
 | Cmd+F | Find in the terminal (see [Search](#search)) |
 | Cmd+G / Cmd+Shift+G | Go to the match before / after |

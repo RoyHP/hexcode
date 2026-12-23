@@ -491,6 +491,8 @@ impl View {
             "folder".to_owned()
         } else if link {
             "link".to_owned()
+        } else if binary && self.is_film(&change.path) {
+            "video".to_owned()
         } else if binary && self.is_picture(&change.path) {
             "picture".to_owned()
         } else if binary {
@@ -883,6 +885,7 @@ impl View {
                 Some((was, is)) => format!("{was} became {is}"),
                 None => "another kind of file".to_owned(),
             }),
+            'U' | 'A' if self.is_film(&change.path) => said.push("new video".to_owned()),
             'U' | 'A' if self.is_picture(&change.path) => said.push("new picture".to_owned()),
             'U' | 'A' if change.modes.1 == porcelain::LINK => said.push("new link".to_owned()),
             'U' | 'A' => said.push("new file".to_owned()),
@@ -1277,6 +1280,7 @@ impl View {
         let long =
             matches!(&self.shown, Some((_, Content::Page(_, about))) if about.long.is_some());
         let picture = matches!(&self.shown, Some((_, Content::Picture(..))));
+        let film = picture && self.picture_of().is_some_and(|path| self.is_film(path));
         let opens = list && (picture || !self.remote()) && self.chosen.is_some();
         let other = if files {
             "tab changes"
@@ -1298,7 +1302,11 @@ impl View {
             (
                 opens && !long,
                 7,
-                if picture { "⏎ full size" } else { "⏎ open" },
+                match (picture, film) {
+                    (_, true) => "⏎ play",
+                    (true, false) => "⏎ full size",
+                    (false, _) => "⏎ open",
+                },
             ),
             (self.tabs.len() > 1, 4, "⌥←→ projects"),
             (true, 9, "⌘R read again"),

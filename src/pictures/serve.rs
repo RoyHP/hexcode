@@ -9,6 +9,10 @@
 //! is ever done with it but sending its bytes, or, for a preview, a
 //! small picture made of them, in a process apart (see [`super::apart`]):
 //! no file ends the connection it is asked for over.
+//!
+//! A film is sent as a picture is, and played there as it comes; and for a
+//! preview it is a still picture of its beginning that is sent (see
+//! [`super::film`]).
 
 use std::{
     io::Read,
@@ -23,7 +27,11 @@ use crate::{
     protocol::{Fetch, Frame, Part, Piece},
 };
 
-use super::{MAX_BYTES, PIECE, Refusal, WINDOW, apart, gaps, open_checked};
+use super::{
+    MAX_BYTES, PIECE, Refusal, WINDOW, apart,
+    film::{self, Source},
+    gaps, open_checked,
+};
 
 /// The most pictures read at once for one connection. More are refused:
 /// the app asks for two at a time at the most.
@@ -146,8 +154,16 @@ fn serve_within(
     };
     // (A preview is a look nobody clicked for: see `open_checked`.)
     let lightly = fetch.preview > 0;
-    let most = fetch.most.min(MAX_BYTES);
-    let opened = match open_checked(&gaps::plain(&fetch.path), &candidates, most, lightly) {
+    // (A picture that stands for a film is made of what is read of it here,
+    // a little of it. The film itself is all in the app's memory.)
+    let named = gaps::plain(&fetch.path);
+    let is_film = film::named_as_film(&named);
+    let most = match (is_film, lightly) {
+        (false, _) => MAX_BYTES,
+        (true, true) => film::MAX_HERE,
+        (true, false) => film::MAX_BYTES,
+    };
+    let opened = match open_checked(&named, &candidates, fetch.most.min(most), lightly) {
         Ok(opened) => opened,
         Err(why) => {
             say(Part::Refused(why.code()));
@@ -161,15 +177,29 @@ fn serve_within(
         return;
     }
     let path = opened.path.to_string_lossy().into_owned();
+    let mut about = None;
     // Its first bytes were read to see what it is; the rest follows
     // them, and no more than it was found to hold.
-    let mut rest: Box<dyn Read> = Box::new(
-        std::io::Cursor::new(opened.head)
-            .chain(opened.file)
-            .take(whole),
-    );
+    let mut rest: Box<dyn Read>;
     let mut size = whole;
-    if lightly {
+    if is_film && lightly {
+        let film = Source::here(opened.file, whole, modified, path.clone());
+        let still = match film::still(&film, fetch.preview, &|| !flow.stopped()) {
+            Ok(still) => still,
+            Err(_) if flow.stopped() => return,
+            Err(why) => {
+                say(Part::Refused(why.code()));
+                return;
+            }
+        };
+        size = still.file.len() as u64;
+        about = Some(still.about);
+        rest = Box::new(std::io::Cursor::new(still.file));
+    } else {
+        let head = std::io::Cursor::new(opened.head);
+        rest = Box::new(head.chain(opened.file).take(whole));
+    }
+    if lightly && !is_film {
         // For a preview the file is read here and a small picture made
         // of it, which is what crosses: a few tens of kilobytes for a
         // picture of any size. (A file no larger than what would be
@@ -199,6 +229,7 @@ fn serve_within(
         path,
         modified,
         whole,
+        film: about,
     };
     if !say(begins) {
         return;
@@ -1010,5 +1041,84 @@ mod tests {
             });
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    const FILM: &[u8] = include_bytes!("film/samples/sample.mp4");
+
+    #[test]
+    fn a_film_is_sent_as_it_is_and_for_a_preview_a_still_picture_of_it() {
+        let dir = scratch("film");
+        std::fs::write(dir.join("a b.mp4"), FILM).unwrap();
+        let fetch = ask("a b.mp4", &[&dir]);
+        let (bytes, path) = whole(&answer(&fetch, None));
+        assert!(bytes == FILM && Path::new(&path) == dir.join("a b.mp4"));
+        if !film::tests::films_here() {
+            return;
+        }
+        let small = Fetch {
+            preview: 900,
+            most: film::MAX_HERE,
+            ..fetch
+        };
+        let parts = answer(&small, None);
+        let Part::Begins {
+            size,
+            whole,
+            film: Some(about),
+            ..
+        } = &parts[0]
+        else {
+            panic!("{parts:?}");
+        };
+        assert_eq!(*whole, FILM.len() as u64);
+        assert_eq!((about.size, about.length), ((128, 96), 2_000_000));
+        assert_eq!(about.sound, film::Sound::Some);
+        let sent: Vec<u8> = (parts.iter())
+            .filter_map(|part| match part {
+                Part::Bytes(bytes) => Some(&bytes[..]),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(sent.len() as u64, *size);
+        assert_eq!(super::super::kind_of(&sent), Some("public.jpeg"));
+        // (Only the small picture crosses, whatever the film is.)
+        assert!(sent.len() < 4000, "{}", sent.len());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_film_is_refused_that_is_none_or_too_large_to_be_held() {
+        let dir = scratch("no-film");
+        std::fs::write(dir.join("none.mp4"), b"#!/bin/sh\necho hello").unwrap();
+        // (Nothing is in it, but it is as long as it says it is.)
+        let large = std::fs::File::create(dir.join("large.mov")).unwrap();
+        std::io::Write::write_all(&mut &large, FILM).unwrap();
+        large.set_len(film::MAX_BYTES + 1).unwrap();
+        std::fs::create_dir(dir.join("folder.mp4")).unwrap();
+        let refused = |name: &str, preview: u32| {
+            let fetch = Fetch {
+                most: u64::MAX,
+                preview,
+                ..ask(name, &[&dir])
+            };
+            match answer(&fetch, None).as_slice() {
+                [Part::Refused(why)] => Some(Refusal::from_code(why)),
+                _ => None,
+            }
+        };
+        for preview in [0, 900] {
+            assert_eq!(refused("none.mp4", preview), Some(Refusal::NotFilm));
+            assert_eq!(refused("folder.mp4", preview), Some(Refusal::NotFile));
+            assert_eq!(refused("gone.m4v", preview), Some(Refusal::Missing));
+        }
+        let most = Refusal::FilmTooLarge(film::MAX_BYTES + 1);
+        assert_eq!(refused("large.mov", 0), Some(most));
+        // One that is too large to be sent has its picture all the same.
+        if film::tests::films_here() {
+            assert_eq!(refused("large.mov", 900), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

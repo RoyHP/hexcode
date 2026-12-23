@@ -115,40 +115,50 @@ pub const SHAPES: usize = 11;
 /// The texts of a line, each with whether it gives way; and the room
 /// between them.
 fn texts(shape: usize, path: &str, size: &str, of: usize) -> (Vec<(Text, bool)>, usize) {
-    let of = Some(of);
+    let (of, name) = (Some(of), path);
     let mark = |text: &str| inked(text, None);
     let path = inked(path, of);
     let tail = mark(&format!(" ({size})"));
     let whole = [path.clone(), tail.clone()].concat();
-    let begins = mark("\u{203a} [image] ");
+    let word = if film::named_as_film(name) {
+        "[file]"
+    } else {
+        "[image]"
+    };
+    let begins = mark(&format!("\u{203a} {word} "));
     match shape {
         0 => (vec![(begins, true), (path, true), (tail, true)], 0),
         1 => (vec![(begins, false), (path, true), (tail, true)], 0),
         2 => (vec![(begins, false), (path, true), (tail, false)], 0),
         3 => {
-            let (begins, size) = (mark("\u{203a} [image]"), mark(&format!("({size})")));
+            let begins = mark(&format!("\u{203a} {word}"));
+            let size = mark(&format!("({size})"));
             (vec![(begins, false), (path, true), (size, true)], 1)
         }
         4 => (vec![(begins, false), (whole, true)], 0),
         5 => (vec![(begins, true), (whole, true)], 0),
         6 => {
-            let rest = [mark("[image] "), whole].concat();
+            let rest = [mark(&format!("{word} ")), whole].concat();
             (vec![(mark("\u{203a} "), false), (rest, true)], 0)
         }
         7 => (vec![([begins, whole].concat(), true)], 0),
         8 => {
-            let (pointer, mark) = (mark("\u{2022} "), mark("[image] "));
+            let (pointer, mark) = (mark("\u{2022} "), mark(&format!("{word} ")));
             (
                 vec![(pointer, false), (mark, true), (path, true), (tail, true)],
                 0,
             )
         }
         9 => (
-            vec![(mark("[image] "), true), (path, true), (tail, true)],
+            vec![
+                (mark(&format!("{word} ")), true),
+                (path, true),
+                (tail, true),
+            ],
             0,
         ),
         _ => {
-            let (pointer, image) = (mark("\u{203a}"), mark("[image]"));
+            let (pointer, image) = (mark("\u{203a}"), mark(word));
             let size = mark(&format!("({size})"));
             (
                 vec![
@@ -254,7 +264,16 @@ pub fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Ve
 }
 
 const SHOT: &str = "/private/tmp/work/shots/button-3-tag-under-the-window.png";
-const LISTS: [&[(&str, &str)]; 9] = [
+const LISTS: [&[(&str, &str)]; 11] = [
+    &[(
+        "/private/tmp/work/0c9b0aa3-bb16-4e28-b7a2/out/film-valentine.mp4",
+        "3.2MB",
+    )],
+    &[
+        (SHOT, "532.6KB"),
+        ("/Users/someone/My Films/the panel, opened.mov", "18.4MB"),
+        ("out/how-it-goes-from-the-beginning-to-its-end.m4v", "900KB"),
+    ],
     &[(SHOT, "532.6KB")],
     &[(
         "/private/tmp/work/-Users-someone-repos-project/0c9b0aa3-bb16-4e28-b7a2/shots/tall-3.png",

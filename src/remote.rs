@@ -37,7 +37,7 @@ use serde_json::{Value, json};
 use crate::{
     dirs::{Inside, Listing},
     history, modes,
-    protocol::{self, Frame, Hello, RemoteSpec, Size},
+    protocol::{self, Can, Frame, Hello, RemoteSpec, Size},
     pty::Waker,
 };
 
@@ -2538,11 +2538,14 @@ impl Worker {
                 // Only of an agent that has said it can be asked: one
                 // from before would say nothing, and nothing is sent it.
                 Message::Picture(ask) => {
-                    let line = match (welcomed.is_some(), can.pictures, can.joins) {
-                        (false, ..) => fetch::Line::Down,
-                        (true, false, _) => fetch::Line::Old,
-                        (true, true, false) => fetch::Line::Whole,
-                        (true, true, true) => fetch::Line::Ready,
+                    let line = match can {
+                        _ if welcomed.is_none() => fetch::Line::Down,
+                        Can {
+                            pictures: false, ..
+                        } => fetch::Line::Old,
+                        Can { joins: false, .. } => fetch::Line::Whole,
+                        Can { films: false, .. } => fetch::Line::Still,
+                        _ => fetch::Line::Ready,
                     };
                     if let Some(frame) = self.fetches.ask(ask, line, Instant::now()) {
                         let _ = outgoing.send(frame);
