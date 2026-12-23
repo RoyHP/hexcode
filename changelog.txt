@@ -4,6 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.16.2 (2026-12-23)
+  - New: videos play in the picture viewer (.mp4, .m4v and .mov), and GIFs move. Click the path of one in a session, on this Mac or on another; Space pauses, Shift with Left or Right goes back or on by five seconds, the line under it goes anywhere, and M turns the sound on. Pointing at the path says how long it is.
+  - New: programs are scrolled sideways, by two fingers or by a wheel with Shift held. Claude Code cuts a table wider than its window off at the edge, and this brings the rest of it into view.
+  - Changed, in the winter theme: a gift you have not had yet is three times as likely to come out of a present as it is once you have.
+  - Fixed: what a session on another Mac copies with pbcopy comes to this Mac's clipboard again. With recent versions of Claude Code it stayed on the other Mac. (For sessions started from now on.)
+
 0.16.1 (2026-12-22)
   - New, in the winter theme: Christmas cookies. The sleigh lets one go on about one flight in four, and on one in three on the 24th and 25th, besides its presents, which come as often as before. A click eats it in three bites, and the pet may have something to say about it.
   - New: the 24 cookies there are to collect have a part of their own on the Achievements page of the settings, under the Christmas gifts.
