@@ -453,6 +453,11 @@ impl Workspace {
         let beside = (self.gift.look.iter())
             .filter(|other| other.of != look.of && !other.over)
             .filter(|other| look.floats() || other.floats())
+            // (A gift comes out as if there were no cookies.)
+            .filter(|other| {
+                look.kind() == santa::present::Kind::Cookie
+                    || other.kind() == santa::present::Kind::Present
+            })
             .map(|other| {
                 let santa::present::Block { from, to } = other.bounds();
                 let (x0, y0) = (least(from.0 - foot.0), least(from.1 - foot.1));
@@ -596,8 +601,12 @@ impl Workspace {
     }
 
     /// Whether a cookie is at a point, or was a moment ago, that is being
-    /// eaten: a click there was meant for it.
+    /// eaten: a click there was meant for it, unless something has been opened
+    /// over it meanwhile.
     pub(super) fn chewed_at(&self, point: Vec2, now: Instant) -> bool {
+        if self.opened_at(point) {
+            return false;
+        }
         let opened = self.gift.unwrapping.opened.iter();
         let mut cookies = opened
             .filter(|opened| opened.is_cookie())

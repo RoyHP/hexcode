@@ -2356,6 +2356,51 @@ mod tests {
     }
 
     #[test]
+    fn a_gift_comes_out_where_it_would_if_there_were_no_cookie_beside_it() {
+        let rests = |cookie: bool| {
+            let mut t = Wintry::new()?;
+            t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+            t.resize();
+            t.present("rest:air:700,300:1");
+            if cookie {
+                let step = "add:air:700,240:iced-star";
+                t.w.present_command(Kind::Cookie, step).unwrap();
+                t.frame();
+                assert_eq!(t.w.gift.look.len(), 2);
+            }
+            (t.w.present_command(Kind::Present, "gift:teddy-bear")).unwrap();
+            t.w.present_command(Kind::Present, "open").unwrap();
+            Some(t.w.gifts_rest()[0])
+        };
+        assert_eq!(rests(true), rests(false));
+    }
+
+    #[test]
+    fn a_click_on_what_is_opened_over_a_cookie_that_is_eaten_is_not_kept() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
+        t.resize();
+        t.w.find_open();
+        t.frame();
+        let (_, bar) = t.w.find_params().unwrap();
+        let middle = bar.center.truncate();
+        t.w.find_close();
+        t.frame();
+        let step = format!("rest:air:{},{}:snowman", middle.x, middle.y + 20.0);
+        t.cookie(&step);
+        t.w.present_command(Kind::Cookie, "eat:200").unwrap();
+        t.frame();
+        let [(from, to), _] = t.w.cookies_eaten()[0];
+        assert!(middle.cmpge(from).all() && middle.cmplt(to).all());
+        t.w.mouse_move(middle.x, middle.y);
+        let press = |t: &Wintry| t.w.press_on_present(MouseButton::Left, Instant::now());
+        assert!(matches!(press(&t), PresentPress::Kept));
+        t.w.find_open();
+        t.frame();
+        assert!(!matches!(press(&t), PresentPress::Kept));
+    }
+
+    #[test]
     fn a_cookie_is_written_to_the_settings_file_at_the_click_and_is_new_only_once() {
         let Some(mut t) = Wintry::new() else { return };
         let name = format!("hexcode-cookie-had-{}.json", std::process::id());
