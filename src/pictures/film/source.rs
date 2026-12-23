@@ -16,7 +16,7 @@ use std::{
     io::{self, Write},
     os::unix::fs::FileExt,
     path::Path,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::SystemTime,
 };
 
@@ -36,6 +36,8 @@ pub struct Source {
     modified: u64,
     /// Where it is, on the machine it is on.
     at: String,
+    /// The machine it is on, where that is another.
+    host: OnceLock<String>,
 }
 
 enum Held {
@@ -53,6 +55,22 @@ type State = (u64, SystemTime);
 fn state(file: &File) -> io::Result<State> {
     let about = file.metadata()?;
     Ok((about.len(), about.modified()?))
+}
+
+/// A file that is being read, for it to be seen that it is still the one it
+/// was: one may be written over with another just as long.
+pub struct Same(File, State);
+
+impl Same {
+    /// As it is now, being so long as it was opened.
+    pub fn of(file: &File, long: u64) -> io::Result<Self> {
+        let (_, changed) = state(file)?;
+        Ok(Self(file.try_clone()?, (long, changed)))
+    }
+
+    pub fn is(&self) -> bool {
+        state(&self.0).is_ok_and(|now| now == self.1)
+    }
 }
 
 /// So many bytes, or as many as there are: `read` may give fewer at a time
@@ -106,6 +124,7 @@ impl Source {
             size,
             modified,
             at,
+            host: OnceLock::new(),
         }
     }
 
@@ -115,6 +134,7 @@ impl Source {
             held: Held::Bytes(bytes),
             modified,
             at,
+            host: OnceLock::new(),
         }
     }
 
@@ -125,6 +145,7 @@ impl Source {
             size,
             modified,
             at,
+            host: OnceLock::new(),
         }
     }
 
@@ -138,6 +159,15 @@ impl Source {
 
     pub fn at(&self) -> &str {
         &self.at
+    }
+
+    /// It is on that machine: said once, by who had it fetched.
+    pub fn is_on(&self, host: &str) {
+        let _ = self.host.set(host.to_owned());
+    }
+
+    pub fn host(&self) -> Option<&str> {
+        self.host.get().map(String::as_str)
     }
 
     fn come(&self) -> Option<MutexGuard<'_, Coming>> {

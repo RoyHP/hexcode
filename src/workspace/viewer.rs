@@ -1258,6 +1258,9 @@ impl Viewer {
                 }
                 // (It is still being read: there is more to come.)
                 News::Film(named, film) => {
+                    if let Some(host) = &named.host {
+                        film.is_on(host);
+                    }
                     self.reads.begins(&named, &film);
                     if let Some(open) = &mut self.open
                         && open.list[open.index] == named

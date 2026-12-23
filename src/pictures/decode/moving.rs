@@ -589,10 +589,6 @@ impl Pictures {
             std::mem::take(&mut *told)
         };
         let kept = session.kept;
-        if status != 0 || told.refused {
-            self.session = None;
-            return Err(Refused);
-        }
         // (Only as large as it was to be: what is sent is held to that.)
         let shots = (told.shots.into_iter())
             .filter(|(_, image)| {
@@ -612,7 +608,29 @@ impl Pictures {
                 let turns = self.turns;
                 (n, Shot { image, turns })
             });
-        Ok(shots.collect())
+        let came = what_came(status, told.refused, shots.collect(), n, wanted);
+        if came.is_err() {
+            self.session = None;
+        }
+        came
+    }
+}
+
+/// What came of a picture, by what the call said and what was handed over
+/// before it was over, each with its number. One that is wanted is there by
+/// then, or it is refused, whatever is said: the system hands it over before
+/// it comes back.
+pub fn what_came<T>(
+    status: i32,
+    refused: bool,
+    shots: Vec<(usize, T)>,
+    n: usize,
+    wanted: bool,
+) -> Result<Vec<(usize, T)>, Refused> {
+    let there = shots.iter().any(|(of, _)| *of == n);
+    match status == 0 && !refused && (there || !wanted) {
+        true => Ok(shots),
+        false => Err(Refused),
     }
 }
 
@@ -1034,5 +1052,30 @@ unsafe fn seconds(dictionary: Ref, key: Ref) -> Option<f64> {
         }
         let mut out = 0f64;
         (CFNumberGetValue(value, NUMBER_F64, (&raw mut out).cast()) != 0).then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_was_wanted_and_is_not_there_was_refused_whatever_is_said_of_it() {
+        for (status, refused, shots, wanted, taken) in [
+            (0, false, vec![(7, ())], true, true),
+            // One before it may come with it.
+            (0, false, vec![(6, ()), (7, ())], true, true),
+            (0, false, vec![], false, true),
+            // Nothing is said to be wrong, and there is none; or another.
+            (0, false, vec![], true, false),
+            (0, false, vec![(6, ())], true, false),
+            (-12_909, false, vec![(7, ())], true, false),
+            (0, true, vec![(7, ())], true, false),
+            (0, true, vec![], false, false),
+        ] {
+            let said = format!("{status} {refused} {shots:?} {wanted}");
+            let came = what_came(status, refused, shots.clone(), 7, wanted);
+            assert_eq!(came, if taken { Ok(shots) } else { Err(Refused) }, "{said}");
+        }
     }
 }

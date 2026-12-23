@@ -99,6 +99,9 @@ struct State {
     since: Option<Instant>,
     /// The process, once there is one.
     pid: Option<u32>,
+    /// And the one there was, when there is none any more.
+    #[cfg(test)]
+    had: Option<u32>,
     link: Option<UnixStream>,
     /// Nothing more comes of it, and why.
     ended: Option<Refusal>,
@@ -213,6 +216,8 @@ impl Player {
             hungry: true,
             since: None,
             pid: None,
+            #[cfg(test)]
+            had: None,
             link: None,
             ended: None,
             closed: false,
@@ -306,6 +311,12 @@ impl Player {
     #[cfg(test)]
     pub fn pid(&self) -> Option<u32> {
         self.shared.lock().pid
+    }
+
+    /// The same once it is there, though it may have ended since.
+    #[cfg(test)]
+    pub fn had_pid(&self) -> Option<u32> {
+        self.shared.lock().had
     }
 
     fn runs(&self) -> bool {
@@ -655,6 +666,10 @@ fn played(shared: &Shared, kind: Kind) -> Result<(), Refusal> {
         let mut state = shared.lock();
         state.link = Some(started.link.try_clone().map_err(failed)?);
         (state.pid, state.since) = (Some(started.pid()), Some(Instant::now()));
+        #[cfg(test)]
+        {
+            state.had = state.pid;
+        }
         if state.closed {
             return Ok(());
         }

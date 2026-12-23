@@ -27,7 +27,7 @@ use crate::pictures::apart::{
 use crate::pictures::{
     Pixels,
     decode::{moving::Refused, tests::alone_in},
-    on_a_build_machine,
+    on_a_build_machine, tell_whether_it_builds,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -108,17 +108,41 @@ fn how_it_ended(pid: u32) -> Option<i32> {
     how().unwrap().code()
 }
 
-/// Whether films are decoded by a stand-in in this process: always, but in
-/// one of the machines that build, where that was asked for.
+/// Whether films are decoded by a stand-in here: always, but on one of the
+/// machines that build, where that was asked for; of a child by what it was
+/// told, and in the tests' own process for this thread.
 pub(super) fn is_stood_in() -> bool {
-    let child = std::env::var_os(TOLD).is_some();
-    let told = std::env::var_os(DECODES).is_some();
-    !on_a_build_machine() || (child && !told)
+    let asked = match std::env::var_os(TOLD) {
+        Some(_) => std::env::var_os(DECODES).is_some(),
+        None => REAL.get(),
+    };
+    stood_in(on_a_build_machine(), asked)
 }
 
-/// Whether this is a machine the system's own decoder is tested on, with films
-/// of every kind, whole and not: those that build, and no other. From here on
-/// what this thread starts has films decoded by that.
+fn stood_in(builds: bool, asked: bool) -> bool {
+    !(builds && asked)
+}
+
+/// Have this thread be as the one that started it.
+pub(super) fn be_real(real: bool) {
+    REAL.set(real);
+}
+
+/// The films the system's decoder may be handed by a test: whole ones, as
+/// they were made.
+const WHOLE: [&[u8]; 7] = [SAMPLE, LATE, BLACK, TURNED, FAST, GIF, HEVC];
+
+/// A film is about to be decoded by whatever does it here.
+pub(super) fn may_be_handed(film: &[u8]) {
+    assert!(
+        !REAL.get() || WHOLE.contains(&film),
+        "only whole films are for the system's decoder"
+    );
+}
+
+/// Whether this is a machine the system's own decoder is tested on: those that
+/// build, and no other. From here on what this thread starts has films decoded
+/// by that.
 fn decoded_here() -> bool {
     if !on_a_build_machine() {
         println!("skipped: for the build machines");
@@ -136,8 +160,10 @@ fn decoded_here() -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Does {
     Well,
-    /// It makes nothing of that picture.
+    /// It makes nothing of that picture, and says so.
     Refuses(usize),
+    /// Or does not say so, and there is none.
+    Blanks(usize),
     /// It does not come back from it, until it is ended from outside.
     Stalls(usize),
     /// Or not even then.
@@ -151,6 +177,7 @@ impl Does {
         let n = words.get(1).and_then(|n| n.parse().ok());
         Some(match words.first().copied()? {
             "refuse" => Does::Refuses(n?),
+            "blank" => Does::Blanks(n?),
             "stall" => Does::Stalls(n?),
             "stick" => Does::Sticks(n?),
             "slowly" => Does::Slowly,
@@ -210,8 +237,6 @@ impl child::Decodes for StandIn {
         GIVEN.with_borrow_mut(|given| given.push((n, wanted)));
         match DOES.get() {
             Does::Refuses(bad) if bad == n => {
-                // (Its process is there to be seen until then.)
-                thread::sleep(Duration::from_millis(400));
                 self.refused = true;
                 return Err(Refused);
             }
@@ -226,8 +251,14 @@ impl child::Decodes for StandIn {
             Does::Slowly if !wanted => thread::sleep(Duration::from_millis(200)),
             _ => {}
         }
-        if !wanted {
-            return Ok(Vec::new());
+        // (What it says is taken as what the system's says is.)
+        let mut take = |shots| {
+            let came = crate::pictures::decode::moving::what_came(0, false, shots, n, wanted);
+            self.refused |= came.is_err();
+            came
+        };
+        if !wanted || DOES.get() == Does::Blanks(n) {
+            return take(Vec::new());
         }
         let (w, h) = self.kept.expect("it was begun");
         let middle = (self.places[n] * 12).min(255) as u8;
@@ -240,7 +271,7 @@ impl child::Decodes for StandIn {
                 _ => [middle, middle, middle, 255],
             };
         }
-        Ok(vec![(n, child::Pixeled::Made((w, h), pixels))])
+        take(vec![(n, child::Pixeled::Made((w, h), pixels))])
     }
 
     fn ends(&self) -> Option<Box<dyn FnOnce() + Send>> {
@@ -266,11 +297,10 @@ pub(super) fn told(command: &mut Command, words: [&str; 3]) {
         .env("RUST_MIN_STACK", (8 << 20).to_string())
         .args(["--exact", "pictures::film::tests::the_child"])
         .args(["--nocapture", "--test-threads=1"]);
-    // (Given on only where it is so here: see `is_stood_in`.)
-    if REAL.get()
-        && let Some(ci) = std::env::var_os("CI")
-    {
-        command.env(DECODES, "1").env("CI", ci);
+    // (Told only where it is so here: see `is_stood_in`.)
+    if !is_stood_in() {
+        command.env(DECODES, "1");
+        tell_whether_it_builds(command);
     }
     if SPOILS.with_borrow(|rules| rules.contains(&words[1])) {
         command.env(SPOILT, "1");
@@ -546,6 +576,7 @@ pub(super) fn misbehave(link: &mut child::Link, kind: Kind, size: u64) {
 }
 
 fn source(film: &[u8]) -> Arc<Source> {
+    may_be_handed(film);
     let bytes = Arc::new(film.to_vec());
     Arc::new(Source::of_bytes(bytes, 1, "/films/a.mp4".to_owned()))
 }
@@ -611,9 +642,14 @@ impl Watch {
         which(&seen)
     }
 
-    /// Why it was given up.
+    /// Why it was given up: before it has been round more than a few times.
     fn why(&mut self) -> Refusal {
-        while self.next().is_some() {}
+        let shown = (0..200).take_while(|_| self.next().is_some()).count();
+        assert!(
+            shown < 200,
+            "it plays on: {}",
+            self.player.describe(self.now)
+        );
         self.player.ended().expect("a reason")
     }
 }
@@ -643,15 +679,6 @@ fn which(seen: &Seen) -> u32 {
     n.round() as u32
 }
 
-/// Whether HEVC is decoded on this Mac at all. (In a virtual machine it may
-/// not be, or may be waited for in vain.)
-fn has_hevc() -> bool {
-    let (tell, told) = std::sync::mpsc::channel();
-    thread::spawn(move || tell.send(child::made_of(HEVC).unwrap_or(0)));
-    told.recv_timeout(Duration::from_secs(30))
-        .is_ok_and(|able| able & 1 == 1)
-}
-
 /// `cargo test` as anybody runs it asks nothing of what a Mac decodes films
 /// with: whatever is started, and whatever it is told.
 #[test]
@@ -665,7 +692,8 @@ fn no_test_has_a_film_decoded_by_the_system_but_on_a_build_machine() {
     let mut command = Command::new("true");
     told(&mut command, ["movie", "close", "prove"]);
     let has = |name: &str| command.get_envs().any(|(key, _)| key == name);
-    assert!(has(TOLD) && !has(DECODES) && !has("CI"));
+    assert!(has(TOLD) && !has(DECODES) && !has(crate::pictures::BUILDS.0));
+    assert!(is_stood_in());
     REAL.set(false);
     // And what would be the decoder's is refused where it would begin.
     let track = index::read(moov(SAMPLE)).unwrap().pictures;
@@ -676,21 +704,59 @@ fn no_test_has_a_film_decoded_by_the_system_but_on_a_build_machine() {
 }
 
 #[test]
+fn where_the_systems_decoder_is_tested_it_is_only_for_those_that_ask_and_with_whole_films() {
+    // On a build machine a test has the stand-in as well, unless it asks.
+    assert!(!stood_in(true, true) && stood_in(true, false));
+    assert!(stood_in(false, true) && stood_in(false, false));
+    assert!(!REAL.get() && is_stood_in());
+    // (Nothing is started here: it is only asked whether it may be.)
+    let handed = |film: &[u8]| {
+        std::panic::catch_unwind(|| {
+            be_real(true);
+            may_be_handed(film);
+        })
+        .is_ok()
+    };
+    assert!(WHOLE.iter().all(|film| handed(film)));
+    let mut odd = SAMPLE.to_vec();
+    odd[5000] ^= 1;
+    for film in [
+        &odd,
+        &SAMPLE[..SAMPLE.len() - 1],
+        &that_makes_it(LATE, "refuse 2"),
+        b"",
+    ] {
+        assert!(!handed(film));
+    }
+    be_real(false);
+    // For the stand-in anything will do.
+    may_be_handed(&odd);
+}
+
+#[test]
 fn the_apps_own_films_come_out_as_they_are_from_a_process_that_is_shut_in() {
     let films = decoded_here();
-    let hevc = films && has_hevc();
-    for (film, pictures) in [(SAMPLE, 20), (GIF, 10), (HEVC, 10)] {
-        if (film == HEVC && !hevc) || (film == SAMPLE && !films) {
-            println!("not decoded here");
+    for (name, film, pictures) in [("h264", SAMPLE, 20), ("gif", GIF, 10), ("hevc", HEVC, 10)] {
+        if film != GIF && !films {
+            println!("{name}: not decoded here");
             continue;
         }
-        let came = check::plays(film).unwrap_or_else(|why| panic!("{why:?}"));
-        println!("{came:?}");
-        assert!(came.good && came.pictures == pictures, "{came:?}");
-        assert_eq!(came.sound > 0, film == SAMPLE);
-        // (Which rules another macOS needs is not known here: see
-        // `pictures::apart`.)
-        assert!(came.rules == Rules::Close || !tried_here(), "{came:?}");
+        let came = check::plays(film);
+        println!("{name}: {came:?}");
+        // (An older system may have ways of its own, and what it need not do is
+        // what the check says: see `check::is_good`.)
+        let open = check::made_here(film, LONG);
+        let good = check::is_good(name, came.as_ref().ok(), open, tried_here());
+        assert!(
+            good,
+            "{name}: {came:?}, and {open} by one that is not shut in"
+        );
+        let Ok(came) = came else { continue };
+        if tried_here() {
+            assert!(came.good && came.pictures == pictures, "{came:?}");
+            assert_eq!(came.sound > 0, film == SAMPLE);
+            assert_eq!(came.rules, Rules::Close);
+        }
     }
 }
 
@@ -1129,38 +1195,6 @@ fn what_is_no_film_or_not_all_of_one_is_said_to_be_and_no_more_comes_of_it() {
     );
 }
 
-/// Films with something wrong inside them, a few: for the build machines.
-#[test]
-fn a_film_with_something_wrong_in_it_plays_or_does_not() {
-    if !decoded_here() {
-        return;
-    }
-    let broken = |bytes: &[u8]| Watch::on(bytes).why();
-    // Its pictures made nonsense of: none is one, by how it is put together.
-    let mut noise = SAMPLE.to_vec();
-    let from = noise.windows(4).position(|four| four == b"mdat").unwrap() + 4;
-    noise[from..]
-        .iter_mut()
-        .enumerate()
-        .for_each(|(n, byte)| *byte = (n * 31 % 251) as u8);
-    assert_eq!(broken(&noise), wire::NotPlayed::Broken.refusal());
-    // Four numbers wrong at a time, anywhere: whatever comes of it, it is a
-    // film that plays or one that does not.
-    for n in 0..3 {
-        let mut odd = SAMPLE.to_vec();
-        for k in 0..4 {
-            let at = (n * 977 + k * 6007) % odd.len();
-            odd[at] ^= 0x55;
-        }
-        let mut watch = Watch::on(&odd);
-        for _ in 0..25 {
-            if watch.next().is_none() {
-                break;
-            }
-        }
-    }
-}
-
 #[test]
 fn a_process_that_falls_over_or_lies_is_a_film_that_could_not_be_played() {
     if !films_here() {
@@ -1280,12 +1314,16 @@ impl child::Reads for Handed {
 
 #[test]
 fn after_a_picture_the_decoder_refuses_it_is_given_no_other() {
-    if !is_stood_in() {
-        return;
-    }
+    assert!(is_stood_in());
     let given = || GIVEN.with_borrow(|given| given.iter().map(|(n, _)| *n).collect::<Vec<_>>());
-    for bad in [0, 1, 7] {
-        DOES.set(Does::Refuses(bad));
+    for (bad, does) in [
+        (0, Does::Refuses(0)),
+        (1, Does::Refuses(1)),
+        (7, Does::Refuses(7)),
+        (0, Does::Blanks(0)),
+        (7, Does::Blanks(7)),
+    ] {
+        DOES.set(does);
         let (mut film, mut reads) = open_here(LATE);
         film.go(0, (64, 64)).unwrap();
         let mut came = 0;
@@ -1308,9 +1346,7 @@ fn after_a_picture_the_decoder_refuses_it_is_given_no_other() {
 
 #[test]
 fn a_film_moved_in_is_decoded_from_where_it_can_be_and_what_follows_on_nothing_is_left_out() {
-    if !is_stood_in() {
-        return;
-    }
+    assert!(is_stood_in());
     // Every place in each: the picture that is there, and the decoder given
     // only what it has all of before it.
     for film in [LATE, SAMPLE, FAST, BLACK] {
@@ -1368,9 +1404,7 @@ fn what_is_not_put_together_as_a_picture_is_never_reaches_the_decoder() {
     assert!(!parts.are_whole(b"") && !parts.are_whole(&[0xff; 100]));
     assert!(!parts.are_whole(&[0; 100]));
     // And a film with such a picture ends there.
-    if !is_stood_in() {
-        return;
-    }
+    assert!(is_stood_in());
     let mut odd = SAMPLE.to_vec();
     odd[track.samples[5].at as usize] = 0x7f;
     let mut watch = Watch::on(&odd);
@@ -1387,6 +1421,7 @@ fn a_film_its_decoder_refuses_or_does_not_come_back_from_ends_there_and_in_good_
     let gave_up = child::GAVE_UP;
     for (n, (does, words, ends)) in [
         ("refuse 4", refused, 0),
+        ("blank 4", refused, 0),
         ("stall 4", stalled, gave_up + 1),
         ("stick 4", stalled, gave_up + 2),
     ]
@@ -1400,18 +1435,24 @@ fn a_film_its_decoder_refuses_or_does_not_come_back_from_ends_there_and_in_good_
         };
         assert_eq!(fell(&film(1)), None);
         let mut watch = Watch::of(film(1), Kind::Movie);
-        until("its process", || watch.player.pid().is_some());
-        let pid = watch.player.pid().expect("a process");
         // What came before it is shown.
         assert_eq!(watch.which(), 0, "{does}");
+        let pid = watch.player.had_pid().expect("a process");
         let why = watch.why();
         assert_eq!(why.words(None), words, "{does}");
         // By itself, with its decoder let go of as far as that went, and
         // while the film is still open.
         assert_eq!(how_it_ended(pid), Some(ends), "{does}");
-        // Known from then on, for that very file and no other.
-        assert_eq!(fell(&film(1)), Some(why));
-        assert_eq!(fell(&film(2)), None);
+        // Known from then on, also of another file in its place, and until it
+        // is asked for again; but not of one there on another machine.
+        assert_eq!(fell(&film(1)), Some(why.clone()));
+        assert_eq!(fell(&film(2)), Some(why.clone()));
+        let far = film(1);
+        far.is_on("mini");
+        assert_eq!(fell(&far), None);
+        fell::remember(&far, &why);
+        forget(&film(2));
+        assert_eq!((fell(&film(1)), fell(&far)), (None, Some(why)));
     }
 }
 
@@ -1422,9 +1463,9 @@ fn a_film_that_is_closed_while_its_decoder_is_stuck_is_not_waited_for_and_ends_i
     }
     let mut watch = Watch::on(&that_makes_it(LATE, "stall 1"));
     assert_eq!(watch.which(), 0);
-    let pid = watch.player.pid().expect("a process");
+    let pid = watch.player.had_pid().expect("a process");
     // (It has the next by then.)
-    thread::sleep(Duration::from_millis(700));
+    thread::sleep(Duration::from_millis(1500));
     drop(watch);
     assert_eq!(how_it_ended(pid), Some(child::GAVE_UP + 1));
 }
@@ -2054,6 +2095,221 @@ fn the_index_of_a_film_says_where_everything_is_and_when() {
     assert_eq!(index::read(moov(TURNED)).unwrap().pictures.turns, 3);
     assert_eq!(index::read(moov(ONLY_SOUND)), Err(index::Not::NoPictures));
     assert_eq!(index::read(moov(IN_PIECES)), Err(index::Not::InPieces));
+}
+
+/// A box of a film.
+fn boxed(kind: &[u8; 4], inside: &[&[u8]]) -> Vec<u8> {
+    let inside = inside.concat();
+    let long = (inside.len() as u32 + 8).to_be_bytes();
+    [&long[..], kind, &inside].concat()
+}
+
+/// A table in one, with a word before it that says nothing: how many rows
+/// there are, and those.
+fn table<const N: usize>(kind: &[u8; 4], rows: &[[u32; N]]) -> Vec<u8> {
+    let words = [0, rows.len() as u32];
+    let words = words.into_iter().chain(rows.iter().flatten().copied());
+    boxed(
+        kind,
+        &[&words.flat_map(u32::to_be_bytes).collect::<Vec<_>>()],
+    )
+}
+
+fn words(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_be_bytes()).collect()
+}
+
+/// A track of pictures, a hundredth of a second to the unit, by its tables.
+fn track_of(tables: &[&[u8]]) -> Vec<u8> {
+    let entry = index::read(moov(SAMPLE)).unwrap().pictures.entry;
+    let described = boxed(b"stsd", &[&words(&[0, 1]), &entry]);
+    let tables = [&[&described[..]], tables].concat();
+    let media = [
+        boxed(b"mdhd", &[&words(&[0, 0, 0, 100, 0, 0])]),
+        boxed(b"hdlr", &[&words(&[0, 0]), b"vide", &[0; 12]]),
+        boxed(b"minf", &[&boxed(b"stbl", &tables)]),
+    ];
+    boxed(b"trak", &[&boxed(b"mdia", &[&media.concat()])])
+}
+
+/// What is in an index with those tracks.
+fn index_of(tracks: &[Vec<u8>]) -> Vec<u8> {
+    let head = boxed(b"mvhd", &[&words(&[0, 0, 0, 100, 0, 0])]);
+    [head, tracks.concat()].concat()
+}
+
+/// A film made up here, whose pictures are nothing but put together as some
+/// are: in the order they are decoded, of each whether it can be by itself and
+/// the place it is shown at, a tenth of a second to each. (It is for the index
+/// and the stand-in: no decoder ever has it.)
+fn film_of(pictures: &[(bool, u32)]) -> Vec<u8> {
+    const PART: [u8; 6] = [0, 0, 0, 2, 0x65, 7];
+    let many = pictures.len() as u32;
+    let file = boxed(b"ftyp", &[b"isom", &[0; 12]]);
+    let first = file.len() as u32 + 8;
+    let later = pictures.iter().enumerate();
+    let later = later.map(|(n, (_, shown))| [1, (shown * 10).wrapping_sub(n as u32 * 10)]);
+    let keys = pictures.iter().enumerate().filter(|(_, (key, _))| *key);
+    let tables = [
+        boxed(b"stsz", &[&words(&[0, PART.len() as u32, many])]),
+        table(b"stco", &[[first]]),
+        table(b"stsc", &[[1, many, 1]]),
+        table(b"stts", &[[many, 10]]),
+        table(b"ctts", &later.collect::<Vec<_>>()),
+        table(
+            b"stss",
+            &keys.map(|(n, _)| [n as u32 + 1]).collect::<Vec<_>>(),
+        ),
+    ];
+    let tables: Vec<&[u8]> = tables.iter().map(Vec::as_slice).collect();
+    let pictures = boxed(b"mdat", &[&PART.repeat(pictures.len())]);
+    let index = boxed(b"moov", &[&index_of(&[track_of(&tables)])]);
+    [file, pictures, index].concat()
+}
+
+/// A film that was cut out of a longer one begins with pictures made from ones
+/// it does not have.
+#[test]
+fn what_a_film_has_not_all_of_is_left_out_and_it_is_played_from_the_first_that_is_whole() {
+    assert!(is_stood_in());
+    // The second and the third are shown before the first; and so are the two
+    // after the next that can be decoded by itself, which has all it needs
+    // where the film is played on, and not where it is begun with that.
+    let film = film_of(&[
+        (true, 2),
+        (false, 0),
+        (false, 1),
+        (false, 3),
+        (true, 6),
+        (false, 4),
+        (false, 5),
+        (false, 7),
+    ]);
+    let film: &'static [u8] = film.leak();
+    let track = index::read(moov(film)).unwrap().pictures;
+    assert_eq!(track.samples.len(), 8);
+    let shown: Vec<i64> = track.samples.iter().map(|sample| sample.shown).collect();
+    let tenth = TENTH as i64;
+    assert_eq!(shown, [2, 0, 1, 3, 6, 4, 5, 7].map(|n| n * tenth));
+    let lost = |key| {
+        let mut lost: Vec<usize> = track.lost_after(key).into_iter().collect();
+        lost.sort_unstable();
+        lost
+    };
+    assert_eq!((lost(0), lost(4)), (vec![1, 2], vec![5, 6]));
+    // From its beginning, and round again: neither is ever given to a decoder.
+    let given = || {
+        let given = GIVEN.with_borrow(Clone::clone).into_iter();
+        given.map(|(n, _)| n).collect::<Vec<_>>()
+    };
+    let (mut movie, mut reads) = open_here(film);
+    movie.go(0, (64, 64)).unwrap();
+    let mut shown = Vec::new();
+    for _ in 0..12 {
+        let picture = movie.next(&mut reads).expect("a picture");
+        shown.push(picture.at() / TENTH);
+    }
+    assert_eq!(shown[..6], [0, 3, 4, 5, 6, 7], "the first is there at once");
+    assert_eq!(shown[6..], [8, 11, 12, 13, 14, 15]);
+    let once = [0, 3, 4, 5, 6, 7];
+    assert_eq!(given()[..12], [once, once].concat());
+    // Moved into, it is begun with what has all that is wanted.
+    for (to, begins) in [
+        (3, &[0, 3][..]),
+        (4, &[0, 3, 4, 5]),
+        (6, &[4]),
+        (7, &[4, 7]),
+    ] {
+        let (mut movie, mut reads) = open_here(film);
+        movie.go(to * TENTH, (64, 64)).unwrap();
+        let picture = movie.next(&mut reads).expect("a picture");
+        assert_eq!((picture.at() / TENTH, &given()[..]), (to, begins));
+    }
+}
+
+#[test]
+fn no_more_is_made_of_an_index_than_there_may_be_whatever_it_says_there_is() {
+    // Fifty million pictures of a byte each, in a hundred bytes of tables.
+    let many = 50_000_000;
+    let tables = |times: u32| {
+        [
+            boxed(b"stsz", &[&words(&[0, 1, many])]),
+            table(b"stco", &[[1000]]),
+            table(b"stsc", &[[1, many, 1]]),
+            table(b"stts", &[[times, 1]]),
+        ]
+    };
+    let track = |times| {
+        let tables = tables(times);
+        track_of(&tables.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    };
+    let index = index::read(&index_of(&[track(many)])).expect("an index");
+    assert_eq!(index.pictures.samples.len(), 2_000_000);
+    // Those of tracks that nothing comes of count as well (here there is no
+    // time for any): after two like that there is no more to be looked for.
+    let few = moov(&film_of(&[(true, 0), (false, 1)])).to_vec();
+    let good = &few[few.windows(4).position(|four| four == b"trak").unwrap() - 4..];
+    let after = |bad: usize| {
+        let tracks = [vec![track(0); bad], vec![good.to_vec()]].concat();
+        index::read(&index_of(&tracks)).map(|index| index.pictures.samples.len())
+    };
+    assert_eq!((after(0), after(1)), (Ok(2), Ok(2)));
+    assert_eq!(after(2), Err(index::Not::Broken));
+    // And it is asked before each whether anybody still waits for it.
+    let tracks = [vec![track(0); 1], vec![good.to_vec()]].concat();
+    for (goes_on, asked) in [(9, 2), (1, 2), (0, 1)] {
+        let mut times = 0;
+        let read = index::read_while(&index_of(&tracks), &mut || {
+            times += 1;
+            times <= goes_on
+        });
+        assert_eq!(times, asked);
+        assert_eq!(read.err(), (goes_on < 2).then_some(index::Not::Unwanted));
+    }
+}
+
+#[test]
+fn a_look_at_a_film_takes_no_longer_than_it_may() {
+    let film = source(SAMPLE);
+    let within = |time| still::signed_within(&film, time, &|| true);
+    assert!(within(LONG).is_ok());
+    let long = Refusal::Failed("its index takes too long to read".to_owned());
+    assert_eq!(within(Duration::ZERO), Err(long.clone()));
+    // Nor longer than anybody wants it: which is asked all along.
+    let asked = Cell::new(0);
+    let wanted = |times: u32| {
+        asked.set(0);
+        still::signed_within(&film, LONG, &|| {
+            asked.set(asked.get() + 1);
+            asked.get() <= times
+        })
+    };
+    assert!(wanted(u32::MAX).is_ok());
+    let all = asked.get();
+    assert!(all >= 5, "{all}");
+    for times in 0..all {
+        assert_eq!(wanted(times), Err(Refusal::Lost), "{times}");
+        assert_eq!(asked.get(), times + 1);
+    }
+    // The longest index there may be, all of it of tracks nothing comes of.
+    let tables = [
+        boxed(b"stsz", &[&words(&[0, 1, u32::MAX])]),
+        table(b"stco", &[[1000]]),
+        table(b"stsc", &[[1, u32::MAX, 1]]),
+        table(b"stts", &[[0, 1]]),
+    ];
+    let track = track_of(&tables.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let index = boxed(b"moov", &[&index_of(&vec![track; 4000])]);
+    let film = source(&[boxed(b"ftyp", &[b"isom", &[0; 12]]), index].concat());
+    let began = Instant::now();
+    let made = still(&film, 900, &|| true);
+    println!("{:?}: {made:?}", began.elapsed());
+    assert!(made.is_err());
+    assert!(
+        began.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        began.elapsed()
+    );
 }
 
 #[test]

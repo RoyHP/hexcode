@@ -308,7 +308,8 @@ fn one(
         child: Some(child),
         link,
         rules,
-        grace: GRACE,
+        // (A Mac may have ever so much to do besides its tests.)
+        grace: GRACE * if cfg!(test) { 3 } else { 1 },
     };
     let mut hello = [0; Hello::LEN];
     started

@@ -35,6 +35,8 @@ use crate::pictures::{
 /// is decoded here at all.
 pub(super) const MODE: &str = "decode-picture";
 const CHECK: &str = "check";
+/// And what has that leave out nothing.
+const ALL: &str = "all";
 
 /// How much processor time it may take, for each second that whoever
 /// started it waits for it: several threads may be at it at once. (It is
@@ -67,7 +69,8 @@ pub fn run() -> ! {
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
-        [CHECK] => std::process::exit(super::check()),
+        [CHECK] => std::process::exit(super::check(false)),
+        [CHECK, ALL] => std::process::exit(super::check(true)),
         words => run_as(words),
     }
 }
@@ -84,7 +87,7 @@ pub(super) fn run_as(words: &[&str]) -> ! {
     };
     let Some(((work, kind), (how, prove))) = told.filter(|_| on_a_socket()) else {
         eprintln!("hexcode: {MODE} is how HexCode decodes a picture in a process of its own;");
-        eprintln!("by hand there is only: {MODE} {CHECK}");
+        eprintln!("by hand there is only: {MODE} {CHECK} [{ALL}]");
         std::process::exit(2);
     };
     // SAFETY: standard input is a socket, as was just seen, and nothing

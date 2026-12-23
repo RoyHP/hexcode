@@ -64,14 +64,16 @@ picture of each kind (`hexcode decode-picture check`: see
 [Decoding in a process apart](#decoding-in-a-process-apart)), and refuses
 a bundle in which that does not work, or in which no kind is decoded shut in:
 what a signed program may do is not what a freshly built one may. HEICs are
-left out of that: whether they are decoded is the Mac's affair (a virtual
+left out, and that is said, unless it is told `check all`, as the script does
+on GitHub's machines (where `GITHUB_ACTIONS` is `true`) and nowhere else; and
+there too, whether they are decoded is the Mac's affair (a virtual
 machine may have no way to), and is only said. So is it if some kinds are
 decoded shut in and others are not, which the last lines name. The same
 goes for videos (`hexcode decode-film check`: see
 [Playing a film in a process apart](#playing-a-film-in-a-process-apart)).
 By itself that has a GIF that moves played, and reads the indexes of the
-other two. On a build machine, where the variable `CI` is set, the script asks
-for `check all`: H.264 with its sound and HEVC are played too, each by a
+other two. On GitHub's machines the script asks for `check all` here as well:
+H.264 with its sound and HEVC are played too, each by a
 process that is shut in and by one that is not, and the bundle is refused if
 anything comes out of the second that does not of the first, or if H.264
 comes out of neither. On a macOS from before the one the rules were tried on
@@ -1020,12 +1022,12 @@ either way, or some of it, that is all there is to say, and it stays shut
 in. A child that cannot be shut in, of a kind that is known to be decoded
 so, is no reason to let it out either. No file has a part in any of that.
 
-`hexcode decode-picture check` goes the same way with the app's own pictures,
+`hexcode decode-picture check all` goes the same way with the app's own pictures,
 and says for each kind whether it is shown and made over on a Mac, and whether
 shut in, and by which rules. It fails if a kind other than HEIC is not done at
 all, which every Mac can do, and if nothing is done shut in, by which it is
 the build that is wrong. HEICs have a minute in all: a Mac without a way to
-decode them may wait for ever.
+decode them may wait for ever. Without `all` they are left out.
 
 **In a test** the child is the tests' own program, told to run one test
 that is the child and never returns (`apart/tests.rs`: `told`,
@@ -1087,19 +1089,21 @@ has once there is one; with no film within five seconds it ends.
 `film/open.rs` before a decoder is asked for: every sample has to lie in the
 file. Each picture is looked at before the decoder has it (`open::Parts`: it is
 made of whole parts, from its beginning to its end), and one that cannot be
-decoded where the film was begun, because it follows from what is before
-that, is left out (`Track::lost_after`). At the first picture the decoder
-refuses (`moving::Refused`) its session is ended and it is given no other. It
-is waited for by `film/watch.rs`, for two seconds over a picture and five to
-be there at all: then the film is said to be given up, the call is given three
+decoded where the film was begun, because it follows from what is before that,
+is left out (`Track::lost_after`): so are those at the beginning of a film that
+was cut out of a longer one, which is played from the first picture it has all
+of. At the first picture the decoder refuses, or hands nothing over for
+(`moving::what_came`), its session is ended and it is given no other. It is
+waited for by `film/watch.rs`, for two seconds over a picture and five to be
+there at all: then the film is said to be given up, the call is given three
 seconds more to come back, the session is ended from another thread, and the
 process ends, with a number that says how it went (`child::GAVE_UP`). The app
 ends a child by shutting the socket, and by force only ten seconds after that
 (`start::GRACE`). A film that was given up is known for as long as the app
-runs, by its place, size and time (`film/fell.rs`): the viewer does not begin
-it again unless it is clicked. A film on this Mac whose file has changed since
-it was opened is read no further (`source::Read::Changed`), and is asked after
-as any file is that changed.
+runs, by its machine and its place there (`film/fell.rs`): the viewer does not
+begin it again unless it is clicked, whatever becomes of its file. A film on
+this Mac whose file has changed since it was opened is read no further
+(`source::Read::Changed`), and is asked after as any file is that changed.
 
 **What passes** (`film/wire.rs`). The child is told how long the file is and
 asks for what it wants (`Want`), 256 KB at a time while it plays. It answers
@@ -1154,22 +1158,28 @@ app with a window calls), so neither `--headless` nor a test can be heard,
 whatever is asked of it. The tests play the queue into memory
 (`AudioQueueOfflineRender`).
 
-**From another Mac.** An `F` for a film is one like any other, for up to
-200 MB (`film::MAX_BYTES`: it is all in memory, one at a time, as much as the
-app ever has of pictures), and may take an hour. How much of it may be on
-its way goes by what the connection is seen to carry (`remote/window.rs`):
-what that takes in the time of a word there and back and 50 ms more, 6 KB at
-the least, and at the most the 128 KB a picture has. A key typed meanwhile
-waits those 50 ms at the most, and the line stays full. What is new is that it is handed over as it begins
-(`fetch::News::Begins`) and filled as it comes. An index at the front is read
-at once, and one at the end when the last of it is here, which is the child's
-own doing: it asks for the part, and is given it when there is one. For the
-preview the agent reads the index, and what that says the film is, is all that
-crosses (`film/still.rs`). A still picture can be made there too, by a child,
-of the first picture that is not black: that is behind one switch
+**From another Mac.** An `F` for a film is one like any other, for up to 200 MB
+(`film::MAX_BYTES`: it is all in memory, one at a time, as much as the app ever
+has of pictures), and may take an hour. How much of it may be on its way goes
+by what the connection is seen to carry (`remote/window.rs`): what that takes
+in the time of a word there and back and 50 ms more, 6 KB at the least, and at
+the most the 128 KB a picture has. A key typed meanwhile waits about those 50
+ms at the most, and the line stays full. How long a word takes may change, and
+is looked at anew every six seconds, or once the window has become half of what
+it was. The agent sends no more of a file that is written over while it is sent
+(`film::Same`), though the new one be as long. What is new is that a film is
+handed over as it begins (`fetch::News::Begins`) and filled as it comes. An
+index at the front is read at once, and one at the end when the last of it is
+here, which is the child's own doing: it asks for the part, and is given it
+when there is one. For the preview the agent reads the index, and what that
+says the film is, is all that crosses (`film/still.rs`). That takes no more
+than some 300 ms in all, here or there: it is asked between any two tracks, and
+of all of them together no more samples are looked at than two may have
+(`index::MOST_IN_ALL`). A still picture can be made there too, by a child, of
+the first picture that is not black: that is behind one switch
 (`still::PICTURED`), which is off, so that no decoder is asked for anything
-unless somebody has a film played. An agent that does not say `films` is not asked for either (`Line::Still`),
-and the viewer says that it is older.
+unless somebody has a film played. An agent that does not say `films` is not
+asked for either (`Line::Still`), and the viewer says that it is older.
 
 **What it costs**, for one of 1080p at 30 to the second, in a release build:
 the process apart takes some 4% of one processor and 30 MB, and the app 8%
@@ -1190,8 +1200,10 @@ by: a `Watch` has its own, and the pictures of the samples say which of them
 each is. In the place of the system's decoder there is one that says of each
 picture which it is (`StandIn`). `cargo test` hands no film and no HEIC to the
 system on anybody's own Mac: the few tests that need the decoder itself, and
-those of HEICs, are for the build machines, where `CI` is set, and say
-anywhere else that they are skipped (`pictures::on_a_build_machine`). It is
+those of HEICs, are for the build machines, where `GITHUB_ACTIONS` is `true`,
+and say anywhere else that they are skipped (`pictures::on_a_build_machine`).
+There too the system's decoder is handed whole films and no others
+(`may_be_handed`). It is
 also asked where a file is opened to be decoded and where a decoder is begun,
 and a test holds that there are no other places.
 

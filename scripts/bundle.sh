@@ -147,15 +147,18 @@ codesign --verify --deep --strict "$app"
 
 # Pictures are decoded by this program started again, shut in by the
 # system's sandbox: seen to work as it is signed now, on small pictures of
-# the app's own. (Whether HEICs are decoded is this Mac's, and is only
-# said.)
+# the app's own. HEICs, and the videos below, are decoded only on GitHub's
+# machines: anywhere else they are left out, and that is said. (Whether HEICs
+# are decoded at all is the Mac's, and is only said.)
+all=
+if [ "${GITHUB_ACTIONS:-}" = true ]; then all=all; fi
 echo "== decoding a picture of each kind"
-"$app/Contents/MacOS/hexcode" decode-picture check
+"$app/Contents/MacOS/hexcode" decode-picture check $all
 # And videos, with their sound: whatever this Mac decodes at all has to come
-# out the same from a process that is shut in. (On a machine that builds
-# releases. Anywhere else only a GIF is played, and the videos' indexes read.)
+# out the same from a process that is shut in. (Where they are left out a GIF
+# is played, and the videos' indexes are read.)
 echo "== decoding a video of each kind"
-"$app/Contents/MacOS/hexcode" decode-film check ${CI:+all}
+"$app/Contents/MacOS/hexcode" decode-film check $all
 
 archive() {
     rm -f "$zip"

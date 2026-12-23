@@ -12,8 +12,10 @@
 //! Where a sample lies outside the file, that is found out as it is read.
 
 /// The most samples that are taken of a track: nine hours at sixty pictures
-/// a second.
+/// a second. And of all the tracks that are looked at together, whatever comes
+/// of each: as many as two have.
 pub const MOST_SAMPLES: usize = 2_000_000;
+pub const MOST_IN_ALL: usize = 2 * MOST_SAMPLES;
 /// The most boxes that are looked through for one in the same place.
 const MOST_BOXES: usize = 4096;
 /// Times are in millionths of a second. A film is no longer than this.
@@ -64,6 +66,8 @@ pub enum Not {
     NoPictures,
     /// Its samples are not in it but in pieces all through the file.
     InPieces,
+    /// Nobody wants it any more: see [`read_while`].
+    Unwanted,
 }
 
 /// How a box begins: the letters of its kind, how long its head is, and how
@@ -126,7 +130,13 @@ fn time(units: i64, scale: u32) -> i64 {
 }
 
 /// Read what is in a film's `moov`.
+#[cfg(test)]
 pub fn read(moov: &[u8]) -> Result<Index, Not> {
+    read_while(moov, &mut || true)
+}
+
+/// The same for as long as it is `wanted`, which is asked before each track.
+pub fn read_while(moov: &[u8], wanted: &mut dyn FnMut() -> bool) -> Result<Index, Not> {
     let film = find(moov, &[b"mvhd"]).ok_or(Not::Broken)?;
     let film_scale = match film.first() {
         Some(1) => word(film, 20),
@@ -136,7 +146,11 @@ pub fn read(moov: &[u8]) -> Result<Index, Not> {
     let mut pictures = None;
     let mut sound = None;
     let mut broken = false;
+    let mut left = MOST_IN_ALL;
     for (_, track) in boxes(moov).filter(|(kind, _)| kind == b"trak") {
+        if !wanted() {
+            return Err(Not::Unwanted);
+        }
         let kind = find(track, &[b"mdia", b"hdlr"]).and_then(|hdlr| hdlr.get(8..12));
         let to = match kind {
             Some(b"vide") => &mut pictures,
@@ -145,7 +159,8 @@ pub fn read(moov: &[u8]) -> Result<Index, Not> {
         };
         // (The first of each that there is anything of.)
         if to.is_none() {
-            *to = read_track(track, film_scale).filter(|track| !track.samples.is_empty());
+            let read = read_track(track, film_scale, &mut left);
+            *to = read.filter(|track| !track.samples.is_empty());
             broken |= to.is_none() && kind == Some(b"vide");
         }
     }
@@ -157,7 +172,9 @@ pub fn read(moov: &[u8]) -> Result<Index, Not> {
     }
 }
 
-fn read_track(track: &[u8], film_scale: u32) -> Option<Track> {
+/// Read one, with no more samples than are `left` of all there may be: they
+/// count as soon as they are taken for some.
+fn read_track(track: &[u8], film_scale: u32, left: &mut usize) -> Option<Track> {
     let media = find(track, &[b"mdia"])?;
     let header = find(media, &[b"mdhd"])?;
     let scale = match header.first()? {
@@ -180,7 +197,8 @@ fn read_track(track: &[u8], film_scale: u32) -> Option<Track> {
     // How long each sample is.
     let one = find(tables, &[b"stsz"])?;
     let (same, many) = (word(one, 4)?, word(one, 8)? as usize);
-    let many = many.min(MOST_SAMPLES);
+    let many = many.min(MOST_SAMPLES).min(*left);
+    *left -= many;
     let lens: Vec<u32> = match same {
         0 => table::<1>(one, 8)?.map(|[len]| len).take(many).collect(),
         same => vec![same; many],
@@ -383,10 +401,11 @@ impl Track {
 
     /// The samples that cannot be decoded where it was begun with `key`: those
     /// that follow it and are shown before it were made from what is before
-    /// that too. (They are not wanted then either: see [`Track::key_for`].)
+    /// that too. (They are not wanted then either: see [`Track::key_for`].) A
+    /// film may begin so itself, cut out of a longer one: what they were made
+    /// from is then nowhere in it.
     pub fn lost_after(&self, key: usize) -> std::collections::HashSet<usize> {
-        let first = self.samples.get(key).filter(|_| key > 0);
-        let Some(first) = first else {
+        let Some(first) = self.samples.get(key) else {
             return Default::default();
         };
         let after = self.samples.iter().enumerate().skip(key + 1);

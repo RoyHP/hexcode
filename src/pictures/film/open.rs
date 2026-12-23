@@ -21,18 +21,40 @@ pub(super) struct Opened {
 /// many.
 type Reading<'a, E> = &'a mut dyn FnMut(u64, u32, u32) -> Result<Vec<u8>, E>;
 
-/// Read a film's index, wherever in the file it is.
-pub(super) fn open<E: From<NotPlayed>>(read: Reading<E>, size: u64) -> Result<Opened, E> {
+/// How much of an index is read at once.
+const AT_A_TIME: u32 = 1024 * 1024;
+
+/// Read a film's index, wherever in the file it is, for as long as `wanted`
+/// has nothing against it: that is asked again and again, and what it says is
+/// what comes of it.
+pub(super) fn open<E: From<NotPlayed>>(
+    read: Reading<E>,
+    size: u64,
+    wanted: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<Opened, E> {
     if size < 16 {
         return Err(NotPlayed::Short.into());
     }
     let head = read(0, 12, 12)?;
     let quicktime = head.get(4..8) != Some(b"ftyp") || head.get(8..12) == Some(b"qt  ");
-    let index = index::read(&find(read, size)?).map_err(|why| match why {
-        index::Not::Broken => NotPlayed::Broken,
+    let moov = find(read, size, wanted)?;
+    let mut stopped = None;
+    let index = index::read_while(&moov, &mut || match wanted() {
+        Ok(()) => true,
+        Err(why) => {
+            stopped = Some(why);
+            false
+        }
+    });
+    if let Some(why) = stopped {
+        return Err(why);
+    }
+    let index = index.map_err(|why| match why {
+        index::Not::Broken | index::Not::Unwanted => NotPlayed::Broken,
         index::Not::NoPictures => NotPlayed::NoPictures,
         index::Not::InPieces => NotPlayed::InPieces,
     })?;
+    wanted()?;
     let tracks = [Some(&index.pictures), index.sound.as_ref()];
     if !tracks.into_iter().flatten().all(|track| fits(track, size)) {
         return Err(NotPlayed::Short.into());
@@ -41,10 +63,15 @@ pub(super) fn open<E: From<NotPlayed>>(read: Reading<E>, size: u64) -> Result<Op
 }
 
 /// The box of that name, wherever it is.
-fn find<E: From<NotPlayed>>(read: Reading<E>, size: u64) -> Result<Vec<u8>, E> {
+fn find<E: From<NotPlayed>>(
+    read: Reading<E>,
+    size: u64,
+    wanted: &mut dyn FnMut() -> Result<(), E>,
+) -> Result<Vec<u8>, E> {
     let mut at = 0u64;
     // (There are a handful.)
     for _ in 0..1024 {
+        wanted()?;
         let left = size.checked_sub(at).filter(|left| *left >= 8);
         let left = left.ok_or(NotPlayed::Short)?;
         let head = read(at, left.min(16) as u32, 64)?;
@@ -57,8 +84,14 @@ fn find<E: From<NotPlayed>>(read: Reading<E>, size: u64) -> Result<Vec<u8>, E> {
             let inside = u32::try_from(len.saturating_sub(begins)).ok();
             let inside = inside.filter(|len| *len > 0 && *len <= MOST_READ);
             let inside = inside.ok_or(NotPlayed::Broken)?;
-            let mut index = read(at + begins, inside, inside)?;
-            index.truncate(inside as usize);
+            let mut index = Vec::with_capacity(inside as usize);
+            while index.len() < inside as usize {
+                wanted()?;
+                let got = index.len() as u32;
+                let some = (inside - got).min(AT_A_TIME);
+                let bytes = read(at + begins + u64::from(got), some, some)?;
+                index.extend_from_slice(bytes.get(..some as usize).ok_or(NotPlayed::Short)?);
+            }
             return Ok(index);
         }
         at = at.checked_add(len).ok_or(NotPlayed::Broken)?;

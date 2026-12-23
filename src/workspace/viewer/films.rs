@@ -180,8 +180,9 @@ pub(super) fn about_words(open: &Open, film: &Source, now: Instant) -> Vec<Strin
 }
 
 /// Why what is open is not so much as begun: its decoder came to nothing over
-/// that very file before, while the app has run, and nobody has asked for it by
-/// name since. (It is not tried again by being stepped to.)
+/// the film in that place before, while the app has run, and nobody has asked
+/// for it by name since. (It is not tried again by being stepped to, nor
+/// because its file has changed.)
 fn given_up(open: &Open) -> Option<Refusal> {
     let State::Film(film) = &open.state else {
         return None;
@@ -381,6 +382,9 @@ impl Viewer {
         };
         let now = Instant::now();
         let room = (room.x.max(1.0) as u32, room.y.max(1.0) as u32);
+        if let Some(host) = &open.list[open.index].host {
+            source.is_on(host);
+        }
         let reel = &mut open.reel;
         let same = |held: &Arc<Source>| Arc::ptr_eq(held, source);
         if !reel.source.as_ref().is_some_and(same) {
@@ -399,6 +403,7 @@ impl Viewer {
             None if !open.asked && film::fell(source).is_some() => return reel.over = true,
             None => {
                 let wake = Arc::new(wake);
+                film::forget(source);
                 let player = Player::new(source.clone(), kind, room, speakers, wake);
                 (reel.player, open.asked) = (Some(player), false);
             }
@@ -1260,10 +1265,35 @@ mod tests {
             open.is_some_and(|open| open.reel.player.is_some())
         });
         desk.until("it to be given up", |w| why(w).is_some());
-        // And another file in its place is another film.
+        // With another file in its place, a good one, it waits for that as
+        // well: it is seen that there is another, and nothing is begun.
         std::fs::write(desk.dir.join("new"), SILENT).unwrap();
         std::fs::rename(desk.dir.join("new"), desk.dir.join("a.mp4")).unwrap();
+        let began = Instant::now();
+        loop {
+            assert!(began.elapsed() < LONG);
+            desk.frame();
+            let open = desk.w.viewer.open.as_ref().unwrap();
+            assert!(open.reel.player.is_none(), "it was begun by itself");
+            let unshown = open
+                .after
+                .unshown
+                .is_some_and(|(size, _)| size == SILENT.len() as u64);
+            if unshown && why(&desk.w).is_some() {
+                break;
+            }
+        }
+        assert_eq!(why(&desk.w).as_deref(), Some(refused));
+        desk.key(Key::Escape, Mods::empty());
+        thread::sleep(Duration::from_millis(600));
+        desk.click("a.mp4");
         desk.plays();
+        // Which it was, and so it plays from then on.
+        desk.key(Key::ArrowRight, Mods::empty());
+        desk.plays();
+        desk.key(Key::ArrowLeft, Mods::empty());
+        desk.plays();
+        assert!(why(&desk.w).is_none());
     }
 
     #[test]

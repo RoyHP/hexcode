@@ -533,6 +533,13 @@ pub(super) struct Picture {
     until: u64,
 }
 
+#[cfg(test)]
+impl Picture {
+    pub fn at(&self) -> u64 {
+        self.at
+    }
+}
+
 /// The pixels of one, as the decoder has them or as they were made here.
 pub(super) enum Pixeled {
     Shot(Shot),
@@ -806,7 +813,7 @@ struct Hearing {
 impl Movie {
     pub(super) fn open(reads: &mut dyn Reads, size: u64, watch: &Watch) -> Result<Self, Stop> {
         let mut read = |at, need, most| reads.read(at, need, most);
-        let film: Opened = open(&mut read, size)?;
+        let film: Opened = open(&mut read, size, &mut || Ok(()))?;
         let length = film.length();
         let Opened { index, quicktime } = film;
         let track = &index.pictures;
@@ -815,7 +822,11 @@ impl Movie {
         let listener = sound.and_then(|sound| Listener::new(&sound.entry, quicktime));
         // Those that are shown at all: from the one that is there as the film
         // begins, to its end.
+        // (And but for those that follow on nothing in it: it is played from
+        // the first that is whole.)
+        let lost = track.lost_after(0);
         let mut order = track.order();
+        order.retain(|n| !lost.contains(&(*n as usize)));
         let shown = |n: &u32| track.samples[*n as usize].shown;
         let before = order.iter().take_while(|n| shown(n) <= 0).count();
         order.drain(..before.saturating_sub(1));

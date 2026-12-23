@@ -73,11 +73,15 @@ impl Default for Going {
     }
 }
 
-/// How large a piece is sent where so much may be on its way: a quarter of it,
-/// since word of one goes back only when all of that has come, and until then
-/// nothing takes its place.
+/// How large a piece is sent where so much may be on its way: as large as any
+/// where that is all there ever is, and an eighth of it where the
+/// connection is slow. Word of one goes back only when all of that has come,
+/// and until then nothing takes its place.
 pub(crate) fn piece_for(window: u64) -> usize {
-    ((window / 4) as usize).clamp(PIECE_LEAST, PIECE)
+    if window >= WINDOW {
+        return PIECE;
+    }
+    ((window / 8) as usize).clamp(PIECE_LEAST, PIECE)
 }
 
 impl Flow {
@@ -225,6 +229,8 @@ fn serve_within(
     // Its first bytes were read to see what it is; the rest follows
     // them, and no more than it was found to hold.
     let mut rest: Box<dyn Read>;
+    // (Whether it is still the file it was, while it is sent as it is.)
+    let mut same = None;
     let mut size = whole;
     if is_film && lightly {
         let film = Source::here(opened.file, whole, modified, path.clone());
@@ -241,6 +247,7 @@ fn serve_within(
         rest = Box::new(std::io::Cursor::new(still.file));
     } else {
         let head = std::io::Cursor::new(opened.head);
+        same = film::Same::of(&opened.file, whole).ok();
         rest = Box::new(head.chain(opened.file).take(whole));
     }
     if lightly && !is_film {
@@ -292,6 +299,13 @@ fn serve_within(
                     return;
                 }
             }
+        }
+        // (Looked at after it was read, and before any of that is sent: what is
+        // sent is all of one file, however long the other is.)
+        if same.as_ref().is_some_and(|same| !same.is()) {
+            let why = Refusal::Failed("it changed while it was read".to_owned());
+            say(Part::Refused(why.code()));
+            return;
         }
         if filled == 0 {
             break;
@@ -801,12 +815,67 @@ mod tests {
     }
 
     #[test]
+    fn a_file_written_over_while_it_is_sent_is_sent_no_further_though_it_is_as_long() {
+        let dir = scratch("over");
+        let film = [include_bytes!("film/samples/late.mp4"), &[0; 400_000][..]].concat();
+        for (name, was) in [("a.mp4", film), ("b.png", picture(400_000))] {
+            let path = dir.join(name);
+            // Written over with something else, or with the same again; or by
+            // nobody.
+            for (over, with) in [(true, 9), (true, 0), (false, 0)] {
+                std::fs::write(&path, &was).unwrap();
+                let long_ago = std::time::SystemTime::now() - Duration::from_secs(60);
+                let set = |to| {
+                    let file = std::fs::File::options().write(true).open(&path).unwrap();
+                    file.set_modified(to).unwrap();
+                };
+                set(long_ago);
+                let fetch = Fetch {
+                    most: film::MAX_BYTES,
+                    ..ask(name, &[&dir])
+                };
+                let (mut parts, flow) = (Vec::new(), Flow::default());
+                serve(&fetch, None, &flow, |frame| {
+                    let Frame::Picture(piece) = frame else {
+                        panic!("not a piece");
+                    };
+                    parts.push(piece.part);
+                    let sent = parts.len() as u64 - 1;
+                    flow.got(sent * PIECE as u64);
+                    if over && sent == 3 {
+                        let now: Vec<u8> = was.iter().map(|byte| byte ^ with).collect();
+                        std::fs::write(&path, now).unwrap();
+                    }
+                    true
+                });
+                let bytes: Vec<u8> = (parts.iter())
+                    .filter_map(|part| match part {
+                        Part::Bytes(bytes) => Some(&bytes[..]),
+                        _ => None,
+                    })
+                    .flatten()
+                    .copied()
+                    .collect();
+                let last = parts.last().unwrap();
+                if over {
+                    let why = Refusal::Failed("it changed while it was read".to_owned());
+                    assert_eq!(*last, Part::Refused(why.code()), "{name}");
+                    assert_eq!(bytes, was[..3 * PIECE], "{name}");
+                } else {
+                    assert_eq!((last, bytes == was), (&Part::Ends, true), "{name}");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn on_a_slow_connection_less_of_a_film_is_on_its_way_in_smaller_pieces() {
         let of = |window: u64| (window, piece_for(window));
         let all = [WINDOW, 64 * 1024, 16 * 1024, 6 * 1024, 1024, 0].map(of);
         assert_eq!(
             all.map(|(_, piece)| piece),
-            [PIECE, PIECE / 2, 4096, 2048, 2048, 2048]
+            [PIECE, 8192, 2048, 2048, 2048, 2048]
         );
         // Asked for with one, and told of another as it comes.
         let dir = scratch("narrow");
@@ -847,7 +916,7 @@ mod tests {
             thread::sleep(Duration::from_millis(80));
             (all(), sent.lock().unwrap().0.last().copied())
         };
-        assert_eq!(settled(16 * 1024), (16 * 1024, Some(4 * 1024)));
+        assert_eq!(settled(16 * 1024), (16 * 1024, Some(2 * 1024)));
         let tell = |got: usize, window: u64| {
             server.ask(Fetch {
                 id: 7,

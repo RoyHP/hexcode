@@ -43,6 +43,8 @@ fn tried_here() -> bool {
 
 /// Play one, from its beginning to its end, as fast as it goes.
 pub(super) fn plays(film: &[u8]) -> Result<Came, Refusal> {
+    #[cfg(test)]
+    super::tests::may_be_handed(film);
     let began = Instant::now();
     let failed = |e: std::io::Error| Refusal::Failed(e.to_string());
     let crashed = || Refusal::Failed("its process came to nothing".to_owned());
@@ -122,6 +124,20 @@ pub(super) fn plays(film: &[u8]) -> Result<Came, Refusal> {
     }
 }
 
+/// What this very process, which is not shut in, makes of one of the app's own
+/// films (see `made_of`): in a thread that is not waited for for ever.
+pub(super) fn made_here(film: &'static [u8], within: Duration) -> u8 {
+    let (tell, told) = std::sync::mpsc::channel();
+    #[cfg(test)]
+    let real = super::tests::is_real();
+    std::thread::spawn(move || {
+        #[cfg(test)]
+        super::tests::be_real(real);
+        let _ = tell.send(made_of(film).unwrap_or(0));
+    });
+    told.recv_timeout(within).unwrap_or(0)
+}
+
 /// The app's own films, by what they are called here.
 const FILMS: [(&str, Kind, usize); 3] = [
     ("h264", Kind::Movie, 0),
@@ -142,7 +158,7 @@ const FILMS: [(&str, Kind, usize); 3] = [
 /// and never decoded by a process that is not shut in. But a GIF is decoded
 /// so on any, or it is this build that is wrong; and so is H.264 on any
 /// macOS the rules were tried on (`tried`), whatever else is not.
-fn is_good(name: &str, shut_in: Option<&Came>, open: u8, tried: bool) -> bool {
+pub(super) fn is_good(name: &str, shut_in: Option<&Came>, open: u8, tried: bool) -> bool {
     let has_sound = open & 2 != 0;
     let as_good = match shut_in {
         Some(came) => (came.good || open & 1 == 0) && (came.sound > 0 || !has_sound),
@@ -177,12 +193,7 @@ pub(super) fn check(all: bool) -> i32 {
             continue;
         }
         let shut_in = plays(film);
-        // (In a thread that is not waited for for ever.)
-        let (tell, told) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = tell.send(made_of(film).unwrap_or(0));
-        });
-        let open = told.recv_timeout(WITHIN).unwrap_or(0);
+        let open = made_here(film, WITHIN);
         let said = match &shut_in {
             Ok(came) if came.good && (came.sound > 0 || open & 2 == 0) => {
                 let by = match came.rules {

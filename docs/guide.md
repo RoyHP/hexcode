@@ -975,18 +975,18 @@ An animated GIF is a picture that plays: the same keys pause it and go back
 and on in it, Return opens it in Preview, and Cmd+C copies it as the picture
 it is.
 
-Like pictures, videos are decoded in a process of their own that can do
-nothing else: it has no files, no network and no other program, and is not
-even given the file, but asks for the parts of it that it wants. (The decoder
-itself is the Mac's own, in a service of the system's.) What a video says of
-itself is looked through first, and one in which that does not fit together
-is not played. At the first picture the decoder makes nothing of, or takes
-longer than two seconds over, playing stops, and the viewer says so (`could
-not be decoded: …`). Such a video is not started again by itself, by stepping
-back to it or otherwise; click its path to try it once more. One whose file is
-written over while it plays stops, and the new one is played. Unlike a
-picture, a video is never decoded outside of that process: on a Mac where it
-does not work, it says so.
+Like pictures, videos are decoded in a process of their own that can do nothing
+else: it has no files, no network and no other program, and is not even given
+the file, but asks for the parts of it that it wants. (The decoder itself is
+the Mac's own, in a service of the system's.) What a video says of itself is
+looked through first, and one in which that does not fit together is not
+played. At the first picture the decoder makes nothing of, or takes longer than
+two seconds over, playing stops, and the viewer says so (`could not be decoded:
+…`). Such a video is not started again by itself, not by stepping back to it
+nor when there is a new file in its place; click its path to try it once more.
+A good one whose file is written over while it plays stops, and the new one is
+played. Unlike a picture, a video is never decoded outside of that process: on
+a Mac where it does not work, it says so.
 
 ### Dropping files
 

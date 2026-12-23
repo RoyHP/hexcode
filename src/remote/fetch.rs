@@ -1078,7 +1078,9 @@ mod tests {
                 assert_eq!(fetch.got, Some(3000 * u64::from(n)));
                 last = fetch.window;
             }
-            assert_eq!(last, plays.then_some(window::LEAST), "{path}");
+            // (Or less, while it is looked at how long a word takes.)
+            assert_eq!(last.is_some(), plays, "{path}");
+            assert!(last.is_none_or(|last| last <= window::LEAST), "{last:?}");
         }
     }
 

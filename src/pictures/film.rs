@@ -28,13 +28,13 @@ mod watch;
 pub(in crate::pictures) mod wire;
 
 pub use child::{asked, run};
-pub use fell::fell;
+pub use fell::{fell, forget};
 #[cfg(test)]
 pub use index::LONGEST;
 pub use player::Player;
 #[cfg(test)]
 pub use source::Read;
-pub use source::Source;
+pub use source::{Same, Source};
 pub use start::ahead;
 pub use still::still;
 

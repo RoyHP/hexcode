@@ -70,6 +70,8 @@ pub struct Heard {
     pieces: VecDeque<Piece>,
     waiting: usize,
     pub clock: Clock,
+    #[cfg(test)]
+    told: Option<Instant>,
 }
 
 /// Shared by who hears it from the child, who plays it, and who has the
@@ -99,6 +101,15 @@ impl Heard {
     pub fn clear(&mut self) {
         self.pieces.clear();
         self.waiting = 0;
+    }
+
+    /// What time it is; in a test, what it is told that it is.
+    fn time(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(told) = self.told {
+            return told;
+        }
+        Instant::now()
     }
 
     /// How many frames there are to a second, once any have come.
@@ -297,23 +308,30 @@ extern "C" fn wants(with: *mut c_void, queue: Queued, room: *mut Room) {
     // filled, and has room for as much as it says.
     unsafe {
         let ring = &*with.cast::<Ring>();
-        fill(ring, &mut *room);
+        #[cfg(test)]
+        if let Some(told) = &mut ring.lock().told {
+            *told += EACH;
+        }
+        // (Those that were filled before it are heard first.)
+        fill(ring, &mut *room, EACH * (BUFFERS as u32 - 1));
         AudioQueueEnqueueBuffer(queue, room, 0, std::ptr::null());
     }
 }
 
-/// Fill a buffer with what is to be heard once those before it have been.
+/// Fill a buffer with what is to be heard that long from now, once those
+/// before it have been.
 ///
 /// # Safety
 /// `room` is a buffer of a queue's.
-unsafe fn fill(ring: &Ring, room: &mut Room) {
+unsafe fn fill(ring: &Ring, room: &mut Room, ahead: Duration) {
     // SAFETY: by the caller's word it has room for so many bytes, in which
     // there are whole numbers of two.
     let out = unsafe {
         std::slice::from_raw_parts_mut(room.data.cast::<i16>(), { room.most as usize / 4 * 2 })
     };
-    let ahead = EACH * (BUFFERS as u32 - 1);
-    ring.lock().fill(out, Instant::now() + ahead);
+    let mut heard = ring.lock();
+    let now = heard.time();
+    heard.fill(out, now + ahead);
     room.len = (out.len() * 2) as u32;
 }
 
@@ -358,8 +376,8 @@ impl Queue {
         // SAFETY: the buffers are the queue's, and are handed back to it
         // filled.
         unsafe {
-            for room in &self.rooms {
-                fill(&self.ring, &mut **room);
+            for (n, room) in self.rooms.iter().enumerate() {
+                fill(&self.ring, &mut **room, EACH * n as u32);
                 AudioQueueEnqueueBuffer(self.queue, *room, 0, std::ptr::null());
             }
             AudioQueueStart(self.queue, std::ptr::null()) == 0
@@ -488,13 +506,17 @@ mod tests {
             ) -> i32;
         }
         let ring = Ring::default();
+        // (By a time of its own, which goes on by a buffer with each that the
+        // queue has played: how long any of this takes here is nothing to it.)
+        let began = Instant::now();
         let frames: Vec<i16> = (0..48_000i32)
             .flat_map(|n| [(n % 7 + 1) as i16, (n % 5 + 1) as i16])
             .collect();
         {
             let mut heard = ring.lock();
             assert!(heard.push(0, 48_000, frames.clone()));
-            heard.clock.go(Instant::now());
+            heard.clock.go(began);
+            heard.told = Some(began);
         }
         let Some(queue) = Queue::new(48_000, ring.clone()) else {
             eprintln!("this Mac has no queue of sound: not tested");
@@ -535,12 +557,15 @@ mod tests {
                 let got = (*room).len as usize / 2;
                 heard.extend(std::slice::from_raw_parts((*room).data.cast::<i16>(), got));
                 at += f64::from(many);
+                if n % 10 == 0 {
+                    thread::sleep(Duration::from_millis(150));
+                }
             }
             heard
         };
         // A good stretch of it, as it was, one frame after another.
         let begins = heard.iter().position(|n| *n != 0).expect("some of it");
-        let some = &heard[begins..][..4000];
+        let some = &heard[begins..][..48_000];
         let there = frames.windows(some.len()).any(|frames| frames == some);
         assert!(there, "{:?}", &some[..40]);
         // It is let go, and nothing is asked of the ring after that.

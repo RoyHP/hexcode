@@ -99,10 +99,7 @@ pub(super) fn told(command: &mut Command, words: [&str; 4]) {
     {
         command.env(PLANTED, amiss);
     }
-    // (By which it knows a build machine: see `pictures::may_be_tested`.)
-    if let Some(ci) = std::env::var_os("CI") {
-        command.env("CI", ci);
-    }
+    crate::pictures::tell_whether_it_builds(command);
     command
         .env(TOLD, words.join(" "))
         // (As much stack as a program begins with.)
@@ -703,7 +700,33 @@ fn everything_is_done_shut_in_with_each_kind_where_the_system_decodes_it_at_all(
 
 #[test]
 fn the_check_a_release_goes_by_passes_here_whatever_this_mac_does_with_heics() {
-    assert_eq!(check(), 0);
+    assert_eq!(check(true), 0);
+    seen_off();
+}
+
+#[test]
+fn unless_it_is_told_all_the_check_leaves_heics_out_and_nothing_else() {
+    let left_out = |all: bool| -> Vec<&str> {
+        let kinds = Kind::ALL.into_iter();
+        let out = kinds.filter(|kind| !kind.is_checked(all));
+        out.map(Kind::name).collect()
+    };
+    assert_eq!(left_out(false), ["heic"]);
+    assert!(left_out(true).is_empty());
+    // (What is known of the kinds is known to all of the tests: the rest of
+    // this one has a process to itself.)
+    let name = "unless_it_is_told_all_the_check_leaves_heics_out_and_nothing_else";
+    if !alone_in(module_path!(), name) {
+        return;
+    }
+    assert_eq!(check(false), 0);
+    for kind in Kind::ALL {
+        for work in [Work::Show, Work::Over] {
+            // (Nothing was so much as tried of a HEIC.)
+            let tried = KNOWN.of(work, kind) != Found::Nothing;
+            assert_eq!(tried, kind != Kind::Heic, "{work:?} {kind:?}");
+        }
+    }
     seen_off();
 }
 
@@ -1386,7 +1409,7 @@ fn the_check_fails_where_nothing_is_shut_in_and_does_not_wait_for_a_heic() {
     }
     // Rules that are none, for every child there is.
     plant(&[NO_RULES; 400]);
-    assert_eq!(check(), 1);
+    assert_eq!(check(true), 1);
     for kind in Kind::ALL {
         for work in [Work::Show, Work::Over] {
             let found = KNOWN.of(work, kind);
@@ -1406,7 +1429,7 @@ fn the_check_fails_where_nothing_is_shut_in_and_does_not_wait_for_a_heic() {
     let others: usize = 3 * (Kind::ALL.len() - 1);
     plant(&[vec![""; others], vec!["hang"; 40]].concat());
     let began = Instant::now();
-    assert_eq!(check(), 0);
+    assert_eq!(check(true), 0);
     assert!(began.elapsed() < OVER_TOO_LONG);
     plant(&[]);
     seen_off();

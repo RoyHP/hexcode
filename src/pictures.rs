@@ -83,12 +83,30 @@ pub const KINDS: [&str; 10] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif",
 ];
 
+/// The variable that GitHub's machines have, and what it is there.
+#[cfg(test)]
+pub(crate) const BUILDS: (&str, &str) = ("GITHUB_ACTIONS", "true");
+
 /// Whether this is one of the machines that build HexCode, and nobody's own:
-/// what is only for those is left out of the tests anywhere else. (GitHub's
-/// have the variable, and pass it on to what the tests start.)
+/// what is only for those is left out of the tests anywhere else. (What the
+/// tests start is told so: see [`tell_whether_it_builds`].)
 #[cfg(test)]
 pub(crate) fn on_a_build_machine() -> bool {
-    std::env::var_os("CI").is_some()
+    builds(std::env::var_os(BUILDS.0).as_deref())
+}
+
+/// By what the variable is, if it is there: nothing but the one word.
+#[cfg(test)]
+fn builds(said: Option<&std::ffi::OsStr>) -> bool {
+    said == Some(BUILDS.1.as_ref())
+}
+
+/// Have what is started know that this is a build machine, where it is one.
+#[cfg(test)]
+pub(crate) fn tell_whether_it_builds(command: &mut std::process::Command) {
+    if on_a_build_machine() {
+        command.env(BUILDS.0, BUILDS.1);
+    }
 }
 
 /// Whether a test is to have the system decode these bytes or write such a
@@ -1285,6 +1303,43 @@ mod tests {
     fn about(row: usize, rows: &[Row]) -> Vec<String> {
         let near = near(row, 20, |r| rows.get(r).cloned());
         near.iter().map(|path| gaps::plain(path)).collect()
+    }
+
+    #[test]
+    fn a_build_machine_is_one_of_githubs_and_nobodys_own() {
+        for (said, is) in [
+            (None, false),
+            (Some("true"), true),
+            (Some(""), false),
+            (Some("1"), false),
+            (Some("True"), false),
+            (Some("true "), false),
+            (Some("false"), false),
+        ] {
+            assert_eq!(builds(said.map(AsRef::as_ref)), is, "{said:?}");
+        }
+        // And the script that makes the app goes by the same: what a build
+        // machine alone is to decode is asked for there and nowhere else.
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/bundle.sh");
+        let script = std::fs::read_to_string(script).unwrap();
+        let lines: Vec<&str> = (script.lines().map(str::trim))
+            .filter(|line| !line.starts_with('#'))
+            .collect();
+        let with = |words: &str| -> Vec<&str> {
+            let has = lines.iter().filter(|line| line.contains(words));
+            has.copied().collect()
+        };
+        let (name, word) = BUILDS;
+        assert_eq!(
+            with("all=all"),
+            [format!(
+                "if [ \"${{{name}:-}}\" = {word} ]; then all=all; fi"
+            )]
+        );
+        assert!(with("${CI").is_empty() && with("$CI").is_empty());
+        let checks = with(" check");
+        assert_eq!(checks.len(), 2, "{checks:?}");
+        assert!(checks.iter().all(|line| line.ends_with(" check $all")));
     }
 
     #[test]

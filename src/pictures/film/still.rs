@@ -60,16 +60,35 @@ pub fn still(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Stil
     }
 }
 
+/// How long it may take to say what a film is, in all. (It is a look nobody
+/// clicked for, and others wait for the place it is read in.)
+const SIGNED_WITHIN: Duration = Duration::from_millis(300);
+
 /// What is known of a film without a decoder, and no picture: by its index,
 /// which is read here.
 pub(super) fn signed(film: &Source, wanted: &dyn Fn() -> bool) -> Result<Still, Refusal> {
+    signed_within(film, SIGNED_WITHIN, wanted)
+}
+
+pub(super) fn signed_within(
+    film: &Source,
+    within: Duration,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Still, Refusal> {
+    let began = Instant::now();
+    let mut on = || match wanted() {
+        false => Err(Refusal::Lost),
+        true if began.elapsed() >= within => Err(Refusal::Failed(
+            "its index takes too long to read".to_owned(),
+        )),
+        true => Ok(()),
+    };
     let mut read = |at, need, most| match film.read(at, need, most) {
-        _ if !wanted() => Err(Refusal::Lost),
         Read::Bytes(bytes) => Ok(bytes),
         Read::Changed => Err(Refusal::Failed("it changed while it was read".to_owned())),
         Read::Gone | Read::NotYet => Err(NotPlayed::Short.refusal()),
     };
-    let about = open(&mut read, film.size())?.about();
+    let about = open(&mut read, film.size(), &mut on)?.about();
     let about = about.ok_or_else(|| NotPlayed::Broken.refusal())?;
     let file = Vec::new();
     Ok(Still { about, file })

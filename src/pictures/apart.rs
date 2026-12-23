@@ -195,6 +195,11 @@ impl Kind {
         }
     }
 
+    /// Whether it is one of those `check` goes through, being told all or not.
+    fn is_checked(self, all: bool) -> bool {
+        all || self != Kind::Heic
+    }
+
     fn named(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
@@ -688,10 +693,15 @@ const CHECKED_WITHIN: Duration = Duration::from_secs(300);
 /// never comes), and is only said, and not waited for long; and so is it
 /// where one kind or another is decoded only by a child that is not shut
 /// in, which is what the app then does.
-fn check() -> i32 {
+///
+/// HEICs are left out unless it is told `all`, which is for the machine that
+/// builds a release; and it is said that they are.
+fn check(all: bool) -> i32 {
     let (mut failed, mut any_shut_in) = (false, false);
     let mut open = Vec::new();
-    for kind in Kind::ALL {
+    let (kinds, left_out): (Vec<Kind>, Vec<Kind>) =
+        Kind::ALL.into_iter().partition(|kind| kind.is_checked(all));
+    for kind in kinds {
         let (began, name) = (Instant::now(), kind.name());
         let within = match kind {
             Kind::Heic => HEICS_CHECKED_WITHIN,
@@ -718,6 +728,9 @@ fn check() -> i32 {
             }
         });
         println!("{name:<5} {}", done.join("; "));
+    }
+    for kind in left_out {
+        println!("{:<5} left out (that is: check all)", kind.name());
     }
     if !open.is_empty() {
         println!(
