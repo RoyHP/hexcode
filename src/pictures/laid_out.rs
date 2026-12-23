@@ -266,7 +266,7 @@ pub fn screen(pictures: &[(&str, &str)], wide: usize, how: How) -> Option<Vec<Ve
 const SHOT: &str = "/private/tmp/work/shots/button-3-tag-under-the-window.png";
 const LISTS: [&[(&str, &str)]; 11] = [
     &[(
-        "/private/tmp/work/0c9b0aa3-bb16-4e28-b7a2/out/film-valentine.mp4",
+        "/private/tmp/work/5d1e7c42-90ab-4f36-a1c8/out/film-valentine.mp4",
         "3.2MB",
     )],
     &[
@@ -276,7 +276,7 @@ const LISTS: [&[(&str, &str)]; 11] = [
     ],
     &[(SHOT, "532.6KB")],
     &[(
-        "/private/tmp/work/-Users-someone-repos-project/0c9b0aa3-bb16-4e28-b7a2/shots/tall-3.png",
+        "/private/tmp/work/-Users-someone-repos-project/5d1e7c42-90ab-4f36-a1c8/shots/tall-3.png",
         "1.2MB",
     )],
     &[(

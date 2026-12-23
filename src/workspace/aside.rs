@@ -74,6 +74,10 @@ impl Way {
         }
         self.last = Some(now);
         self.runs_on |= runs_on;
+        if runs_on {
+            // (Or the fingers are back that soon, to go down: that is told anew.)
+            (self.gone, self.since, self.down) = (Vec2::ZERO, Vec2::ZERO, 0.0);
+        }
         self.left = (phase == Phase::Ends && !self.runs_on).then_some(now);
         let down = Vec2::new(0.0, by.y);
         if !can {
@@ -316,6 +320,17 @@ mod tests {
         // The next is another, however soon.
         let by = go(&mut way, 8, (12.0, 1.0), Phase::Begins);
         assert_eq!(by, Vec2::new(12.0, 0.0));
+    }
+
+    #[test]
+    fn a_swipe_down_right_after_one_aside_goes_down() {
+        // Aside, to a stop, and off; and back at once, to go down.
+        let mut moves = vec![(10.0, 0.0, Phase::Begins)];
+        moves.extend([(10.0, 0.0, Phase::Goes); 30]);
+        moves.extend([(0.0, 0.0, Phase::Ends), (0.0, 1.0, Phase::Begins)]);
+        moves.extend([(0.0, 20.0, Phase::Goes); 15]);
+        let gone = said(&mut Way::default(), true, &moves);
+        assert_eq!(gone, Vec2::new(310.0, 301.0));
     }
 
     #[test]

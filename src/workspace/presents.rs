@@ -2423,6 +2423,23 @@ mod tests {
         }
         let more = 30.0 / (30.0 + (all - 10) as f64);
         assert!((new(&t) - more).abs() < 0.02, "{} {more}", new(&t));
+        // Of the ten, had but for one: that one, and not the one beside it.
+        for gift in santa::gift::GIFTS[..10]
+            .iter()
+            .filter(|gift| gift.number != 5)
+        {
+            let number = u64::from(gift.number);
+            t.w.options
+                .config
+                .achievements
+                .had(Gifts, number, 1_798_000_000);
+        }
+        let mut counts = vec![0; all];
+        for seed in 0..20_000u64 {
+            counts[t.w.choose_gift(seed * 0x9e37_79b9, false)] += 1;
+        }
+        let most = (0..all).max_by_key(|gift| counts[*gift]).unwrap();
+        assert_eq!(santa::gift::GIFTS[most].number, 5, "{counts:?}");
     }
 
     #[test]

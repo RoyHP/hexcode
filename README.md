@@ -119,9 +119,9 @@ that.
   (a web address written the short way, `www.example.org`, counts), and
   a click on a file's path (`src/main.rs:42`) opens the file in your
   editor at that line.
-- **Pictures, in the app.** Click the path of a picture a session names
-  and it opens over the window, from a remote Mac as well; rest the
-  pointer on the path for a small preview.
+- **Pictures and videos, in the app.** Click the path of a picture or a
+  video a session names and it opens over the window, from a remote Mac
+  as well; rest the pointer on a picture's path for a small preview.
 - **What has changed, at a glance.** A tag under the session counts the
   files changed in its project and not yet committed; Cmd+B opens them, with
   their diffs, and the whole project as a tree, for every project you have

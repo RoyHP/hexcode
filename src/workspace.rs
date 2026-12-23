@@ -16,6 +16,7 @@
 //!   others; `adopt` those started elsewhere, taken in; `saving` the list
 //!   kept between runs, bringing them back, and the app's going, for good
 //!   or for an update; `notices` telling the user of one that waits.
+//!   `aside` scrolls the program in one sideways.
 //! - What is seen. `render` has the frame, drawn from the back to the
 //!   front. `panes` has the sessions up at full size, moving between
 //!   them, and how a picture of one is laid out; `stack` the side stack:

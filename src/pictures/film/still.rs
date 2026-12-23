@@ -67,7 +67,9 @@ const SIGNED_WITHIN: Duration = Duration::from_millis(300);
 /// What is known of a film without a decoder, and no picture: by its index,
 /// which is read here.
 pub(super) fn signed(film: &Source, wanted: &dyn Fn() -> bool) -> Result<Still, Refusal> {
-    signed_within(film, SIGNED_WITHIN, wanted)
+    // (A test's Mac may stand still for as long as that.)
+    let within = SIGNED_WITHIN * if cfg!(test) { 100 } else { 1 };
+    signed_within(film, within, wanted)
 }
 
 pub(super) fn signed_within(

@@ -199,8 +199,10 @@ environment, and `<id>.env` (see `env_script`) is written to be a piece of
 that line, not a script that is run: valid in zsh and in bash, printing
 nothing whatever happens, ending and returning from nothing, and leaving
 no variable but PATH, no function and no option behind. It puts the folder
-first only where `pbcopy` would otherwise be the system's and the
-session's is there: one of the user's own is left alone. Nothing else
+first only where the `pbcopy` on the PATH would otherwise be the system's and
+the session's is there: a script of the user's own ahead of it is left alone,
+and a function or an alias of that name (Claude Code defines such a function)
+is looked past and still runs first. Nothing else
 about how Claude Code is started is changed; the shell runs the one
 command it always ran. If the user's shell names a `CLAUDE_ENV_FILE` of
 its own as it starts, that is the one Claude Code gets and the session's
@@ -2167,6 +2169,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/agent/lateral.rs` | The agent's commands for starting a session from the machine itself, at another session's asking |
 | `src/workspace/spelling.rs` | One name for each project's folder, however it is written: what is known of the disks it is on, and the favorites found by it |
 | `src/workspace/sections.rs` | The machines' sections of the stack: which section a session is in, what its machine is called and where a remembered one is looked for once the list of machines has changed, how far a preview is dragged |
+| `src/workspace/aside.rs` | Scrolling sideways: which way a scroll goes, and telling the program under the pointer |
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
