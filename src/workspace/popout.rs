@@ -3265,6 +3265,12 @@ impl Workspace {
         pop.map_or(1.0, |pop| pop.surface.grid().cell_h as f32)
     }
 
+    /// Whether the pointer is on the terminal in a session's own window.
+    pub(super) fn pop_on_terminal(&self, id: SessionId) -> bool {
+        let pop = self.pops.get(id).filter(|pop| !pop.panel_up());
+        pop.is_some_and(|pop| pop.term_point(pop.mouse, false).is_some())
+    }
+
     /// Scroll the program in a session's own window sideways.
     pub(super) fn pop_aside(&mut self, id: SessionId, pixels: f32, line: f32) {
         let guard_on = self.options.config.billing_guard;

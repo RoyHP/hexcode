@@ -112,6 +112,7 @@ mod unwrapping;
 mod viewer;
 mod visits;
 
+pub use aside::Phase;
 pub use keys::KeyOutcome;
 pub use launch::Launch;
 pub use options::Options;

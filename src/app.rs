@@ -35,7 +35,7 @@ use crate::{
     session::{Mods, MouseButton, SessionId},
     state::{Screen, WindowPlace},
     system_text,
-    workspace::{KeyOutcome, Launch, Options, Workspace},
+    workspace::{KeyOutcome, Launch, Options, Phase, Workspace},
 };
 
 /// Height of the transparent title bar the content must stay clear of.
@@ -192,8 +192,12 @@ fn scrolled(workspace: &mut Workspace, win: Win, delta: MouseScrollDelta, phase:
         MouseScrollDelta::LineDelta(x, y) => workspace.notches_in(win, -glam::Vec2::new(x, y)),
         MouseScrollDelta::PixelDelta(p) => {
             let by = -glam::Vec2::new(p.x as f32, p.y as f32);
-            let begins = phase == TouchPhase::Started;
-            workspace.fingers_in(win, by, begins, Instant::now());
+            let phase = match phase {
+                TouchPhase::Started => Phase::Begins,
+                TouchPhase::Moved => Phase::Goes,
+                TouchPhase::Ended | TouchPhase::Cancelled => Phase::Ends,
+            };
+            workspace.fingers_in(win, by, phase, Instant::now());
         }
     }
 }

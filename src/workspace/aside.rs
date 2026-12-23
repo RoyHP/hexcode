@@ -23,41 +23,86 @@ const ANOTHER: Duration = Duration::from_millis(150);
 /// how much further to the side than up or down it has to have gone by then.
 const TOLD: f32 = 3.0;
 const ASIDE: f32 = 1.5;
+/// How soon after the fingers have left it runs on by itself, if it does: the
+/// window says that it begins then as well.
+const RUNS_ON: Duration = Duration::from_millis(50);
+
+/// What the window says of a scroll with each bit of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Begins,
+    Goes,
+    Ends,
+}
 
 /// A scroll on a trackpad: which way it goes, once that is told.
 #[derive(Debug, Default)]
 pub(super) struct Way {
     last: Option<Instant>,
+    /// How far it has gone, either way, and to which side, before it was told.
     gone: Vec2,
-    /// How far it went to the side before it was told.
     held: f32,
     aside: Option<bool>,
+    /// How far since it was told that it goes to the side, either way; and how
+    /// far down in all.
+    since: Vec2,
+    down: f32,
+    /// When the fingers left, and whether it runs on by itself now.
+    left: Option<Instant>,
+    runs_on: bool,
 }
 
 impl Way {
-    /// So far more has it gone (`begins`: a new one, as the system has it).
+    /// So far more has it gone, over something that can go to the side or not.
     /// What of that is for what is scrolled. Until it is told which way it
-    /// goes, up and down goes on as it comes.
-    fn goes(&mut self, by: Vec2, begins: bool, scale: f32, now: Instant) -> Vec2 {
-        let over = |last| now.saturating_duration_since(last) > ANOTHER;
-        if begins || self.last.is_none_or(over) {
+    /// goes, and wherever nothing goes to the side, up and down goes on as it
+    /// comes.
+    fn goes(&mut self, by: Vec2, phase: Phase, can: bool, scale: f32, now: Instant) -> Vec2 {
+        let within = |then: Instant, long| now.saturating_duration_since(then) <= long;
+        let begins = phase == Phase::Begins;
+        // (It keeps its way as it runs on, however it was bent at the end.)
+        let runs_on = begins && self.left.is_some_and(|left| within(left, RUNS_ON));
+        let same = self.last.is_some_and(|last| within(last, ANOTHER));
+        if begins && !runs_on || !same {
             *self = Self::default();
         }
         self.last = Some(now);
-        if self.aside.is_none() {
-            self.gone += by.abs();
-            self.held += by.x;
-            if self.gone.max_element() >= TOLD * scale {
-                self.aside = Some(self.gone.x > ASIDE * self.gone.y);
-                if self.aside == Some(true) {
-                    return Vec2::new(self.held, 0.0);
+        self.runs_on |= runs_on;
+        self.left = (phase == Phase::Ends && !self.runs_on).then_some(now);
+        let down = Vec2::new(0.0, by.y);
+        if !can {
+            return down;
+        }
+        let told = TOLD * scale;
+        match self.aside {
+            Some(false) => down,
+            None => {
+                self.gone += by.abs();
+                self.held += by.x;
+                if self.gone.max_element() < told {
+                    return down;
+                }
+                let aside = self.gone.x > ASIDE * self.gone.y;
+                self.aside = Some(aside);
+                self.down = by.y;
+                if aside {
+                    Vec2::new(self.held, 0.0)
+                } else {
+                    down
                 }
             }
-            return Vec2::new(0.0, by.y);
-        }
-        match self.aside {
-            Some(true) => Vec2::new(by.x, 0.0),
-            _ => Vec2::new(0.0, by.y),
+            Some(true) => {
+                self.since += by.abs();
+                self.down += by.y;
+                // It only began crooked, and is down after all: with what was
+                // kept from it meanwhile.
+                let aside = self.gone.x + self.since.x;
+                if self.since.y >= told && self.since.y > ASIDE * aside {
+                    self.aside = Some(false);
+                    return Vec2::new(0.0, self.down);
+                }
+                Vec2::new(by.x, 0.0)
+            }
         }
     }
 }
@@ -65,14 +110,31 @@ impl Way {
 impl Workspace {
     /// Two fingers moved over a window by so far, in physical pixels: positive
     /// is towards the right and the bottom of what is scrolled.
-    pub fn fingers_in(&mut self, win: Win, by: Vec2, begins: bool, now: Instant) {
-        let by = self.way.goes(by, begins, self.scale, now);
+    pub fn fingers_in(&mut self, win: Win, by: Vec2, phase: Phase, now: Instant) {
+        let can = self.can_go_aside(win);
+        let by = self.way.goes(by, phase, can, self.scale, now);
         if by.y != 0.0 {
             self.scroll_in(win, by.y);
         }
         if by.x != 0.0 {
             self.aside_in(win, by.x);
         }
+    }
+
+    /// Whether what is under the pointer in a window is a program that can be
+    /// scrolled sideways.
+    fn can_go_aside(&self, win: Win) -> bool {
+        if self.viewer_over(win) {
+            return false;
+        }
+        let on = match win {
+            Win::Main if self.panel_open() || self.over_stack() => None,
+            Win::Main => (self.active).filter(|_| self.active_point(self.mouse, false).is_some()),
+            Win::Pop(id) => Some(id).filter(|id| self.pop_on_terminal(*id)),
+        };
+        let guard_on = self.options.config.billing_guard;
+        on.and_then(|id| self.slot(id))
+            .is_some_and(|slot| slot.session.wants_mouse() && !slot.guarded(guard_on))
     }
 
     /// A wheel was turned by so many notches over a window, either way.
@@ -142,7 +204,7 @@ mod tests {
             .iter()
             .map(|(x, y)| {
                 now += Duration::from_millis(8);
-                way.goes(Vec2::new(*x, *y), false, 2.0, now)
+                way.goes(Vec2::new(*x, *y), Phase::Goes, true, 2.0, now)
             })
             .sum()
     }
@@ -174,20 +236,91 @@ mod tests {
         // After a pause; and at once, if the system says that it begins.
         let later = now + Duration::from_millis(400);
         assert_eq!(all(&mut way, &[(20.0, 0.0)], later).x, 20.0);
-        let by = way.goes(
-            Vec2::new(0.0, 9.0),
-            true,
-            2.0,
-            later + Duration::from_millis(10),
-        );
+        let soon = later + Duration::from_millis(10);
+        let by = way.goes(Vec2::new(0.0, 9.0), Phase::Begins, true, 2.0, soon);
         assert_eq!(by, Vec2::new(0.0, 9.0));
+    }
+
+    /// The same, each bit with what the window says of it.
+    fn said(way: &mut Way, can: bool, moves: &[(f32, f32, Phase)]) -> Vec2 {
+        let mut now = Instant::now();
+        let bits = moves.iter().map(|(x, y, phase)| {
+            now += Duration::from_millis(8);
+            way.goes(Vec2::new(*x, *y), *phase, can, 2.0, now)
+        });
+        bits.sum()
+    }
+
+    #[test]
+    fn a_scroll_that_only_begins_crooked_goes_down_all_the_way() {
+        let mut moves = vec![(5.0, 1.0, Phase::Begins), (5.0, 1.0, Phase::Goes)];
+        moves.extend([(0.0, 20.0, Phase::Goes); 30]);
+        let gone = said(&mut Way::default(), true, &moves);
+        // Nothing of the way down is lost, and next to nothing goes aside.
+        assert_eq!(gone, Vec2::new(10.0, 602.0));
+        // Over what cannot go aside it is down from the first.
+        assert_eq!(
+            said(&mut Way::default(), false, &moves),
+            Vec2::new(0.0, 602.0)
+        );
+        assert_eq!(said(&mut Way::default(), false, &moves[..2]).y, 2.0);
+    }
+
+    #[test]
+    fn a_scroll_keeps_its_way_as_it_runs_on_and_the_next_one_has_its_own() {
+        // Down, bent aside as the fingers leave; and on by itself, which the
+        // window calls a beginning.
+        let mut down = vec![(0.0, 2.0, Phase::Begins), (1.0, 14.0, Phase::Goes)];
+        down.extend([(5.0, 14.0, Phase::Goes), (9.0, 6.0, Phase::Goes)]);
+        down.push((0.0, 0.0, Phase::Ends));
+        down.push((12.0, 7.0, Phase::Begins));
+        down.extend([(11.0, 6.0, Phase::Goes); 40]);
+        let mut way = Way::default();
+        assert_eq!(said(&mut way, true, &down), Vec2::new(0.0, 283.0));
+        // It ends, and at once there is another, to the side; which keeps its
+        // way as well.
+        let mut aside = vec![(0.0, 0.0, Phase::Ends), (0.0, 0.0, Phase::Begins)];
+        aside.extend([(10.0, 1.0, Phase::Goes); 20]);
+        aside.extend([(0.0, 0.0, Phase::Ends), (8.0, 9.0, Phase::Begins)]);
+        aside.extend([(8.0, 1.0, Phase::Goes); 20]);
+        let all: Vec<_> = down.iter().chain(&aside).copied().collect();
+        let gone = said(&mut Way::default(), true, &all);
+        assert_eq!(gone.x, 368.0);
+        assert!((283.0..=285.0).contains(&gone.y), "{gone}");
+    }
+
+    #[test]
+    fn what_cannot_go_sideways_is_scrolled_down_by_a_crooked_swipe() {
+        let Some(mut w) = crate::workspace::dictating::tests::workspace() else {
+            return;
+        };
+        let program = "seq 1 600; exec cat".to_owned();
+        let argv = ["/bin/sh".to_owned(), "-c".to_owned(), program].to_vec();
+        let cwd = Some(std::env::temp_dir());
+        let id = w.spawn(Launch::Command { argv, cwd }).unwrap();
+        w.activate(id);
+        shows(&mut w, id, "600");
+        let pose = w.active_pose();
+        w.mouse_move(pose.x, pose.y);
+        let mut now = Instant::now();
+        for (n, by) in [(5.0, -1.0), (5.0, -1.0)]
+            .into_iter()
+            .chain([(0.0, -20.0); 40])
+            .enumerate()
+        {
+            let phase = if n == 0 { Phase::Begins } else { Phase::Goes };
+            now += Duration::from_millis(8);
+            w.fingers_in(Win::Main, by.into(), phase, now);
+        }
+        assert!(w.slot(id).unwrap().session.text_cell("600").is_none());
     }
 
     /// A session with a program in it that prints what it is sent, having
     /// asked for the mouse or not.
     fn printing(w: &mut Workspace, mouse: bool) -> SessionId {
         let asks = if mouse { r"\033[?1000h\033[?1006h" } else { "" };
-        let program = format!("printf '{asks}ready '; stty raw -echo; exec cat -uv");
+        // (Nothing is sent before what is sent is no longer printed twice.)
+        let program = format!("stty raw -echo; printf '{asks}ready '; exec cat -uv");
         let argv = ["/bin/sh", "-c", &program].map(str::to_owned).to_vec();
         let cwd = Some(std::env::temp_dir());
         let id = w.spawn(Launch::Command { argv, cwd }).unwrap();
@@ -224,7 +357,7 @@ mod tests {
         let now = Instant::now();
         // To the right by fingers, and to the left by a wheel with Shift held,
         // which is not said to be.
-        w.fingers_in(Win::Main, Vec2::new(line * 2.5, 0.0), true, now);
+        w.fingers_in(Win::Main, Vec2::new(line * 2.5, 0.0), Phase::Begins, now);
         shows(&mut w, id, "^[[<67;");
         w.mods = Mods::SHIFT;
         w.notches_in(Win::Main, Vec2::new(-1.0, 0.0));
@@ -238,7 +371,12 @@ mod tests {
             let text = w.slot(id).unwrap().session.text_near_end(200);
             text.matches(what).count()
         };
-        w.fingers_in(Win::Main, Vec2::new(line * 0.4, line * 2.5), true, now);
+        w.fingers_in(
+            Win::Main,
+            Vec2::new(line * 0.4, line * 2.5),
+            Phase::Begins,
+            now,
+        );
         shows(&mut w, id, "^[[<65;");
         // (Two steps and a half to the right, then three to the left.)
         assert_eq!((sent(&w, "[<67;"), sent(&w, "[<66;")), (2, 2));
