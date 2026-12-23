@@ -4,6 +4,14 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.16.4 (2026-12-23)
+  - New: text can be pasted into the find bar of an open Markdown file, and accents and Japanese can be typed there.
+  - Fixed: Cmd+C pressed in the moment before a Markdown file is laid out emptied the clipboard.
+  - Fixed: a Markdown file whose tables would fill up with millions of empty cells took gigabytes of memory, and one with lists nested thousands deep kept the Mac busy for half a minute. Both are shown as they are written.
+  - Fixed: a link in a Markdown file to one on a disk that does not answer held the window up.
+  - Fixed, in the winter theme: a click just as the small copy of the collection came up opened the settings, though it was meant for what is under it.
+  - Fixed, in the winter theme: in a small window, a cookie eaten while a gift goes to its place in the collection goes to its own after that.
+
 0.16.3 (2026-12-23)
   - New: Markdown files (.md) open in the app, laid out to be read, with tables whose cells wrap. Click the path of one in a session, on this Mac or on another, or point at it for a small preview. R shows the text as it is written, Cmd+F finds in it, Cmd+C copies it, and Return opens it in your editor, which a click on such a path did until now.
   - New: videos play in the picture viewer (.mp4, .m4v and .mov), and GIFs move. Click the path of one in a session, on this Mac or on another; Space pauses, Shift with Left or Right goes back or on by five seconds, the line under it goes anywhere, and M turns the sound on. Pointing at the path says how long it is.

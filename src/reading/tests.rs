@@ -472,6 +472,8 @@ fn a_link_leads_to_the_web_to_what_can_be_shown_or_nowhere() {
         ("a%00.png", Leads::Nowhere),
         ("a%0a.md", Leads::Nowhere),
         ("a%ff.md", Leads::Nowhere),
+        ("~root/notes.md", Leads::Nowhere),
+        ("%7eroot/notes.md", Leads::Nowhere),
         ("", Leads::Nowhere),
         ("#", Leads::Nowhere),
     ] {
@@ -1111,11 +1113,48 @@ fn a_file_nested_deeper_than_anybody_writes_is_shown_as_it_is_written() {
     ] {
         assert!(!doc(&text).plain, "{:?}", &text[..20]);
     }
+    // Deep by many lines, each further in than the one before.
+    let steps =
+        |deep: usize, by: &str| -> String { (0..deep).map(|n| by.repeat(n) + "- a\n").collect() };
+    assert!(!doc(&steps(200, "  ")).plain && doc(&steps(300, "  ")).plain);
+    assert!(doc(&steps(150, "\t")).plain);
+    let many = |line: usize| " ".repeat(400 * line) + &"- ".repeat(200) + "a\n";
+    let all: String = (0..45).map(many).collect();
+    let began = Instant::now();
+    assert!(doc(&(all + &"x\n".repeat(400_000))).plain);
+    assert!(began.elapsed() < Duration::from_secs(5));
+    // (Far in, and nothing of the kind there: it is laid out.)
+    assert!(!doc(&("a\n".to_owned() + &" ".repeat(900) + "words\n")).plain);
     // One that is only very deep has room to be read all the same.
     let deep = doc(&("> ".repeat(100) + "some words that are read"));
     let page = laid(&deep, 40, false);
     let last = page.rows.last().unwrap();
     assert!(page.pieces(last)[0].x <= 20);
+}
+
+#[test]
+fn tables_that_would_be_filled_up_without_end_are_shown_as_they_are_written() {
+    let table = |across: usize, rows: usize, end: &str| {
+        let row = |cell: &str| format!("|{}{end}", format!("{cell}|").repeat(across));
+        row("a") + &row("-") + &format!("|b{end}").repeat(rows)
+    };
+    // Some seventy thousand letters, and two million cells and more.
+    for end in ["\n", "\r\n", "\r"] {
+        assert!(doc(&table(900, 2_500, end)).plain, "{end:?}");
+    }
+    let quoted: String = (table(900, 2_500, "\n").lines())
+        .map(|line| format!("> {line}\n"))
+        .collect();
+    assert!(doc(&quoted).plain);
+    // Many small ones, and a long one that is written out, are what they are.
+    assert!(!doc(&(table(12, 30, "\n") + "\n").repeat(300)).plain);
+    let whole = format!("|{}\n", "a|".repeat(8));
+    let long = format!("{whole}|{}\n{}", "-|".repeat(8), whole.repeat(20_000));
+    let long = doc(&long);
+    assert!(!long.plain && matches!(long.blocks[0].kind, super::blocks::Kind::Table(_)));
+    // A row of dashes counts for its own table alone.
+    let after = table(900, 2, "\n") + "\n" + &"words\n".repeat(5_000);
+    assert!(!doc(&after).plain);
 }
 
 // ---- its colours ----------------------------------------------------------------------------

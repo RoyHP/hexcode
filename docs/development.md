@@ -872,9 +872,11 @@ where it begins in the file, and a list of blocks, each in a quote or an item
 that is known by its number. Nothing there or later calls itself, so no depth is
 too deep for the stack. HTML, and what a file says of itself between two lines
 of dashes at its top, are text. If the crate should ever panic over a file, or
-the file has more than 250 quotes or lists begun on one line (for which the
-crate takes as long as there are lines times how deep they are), it is shown as
-it is written and not laid out.
+something in it is in more than 250 quotes or lists (for which the crate takes as
+long as there are lines times how deep they are), it is shown as it is written
+and not laid out. So is one whose tables come to more than two million cells: the
+crate fills a short row up to as many as the first has, and limits that for each
+table, not for the file.
 
 `lay.rs` lays it out for a width: rows of pieces that say which bytes of that
 string they are, and in which cell. No text is copied, so two megabytes of

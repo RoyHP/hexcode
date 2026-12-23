@@ -211,38 +211,78 @@ const DEEP: usize = 250;
 /// wanted.
 const LOOK: usize = 1024;
 
-/// Whether a line begins more quotes and lists than [`DEEP`].
+/// The lines of a file, whichever way they end.
+fn lines(source: &str) -> impl Iterator<Item = &str> {
+    let whole = source.split('\n');
+    whole.flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'))
+}
+
+/// Whether a line is in more quotes and lists than [`DEEP`], those it begins
+/// itself among them. (What is in a list goes in by two cells at the least for
+/// each it is in: a line far enough in may be in as many from lines before it.)
 fn too_deep(source: &str) -> bool {
-    source.lines().filter(|line| line.len() > DEEP).any(|line| {
-        let bytes = line.as_bytes();
-        // (After what stands before an item there is room.)
-        let apart = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
-        let (mut at, mut deep) = (0, 0);
-        while let Some(byte) = bytes.get(at) {
-            let digits = bytes[at..].iter().take_while(|b| b.is_ascii_digit());
-            let digits = digits.count();
-            at += match byte {
-                b' ' | b'\t' => 1,
-                b'>' => {
-                    deep += 1;
-                    1
-                }
-                b'-' | b'*' | b'+' if apart(at + 1) => {
-                    deep += 1;
-                    1
-                }
-                _ if (1..=9).contains(&digits)
-                    && matches!(bytes.get(at + digits), Some(b'.' | b')'))
-                    && apart(at + digits + 1) =>
-                {
-                    deep += 1;
-                    digits + 1
-                }
-                _ => break,
-            };
-        }
-        deep > DEEP
-    })
+    lines(source)
+        .filter(|line| 2 * line.len() > DEEP)
+        .any(|line| {
+            let bytes = line.as_bytes();
+            // (After what stands before an item there is room.)
+            let apart = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+            // (How far in it is counts where something begins there.)
+            let (mut at, mut deep, mut far) = (0, 0, 0);
+            while let Some(byte) = bytes.get(at) {
+                let digits = bytes[at..].iter().take_while(|b| b.is_ascii_digit());
+                let digits = digits.count();
+                at += match byte {
+                    b' ' | b'\t' => {
+                        let room = bytes[at..].iter().take_while(|b| matches!(b, b' ' | b'\t'));
+                        let (mut many, mut cells) = (0, 0);
+                        for byte in room {
+                            many += 1;
+                            cells += if *byte == b'\t' { 4 } else { 1 };
+                        }
+                        far += cells / 2;
+                        many
+                    }
+                    b'>' => {
+                        deep += 1 + std::mem::take(&mut far);
+                        1
+                    }
+                    b'-' | b'*' | b'+' if apart(at + 1) => {
+                        deep += 1 + std::mem::take(&mut far);
+                        1
+                    }
+                    _ if (1..=9).contains(&digits)
+                        && matches!(bytes.get(at + digits), Some(b'.' | b')'))
+                        && apart(at + digits + 1) =>
+                    {
+                        deep += 1 + std::mem::take(&mut far);
+                        digits + 1
+                    }
+                    _ => break,
+                };
+            }
+            deep > DEEP
+        })
+}
+
+/// Whether its tables would come to more cells than a file as large as may be
+/// has room to write: a row with fewer than the first is filled up with empty
+/// ones, however many that takes.
+fn too_many_cells(source: &str) -> bool {
+    const MOST: usize = 2_000_000;
+    let (mut all, mut across) = (0usize, 0usize);
+    for line in lines(source) {
+        let line = line.trim_start_matches([' ', '\t', '>']);
+        let dashes = line.contains('-') && line.contains('|');
+        let dashes = dashes && line.bytes().all(|b| b"|-: \t".contains(&b));
+        across = match line.is_empty() {
+            true => 0,
+            false if dashes => across.max(line.bytes().filter(|b| *b == b'|').count() + 1),
+            false => across,
+        };
+        all = all.saturating_add(across);
+    }
+    all > MOST
 }
 
 /// What a file says of itself at its top, between two lines of dashes: where
@@ -269,7 +309,7 @@ fn front(source: &str) -> Option<usize> {
 /// before that is done.
 pub(super) fn take_apart(source: &str, wanted: &dyn Fn() -> bool) -> Option<Doc> {
     let mut maker = Maker::new(source);
-    maker.doc.plain = too_deep(source);
+    maker.doc.plain = too_deep(source) || too_many_cells(source);
     if !maker.doc.plain {
         let front = front(source).unwrap_or(0);
         if front > 0 {

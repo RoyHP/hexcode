@@ -63,6 +63,8 @@ pub enum Asked {
     Back,
     /// A link was clicked, by its number.
     Follow(u32),
+    /// What is on the clipboard is to be put in the find bar.
+    Paste,
 }
 
 /// What is looked for on the page.
@@ -620,6 +622,17 @@ impl Sheet {
         }
     }
 
+    /// Put text in the find bar that came otherwise than by a key: composed,
+    /// or pasted. Whether anything is another than it was.
+    pub fn find_put(&mut self, text: &str) -> bool {
+        let finding = self.finding.as_mut();
+        let changed = finding.is_some_and(|finding| finding.input.insert(text));
+        if changed {
+            self.find_again();
+        }
+        changed
+    }
+
     pub fn find_close(&mut self) -> bool {
         self.finding.take().is_some()
     }
@@ -665,6 +678,7 @@ impl Sheet {
                 self.find_step(shift);
                 false
             }
+            Key::V if cmd && pressed => return Some(Asked::Paste),
             Key::Backspace if cmd => finding.input.clear(),
             Key::Backspace => finding.input.backspace(),
             Key::ArrowLeft | Key::ArrowRight => false,

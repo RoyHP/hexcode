@@ -788,6 +788,12 @@ fn a_click_on_it_opens_the_page_and_one_beside_it_goes_where_it_would() {
         assert!(!t.w.over_card() && !t.w.press_on_card(MouseButton::Left));
     }
     assert!(t.w.settings.is_none());
+    // Just up, it is not yet what a click is meant for.
+    t.w.gift.unwrapping.cards[0].came = Instant::now();
+    on(&mut t, middle);
+    assert!(!t.w.over_card() && !t.w.press_on_card(MouseButton::Left));
+    assert!(t.w.settings.is_none());
+    t.w.gift.unwrapping.cards[0].came -= super::super::presents::ITS_OWN;
     assert!(on(&mut t, middle) && t.w.over_card());
     assert_eq!(t.w.hover, Hover::None);
     // Another button does nothing there, and nothing under it is pressed.

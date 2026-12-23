@@ -1048,7 +1048,9 @@ impl Workspace {
         let mut cards = self.gift.unwrapping.cards.iter();
         let on = cards.any(|card| {
             let (from, to) = card.stretch();
-            let up = card.leaves.is_none() && card.there > 0.5;
+            // (One just before it came up was meant for what it has come up on.)
+            let own = card.came.elapsed() >= super::presents::ITS_OWN;
+            let up = card.leaves.is_none() && card.there > 0.5 && own;
             up && point.cmpge(from).all() && point.cmplt(to).all()
         });
         on && !self.opened_at(point)

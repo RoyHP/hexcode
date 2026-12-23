@@ -126,6 +126,8 @@ pub fn leads(to: &str) -> Leads {
     }
     let path = to.split(['#', '?']).next().unwrap_or(to);
     match unescaped(path) {
+        // (Another user's home is not known here.)
+        Some(path) if path.starts_with('~') && !path.starts_with("~/") => Leads::Nowhere,
         Some(path) if crate::pictures::named_to_be_seen(&path) => Leads::File(path),
         _ => Leads::Nowhere,
     }

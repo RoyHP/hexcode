@@ -3390,9 +3390,11 @@ impl Workspace {
     /// like (see `text`).
     pub fn text_in(&mut self, win: Win, text: &str) {
         self.pops.news();
-        // (Under an open picture nothing is typed into the session.)
+        // (Under an open picture nothing is typed into the session. A Markdown
+        // file's page has a find bar, which takes it.)
         if self.viewer_over(win) {
-            return;
+            self.end_composing(win);
+            return self.viewer.put_in_find(win, &crate::compose::typed(text));
         }
         match win {
             Win::Main => self.text(text),
@@ -3410,9 +3412,10 @@ impl Workspace {
     /// that: see `paste_from`.)
     pub fn paste_in(&mut self, win: Win, text: &str) {
         self.pops.news();
-        // (Nothing is typed into a session under an open picture.)
+        // (Nothing is typed into a session under an open picture: see
+        // `text_in`.)
         if self.viewer_over(win) {
-            return;
+            return self.viewer.put_in_find(win, text);
         }
         match win {
             Win::Main => self.paste(text),

@@ -273,8 +273,12 @@ impl Workspace {
     /// nothing else.
     pub fn paste_from(&mut self, win: Win, front: &dyn Front) {
         self.pops.news();
-        // (Nothing is pasted under an open picture.)
+        // (Nothing is pasted under an open picture, but into the find bar of a
+        // Markdown file's page.)
         if self.viewer_over(win) {
+            if self.viewer.finds_in(win) {
+                self.paste_in(win, &front.text());
+            }
             return;
         }
         // A field takes text, and so does what is left of a session that

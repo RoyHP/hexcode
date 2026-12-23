@@ -830,6 +830,28 @@ impl Viewer {
         (own && open.list[open.index].reads()).then_some(Asked::Nothing)
     }
 
+    /// Whether something is looked for in the page that is open in a window:
+    /// what is typed there goes to its find bar.
+    pub(in crate::workspace) fn finds_in(&self, win: Win) -> bool {
+        let open = self.open.as_ref().filter(|open| open.win == win);
+        let sheet = open.and_then(|open| open.page.sheet.as_ref());
+        sheet.is_some_and(|sheet| sheet.find_bar().is_some())
+    }
+
+    /// Text that was composed or pasted in a window: for the find bar of the
+    /// page there, if that is open, and for nothing else.
+    pub(in crate::workspace) fn put_in_find(&mut self, win: Win, text: &str) {
+        let Some(open) = self.open.as_mut().filter(|open| open.win == win) else {
+            return;
+        };
+        if let Some(sheet) = &mut open.page.sheet
+            && sheet.find_put(text)
+        {
+            open.page.stale = true;
+            open.after.read_on(Instant::now());
+        }
+    }
+
     /// Show the file as it is written, or as it is meant again.
     fn turn_page(&mut self) {
         if let Some(open) = &mut self.open
@@ -858,9 +880,10 @@ impl Viewer {
                 small: false,
             },
             None => {
+                // (Whether it is there is found out where it is read, and not
+                // here: the disk it is on may not answer.)
                 let all = links::path_candidates(path, dirs::home().as_deref(), &[folder]);
-                let there = all.iter().find(|path| path.is_file()).or(all.first());
-                let Some(path) = there.and_then(|path| path.to_str()) else {
+                let Some(path) = all.first().and_then(|path| path.to_str()) else {
                     return;
                 };
                 Named {
@@ -908,7 +931,7 @@ impl Viewer {
         now: Instant,
     ) -> (Option<String>, Option<String>) {
         match asked {
-            sheet::Asked::Nothing => {}
+            sheet::Asked::Nothing | sheet::Asked::Paste => {}
             sheet::Asked::Copy(text) => return (Some(text), None),
             sheet::Asked::Turn => self.turn_page(),
             sheet::Asked::Back => self.go_back(session, now),
@@ -1519,8 +1542,40 @@ mod tests {
             said.contains("1 match") || said.contains("1 of 1"),
             "{said}"
         );
+        // What is composed is put there, and what is pasted: one line of it.
+        let looks_for = |desk: &Desk| {
+            let page = &desk.w.viewer.open.as_ref().unwrap().page;
+            let (input, _) = page.sheet.as_ref().unwrap().find_bar()?;
+            Some(input.text().to_owned())
+        };
+        let cmd = |key| KeyInput {
+            key,
+            mods: Mods::SUPER,
+            action: KeyAction::Press,
+            text: None,
+            unshifted: None,
+            consumed_mods: Mods::empty(),
+        };
+        desk.key(Key::Backspace, Mods::SUPER);
+        desk.w.text_in(Win::Main, "caf\u{e9}\u{65e5}");
+        assert_eq!(looks_for(&desk).unwrap(), "caf\u{e9}\u{65e5}");
+        desk.key(Key::Backspace, Mods::SUPER);
+        let pasted = desk.w.key_in(Win::Main, &cmd(Key::V));
+        assert_eq!(pasted, crate::workspace::KeyOutcome::Paste);
+        desk.w.paste_in(Win::Main, "\nline 150\nand more");
+        assert_eq!(looks_for(&desk).unwrap(), "line 150");
+        desk.frame();
+        assert!(rows(&desk.w).iter().any(|row| row.trim() == "line 150"));
         for closes in [false, true] {
             desk.key(Key::Escape, Mods::empty());
+            if !closes {
+                // With the bar closed there is nowhere to put any.
+                let pasted = desk.w.key_in(Win::Main, &cmd(Key::V));
+                assert_eq!(pasted, crate::workspace::KeyOutcome::Handled);
+                desk.w.text_in(Win::Main, "typed");
+                desk.w.paste_in(Win::Main, "pasted");
+                assert_eq!(looks_for(&desk), None);
+            }
             assert_eq!(desk.w.viewer_over(Win::Main), !closes);
             // (The key is let go before it goes down again.)
         }
@@ -1613,6 +1668,31 @@ mod tests {
         assert_eq!(said(&viewer)[0], "notes.md");
         drop(viewer);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn copied_before_it_is_laid_out_it_leaves_the_clipboard_as_it_is() {
+        let mut viewer = fetched("# The plan\n");
+        let copy = KeyInput {
+            key: Key::C,
+            mods: Mods::SUPER,
+            action: KeyAction::Press,
+            text: None,
+            unshifted: None,
+            consumed_mods: Mods::empty(),
+        };
+        let (_, asked) = viewer.key(Win::Main, &copy, None).unwrap();
+        assert!(matches!(asked, Asked::Nothing));
+        thread::sleep(Duration::from_millis(200));
+        viewer.pump(|_| None, Instant::now());
+        assert!(viewer.take_copy().is_none());
+        // Once it is, that is what is copied.
+        lay_out(&mut viewer);
+        let (_, asked) = viewer.key(Win::Main, &copy, None).unwrap();
+        let Asked::Page(sheet::Asked::Copy(text)) = asked else {
+            panic!("nothing is copied");
+        };
+        assert_eq!(text, "# The plan\n");
     }
 
     #[test]

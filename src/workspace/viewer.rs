@@ -2294,6 +2294,11 @@ impl Viewer {
         let State::Ready(picture) = &open.state else {
             return;
         };
+        // (A Markdown file is its page's to copy, and that is still to come:
+        // with nothing to put there the clipboard would only be emptied.)
+        if picture.text.is_some() {
+            return;
+        }
         let (news, waker) = (self.news.0.clone(), self.waker.clone());
         let (picture, name) = (picture.clone(), open.name());
         let work = move || {
@@ -2846,6 +2851,8 @@ impl Workspace {
             .map(|slot| &slot.session);
         let (outcome, asked) = viewer.key(win, input, session)?;
         match asked {
+            // (Into its find bar: see `paste_from`.)
+            Asked::Page(crate::reading::sheet::Asked::Paste) => return Some(KeyOutcome::Paste),
             Asked::Nothing => {}
             Asked::Closed => self.viewer_swallow(win, input.key),
             Asked::Opened => {

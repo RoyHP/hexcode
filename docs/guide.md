@@ -1165,7 +1165,8 @@ nothing is pasted.
 
 The clipboard is looked at when you press Cmd+V and never otherwise. In a
 panel's field and in the find bar only text is pasted, and nothing is while
-a picture is open over the window.
+a picture is open over the window (but into the find bar of an open Markdown
+file).
 
 Ctrl+V is left to the program in the session. In Claude Code it is the key
 for pasting a picture, and Claude Code looks at the clipboard of the Mac it
