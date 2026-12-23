@@ -612,11 +612,16 @@ fn pbcopy_script(helper: &str, socket: &str, real: &str, stand_in: bool) -> Stri
 /// after it is joined on. What it has to say for itself, to whoever opens
 /// the file, it says as the words of a command that does nothing.
 ///
-/// The folder goes first only where `pbcopy` would otherwise be `real`,
-/// the system's, and the session's is there to be run. If `pbcopy` is
-/// something of the user's own (a script ahead of the system's on the
-/// PATH, an alias, a function), that is what they mean to run, and the
-/// session's would run the system's in its place: it is left alone.
+/// The folder goes first only where the `pbcopy` found on the PATH would
+/// otherwise be `real`, the system's, and the session's is there to be run. If
+/// it is a script of the user's own ahead of the system's, that is what they
+/// mean to run, and the session's would run the system's in its place: it is
+/// left alone. A function or an alias of that name is looked past: it is run
+/// first all the same, and what it runs in its turn, if it asks for `pbcopy`
+/// by name, is then the session's. (Claude Code gives the shell such a
+/// function itself, which sets the language and runs `command pbcopy`; one
+/// that names the system's by its whole path has that.) What is looked past is
+/// put away in a shell of its own, so nothing of the user's is touched.
 fn env_script(before: Option<&str>, dir: &str, real: &str) -> String {
     let before = before.map_or_else(String::new, |before| {
         let before = protocol::sh_quote(before);
@@ -628,7 +633,8 @@ fn env_script(before: Option<&str>, dir: &str, real: &str) -> String {
          beside this file, ahead of the one the system has, unless pbcopy is something \
          else there already.'\n\
          {before}\
-         case \"$(command -v pbcopy 2>/dev/null || :)\" in {real}) \
+         case \"$(unset -f pbcopy 2>/dev/null || :; unalias pbcopy 2>/dev/null || :; \
+         command -v pbcopy 2>/dev/null || :)\" in {real}) \
          if [ -x {pbcopy} ]; then PATH={dir}:\"$PATH\"; export PATH; fi ;; esac\n",
         pbcopy = protocol::sh_quote(&format!("{dir}/pbcopy")),
         dir = protocol::sh_quote(dir),
@@ -2972,6 +2978,8 @@ mod tests {
                 "unset",
                 "echo",
             ] {
+                // (But for a function looked past, in a shell of its own.)
+                let text = text.replace("$(unset -f pbcopy ", "$(");
                 assert!(!text.contains(word), "{word} in {text}");
             }
         }
@@ -3033,10 +3041,10 @@ mod tests {
                     "{shell}"
                 );
             }
-            // Where `pbcopy` is something of the user's own, a script
-            // ahead of the system's or a function of that name, theirs is
-            // left to be the one that runs; where there is none at all,
-            // or the session's is gone, nothing is put in the way either.
+            // Where `pbcopy` is a script of the user's own ahead of the
+            // system's, theirs is left to be the one that runs; where there
+            // is none at all, or the session's is gone, nothing is put in the
+            // way either.
             let theirs = format!("{own}:{path}");
             assert_eq!(
                 path_after(&theirs, &alone),
@@ -3047,11 +3055,42 @@ mod tests {
                 "export PATH={} && pbcopy() {{ :; }}",
                 protocol::sh_quote(&path)
             );
+            // A function of that name is still what runs, and has the
+            // session's where it asks for `pbcopy` by name: Claude Code has
+            // one like this for every command. So has an alias.
             assert_eq!(
                 path_after(&function, &alone),
-                format!("{path}:/claude/own|"),
+                format!("{bin}:{path}:/claude/own|"),
                 "{shell}"
             );
+            script(
+                Path::new(bin),
+                "pbcopy",
+                "echo \"the session's $LC_CTYPE $*\"",
+            );
+            let claudes = function.replace(
+                "{ :; }",
+                "{ (LC_CTYPE=\"${LC_CTYPE:-en_US.UTF-8}\" command pbcopy ${1+\"$@\"}); }",
+            );
+            for before in [&alone, &after(&strict)] {
+                assert_eq!(
+                    run(&claudes, Some(before), "pbcopy -Prefer txt"),
+                    "the session's en_US.UTF-8 -Prefer txt\n",
+                    "{shell}"
+                );
+            }
+            let theirs_first = function.replace("{ :; }", "{ echo mine; }");
+            assert_eq!(run(&theirs_first, Some(&alone), "pbcopy"), "mine\n");
+            let alias = format!(
+                "export PATH={} && alias pbcopy='pbcopy -Prefer txt'",
+                protocol::sh_quote(&path)
+            );
+            assert_eq!(
+                path_after(&alias, &alone),
+                format!("{bin}:{path}:/claude/own|"),
+                "{shell}"
+            );
+            script(Path::new(bin), "pbcopy", "exit 0");
             assert_eq!(
                 path_after("/usr/sbin", &alone),
                 "/usr/sbin:/claude/own|",
