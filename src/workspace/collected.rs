@@ -871,10 +871,11 @@ impl Workspace {
             let Some(thing) = settings::pictured(card.kept, within) else {
                 continue;
             };
-            let art = (thing.rows[0].len() as u32, thing.rows.len() as u32);
+            let rows = thing.rows[usize::from(shelf.dog)];
+            let art = (rows[0].len() as u32, rows.len() as u32);
             if card.copy.as_ref().is_none_or(|(of, ..)| *of != within) {
                 let (tile, pixels) = self.scene.create_pixels(gpu, art.0, art.1);
-                Scene::write_pixels(gpu, &pixels, &art_rgba(thing.rows));
+                Scene::write_pixels(gpu, &pixels, &art_rgba(rows));
                 card.copy = Some((within, tile, pixels));
             }
             let art = Vec2::new(art.0 as f32, art.1 as f32);
@@ -1088,7 +1089,7 @@ impl Workspace {
             );
             for one in state.fillers.iter().filter(|one| one.kept == card.kept) {
                 let name = settings::pictured(one.kept, one.within);
-                let name = name.map_or("", |thing| thing.name).replace(' ', "-");
+                let name = name.map_or("", |thing| thing.name[0]).replace(' ', "-");
                 let said = match one.step(one.since(now)) {
                     Step::Waits => "waits".to_owned(),
                     Step::Flies(part) => format!("flies {part:.2}"),

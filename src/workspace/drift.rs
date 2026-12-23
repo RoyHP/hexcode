@@ -1174,7 +1174,7 @@ impl Workspace {
     /// and for diagnostics: a frame goes by what the snow was just told.)
     fn plow_stopped(&self) -> Option<&'static str> {
         plow_stopped(
-            snow::in_season(),
+            self.in_winter(),
             self.options.config.snow,
             self.window_visible,
         )

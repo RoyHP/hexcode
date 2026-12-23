@@ -156,9 +156,16 @@ pub fn spans_across(width: f32, scale: f32) -> usize {
 /// is one whose only neighbour is. With no title bar, or one too low for
 /// the strand, there is none.
 pub fn route(width: f32, scale: f32, bar: f32, taken: &[(Patch, f32)]) -> Route {
+    clear(width, scale, bar, taken, art::HEIGHT)
+}
+
+/// The same for something else that hangs in the spans the lights would
+/// (see `valentine`), its pictures so many art pixels high.
+pub fn clear(width: f32, scale: f32, bar: f32, taken: &[(Patch, f32)], rows: usize) -> Route {
     let mut route = Route::bare(pixel(scale));
     let (aside, below, edge) = (ASIDE * scale, BELOW * scale, EDGE * scale);
-    if route.height() + below > bar {
+    let high = (rows as u32 * route.pixel) as f32;
+    if high + below > bar {
         return route;
     }
     // How much room each span has for what is near it: none beside what
@@ -168,7 +175,7 @@ pub fn route(width: f32, scale: f32, bar: f32, taken: &[(Patch, f32)]) -> Route 
         .map(|span| {
             let covers = route.covers(span);
             let (left, right) = (covers.from.0 - aside, covers.to.0 + aside);
-            let bottom = covers.to.1 + below;
+            let bottom = covers.from.1 + high + below;
             if covers.from.0 < edge || covers.to.0 > width - edge {
                 return 0.0;
             }

@@ -47,6 +47,11 @@
 //! any other, and nothing is let go under it. It asks for nothing while
 //! nothing waits; while something does, for one wake-up, when the pause
 //! is over.
+//!
+//! Another season has a queue of its own (`Queue`), which goes by the same
+//! rules for whoever takes turns in it (`Turn`): those who call at
+//! Valentine's (see `valentine::callers`). No two seasons are on at once,
+//! and so neither are two queues.
 
 use std::time::{Duration, Instant};
 
@@ -66,7 +71,58 @@ pub const WAITS: f64 = 600.0;
 /// taken to be over: time for the frame in which it finds that out.
 const SLACK: f64 = 2.0;
 
-/// What takes turns. In this order where two fell due at the same moment.
+/// What can take turns: one of so many kinds, in an order of their own.
+pub trait Turn: Copy + PartialEq + std::fmt::Debug + 'static {
+    /// All of them, in the order they go in where two fell due at the same
+    /// moment.
+    const EVERY: &'static [Self];
+
+    /// Which of them it is.
+    fn place(self) -> usize;
+    fn called(self) -> &'static str;
+    /// The longest it is on, in seconds: after that it is over for the
+    /// queue whatever it says.
+    fn at_most(self) -> f64;
+    /// Who goes before whom of those that wait: the least first.
+    fn rank(self) -> u8;
+    /// Whether it waits for as long as it takes, and is not dropped.
+    fn patient(self) -> bool;
+}
+
+impl Turn for Act {
+    const EVERY: &'static [Act] = &Act::ALL;
+
+    fn place(self) -> usize {
+        self.index()
+    }
+
+    fn called(self) -> &'static str {
+        self.name()
+    }
+
+    fn at_most(self) -> f64 {
+        self.longest()
+    }
+
+    /// A flight of the sleigh goes first, then the fox, then the snowball,
+    /// then the plow, then the rest.
+    fn rank(self) -> u8 {
+        match self {
+            Act::Sleigh => 0,
+            Act::Fox => 1,
+            Act::Snowball => 2,
+            Act::Plow => 3,
+            _ => 4,
+        }
+    }
+
+    fn patient(self) -> bool {
+        self == Act::Plow
+    }
+}
+
+/// What takes turns in the winter. In this order where two fell due at the
+/// same moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
     Sleigh,
@@ -206,17 +262,30 @@ pub enum Word {
 /// they can set out at all (a bird or the elf, until a frame has looked
 /// the window over for a place); and whether there can be none at all (it
 /// is not the season, the snow is off, the window cannot be seen).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Facts {
-    pub on: [bool; ACTS],
-    pub pending: [bool; ACTS],
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Told<const N: usize> {
+    pub on: [bool; N],
+    pub pending: [bool; N],
     pub grounded: bool,
+}
+
+/// What it tells the winter's.
+pub type Facts = Told<ACTS>;
+
+impl<const N: usize> Default for Told<N> {
+    fn default() -> Self {
+        Self {
+            on: [false; N],
+            pending: [false; N],
+            grounded: false,
+        }
+    }
 }
 
 /// The act that is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct On {
-    act: Act,
+struct On<A> {
+    act: A,
     since: Instant,
     /// Whether it has said it is on since it was let go. One that never
     /// does did not set out (it had no room, or nowhere to land).
@@ -229,32 +298,35 @@ struct On {
 
 /// One that waits, and since when.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Waiting {
-    act: Act,
+struct Waiting<A> {
+    act: A,
     since: Instant,
 }
 
 /// The queue: who is on, until when the pause after the last runs, and
 /// who waits.
-pub struct Turns {
+pub struct Queue<A, const N: usize> {
     seed: u64,
-    on: Option<On>,
+    on: Option<On<A>>,
     rests: Option<Instant>,
-    waiting: Vec<Waiting>,
+    waiting: Vec<Waiting<A>>,
     /// How many pauses there have been: each has its own length.
     pauses: u64,
     /// The acts taken to be over that have said they are on ever since:
     /// they are not taken to have set out again.
-    outstayed: [bool; ACTS],
+    outstayed: [bool; N],
 }
 
-impl Default for Turns {
+/// The winter's queue.
+pub type Turns = Queue<Act, ACTS>;
+
+impl<A: Turn, const N: usize> Default for Queue<A, N> {
     fn default() -> Self {
         Self::new(SEED)
     }
 }
 
-impl Turns {
+impl<A: Turn, const N: usize> Queue<A, N> {
     pub fn new(seed: u64) -> Self {
         Self {
             seed,
@@ -262,7 +334,7 @@ impl Turns {
             rests: None,
             waiting: Vec::new(),
             pauses: 0,
-            outstayed: [false; ACTS],
+            outstayed: [false; N],
         }
     }
 
@@ -283,9 +355,9 @@ impl Turns {
         let Some(on) = self.on else {
             return;
         };
-        let longest = Duration::from_secs_f64(on.act.longest());
+        let longest = Duration::from_secs_f64(on.act.at_most());
         if now.saturating_duration_since(on.since) >= longest {
-            self.outstayed[on.act.index()] = true;
+            self.outstayed[on.act.place()] = true;
             self.over(on.since + longest);
         }
     }
@@ -294,7 +366,7 @@ impl Turns {
     fn expire(&mut self, now: Instant) {
         let waits = Duration::from_secs_f64(WAITS);
         self.waiting.retain(|waiting| {
-            waiting.act == Act::Plow || now.saturating_duration_since(waiting.since) <= waits
+            waiting.act.patient() || now.saturating_duration_since(waiting.since) <= waits
         });
     }
 
@@ -306,27 +378,20 @@ impl Turns {
     /// Who is let go next: a flight of the sleigh, then the fox, then the
     /// snowball, then the plow, then whoever fell due first, and of two
     /// that fell due together the first in the order of `Act::ALL`.
-    fn first(&self) -> Option<Act> {
-        let rank = |waiting: &Waiting| match waiting.act {
-            Act::Sleigh => 0,
-            Act::Fox => 1,
-            Act::Snowball => 2,
-            Act::Plow => 3,
-            _ => 4,
-        };
+    fn first(&self) -> Option<A> {
         self.waiting
             .iter()
             .min_by(|a, b| {
-                rank(a)
-                    .cmp(&rank(b))
+                (a.act.rank())
+                    .cmp(&b.act.rank())
                     .then(a.since.cmp(&b.since))
-                    .then(a.act.index().cmp(&b.act.index()))
+                    .then(a.act.place().cmp(&b.act.place()))
             })
             .map(|waiting| waiting.act)
     }
 
     /// Let the first that waits go, if anything may go now.
-    fn release(&mut self, now: Instant, told: bool) -> Option<Act> {
+    fn release(&mut self, now: Instant, told: bool) -> Option<A> {
         if !self.free(now) {
             return None;
         }
@@ -348,7 +413,7 @@ impl Turns {
     /// it; otherwise it waits (`Wait`), and whoever asked is to ask again
     /// with `word` until it is let go or gone. One of a kind that waits
     /// already goes on waiting as it did: nothing is added for it.
-    pub fn due(&mut self, act: Act, now: Instant) -> Word {
+    pub fn due(&mut self, act: A, now: Instant) -> Word {
         self.outstay(now);
         self.expire(now);
         if !self.waits(act) {
@@ -365,7 +430,7 @@ impl Turns {
 
     /// What there is to say to one that has been told to wait: that it is
     /// let go (once), that it still waits, or that it is gone.
-    pub fn word(&mut self, act: Act) -> Word {
+    pub fn word(&mut self, act: A) -> Word {
         if let Some(on) = &mut self.on
             && on.act == act
             && !on.told
@@ -380,12 +445,12 @@ impl Turns {
     }
 
     /// Whether one of a kind waits.
-    pub fn waits(&self, act: Act) -> bool {
+    pub fn waits(&self, act: A) -> bool {
         self.waiting.iter().any(|waiting| waiting.act == act)
     }
 
     /// One that waited waits no more: there is nothing left for it to do.
-    pub fn forget(&mut self, act: Act) {
+    pub fn forget(&mut self, act: A) {
         self.waiting.retain(|waiting| waiting.act != act);
     }
 
@@ -401,21 +466,21 @@ impl Turns {
     /// `settled` is whether those who take turns have all been looked at
     /// since the last was let go: then one that was not told so had
     /// nothing to set out with.
-    fn heed(&mut self, now: Instant, facts: &Facts, settled: bool) {
+    fn heed(&mut self, now: Instant, facts: &Told<N>, settled: bool) {
         if facts.grounded {
             if self.on.is_some_and(|on| on.begun) {
                 self.over(now);
             }
             self.on = None;
             self.waiting.clear();
-            self.outstayed = [false; ACTS];
+            self.outstayed = [false; N];
             return;
         }
         for (outstayed, on) in self.outstayed.iter_mut().zip(facts.on) {
             *outstayed &= on;
         }
         if let Some(on) = &mut self.on {
-            let index = on.act.index();
+            let index = on.act.place();
             if facts.on[index] {
                 on.begun = true;
             } else if facts.pending[index] && !on.begun {
@@ -429,9 +494,8 @@ impl Turns {
         }
         self.outstay(now);
         if self.on.is_none() {
-            let unasked = Act::ALL
-                .into_iter()
-                .find(|act| facts.on[act.index()] && !self.outstayed[act.index()]);
+            let unasked = (A::EVERY.iter().copied())
+                .find(|act| facts.on[act.place()] && !self.outstayed[act.place()]);
             if let Some(act) = unasked {
                 self.rests = None;
                 self.on = Some(On {
@@ -449,14 +513,14 @@ impl Turns {
     /// Look, before those who take turns are looked at themselves: if
     /// something may be let go now, it is, and learns so when it asks
     /// (`word`), in this same frame.
-    pub fn tend(&mut self, now: Instant, facts: &Facts) {
+    pub fn tend(&mut self, now: Instant, facts: &Told<N>) {
         self.heed(now, facts, false);
         self.release(now, false);
     }
 
     /// Take in what the window says, and let nothing go: for a test's
     /// step, which is no frame.
-    pub fn hear(&mut self, now: Instant, facts: &Facts) {
+    pub fn hear(&mut self, now: Instant, facts: &Told<N>) {
         self.heed(now, facts, false);
     }
 
@@ -466,13 +530,13 @@ impl Turns {
     /// if it may go now, and otherwise one when the pause is over (or, if
     /// the act that is on should never say it has ended, when it has been
     /// on its longest).
-    pub fn settle(&mut self, now: Instant, facts: &Facts) -> Next {
+    pub fn settle(&mut self, now: Instant, facts: &Told<N>) -> Next {
         self.heed(now, facts, true);
         if self.waiting.is_empty() {
             return Next::Nothing;
         }
         match (self.on, self.rests) {
-            (Some(on), _) => Next::At(on.since + Duration::from_secs_f64(on.act.longest())),
+            (Some(on), _) => Next::At(on.since + Duration::from_secs_f64(on.act.at_most())),
             (None, Some(rests)) if rests > now => Next::At(rests),
             _ => Next::Flying,
         }
@@ -499,9 +563,9 @@ impl Turns {
         let on = match self.on {
             Some(on) => format!(
                 "on={} for {:.1}s of {:.0}s at the most{}",
-                on.act.name(),
+                on.act.called(),
                 secs(on.since),
-                on.act.longest(),
+                on.act.at_most(),
                 if on.unasked {
                     " (set out by a step)"
                 } else if !on.begun {
@@ -513,11 +577,11 @@ impl Turns {
             None => "on=nothing".to_owned(),
         };
         let waits = Duration::from_secs_f64(WAITS);
-        let mut waiting: Vec<&Waiting> = self
+        let mut waiting: Vec<&Waiting<A>> = self
             .waiting
             .iter()
             .filter(|waiting| {
-                waiting.act == Act::Plow || now.saturating_duration_since(waiting.since) <= waits
+                waiting.act.patient() || now.saturating_duration_since(waiting.since) <= waits
             })
             .collect();
         waiting.sort_by_key(|waiting| waiting.since);
@@ -526,12 +590,12 @@ impl Turns {
         } else {
             let each: Vec<String> = waiting
                 .iter()
-                .map(|waiting| format!("{} {:.1}s", waiting.act.name(), secs(waiting.since)))
+                .map(|waiting| format!("{} {:.1}s", waiting.act.called(), secs(waiting.since)))
                 .collect();
             format!(
                 "waiting=[{}] next={}",
                 each.join(", "),
-                self.first().map_or("none", Act::name)
+                self.first().map_or("none", A::called)
             )
         };
         let pause = match self.rests {

@@ -73,7 +73,7 @@ impl Workspace {
     /// for the sleigh still has the others.)
     fn turns_grounded(&self) -> Option<santa::Grounded> {
         sleigh_grounded(
-            snow::in_season(),
+            self.in_winter(),
             self.options.config.snow,
             true,
             self.window_visible,

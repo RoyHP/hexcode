@@ -168,7 +168,8 @@ that are working. If nobody touches the app for a few minutes (sooner late
 at night), it naps. It wakes when you come back or click it. Click it and it
 does something: it is pleased, hops, waves or dances; click it many times
 quickly and it gets dizzy. In the months it snows (November to January) it
-wears a red hat, unless the winter theme is off in the settings.
+wears a red hat, unless the winter theme is off in the settings; and from 1 to 15 February it is dressed up for
+Valentine's (see [Valentine's](#valentines)).
 
 Now and then (every one to ten minutes) it says a short line in a
 small bubble above it, in the title bar, where it covers nothing. It walks a few steps now and then. A line stays up for thirty seconds; a click on the
@@ -188,6 +189,46 @@ the same moments, keeps its moods and its place when you switch, and wears
 the red hat in the same months. What it says is its own, though: as a
 German Shepherd it keeps watch over the corner, counts the sessions as its
 flock, thinks about sticks, and now and then just barks.
+
+## Valentine's
+
+From 1 to 15 February, by the Mac's own calendar, the window is dressed up for Valentine's. "Valentine's theme"
+under "Seasons" in the settings (`valentine` in the file, on to begin with) turns all of it on and off; the row is there from
+the first of February on that you have the app, and stays. "Look" (`valentine_look`) is how it is dressed up:
+
+- "paper hearts" (`hearts`): hearts of folded paper on a string along the top, where the winter's lights would hang, a
+  few of them aglow; and a flower box under the session's window that gets a rose a day. The pet has two hearts on springs on its head.
+- "climbing roses" (`roses`): a rose that climbs along the top and down both sides, a piece further each day, with some of its
+  petals along the bottom. The pet wears a crown of roses.
+
+All the roses are open on the 14th, when the pet has wings too, and on the 15th their petals are on the ground. In
+both looks a few petals drift down behind the windows for a minute or so in every five. With another look chosen the
+window behind the settings shows it at once. A look the file names that this version does not know is the paper hearts.
+
+Every five to ten minutes or so somebody calls: Cupid (see below), a pair of lovebirds that land on the edge of a session's window, two hedgehogs hand in hand, a
+pigeon with a letter in its beak, two swans, a heart balloon, or a bee that flies a heart in the air and brings the pet a
+flower. They come one at a time, with half a minute to a minute between them. Nothing of all this is ever over the line you type at, over a question Claude is
+asking or over anything there is to click or read there and then: whoever passes there passes behind it, and what stands or hangs is where nothing else is. Nobody
+sets out while you type, or while Claude asks something; the last who would have comes after, if that is not too long. The lovebirds fly off when the pointer comes near.
+
+Cupid flies across the window every half an hour to an hour. Two times in five he is your own pet, in a wig and wings: its place is empty
+while it flies, and it is back after with a word about it. (With the pet put away it never is.) On about every second flight he lets
+something go, a letter on his arrow or a heart-shaped box; click him and he lets it go there and then, once a flight. The
+pigeon puts its letter down on every second visit. Click the balloon and it bursts, and the bag on its string comes down.
+
+What is let go does as one of the winter's presents does (see [Configuration](#configuration)): it floats or lands, keeps off the same things and off the flower box, and is
+gone after twenty minutes if nobody opens it. Click it and out comes what is in it, with its name: one of ten candy
+hearts in a letter, one of eight chocolates in a box, one of ten things from the baker's in the bag. One you have not had yet
+is more likely than one you have, and two of each kind are seldom seen. All you have had is kept
+under "Achievements" in the settings, thirty in all: most of it can be had in one season, all of it only with luck.
+
+On the 14th Cupid comes every ten minutes, always with something, and mostly on a cloud drawn by two doves. And your pet has made you a
+valentine ("Pixel's valentine", or "Cosmo's"): it is given once a year, some seconds after you first look at the window from the 14th on. Left unopened it is offered again the next day, until the
+21st, though all the rest is over with the 15th. On the 15th everything is at half price: there are two things in whatever you open,
+the first time with the half-price cookie, and the first parcel of that day is there within ten minutes of your looking.
+
+While the app runs in those days its icon in the Dock has Cupid's arrow through it: "Dock arrow" (`dock_arrow`, on to
+begin with) takes it out. The pet has more to say then, about a line in five.
 
 ## Labels
 
@@ -1887,6 +1928,9 @@ the installed app has open; its window is titled "HexCode (dev)".
   "snow": true,
   "lights": true,
   "dock_hat": true,
+  "valentine": true,
+  "valentine_look": "hearts",
+  "dock_arrow": true,
   "pet": true,
   "shepherd": false,
   "font": "MesloLGS NF",
@@ -1989,7 +2033,7 @@ listens for, its key, and whether paths and names are written as they are
 typed (`dictation`, `dictation_language`, `dictation_key` and
 `dictation_tidy` in the file; see [Dictation](#dictation)). The words it
 is to know are a list of their own (`dictation_words`), each the word
-alone or with how it is `said`. The settings have a part for the winter, with three switches. "Winter theme" (`snow` in the file) turns on and off all of
+alone or with how it is `said`. Each season has a row in the settings, under "Seasons": its name, and whether it is on. While it is that season, or the focus is on its row, the row also has the switches of its own (go along it with the right arrow, or Tab). For the winter there are three. "Winter theme" (`snow` in the file) turns on and off all of
 it: first of all the few pixel flakes that fall behind the
 windows in November, December and January. How heavily it snows changes as it goes, lighter for some minutes and
 heavier for others, and every 30 to 55 minutes a storm blows up for four to six: several times as many flakes, falling
@@ -2087,7 +2131,8 @@ something behind each time; on any other day it does about one time in two, unle
 and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other
 two switches are each for one thing, while the rest stays: "Lights" (`lights` in the file, on to begin with) is the
-strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. "Pet" turns the small pixel creature above the stack on and off, and
+strand along the top, and "Dock hat" (`dock_hat`, on to begin with) is the icon's hat. Either can be set while the theme is off, for when it is back on. From 1 to 15 February there is a theme for
+Valentine's, with a row of its own (see [Valentine's](#valentines)). "Pet" turns the small pixel creature above the stack on and off, and
 under it are its two looks to choose from, Pixel and Cosmo the German Shepherd (see
 [The pet](#the-pet)). Beside each machine is whose Claude plan it is on, its own
 or this Mac's (see [Plan usage](#plan-usage)). If the file cannot be saved, the form stays open with what you
@@ -2096,12 +2141,12 @@ down it. "Edit the file itself" opens it in your editor instead.
 
 Beside "Settings" at the top of the panel is "Achievements", a page of its own (click it, or press Enter on it):
 the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"), and under them the
-Christmas cookies you have eaten, with theirs. Each
+Christmas cookies you have eaten and the sweets you have had at Valentine's, with theirs. Each
 has a place there, in an order that never changes. One not opened or eaten yet is a question mark, which gives
-nothing away; one that was shows its picture. Point at one, or move to it with the arrow keys (they go from the one
-group into the other), to see it larger
-with its name, the day it was first opened or eaten and how many times it has been. The page is there all year, though both
-only come in the snowy months. It is kept in the settings file as one string (`achievements`): the gifts opened and the cookies eaten,
+nothing away; one that was shows its picture. Point at one, or move to it with the arrow keys (they go from one
+group into the next), to see it larger
+with its name, the day it was first opened or eaten and how many times it has been. The page is there all year, though the first two
+only come in the snowy months and the third in February (it is not there before the first February you have the app). It is kept in the settings file as one string (`achievements`): the gifts opened, the cookies eaten and the sweets had,
 each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts from
 the click that opens its present, and a cookie from the click that eats it, and is written there and then, so none is lost if you turn to something else before
 it is out of its box; two copies of the app open at once each add to what the

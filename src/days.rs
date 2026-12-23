@@ -77,7 +77,7 @@ impl Day {
 }
 
 /// The month and the day of a date written as `MM-DD`, if it is one.
-fn date(text: &str) -> Option<(u32, u32)> {
+pub fn date(text: &str) -> Option<(u32, u32)> {
     let (month, day) = text.trim().split_once('-')?;
     let (month, day): (u32, u32) = (month.parse().ok()?, day.parse().ok()?);
     ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some((month, day))

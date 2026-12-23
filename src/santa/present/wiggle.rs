@@ -40,7 +40,10 @@
 use std::time::{Duration, Instant};
 
 use super::super::chance;
-use super::{HEIGHT, Present, Stage, WIDTH, art, colour, colour_at, key_at, ribbon};
+use super::{
+    HEIGHT, Kind, Present, Stage, WIDTH, art, colour, colour_at, height, inset, key_at, ribbon,
+    room_of,
+};
 
 /// How long from one move's start to the next's, in seconds: somewhere
 /// between these, by chance.
@@ -528,7 +531,12 @@ impl super::Look {
 /// How far a row of a present (of its room's, from the top) is moved over
 /// as it leans: the more the higher it is, and its foot not at all.
 fn leaning(lean: i8, row: usize) -> isize {
-    let from_foot = (art::BOX_HEIGHT - 1 - row) as isize;
+    leaning_at(lean, art::BOX_HEIGHT - 1 - row)
+}
+
+/// The same of a row so far above the foot.
+fn leaning_at(lean: i8, from_foot: usize) -> isize {
+    let from_foot = from_foot as isize;
     let foot = art::BOX_HEIGHT as isize - 1;
     let twice = 2 * isize::from(lean) * from_foot;
     (twice + foot * twice.signum()) / (2 * foot)
@@ -538,6 +546,8 @@ fn leaning(lean: i8, row: usize) -> isize {
 struct Paper {
     pixels: Vec<Option<[u8; 3]>>,
     high: usize,
+    /// Where the room begins that it is drawn in.
+    inset: (usize, usize),
 }
 
 impl Paper {
@@ -545,8 +555,8 @@ impl Paper {
     /// picture, to either side of it and above).
     fn put(&mut self, x: isize, y: isize, rgb: [u8; 3]) {
         let at = (
-            usize::try_from(x + art::INSET.0 as isize),
-            usize::try_from(y + art::INSET.1 as isize),
+            usize::try_from(x + self.inset.0 as isize),
+            usize::try_from(y + self.inset.1 as isize),
         );
         if let (Ok(x), Ok(y)) = at
             && x < WIDTH
@@ -558,17 +568,20 @@ impl Paper {
 
     /// The present itself in a pose, without its glow and its sparkles.
     fn of(design: usize, pose: Pose) -> Paper {
-        let high = rows(pose);
+        let high = rows_of(design, pose);
+        let (box_wide, box_high) = room_of(design);
         let mut paper = Paper {
             pixels: vec![None; WIDTH * high],
             high,
+            inset: inset(design),
         };
-        // (A cookie has no lid and no bow, only what is under them: of the
-        // moves those make it has the glow and the sparkles.)
-        let cookie = super::Kind::of(design) == super::Kind::Cookie;
-        let (lid, under) = if cookie { (0, 0) } else { art::LIDS[design] };
+        // (A cookie has no lid and no bow, nor has a parcel, only what is
+        // under them: of the moves those make it has the glow and the
+        // sparkles.)
+        let plain = Kind::of(design) != Kind::Present;
+        let (lid, under) = if plain { (0, 0) } else { art::LIDS[design] };
         let up = isize::from(pose.hop);
-        let (over, lifted) = if cookie {
+        let (over, lifted) = if plain {
             (0, 0)
         } else {
             (isize::from(pose.lid.0), isize::from(pose.lid.1))
@@ -586,15 +599,15 @@ impl Paper {
             }
         };
         let mut row = |y: usize, over: isize, up: isize| {
-            for x in 0..art::BOX_WIDTH {
+            for x in 0..box_wide {
                 if let Some(rgb) = colour_at(design, x, y) {
-                    let x_to = x as isize + leaning(pose.lean, y) + over;
+                    let x_to = x as isize + leaning_at(pose.lean, box_high - 1 - y) + over;
                     paper.put(x_to, y as isize - up, lit(x, y, rgb));
                 }
             }
         };
         // The box first, then the lid over it, and the bow over that.
-        for y in under..art::BOX_HEIGHT {
+        for y in under..box_high {
             row(y, 0, up);
         }
         for y in lid..under {
@@ -613,7 +626,7 @@ impl Paper {
         }
         // Light out of the gap under a lid that is up.
         let solid = |x: &usize| key_at(design, *x, under) != '.';
-        let across: Vec<usize> = (0..art::BOX_WIDTH).filter(solid).collect();
+        let across: Vec<usize> = (0..box_wide).filter(solid).collect();
         for gap in 0..lifted {
             let y = under as isize - 1 - gap - up;
             for (nth, x) in across.iter().enumerate() {
@@ -629,7 +642,7 @@ impl Paper {
 
 /// The first column of its room a present is drawn in.
 fn drawn_from(design: usize) -> usize {
-    super::drawn_in(design).0 - art::INSET.0
+    super::drawn_in(design).0 - inset(design).0
 }
 
 /// How many rows the picture of one that floats has under its foot, for its
@@ -642,6 +655,11 @@ pub fn rows(pose: Pose) -> usize {
     } else {
         HEIGHT
     }
+}
+
+/// The same of any design.
+pub fn rows_of(design: usize, pose: Pose) -> usize {
+    rows(pose) + height(design) - HEIGHT
 }
 
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels (premultiplied,
@@ -657,7 +675,7 @@ pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
         }
     }
     let mut strength = GLOWS[usize::from(pose.glow).min(GLOWS.len() - 1)];
-    if super::Kind::of(design) == super::Kind::Cookie {
+    if Kind::of(design) == Kind::Cookie {
         strength *= FAINTER;
     }
     if strength > 0.0 {
@@ -733,20 +751,24 @@ fn put(rgba: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3], alpha: f32) {
 /// the right (the first, and the larger) a little higher. A cookie's are
 /// either side of its upper part.
 pub fn sparkles_at(design: usize) -> [(usize, usize); 2] {
-    let rows = match super::Kind::of(design) {
-        super::Kind::Present => 0..art::LIDS[design].0,
-        super::Kind::Cookie => 0..art::BOX_HEIGHT / 2,
-    };
+    let (rows, (wide, _), inset) = (
+        match Kind::of(design) {
+            Kind::Present => 0..art::LIDS[design].0,
+            Kind::Cookie | Kind::Parcel => 0..room_of(design).1 / 2,
+        },
+        room_of(design),
+        inset(design),
+    );
     let solid = |x: &usize, y: usize| key_at(design, *x, y) != '.';
-    let across = 0..art::BOX_WIDTH;
+    let across = 0..wide;
     let first = (rows.clone()).filter_map(|y| across.clone().find(|x| solid(x, y)));
     let last = (rows.clone()).filter_map(|y| across.clone().rfind(|x| solid(x, y)));
     let top = (rows.clone()).find(|y| across.clone().any(|x| solid(&x, *y)));
     let (left, right) = (first.min().unwrap_or(0), last.max().unwrap_or(0));
-    let y = art::INSET.1 + top.unwrap_or(0);
+    let y = inset.1 + top.unwrap_or(0);
     [
-        ((art::INSET.0 + right + 6).min(WIDTH - 4), y - 2),
-        ((art::INSET.0 + left).saturating_sub(6).max(3), y - 1),
+        ((inset.0 + right + 6).min(WIDTH - 4), y - 2),
+        ((inset.0 + left).saturating_sub(6).max(3), y - 1),
     ]
 }
 

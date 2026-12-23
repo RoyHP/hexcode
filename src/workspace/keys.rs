@@ -43,6 +43,8 @@ impl Workspace {
         if !visible {
             // Unseen, no frame comes to send them off: they go now.
             self.perch_unseen();
+            self.callers_unseen();
+            self.card_unseen();
             self.dictation_unseen();
         }
     }

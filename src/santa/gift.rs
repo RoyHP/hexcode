@@ -155,6 +155,7 @@ impl Gift {
     }
 
     /// How large its picture is, in its pixels.
+    #[cfg(test)]
     pub fn size(&self) -> (usize, usize) {
         (
             self.rows.first().map_or(0, |row| row.len()),
@@ -214,7 +215,7 @@ pub fn pick(seed: u64, lately: &[usize], dog: bool, had: impl Fn(usize) -> bool)
 
 /// Which of so many things a number from 0 to 1 falls on, each as likely as
 /// its weight has it.
-pub(super) fn weighed(count: usize, drawn: f64, weight: impl Fn(usize) -> f64) -> usize {
+pub(crate) fn weighed(count: usize, drawn: f64, weight: impl Fn(usize) -> f64) -> usize {
     let total: f64 = (0..count).map(&weight).sum();
     let mut left = drawn * total;
     for index in 0..count {

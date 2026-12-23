@@ -505,7 +505,7 @@ impl Workspace {
     /// How large each of a present's pixels is, and none where the sleigh
     /// cannot fly.
     pub(super) fn present_pixel(&self) -> Option<u32> {
-        self.santa_grounded()
+        self.presents_grounded()
             .is_none()
             .then(|| santa::present::pixel(self.scale))
     }
@@ -514,10 +514,11 @@ impl Workspace {
     /// in it.
     fn present_survey(&self, tiles: &[(&TileGpu, TileParams)]) -> santa::present::Ground {
         self.gift.surveys.set(self.gift.surveys.get() + 1);
-        // (And the snowman's corner, which one comes down clear of.)
+        // (And the snowman's corner, or the flower box, which one comes down
+        // clear of.)
         self.found(tiles)
             .for_presents(self.layout.grid.pad as f32 + SPARE * self.scale)
-            .clear_of(self.snowman_block())
+            .clear_of(self.snowman_block().into_iter().chain(self.planter_block()))
     }
 
     /// The window as a visitor finds it (see `visits`).
@@ -561,7 +562,7 @@ impl Workspace {
     /// another cookie, and not of a present.)
     pub(super) fn about_to_land(&self, kind: Kind, now: Instant) -> santa::present::Ground {
         let eaten = match kind {
-            Kind::Present => Vec::new(),
+            Kind::Present | Kind::Parcel => Vec::new(),
             Kind::Cookie => self.cookies_eaten(),
         };
         let cards = self.gift.unwrapping.cards.iter().map(|card| card.stretch());
@@ -573,6 +574,7 @@ impl Workspace {
         });
         let sits = self.perches.sits(now, self.scale);
         let mut ground = (self.gift.ground).clear_of(sits.into_iter().chain(gifts));
+        ground.passing.extend(self.callers_sit());
         let up = [self.active, self.second.filter(|_| self.split)];
         for slot in up.into_iter().flatten().filter_map(|id| self.slot(id)) {
             let Some(pose) = self.shown_pose(slot) else {
@@ -740,7 +742,7 @@ impl Workspace {
     /// and one when the next is due (see `santa::present::wiggle`), and
     /// otherwise nothing.
     pub(super) fn tend_present(&mut self, now: Instant) -> santa::Next {
-        let grounded = self.santa_grounded();
+        let grounded = self.presents_grounded();
         let pixel = self.present_pixel();
         let wall = santa::present::wall();
         self.follow_lines(now);
@@ -766,6 +768,7 @@ impl Workspace {
             gift.gave = Some((now, None));
         }
         self.let_a_cookie_go(now);
+        let card = self.let_parcels_go(now);
         let gift = &mut self.gift;
         let next = gift
             .present
@@ -787,7 +790,8 @@ impl Workspace {
             } else {
                 0
             };
-            let (width, height) = (santa::present::WIDTH, santa::present::HEIGHT + under);
+            let height = self.gift.present.height_of(of) + under;
+            let width = santa::present::WIDTH;
             let (sprite, pixels) = self
                 .scene
                 .create_pixels(&self.gpu, width as u32, height as u32);
@@ -797,7 +801,11 @@ impl Workspace {
                 (self.gift.shadows).push((of, tile, pixels, std::cell::Cell::new(None)));
             }
         }
-        next
+        match (next, card) {
+            (santa::Next::Nothing, Some(at)) => santa::Next::At(at),
+            (santa::Next::At(next), Some(at)) => santa::Next::At(next.min(at)),
+            (next, _) => next,
+        }
     }
 
     /// Let go the cookie the flight has, if it is time for that: which it is, is
@@ -842,7 +850,7 @@ impl Workspace {
         let wanted = present_surveyed(
             // (Or a card is there, or is to come.)
             self.gift.present.lies() || self.filling_in(),
-            self.santa.gives() || self.santa.carries_cookie(),
+            self.santa.gives() || self.santa.carries_cookie() || self.parcel_carried(),
             self.gift.survey,
         );
         let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
@@ -983,7 +991,7 @@ impl Workspace {
     /// Whether the pointer is on a present at rest, to be shown as a
     /// pointing hand: it can be clicked.
     pub fn over_present(&self) -> bool {
-        self.over_what_lies() || self.over_santa()
+        self.over_what_lies() || self.over_santa() || self.over_a_caller()
     }
 
     /// The same of a present at rest or a gift that is out alone: what is
@@ -1023,12 +1031,22 @@ impl Workspace {
             return false;
         }
         let on = self.on_santa(now);
-        let kept = self.gift.gave.is_some_and(|(at, clicked)| {
+        self.press_kept(on, now) || on && self.catch_santa(now)
+    }
+
+    /// Whether a press where the pointer is was meant for whoever has just let
+    /// something go, `on` being whether it is on them.
+    pub(super) fn press_kept(&self, on: bool, now: Instant) -> bool {
+        self.gift.gave.is_some_and(|(at, clicked)| {
             let since = now.saturating_duration_since(at);
             let again = |spot: Vec2| spot.distance(self.mouse) <= SAME_SPOT * self.scale;
             on && since < JUST_GAVE || since < links::DOUBLE_CLICK && clicked.is_some_and(again)
-        });
-        kept || on && self.catch_santa(now)
+        })
+    }
+
+    /// Something has been let go, by a click or by itself.
+    pub(super) fn has_given(&mut self, clicked: bool, now: Instant) {
+        self.gift.gave = Some((now, clicked.then_some(self.mouse)));
     }
 
     /// Have the sleigh let its present go now. Returns false if it has none
@@ -1098,6 +1116,7 @@ impl Workspace {
         match look.kind() {
             Kind::Present => self.unwrap_present(&look, held),
             Kind::Cookie => self.eat_cookie(&look, held),
+            Kind::Parcel => self.unwrap_parcel(&look, held),
         }
         true
     }
@@ -1108,7 +1127,7 @@ impl Workspace {
         self.gift.present.describe(
             kind,
             (Instant::now(), santa::present::wall()),
-            self.santa_grounded(),
+            self.presents_grounded(),
             &self.gift.ground,
             self.present_pixel(),
             self.scale,
@@ -1157,11 +1176,16 @@ impl Workspace {
     /// is given), but for `eat`, which is what `open` is to a present; there is
     /// no `gift` and no `send`. Each kind's steps leave the other where it is.
     pub fn present_command(&mut self, kind: Kind, command: &str) -> Result<()> {
-        use santa::present::{Aim, DESIGNS, Drop, Home, Leaving, of_cookie};
+        use crate::valentine::{parcels::Parcel, sweets};
+        use santa::present::{Aim, DESIGNS, Drop, Home, Leaving, of_cookie, of_parcel};
         let usage = || match kind {
             Kind::Cookie => anyhow::anyhow!(
                 "cookie:fly[:SEED[:COOKIE[:ALONG[:floats|lands]]]]|fall:FRACTION[:SEED[:COOKIE[:ALONG[:floats|lands]]]]|rest[:ID|bottom|air:X,Y|at:X,Y[:COOKIE]]|add[:ID|bottom|air:X,Y|at:X,Y[:COOKIE]]|eat[:MS]|age:SECONDS|wiggle[:rock|lid|bounce|glint[:FRACTION]]|off: COOKIE is 1 to {} or a name such as gingerbread-man",
                 cookie::COOKIES.len()
+            ),
+            Kind::Parcel => anyhow::anyhow!(
+                "parcel:rest[:ID|bottom|air:X,Y|at:X,Y[:PARCEL]]|add[:ID|bottom|air:X,Y|at:X,Y[:PARCEL]]|open[:MS]|sweet:SWEET|send|card|age:SECONDS|wiggle[:rock|lid|bounce|glint[:FRACTION]]|off: PARCEL is arrow, letter, box, bag or card, SWEET 1 to {} or a name such as jam-tart (caller:cupid, caller:pigeon and caller:balloon bring them)",
+                sweets::SWEETS.len()
             ),
             Kind::Present => anyhow::anyhow!(
                 "present:fly[:SEED[:DESIGN[:ALONG[:floats|lands]]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG[:floats|lands]]]]|rest[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]|add[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|wiggle[:rock|lid|bounce|glint[:FRACTION]]|off"
@@ -1172,6 +1196,10 @@ impl Workspace {
             if kind == Kind::Cookie {
                 let cookie = given.map(|text| cookie::named(text).ok_or_else(usage));
                 return Ok(cookie.transpose()?.map(of_cookie));
+            }
+            if kind == Kind::Parcel {
+                let parcel = given.map(|text| Parcel::named(text).ok_or_else(usage));
+                return Ok(parcel.transpose()?.map(of_parcel));
             }
             let Some(number) = given.map(str::parse::<usize>).transpose()? else {
                 return Ok(None);
@@ -1203,6 +1231,19 @@ impl Workspace {
                 }
                 return Ok(());
             }
+            "sweet" if kind == Kind::Parcel => {
+                let sweet = parts.next().and_then(sweets::named);
+                self.next_sweet(sweet.ok_or_else(usage)?);
+                return Ok(());
+            }
+            // (Offered again, as at another sight of the window.)
+            "card" if kind == Kind::Parcel => {
+                self.offer_card();
+                return Ok(());
+            }
+            "send" if kind == Kind::Parcel => {
+                return self.unwrapping_command(verb, &[]);
+            }
             "gift" | "send" if kind == Kind::Present => {
                 let rest: Vec<&str> = parts.collect();
                 return self.unwrapping_command(verb, &rest);
@@ -1221,13 +1262,14 @@ impl Workspace {
                 }
                 return Ok(());
             }
+            "fly" | "fall" if kind == Kind::Parcel => return Err(usage()),
             "fly" | "fall" | "rest" | "add" => {}
             _ => return Err(usage()),
         }
         let Some(pixel) = self.present_pixel() else {
             anyhow::bail!(
                 "{name}:{command}: there can be no {name}: {}",
-                self.santa_grounded()
+                self.presents_grounded()
                     .map_or("the window is too small", santa::Grounded::why)
             );
         };
@@ -1254,6 +1296,7 @@ impl Workspace {
             let design = design(parts.next())?.unwrap_or(match kind {
                 Kind::Present => 0,
                 Kind::Cookie => of_cookie(0),
+                Kind::Parcel => of_parcel(Parcel::Arrow),
             });
             let home = match floats_at {
                 Some(at) => {
@@ -1299,7 +1342,7 @@ impl Workspace {
         }
         let given = design(parts.next())?;
         let design = match kind {
-            Kind::Present => given.unwrap_or(drop.design),
+            Kind::Present | Kind::Parcel => given.unwrap_or(drop.design),
             Kind::Cookie => {
                 self.next_cookie(given.and_then(santa::present::cookie_of));
                 of_cookie(self.choose_cookie(baked.seed))

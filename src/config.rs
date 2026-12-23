@@ -7,6 +7,8 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
+use crate::valentine::Look;
+
 use crate::{
     dirs::{display_path, expand_path},
     remote::Machine,
@@ -344,6 +346,12 @@ pub enum Change {
     Lights(bool),
     /// Whether the Dock icon wears its hat while it snows.
     DockHat(bool),
+    /// Whether the window is dressed up for Valentine's.
+    Valentine(bool),
+    /// How it is.
+    ValentineLook(Look),
+    /// Whether Cupid's arrow is through the Dock icon then.
+    DockArrow(bool),
     /// Whether the pet lives above the stack.
     Pet(bool),
     /// Whether the pet is a small German Shepherd.
@@ -379,6 +387,12 @@ pub enum Change {
         group: achievements::Group,
         number: u64,
         at: u64,
+    },
+    /// The same of the pet's own valentine, from that pet.
+    Given {
+        number: u64,
+        at: u64,
+        shepherd: bool,
     },
     /// The terminals' colours: a theme, by its name.
     Theme(String),
@@ -453,6 +467,21 @@ pub struct Config {
     /// Whether the Dock icon wears a hat while it snows (`"dock_hat":
     /// false` takes it off).
     pub dock_hat: bool,
+    /// Whether the window is dressed up for Valentine's, from the first of
+    /// February to the fifteenth (`"valentine": false`, or the switch in the
+    /// settings, puts all of it away). A file that says nothing of it has it,
+    /// as with the lights.
+    pub valentine: bool,
+    /// How it is dressed up then: `"valentine_look": "hearts"` or `"roses"`.
+    /// One this version does not know, or none, is the hearts; what the
+    /// file says is left there until another is chosen.
+    pub valentine_look: Look,
+    /// Whether the file says anything of Valentine's settings: then it is no
+    /// news there (see `Settings::reveal`). Never written.
+    pub valentine_in_file: bool,
+    /// Whether Cupid's arrow is through the Dock icon then
+    /// (`"dock_arrow": false` takes it out).
+    pub dock_arrow: bool,
     /// Whether the small pixel pet lives above the stack.
     pub pet: bool,
     /// Whether it is a small German Shepherd rather than itself.
@@ -591,6 +620,10 @@ impl Default for Config {
             snow: true,
             lights: true,
             dock_hat: true,
+            valentine: true,
+            valentine_look: Look::default(),
+            valentine_in_file: false,
+            dock_arrow: true,
             pet: true,
             shepherd: false,
             notify: true,
@@ -614,6 +647,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether the file has something of Valentine's: a setting, or something
+    /// had.
+    pub fn knows_of_valentines(&self) -> bool {
+        let had = self.achievements.records(achievements::Group::Valentines);
+        self.valentine_in_file || !had.is_empty()
+    }
+
     pub fn from_json(value: &Value) -> Self {
         let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
         let list = |key: &str| {
@@ -674,6 +714,22 @@ impl Config {
                 .get("dock_hat")
                 .and_then(Value::as_bool)
                 .unwrap_or(defaults.dock_hat),
+            valentine: value
+                .get("valentine")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.valentine),
+            valentine_in_file: ["valentine", "valentine_look", "dock_arrow"]
+                .iter()
+                .any(|key| value.get(key).is_some()),
+            valentine_look: value
+                .get("valentine_look")
+                .and_then(Value::as_str)
+                .and_then(Look::named)
+                .unwrap_or(defaults.valentine_look),
+            dock_arrow: value
+                .get("dock_arrow")
+                .and_then(Value::as_bool)
+                .unwrap_or(defaults.dock_arrow),
             pet: value
                 .get("pet")
                 .and_then(Value::as_bool)
@@ -857,6 +913,18 @@ impl Config {
             Change::Snow(on) => self.snow = *on,
             Change::Lights(on) => self.lights = *on,
             Change::DockHat(on) => self.dock_hat = *on,
+            Change::Valentine(on) => {
+                self.valentine = *on;
+                self.valentine_in_file = true;
+            }
+            Change::ValentineLook(look) => {
+                self.valentine_look = *look;
+                self.valentine_in_file = true;
+            }
+            Change::DockArrow(on) => {
+                self.dock_arrow = *on;
+                self.valentine_in_file = true;
+            }
             Change::Pet(on) => self.pet = *on,
             Change::Shepherd(on) => self.shepherd = *on,
             Change::Notify(on) => self.notify = *on,
@@ -880,6 +948,13 @@ impl Config {
             }
             Change::Opened { group, number, at } => {
                 self.achievements.had(*group, *number, *at);
+            }
+            Change::Given {
+                number,
+                at,
+                shepherd,
+            } => {
+                self.achievements.given(*number, *at, *shepherd);
             }
             Change::Theme(name) => self.theme = Some(name.clone()),
             Change::SaveTheme { was, theme } => {
@@ -999,6 +1074,18 @@ impl Config {
                 document["dock_hat"] = json!(on);
                 Ok(())
             }),
+            Change::Valentine(on) => edit_document(path, |document, _| {
+                document["valentine"] = json!(on);
+                Ok(())
+            }),
+            Change::ValentineLook(look) => edit_document(path, |document, _| {
+                document["valentine_look"] = json!(look.key());
+                Ok(())
+            }),
+            Change::DockArrow(on) => edit_document(path, |document, _| {
+                document["dock_arrow"] = json!(on);
+                Ok(())
+            }),
             Change::Pet(on) => edit_document(path, |document, _| {
                 document["pet"] = json!(on);
                 Ok(())
@@ -1068,6 +1155,13 @@ impl Config {
             }),
             Change::Opened { group, number, at } => edit_document(path, |document, _| {
                 achievements::write(document, *group, *number, *at)
+            }),
+            Change::Given {
+                number,
+                at,
+                shepherd,
+            } => edit_document(path, |document, _| {
+                achievements::write_given(document, *number, *at, *shepherd)
             }),
             Change::Theme(name) => edit_document(path, |document, _| {
                 document["theme"] = json!(name);
@@ -1759,6 +1853,13 @@ mod tests {
             Change::Snow(false),
             Change::Lights(false),
             Change::DockHat(false),
+            Change::Valentine(false),
+            Change::Valentine(true),
+            Change::Valentine(false),
+            Change::ValentineLook(Look::Roses),
+            Change::ValentineLook(Look::Hearts),
+            Change::ValentineLook(Look::Roses),
+            Change::DockArrow(false),
             Change::Pet(false),
             Change::Plan {
                 machine: "den".into(),
@@ -2120,6 +2221,74 @@ mod tests {
             Config::save(&path, &Change::Snow(false)).unwrap();
             assert_eq!(Config::load(&path).0.lights, on);
         }
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn valentines_is_on_unless_put_away_and_its_switch_is_its_own() {
+        assert!(Config::default().valentine);
+        for (file, on) in [
+            (json!({}), true),
+            (json!({ "valentine": true }), true),
+            (json!({ "valentine": false }), false),
+            // What is no answer is none, and the winter's says nothing of it.
+            (json!({ "valentine": "no" }), true),
+            (json!({ "snow": false }), true),
+        ] {
+            assert_eq!(Config::from_json(&file).valentine, on, "{file}");
+        }
+        // Not written until it is switched; then kept, whatever else is
+        // saved after, and the winter's switch left as it was.
+        let path = scratch("valentine");
+        let _ = fs::remove_file(&path);
+        Config::ensure_exists(&path).unwrap();
+        let read = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+        let snow = read().get("snow").cloned();
+        Config::save(&path, &Change::Pet(false)).unwrap();
+        assert!(read().get("valentine").is_none(), "{}", read());
+        for on in [false, true] {
+            Config::save(&path, &Change::Valentine(on)).unwrap();
+            assert_eq!(read().get("snow").cloned(), snow);
+            Config::save(&path, &Change::Pet(true)).unwrap();
+            assert_eq!(read()["valentine"], on);
+            let config = Config::load(&path).0;
+            assert_eq!((config.valentine, config.snow), (on, true));
+        }
+        Config::save(&path, &Change::Snow(false)).unwrap();
+        assert!(Config::load(&path).0.valentine);
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_look_of_valentines_it_does_not_know_is_the_hearts_and_stays_in_the_file() {
+        let look = |file: Value| Config::from_json(&file).valentine_look;
+        assert_eq!(look(json!({})), Look::Hearts);
+        assert_eq!(look(json!({ "valentine_look": "roses" })), Look::Roses);
+        assert_eq!(look(json!({ "valentine_look": "hearts" })), Look::Hearts);
+        for odd in [json!("lace"), json!("Roses"), json!(2), json!(null)] {
+            assert_eq!(look(json!({ "valentine_look": odd })), Look::Hearts);
+        }
+        let path = scratch("valentine-look");
+        fs::write(&path, r#"{"valentine_look":"lace","sidebar":"left"}"#).unwrap();
+        let read = || -> Value { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+        // Whatever else is changed, it is as it was; one chosen takes its
+        // place, and only that changes.
+        for change in [
+            Change::Valentine(false),
+            Change::DockArrow(false),
+            Change::Pet(false),
+        ] {
+            Config::save(&path, &change).unwrap();
+            assert_eq!(read()["valentine_look"], "lace");
+        }
+        for look in [Look::Roses, Look::Hearts] {
+            Config::save(&path, &Change::ValentineLook(look)).unwrap();
+            assert_eq!(Config::load(&path).0.valentine_look, look);
+            assert_eq!(read()["valentine_look"], look.key());
+        }
+        assert_eq!(read()["sidebar"], "left");
+        assert_eq!(read()["dock_arrow"], false);
+        assert!(!Config::load(&path).0.dock_arrow && Config::default().dock_arrow);
         fs::remove_file(&path).unwrap();
     }
 

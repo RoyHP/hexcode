@@ -838,7 +838,10 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // twenty, fifteen and ten minutes.
             // day:clock:MM-DD:HH:MM:SS has it go by a clock that says that
             // now and goes on from there, as the app goes by its own (the
-            // sleigh too, with santa:clock).
+            // sleigh too, with santa:clock). Any of them but ordinary says
+            // the date for Valentine's too (day:02-14, or day:clock:
+            // 02-15:23:59:55 to see it end), which it can only be where
+            // it is not the winter: give a test HEXCODE_MONTH=2.
             "day" => workspace.day_command(arg)?,
             // present:fly sets the sleigh out with a present to let go on
             // its way, and present:fall:FRACTION keeps one that much of
@@ -883,6 +886,19 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
                 workspace.survey_for_present();
                 run_for(&mut workspace, &mut windows, Duration::ZERO)?;
                 workspace.present_command(crate::santa::present::Kind::Cookie, arg)?;
+            }
+            // The same of what is let go at Valentine's: parcel:rest, parcel:add,
+            // parcel:age:SECONDS, parcel:wiggle, parcel:send and parcel:off as
+            // they are for a present, a parcel being told by its name (arrow,
+            // letter, box, bag or card); parcel:open[:MS] opens the first,
+            // parcel:sweet:SWEET has that in the next one opened (1 to 30, or a
+            // name such as jam-tart), and parcel:card has the pet offer its
+            // valentine again. caller:cupid, caller:pigeon and caller:balloon
+            // with caller:burst are how they come by themselves.
+            "parcel" => {
+                workspace.survey_for_present();
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                workspace.present_command(crate::santa::present::Kind::Parcel, arg)?;
             }
             // drift:after:SECONDS puts the snow where the next storm ended
             // that long ago: what the storm left lying, then (ten seconds
@@ -951,6 +967,26 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // lights:flicker[:N] has a bulb of the last frame's strand
             // flicker now (the Nth from the left, from 0; the middle one).
             "lights" => workspace.lights_command(arg)?,
+            // valentine:seen:SECONDS puts the clock of what the window is
+            // dressed up with at Valentine's there (petals come in spells
+            // by it, the first after six seconds), and valentine:aglow:N,N
+            // has those of its paper hearts be aglow (auto: as its clock has
+            // it). Errors out of the season (give a test HEXCODE_MONTH=2).
+            "valentine" => workspace.valentine_command(arg)?,
+            // caller:cupid, caller:balloon, caller:pigeon, caller:lovebirds,
+            // caller:hedgehogs, caller:swans and caller:bee (each [:SEED])
+            // send one of those who call at Valentine's out now;
+            // caller:at:FRACTION keeps it that far through its visit, for a
+            // picture; caller:burst bursts the balloon; caller:off sends
+            // whoever is there away. caller:due:KIND[:SEED] has one fall due,
+            // to come when it is its turn, caller:pause:SECONDS has the pause
+            // after the last end then, and caller:clock has them come by the
+            // clock, as in the app. Errors where none can come.
+            "caller" => {
+                workspace.survey_for_callers();
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                workspace.caller_command(arg)?;
+            }
             // dock:icon:PATH writes the picture the app gives the Dock
             // while its icon wears its hat, as a PNG.
             "dock" => println!("{}", crate::dock::command(arg)?),

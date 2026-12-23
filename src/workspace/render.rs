@@ -254,6 +254,10 @@ impl Workspace {
             sooner(now + USAGE_INTERVAL);
         }
 
+        // (The season before all that goes by it.)
+        if let Some(at) = self.tend_season(now) {
+            sooner(at);
+        }
         let fallen = self.snow.clock().fallen();
         let flakes = self.let_it_snow(now);
         self.gift.flakes = flakes.map(|_| self.snow.clock().fallen() != fallen);
@@ -279,6 +283,10 @@ impl Workspace {
         }
         self.tend_snowman();
         self.tend_lights();
+        if let Some(at) = self.tend_valentine(now) {
+            sooner(at);
+        }
+        heed_sleigh(self.tend_callers(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_perch(now), &mut animating, &mut sooner);
         heed_sleigh(self.tend_runners(now), &mut animating, &mut sooner);
         heed_sleigh(self.settle_turns(now), &mut animating, &mut sooner);
@@ -295,9 +303,13 @@ impl Workspace {
             // (The looks wear the hat as the pet does: in the cold
             // months, with the winter theme on.)
             let hat = self.pet_calendar().winter() && self.options.config.snow;
+            let costume = self.pet_costume();
+            let come = self.season.has_come();
             if let Some(panel) = &mut self.settings {
                 let (changed, next) = panel.tick(now, hat);
-                self.launcher_dirty |= changed;
+                let season = self.season.today().map(|today| today.season);
+                self.launcher_dirty |=
+                    changed | panel.costume(costume) | panel.season(season) | panel.reveal(come);
                 // (Not while the page of themes covers them: nothing
                 // there moves.)
                 if !panel.choosing_theme() {
@@ -777,19 +789,31 @@ impl Workspace {
         // window and under a panel.
         let (settled, cuts) = self.settled_over(now, &tiles, held_from, &mut sooner);
         let settled = self.snowman_among(settled, &tiles);
+        let settled = [settled, self.standing_for_valentines(&tiles)].concat();
         let settled = [settled, self.runner_tiles(now)].concat();
+        let before_callers = self.in_front_of_callers(&tiles);
+        let (calling, caller_cuts) = self.caller_tiles(&before_callers);
+        let callers_stage = self.callers_stage(&tiles, &before_callers);
         // (Presents at rest are in their own layer, over what has settled:
         // the first is that layer, and any more come straight after it.)
         let mut resting = resting.into_iter();
         let first = resting.next();
-        let (snow, flake_cuts) = self.snow_behind(&tiles);
+        // (It does not snow at Valentine's: petals are where it would.)
+        let (snow, flake_cuts) = match self.valentine() {
+            Some(_) => self.petals_behind(&tiles, caller_cuts),
+            None => self.snow_behind(&tiles),
+        };
         let behind = (elf.into_iter().chain(snow))
             .chain(self.strung_lights(now, &tiles, &mut sooner))
+            .chain(self.hung_for_valentines(&tiles))
             .collect();
         // (What is open over a session's window is over them, and over a gift.)
         let [tiles, opened] = self.opened_apart(cuts.of(tiles), &present);
         // (A card is under the gifts, and what flies to it over them.)
         let [cards, flying] = self.card_tiles();
+        // (The pet is drawn after those who call, while somebody does.)
+        let [tiles, own_pet] = self.pet_apart(tiles);
+        let settled = [settled, calling, own_pet].concat();
         let tiles = frame_layers(
             behind,
             tiles,
@@ -841,6 +865,7 @@ impl Workspace {
         }
         self.presents_drawn(ground, present, now);
         self.perch_saw(perched);
+        self.callers_saw(callers_stage, before_callers);
 
         if pulsing && !animating {
             sooner(

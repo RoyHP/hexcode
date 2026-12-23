@@ -873,6 +873,10 @@ impl Workspace {
                 PresentPress::Kept => return,
                 PresentPress::Passes => {}
             }
+            // Cupid and the balloon are behind whatever lies there.
+            if self.press_on_a_caller(button, Instant::now()) {
+                return;
+            }
             if button == MouseButton::Left && self.click_stage() {
                 return;
             }

@@ -183,7 +183,7 @@ fn three_cookies_may_be_about_at_once_beside_five_presents() {
         for nth in 0..most + 2 {
             let design = match kind {
                 Kind::Cookie => of_cookie(nth),
-                Kind::Present => nth % DESIGNS,
+                _ => nth % DESIGNS,
             };
             // (Until one finds a place: a cookie is not sure to.)
             let came = (0..30).any(|_| {
@@ -335,7 +335,7 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
                             assert!(came, "{hour} {which}");
                             presents += 1;
                         }
-                        Kind::Cookie => cookies += usize::from(came),
+                        _ => cookies += usize::from(came),
                     }
                     all_well(&present, &ground, false);
                 }

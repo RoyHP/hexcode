@@ -60,6 +60,18 @@ pub enum When {
     Fox,
     /// A snowball is rolling along the bottom of the window, growing.
     Snowball,
+    /// Valentine's, the first to the fifteenth of February, any day of it.
+    Valentines,
+    /// The day itself.
+    TheDay,
+    /// The day after it.
+    DayAfter,
+    /// The bee has brought it a flower.
+    Flower,
+    /// It is back from a flight in Cupid's place.
+    PlayedCupid,
+    /// It has made a valentine for whoever uses the app, and gives it.
+    Card,
 }
 
 /// The pet's name.
@@ -436,6 +448,62 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Snowball, "Roll on, little snowball."),
     (When::Snowball, "*watches it roll by*"),
     (When::Snowball, "It took the snow with it."),
+    // Valentine's, any day of it: true of either look of the window.
+    (When::Valentines, "Roses are red. So is that diff."),
+    (When::Valentines, "Roses are red. Tests are green."),
+    (When::Valentines, "I like you. In a corner sort of way."),
+    (When::Valentines, "February. Short month, big hearts."),
+    (When::Valentines, "Everything’s a bit pinker. Good."),
+    (When::Valentines, "You’re doing fine, you know."),
+    (When::Valentines, "A love letter’s just a long commit."),
+    (When::Valentines, "*blushes in eight bits*"),
+    (When::Valentines, "I’d share my chocolate. Probably."),
+    (When::Valentines, "Dressed up for the occasion."),
+    (When::Valentines, "A petal went by. Or I imagined it."),
+    (When::Valentines, "This suits me. I checked."),
+    (When::Valentines, "Good code deserves flowers."),
+    (When::Valentines, "I drew you a heart. It’s very square."),
+    (When::Valentines, "Thinking of you. And of the build."),
+    (When::Valentines, "Someone hung things up. Looks nice."),
+    (When::Valentines, "Hearts everywhere. I’ll allow it."),
+    (When::Valentines, "Be kind to later you. Leave a comment."),
+    // The fourteenth of February itself.
+    (When::TheDay, "It’s the fourteenth. I have wings."),
+    (When::TheDay, "Happy Valentine’s. From up here."),
+    (When::TheDay, "Wings on. Still can’t fly."),
+    (When::TheDay, "Today I’m mostly hearts."),
+    (When::TheDay, "*flutters, goes nowhere*"),
+    (When::TheDay, "The roses all made it."),
+    (When::TheDay, "The big day. I combed my pixels."),
+    (When::TheDay, "Happy fourteenth. I’m glad you’re here."),
+    // The day after it, when the sweets are half price.
+    (When::DayAfter, "Half price today. I checked."),
+    (When::DayAfter, "The day after. The sweets are cheaper."),
+    (When::DayAfter, "Petals down. That’s how it goes."),
+    (When::DayAfter, "Same hearts, half the price."),
+    (When::DayAfter, "Quiet again. I like the day after."),
+    (When::DayAfter, "The roses did well. Rest now."),
+    (When::DayAfter, "Discount chocolate tastes the same."),
+    (When::DayAfter, "Everything’s marked down but me."),
+    // The bee has brought it a flower.
+    (When::Flower, "oh. For me? Thank you, bee."),
+    (When::Flower, "A flower. Nobody brings me flowers."),
+    (When::Flower, "I’ll need a very small vase."),
+    (When::Flower, "*holds the flower carefully*"),
+    (When::Flower, "That bee drew a heart. I saw."),
+    (When::Flower, "Well. That’s my day made."),
+    // It has played Cupid.
+    (When::PlayedCupid, "Phew. Wings are hard work."),
+    (When::PlayedCupid, "Cupid? No idea who that was."),
+    (When::PlayedCupid, "The wig itches. Worth it."),
+    (When::PlayedCupid, "I can see your tabs from up there."),
+    (When::PlayedCupid, "I hit nothing. That was the plan."),
+    (When::PlayedCupid, "Back. Did you wave? I waved."),
+    // It gives its valentine.
+    (When::Card, "I made you something. Open it?"),
+    (When::Card, "This one’s for you. From me."),
+    (When::Card, "Post for you. I’m the sender."),
+    (When::Card, "It’s only paper. I like you, though."),
 ];
 
 /// Every line it can say as a small German Shepherd: a set of its own,
@@ -814,4 +882,60 @@ pub const SHEPHERD_SAYINGS: &[(When, &str)] = &[
     (When::Snowball, "Biggest ball I ever saw."),
     (When::Snowball, "Not for fetching. Fine."),
     (When::Snowball, "*tail wags at the rolling ball*"),
+    // Valentine's, any day of it: true of either look of the window.
+    (When::Valentines, "Roses are red. My tongue is too."),
+    (When::Valentines, "*sniffs the roses, sneezes*"),
+    (When::Valentines, "Dressed up. Best behavior. Mostly."),
+    (When::Valentines, "I like everyone here. Woof."),
+    (When::Valentines, "Smells like flowers in here."),
+    (When::Valentines, "No chocolate for dogs. I know. I know."),
+    (When::Valentines, "*wears it with dignity*"),
+    (When::Valentines, "If it’s heart-shaped, I’ll guard it."),
+    (When::Valentines, "February walks are the best walks."),
+    (When::Valentines, "Favorite human? This one. Easy."),
+    (When::Valentines, "A good scratch beats a card."),
+    (When::Valentines, "Petals don’t herd either."),
+    (When::Valentines, "My heart’s the size of my ears."),
+    (When::Valentines, "*tail thumps, warmly*"),
+    (When::Valentines, "Loyal all year. Dressed for it now."),
+    (When::Valentines, "Everything smells sweet lately."),
+    (When::Valentines, "I’d bring you a stick. With a bow."),
+    (When::Valentines, "Good company, this flock."),
+    // The fourteenth of February itself.
+    (When::TheDay, "It’s the day. *tail at full speed*"),
+    (When::TheDay, "I have wings. Don’t tell the birds."),
+    (When::TheDay, "Happy Valentine’s. Have a paw."),
+    (When::TheDay, "Wings on. Still prefer running."),
+    (When::TheDay, "Today everyone’s a good dog."),
+    (When::TheDay, "*licks your cursor*"),
+    (When::TheDay, "All the roses, and I ate none."),
+    (When::TheDay, "Love’s simple. Ask any dog."),
+    // The day after it, when the sweets are half price.
+    (When::DayAfter, "Half-price day. I smell a bargain."),
+    (When::DayAfter, "Petals on the floor. Not me."),
+    (When::DayAfter, "The day after. Nap day, really."),
+    (When::DayAfter, "Sweets are cheap. Still not for dogs."),
+    (When::DayAfter, "The roses are done. Good roses."),
+    (When::DayAfter, "*noses a petal about*"),
+    (When::DayAfter, "Everyone’s calmer today. Good."),
+    (When::DayAfter, "I’d have sold you mine for a biscuit."),
+    // The bee has brought it a flower.
+    (When::Flower, "A flower! *wags at the bee*"),
+    (When::Flower, "Thank you, bee. No snapping. Promise."),
+    (When::Flower, "*sniffs it, sneezes, wags*"),
+    (When::Flower, "The bee likes me. Bees know."),
+    (When::Flower, "I’ll guard this flower."),
+    (When::Flower, "Better than a stick. Nearly."),
+    // He has played Cupid.
+    (When::PlayedCupid, "I FLEW! Did you see? I FLEW!"),
+    (When::PlayedCupid, "Dogs can fly. Tell the others."),
+    (When::PlayedCupid, "*shakes the wig off*"),
+    (When::PlayedCupid, "I shot an arrow. Can I fetch it?"),
+    (When::PlayedCupid, "From up there I saw the park!"),
+    (When::PlayedCupid, "*lands, spins twice, sits*"),
+    // He gives his valentine.
+    (When::Card, "I have a letter for you! Me! From me!"),
+    (When::Card, "*drops a letter at your feet*"),
+    (When::Card, "Mail! From me! To you! Open it!"),
+    (When::Card, "For you. I only chewed one corner."),
 ];

@@ -9,6 +9,7 @@
 //! keeps a clock of its own, which stands still while it is not shown.
 
 mod art;
+mod costume;
 mod sayings;
 mod shepherd;
 mod winter;
@@ -24,8 +25,11 @@ use std::{
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
+pub use costume::Costume;
 pub use sayings::When;
 pub use winter::Snow;
+
+use crate::{season::Season, valentine};
 
 /// A frame's size in art pixels. Each art pixel is drawn 2 points square.
 pub const WIDTH: usize = art::WIDTH;
@@ -200,7 +204,7 @@ impl Calendar {
     }
 
     pub fn winter(&self) -> bool {
-        matches!(self.month, 11 | 12 | 1)
+        Season::Winter.has((self.month, 1))
     }
 
     fn friday(&self) -> bool {
@@ -263,7 +267,7 @@ impl Skin {
 
     /// What it has to say looking like this: each look has lines of its
     /// own.
-    fn sayings(self) -> &'static [(When, &'static str)] {
+    pub fn sayings(self) -> &'static [(When, &'static str)] {
         match self {
             Skin::Pixel => sayings::SAYINGS,
             Skin::Shepherd => sayings::SHEPHERD_SAYINGS,
@@ -314,6 +318,8 @@ pub struct Look<'a> {
     pub mirrored: bool,
     /// It has its hat on: it is one of the months it snows.
     pub hat: bool,
+    /// What else it wears, if anything (never with the hat).
+    pub costume: Option<Costume>,
     /// How far into its room it stands, in art pixels from the left.
     pub x: i32,
     /// What it is saying, if anything, and how much the bubble shows (it
@@ -523,6 +529,8 @@ pub struct Pet {
     /// off in the settings): then it goes bareheaded in the cold months
     /// too.
     bare: bool,
+    /// What it wears for another season, if it is one.
+    costume: Option<Costume>,
     /// Whether something it is thrilled by is on show (see `thrilled`).
     thrilled: bool,
 }
@@ -582,6 +590,7 @@ impl Pet {
             greeted: false,
             winter: winter::Winter::default(),
             bare: false,
+            costume: None,
             thrilled: false,
         }
     }
@@ -590,6 +599,11 @@ impl Pet {
     /// winter theme is off.
     pub fn dress(&mut self, hat: bool) {
         self.bare = !hat;
+    }
+
+    /// What it wears for a season other than the winter: nothing out of it.
+    pub fn costume(&mut self, costume: Option<Costume>) {
+        self.costume = costume;
     }
 
     /// What to keep for next time.
@@ -962,7 +976,29 @@ impl Pet {
         if let Some(when) = self.in_the_snow(&mut choices) {
             return when;
         }
-        self.rng.pick(&choices).unwrap_or(When::Idle)
+        if self.costume.is_some() {
+            winter::one_in_five(&mut choices, When::Valentines);
+        }
+        match self.rng.pick(&choices).unwrap_or(When::Idle) {
+            When::Valentines => self.of_valentines(),
+            when => when,
+        }
+    }
+
+    /// What a line about Valentine's is about: on the day itself and the
+    /// day after, that day as often as not.
+    fn of_valentines(&mut self) -> When {
+        let day = self.costume.map(|costume| costume.day);
+        let about = match day {
+            Some(valentine::THE_DAY) => When::TheDay,
+            Some(valentine::THE_DAY_AFTER) => When::DayAfter,
+            _ => return When::Valentines,
+        };
+        if self.rng.chance(0.5) {
+            about
+        } else {
+            When::Valentines
+        }
     }
 
     /// Perhaps say a line for the occasion: with that chance, if it is
@@ -1269,6 +1305,7 @@ impl Pet {
             frame,
             mirrored: self.left,
             hat: self.calendar.winter() && !self.bare,
+            costume: self.costume,
             x: self.x,
             bubble,
         }
@@ -1438,18 +1475,63 @@ pub fn body(skin: Skin) -> (usize, usize) {
     })
 }
 
+/// What a pet has on in a picture. (A yes or a no is whether it is its
+/// hat.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Worn {
+    Nothing,
+    Hat,
+    Costume(Costume),
+}
+
+impl From<bool> for Worn {
+    fn from(hat: bool) -> Self {
+        if hat { Worn::Hat } else { Worn::Nothing }
+    }
+}
+
+impl Look<'_> {
+    pub fn worn(&self) -> Worn {
+        match self.costume {
+            _ if self.hat => Worn::Hat,
+            Some(costume) => Worn::Costume(costume),
+            None => Worn::Nothing,
+        }
+    }
+}
+
+/// The colour of an art pixel of a frame, as it is drawn: none where it
+/// is see-through.
+fn shown(
+    skin: Skin,
+    frame: usize,
+    mirrored: bool,
+    worn: Worn,
+    x: usize,
+    y: usize,
+) -> Option<[u8; 3]> {
+    let own = pixel(skin, frame, mirrored, worn == Worn::Hat, x, y);
+    if let Worn::Costume(costume) = worn
+        && x < WIDTH
+    {
+        let across = if mirrored { WIDTH - 1 - x } else { x };
+        let over = costume::colour(skin, frame, costume, own, (across, y));
+        return over.or_else(|| colour(skin, own));
+    }
+    colour(skin, own)
+}
+
 /// A frame as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
 /// around it.
-pub fn picture(skin: Skin, frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
+pub fn picture(skin: Skin, frame: usize, mirrored: bool, worn: impl Into<Worn>) -> Vec<u8> {
+    let worn = worn.into();
     let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            rgba.extend(
-                match colour(skin, pixel(skin, frame, mirrored, hat, x, y)) {
-                    Some([r, g, b]) => [r, g, b, 0xff],
-                    None => [0; 4],
-                },
-            );
+            rgba.extend(match shown(skin, frame, mirrored, worn, x, y) {
+                Some([r, g, b]) => [r, g, b, 0xff],
+                None => [0; 4],
+            });
         }
     }
     rgba
@@ -1457,17 +1539,19 @@ pub fn picture(skin: Skin, frame: usize, mirrored: bool, hat: bool) -> Vec<u8> {
 
 /// Whether there is something drawn at or right beside an art pixel: what
 /// a click on it lands on.
-pub fn solid(skin: Skin, frame: usize, mirrored: bool, hat: bool, x: i32, y: i32) -> bool {
+pub fn solid(
+    skin: Skin,
+    frame: usize,
+    mirrored: bool,
+    worn: impl Into<Worn>,
+    x: i32,
+    y: i32,
+) -> bool {
+    let worn = worn.into();
     (-1..=1).any(|dy| {
         (-1..=1).any(|dx| {
             let (x, y) = (x + dx, y + dy);
-            x >= 0
-                && y >= 0
-                && colour(
-                    skin,
-                    pixel(skin, frame, mirrored, hat, x as usize, y as usize),
-                )
-                .is_some()
+            x >= 0 && y >= 0 && shown(skin, frame, mirrored, worn, x as usize, y as usize).is_some()
         })
     })
 }
@@ -1550,13 +1634,20 @@ mod tests {
             Owl,
             Fox,
             Snowball,
+            Valentines,
+            TheDay,
+            DayAfter,
+            Flower,
+            PlayedCupid,
+            Card,
         ];
         for when in &all {
             match when {
                 Hello | Idle | Morning | Afternoon | Evening | LateNight | Working | Finished
                 | Waiting | ManySessions | NoSessions | Petted | Dizzy | Sleepy | Waking
                 | WelcomeBack | Winter | Friday | Present | Eve | ChristmasDay | Reindeer
-                | Chase | Carols | Owl | Fox | Snowball => {}
+                | Chase | Carols | Owl | Fox | Snowball | Valentines | TheDay | DayAfter
+                | Flower | PlayedCupid | Card => {}
             }
         }
         all
@@ -1682,6 +1773,84 @@ mod tests {
         }
         // And anything it is asked for that is not there is the idle clip.
         assert_eq!(art::CLIPS[clip("no such clip")].name, "idle");
+    }
+
+    #[test]
+    fn at_valentines_one_line_in_five_is_about_it_and_on_the_two_days_about_them() {
+        use crate::valentine::Look as Dressing;
+        let share = |day: Option<u32>| {
+            let mut pet = Pet::new(7, Instant::now(), None, 0);
+            pet.costume = day.map(|day| Costume {
+                look: Dressing::Roses,
+                day,
+            });
+            let mut about = [0; 3];
+            for _ in 0..4000 {
+                match pet.occasion() {
+                    When::Valentines => about[0] += 1,
+                    When::TheDay => about[1] += 1,
+                    When::DayAfter => about[2] += 1,
+                    _ => {}
+                }
+            }
+            about
+        };
+        assert_eq!(share(None), [0; 3]);
+        for (day, own) in [(3, None), (13, None), (14, Some(1)), (15, Some(2))] {
+            let about = share(Some(day));
+            let all: i32 = about.iter().sum();
+            assert!((700..900).contains(&all), "{day}: {about:?}");
+            for which in [1, 2] {
+                if own == Some(which) {
+                    assert!((300..500).contains(&about[which]), "{day}: {about:?}");
+                } else {
+                    assert_eq!(about[which], 0, "{day}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn none_of_its_lines_about_valentines_supposes_that_anyone_is_or_is_not_with_someone() {
+        let mut lines = 0;
+        for skin in Skin::ALL {
+            for when in [
+                When::Valentines,
+                When::TheDay,
+                When::DayAfter,
+                When::Flower,
+                When::PlayedCupid,
+                When::Card,
+            ] {
+                let of = skin.sayings().iter().filter(|(about, _)| *about == when);
+                for (_, line) in of {
+                    lines += 1;
+                    let low = line.to_lowercase();
+                    for word in [
+                        "wife",
+                        "husband",
+                        "partner",
+                        "boyfriend",
+                        "girlfriend",
+                        "darling",
+                        "single",
+                        "alone",
+                        "lonely",
+                        "your date",
+                        "married",
+                        "spouse",
+                        "ex ",
+                        "other half",
+                        "someone special",
+                        "your love",
+                        "kiss",
+                    ] {
+                        assert!(!low.contains(word), "{line}");
+                    }
+                }
+            }
+        }
+        assert!(lines >= 70, "{lines}");
     }
 
     #[test]

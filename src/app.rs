@@ -705,7 +705,7 @@ impl State {
             self.workspace.gpu().queue.present(frame);
         }
         // The Dock icon wears a hat while it snows, as the frame found.
-        crate::dock::wear(self.workspace.dock_hat());
+        crate::dock::wear(self.workspace.dock_dress());
         let spot = self.workspace.ime_spot_in(Win::Main);
         let composing = self.workspace.composing_in(Win::Main);
         self.typing.place(&self.window, spot, composing);

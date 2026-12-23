@@ -266,6 +266,9 @@ impl Workspace {
                 self.scale,
             )))
             // What day it is, and what follows from it.
+            .chain(std::iter::once(self.describe_season()))
+            .chain(std::iter::once(self.describe_valentine()))
+            .chain(self.describe_callers())
             .chain(std::iter::once(self.describe_day()))
             // The present: whether there is one, where, and what it is
             // doing; and how many frames so far have looked the window
@@ -279,6 +282,14 @@ impl Workspace {
             .chain(std::iter::once(
                 self.describe_presents(santa::present::Kind::Cookie),
             ))
+            // And what is let go at Valentine's: only then, or while there is
+            // one.
+            .chain(
+                self.presents_grounded()
+                    .is_none()
+                    .then(|| self.describe_presents(santa::present::Kind::Parcel))
+                    .filter(|_| !self.season.winter()),
+            )
             // The presents opened: what came out, and what it is doing; and the
             // cookies being eaten.
             .chain(std::iter::once(self.describe_unwrapping()))
@@ -292,6 +303,7 @@ impl Workspace {
             // The string lights: where they hang and how each bulb looks.
             .chain(std::iter::once(self.lights_line()))
             .chain(std::iter::once(self.dock_hat_line()))
+            .chain(std::iter::once(self.dock_arrow_line()))
             // The bird and the elf: where they are, or when one is due.
             .chain(std::iter::once(self.describe_perch()))
             // What crosses the bottom now and then.

@@ -55,7 +55,7 @@ impl Workspace {
         };
         let grid_shown = make(self, picture, shelf.grid);
         let large = shelf.large.map(|(spot, had)| {
-            let picture = settings::large_picture(spot, had, cell);
+            let picture = settings::large_picture(spot, had, shelf.dog, cell);
             make(self, picture, spot)
         });
         self.shelf = ShelfView {
@@ -164,7 +164,10 @@ impl Workspace {
     pub(super) fn describe_achievements(&self) -> String {
         match &self.settings {
             Some(panel) => panel.describe_gifts(),
-            None => settings::describe_gifts(&self.options.config.achievements),
+            None => {
+                let config = &self.options.config;
+                settings::describe_gifts(&config.achievements, config.shepherd)
+            }
         }
     }
 }

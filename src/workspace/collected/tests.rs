@@ -278,6 +278,7 @@ fn records(had: impl Iterator<Item = (Group, usize)>) -> Achievements {
         let number = match group {
             Group::Gifts => GIFTS[within].number,
             Group::Cookies => COOKIES[within].number,
+            Group::Valentines => unreachable!("they have no card"),
         };
         all.had(group, u64::from(number), 1_797_000_000);
     }

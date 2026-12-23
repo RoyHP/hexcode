@@ -1,4 +1,6 @@
-//! The app's icon in the Dock wears a Santa hat while it snows.
+//! The app's icon in the Dock wears a Santa hat while it snows, and has
+//! Cupid's arrow through it at Valentine's (`arrow`), which goes on and off
+//! as the hat does: what is said here of the one is so of the other.
 //!
 //! While the app runs, in the months it snows and with the snow turned on,
 //! the icon the Dock shows for it is the app's own with a hat put on it
@@ -14,6 +16,7 @@
 //! thread hands it to the system, and anything that goes wrong on the way
 //! leaves the icon as it is, said once in the log.
 
+mod arrow;
 pub mod hat;
 
 use std::{cell::Cell, path::PathBuf, sync::OnceLock};
@@ -26,6 +29,24 @@ use objc2::{
     runtime::{AnyClass, AnyObject},
 };
 use objc2_foundation::NSData;
+
+/// How the icon is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dress {
+    /// As it is in the bundle.
+    Plain,
+    /// With its hat, in the winter.
+    Hat,
+    /// With Cupid's arrow through it, at Valentine's.
+    Arrow,
+}
+
+/// (A yes or a no is whether it wears its hat.)
+impl From<bool> for Dress {
+    fn from(hat: bool) -> Self {
+        if hat { Dress::Hat } else { Dress::Plain }
+    }
+}
 
 /// Whether the icon wears its hat: in the season for snow, with the snow
 /// on, unless the config file has the hat off (`"dock_hat": false`: the
@@ -131,6 +152,11 @@ pub fn encode(picture: &Picture) -> Result<Vec<u8>> {
 
 /// The icon in an icon file, with the hat on, as a PNG.
 fn make(icns: &[u8]) -> Result<Vec<u8>> {
+    dressed(icns, hat::wear)
+}
+
+/// The icon in an icon file, dressed so, as a PNG.
+fn dressed(icns: &[u8], wear: fn(&Picture) -> Picture) -> Result<Vec<u8>> {
     let icon = decode(largest_png(icns)?)?;
     let bytes = (icon.width as usize)
         .checked_mul(icon.height as usize)
@@ -138,69 +164,123 @@ fn make(icns: &[u8]) -> Result<Vec<u8>> {
     if icon.width != icon.height || bytes != Some(icon.rgba.len()) {
         bail!("an icon that is not square");
     }
-    encode(&hat::wear(&icon))
+    encode(&wear(&icon))
 }
 
-/// The picture the system is given while the hat is worn, as a PNG, once
-/// it has been made; it is made the first time it is asked for. None if
-/// it cannot be made (said in the log, that once).
-static PICTURE: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+/// The pictures the system is given while the hat is worn, and while the
+/// arrow is through the icon, as PNGs, once each has been made; each is
+/// made the first time it is asked for. None if it cannot be made (said in
+/// the log, that once).
+static WITH_HAT: Made = Made::new();
+static WITH_ARROW: Made = Made::new();
 
-/// The picture, made now if it has not been: for a test's step, which
-/// writes it out.
+/// One picture, and whether it has been set to be made.
+struct Made {
+    picture: OnceLock<Option<Vec<u8>>>,
+    started: std::sync::Once,
+}
+
+impl Made {
+    const fn new() -> Self {
+        Self {
+            picture: OnceLock::new(),
+            started: std::sync::Once::new(),
+        }
+    }
+}
+
+/// Which of them a dress has: none for the plain icon, which the system has
+/// itself.
+fn made(dress: Dress) -> Option<&'static Made> {
+    match dress {
+        Dress::Plain => None,
+        Dress::Hat => Some(&WITH_HAT),
+        Dress::Arrow => Some(&WITH_ARROW),
+    }
+}
+
+/// The one with the hat, made now if it has not been: for a test's step,
+/// which writes it out.
 pub fn picture() -> Option<&'static [u8]> {
-    PICTURE
+    picture_of(Dress::Hat)
+}
+
+/// The picture for a dress, as `picture`.
+fn picture_of(dress: Dress) -> Option<&'static [u8]> {
+    made(dress)?
+        .picture
         .get_or_init(|| {
             let made = icon_file()
                 .ok_or_else(|| anyhow!("the app's icon was not found"))
                 .and_then(|file| {
                     let icns =
                         std::fs::read(&file).with_context(|| format!("{}", file.display()))?;
-                    make(&icns)
+                    match dress {
+                        Dress::Arrow => dressed(&icns, arrow::wear),
+                        _ => make(&icns),
+                    }
                 });
-            made.map_err(|e| log::warn!("the Dock icon keeps no hat: {e:#}"))
+            made.map_err(|e| log::warn!("the Dock icon stays as it is: {e:#}"))
                 .ok()
         })
         .as_deref()
 }
 
-/// The picture if it is ready, as `picture` gives it; if it is not, it is
-/// set to be made on a thread of its own and nothing is given yet.
+/// The one with the hat if it is ready, as `picture` gives it; if it is
+/// not, it is set to be made on a thread of its own and nothing is given
+/// yet.
 fn picture_ready() -> Option<Option<&'static [u8]>> {
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    if let Some(picture) = PICTURE.get() {
+    ready(Dress::Hat)
+}
+
+/// The picture for a dress, as `picture_ready`.
+fn ready(dress: Dress) -> Option<Option<&'static [u8]>> {
+    let of = made(dress)?;
+    if let Some(picture) = of.picture.get() {
         return Some(picture.as_deref());
     }
-    STARTED.call_once(|| {
+    of.started.call_once(|| {
         let made = std::thread::Builder::new()
             .name("dock icon".into())
-            .spawn(|| {
-                picture();
+            .spawn(move || {
+                picture_of(dress);
             });
         if let Err(e) = made {
-            log::warn!("the Dock icon keeps no hat: {e}");
-            let _ = PICTURE.set(None);
+            log::warn!("the Dock icon stays as it is: {e}");
+            let _ = of.picture.set(None);
         }
     });
     None
 }
 
 thread_local! {
-    /// Whether the system has been told to show the hat (it shows the
-    /// bundle's icon until it is), and whether telling it has failed: then
-    /// it is not told anything again.
+    /// Whether the system has been told to show a picture of ours (it
+    /// shows the bundle's icon until it is), which it was told last, and
+    /// whether telling it has failed: then it is not told anything again.
     static WEARING: Cell<bool> = const { Cell::new(false) };
+    static SHOWN: Cell<Dress> = const { Cell::new(Dress::Hat) };
     static GAVE_UP: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Have the Dock icon wear its hat, or not; nothing is done if it already
-/// does, or does not. Only the app itself calls this, on its main thread.
-pub fn wear(hat: bool) {
-    if WEARING.get() == hat || GAVE_UP.get() {
+/// Have the Dock icon shown so; nothing is done if it already is. Only the
+/// app itself calls this, on its main thread.
+pub fn wear(dress: impl Into<Dress>) {
+    let dress = dress.into();
+    let shows = if WEARING.get() {
+        SHOWN.get()
+    } else {
+        Dress::Plain
+    };
+    if shows == dress || GAVE_UP.get() {
         return;
     }
-    let shown = match hat {
-        true => match picture_ready() {
+    let ready = match dress {
+        Dress::Hat => picture_ready(),
+        dress => ready(dress),
+    };
+    let shown = match dress {
+        Dress::Plain => set_icon(None),
+        Dress::Hat | Dress::Arrow => match ready {
             // (Not made yet: a later frame puts it on.)
             None => return,
             // (Why there is none has been said.)
@@ -210,10 +290,12 @@ pub fn wear(hat: bool) {
             }
             Some(Some(png)) => set_icon(Some(png)),
         },
-        false => set_icon(None),
     };
     match shown {
-        Ok(()) => WEARING.set(hat),
+        Ok(()) => {
+            WEARING.set(dress != Dress::Plain);
+            SHOWN.set(dress);
+        }
         Err(why) => {
             log::warn!("the Dock icon is left as it is: {why}");
             GAVE_UP.set(true);
@@ -257,17 +339,20 @@ fn set_icon(png_data: Option<&[u8]>) -> Result<(), &'static str> {
 }
 
 /// For tests: `icon:PATH` writes the picture the app gives the system
-/// while the hat is worn, exactly, as a PNG at PATH.
+/// while the hat is worn, exactly, as a PNG at PATH, and `arrow:PATH` the
+/// one with the arrow through it.
 pub fn command(command: &str) -> Result<String> {
-    let Some(("icon", path)) = command.split_once(':') else {
-        bail!("dock:icon:PATH");
+    let (png_data, what, path) = match command.split_once(':') {
+        Some(("icon", path)) => (picture(), "its hat", path),
+        Some(("arrow", path)) => (picture_of(Dress::Arrow), "Cupid's arrow", path),
+        _ => bail!("dock:icon:PATH|arrow:PATH"),
     };
     let png_data =
-        picture().ok_or_else(|| anyhow!("dock:icon: there is no picture (see the log)"))?;
+        png_data.ok_or_else(|| anyhow!("dock:{command}: there is no picture (see the log)"))?;
     std::fs::write(path, png_data).with_context(|| format!("write {path}"))?;
     let picture = decode(png_data)?;
     Ok(format!(
-        "dock: the icon with its hat, {}x{}, {} bytes, written to {path}",
+        "dock: the icon with {what}, {}x{}, {} bytes, written to {path}",
         picture.width,
         picture.height,
         png_data.len()
@@ -419,6 +504,28 @@ mod tests {
         let valid: bool = unsafe { msg_send![&*image, isValid] };
         assert!(valid);
         assert!(super::image(b"not a picture").is_err());
+    }
+
+    #[test]
+    fn the_arrow_is_a_picture_of_its_own_and_one_dress_takes_the_place_of_the_other() {
+        let with_hat = make(ICNS).unwrap();
+        let with_arrow = dressed(ICNS, arrow::wear).unwrap();
+        assert_ne!(with_hat, with_arrow);
+        assert!(image(&with_arrow).is_ok());
+        let of = |hat: bool| Dress::from(hat);
+        assert_eq!((of(true), of(false)), (Dress::Hat, Dress::Plain));
+        assert_eq!(picture_of(Dress::Plain), None);
+        if cfg!(debug_assertions) {
+            assert_ne!(picture(), picture_of(Dress::Arrow));
+        }
+        // What the system shows already it is not told again, and this
+        // thread, which is not the app's, may tell it nothing.
+        WEARING.set(true);
+        SHOWN.set(Dress::Arrow);
+        wear(Dress::Arrow);
+        assert!(!GAVE_UP.get());
+        wear(Dress::Plain);
+        assert!(GAVE_UP.get());
     }
 
     #[test]

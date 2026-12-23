@@ -35,6 +35,12 @@
 //! (`Plan::floats`), and its shadow becomes the gift's as the box falls away,
 //! and is under that for as long as it is there (`shadow`).
 //!
+//! A parcel of Valentine's is opened by the same clock and in the same way (see
+//! `valentine::parcels`): it is only its own box that opens, a letter whose
+//! flap goes up or a bag that something comes up out of, with hearts more
+//! often than not; and on the day all of it is at half price a second thing
+//! comes out after the first (`Plan::second`).
+//!
 //! The gift may cover what is under it for those seconds, but as a present
 //! does it keeps off a few things, the line being typed at above all (see
 //! `Room::clear_of`): it comes to rest as near over its box as it can
@@ -49,6 +55,11 @@ use std::time::Duration;
 use super::{GIFTS, Gift, OUTLINE, art};
 use crate::santa::chance;
 use crate::santa::present::{self, Pose as Lying, Shown};
+use crate::valentine::{
+    self,
+    parcels::Parcel,
+    sweets::{SWEETS, Sweet},
+};
 
 /// How large the canvas is, in pixels as large as the present's.
 pub const WIDTH: usize = 108;
@@ -64,6 +75,11 @@ pub const PRESENT_AT: (i32, i32) = (
     MIDDLE - present::WIDTH as i32 / 2,
     FOOT - present::HEIGHT as i32,
 );
+
+/// The same of any design: a parcel's picture is higher.
+pub fn present_at(design: usize) -> (i32, i32) {
+    (PRESENT_AT.0, FOOT - present::height(design) as i32)
+}
 
 /// When each part begins, in milliseconds after the click.
 const POP: u64 = 700;
@@ -141,9 +157,11 @@ impl Burst {
     }
 
     /// How likely each is, out of all: hearts mostly come out with
-    /// something to hug.
-    fn weight(self, cuddly: bool) -> f64 {
+    /// something to hug, and with whatever comes in a parcel, and no snow then.
+    fn weight(self, cuddly: bool, parcel: bool) -> f64 {
         match self {
+            Burst::Hearts if parcel => 8.0,
+            Burst::Snow if parcel => 0.0,
             Burst::Confetti => 3.0,
             Burst::Hearts if cuddly => 4.0,
             Burst::Hearts => 0.5,
@@ -193,7 +211,7 @@ pub struct Plan {
     pub seed: u64,
     /// Which present it was, from 0.
     pub design: usize,
-    /// Which gift, in `GIFTS`.
+    /// Which gift, in `GIFTS`; or for a parcel, which thing in `SWEETS`.
     pub gift: usize,
     pub burst: Burst,
     shake: Shake,
@@ -204,6 +222,45 @@ pub struct Plan {
     lid_right: bool,
     /// Whether the present floated: its glow goes on under its foot.
     pub floats: bool,
+    /// Whether the pet is the shepherd, who is on his own valentine.
+    pub dog: bool,
+    /// Whether it is the second thing out of a parcel: the first has opened
+    /// it.
+    pub second: bool,
+    /// How far to the right of the middle it comes to rest, there being two.
+    pub beside: i32,
+}
+
+/// How far either side of the middle two things out of one parcel come to
+/// rest, and how much further aside then at the most (see `ASIDE`).
+pub const BESIDE: i32 = 20;
+const ASIDE_OF_TWO: i32 = 14;
+
+/// What comes out: its name, its picture, and the colours that is in.
+#[derive(Clone, Copy)]
+struct Thing {
+    name: &'static str,
+    rows: &'static [&'static str],
+    colour: fn(char) -> Option<[u8; 3]>,
+}
+
+impl Thing {
+    fn size(&self) -> (usize, usize) {
+        (
+            self.rows.first().map_or(0, |row| row.len()),
+            self.rows.len(),
+        )
+    }
+}
+
+impl From<&Gift> for Thing {
+    fn from(gift: &Gift) -> Thing {
+        Thing {
+            name: gift.name,
+            rows: gift.rows,
+            colour: super::colour,
+        }
+    }
 }
 
 /// One number from 0 to 1 for one thing about an opening.
@@ -219,25 +276,36 @@ impl Plan {
     /// The opening of a present of that design holding that gift, all
     /// else chosen by the seed; the burst too, unless one is given.
     pub fn new(seed: u64, design: usize, gift: usize, burst: Option<Burst>) -> Plan {
-        let gift = gift % GIFTS.len();
-        let cuddly = GIFTS[gift].cuddly;
+        let parcel = present::parcel_of(design).is_some();
+        let (gift, cuddly) = if parcel {
+            (gift % SWEETS.len(), false)
+        } else {
+            let gift = gift % GIFTS.len();
+            (gift, GIFTS[gift].cuddly)
+        };
+        let shakes = [Shake::Wobble, Shake::Hops, Shake::Rattle];
         let burst = burst.unwrap_or_else(|| {
-            let total: f64 = Burst::ALL.iter().map(|b| b.weight(cuddly)).sum();
+            let total: f64 = Burst::ALL.iter().map(|b| b.weight(cuddly, parcel)).sum();
             let mut left = draw(seed, 0, 0xb5) * total;
             Burst::ALL
                 .into_iter()
                 .find(|burst| {
-                    left -= burst.weight(cuddly);
+                    left -= burst.weight(cuddly, parcel);
                     left < 0.0
                 })
                 .unwrap_or(Burst::Confetti)
         });
         Plan {
             seed,
-            design: design % present::DESIGNS,
+            design: if parcel {
+                design
+            } else {
+                design % present::DESIGNS
+            },
             gift,
             burst,
-            shake: one_of(seed, 0xa1, &[Shake::Wobble, Shake::Hops, Shake::Rattle]),
+            // (A parcel has no lid to rattle.)
+            shake: one_of(seed, 0xa1, &shakes[..if parcel { 2 } else { 3 }]),
             rise: one_of(seed, 0xa2, &[Rise::Overshoot, Rise::Bounce, Rise::Turning]),
             flourish: one_of(
                 seed,
@@ -247,18 +315,43 @@ impl Plan {
             going: one_of(seed, 0xa4, &[Going::Twinkle, Going::FloatUp, Going::Puff]),
             lid_right: draw(seed, 0, 0xa5) < 0.5,
             floats: false,
+            dog: false,
+            second: false,
+            beside: 0,
         }
     }
 
-    fn gift(&self) -> &'static Gift {
-        &GIFTS[self.gift]
+    /// Which parcel is opened, if it is one and no present.
+    fn parcel(&self) -> Option<Parcel> {
+        present::parcel_of(self.design)
+    }
+
+    /// What is in it, if it is a parcel.
+    pub fn sweet(&self) -> Option<&'static Sweet> {
+        self.parcel().map(|_| &SWEETS[self.gift])
+    }
+
+    fn gift(&self) -> Thing {
+        match self.sweet() {
+            Some(sweet) => Thing {
+                name: sweet.called(self.dog),
+                rows: sweet.rows(self.dog),
+                colour: |key| valentine::colour(key as u8),
+            },
+            None => (&GIFTS[self.gift]).into(),
+        }
+    }
+
+    /// What it is called that is in it.
+    pub fn name(&self) -> &'static str {
+        self.gift().name
     }
 
     /// For diagnostics: the choices it was made with.
     pub fn describe(&self) -> String {
         format!(
             "gift={} burst={} shake={:?} rise={:?} then={:?} going={:?}",
-            self.gift().name.replace(' ', "-"),
+            self.name().replace(' ', "-"),
             self.burst.name(),
             self.shake,
             self.rise,
@@ -340,6 +433,11 @@ impl Room {
                 .sum()
         };
         let (across, up, down) = ASIDE;
+        let across = if plan.beside == 0 {
+            across
+        } else {
+            ASIDE_OF_TWO
+        };
         self.aside = (-across..=across)
             .flat_map(|dx| (-up..=down).map(move |dy| (dx, dy)))
             .filter(within)
@@ -359,11 +457,12 @@ impl Room {
 /// Where the gift is once it is out, and its tag with "NEW" beside it: all
 /// that it takes up as it waits.
 pub fn resting(plan: &Plan, room: Room) -> [Area; 2] {
-    let (wide, high) = plan.gift().size();
+    let thing = plan.gift();
+    let (wide, high) = thing.size();
     let (wide, high) = (wide as i32, high as i32);
     let (x, bottom) = gift_home(plan, room, rim_of(plan.design));
     let (x, bottom) = (x - MIDDLE, bottom - FOOT);
-    let (plate, tall) = tag_size(plan.gift);
+    let (plate, tall) = name_tag_size(thing.name);
     let left = x + wide / 2 - plate as i32 / 2;
     [
         (x, bottom - high - BOBS, x + wide, bottom),
@@ -501,11 +600,14 @@ struct Canvas {
     /// The row from which down nothing is put: for the gift, while it is
     /// still in the box.
     clip: i32,
+    /// Where the picture begins of what is opened.
+    corner: (i32, i32),
 }
 
 impl Canvas {
     fn new() -> Canvas {
         Canvas {
+            corner: PRESENT_AT,
             rgba: vec![0; WIDTH * HEIGHT * 4],
             clip: HEIGHT as i32,
         }
@@ -533,7 +635,7 @@ impl Canvas {
 
     /// Put a pixel by its place in the present's picture as that stood.
     fn put_presents(&mut self, x: i32, y: i32, rgba: [u8; 4]) {
-        self.put_rgba(PRESENT_AT.0 + x, PRESENT_AT.1 + y, rgba);
+        self.put_rgba(self.corner.0 + x, self.corner.1 + y, rgba);
     }
 }
 
@@ -555,7 +657,6 @@ const CONFETTI: [[u8; 3]; 7] = [
 struct Wrapped {
     pixels: Vec<Option<[u8; 3]>>,
     lid: (usize, usize),
-    ribbon: [u8; 3],
 }
 
 impl Wrapped {
@@ -570,7 +671,6 @@ impl Wrapped {
         Wrapped {
             pixels,
             lid: present::lid(design),
-            ribbon: present::ribbon(design),
         }
     }
 
@@ -1022,7 +1122,7 @@ impl Mouth {
     }
 }
 
-fn draw_gift(canvas: &mut Canvas, gift: &Gift, pose: &Pose, seed: u64) {
+fn draw_gift(canvas: &mut Canvas, gift: Thing, pose: &Pose, seed: u64) {
     let (wide, high) = gift.size();
     let (wide, high) = (wide as i32, high as i32);
     // (The picture's own column or row for one of so many drawn.)
@@ -1046,7 +1146,7 @@ fn draw_gift(canvas: &mut Canvas, gift: &Gift, pose: &Pose, seed: u64) {
             if pose.turn < 0.0 {
                 key = wide - 1 - key;
             }
-            let Some(mut rgb) = super::colour(char::from(line[key as usize])) else {
+            let Some(mut rgb) = (gift.colour)(char::from(line[key as usize])) else {
                 continue;
             };
             if specked(seed ^ 0x9, column, row, pose.gone) {
@@ -1128,6 +1228,9 @@ pub fn shadow(
 
 /// The row of the open box's rim, by which present it was.
 fn rim_of(design: usize) -> i32 {
+    if let Some(parcel) = present::parcel_of(design) {
+        return FOOT - parcel.mouth().0;
+    }
     PRESENT_AT.1 + present::lid(design).1 as i32 - 1
 }
 
@@ -1138,7 +1241,7 @@ fn gift_home(plan: &Plan, room: Room, rim: i32) -> (i32, i32) {
     let (wide, high) = (wide as i32, high as i32);
     // (Room is kept for its bob, too.)
     let bottom = (rim - 3).max(highest(room) + high + BOBS);
-    let mut x = MIDDLE - wide / 2;
+    let mut x = MIDDLE + plan.beside - wide / 2;
     let (least, most) = (MIDDLE - room.left + 1, MIDDLE + room.right - 1 - wide);
     if least <= most {
         x = x.clamp(least, most);
@@ -1162,8 +1265,9 @@ fn gift_pose(plan: &Plan, room: Room, mouth: Mouth, t: u64, going: u64) -> Optio
     let rim = mouth.rim;
     let (x, home) = gift_home(plan, room, rim);
     // It rises out of the box from wholly in it; or where it comes to rest
-    // too low for that, it grows out of it, in front of it.
-    let grows = home > rim;
+    // too low for that, it grows out of it, in front of it; as it does out of
+    // a box that lies on its back.
+    let grows = home > rim || plan.parcel().is_some_and(Parcel::flat);
     let start = if grows { rim } else { rim + high };
     let between = |p: f64| start + (f64::from(home - start) * p).round() as i32;
     let mut pose = Pose {
@@ -1211,7 +1315,8 @@ fn gift_pose(plan: &Plan, room: Room, mouth: Mouth, t: u64, going: u64) -> Optio
     // It comes out in the middle of the box, whichever side of that it
     // comes to rest.
     let along = along.clamp(0.0, 1.0);
-    let middle = MIDDLE - wide / 2;
+    let aside = plan.parcel().map_or(0, |parcel| parcel.mouth().2);
+    let middle = MIDDLE + aside - wide / 2;
     pose.x = middle + (f64::from(x - middle) * along).round() as i32;
     if grows {
         pose.size = 0.15 + 0.85 * along;
@@ -1267,17 +1372,27 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
     let (t, sent) = (ms(since), sent.map(ms));
     let going = going_from(t, sent);
     let mut canvas = Canvas::new();
-    let wrapped = Wrapped::of(plan.design);
+    canvas.corner = present_at(plan.design);
+    let parcel = plan.parcel();
+    let wrapped = parcel.is_none().then(|| Wrapped::of(plan.design));
     let floats = plan.floats;
-    let (wide, high) = (present::WIDTH, present::HEIGHT);
-    let (top, under) = wrapped.lid;
+    let wide = present::WIDTH;
     let rim = rim_of(plan.design);
     let gift = plan.gift();
-    let pose = gift_pose(plan, room, Mouth::of(&wrapped, plan.design), t, going);
+    let mouth = match (&wrapped, parcel) {
+        (Some(wrapped), _) => Mouth::of(wrapped, plan.design),
+        (None, parcel) => Mouth {
+            rim,
+            wide: parcel.map_or(0.0, |parcel| f64::from(parcel.mouth().1)),
+        },
+    };
+    // Where the middle of the box's opening is.
+    let open_at = MIDDLE + parcel.map_or(0, |parcel| parcel.mouth().2);
+    let pose = gift_pose(plan, room, mouth, t, going);
     let (_, home) = gift_home(plan, room, rim);
 
     // Light streams up out of the open box, behind all the rest.
-    if let Some(at) = in_span(t, (POP, POP + 450)) {
+    if let Some(at) = in_span(t, (POP, POP + 450)).filter(|_| !plan.second) {
         let p = at as f64 / 450.0;
         let long = (24.0 * (std::f64::consts::PI * p).sin()).round() as i32;
         let rays = [
@@ -1292,19 +1407,26 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
             let long = long * (8 - i32::abs(dx)) / 8;
             for up in 1..=long.max(i32::from(long > 0)) {
                 if (up + dx) % 4 != 0 || rgb == WHITE {
-                    canvas.put(MIDDLE + dx, rim - up, rgb);
+                    canvas.put(open_at + dx, rim - up, rgb);
                 }
             }
         }
     }
     // The gift is behind the box while it comes out of it, and in front
     // of all the rest once it is out.
-    if let Some(pose) = pose.as_ref().filter(|pose| pose.inside.is_some()) {
-        canvas.clip = rim + 1;
-        draw_gift(&mut canvas, gift, pose, plan.seed);
-        canvas.clip = HEIGHT as i32;
+    let coming_out = |canvas: &mut Canvas| {
+        if let Some(pose) = pose.as_ref().filter(|pose| pose.inside.is_some()) {
+            canvas.clip = rim + 1;
+            draw_gift(canvas, gift, pose, plan.seed);
+            canvas.clip = HEIGHT as i32;
+        }
+    };
+    if parcel.is_none() {
+        coming_out(&mut canvas);
     }
-    if t < POP {
+    if plan.second {
+        // (The first has the parcel.)
+    } else if t < POP {
         let lying = Lying {
             floats,
             ..shaken(plan.shake, t)
@@ -1315,7 +1437,12 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
                 canvas.put_presents((at % wide) as i32, (at / wide) as i32, *px);
             }
         }
-    } else if t < BOX_GOES.1 {
+    } else if let Some(parcel) = parcel {
+        opened_parcel(&mut canvas, plan, parcel, t);
+    } else if let Some(wrapped) = &wrapped
+        && t < BOX_GOES.1
+    {
+        let ((_, under), high) = (wrapped.lid, present::HEIGHT);
         // The box, open: its rim dark inside, falling away in specks at
         // the end.
         let part =
@@ -1345,8 +1472,14 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
             }
         }
     }
+    if parcel.is_some() {
+        coming_out(&mut canvas);
+    }
     // The lid, and the two loops of the bow, flying off.
-    if let Some(at) = in_span(t, (POP, POP + 1000)) {
+    if let Some(wrapped) = &wrapped
+        && let Some(at) = in_span(t, (POP, POP + 1000))
+    {
+        let (top, under) = wrapped.lid;
         let secs = at as f64 / 1000.0;
         let side = if plan.lid_right { 1.0 } else { -1.0 };
         let (x, y) = dragged((side * 40.0, -95.0), 0.3, 210.0, secs);
@@ -1394,8 +1527,9 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
             }
         }
     }
-    if t >= BURSTS {
-        burst(&mut canvas, plan, wrapped.ribbon, t - BURSTS, (MIDDLE, rim));
+    if t >= BURSTS && !plan.second {
+        let ribbon = present::ribbon(plan.design);
+        burst(&mut canvas, plan, ribbon, t - BURSTS, (open_at, rim));
     }
     if let Some(pose) = pose.as_ref().filter(|pose| pose.inside.is_none()) {
         draw_gift(&mut canvas, gift, pose, plan.seed);
@@ -1496,6 +1630,41 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
     })
 }
 
+/// A parcel once it is open: as it is then, falling away in specks at the end,
+/// and what comes off it, flying away as a present's lid does.
+fn opened_parcel(canvas: &mut Canvas, plan: &Plan, parcel: Parcel, t: u64) {
+    let mut draw = |rows: &[&str], (dx, dy): (i32, i32), flip: bool, seed: u64, part: f64| {
+        let (wide, high) = (rows[0].len() as i32, rows.len() as i32);
+        for (y, row) in rows.iter().enumerate() {
+            let y = if flip { high - 1 - y as i32 } else { y as i32 };
+            for (x, key) in row.bytes().enumerate() {
+                let at = (MIDDLE - wide / 2 + x as i32, FOOT - high + y);
+                if let Some(rgb) = valentine::colour(key)
+                    && !specked(plan.seed ^ seed, at.0, at.1, part)
+                {
+                    canvas.put(at.0 + dx, at.1 + dy, rgb);
+                }
+            }
+        }
+    };
+    if t < BOX_GOES.1 {
+        let part = in_span(t, BOX_GOES).map_or(0.0, |at| at as f64);
+        let part = part / (BOX_GOES.1 - BOX_GOES.0) as f64;
+        draw(parcel.open(), (0, 0), false, 0x3, part);
+    }
+    if let Some(rows) = parcel.off()
+        && let Some(at) = in_span(t, (POP, POP + 1000))
+    {
+        let secs = at as f64 / 1000.0;
+        let side = if plan.lid_right { 1.0 } else { -1.0 };
+        let (x, y) = dragged((side * 46.0, -105.0), 0.3, 210.0, secs);
+        let flip = (at / 140) % 2 == 1;
+        let fading = (secs - 0.7).max(0.0) / 0.3;
+        let by = (x.round() as i32, y.round() as i32);
+        draw(rows, by, flip, 0x5, fading);
+    }
+}
+
 /// The longest name written on one line of a tag; a longer one with a
 /// space in it is written on two, broken where the longer line is
 /// shortest.
@@ -1522,6 +1691,7 @@ fn lines_of(name: &str) -> Vec<String> {
 }
 
 /// How large the tag with a gift's name is, in its own pixels.
+#[cfg(test)]
 pub fn tag_size(gift: usize) -> (usize, usize) {
     name_tag_size(GIFTS[gift % GIFTS.len()].name)
 }
@@ -1580,6 +1750,7 @@ pub struct Tag {
 /// round corners, as RGBA. For one opened for the first time (`new`, how
 /// far its glint is along: see `badge_glint`), "NEW" in a red flag at the
 /// plate's top right, over its edge.
+#[cfg(test)]
 pub fn tag(gift: usize, new: Option<u64>) -> Tag {
     name_tag(GIFTS[gift % GIFTS.len()].name, new)
 }

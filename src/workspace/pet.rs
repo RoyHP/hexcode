@@ -49,11 +49,11 @@ const PET_SAVE_EVERY: Duration = Duration::from_secs(10 * 60);
 /// The pet, and what it is drawn with.
 pub(super) struct PetView {
     pub(super) life: pet::Pet,
-    sprite: TileGpu,
+    pub(super) sprite: TileGpu,
     pixels: wgpu::Texture,
     /// The picture in the texture now: which look and frame, whether
-    /// mirrored, and whether with its hat.
-    drawn: Option<(pet::Skin, usize, bool, bool)>,
+    /// mirrored, and what it has on.
+    drawn: Option<(pet::Skin, usize, bool, pet::Worn)>,
     /// Its bubble: the words, the box behind them and the tail.
     pub(super) words: Option<Label>,
     pub(super) bubble: TileGpu,
@@ -133,6 +133,19 @@ impl Workspace {
             size,
             room: room.max(0),
         })
+    }
+
+    /// The middle of the pet's head and the row it stands on, in physical
+    /// pixels, while it is in its place to be seen.
+    pub(super) fn pet_stands(&self) -> Option<((f32, f32), f32)> {
+        if !self.window_visible || self.panel_open() || self.pet_out() {
+            return None;
+        }
+        let (view, place) = (self.pet.as_ref()?, self.pet_place()?);
+        let x = view.life.look().x as f32 + pet::WIDTH as f32 / 2.0;
+        let y = pet::HEIGHT as f32 * 0.6;
+        let head = (place.left + x * place.pixel, place.top + y * place.pixel);
+        Some((head, place.top + place.size))
     }
 
     /// The size of a bubble holding `lines` lines of `cols` characters.
@@ -248,7 +261,7 @@ impl Workspace {
                 look.skin,
                 look.frame,
                 look.mirrored,
-                look.hat,
+                look.worn(),
                 local.x as i32,
                 local.y as i32,
             ))
@@ -376,10 +389,12 @@ impl Workspace {
         let skin = self.pet_skin();
         let snow = self.pet_snow();
         let theme = self.options.config.snow;
+        let costume = self.pet_costume();
         let view = self.pet.as_mut()?;
         view.life.set_skin(skin);
         view.life.observe(world, calendar);
         view.life.dress(theme);
+        view.life.costume(costume);
         view.life.weather(snow);
         view.life.tick(now, room)
     }
@@ -403,12 +418,12 @@ impl Workspace {
             return;
         };
         let look = view.life.look();
-        let picture = (look.skin, look.frame, look.mirrored, look.hat);
+        let picture = (look.skin, look.frame, look.mirrored, look.worn());
         if view.drawn != Some(picture) {
             Scene::write_pixels(
                 &self.gpu,
                 &view.pixels,
-                &pet::picture(look.skin, look.frame, look.mirrored, look.hat),
+                &pet::picture(look.skin, look.frame, look.mirrored, look.worn()),
             );
             view.drawn = Some(picture);
         }
@@ -572,7 +587,7 @@ impl Workspace {
         let middle = Vec2::new(pet::WIDTH as f32 / 2.0, pet::HEIGHT as f32 * 0.7);
         let (x, y) = (0..pet::WIDTH as i32)
             .flat_map(|x| (0..pet::HEIGHT as i32).map(move |y| (x, y)))
-            .filter(|&(x, y)| pet::solid(look.skin, look.frame, look.mirrored, look.hat, x, y))
+            .filter(|&(x, y)| pet::solid(look.skin, look.frame, look.mirrored, look.worn(), x, y))
             .min_by(|a, b| {
                 let far = |(x, y): (i32, i32)| Vec2::new(x as f32, y as f32).distance(middle);
                 far(*a).total_cmp(&far(*b))

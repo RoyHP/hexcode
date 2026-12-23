@@ -16,7 +16,45 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-type Point = (f32, f32);
+pub(super) type Point = (f32, f32);
+
+impl Picture {
+    /// Its pixels premultiplied, from 0 to 1.
+    pub(super) fn premultiplied(&self) -> Vec<[f32; 4]> {
+        (self.rgba.as_chunks::<4>().0.iter())
+            .map(|&[r, g, b, a]| {
+                let alpha = f32::from(a) / 255.0;
+                let part = |value: u8| f32::from(value) / 255.0 * alpha;
+                [part(r), part(g), part(b), alpha]
+            })
+            .collect()
+    }
+
+    /// A picture of such pixels.
+    pub(super) fn of(width: u32, height: u32, pixels: &[[f32; 4]]) -> Self {
+        let rgba = pixels
+            .iter()
+            .flat_map(|pixel| {
+                let alpha = pixel[3];
+                let colour = |at: usize| {
+                    let value = if alpha > 0.0 { pixel[at] / alpha } else { 0.0 };
+                    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+                };
+                [
+                    colour(0),
+                    colour(1),
+                    colour(2),
+                    (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+                ]
+            })
+            .collect();
+        Self {
+            width,
+            height,
+            rgba,
+        }
+    }
+}
 
 /// Where the hat sits on an icon 1024 pixels square: the middle of its
 /// brim, how far it is turned (against the clock: it leans out over the
@@ -43,7 +81,7 @@ const ROWS: usize = 5;
 
 /// How much of each pixel of a part of the picture a shape covers, from
 /// 0 to 1.
-struct Mask {
+pub(super) struct Mask {
     left: i32,
     top: i32,
     width: usize,
@@ -52,7 +90,41 @@ struct Mask {
 }
 
 impl Mask {
-    fn new(width: u32, height: u32) -> Self {
+    /// One for the part of a picture so large that an outline is in, and no
+    /// more.
+    pub(super) fn about(outline: &[Point], width: u32, height: u32) -> Self {
+        let least = |of: fn(&Point) -> f32| outline.iter().map(of).fold(f32::MAX, f32::min);
+        let most = |of: fn(&Point) -> f32| outline.iter().map(of).fold(f32::MIN, f32::max);
+        let within = |at: f32, size: u32| at.clamp(0.0, size as f32) as i32;
+        let (left, top) = (
+            within(least(|p| p.0), width),
+            within(least(|p| p.1), height),
+        );
+        let right = within(most(|p| p.0).ceil(), width);
+        let foot = within(most(|p| p.1).ceil(), height);
+        let (width, height) = ((right - left).max(0) as usize, (foot - top).max(0) as usize);
+        Self {
+            left,
+            top,
+            width,
+            height,
+            cover: vec![0.0; width * height],
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.cover.is_empty()
+    }
+
+    /// Each pixel of the picture it covers at all, and how much of it.
+    pub(super) fn each(&self, mut then: impl FnMut(usize, usize, f32)) {
+        for (at, cover) in self.cover.iter().enumerate().filter(|(_, c)| **c > 0.0) {
+            let (x, y) = (at % self.width, at / self.width);
+            then(x + self.left as usize, y + self.top as usize, *cover);
+        }
+    }
+
+    pub(super) fn new(width: u32, height: u32) -> Self {
         Self {
             left: 0,
             top: 0,
@@ -68,7 +140,7 @@ impl Mask {
 
     /// Add a shape (an outline of points, closed), where it covers more
     /// than what is there.
-    fn add(&mut self, outline: &[Point]) {
+    pub(super) fn add(&mut self, outline: &[Point]) {
         let (mut top, mut bottom) = (f32::MAX, f32::MIN);
         for (_, y) in outline {
             top = top.min(*y);
@@ -118,7 +190,7 @@ impl Mask {
 
     /// The mask blurred, `soft` pixels or so each way: three passes of
     /// an average across and three down, which come close to a gaussian.
-    fn blurred(&self, soft: f32) -> Mask {
+    pub(super) fn blurred(&self, soft: f32) -> Mask {
         let reach = (soft / 1.7).round().max(1.0) as usize;
         let mut cover = self.cover.clone();
         let (width, height) = (self.width, self.height);
@@ -165,7 +237,13 @@ impl Mask {
 
 /// The points of a curve from `a` to `d` drawn towards `b` and `c`, not
 /// counting `a`.
-fn curve(a: Point, b: Point, c: Point, d: Point, steps: usize) -> impl Iterator<Item = Point> {
+pub(super) fn curve(
+    a: Point,
+    b: Point,
+    c: Point,
+    d: Point,
+    steps: usize,
+) -> impl Iterator<Item = Point> {
     (1..=steps).map(move |step| {
         let t = step as f32 / steps as f32;
         let u = 1.0 - t;
@@ -292,7 +370,7 @@ impl Place {
     }
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(super) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);
     [0, 1, 2].map(|at| a[at] + (b[at] - a[at]) * t)
 }
@@ -355,13 +433,7 @@ pub fn wear(icon: &Picture) -> Picture {
     );
 
     // Worked out premultiplied, from 0 to 1.
-    let mut pixels: Vec<[f32; 4]> = (icon.rgba.as_chunks::<4>().0.iter())
-        .map(|&[r, g, b, a]| {
-            let alpha = f32::from(a) / 255.0;
-            let part = |value: u8| f32::from(value) / 255.0 * alpha;
-            [part(r), part(g), part(b), alpha]
-        })
-        .collect();
+    let mut pixels = icon.premultiplied();
     let over = |pixel: &mut [f32; 4], colour: [f32; 3], cover: f32| {
         for (value, colour) in pixel.iter_mut().zip(colour) {
             *value = colour * cover + *value * (1.0 - cover);
@@ -397,27 +469,7 @@ pub fn wear(icon: &Picture) -> Picture {
             }
         }
     }
-    let rgba = pixels
-        .iter()
-        .flat_map(|pixel| {
-            let alpha = pixel[3];
-            let colour = |at: usize| {
-                let value = if alpha > 0.0 { pixel[at] / alpha } else { 0.0 };
-                (value.clamp(0.0, 1.0) * 255.0).round() as u8
-            };
-            [
-                colour(0),
-                colour(1),
-                colour(2),
-                (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-            ]
-        })
-        .collect();
-    Picture {
-        width,
-        height,
-        rgba,
-    }
+    Picture::of(width, height, &pixels)
 }
 
 #[cfg(test)]

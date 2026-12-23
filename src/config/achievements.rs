@@ -1,10 +1,11 @@
 //! What has been had, kept in the settings file so that the settings can
 //! show it (see `settings::achievements`): which gifts have come
-//! out of presents and which Christmas cookies have been eaten, when each first
+//! out of presents, which Christmas cookies have been eaten and which of
+//! Valentine's sweets have come out of a parcel, when each first
 //! was and how many times. The things are in groups (`Group`), and each
 //! that can be had has a number of its own in its group, given once and never
 //! changed or given again (see `santa::gift::GIFTS` and
-//! `santa::cookie::COOKIES`), and
+//! `santa::cookie::COOKIES`, `valentine::sweets::SWEETS`), and
 //! the file keeps one string under `"achievements"`: standard base64 (the
 //! alphabet `A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`; written padded with `=`,
 //! read padded or not) of a JSON document,
@@ -18,6 +19,9 @@
 //! a record for each thing had, under its number: `t` when it
 //! was first had, in seconds since 1970, and `n` how many times (one at
 //! least; a gift's openings; something had once and for all stays at one).
+//! One of Valentine's (`valentines`) has `l` as well, when it was last had: the
+//! pet's own is given once a year. That has `by` too, which pet it was that gave
+//! it last, `pixel` or `shepherd`.
 //! The records are written in order of their numbers, so the string stays
 //! the same for the same things had. Only `pack` and `unpack` know what the
 //! string is made of.
@@ -54,16 +58,23 @@ const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwx
 pub enum Group {
     Gifts,
     Cookies,
+    Valentines,
 }
 
 impl Group {
-    pub const ALL: [Group; 2] = [Group::Gifts, Group::Cookies];
+    pub const ALL: [Group; 3] = [Group::Gifts, Group::Cookies, Group::Valentines];
 
     fn key(self) -> &'static str {
         match self {
             Group::Gifts => "got",
             Group::Cookies => "cookies",
+            Group::Valentines => "valentines",
         }
+    }
+
+    /// Whether it is kept when one of it was last had.
+    fn keeps_last(self) -> bool {
+        self == Group::Valentines
     }
 }
 
@@ -82,7 +93,16 @@ pub struct Record {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Achievements {
     groups: [Vec<Record>; Group::ALL.len()],
+    /// When those were last had of which that is kept: their numbers, and in
+    /// seconds since 1970.
+    last: Vec<(Group, u64, u64)>,
+    /// Whether it was the shepherd that gave the pet's own valentine last, or
+    /// Pixel; none if the file does not say.
+    by_the_shepherd: Option<bool>,
 }
+
+/// The two pets as the file has them, by whether it is the shepherd.
+const PETS: [(&str, bool); 2] = [("pixel", false), ("shepherd", true)];
 
 /// Base64, padded.
 fn to_base64(bytes: &[u8]) -> String {
@@ -159,6 +179,15 @@ impl Achievements {
             let got = document.get(group.key()).and_then(Value::as_object);
             for (number, entry) in got.into_iter().flatten() {
                 if let Some(record) = record(number, entry) {
+                    if let Some(last) = entry.get("l").and_then(Value::as_u64) {
+                        read.last_had(group, record.number, last);
+                    }
+                    if group.keeps_last()
+                        && let Some(by) = entry.get("by").and_then(Value::as_str)
+                    {
+                        let mut pets = PETS.iter();
+                        read.by_the_shepherd = pets.find(|(name, _)| *name == by).map(|pet| pet.1);
+                    }
                     read.join(group, record);
                 }
             }
@@ -185,6 +214,35 @@ impl Achievements {
         records.find(|had| had.number == number)
     }
 
+    /// When something was last had, as far as that is kept: of what it is not,
+    /// when it was first.
+    pub fn last(&self, group: Group, number: u64) -> Option<u64> {
+        let first = self.get(group, number)?.first;
+        let mut kept = self.last.iter();
+        let last = kept.find(|(of, had, _)| (*of, *had) == (group, number));
+        Some(last.map_or(first, |(.., at)| *at))
+    }
+
+    /// Whether it was the shepherd that gave the pet's own valentine last, if
+    /// the file can tell.
+    pub fn by_the_shepherd(&self) -> Option<bool> {
+        self.by_the_shepherd
+    }
+
+    /// The pet's own valentine has been had, from that pet.
+    pub fn given(&mut self, number: u64, at: u64, shepherd: bool) -> bool {
+        self.by_the_shepherd = Some(shepherd);
+        self.had(Group::Valentines, number, at)
+    }
+
+    fn last_had(&mut self, group: Group, number: u64, at: u64) {
+        if group.keeps_last() {
+            self.last
+                .retain(|(of, had, _)| (*of, *had) != (group, number));
+            self.last.push((group, number, at));
+        }
+    }
+
     pub fn has(&self, group: Group, number: u64) -> bool {
         self.get(group, number).is_some()
     }
@@ -204,6 +262,7 @@ impl Achievements {
             count: 1,
         };
         self.join(group, record);
+        self.last_had(group, number, at);
         new
     }
 }
@@ -242,6 +301,9 @@ fn had_in(document: &mut Value, group: Group, number: u64, at: u64) {
         .map_or(0, |n| n.max(1));
     entry.insert("t".to_owned(), json!(first));
     entry.insert("n".to_owned(), json!(count.saturating_add(1)));
+    if group.keeps_last() {
+        entry.insert("l".to_owned(), json!(at));
+    }
     got.insert(key, Value::Object(entry));
     // In order of their numbers (any key that is not one last, as it was).
     let mut keys: Vec<String> = got.keys().cloned().collect();
@@ -264,6 +326,29 @@ pub(super) fn write(document: &mut Value, group: Group, number: u64, at: u64) ->
         .and_then(unpack)
         .unwrap_or_else(|| json!({ "v": VERSION, "got": {} }));
     had_in(&mut inner, group, number, at);
+    document["achievements"] = json!(pack(&inner));
+    Ok(())
+}
+
+/// The same of the pet's own valentine, from that pet.
+pub(super) fn write_given(
+    document: &mut Value,
+    number: u64,
+    at: u64,
+    shepherd: bool,
+) -> Result<()> {
+    write(document, Group::Valentines, number, at)?;
+    let own = document.get("achievements").and_then(Value::as_str);
+    let Some(mut inner) = own.and_then(unpack) else {
+        return Ok(());
+    };
+    let got = inner.get_mut(Group::Valentines.key());
+    let mut entries = got.and_then(Value::as_object_mut).into_iter().flatten();
+    let entry = entries.find(|(key, _)| key.parse::<u64>().ok() == Some(number));
+    if let Some((_, Value::Object(entry))) = entry {
+        let by = PETS[usize::from(shepherd)].0;
+        entry.insert("by".to_owned(), json!(by));
+    }
     document["achievements"] = json!(pack(&inner));
     Ok(())
 }
@@ -747,5 +832,64 @@ mod tests {
         drop(other);
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&folder);
+    }
+
+    #[test]
+    fn valentines_sweets_are_a_group_beside_the_others_which_stay_as_they_are() {
+        use super::Group::Valentines;
+        // What 0.16.1 wrote, with a field and a group of a later version's.
+        let before = json!({
+            "v": 1,
+            "got": { "17": { "t": 1_796_515_200, "n": 2, "x": 5 } },
+            "cookies": { "3": { "t": 1_796_515_300, "n": 1 } },
+            "eggs": { "1": { "t": 1, "n": 1 } },
+        });
+        let mut settings = json!({ "achievements": string(before.clone()), "theme": "none" });
+        let read = Achievements::from_json(settings.get("achievements"));
+        assert_eq!(read.records(Valentines), []);
+        assert_eq!(
+            (read.records(Gifts).len(), read.records(Cookies).len()),
+            (1, 1)
+        );
+        for at in [1_801_500_000, 1_801_600_000] {
+            write(&mut settings, Valentines, 29, at).unwrap();
+        }
+        let mut after = unpack(settings["achievements"].as_str().unwrap()).unwrap();
+        let own = after.as_object_mut().unwrap().remove("valentines").unwrap();
+        assert_eq!(after, before);
+        assert_eq!(settings["theme"], "none");
+        // (When it was last had is kept, for the pet's own is given once a
+        // year.)
+        let kept = json!({ "29": { "t": 1_801_500_000, "n": 2, "l": 1_801_600_000 } });
+        assert_eq!(own, kept);
+        let read = Achievements::from_json(settings.get("achievements"));
+        assert_eq!(read.records(Valentines), [record(29, 1_801_500_000, 2)]);
+        assert_eq!(read.last(Valentines, 29), Some(1_801_600_000));
+        assert_eq!(read.last(Valentines, 28), None);
+        // Which pet gave it is kept as well, the last one that did.
+        assert_eq!(read.by_the_shepherd(), None);
+        let mut given = settings.clone();
+        for shepherd in [false, true] {
+            write_given(&mut given, 29, 1_833_000_000, shepherd).unwrap();
+            let read = Achievements::from_json(given.get("achievements"));
+            assert_eq!(read.by_the_shepherd(), Some(shepherd));
+        }
+        let after = unpack(given["achievements"].as_str().unwrap()).unwrap();
+        let own = json!({
+            "29": { "t": 1_801_500_000, "n": 4, "l": 1_833_000_000, "by": "shepherd" },
+        });
+        assert_eq!(after["valentines"], own);
+        // Of a gift it is not: the winter's records are what they were.
+        write(&mut settings, Gifts, 17, 1_796_600_000).unwrap();
+        let after = unpack(settings["achievements"].as_str().unwrap()).unwrap();
+        let gift = json!({ "t": 1_796_515_200, "n": 3, "x": 5 });
+        assert_eq!(after["got"]["17"], gift);
+        assert_eq!(after["valentines"], kept);
+        let read = Achievements::from_json(settings.get("achievements"));
+        assert_eq!(read.last(Gifts, 17), Some(1_796_515_200));
+        // Had in this run and not written yet, it is the same.
+        let mut had = read;
+        had.had(Valentines, 29, 1_833_000_000);
+        assert_eq!(had.last(Valentines, 29), Some(1_833_000_000));
     }
 }

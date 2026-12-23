@@ -35,6 +35,8 @@ pub mod snowman;
 
 use std::time::{Duration, Instant};
 
+use crate::season::Season;
+
 /// How often the flakes move, and how often in a storm's wind. In an
 /// ordinary fall no flake goes more than one step at a time. In a storm
 /// the faster ones go a step at one tick and two at the next: at that
@@ -150,13 +152,20 @@ const SHAPES: [&[&str]; KINDS] = [
 ];
 const CHUNK: [u32; KINDS] = [1, 1, 1, 2, 2];
 
-/// Whether it snows in a month (1 is January): November to January.
+/// Whether it snows in a month (1 is January): November to January, the
+/// winter (see `season`), which is whole months.
 fn snowy(month: u32) -> bool {
-    matches!(month, 11 | 12 | 1)
+    Season::Winter.has((month, 1))
 }
 
 /// Whether it is the season for snow, by this Mac's own calendar.
 pub fn in_season() -> bool {
+    in_season_by(|| local_time().map(|(month, ..)| month))
+}
+
+/// The same, where the month it is by this Mac's calendar is known
+/// already, or is to be found by `month` if nothing says otherwise.
+pub fn in_season_by(month: impl FnOnce() -> Option<u32>) -> bool {
     #[cfg(test)]
     if tests::WINTER.get() {
         return true;
@@ -169,7 +178,7 @@ pub fn in_season() -> bool {
     {
         return snowy(month);
     }
-    local_time().is_some_and(|(month, ..)| snowy(month))
+    month().is_some_and(snowy)
 }
 
 /// This Mac's own calendar and clock: the month (1 is January), the day of

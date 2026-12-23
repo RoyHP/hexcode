@@ -73,6 +73,7 @@ mod achievements;
 mod adopt;
 mod aside;
 mod badge;
+mod callers;
 mod changes;
 mod collected;
 mod composing;
@@ -91,6 +92,7 @@ mod notices;
 mod options;
 mod panels;
 mod panes;
+mod parcels;
 mod pasting;
 mod pet;
 mod popout;
@@ -100,6 +102,7 @@ mod render;
 mod restarts;
 mod runners;
 mod saving;
+mod seasons;
 mod sections;
 mod signs;
 mod sky;
@@ -112,6 +115,7 @@ mod tags;
 mod themes;
 mod turns;
 mod unwrapping;
+mod valentine;
 mod viewer;
 mod visits;
 
@@ -290,9 +294,17 @@ pub struct Workspace {
     /// The present the sleigh has let go, if there is one, and what it is
     /// drawn with.
     gift: PresentView,
+    /// The pet's valentine (see `parcels`).
+    card: parcels::PetsCard,
     /// What day it is (on Christmas Eve the sleigh comes every five
     /// minutes and its first reindeer's nose glows).
     eve: eve::Eve,
+    /// Which season it is, as the last frame found.
+    season: seasons::Seasons,
+    /// What the window is dressed up with for Valentine's.
+    dressing: valentine::Dressing,
+    /// And who calls then.
+    calls: callers::Calls,
     /// The snow that has settled, and the plow that clears it.
     settling: drift::Settling,
     /// The string lights along the top, and whether the Dock icon wears
@@ -494,6 +506,9 @@ impl Workspace {
         let weather = options.pet_seed.unwrap_or_else(snow::seed);
         let santa = options.sleigh();
         let eve = eve::Eve::new(options.sleigh_by_clock);
+        let season = seasons::Seasons::new(options.sleigh_by_clock);
+        let calls = callers::Calls::new(options.sleigh_by_clock);
+        let card = parcels::PetsCard::new(options.sleigh_by_clock);
         let runners = runners::Visitors::new(options.sleigh_by_clock);
         Ok(Self {
             gpu,
@@ -544,7 +559,11 @@ impl Workspace {
             santa,
             santa_view: None,
             gift: PresentView::default(),
+            card,
             eve,
+            season,
+            dressing: Default::default(),
+            calls,
             settling: Default::default(),
             strand: Default::default(),
             perches: Default::default(),

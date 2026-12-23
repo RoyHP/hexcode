@@ -100,6 +100,35 @@ pub(super) struct SantaView {
     drawn: Option<usize>,
 }
 
+/// Flakes as tiles, each with a picture of its kind, and the labels they
+/// are cut at (see `snow::Snow::drawn`).
+pub(super) fn flake_tiles<'a>(
+    flakes: impl Iterator<Item = (snow::Flake, usize)>,
+    pictures: &'a [TileGpu],
+    front: &snow::Front,
+) -> (Vec<(&'a TileGpu, TileParams)>, Vec<[f32; 4]>) {
+    let flakes: Vec<_> = flakes
+        .filter_map(|(flake, cuts)| {
+            let tile = pictures.get(flake.kind)?;
+            let size = Vec2::splat(flake.size);
+            let center = Vec2::new(flake.x, flake.y) + size / 2.0;
+            let params = TileParams {
+                opacity: flake.opacity,
+                cuts,
+                ..TileParams::plain(center.extend(0.0), size)
+            };
+            Some((tile, params))
+        })
+        .collect();
+    // The labels as far as any flake is cut at them.
+    let most = flakes.iter().map(|(_, p)| p.cuts).max().unwrap_or(0);
+    let cuts = front.clear[..most]
+        .iter()
+        .map(|patch| [patch.from.0, patch.from.1, patch.to.0, patch.to.1])
+        .collect();
+    (flakes, cuts)
+}
+
 impl Workspace {
     /// Where it snows: mostly in what the sessions do not cover.
     pub(super) fn sky(&self) -> snow::Sky {
@@ -114,7 +143,7 @@ impl Workspace {
 
     /// Whether it snows: it is the season, and the setting is on.
     pub(super) fn snowing(&self) -> bool {
-        self.options.config.snow && snow::in_season()
+        self.options.config.snow && self.in_winter()
     }
 
     /// Let the snow fall, and have tiles enough for the flakes in sight;
@@ -163,7 +192,7 @@ impl Workspace {
     /// Why the sleigh cannot fly now, if it cannot.
     pub(super) fn santa_grounded(&self) -> Option<santa::Grounded> {
         sleigh_grounded(
-            snow::in_season(),
+            self.in_winter(),
             self.options.config.snow,
             santa::pixel(self.viewport, self.scale).is_some(),
             self.window_visible,
@@ -266,6 +295,14 @@ impl Workspace {
         if !self.snow.in_sight() {
             return Default::default();
         }
+        let front = self.in_front_of_the_snow(tiles);
+        let flakes = self.snow.drawn(&front, crate::gpu::scene::CUTS);
+        flake_tiles(flakes, &self.snow_tiles, &front)
+    }
+
+    /// What the snow is behind, as this frame draws it, and whatever else
+    /// falls where it would (see `valentine`).
+    pub(super) fn in_front_of_the_snow(&self, tiles: &[(&TileGpu, TileParams)]) -> snow::Front {
         // A large font makes labels taller.
         let l = &self.layout;
         let low = [l.heading_h, l.label_h, l.stack_label_h, l.button_h]
@@ -276,7 +313,7 @@ impl Workspace {
                 .iter()
                 .any(|slot| std::ptr::eq(tile, &slot.pane_tile))
         };
-        let front = snow::Front {
+        snow::Front {
             clear: tiles
                 .iter()
                 .filter_map(|(_, p)| snow_kept_clear(p, low))
@@ -287,29 +324,7 @@ impl Workspace {
                 .filter_map(|(_, p)| snow_covered(self.viewport, p))
                 .collect(),
         }
-        .joined(self.scale);
-        let flakes: Vec<_> = self
-            .snow
-            .drawn(&front, crate::gpu::scene::CUTS)
-            .filter_map(|(flake, cuts)| {
-                let tile = self.snow_tiles.get(flake.kind)?;
-                let size = Vec2::splat(flake.size);
-                let center = Vec2::new(flake.x, flake.y) + size / 2.0;
-                let params = TileParams {
-                    opacity: flake.opacity,
-                    cuts,
-                    ..TileParams::plain(center.extend(0.0), size)
-                };
-                Some((tile, params))
-            })
-            .collect();
-        // The labels as far as any flake is cut at them.
-        let most = flakes.iter().map(|(_, p)| p.cuts).max().unwrap_or(0);
-        let cuts = front.clear[..most]
-            .iter()
-            .map(|patch| [patch.from.0, patch.from.1, patch.to.0, patch.to.1])
-            .collect();
-        (flakes, cuts)
+        .joined(self.scale)
     }
 }
 

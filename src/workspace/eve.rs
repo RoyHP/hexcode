@@ -15,7 +15,7 @@
 //! frame a flight sets out, and on no other day.
 
 use super::*;
-use crate::days::{Calendar, Day, Reading};
+use crate::days::{self, Calendar, Day, Reading};
 use crate::pet::When;
 
 /// How long the pet keeps quiet about the sleigh on those days after it last
@@ -90,6 +90,14 @@ impl Eve {
         self.reading.and(self.calendar.span())
     }
 
+    /// The clock a step pretends, if one does.
+    pub(super) fn pretended(&self) -> Option<Reading> {
+        self.calendar
+            .pretended()
+            .then(|| self.calendar.read())
+            .flatten()
+    }
+
     /// The clock as this frame read it, as the sleigh goes by it.
     pub(super) fn wall(&self) -> Option<santa::Wall> {
         self.reading.map(|reading| reading.wall())
@@ -155,15 +163,25 @@ impl Workspace {
     /// `12-25` Christmas Day);
     /// `clock:MM-DD:HH:MM:SS` has it go by a clock that says that now, and
     /// goes on from there, as the app goes by its own: the sleigh too.
+    /// Each says the date for the other seasons as well (see `seasons`),
+    /// but `ordinary`, which leaves it to the clock; it is the winter,
+    /// though, for as long as its month is.
     pub fn day_command(&mut self, command: &str) -> Result<()> {
         let usage = || anyhow::anyhow!("day:eve|ordinary|MM-DD|clock:MM-DD:HH:MM:SS");
         match command.split_once(':') {
-            None if command == "eve" => self.eve.calendar.tell(Day::ChristmasEve),
-            None if command == "ordinary" => self.eve.calendar.tell(Day::Ordinary),
-            None => self
-                .eve
-                .calendar
-                .tell(Day::named(command).ok_or_else(usage)?),
+            None if command == "eve" => {
+                self.eve.calendar.tell(Day::ChristmasEve);
+                self.season.tell(Some((12, 24)));
+            }
+            None if command == "ordinary" => {
+                self.eve.calendar.tell(Day::Ordinary);
+                self.season.tell(None);
+            }
+            None => {
+                let date = days::date(command).ok_or_else(usage)?;
+                self.eve.calendar.tell(Day::of(date.0, date.1));
+                self.season.tell(Some(date));
+            }
             Some(("clock", when)) => {
                 let (date, time) = when.split_once(':').ok_or_else(usage)?;
                 let parts: Vec<f64> = time
@@ -178,6 +196,7 @@ impl Workspace {
                 if !self.eve.calendar.pretend(date, secs) {
                     anyhow::bail!("day:{command}: there is no such day, or time of day");
                 }
+                self.season.tell(None);
             }
             _ => return Err(usage()),
         }

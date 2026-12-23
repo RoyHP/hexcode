@@ -263,7 +263,7 @@ impl Workspace {
     /// sleigh, but a window too small for them is a matter for each visit.
     fn runners_grounded(&self) -> Option<santa::Grounded> {
         sleigh_grounded(
-            snow::in_season(),
+            self.in_winter(),
             self.options.config.snow,
             true,
             self.window_visible,
@@ -383,10 +383,10 @@ impl Workspace {
         found
     }
 
-    /// Whether the pet is the dog and is out after the gingerbread man:
-    /// then his place is empty.
+    /// Whether the pet is the dog and is out after the gingerbread man, or
+    /// either of them is out playing Cupid: then its place is empty.
     pub(super) fn pet_out(&self) -> bool {
-        self.pet_skin() == pet::Skin::Shepherd && self.runners.runners.dog_out()
+        self.pet_flies() || self.pet_skin() == pet::Skin::Shepherd && self.runners.runners.dog_out()
     }
 
     /// Whether the dog may go out after the gingerbread man: he is not the

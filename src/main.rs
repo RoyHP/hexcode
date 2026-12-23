@@ -39,6 +39,7 @@ mod remote;
 mod runners;
 mod santa;
 mod search;
+mod season;
 mod session;
 mod session_options;
 mod settings;
@@ -51,6 +52,7 @@ mod theme;
 mod turns;
 mod update;
 mod usage;
+mod valentine;
 mod window;
 mod workspace;
 
@@ -172,7 +174,21 @@ Testing (no window):
                        the sleigh comes every five minutes and its first
                        reindeer's nose glows; on 12-21, 12-22 and 12-23
                        every 20, 15 and 10; HEXCODE_DAY=12-24 in a
-                       development build) |
+                       development build; 02-14 is Valentine's, where
+                       it is not the winter) |
+                       valentine:seen:SECS | valentine:aglow:N[,N...]|auto |
+                       caller:cupid|balloon|pigeon|lovebirds|hedgehogs|
+                       swans|bee[:SEED] | caller:at:FRACTION | caller:burst |
+                       caller:off | caller:clock | caller:pause:SECS |
+                       caller:due:KIND[:SEED] |
+                       parcel:rest[:ID|bottom|air:X,Y|at:X,Y[:PARCEL]] |
+                       parcel:add[:...] | parcel:open[:MS] |
+                       parcel:sweet:SWEET | parcel:send | parcel:card |
+                       parcel:age:SECS | parcel:wiggle | parcel:off (what
+                       the window wears, who calls and what they let go from
+                       1 to 15 February: with HEXCODE_MONTH=2 in a
+                       development build; PARCEL is arrow, letter, box, bag
+                       or card, SWEET 1 to 30 or a name) |
                        present:fly[:SEED[:DESIGN[:ALONG[:floats|lands]]]] |
                        present:fall:FRACTION[:SEED[:DESIGN[:ALONG
                        [:floats|lands]]]] |
@@ -227,7 +243,7 @@ Testing (no window):
                        drift:after:SECS |
                        plow:go | plow:at:FRACTION | plow:off | plow:due[:SECS] |
                        lights:on|off|auto | lights:at:SECS | lights:flicker[:N] |
-                       dock:icon:PATH (the Dock icon with its hat, as PNG) |
+                       dock:icon|arrow:PATH (the Dock icon with its hat, as PNG) |
                        perch:bird[:SEED] | perch:robin[:SEED] |
                        perch:cardinal[:SEED] |
                        perch:elf[:SEED[:left|right|top]] | perch:owl[:SEED]

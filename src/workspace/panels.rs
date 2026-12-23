@@ -524,6 +524,7 @@ impl Workspace {
         };
         let mut panel = Settings::new(self.options.config.clone(), file);
         panel.lacks_dictation(self.dictation_lacks());
+        panel.reveal(self.season.has_come());
         if let Some(problem) = problem {
             panel.set_note(problem);
         }

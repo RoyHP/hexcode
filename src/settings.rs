@@ -15,6 +15,7 @@ use crate::{
     launcher::{fit_head, fit_tail},
     pet::{self, Skin},
     remote::Machine,
+    season::Season,
     session::{
         Cell, CellText, Cursor, CursorShape, Frame, Key, KeyAction, KeyInput, Mods, UnderlineStyle,
         cell_flags, char_cells, text_cells,
@@ -32,6 +33,27 @@ pub use achievements::{
 };
 
 pub const COLS: u16 = 96;
+/// The seasons, in the order they come in the year.
+const SEASONS: [Season; 2] = [Season::Valentines, Season::Winter];
+
+/// The switch for all of a season, and the two things in it that have one of
+/// their own, or a choice.
+fn season_items(season: Season) -> (Item, [Item; 2]) {
+    match season {
+        Season::Winter => (Item::Snow, [Item::Lights, Item::DockHat]),
+        Season::Valentines => (Item::Valentine, [Item::ValentineLook, Item::DockArrow]),
+    }
+}
+
+/// All of a season's row an item is on, from left to right, if it is on
+/// one.
+fn season_of(item: Item) -> Option<[Item; 3]> {
+    let rows = SEASONS.map(season_items);
+    rows.into_iter()
+        .map(|(all, [one, other])| [all, one, other])
+        .find(|row| row.contains(&item))
+}
+
 /// Most entries of one kind in sight at once; the list moves with the
 /// focus to show the rest.
 const SHOWN: usize = 8;
@@ -162,6 +184,12 @@ enum Item {
     /// Whether what a session on another Mac copies is copied here: on
     /// or off.
     RemoteClipboard,
+    /// Whether the window is dressed up for Valentine's: on or off.
+    Valentine,
+    /// How it is: the next look, or with the arrows either way.
+    ValentineLook,
+    /// Whether Cupid's arrow is through the Dock icon then: on or off.
+    DockArrow,
     /// Whether there is any winter in the window at all (the snow and
     /// what comes with it): on or off.
     Snow,
@@ -260,6 +288,12 @@ pub struct Settings {
     /// shown of them now: which frame, and whether with the hat.
     shown: Option<Instant>,
     pose: (usize, bool),
+    /// What they wear for another season, if it is one.
+    costume: Option<pet::Costume>,
+    /// Which season it is, whether it is switched on or not.
+    now: Option<Season>,
+    /// Whether Valentine's is shown here at all (see `reveal`).
+    valentines: bool,
     /// Which page is shown: the settings, or what has been had.
     page: Page,
     /// Whether the keys moved the focus since the pointer last moved: then
@@ -432,6 +466,7 @@ impl Settings {
     /// `file` is where the config file is, as a person would write it.
     pub fn new(config: Config, file: String) -> Self {
         Self {
+            valentines: config.knows_of_valentines(),
             config,
             file,
             focus: Item::Add(Section::Machines),
@@ -444,6 +479,8 @@ impl Settings {
             pads: Vec::new(),
             shown: None,
             pose: (0, false),
+            costume: None,
+            now: None,
             page: Page::Settings,
             keyed: false,
             themes: None,
@@ -452,6 +489,23 @@ impl Settings {
             key_asked: false,
             lacks_dictation: None,
         }
+    }
+
+    /// Whether Valentine's has come once by now. Until it has, neither its row
+    /// nor what is had in it is shown, so that it is found when it comes and not
+    /// read of before; unless the file says something of it already. Once shown
+    /// it stays. Returns whether that is new.
+    pub fn reveal(&mut self, come: bool) -> bool {
+        let new = come && !self.valentines;
+        self.valentines |= come;
+        new
+    }
+
+    /// The seasons there is a row for.
+    fn seasons(&self) -> impl Iterator<Item = Season> + use<> {
+        let valentines = self.valentines;
+        let shown = move |season: &Season| valentines || *season != Season::Valentines;
+        SEASONS.into_iter().filter(shown)
     }
 
     /// Whether there is no dictation on this Mac, and why.
@@ -470,6 +524,22 @@ impl Settings {
             self.pose != (frame, hat) && self.page == Page::Settings && self.themes.is_none();
         self.pose = (frame, hat);
         (changed, now + left)
+    }
+
+    /// What the pet's looks wear for a season other than the winter: nothing
+    /// out of it. Returns whether that changed what they show.
+    pub fn costume(&mut self, costume: Option<pet::Costume>) -> bool {
+        let changed = self.costume != costume;
+        self.costume = costume;
+        changed && self.page == Page::Settings && self.themes.is_none()
+    }
+
+    /// Which season it is now: its row shows what there is to choose in it.
+    /// Returns whether that changed what the panel shows.
+    pub fn season(&mut self, now: Option<Season>) -> bool {
+        let changed = self.now != now;
+        self.now = now;
+        changed && self.page == Page::Settings && self.themes.is_none()
     }
 
     /// The look the pet has, as the settings say.
@@ -505,9 +575,13 @@ impl Settings {
             | Change::Snow(_)
             | Change::Lights(_)
             | Change::DockHat(_)
+            | Change::Valentine(_)
+            | Change::ValentineLook(_)
+            | Change::DockArrow(_)
             | Change::Pet(_)
             | Change::Shepherd(_)
             | Change::Opened { .. }
+            | Change::Given { .. }
             | Change::Plan { .. } => {
                 self.settle();
                 return;
@@ -860,6 +934,18 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::RemoteClipboard(!self.config.remote_clipboard))
             }
+            Item::Valentine => {
+                self.focus = item;
+                Action::Change(Change::Valentine(!self.config.valentine))
+            }
+            Item::ValentineLook => {
+                self.focus = item;
+                self.next_look()
+            }
+            Item::DockArrow => {
+                self.focus = item;
+                Action::Change(Change::DockArrow(!self.config.dock_arrow))
+            }
             Item::Snow => {
                 self.focus = item;
                 Action::Change(Change::Snow(!self.config.snow))
@@ -978,7 +1064,10 @@ impl Settings {
             Item::DictationKey,
             Item::DictationTidy,
         ]);
-        order.extend([Item::Snow, Item::Lights, Item::DockHat]);
+        for (all, own) in self.seasons().map(season_items) {
+            order.push(all);
+            order.extend(own);
+        }
         order.push(Item::EditFile);
         order
     }
@@ -1000,7 +1089,8 @@ impl Settings {
                 !matches!(
                     item,
                     Item::Remove(..) | Item::Plan(_) | Item::Second | Item::Cancel
-                ) && (!matches!(item, Item::Look(_)) || *item == look)
+                ) && !SEASONS.iter().any(|s| season_items(*s).1.contains(item))
+                    && (!matches!(item, Item::Look(_)) || *item == look)
             });
             from = match from {
                 Item::Remove(section, index) => Item::Entry(section, index),
@@ -1008,7 +1098,11 @@ impl Settings {
                 Item::Second => Item::First,
                 Item::Cancel => Item::Save,
                 Item::Look(_) => look,
-                other => other,
+                other => SEASONS
+                    .map(season_items)
+                    .into_iter()
+                    .find(|(_, own)| own.contains(&other))
+                    .map_or(other, |(all, _)| all),
             };
         }
         if order.is_empty() {
@@ -1030,6 +1124,14 @@ impl Settings {
             (Item::Entry(section, index), true) => Item::Remove(section, index),
             (Item::Remove(section, index), false) => Item::Entry(section, index),
             (Item::Thing(index), right) => self.beside(index, right),
+            // A season has what there is to choose in it after its name.
+            (item, right) if season_of(item).is_some() => {
+                let row = season_of(item).into_iter().flatten();
+                let row: Vec<Item> = row.collect();
+                let at = row.iter().position(|other| *other == item).unwrap_or(0);
+                let to = if right { at + 1 } else { at.saturating_sub(1) };
+                row.get(to).copied().unwrap_or(item)
+            }
             (Item::Save, true) => Item::Cancel,
             (Item::Cancel, false) => Item::Save,
             (Item::Look(skin), right) => {
@@ -1103,6 +1205,12 @@ impl Settings {
         }
     }
 
+    /// The other look of Valentine's (there are two, so either way is the
+    /// same).
+    fn next_look(&self) -> Action {
+        Action::Change(Change::ValentineLook(self.config.valentine_look.other()))
+    }
+
     fn pressed(&mut self, input: &KeyInput) -> Action {
         if self.themes.is_some() {
             return self.themes_key(input);
@@ -1116,6 +1224,13 @@ impl Settings {
             && matches!(input.key, Key::ArrowRight | Key::ArrowLeft)
         {
             return self.next_language(input.key == Key::ArrowRight);
+        }
+        // So they do on the looks of Valentine's.
+        if self.form.is_none()
+            && self.focus == Item::ValentineLook
+            && matches!(input.key, Key::ArrowRight | Key::ArrowLeft)
+        {
+            return self.next_look();
         }
         let ctrl = input.mods.contains(Mods::CTRL);
         let in_field = self.in_field();
@@ -1240,6 +1355,10 @@ impl Settings {
     /// has is framed in green and ticked.
     fn looks(&self, c: &mut Canvas, open: bool) {
         let (frame, hat) = self.pose;
+        let worn = match self.costume {
+            Some(costume) if !hat => pet::Worn::Costume(costume),
+            _ => hat.into(),
+        };
         let high = LOOK_HIGH.min(pet::HEIGHT);
         let skip = pet::HEIGHT - high;
         let first = c.rows.len() as u16;
@@ -1253,7 +1372,7 @@ impl Settings {
             let right = left + LOOK_COLS - 1;
             let edge = if chosen && open { ACCENT } else { EDGE };
             let back = if open { self.face(item) } else { None };
-            let rgba = pet::picture(skin, frame, false, hat);
+            let rgba = pet::picture(skin, frame, false, worn);
             let colour = |x: usize, y: usize| {
                 let at = (y * pet::WIDTH + x) * 4;
                 (y < pet::HEIGHT && rgba[at + 3] != 0)
@@ -1705,39 +1824,14 @@ impl Settings {
             dictating,
         );
 
-        // The winter has a part of its own: all of it on or off, and the
-        // two things in it that can be put away while the rest stays.
+        // The seasons, a row to each, in the order they come in the year.
         c.row();
         c.row();
-        let end = c.put(3, "Winter", DIM, 0);
-        c.put(end + 2, "from November to January", DIM, cell_flags::ITALIC);
-        let winter = self.config.snow;
-        let switches = [
-            (
-                Item::Snow,
-                "Winter theme",
-                "snow, the pet's hat, what comes by, and the two below",
-                winter,
-                true,
-            ),
-            (
-                Item::Lights,
-                "Lights",
-                "a string of lights along the top of the window",
-                self.config.lights,
-                winter,
-            ),
-            (
-                Item::DockHat,
-                "Dock hat",
-                "a red hat on the app's icon in the Dock",
-                self.config.dock_hat,
-                winter,
-            ),
-        ];
-        for (item, name, about, on, counts) in switches {
+        let end = c.put(3, "Seasons", DIM, 0);
+        c.put(end + 2, self.of_the_seasons(), DIM, cell_flags::ITALIC);
+        for season in self.seasons() {
             c.row();
-            self.switch(&mut c, right, item, name, about, on, counts);
+            self.season_row(&mut c, right, season);
         }
 
         c.row();
@@ -1760,7 +1854,7 @@ impl Settings {
         let keys = if self.form.is_some() {
             "tab next · enter save · esc cancel"
         } else {
-            "↑↓ move · enter change · → plan, remove · esc close"
+            "↑↓ move · enter change · → what else is on the row · esc close"
         };
         c.put(3, keys, DIM, 0);
         c.row();
@@ -1801,6 +1895,98 @@ impl Settings {
             }
             c.hit(2..right, item);
         }
+    }
+
+    /// What the note beside the seasons' heading says: what the one that
+    /// has the focus is, if one of them has (or the pointer is on it).
+    fn of_the_seasons(&self) -> &'static str {
+        let about = |item: Item| {
+            Some(match item {
+                Item::Valentine => "hearts or roses, what comes by, and the Dock arrow",
+                Item::ValentineLook => "how the window is dressed up · ← → for another",
+                Item::DockArrow => "Cupid's arrow through the app's icon in the Dock",
+                Item::Snow => "snow, what comes by, the lights and the hats",
+                Item::Lights => "a string of lights along the top of the window",
+                Item::DockHat => "a red hat on the app's icon in the Dock",
+                _ => return None,
+            })
+        };
+        (self.hover.and_then(about))
+            .or_else(|| about(self.focus))
+            .unwrap_or("what the window and the pet wear, and what comes by")
+    }
+
+    /// A season's row: its name, whether it is on, and between them when it
+    /// is; or, while it is that season, or its row has the focus, the
+    /// things in it that have a switch or a choice of their own. Those can
+    /// be set while all of it is off, for when it is back on, and are shown
+    /// dim.
+    fn season_row(&self, c: &mut Canvas, right: u16, season: Season) {
+        let open = self.form.is_none();
+        let (all, own) = season_items(season);
+        let on = self.season_on(all);
+        let told = |on: bool| if on { "on" } else { "off" };
+        let name = match season {
+            Season::Winter => "Winter theme",
+            Season::Valentines => "Valentine's theme",
+        };
+        c.put(4, name, if open { FG } else { DIM }, cell_flags::BOLD);
+        if self.unfolded(season) {
+            let mut at = 30;
+            for (index, item) in own.into_iter().enumerate() {
+                if index > 0 {
+                    at = c.put(at, " · ", DIM, 0);
+                }
+                let (name, value) = match item {
+                    Item::ValentineLook => ("Look", self.config.valentine_look.title()),
+                    Item::DockArrow => ("Dock arrow", told(self.config.dock_arrow)),
+                    Item::Lights => ("Lights", told(self.config.lights)),
+                    _ => ("Dock hat", told(self.config.dock_hat)),
+                };
+                let from = at;
+                at = c.put(at, name, if open && on { FG } else { DIM }, 0);
+                let lit = on && value != "off";
+                let color = if lit { ACCENT } else { DIM };
+                at = c.put(at + 1, value, color, cell_flags::BOLD);
+                if open {
+                    if let Some(bg) = self.face(item) {
+                        c.band(from - 1, at + 1, bg);
+                    }
+                    c.hit(from - 1..at + 1, item);
+                }
+            }
+        } else {
+            let when = match season {
+                Season::Winter => "from November to January",
+                Season::Valentines => "from 1 to 15 February",
+            };
+            c.put(30, when, DIM, 0);
+        }
+        let state = told(on);
+        let color = if on { ACCENT } else { DIM };
+        let at = right - 1 - state.len() as u16;
+        c.put(at, state, color, cell_flags::BOLD);
+        if open {
+            if let Some(bg) = self.face(all) {
+                c.band(2, right, bg);
+            }
+            c.hit(2..right, all);
+        }
+    }
+
+    /// Whether a season is switched on.
+    fn season_on(&self, all: Item) -> bool {
+        match all {
+            Item::Valentine => self.config.valentine,
+            _ => self.config.snow,
+        }
+    }
+
+    /// Whether a season's row shows what there is to choose in it: while it
+    /// is that season, and while the focus is on the row.
+    fn unfolded(&self, season: Season) -> bool {
+        let (all, own) = season_items(season);
+        self.now == Some(season) || self.focus == all || own.contains(&self.focus)
     }
 
     /// A switch on the row the canvas is at: its name, what it is, and
@@ -1844,6 +2030,7 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::valentine::Look;
 
     fn press(key: Key) -> KeyInput {
         KeyInput {
@@ -2166,30 +2353,28 @@ mod tests {
         // (The lights hang unless they are put away.)
         let mut s = settings();
         assert!(s.config.snow && s.config.lights && s.config.dock_hat);
-        let text = text_of(&s.frame());
-        let lights = text.lines().find(|l| l.trim_start().starts_with("Lights"));
-        assert!(
-            lights.is_some_and(|l| l.trim_end().ends_with("on")),
-            "{text}"
-        );
+        s.focus = Item::Snow;
         let text = text_of(&s.frame());
         let lines: Vec<&str> = text.lines().collect();
         let at = |what: &str| {
             (lines.iter().position(|l| l.trim_start().starts_with(what)))
                 .unwrap_or_else(|| panic!("no {what} in:\n{text}"))
         };
-        // Its heading, then all of it, then the two that can be put away
-        // while the rest stays; under the pet's looks and above the file.
-        let head = at("Winter  ");
-        assert!(lines[head].contains("November to January"));
-        assert_eq!(
-            [at("Winter theme"), at("Lights"), at("Dock hat")],
-            [head + 1, head + 2, head + 3]
-        );
-        assert!(at("Pet") < head && head < at("edit the file itself"));
-        for row in [head + 1, head + 2, head + 3] {
-            assert!(lines[row].trim_end().ends_with("on"), "{}", lines[row]);
-        }
+        // A row of its own among the seasons, and on it the two that can be
+        // put away while the rest stays, while the focus is there; under the
+        // pet's looks and above the file.
+        let row = at("Winter theme");
+        assert!(at("Pet") < at("Seasons") && at("Seasons") < row);
+        assert!(row < at("edit the file itself"));
+        assert!(lines[row].contains("Lights on · Dock hat on"));
+        assert!(lines[row].trim_end().ends_with("on"), "{}", lines[row]);
+        // Elsewhere, and out of the season, it says when it is.
+        s.focus = Item::Pet;
+        let text = text_of(&s.frame());
+        let line = text.lines().find(|l| l.contains("Winter theme")).unwrap();
+        assert!(line.contains("November to January") && !line.contains("Lights"));
+        assert!(line.trim_end().ends_with("on"), "{line}");
+        s.focus = Item::Snow;
         // Each is its own switch, by key and by mouse, and switches
         // nothing else.
         for (item, change) in [
@@ -2205,12 +2390,15 @@ mod tests {
         s.focus = Item::Lights;
         assert_eq!(enter(&mut s), Action::Change(Change::Lights(true)));
         assert!(s.config.lights && !s.config.dock_hat && s.config.pet);
-        // With the keys: all of it, the lights, the hat, then the file.
+        // With the keys: all of it, the lights, the hat along its row, and
+        // down from any of them the file.
         s.focus = Item::Snow;
-        for next in [Item::Lights, Item::DockHat, Item::EditFile] {
-            s.key(&press(Key::ArrowDown));
+        for next in [Item::Lights, Item::DockHat, Item::DockHat] {
+            s.key(&press(Key::ArrowRight));
             assert_eq!(s.focus, next);
         }
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::EditFile);
         // With all of it off the two can still be set, for when it is
         // back on.
         s.focus = Item::Snow;
@@ -2222,6 +2410,181 @@ mod tests {
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Lights), Action::None);
         assert_eq!(s.activate(Item::DockHat), Action::None);
+    }
+
+    #[test]
+    fn valentines_has_no_row_until_it_has_come_once_and_has_one_from_then_on() {
+        let has = |s: &mut Settings| {
+            let text = text_of(&s.frame());
+            assert!(text.contains("Winter theme"), "{text}");
+            let own = [Item::Valentine, Item::ValentineLook, Item::DockArrow];
+            let stops = own.map(|item| s.order().contains(&item));
+            assert!(stops.iter().all(|stop| *stop == stops[0]));
+            assert_eq!(text.contains("Valentine"), stops[0], "{text}");
+            stops[0]
+        };
+        let mut s = settings();
+        assert!(!has(&mut s));
+        let high = s.frame().rows;
+        // The keys go by where it will be: from what is over it to the winter.
+        s.focus = Item::DictationTidy;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Snow);
+        assert!(!s.reveal(false) && !has(&mut s));
+        assert!(s.reveal(true) && has(&mut s));
+        assert_eq!(s.frame().rows, high + 1);
+        // All the year round after that.
+        assert!(!s.reveal(false) && has(&mut s));
+        // Where the file has a setting of its own, or something had, it is no
+        // news.
+        for file in [
+            serde_json::json!({ "valentine": false }),
+            serde_json::json!({ "valentine_look": "roses" }),
+            serde_json::json!({ "dock_arrow": true }),
+        ] {
+            let config = Config::from_json(&file);
+            assert!(has(&mut Settings::new(config, String::new())), "{file}");
+        }
+        let mut config = Config::default();
+        assert!(!has(&mut Settings::new(config.clone(), String::new())));
+        let sweets = crate::config::achievements::Group::Valentines;
+        config.achievements.had(sweets, 4, 0);
+        assert!(has(&mut Settings::new(config, String::new())));
+    }
+
+    #[test]
+    fn each_season_has_a_row_which_shows_what_is_in_it_only_while_it_is_wanted() {
+        let mut s = settings();
+        s.reveal(true);
+        let row = |s: &mut Settings, name: &str| {
+            let text = text_of(&s.frame());
+            let line = text.lines().position(|l| l.contains(name));
+            let at = line.unwrap_or_else(|| panic!("no {name} in:\n{text}"));
+            (at, text.lines().nth(at).unwrap().to_owned())
+        };
+        let own = |line: &str| line.contains("Look ") || line.contains("Lights");
+        let names = [
+            ("Valentine's theme", Season::Valentines),
+            ("Winter theme", Season::Winter),
+        ];
+        // One under another, in the order of the year, under one heading.
+        let (head, _) = row(&mut s, "Seasons  ");
+        let rows = names.map(|(name, _)| row(&mut s, name).0);
+        assert_eq!(rows, [head + 1, head + 2]);
+        let high = s.frame().rows;
+        // Folded, each says when it is; with the focus on any of its own it
+        // shows them, and the other stays as it was. The panel is as high
+        // all the while.
+        for season in SEASONS {
+            let (all, [one, other]) = season_items(season);
+            for item in [all, one, other] {
+                s.focus = item;
+                for (name, of) in names {
+                    let (_, line) = row(&mut s, name);
+                    assert_eq!(own(&line), of == season, "{item:?}: {line}");
+                    assert_eq!(line.contains("from "), of != season, "{line}");
+                }
+                assert_eq!(s.frame().rows, high);
+            }
+        }
+        // The one that is on now shows them wherever the focus is.
+        s.focus = Item::Pet;
+        for season in SEASONS {
+            assert!(s.season(Some(season)) && !s.season(Some(season)));
+            for (name, of) in names {
+                assert_eq!(own(&row(&mut s, name).1), of == season);
+            }
+            assert_eq!(s.frame().rows, high);
+        }
+        assert!(s.season(None));
+        assert!(!own(&row(&mut s, "Winter theme").1));
+    }
+
+    #[test]
+    fn the_seasons_take_no_more_room_than_the_winter_alone_did() {
+        // That was a blank row, the heading, and one each for the theme, the
+        // lights and the hat, between the dictation's last row and the blank
+        // one above the file.
+        let mut s = settings();
+        let (_, above) = where_is(&mut s, Item::DictationTidy);
+        let (_, file) = where_is(&mut s, Item::EditFile);
+        assert!(file - above - 2 <= 5, "{above} to {file}");
+    }
+
+    #[test]
+    fn valentines_is_switched_on_its_row_and_its_look_and_the_arrow_along_it() {
+        let mut s = settings();
+        s.reveal(true);
+        assert!(s.config.valentine);
+        // By mouse and by key, and it switches nothing else.
+        let (col, row) = where_is(&mut s, Item::Valentine);
+        let clicked = s.click(col, row);
+        let off = Action::Change(Change::Valentine(false));
+        assert_eq!(made(&mut s, clicked), off);
+        assert_eq!(s.focus, Item::Valentine);
+        assert!(!s.config.valentine && s.config.snow && s.config.lights);
+        let shows = |s: &mut Settings, what: &str| {
+            let (_, row) = where_is(s, Item::Valentine);
+            let text = text_of(&s.frame());
+            let line = text.lines().nth(usize::from(row)).unwrap().to_owned();
+            assert!(line.contains(what), "{line}");
+        };
+        shows(&mut s, " off");
+        assert_eq!(enter(&mut s), Action::Change(Change::Valentine(true)));
+        shows(&mut s, "Look paper hearts · Dock arrow on");
+        // Up and down go from season to season; along the row are its look
+        // and the arrow (Tab goes on from the look, on which the arrows
+        // choose).
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Snow);
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::Valentine);
+        s.key(&press(Key::ArrowRight));
+        assert_eq!(s.focus, Item::ValentineLook);
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::DockArrow);
+        assert_eq!(enter(&mut s), Action::Change(Change::DockArrow(false)));
+        assert!(s.config.valentine && !s.config.dock_arrow && s.config.dock_hat);
+        shows(&mut s, "Dock arrow off");
+        s.key(&press(Key::ArrowUp));
+        assert_eq!(s.focus, Item::DictationTidy);
+        // The look: either arrow, Enter and a click go to the other.
+        s.focus = Item::ValentineLook;
+        for (key, look) in [
+            (Key::ArrowRight, Look::Roses),
+            (Key::ArrowLeft, Look::Hearts),
+            (Key::ArrowLeft, Look::Roses),
+            (Key::Enter, Look::Hearts),
+        ] {
+            let action = s.key(&press(key));
+            let change = Action::Change(Change::ValentineLook(look));
+            assert_eq!(made(&mut s, action), change);
+            assert_eq!(
+                (s.config.valentine_look, s.focus),
+                (look, Item::ValentineLook)
+            );
+            shows(&mut s, &format!("Look {}", look.title()));
+        }
+        let (col, row) = where_is(&mut s, Item::ValentineLook);
+        let clicked = s.click(col, row);
+        made(&mut s, clicked);
+        assert_eq!(s.config.valentine_look, Look::Roses);
+        // The heading says what the one with the focus is.
+        assert!(text_of(&s.frame()).contains("Seasons  how the window is dressed up"));
+        // With all of it off both can still be chosen.
+        s.focus = Item::Valentine;
+        enter(&mut s);
+        s.focus = Item::ValentineLook;
+        assert_eq!(
+            enter(&mut s),
+            Action::Change(Change::ValentineLook(Look::Hearts))
+        );
+        assert!(!s.config.valentine);
+        // Not while a form is open.
+        s.activate(Item::Add(Section::Prompts));
+        for item in [Item::Valentine, Item::ValentineLook, Item::DockArrow] {
+            assert_eq!(s.activate(item), Action::None);
+        }
     }
 
     #[test]
@@ -2733,15 +3096,16 @@ mod tests {
     #[test]
     fn dictation_is_switched_and_its_language_and_key_chosen() {
         let mut s = settings();
+        s.reveal(true);
         assert!(s.config.dictation);
-        // Its four rows are stops between the pet's looks and the winter.
+        // Its four rows are stops between the pet's looks and the seasons.
         let order = s.order();
         let at = |item| order.iter().position(|i| *i == item).unwrap();
         assert!(at(Item::Look(Skin::Shepherd)) < at(Item::Dictation));
         assert_eq!(at(Item::DictationLanguage), at(Item::Dictation) + 1);
         assert_eq!(at(Item::DictationKey), at(Item::Dictation) + 2);
         assert_eq!(at(Item::DictationTidy), at(Item::Dictation) + 3);
-        assert_eq!(at(Item::Snow), at(Item::Dictation) + 4);
+        assert_eq!(at(Item::Valentine), at(Item::Dictation) + 4);
         // The switch.
         s.focus = Item::Dictation;
         assert_eq!(enter(&mut s), Action::Change(Change::Dictation(false)));

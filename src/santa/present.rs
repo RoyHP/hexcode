@@ -37,7 +37,9 @@
 //!
 //! The Christmas cookies the sleigh lets go besides (see `cookie`) are kept
 //! here among the presents, and all that is said here of a present is so of a
-//! cookie: a `design` past the presents' is a cookie's (see `Kind`). But the
+//! cookie: a `design` past the presents' is a cookie's (see `Kind`). So it is of
+//! the parcels that are let go at Valentine's, by others and never beside a
+//! present (see `valentine::parcels`). But the
 //! presents take no notice of them. A cookie goes where there is room beside
 //! the presents, and one that is where a present is to come to rest moves over
 //! for it (see `Present::make_way`).
@@ -50,6 +52,10 @@ use std::time::{Duration, Instant};
 
 use super::cookie::{self, COOKIES};
 use super::{Grounded, Moments, Next, chance, gift};
+use crate::valentine::{
+    self,
+    parcels::{self, PARCELS, Parcel},
+};
 
 pub use air::{Aim, NO_SHADOW, SHADOW, Shadow};
 pub use art::{DESIGNS, HEIGHT, WIDTH};
@@ -142,16 +148,18 @@ pub(super) const LANDS: f64 = 1.0 / 3.0;
 /// lets a present go. (It is one in two: the next is never far.)
 const FAR: usize = 200;
 
-/// What the sleigh can let go. The designs from 0 to `DESIGNS` are the
-/// presents, and those after them the cookies, in the order of `COOKIES`.
+/// What can be let go. The designs from 0 to `DESIGNS` are the
+/// presents, and those after them the cookies, in the order of `COOKIES`: the
+/// sleigh's. After those are the parcels there are at Valentine's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Present,
     Cookie,
+    Parcel,
 }
 
-/// How many designs there are of either.
-const ALL: usize = DESIGNS + COOKIES.len();
+/// How many designs there are of all of them.
+const ALL: usize = DESIGNS + COOKIES.len() + PARCELS;
 
 /// The design of a cookie, by its place in `COOKIES`.
 pub fn of_cookie(cookie: usize) -> usize {
@@ -160,12 +168,47 @@ pub fn of_cookie(cookie: usize) -> usize {
 
 /// Which cookie a design is, if it is one.
 pub fn cookie_of(design: usize) -> Option<usize> {
-    (design % ALL).checked_sub(DESIGNS)
+    let cookie = (design % ALL).checked_sub(DESIGNS)?;
+    (cookie < COOKIES.len()).then_some(cookie)
+}
+
+/// The design of a parcel.
+pub fn of_parcel(parcel: Parcel) -> usize {
+    DESIGNS + COOKIES.len() + parcel.place()
+}
+
+/// Which parcel a design is, if it is one.
+pub fn parcel_of(design: usize) -> Option<Parcel> {
+    let place = (design % ALL).checked_sub(DESIGNS + COOKIES.len())?;
+    Parcel::ALL.get(place).copied()
+}
+
+/// The room a design is drawn in, in its pixels: across and up. (A parcel may
+/// be taller than a present is, and its picture is as much higher.)
+fn room_of(design: usize) -> (usize, usize) {
+    match Kind::of(design) {
+        Kind::Parcel => (parcels::WIDEST, parcels::TALLEST),
+        Kind::Present | Kind::Cookie => (art::BOX_WIDTH, art::BOX_HEIGHT),
+    }
+}
+
+/// Where that room begins in its picture.
+fn inset(design: usize) -> (usize, usize) {
+    ((WIDTH - room_of(design).0) / 2, art::INSET.1)
+}
+
+/// How high the picture of a design is, as it lies on an edge.
+pub fn height(design: usize) -> usize {
+    inset(design).1 + room_of(design).1
 }
 
 impl Kind {
     pub fn of(design: usize) -> Kind {
-        cookie_of(design).map_or(Kind::Present, |_| Kind::Cookie)
+        match (cookie_of(design), parcel_of(design)) {
+            (Some(_), _) => Kind::Cookie,
+            (_, Some(_)) => Kind::Parcel,
+            _ => Kind::Present,
+        }
     }
 
     /// How many of them may be in the window at once.
@@ -173,6 +216,7 @@ impl Kind {
         match self {
             Kind::Present => MOST,
             Kind::Cookie => MOST_COOKIES,
+            Kind::Parcel => MOST,
         }
     }
 
@@ -181,6 +225,7 @@ impl Kind {
         match self {
             Kind::Present => "present",
             Kind::Cookie => "cookie",
+            Kind::Parcel => "parcel",
         }
     }
 }
@@ -334,7 +379,7 @@ impl Leaving {
     /// How large it is as it leaves, given how large its pixels are to be
     /// where it lands: a part of what it will be then.
     fn small(&self, pixel: u32) -> f32 {
-        let own = (art::BOX_HEIGHT as u32 * pixel) as f32;
+        let own = (room_of(self.design).1 as u32 * pixel) as f32;
         (PILED * self.sleigh as f32 / own).min(1.0)
     }
 }
@@ -545,10 +590,10 @@ impl Ground {
     /// Of one that floats it is where that hovers, at its lowest (see `air`).
     pub fn place(&self, home: Home, share: f32, design: usize, pixel: u32) -> Option<(f32, f32)> {
         match home {
-            Home::Put(x, y) => return Some(corner(x as f32, y as f32, pixel)),
+            Home::Put(x, y) => return Some(corner_of(design, (x as f32, y as f32), pixel)),
             Home::Air(across, down) => {
                 let (x, y) = self.hovers((across, down), design, pixel)?;
-                return Some(corner(x, y, pixel));
+                return Some(corner_of(design, (x, y), pixel));
             }
             Home::Window(_) | Home::Floor => {}
         }
@@ -558,7 +603,7 @@ impl Ground {
         let span = ledge.to - ledge.from - 2.0 * size.half;
         let wanted = ledge.from + size.half + share * span;
         let x = Self::open(ledge, foot, size, self.taken.iter()).nearest(wanted)?;
-        Some(corner(x, foot, pixel))
+        Some(corner_of(design, (x, foot), pixel))
     }
 
     /// The nearest place to one, on what a cookie rests on there, that is clear
@@ -730,6 +775,22 @@ fn stands_at((x, y): (f32, f32), pixel: u32) -> (f32, f32) {
     (x + wide / 2.0, y + high)
 }
 
+/// How much higher the picture of a design is than a present's.
+fn taller(design: usize, pixel: u32) -> f32 {
+    ((height(design) - HEIGHT) as u32 * pixel) as f32
+}
+
+/// The same two of any design.
+fn corner_of(design: usize, (x, foot): (f32, f32), pixel: u32) -> (f32, f32) {
+    let (x, top) = corner(x, foot, pixel);
+    (x, top - taller(design, pixel))
+}
+
+fn foot_of(design: usize, corner: (f32, f32), pixel: u32) -> (f32, f32) {
+    let (x, foot) = stands_at(corner, pixel);
+    (x, foot + taller(design, pixel))
+}
+
 /// The way of a present through the air. One tossed onto a window goes up
 /// from where it leaves to a little above the higher end and down to
 /// where it lands; one that falls to the bottom only falls. Either grows
@@ -861,7 +922,7 @@ pub enum Shown {
 /// place, and draws nothing of its own.
 fn opens(design: usize) -> Duration {
     match Kind::of(design) {
-        Kind::Present => gift::opening::OPENING,
+        Kind::Present | Kind::Parcel => gift::opening::OPENING,
         Kind::Cookie => cookie::eating::EATEN,
     }
 }
@@ -881,6 +942,12 @@ fn key_at(design: usize, x: usize, y: usize) -> char {
         let key = rows.get(y).and_then(|row| row.as_bytes().get(x));
         key.map_or('.', |key| char::from(*key))
     };
+    if let Some(parcel) = parcel_of(design) {
+        let (rows, (wide, high)) = (parcel.rows(), room_of(design));
+        let corner = ((wide - rows[0].len()) / 2, high - rows.len());
+        let own = x.checked_sub(corner.0).zip(y.checked_sub(corner.1));
+        return own.map_or('.', |(x, y)| at(rows, x, y));
+    }
     let Some(cookie) = cookie_of(design) else {
         return at(&art::PRESENTS[design % ALL], x, y);
     };
@@ -910,16 +977,18 @@ fn colour_at(design: usize, x: usize, y: usize) -> Option<[u8; 3]> {
     match Kind::of(design) {
         Kind::Present => colour(key),
         Kind::Cookie => gift::colour(key),
+        Kind::Parcel => valentine::colour(key as u8),
     }
 }
 
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
 /// around it.
 pub fn picture(design: usize, Shown::Whole: Shown) -> Vec<u8> {
-    let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
-    for (y, x) in (0..art::BOX_HEIGHT).flat_map(|y| (0..art::BOX_WIDTH).map(move |x| (y, x))) {
+    let ((wide, high), (left, top)) = (room_of(design), inset(design));
+    let mut rgba = vec![0u8; WIDTH * height(design) * 4];
+    for (y, x) in (0..high).flat_map(|y| (0..wide).map(move |x| (y, x))) {
         if let Some([r, g, b]) = colour_at(design, x, y) {
-            let at = (y + art::INSET.1) * WIDTH + x + art::INSET.0;
+            let at = (y + top) * WIDTH + x + left;
             rgba[at * 4..][..4].copy_from_slice(&[r, g, b, 0xff]);
         }
     }
@@ -935,6 +1004,7 @@ pub fn ribbon(design: usize) -> [u8; 3] {
     match Kind::of(design) {
         Kind::Present => colour(art::RIBBONS[design % ALL]).unwrap_or([0xff; 3]),
         Kind::Cookie => WARM,
+        Kind::Parcel => parcel_of(design).map_or([0xff; 3], Parcel::glow),
     }
 }
 
@@ -949,19 +1019,20 @@ pub fn lid(design: usize) -> (usize, usize) {
 /// row of it, and those after the last, in art pixels.
 fn drawn_in(design: usize) -> (usize, usize, usize, usize) {
     let solid = |x: usize, y: usize| key_at(design, x, y) != '.';
-    let columns: Vec<usize> = (0..art::BOX_WIDTH)
-        .filter(|x| (0..art::BOX_HEIGHT).any(|y| solid(*x, y)))
+    let ((wide, high), inset) = (room_of(design), inset(design));
+    let columns: Vec<usize> = (0..wide)
+        .filter(|x| (0..high).any(|y| solid(*x, y)))
         .collect();
-    let top = (0..art::BOX_HEIGHT)
-        .find(|y| (0..art::BOX_WIDTH).any(|x| solid(x, *y)))
+    let top = (0..high)
+        .find(|y| (0..wide).any(|x| solid(x, *y)))
         .unwrap_or(0);
     let left = columns.first().copied().unwrap_or(0);
-    let right = columns.last().map_or(art::BOX_WIDTH, |last| last + 1);
+    let right = columns.last().map_or(wide, |last| last + 1);
     (
-        art::INSET.0 + left,
-        art::INSET.1 + top,
-        art::INSET.0 + right,
-        HEIGHT,
+        inset.0 + left,
+        inset.1 + top,
+        inset.0 + right,
+        inset.1 + high,
     )
 }
 
@@ -991,7 +1062,7 @@ pub struct Look {
 }
 
 impl Look {
-    /// Whether it is a present or a cookie.
+    /// Whether it is a present, a cookie or a parcel.
     pub fn kind(&self) -> Kind {
         Kind::of(self.design)
     }
@@ -1013,13 +1084,14 @@ impl Look {
     /// its foot, for one that floats.
     pub fn picture_size(&self) -> (f32, f32) {
         let (wide, high) = self.size();
-        (wide, high * wiggle::rows(self.pose) as f32 / HEIGHT as f32)
+        let (all, own) = (wiggle::rows_of(self.design, self.pose), height(self.design));
+        (wide, high * all as f32 / own as f32)
     }
 
     /// How large its picture is drawn, across and down to its foot.
     pub fn size(&self) -> (f32, f32) {
         let pixel = self.pixel as f32 * self.grown;
-        (WIDTH as f32 * pixel, HEIGHT as f32 * pixel)
+        (WIDTH as f32 * pixel, height(self.design) as f32 * pixel)
     }
 
     /// The part of the window the present itself is drawn in, its glow
@@ -1098,6 +1170,8 @@ const NEAR: f32 = 60.0;
 /// What a cookie is known by among the presents (see `Look::of`): the presents
 /// are counted as if there were none.
 const COOKIES_FROM: u64 = 1 << 32;
+/// And a parcel.
+const PARCELS_FROM: u64 = 1 << 33;
 
 /// Where one is that was pushed aside by one there before it, in a window
 /// too small for both where they were, and stays when that one goes. But only for as long as there is as much room as there was
@@ -1116,10 +1190,11 @@ struct Aside {
 #[derive(Default)]
 pub struct Present {
     gifts: Vec<Gift>,
-    /// How many presents there have been and how many cookies, to tell each
-    /// from the others.
+    /// How many presents there have been, how many cookies and how many
+    /// parcels, to tell each from the others.
     given: u64,
     baked: u64,
+    posted: u64,
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
     flakes: Option<bool>,
@@ -1178,6 +1253,14 @@ impl Present {
     /// Which presents there are (see `Look::of`), the oldest first.
     pub fn each(&self) -> impl Iterator<Item = u64> + '_ {
         self.gifts.iter().map(|gift| gift.serial)
+    }
+
+    /// How high the picture of one is, in its pixels.
+    pub fn height_of(&self, of: u64) -> usize {
+        let mut gifts = self.gifts.iter();
+        gifts
+            .find(|gift| gift.serial == of)
+            .map_or(HEIGHT, |gift| height(gift.design))
     }
 
     /// The same, of those that float.
@@ -1262,12 +1345,16 @@ impl Present {
                 self.baked += 1;
                 COOKIES_FROM + self.baked
             }
+            Kind::Parcel => {
+                self.posted += 1;
+                PARCELS_FROM + self.posted
+            }
         };
         gift.wiggle = wiggle::Wiggle::new(gift.serial, wall);
         gift.hover = air::Hover::new(gift.serial);
         let at = match kind {
             Kind::Present => self.count(Kind::Present),
-            Kind::Cookie => self.gifts.len(),
+            Kind::Cookie | Kind::Parcel => self.gifts.len(),
         };
         self.gifts.insert(at, gift);
         at
@@ -1377,7 +1464,7 @@ impl Present {
             {
                 let (home, _) = gift.rests(ground);
                 let aside = around
-                    .moved_over(home, stands_at(was, pixel), gift.design, pixel)
+                    .moved_over(home, foot_of(gift.design, was, pixel), gift.design, pixel)
                     .zip(ground.room(gift.home));
                 let gift = &mut self.gifts[index];
                 if let Some(((home, share), room)) = aside {
@@ -1455,6 +1542,16 @@ impl Present {
         }
     }
 
+    /// Whether there is one of a design.
+    pub fn has(&self, design: usize) -> bool {
+        self.gifts.iter().any(|gift| gift.design == design)
+    }
+
+    /// Take all away but those of a design.
+    pub fn clear_but(&mut self, design: usize) {
+        self.gifts.retain(|gift| gift.design == design);
+    }
+
     /// Take those of a kind away.
     pub fn clear(&mut self, kind: Kind) {
         self.gifts.retain(|gift| gift.kind() != kind);
@@ -1521,7 +1618,7 @@ impl Present {
                 if !matches!(gift.stage, Stage::Resting { .. }) || alone == Some(place) {
                     continue;
                 }
-                let at = stands_at(place, pixel);
+                let at = foot_of(gift.design, place, pixel);
                 let (mut home, mut share) = (gift.home, gift.share);
                 if let Some(ledge) = ground.ledge(home) {
                     share = Ground::share(ledge, Size::of(gift.design, pixel), at.0);
@@ -1656,7 +1753,10 @@ impl Present {
 /// another from: all it is drawn in, and `APART` more either side; or all
 /// the room one that floats has about it.
 fn keeps(place: (f32, f32), gift: &Gift, pixel: u32) -> Block {
-    let ((x, foot), size) = (stands_at(place, pixel), Size::of(gift.design, pixel));
+    let ((x, foot), size) = (
+        foot_of(gift.design, place, pixel),
+        Size::of(gift.design, pixel),
+    );
     if let Home::Air(..) = gift.home {
         return air::Berth::of(gift.design, pixel).at((x, foot));
     }
@@ -1722,7 +1822,7 @@ impl Gift {
     /// Its way from the sleigh to where it stands, or is to: one that floats
     /// stops at the point of its round that it goes on from.
     fn way(&self, leaving: &Leaving, place: (f32, f32), pixel: u32, scale: f32) -> Way {
-        let (x, foot) = stands_at(place, pixel);
+        let (x, foot) = foot_of(self.design, place, pixel);
         match self.home {
             Home::Air(..) => {
                 let to = (x, foot - self.hover.up(pixel));
@@ -1888,7 +1988,7 @@ impl Gift {
                     lean,
                     sinks,
                 } = way.at(after);
-                let home = stands_at(place, pixel);
+                let home = foot_of(self.design, place, pixel);
                 let shadow = shadow(home, home.1 - foot).filter(|_| sinks);
                 let mut look = Look {
                     grown,
@@ -1908,7 +2008,7 @@ impl Gift {
                 let pose = self.wiggle.pose(now);
                 Some(Look {
                     pose: Pose { floats, ..pose },
-                    shadow: shadow(stands_at((x, y), pixel), up).filter(|_| floats),
+                    shadow: shadow(foot_of(self.design, (x, y), pixel), up).filter(|_| floats),
                     ..look((x, y - up), Shown::Whole, opacity, false)
                 })
             }

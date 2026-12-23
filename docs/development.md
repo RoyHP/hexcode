@@ -2247,6 +2247,10 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/aside.rs` | Scrolling sideways: which way a scroll goes, and telling the program under the pointer |
 | `src/workspace/adopt.rs` | Finding such sessions on other machines and taking them into the stack |
 | `skills/` | The skill that tells a Claude Code session how to use those commands (built into the agent, which prints it), and the prompt that sets it up |
+| `src/valentine.rs`, `src/valentine/`, `src/workspace/valentine.rs` | Valentine's: its two looks, what each hangs, stands and grows by the day (`strand.rs`, `planter.rs`, `vine.rs`), the petals (`petals.rs`), the pictures (`art.rs`, put together in `canvas.rs`) and how the window draws them; what the pet wears is in `src/pet/costume.rs`, the Dock icon's arrow in `src/dock/arrow.rs` |
+| `src/valentine/callers.rs`, `src/workspace/callers.rs` | Who calls then: when each comes, how each visit goes, its frames (`callers/art.rs`), and what is in front of them |
+| `src/valentine/callers/cupid.rs`, `src/valentine/parcels.rs`, `src/valentine/sweets.rs`, `src/workspace/parcels.rs` | Cupid's flights; what he and others let go, which is a present in all it does (`src/santa/present.rs`, `src/santa/gift/opening.rs`); the thirty things there can be in it and which of them comes; and who lets one go when, the clicks on Cupid and the balloon and the pet's own valentine |
+| `src/season.rs`, `src/workspace/seasons.rs` | The seasons the window is dressed up for (the winter, and Valentine's, from 1 to 15 February): their days, their names and their switches; and which it is, found once a frame |
 | `src/turns.rs` | The queue of the winter's visitors: which of them is on, who waits, and the pause between two |
 | `src/workspace.rs` | What ties everything together: what the app holds while it runs (`Workspace`), and in its module comment a map of the modules under it, where all that is done with it is |
 | `src/workspace/options.rs` | What the app was started with, the settings file as it is read again, the font that comes of both |
@@ -2433,6 +2437,48 @@ flakes are falling (`flakes`: those above and below the window too, and in
 a wind those still to be blown into it), how many of those are in the
 window (`in_view`), how many an ordinary fall has in this window (`usual`),
 and how often they move (`tick`).
+
+Which season it is (`src/season.rs`: the winter, or Valentine's, 1 to 15
+February) is found once a frame, and `dump` has it in a `season:` line, with
+the day of it. For Valentine's give a test `HEXCODE_MONTH=2`, which alone is
+the first of that month; `HEXCODE_DAY=02-14` beside it, or a step
+`day:02-14`, is another day of it, and `day:clock:02-15:23:59:55` a clock
+that goes on from there. It is never Valentine's where the month is the
+winter's, whatever a step says. Its first midnight is not waited for, and
+every other is. Another season is another entry in `Season`, and another row
+in the settings (`SEASONS` there); a test sees to it that no day is in two.
+
+`dump` has what the window is dressed up with in a `valentine:` line, and the
+icon in a `dock arrow:` line (`dock:arrow:PATH` writes it out).
+`valentine:seen:SECONDS` puts the dressing's clock there: petals come in
+spells by it, the first from the sixth second on, and `valentine:seen:36` has
+most of a spell in the air. `valentine:aglow:N,N` has those paper hearts be
+the ones aglow, counted from the window's left edge, four to a span.
+`HEXCODE_COSTUME_SHEET=PATH cargo test costume` writes every frame of both pets
+in both costumes there, as a PPM file.
+
+Those who call at Valentine's (`src/valentine/callers.rs`) take turns in a
+queue of their own, by the rules of the winter's (`turns::Queue`). A visit is a
+plan made as it sets out and a function of how far into it it is, so
+`caller:KIND[:SEED]` (`cupid`, `balloon`, `pigeon`, `lovebirds`, `hedgehogs`, `swans` or
+`bee`) sets one out now and `caller:at:FRACTION` keeps it there for a picture.
+`caller:due:KIND` has one fall due, `caller:clock` has them come by the clock
+as in the app, `caller:burst` bursts the balloon and `caller:off` sends whoever
+is there away; `dump` has a `callers:` line and one for their queue.
+`cargo test usual_layouts -- --nocapture` prints in how many of the usual
+layouts of the window those along the bottom can come.
+
+What they let go is a present of another kind (`Kind::Parcel` in
+`src/santa/present.rs`), and the steps for one are a present's: `parcel:rest`,
+`parcel:add`, `parcel:open[:MS]`, `parcel:send`, `parcel:age:SECONDS`,
+`parcel:wiggle` and `parcel:off`, a parcel being `arrow`, `letter`, `box`, `bag`
+or `card`. `parcel:sweet:SWEET` says what is in the next one opened (1 to 30, or
+a name such as `jam-tart`), and `parcel:card` has the pet offer its valentine as
+if the window had just come into sight, on a day it may. `dump` has a `parcel:`
+line at Valentine's. How much of the thirty is had in a season follows from the
+visits' timetables and the odds in `src/valentine/sweets.rs`:
+`cargo test only_with_luck -- --nocapture` works it out for two ways to go
+about it. A new thing goes at the end of `SWEETS` with the next number.
 
 The sleigh that crosses the window once or twice an hour while it snows
 (`src/santa.rs`, its pictures in `src/santa/art.rs`) never flies by the

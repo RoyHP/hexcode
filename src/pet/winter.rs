@@ -331,20 +331,21 @@ pub(super) struct Winter {
 /// rest together (and theirs four times what it was, to keep to whole
 /// numbers), whatever else there is to talk about.
 fn mix(choices: &mut Vec<(When, u32)>) {
-    if !choices.iter().any(|(when, _)| *when == When::Winter) {
-        choices.push((When::Winter, 0));
+    one_in_five(choices, When::Winter);
+}
+
+/// The same for whatever season it is.
+pub(super) fn one_in_five(choices: &mut Vec<(When, u32)>, season: When) {
+    if !choices.iter().any(|(when, _)| *when == season) {
+        choices.push((season, 0));
     }
     let rest: u32 = choices
         .iter()
-        .filter(|(when, _)| *when != When::Winter)
+        .filter(|(when, _)| *when != season)
         .map(|(_, weight)| weight)
         .sum();
     for (when, weight) in choices {
-        *weight = if *when == When::Winter {
-            rest
-        } else {
-            *weight * 4
-        };
+        *weight = if *when == season { rest } else { *weight * 4 };
     }
 }
 

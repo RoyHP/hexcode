@@ -43,6 +43,11 @@
 //! is eaten (see `cookie::eating`) and its name comes up under where it was, by
 //! the same rules, and it is counted as had in the same way. Nothing comes out
 //! of it that could be clicked, and its name keeps nothing else away.
+//!
+//! A parcel of Valentine's is opened as a present is, and what comes out of it
+//! is counted as had in the same way (see `valentine::sweets`). On the day all
+//! of it is at half price there are two things in it: the second is an opening
+//! of its own, a little after the first and beside it.
 
 use super::presents::shadow_params;
 use super::*;
@@ -52,6 +57,7 @@ use crate::santa::{
     cookie::{self, COOKIES, eating},
     gift::{self, GIFTS, opening},
 };
+use crate::valentine::sweets::{self, SWEETS};
 
 /// What is seen of one that was clicked: a present that opens and the gift out
 /// of it, or a cookie being eaten.
@@ -64,7 +70,7 @@ impl Show {
     /// The name that comes up.
     fn name(&self) -> &'static str {
         match self {
-            Show::Gift(plan) => GIFTS[plan.gift].name,
+            Show::Gift(plan) => plan.name(),
             Show::Cookie(plan) => COOKIES[plan.cookie].name,
         }
     }
@@ -72,20 +78,31 @@ impl Show {
     /// The tag with that, and with "NEW" if it is (see `opening::tag`).
     fn tag(&self, new: Option<u64>) -> opening::Tag {
         match self {
-            Show::Gift(plan) => opening::tag(plan.gift, new),
-            Show::Cookie(_) => opening::name_tag(self.name(), new),
+            Show::Gift(_) | Show::Cookie(_) => opening::name_tag(self.name(), new),
         }
     }
 
     /// What is had by it: of which group, and its number there.
     fn had(&self) -> (achievements::Group, u64) {
         match self {
-            Show::Gift(plan) => (achievements::Group::Gifts, GIFTS[plan.gift].number.into()),
+            Show::Gift(plan) => match plan.sweet() {
+                Some(sweet) => (achievements::Group::Valentines, sweet.number.into()),
+                None => (achievements::Group::Gifts, GIFTS[plan.gift].number.into()),
+            },
             Show::Cookie(plan) => (
                 achievements::Group::Cookies,
                 COOKIES[plan.cookie].number.into(),
             ),
         }
+    }
+
+    /// Of the pet's own valentine, whether it is the shepherd's.
+    fn given_by(&self) -> Option<bool> {
+        let Show::Gift(plan) = self else {
+            return None;
+        };
+        let card = plan.sweet()?.sort == sweets::Sort::Card;
+        card.then_some(plan.dog)
     }
 
     /// Which design the light in its shadow is of.
@@ -100,7 +117,10 @@ impl Show {
     /// cookie's own was as it was clicked.
     fn canvas(&self) -> ((usize, usize), (i32, i32)) {
         match self {
-            Show::Gift(_) => ((opening::WIDTH, opening::HEIGHT), opening::PRESENT_AT),
+            Show::Gift(plan) => (
+                (opening::WIDTH, opening::HEIGHT),
+                opening::present_at(plan.design),
+            ),
             Show::Cookie(_) => ((eating::WIDTH, eating::HEIGHT), eating::COOKIE_AT),
         }
     }
@@ -183,7 +203,8 @@ impl Show {
         let Show::Gift(plan) = self else {
             return false;
         };
-        GIFTS[plan.gift].kind == gift::Kind::Dog
+        plan.sweet().is_none()
+            && GIFTS[plan.gift].kind == gift::Kind::Dog
             && since >= opening::NAMED_AT
             && opening::part(since, sent).is_some_and(|part| part != opening::Part::Going)
     }
@@ -284,6 +305,12 @@ pub(super) struct Unwrapping {
     /// tests, which the next is.
     baked: Vec<usize>,
     next_cookie: Option<usize>,
+    /// The sweets out of the parcels opened last, the newest last (see
+    /// `sweets::pick`); for tests, which the next one has in it; and whether the
+    /// half-price cookie has come out of one today.
+    sweets: Vec<usize>,
+    next_sweet: Option<usize>,
+    halved: bool,
     /// Whether the pet has been told it is thrilled by one on show.
     thrilling: bool,
     /// Those had for the first time that are filled in on a card, in the order
@@ -451,7 +478,17 @@ impl Workspace {
         state.lately.push(chosen);
         let excess = state.lately.len().saturating_sub(gift::NOT_AGAIN);
         state.lately.drain(..excess);
-        let mut plan = opening::Plan::new(seed, look.design, chosen, burst);
+        let plan = opening::Plan::new(seed, look.design, chosen, burst);
+        self.come_out(look, held, plan);
+    }
+
+    /// What is in one that was clicked comes out of it as planned.
+    fn come_out(
+        &mut self,
+        look: &santa::present::Look,
+        held: Option<Duration>,
+        mut plan: opening::Plan,
+    ) {
         plan.floats = look.floats();
         let pixel = look.pixel;
         let size = pixel as f32;
@@ -486,7 +523,7 @@ impl Workspace {
             // (A gift comes out as if there were no cookies.)
             .filter(|other| {
                 look.kind() == santa::present::Kind::Cookie
-                    || other.kind() == santa::present::Kind::Present
+                    || other.kind() != santa::present::Kind::Cookie
             })
             .map(|other| {
                 let santa::present::Block { from, to } = other.bounds();
@@ -504,6 +541,58 @@ impl Workspace {
         }
         .clear_of(&plan, &taken, &others);
         self.show_opened(look, held, Show::Gift(plan), room, &never);
+    }
+
+    /// A parcel that was clicked has opened: what is in it is chosen now (see
+    /// `sweets::contents`).
+    pub(super) fn unwrap_parcel(&mut self, look: &santa::present::Look, held: Option<Duration>) {
+        let Some(parcel) = santa::present::parcel_of(look.design) else {
+            return;
+        };
+        let seed = gift_seed(look.of);
+        let dog = self.pet_skin() == pet::Skin::Shepherd;
+        let day = self.valentine().map(|(_, day)| day);
+        let state = &mut self.gift.unwrapping;
+        // (A day that has gone by, and another year's.)
+        state.halved &= day == Some(crate::valentine::THE_DAY_AFTER);
+        let had = &self.options.config.achievements;
+        let mut things =
+            sweets::contents(seed, parcel, day, state.halved, &state.sweets, |index| {
+                let number = u64::from(SWEETS[index].number);
+                had.has(achievements::Group::Valentines, number)
+            });
+        if let Some(sweet) = state.next_sweet.take() {
+            things[0] = sweet;
+        }
+        state.halved |= things.contains(&sweets::half_price());
+        for sweet in &things {
+            state.sweets.push(*sweet);
+        }
+        let excess = state.sweets.len().saturating_sub(SWEETS.len());
+        state.sweets.drain(..excess);
+        let two = things.len() > 1;
+        for (nth, sweet) in things.into_iter().enumerate() {
+            let second = nth > 0;
+            // (Each has a seed of its own: they do not hop as one.)
+            let seed = if second { !seed } else { seed };
+            let mut plan = opening::Plan::new(seed, look.design, sweet, None);
+            (plan.dog, plan.second) = (dog, second);
+            plan.beside = match (two, second) {
+                (false, _) => 0,
+                (true, false) => -opening::BESIDE,
+                (true, true) => opening::BESIDE,
+            };
+            let of = look.of | if second { SECOND } else { 0 };
+            self.come_out(&santa::present::Look { of, ..*look }, held, plan);
+            if second && let Some(opened) = self.gift.unwrapping.opened.last_mut() {
+                opened.opened += LATER;
+                // (The pet speaks of the first.)
+                opened.told = true;
+                if let Some(under) = &mut opened.shadow {
+                    under.was.strong = 0.0;
+                }
+            }
+        }
     }
 
     /// A cookie that was clicked is eaten.
@@ -663,6 +752,11 @@ impl Workspace {
         lately.drain(..excess);
     }
 
+    /// For tests: the next parcel opened has that in it.
+    pub(super) fn next_sweet(&mut self, sweet: usize) {
+        self.gift.unwrapping.next_sweet = Some(sweet);
+    }
+
     /// For tests: the next cookie let go is that one.
     pub(super) fn next_cookie(&mut self, cookie: Option<usize>) {
         self.gift.unwrapping.next_cookie = cookie;
@@ -705,9 +799,17 @@ impl Workspace {
         let opened = &mut self.gift.unwrapping.opened;
         // (A cookie's name is soon gone: a gift's does not make way for it.)
         let is_cookie = at.is_some_and(|at| opened[at].is_cookie());
+        // (Two that come out of one parcel are side by side: their names keep a
+        // little from each other.)
+        let second = of & SECOND != 0;
         let names: Vec<Stretch> = (opened.iter())
             .filter(|other| other.of != of && (is_cookie || !other.is_cookie()))
-            .map(Opened::name)
+            .map(|other| {
+                let apart = Vec2::splat(if second { NAMES_APART } else { 0.0 });
+                let (from, to) = other.name();
+                let apart = apart * other.pixel as f32;
+                (from - apart, to + apart)
+            })
             .collect();
         if let Some(opened) = opened.iter_mut().find(|opened| opened.of == of) {
             opened.tag_home = tag_placed(&opened.tag_wanted(), &names, &never, view);
@@ -760,7 +862,9 @@ impl Workspace {
             if since >= opened.show.named_at() && !opened.told {
                 opened.told = true;
                 told.push(match &opened.show {
-                    Show::Gift(plan) => (santa::present::Kind::Present, plan.gift, plan.seed),
+                    Show::Gift(plan) => {
+                        (santa::present::Kind::of(plan.design), plan.gift, plan.seed)
+                    }
                     Show::Cookie(plan) => (santa::present::Kind::Cookie, plan.cookie, plan.seed),
                 });
             }
@@ -828,6 +932,11 @@ impl Workspace {
                             view.life.tasted(now, line);
                         }
                     }
+                    santa::present::Kind::Parcel => {
+                        if let Some(line) = sweets::remark(which, seed, dog) {
+                            view.life.tasted(now, line);
+                        }
+                    }
                 }
             }
         }
@@ -869,10 +978,14 @@ impl Workspace {
         };
         let ((group, number), name) = (show.had(), show.name());
         let label = show.tag(Some(0));
-        let change = crate::config::Change::Opened {
-            group,
-            number,
-            at: achievements::now(),
+        let at = achievements::now();
+        let change = match show.given_by() {
+            Some(shepherd) => crate::config::Change::Given {
+                number,
+                at,
+                shepherd,
+            },
+            None => crate::config::Change::Opened { group, number, at },
         };
         let mut new = !self.options.config.achievements.has(group, number);
         let path = self
@@ -1190,12 +1303,19 @@ impl Workspace {
 /// made read-only, nor in place of a link to a file that is not there.
 /// (One that cannot be read as it stands is not written either: see
 /// `config::edit_document`.)
-fn may_count_in(path: &std::path::Path) -> bool {
+pub(super) fn may_count_in(path: &std::path::Path) -> bool {
     let dangling = std::fs::metadata(path).is_err() && std::fs::symlink_metadata(path).is_ok();
     let read_only = std::fs::metadata(path).is_ok_and(|file| file.permissions().readonly());
     !dangling && !read_only
 }
 
+/// What the second thing out of a parcel is known by besides which parcel that
+/// was; and how long after the first it comes out.
+const SECOND: u64 = 1 << 40;
+const LATER: Duration = Duration::from_millis(400);
+/// How far the second one's name keeps from the first's, in their pixels, besides
+/// the one any name does.
+const NAMES_APART: f32 = 2.0;
 /// How far ahead of the clock an opening is drawn: more than a frame asked
 /// for at a moment comes before it, and far less than any eye could see.
 pub(super) const EARLY: Duration = Duration::from_millis(4);
