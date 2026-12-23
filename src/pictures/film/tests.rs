@@ -885,6 +885,26 @@ fn a_film_that_stands_still_is_not_drawn_nor_decoded() {
 }
 
 #[test]
+fn a_film_goes_on_however_often_it_is_paused() {
+    if !films_here() {
+        return;
+    }
+    // Each time for longer than it takes to say that it is still at it.
+    let mut watch = Watch::on(SAMPLE);
+    for n in 0..7 {
+        for _ in 0..3 {
+            let place = watch.player.place(watch.now);
+            assert!(watch.next().is_some(), "pause {n}, at {place}");
+        }
+        watch.player.pause(true, watch.now);
+        assert_eq!(watch.player.tend(watch.now), None);
+        thread::sleep(Duration::from_millis(1100));
+        watch.player.pause(false, watch.now);
+    }
+    assert!(watch.player.ended().is_none());
+}
+
+#[test]
 fn a_film_goes_to_where_it_is_moved_to_whether_or_not_it_plays() {
     if films_here() {
         to_where_it_is_moved();
@@ -1935,6 +1955,14 @@ fn what_the_two_say_to_each_other_is_read_as_it_was_said_and_nothing_else_is() {
     assert_eq!(told(&two, &[on(1)]), [false], "with what?");
     assert_eq!(told(&two, &[film, on(1), on(7)]), [true; 3]);
     assert_eq!(told(&two, &[film, on(7), on(7)]), [true, true, false]);
+    // (It is counted anew from every picture, however often it has stood.)
+    assert_eq!(
+        told(
+            &two,
+            &[film, on(1), fits(0, 10), on(1), fits(10, 20), on(1), on(1)]
+        ),
+        [true, true, true, true, true, true, false]
+    );
     let most = index::MOST_SAMPLES as u32;
     assert_eq!(
         told(&two, &[film, on(most), on(most + 1)]),

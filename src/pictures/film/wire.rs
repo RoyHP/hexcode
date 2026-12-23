@@ -435,6 +435,8 @@ impl Held {
                     self.next = (c, c);
                     self.owed = self.owed.checked_sub(1)?;
                     self.late = 0;
+                    // (How long it is at the next one is counted from here.)
+                    self.at_it = 0;
                 } else {
                     self.late = self.late.checked_sub(1)?;
                 }
