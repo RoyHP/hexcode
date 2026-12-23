@@ -3226,7 +3226,7 @@ mod tests {
             t.w.unwrapping_goes_by(Duration::from_millis(400));
             t.frame();
             let gone = t.w.gift.unwrapping_since();
-            if gone >= Duration::from_millis(11_500) {
+            if gone >= Duration::from_millis(9_200) {
                 break;
             }
             let is = shadow(&t);

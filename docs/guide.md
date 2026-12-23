@@ -1979,8 +1979,8 @@ things to wear or have, treats, and now and then a toy for a dog (more often wit
 had yet is three times as likely as it is once you have. Each is as large
 as it needs to be, up to 64 points across and 60 high, and so often larger than its box. Its name comes
 up under it, "NEW" beside the name the first time that gift comes out, and the pet says what it is; Cosmo, given
-a toy for a dog, is beside himself with it for as long as it is there. The gift stays for about seven seconds after
-the opening, over whatever is under it (but under an open panel, such as the settings, and the find bar), and then goes, some twelve
+a toy for a dog, is beside himself with it for as long as it is there. The gift stays for seven seconds from when
+its name is there, over whatever is under it (but under an open panel, such as the settings, and the find bar), and then goes, ten
 seconds after the click in all. One opened in mid-air has a shadow under it and its name for as long as it is there. As a present does, it keeps off the line being typed at, and off another gift: if
 either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near; and
 where several come out at once and there is not room for all, they lie over one another rather than on that line.

@@ -9,7 +9,7 @@
 //! `present::Present::open`), keeping its place from other presents and
 //! drawing nothing; all that is seen is drawn from here, over the window
 //! and under an open panel, as a present at rest is. After that the gift
-//! is on show on its own for seven seconds, and then goes. A left click
+//! is on show for seven seconds from its name on, and then goes. A left click
 //! on the gift once it is out sends it away at once, and a press of
 //! another button there does nothing; a click anywhere else goes where it
 //! would have gone. A present that floats is opened in mid-air, and its gift

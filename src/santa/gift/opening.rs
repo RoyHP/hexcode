@@ -84,13 +84,14 @@ const TWINKLE_IN_ROUND: (u64, u64) = (1500, 1700);
 const GLINT_MS: u64 = 300;
 const GLINT_STEP: u64 = 33;
 const OPENING_MS: u64 = 4500;
-const STAY_MS: u64 = 7000;
+/// (So that it is there to be looked at for seven seconds, from its name on.)
+const STAY_MS: u64 = NAMED + 7000 - OPENING_MS;
 const GOING_MS: u64 = 800;
 
 /// How long the opening is: the present is opening for so long.
 pub const OPENING: Duration = Duration::from_millis(OPENING_MS);
 /// How long after the click the gift goes by itself: the opening and the
-/// seven seconds it is on show after it; and how long its going takes.
+/// while it is on show after it; and how long its going takes.
 #[cfg(test)]
 pub const SHOWN: Duration = Duration::from_millis(OPENING_MS + STAY_MS);
 #[cfg(test)]
@@ -1672,23 +1673,24 @@ mod tests {
     }
 
     #[test]
-    fn it_opens_for_four_and_a_half_seconds_then_shows_the_gift_seven_more_and_goes() {
+    fn it_opens_and_then_shows_the_gift_for_seven_seconds_with_its_name_and_goes() {
         assert_eq!(part(at(0), None), Some(Part::Shaking));
         assert_eq!(part(at(750), None), Some(Part::Opening));
         assert_eq!(part(at(1000), None), Some(Part::Rising));
         assert_eq!(part(at(2000), None), Some(Part::Out));
         assert_eq!(part(at(4499), None), Some(Part::Waiting));
-        assert_eq!(part(at(11_499), None), Some(Part::Waiting));
-        assert_eq!(part(at(11_500), None), Some(Part::Going));
-        assert_eq!(part(at(12_299), None), Some(Part::Going));
-        assert_eq!(part(at(12_300), None), None);
-        assert_eq!(OPENING + Duration::from_secs(7), SHOWN);
+        assert_eq!(part(at(9_199), None), Some(Part::Waiting));
+        assert_eq!(part(at(9_200), None), Some(Part::Going));
+        assert_eq!(part(at(9_999), None), Some(Part::Going));
+        assert_eq!(part(at(10_000), None), None);
+        assert_eq!(NAMED_AT + Duration::from_secs(7), SHOWN);
+        assert_eq!(SHOWN + GOES, at(10_000));
         // Clicked away at five seconds, it goes then.
         assert_eq!(part(at(5000), Some(at(0))), Some(Part::Going));
         assert_eq!(part(at(5799), Some(at(799))), Some(Part::Going));
         assert_eq!(part(at(5800), Some(at(800))), None);
         let plan = Plan::new(1, 0, 0, None);
-        assert!(frame(&plan, Room::default(), at(12_300), None).is_none());
+        assert!(frame(&plan, Room::default(), at(10_000), None).is_none());
         assert!(frame(&plan, Room::default(), at(5800), Some(at(800))).is_none());
     }
 
@@ -1696,7 +1698,7 @@ mod tests {
     fn the_same_seed_opens_the_same_way_and_ten_seeds_open_ten_ways() {
         let room = Room::default();
         let plan = Plan::new(42, 3, 7, None);
-        for ms in (0..12_000).step_by(250) {
+        for ms in (0..10_000).step_by(250) {
             let a = frame(&plan, room, at(ms), None).unwrap();
             let b = frame(&Plan::new(42, 3, 7, None), room, at(ms), None).unwrap();
             assert_eq!(a.rgba, b.rgba);
@@ -1800,13 +1802,13 @@ mod tests {
     fn it_asks_for_frames_while_things_move_and_only_a_few_while_it_waits() {
         assert_eq!(wants(at(100), None), Wants::Frames);
         assert_eq!(wants(at(2900), None), Wants::Frames);
-        assert_eq!(wants(at(12_000), None), Wants::Frames);
-        assert_eq!(wants(at(12_300), None), Wants::Nothing);
+        assert_eq!(wants(at(9_700), None), Wants::Frames);
+        assert_eq!(wants(at(10_000), None), Wants::Nothing);
         // While it waits, a frame each time it bobs, glints or twinkles:
-        // a few dozen over the seven seconds and more.
+        // a few dozen over the seconds it is there.
         let mut t = 3000;
         let mut frames = 0;
-        while t < 11_500 {
+        while t < 9_200 {
             match wants(at(t), None) {
                 Wants::At(next) => {
                     assert!(ms(next) > t);
