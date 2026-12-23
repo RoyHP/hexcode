@@ -568,7 +568,7 @@ mod tests {
         // of it there in time: not all of it is without a gap.)
         const STRETCH: usize = 4096;
         let begins = heard.iter().position(|n| *n != 0).expect("some of it");
-        let mut stretches = heard[begins..].chunks_exact(STRETCH);
+        let mut stretches = heard[begins..].as_chunks::<STRETCH>().0.iter();
         let there = stretches.any(|some| frames.windows(STRETCH).any(|frames| frames == some));
         assert!(there, "{:?}", &heard[begins..][..40]);
         // It is let go, and nothing is asked of the ring after that.

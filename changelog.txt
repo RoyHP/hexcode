@@ -4,9 +4,12 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
-0.16.2 (2026-12-23)
+0.16.3 (2026-12-23)
+  - New: Markdown files (.md) open in the app, laid out to be read, with tables whose cells wrap. Click the path of one in a session, on this Mac or on another, or point at it for a small preview. R shows the text as it is written, Cmd+F finds in it, Cmd+C copies it, and Return opens it in your editor, which a click on such a path did until now.
   - New: videos play in the picture viewer (.mp4, .m4v and .mov), and GIFs move. Click the path of one in a session, on this Mac or on another; Space pauses, Shift with Left or Right goes back or on by five seconds, the line under it goes anywhere, and M turns the sound on. Pointing at the path says how long it is.
   - New: programs are scrolled sideways, by two fingers or by a wheel with Shift held. Claude Code cuts a table wider than its window off at the edge, and this brings the rest of it into view.
+  - New, in the winter theme: a gift or a cookie you did not have yet goes to its place in a small copy of your collection, which comes up beside it.
+  - Changed, in the winter theme: an opened gift is there for seven seconds, and gone ten seconds after the click instead of twelve.
   - Changed, in the winter theme: a gift you have not had yet is three times as likely to come out of a present as it is once you have.
   - Fixed: what a session on another Mac copies with pbcopy comes to this Mac's clipboard again. With recent versions of Claude Code it stayed on the other Mac. (For sessions started from now on.)
 
