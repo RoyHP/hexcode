@@ -753,6 +753,9 @@ fn sh_c(script: &str) -> String {
     format!("sh -c {}", protocol::sh_quote(script))
 }
 
+/// How long the last of what a program printed is waited for once it has ended.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
 /// Keep what a program prints, as it comes, for as long as it prints: all
 /// of it, within reason, since the line that says why is not always the
 /// last.
@@ -2405,10 +2408,10 @@ impl Worker {
             let _ = frames.send(Message::Ended(connection));
         });
         let complaint = Arc::new(Mutex::new(String::new()));
-        {
+        let complains = {
             let complaint = complaint.clone();
-            thread::spawn(move || lines_of(stderr, &complaint));
-        }
+            thread::spawn(move || lines_of(stderr, &complaint))
+        };
         // Writes go through a thread of their own: a connection that has
         // stopped taking data must not stop this loop from seeing a close.
         let (outgoing, to_write) = mpsc::channel::<Frame>();
@@ -2753,6 +2756,13 @@ impl Worker {
                 // Never got through: say why. The agent's own words win
                 // over whatever ssh printed.
                 if !agent_said {
+                    // (What it printed last may still be on its way here from
+                    // a program that has ended: that is waited for, but not
+                    // for ever, should something it left behind hold on.)
+                    let ended = Instant::now();
+                    while exited && !complains.is_finished() && ended.elapsed() < LAST_WORDS {
+                        thread::sleep(Duration::from_millis(5));
+                    }
                     let reason = complaint
                         .lock()
                         .ok()
