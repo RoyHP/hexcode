@@ -24,8 +24,13 @@ const ANOTHER: Duration = Duration::from_millis(150);
 const TOLD: f32 = 3.0;
 const ASIDE: f32 = 1.5;
 /// How soon after the fingers have left it runs on by itself, if it does: the
-/// window says that it begins then as well.
-const RUNS_ON: Duration = Duration::from_millis(50);
+/// window says that it begins then as well. (At once; but the app may have had
+/// a picture to draw in between.)
+const RUNS_ON: Duration = ANOTHER;
+/// How far to the side, in points, one may have gone that only began crooked:
+/// what it went down meanwhile is given back all at once, and would be a jump
+/// for one that has been going to the side for a while.
+const CROOKED: f32 = 30.0;
 
 /// What the window says of a scroll with each bit of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +68,8 @@ impl Way {
         // (It keeps its way as it runs on, however it was bent at the end.)
         let runs_on = begins && self.left.is_some_and(|left| within(left, RUNS_ON));
         let same = self.last.is_some_and(|last| within(last, ANOTHER));
-        if begins && !runs_on || !same {
+        // (Nor is it another because something kept the app for a moment.)
+        if begins && !runs_on || !same && !runs_on && !self.runs_on {
             *self = Self::default();
         }
         self.last = Some(now);
@@ -99,7 +105,8 @@ impl Way {
                 let aside = self.gone.x + self.since.x;
                 if self.since.y >= told && self.since.y > ASIDE * aside {
                     self.aside = Some(false);
-                    return Vec2::new(0.0, self.down);
+                    let back = aside <= CROOKED * scale;
+                    return Vec2::new(0.0, if back { self.down } else { by.y });
                 }
                 Vec2::new(by.x, 0.0)
             }
@@ -287,6 +294,44 @@ mod tests {
         let gone = said(&mut Way::default(), true, &all);
         assert_eq!(gone.x, 368.0);
         assert!((283.0..=285.0).contains(&gone.y), "{gone}");
+    }
+
+    #[test]
+    fn a_scroll_keeps_its_way_though_the_app_was_kept_for_a_moment() {
+        let start = Instant::now();
+        let mut way = Way::default();
+        let mut now = start;
+        let mut go = |way: &mut Way, wait: u64, by: (f32, f32), phase| {
+            now += Duration::from_millis(wait);
+            way.goes(by.into(), phase, true, 2.0, now)
+        };
+        go(&mut way, 0, (0.0, 20.0), Phase::Begins);
+        go(&mut way, 8, (0.0, 0.0), Phase::Ends);
+        // It runs on, said late; and is held up on the way as well.
+        for (wait, phase) in [(120, Phase::Begins), (8, Phase::Goes), (400, Phase::Goes)] {
+            let by = go(&mut way, wait, (12.0, 7.0), phase);
+            assert_eq!(by, Vec2::new(0.0, 7.0), "{wait}");
+        }
+        go(&mut way, 8, (0.0, 0.0), Phase::Ends);
+        // The next is another, however soon.
+        let by = go(&mut way, 8, (12.0, 1.0), Phase::Begins);
+        assert_eq!(by, Vec2::new(12.0, 0.0));
+    }
+
+    #[test]
+    fn one_that_went_aside_for_long_turns_down_without_a_jump() {
+        let mut moves = vec![(10.0, 0.0, Phase::Begins)];
+        moves.extend([(10.0, 1.0, Phase::Goes); 60]);
+        let mut way = Way::default();
+        assert_eq!(said(&mut way, true, &moves), Vec2::new(610.0, 0.0));
+        let mut now = way.last.unwrap();
+        let mut most = 0.0f32;
+        for _ in 0..200 {
+            now += Duration::from_millis(8);
+            let by = way.goes(Vec2::new(0.0, 20.0), Phase::Goes, true, 2.0, now);
+            most = most.max(by.y);
+        }
+        assert_eq!(most, 20.0);
     }
 
     #[test]
