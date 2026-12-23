@@ -771,8 +771,11 @@ fn the_check_a_release_goes_by_passes_here() {
 fn where_the_close_rules_do_not_do_the_wide_are_tried_and_a_film_is_never_let_out() {
     // (What is known of this Mac is known to all of the tests: this one has a
     // process to itself.)
+    // Nothing is played in there before this does: whether films are at all is
+    // asked out here.
     let name = "where_the_close_rules_do_not_do_the_wide_are_tried_and_a_film_is_never_let_out";
-    if !films_here() || !alone_in(module_path!(), name) {
+    let inside = std::env::var_os("HEXCODE_TEST_ALONE").is_some();
+    if !inside && !films_here() || !alone_in(module_path!(), name) {
         return;
     }
     let count = || STARTED.with_borrow_mut(std::mem::take).len();
@@ -1741,7 +1744,8 @@ fn only_the_app_with_a_window_lets_a_film_be_heard() {
 
 #[test]
 fn a_still_picture_of_a_film_is_the_first_that_is_not_black() {
-    if !decoded_here() {
+    // (None is made for anybody while that is off.)
+    if !still::PICTURED || !decoded_here() {
         return;
     }
     for (n, film, size) in [

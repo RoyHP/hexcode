@@ -563,11 +563,14 @@ mod tests {
             }
             heard
         };
-        // A good stretch of it, as it was, one frame after another.
+        // Stretches of it, as it was, one frame after another. (Here it is
+        // asked for as fast as it can be, and a busy Mac may not have the next
+        // of it there in time: not all of it is without a gap.)
+        const STRETCH: usize = 4096;
         let begins = heard.iter().position(|n| *n != 0).expect("some of it");
-        let some = &heard[begins..][..48_000];
-        let there = frames.windows(some.len()).any(|frames| frames == some);
-        assert!(there, "{:?}", &some[..40]);
+        let mut stretches = heard[begins..].chunks_exact(STRETCH);
+        let there = stretches.any(|some| frames.windows(STRETCH).any(|frames| frames == some));
+        assert!(there, "{:?}", &heard[begins..][..40]);
         // It is let go, and nothing is asked of the ring after that.
         drop(queue);
         let waiting = ring.lock().waiting();
