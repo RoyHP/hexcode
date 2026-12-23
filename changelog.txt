@@ -8,6 +8,7 @@ refuses to release a version that has none.
   - New: a second season, Valentine's, from 1 to 15 February. Nothing of it is to be seen before that.
   - New: text can be pasted into the find bar of an open Markdown file, and accents and Japanese can be typed there.
   - Changed: in the settings, "Lights" and "Dock hat" are on the winter theme's own row: go along it with the right arrow, or click them.
+  - Changed, in the winter theme: the small copy of the collection that comes up beside a new gift or cookie is twice as large, where the window has room for that.
   - Changed, in the winter theme: the sleigh leaves five minutes more between its visits: every ten minutes on the 24th and 25th, every fifteen on the 23rd, and about every forty-five on an ordinary day. What it leaves is there for thirty-two minutes instead of twenty.
   - Fixed: Cmd+C pressed in the moment before a Markdown file is laid out emptied the clipboard.
   - Fixed: a Markdown file whose tables would fill up with millions of empty cells took gigabytes of memory, and one with lists nested thousands deep kept the Mac busy for half a minute. Both are shown as they are written.

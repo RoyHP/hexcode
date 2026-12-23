@@ -63,12 +63,30 @@ const GOES: u64 = 220;
 /// How often what is drawn on it changes while something glints.
 const STEP: u64 = 33;
 
-/// How large a cell of the page is on the card, in points; and the letters over
+/// How large a card is: a cell of the page on it, in points; and the letters over
 /// it against the app's own, but no higher than that, in points, however large
 /// those are.
-const CELL: (f32, f32) = (4.0, 7.0);
-const LETTERS: f32 = 0.85;
-const HIGHEST: f32 = 14.5;
+struct Large {
+    cell: (f32, f32),
+    letters: f32,
+    highest: f32,
+}
+
+/// How large it may be, the first that there is a place for: so that each pixel of
+/// what is had is two by two of a Retina screen's, as on the page; and in a
+/// window too small for that, half as large.
+const SIZES: [Large; 2] = [
+    Large {
+        cell: (8.0, 14.0),
+        letters: 1.0,
+        highest: 18.0,
+    },
+    Large {
+        cell: (4.0, 7.0),
+        letters: 0.85,
+        highest: 14.5,
+    },
+];
 /// In points: the room at its edge, and between its heading and its places; how
 /// far it keeps from what it is clear of, and how far from the gift it may be at
 /// the most.
@@ -611,17 +629,17 @@ impl Card {
 
 impl Workspace {
     /// How large the letters on a card are drawn, for their size in the windows.
-    fn card_letters(&self) -> f32 {
+    fn card_letters(&self, large: &Large) -> f32 {
         let own = self.term.cell_metrics().height.max(1) as f32;
-        LETTERS.min(HIGHEST * self.scale / own)
+        large.letters.min(large.highest * self.scale / own)
     }
 
     /// How large the card for a shelf is, and its cells, in physical pixels.
-    fn card_size(&self, shelf: &Shelf) -> (Vec2, (u32, u32)) {
+    fn card_size(&self, shelf: &Shelf, large: &Large) -> (Vec2, (u32, u32)) {
         let points = |points: f32| ((points * self.scale).round() as u32).max(1);
-        let cell = (points(CELL.0), points(CELL.1));
+        let cell = (points(large.cell.0), points(large.cell.1));
         let edge = (EDGE * self.scale).round();
-        let heading = self.term.cell_metrics().height as f32 * self.card_letters();
+        let heading = self.term.cell_metrics().height as f32 * self.card_letters(large);
         let size = Vec2::new(
             (u32::from(shelf.grid.cols) * cell.0) as f32 + 2.0 * edge,
             (u32::from(shelf.grid.rows) * cell.1) as f32
@@ -751,27 +769,30 @@ impl Workspace {
     fn new_card(&self, first: &Filler, now: Instant) -> Option<Card> {
         let kept = first.kept;
         let shelf = Shelf::small(kept, &self.options.config.achievements, &[], None)?;
-        let (size, cell) = self.card_size(&shelf);
         let (never, words) = self.kept_from_a_card(now);
         let edge = (APART * self.scale).round();
-        let mut view = (
-            Vec2::new(edge, self.top_inset + edge),
-            Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32) - edge,
-        );
-        // (Not over the side of the session's window the gift is in, if it is
-        // wide enough.)
-        let middle = (first.gift.0.x + first.gift.1.x) / 2.0;
-        for block in &self.gift.ground.written {
-            let (from, to) = (block.from.0, block.to.0);
-            if (from..to).contains(&middle) && to - from >= size.x {
-                (view.0.x, view.1.x) = (view.0.x.max(from), view.1.x.min(to));
-            }
-        }
         let gift = (
             first.gift.0.min(first.name.0),
             first.gift.1.max(first.name.1),
         );
-        let at = placed(size, gift, view, &never, &words, self.scale)?;
+        let middle = (first.gift.0.x + first.gift.1.x) / 2.0;
+        let (large, (size, cell), at) = SIZES.iter().find_map(|large| {
+            let (size, cell) = self.card_size(&shelf, large);
+            let mut view = (
+                Vec2::new(edge, self.top_inset + edge),
+                Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32) - edge,
+            );
+            // (Not over the side of the session's window the gift is in, if it is
+            // wide enough.)
+            for block in &self.gift.ground.written {
+                let (from, to) = (block.from.0, block.to.0);
+                if (from..to).contains(&middle) && to - from >= size.x {
+                    (view.0.x, view.1.x) = (view.0.x.max(from), view.1.x.min(to));
+                }
+            }
+            let at = placed(size, gift, view, &never, &words, self.scale)?;
+            Some((large, (size, cell), at))
+        })?;
         let grid = (
             u32::from(shelf.grid.cols) * cell.0,
             u32::from(shelf.grid.rows) * cell.1,
@@ -784,7 +805,7 @@ impl Workspace {
             at,
             size,
             cell,
-            letters: self.card_letters(),
+            letters: self.card_letters(large),
             scale: self.scale,
             viewport: self.viewport,
             face: scene.create_button(gpu),

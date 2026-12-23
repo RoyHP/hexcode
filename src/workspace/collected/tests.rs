@@ -564,6 +564,28 @@ fn a_cookie_has_its_own_card_which_stays_when_the_cookie_is_gone() {
 }
 
 #[test]
+fn it_is_as_large_as_on_the_page_where_there_is_room_and_half_that_where_there_is_not() {
+    let Some(mut t) = window([].into_iter()) else {
+        return;
+    };
+    let large = |t: &mut Wintry, view: (u32, u32), at: &str| {
+        t.w.set_viewport(view, 1.0, 28.0).unwrap();
+        t.resize();
+        t.afresh(Achievements::default());
+        t.opened("kite", &format!("rest:air:{at}:1"), 4500);
+        let card = &t.cards()[0];
+        let shelf = card.shelf.as_ref().unwrap();
+        (card.cell, card.size.x, shelf.place_in(0, card.cell).1)
+    };
+    // Each pixel of a gift is a whole one, and not some of one.
+    let (cell, wide, pixel) = large(&mut t, (1300, 800), "760,480");
+    assert_eq!((cell, pixel), ((8, 14), 1.0));
+    let (cell, small, pixel) = large(&mut t, (780, 520), "480,330");
+    assert!(cell == (4, 7) && pixel < 1.0);
+    assert!(small < 0.6 * wide, "{small} {wide}");
+}
+
+#[test]
 fn a_gift_and_a_cookie_have_a_card_each_never_one_over_the_other() {
     let Some(mut t) = window([].into_iter()) else {
         return;
