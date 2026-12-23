@@ -774,6 +774,17 @@ only in sessions on this Mac, and not while `ssh` has the terminal: a path
 printed on another Mac names a file there. The one exception is the path
 of a picture or a video, which is a link in a session on another Mac too.
 
+### Scrolling sideways
+
+Two fingers to the left or right on a trackpad, a wheel that tilts, or a wheel
+turned with Shift held scroll a program sideways that can do that. Claude Code
+does it in its full-screen view, with a table or some code that is wider than
+the window: what goes past the edge is cut off with a `…` until you scroll it
+into view. A scroll goes one way or the other, so reading down a page never
+slides a table aside. (To have such tables wrapped instead, set
+`CLAUDE_CODE_HORIZONTAL_SCROLL` to `0` in the `env` of Claude Code's own
+settings, on the Mac the session runs on.)
+
 ### Looking at pictures
 
 Click the path of a picture and the picture opens over the window, inside
@@ -1632,7 +1643,7 @@ What comes across is this:
   not seen, and nor is what is copied to another pasteboard than the
   general one (`pbcopy -pboard find`). If `pbcopy` on that Mac is
   something of your own already (a script ahead of the system's on the
-  PATH, an alias, a function), yours is left to run as it does, and
+  PATH, or a function that runs the system's by its whole path), yours is left to run as it does, and
   nothing comes across.
 - Text, up to 1 MB at a time. A picture, or text that is not UTF-8, or
   more than that, is copied on the other Mac and goes no further.

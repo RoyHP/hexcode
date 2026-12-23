@@ -280,7 +280,7 @@ impl Workspace {
 
     /// Position within the active terminal's texture, if the pointer is on
     /// it (or `clamp` is set, for drags that left it).
-    fn active_point(&self, point: Vec2, clamp: bool) -> Option<Vec2> {
+    pub(super) fn active_point(&self, point: Vec2, clamp: bool) -> Option<Vec2> {
         let slot = self.slot(self.active?)?;
         self.shown_pose(slot)?;
         let size = Vec2::new(self.layout.tile.0, self.layout.tile.1);
@@ -948,7 +948,7 @@ impl Workspace {
     }
 
     /// Whether the pointer is over the column the stack is in.
-    fn over_stack(&self) -> bool {
+    pub(super) fn over_stack(&self) -> bool {
         self.mouse_inside && self.mouse.x < self.layout.stack_w
     }
 

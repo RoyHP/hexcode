@@ -17,7 +17,8 @@ use winit::{
     application::ApplicationHandler,
     dpi::{LogicalPosition, LogicalSize},
     event::{
-        ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, StartCause, WindowEvent,
+        ElementState, Ime, MouseButton as WinitButton, MouseScrollDelta, StartCause, TouchPhase,
+        WindowEvent,
     },
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     platform::macos::{ActiveEventLoopExtMacOS, OptionAsAlt, WindowAttributesExtMacOS},
@@ -179,6 +180,21 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool) -> Result<()>
     match app.error {
         Some(e) => Err(e),
         None => Ok(()),
+    }
+}
+
+/// A trackpad or a wheel scrolled over a window. Positive wheel motion moves
+/// the content down (or to the right), that is the view towards earlier lines.
+/// A trackpad says how far in pixels, a wheel in notches; the workspace sends
+/// either to what the pointer is over: a terminal, or the stack.
+fn scrolled(workspace: &mut Workspace, win: Win, delta: MouseScrollDelta, phase: TouchPhase) {
+    match delta {
+        MouseScrollDelta::LineDelta(x, y) => workspace.notches_in(win, -glam::Vec2::new(x, y)),
+        MouseScrollDelta::PixelDelta(p) => {
+            let by = -glam::Vec2::new(p.x as f32, p.y as f32);
+            let begins = phase == TouchPhase::Started;
+            workspace.fingers_in(win, by, begins, Instant::now());
+        }
     }
 }
 
@@ -923,11 +939,8 @@ impl State {
                     pop.window.request_redraw();
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                match delta {
-                    MouseScrollDelta::LineDelta(_, y) => self.workspace.wheel_in(win, -y),
-                    MouseScrollDelta::PixelDelta(p) => self.workspace.scroll_in(win, -p.y as f32),
-                }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                scrolled(&mut self.workspace, win, delta, phase);
                 pop.window.request_redraw();
             }
             _ => {}
@@ -1437,15 +1450,8 @@ impl ApplicationHandler<UserEvent> for App {
                     state.window.request_redraw();
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                // Positive wheel motion moves the content down, i.e. the
-                // view towards earlier lines. A trackpad says how far in
-                // pixels, a wheel in notches; the workspace sends either
-                // to what the pointer is over: a terminal, or the stack.
-                match delta {
-                    MouseScrollDelta::LineDelta(_, y) => state.workspace.wheel(-y),
-                    MouseScrollDelta::PixelDelta(p) => state.workspace.scroll(-p.y as f32),
-                }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                scrolled(&mut state.workspace, Win::Main, delta, phase);
                 state.window.request_redraw();
             }
             _ => {}

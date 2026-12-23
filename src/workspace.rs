@@ -69,6 +69,7 @@ use glam::{Vec2, Vec3};
 
 mod achievements;
 mod adopt;
+mod aside;
 mod badge;
 mod changes;
 mod composing;
@@ -265,6 +266,9 @@ pub struct Workspace {
     /// When a click last swapped the active session.
     last_swap: Option<Instant>,
     scroll_accum: f32,
+    /// The same, sideways, and which way a scroll goes (see `aside`).
+    aside_accum: f32,
+    way: aside::Way,
     window_focused: bool,
     /// The window can be seen: it is not covered whole, minimized, or on
     /// another desktop. What moves only to be looked at (the pet, the
@@ -526,6 +530,8 @@ impl Workspace {
             desk: notify::Desk::default(),
             last_swap: None,
             scroll_accum: 0.0,
+            aside_accum: 0.0,
+            way: aside::Way::default(),
             window_focused: true,
             window_visible: true,
             snow: snow::Fall::new(weather),

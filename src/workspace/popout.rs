@@ -147,6 +147,7 @@ pub(super) struct PopOut {
     clicks: links::Clicks,
     hover: PopHover,
     scroll_accum: f32,
+    aside_accum: f32,
     /// The key whose press closed the picker, or let typing through:
     /// what is left of that press is nobody's.
     swallow: Option<Key>,
@@ -789,6 +790,7 @@ impl PopOut {
             clicks: links::Clicks::default(),
             hover: PopHover::None,
             scroll_accum: 0.0,
+            aside_accum: 0.0,
             swallow: None,
             title_press: None,
             title_double_click: false,
@@ -3255,6 +3257,31 @@ impl Workspace {
                 );
             }
         }
+    }
+
+    /// How high a line of a session's own window is, in physical pixels.
+    pub(super) fn pop_line(&self, id: SessionId) -> f32 {
+        let pop = self.pops.get(id);
+        pop.map_or(1.0, |pop| pop.surface.grid().cell_h as f32)
+    }
+
+    /// Scroll the program in a session's own window sideways.
+    pub(super) fn pop_aside(&mut self, id: SessionId, pixels: f32, line: f32) {
+        let guard_on = self.options.config.billing_guard;
+        let Some((pop, slot)) = self.pop_parts(id) else {
+            return;
+        };
+        if pop.panel_up() {
+            return;
+        }
+        let Some(at) = pop.term_point(pop.mouse, false) else {
+            return;
+        };
+        let steps = super::aside::whole(&mut pop.aside_accum, pixels, line);
+        let leave = slot.leave(guard_on, Sent::Passing);
+        let mods = pop.mods;
+        slot.session.scroll_aside(steps, at.x, at.y, mods, leave);
+        pop.redraw = true;
     }
 
     /// Scroll a session's own window by a distance in physical pixels.

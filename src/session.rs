@@ -2314,6 +2314,30 @@ impl Session {
         true
     }
 
+    /// Scroll sideways by whole steps; positive is towards the right. Only a
+    /// program that follows the mouse can be: it is told of the wheel's two
+    /// buttons for that. (Shift is not said to be held: held with a wheel it
+    /// is what makes the wheel go sideways.)
+    pub fn scroll_aside(&mut self, steps: i32, x: f32, y: f32, mods: Mods, leave: Option<Leave>) {
+        if leave.is_none() || !self.wants_mouse() {
+            return;
+        }
+        let button = if steps < 0 {
+            MouseButton::Six
+        } else {
+            MouseButton::Seven
+        };
+        for _ in 0..steps.unsigned_abs().min(20) {
+            self.encode_mouse(MouseInput {
+                action: MouseAction::Press,
+                button: Some(button),
+                mods: mods - Mods::SHIFT,
+                x,
+                y,
+            });
+        }
+    }
+
     /// Scroll by whole lines; positive is towards the bottom. A program
     /// that follows the mouse, or fills the screen, does the scrolling
     /// itself and is told of the wheel. With no leave to send it anything
