@@ -130,9 +130,14 @@ fn group_of(kept: achievements::Group) -> Option<usize> {
 /// Whether one of a group had for the first time is filled in on a card, and
 /// if so which of the group it is, by its number.
 pub fn filled_in(kept: achievements::Group, number: u64) -> Option<usize> {
-    let group = &GROUPS[group_of(kept)?];
-    let mut all = (0..group.count).filter(|_| group.filled_in);
-    all.find(|index| u64::from((group.thing)(*index).number) == number)
+    GROUPS[group_of(kept)?].filled_in_at(number)
+}
+
+impl Group {
+    fn filled_in_at(&self, number: u64) -> Option<usize> {
+        let mut all = (0..self.count).filter(|_| self.filled_in);
+        all.find(|index| u64::from((self.thing)(*index).number) == number)
+    }
 }
 
 /// The picture of one of a group, in the gifts' colours, and what it is called.
@@ -996,6 +1001,73 @@ mod tests {
         assert!(said.contains(&place), "{said}");
         assert!(said.contains("cookies had: 3 of 24 eaten: snowflake, bell, Santa hat"));
         assert!(!said.contains("gingerbread"), "{said}");
+    }
+
+    #[test]
+    fn one_group_in_small_is_the_pages_own_drawing_of_it() {
+        let s = with(&["kite", "bone", "snowflake", "bell"]);
+        let mut page = with(&["kite", "bone", "snowflake", "bell"]);
+        page.show_gifts();
+        page.focus = Item::Page(Page::Settings);
+        let cell = (8, 14);
+        let page = page.shelf().unwrap();
+        let whole = grid_picture(&page, cell);
+        for (kept, count) in [(Gifts, GIFTS.len()), (Cookies, COOKIES.len())] {
+            let small = Shelf::small(kept, &s.config.achievements, &[], None).unwrap();
+            assert_eq!(small.heading().1, 2);
+            assert_eq!(small.heading().2, count);
+            // To the pixel what the page has there.
+            let picture = grid_picture(&small, cell);
+            let down = u32::from(small.grid.row - page.grid.row) * cell.1;
+            for y in 0..picture.high {
+                let row = |picture: &Picture, y: u32| {
+                    let from = (y * picture.wide * 4) as usize;
+                    let long = (small.grid.cols as u32 * cell.0 * 4) as usize;
+                    picture.rgba[from..from + long].to_vec()
+                };
+                assert_eq!(row(&picture, y), row(&whole, y + down), "{kept:?} {y}");
+            }
+        }
+        // One that is still on its way is a question mark like the rest, and is
+        // not counted; its place is lit, and none but that.
+        let kite = gift::named("kite").unwrap();
+        let had = &s.config.achievements;
+        let lit = Some((kite, Lit::Missing));
+        let without = Shelf::small(Gifts, had, &[kite], lit).unwrap();
+        assert_eq!(without.heading().1, 1);
+        let all = Shelf::small(Gifts, had, &[], None).unwrap();
+        let (one, two) = (grid_picture(&without, cell), grid_picture(&all, cell));
+        let ((x, y, w, h), _) = all.place_in(kite, cell);
+        for (at, (a, b)) in one.rgba.chunks(4).zip(two.rgba.chunks(4)).enumerate() {
+            let own = (
+                at as i64 % i64::from(one.wide),
+                at as i64 / i64::from(one.wide),
+            );
+            // (A thing may be a pixel larger than its place, by rounding.)
+            let inside = (x - 1..=x + w).contains(&own.0) && (y - 1..=y + h).contains(&own.1);
+            assert!(a == b || inside, "{own:?}");
+        }
+        assert!(one.rgba != two.rgba);
+        // (Lit, and not only a question mark where the kite was.)
+        let unlit = Shelf::small(Gifts, had, &[kite], None).unwrap();
+        assert!(one.rgba != grid_picture(&unlit, cell).rgba);
+    }
+
+    #[test]
+    fn a_group_has_a_card_or_none_by_a_word_and_one_is_known_by_its_number() {
+        for (index, gift) in GIFTS.iter().enumerate() {
+            assert_eq!(filled_in(Gifts, u64::from(gift.number)), Some(index));
+        }
+        for (index, cookie) in COOKIES.iter().enumerate() {
+            assert_eq!(filled_in(Cookies, u64::from(cookie.number)), Some(index));
+        }
+        assert_eq!((filled_in(Gifts, 200), filled_in(Cookies, 0)), (None, None));
+        let off = Group {
+            filled_in: false,
+            ..GROUPS[0]
+        };
+        assert!((0..60).all(|number| off.filled_in_at(number).is_none()));
+        assert_eq!(GROUPS[0].filled_in_at(6), Some(5));
     }
 
     #[test]

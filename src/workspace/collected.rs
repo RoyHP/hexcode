@@ -661,7 +661,10 @@ impl Workspace {
             state.fillers.clear();
         }
         for one in &mut state.fillers {
-            one.goes |= one.eaten && one.since(now) >= one.looked_at();
+            // (Its time begins with its card, which may have to wait for the
+            // other's to go. One held for a picture has no other time.)
+            let up = one.held.is_some() || state.cards.iter().any(|card| card.kept == one.kept);
+            one.goes |= one.eaten && up && one.since(now) >= one.looked_at();
         }
         let mut next = santa::Next::Nothing;
         for group in achievements::Group::ALL {

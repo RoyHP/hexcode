@@ -616,6 +616,51 @@ fn a_gift_and_a_cookie_have_a_card_each_never_one_over_the_other() {
 }
 
 #[test]
+fn a_cookie_eaten_while_a_gifts_card_is_in_its_way_has_its_own_after_that() {
+    let Some(mut t) = window([].into_iter()) else {
+        return;
+    };
+    let mut after = 0;
+    for high in (330..=450).step_by(15) {
+        t.w.set_viewport((780, high), 1.0, 28.0).unwrap();
+        t.resize();
+        t.afresh(Achievements::default());
+        t.w.present_command(Kind::Present, "gift:kite").unwrap();
+        t.present("rest:air:400,190:1");
+        t.w.present_command(Kind::Cookie, "add:air:640,190:bell")
+            .unwrap();
+        t.frame();
+        t.w.present_command(Kind::Present, "open").unwrap();
+        t.goes_by(2650);
+        t.until(|t| !t.cards().is_empty() || !t.w.filling_in());
+        if t.cards().is_empty() {
+            continue;
+        }
+        // The gift's is up when the cookie is eaten, and stays as long as that.
+        t.w.present_command(Kind::Cookie, "eat").unwrap();
+        let (mut had, mut most) = ([false; 2], 0);
+        let began = Instant::now();
+        while t.w.filling_in() && began.elapsed() < Duration::from_secs(60) {
+            if t.cards().iter().any(|card| card.leaves.is_some()) {
+                thread::sleep(ms(4));
+                t.frame();
+            } else {
+                t.goes_by(60);
+            }
+            most = most.max(t.cards().len());
+            for card in t.cards() {
+                let (_, count, _) = card.shelf.as_ref().unwrap().heading();
+                had[card.kept as usize] |= count == 1;
+            }
+        }
+        assert!(!t.w.filling_in(), "{high}: {}", t.w.describe_cards());
+        assert_eq!(had, [true, true], "{high}");
+        after += usize::from(most == 1);
+    }
+    assert!(after > 0);
+}
+
+#[test]
 fn it_is_never_over_the_gift_the_line_typed_at_a_button_or_another_present() {
     let Some(mut t) = window([].into_iter()) else {
         return;
@@ -682,6 +727,42 @@ fn a_question_leaves_it_no_place_and_one_that_comes_up_under_it_sends_it_away() 
         assert!(!asked.iter().any(on));
     }
     assert!(!asked.is_empty());
+}
+
+#[test]
+fn it_is_not_over_a_bar_that_is_open_and_goes_when_one_opens_over_it() {
+    let Some(mut t) = window([].into_iter()) else {
+        return;
+    };
+    let bar = |t: &Wintry| {
+        let (_, bar) = t.w.find_params().unwrap();
+        let middle = bar.center.truncate();
+        (middle - bar.size / 2.0, middle + bar.size / 2.0)
+    };
+    // (Just by where the bar opens, at the window's upper right.)
+    t.w.find_open();
+    t.frame();
+    let own = bar(&t);
+    t.w.find_close();
+    t.frame();
+    let near = (own.0 + own.1) / 2.0 / t.w.scale;
+    let place = format!("rest:air:{:.0},{:.0}:1", near.x, near.y + 230.0);
+    t.opened("kite", &place, 4500);
+    let up = t.cards()[0].stretch();
+    t.w.find_open();
+    t.frame();
+    t.frame();
+    let goes = t.cards().first().is_none_or(|card| card.leaves.is_some());
+    assert_eq!(goes, meet(&up, &own), "{up:?} {own:?}");
+    // Opened with the bar there, it is off that.
+    t.until(|t| t.cards().is_empty() || !meet(&up, &own));
+    t.w.present_command(Kind::Present, "off").unwrap();
+    t.afresh(Achievements::default());
+    t.opened("kite", &place, 2700);
+    for card in t.cards() {
+        assert!(!meet(&card.stretch(), &bar(&t)));
+    }
+    assert!(t.w.find.is_some());
 }
 
 #[test]
