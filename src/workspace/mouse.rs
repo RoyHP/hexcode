@@ -861,6 +861,10 @@ impl Workspace {
             if self.press_on_gift(button) {
                 return;
             }
+            // And the card beside one had for the first time.
+            if self.press_on_card(button) {
+                return;
+            }
             match self.press_on_present(button, Instant::now()) {
                 PresentPress::Opens => {
                     self.open_present(None, None);

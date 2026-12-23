@@ -41,7 +41,8 @@
 //!   of their own.
 //! - The pet, and the winter. `pet` has the pet. `sky` has the falling
 //!   snow and the sleigh; `presents` what the sleigh lets go, and
-//!   `unwrapping` what comes out; `drift` the settled snow and the plow;
+//!   `unwrapping` what comes out, `collected` the card beside what was had
+//!   for the first time; `drift` the settled snow and the plow;
 //!   `strand` the lights, `visits` the bird, the owl and the elf,
 //!   `runners` what crosses the bottom, `snowman` the snowman; `turns`
 //!   whose turn it is, `eve` what day it is, `achievements` the gifts
@@ -73,6 +74,7 @@ mod adopt;
 mod aside;
 mod badge;
 mod changes;
+mod collected;
 mod composing;
 mod describe;
 mod dictating;

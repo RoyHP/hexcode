@@ -496,6 +496,7 @@ impl Workspace {
         self.draw_find(&mut encoder);
         self.draw_dictation(&mut encoder);
         self.draw_pet(&mut encoder);
+        self.draw_cards(&mut encoder);
         self.draw_launcher(&mut encoder);
         self.draw_shelf();
         self.draw_away(&mut encoder);
@@ -525,6 +526,7 @@ impl Workspace {
             }
             self.link_note = None;
             self.viewer.forget_labels();
+            self.redraw_cards();
             self.dictation.forget_picture();
             if let Some(find) = &mut self.find {
                 find.bar = None;
@@ -786,6 +788,8 @@ impl Workspace {
             .collect();
         // (What is open over a session's window is over them, and over a gift.)
         let [tiles, opened] = self.opened_apart(cuts.of(tiles), &present);
+        // (A card is under the gifts, and what flies to it over them.)
+        let [cards, flying] = self.card_tiles();
         let tiles = frame_layers(
             behind,
             tiles,
@@ -794,7 +798,9 @@ impl Workspace {
             // (A present opened is under an open panel, as one at rest
             // is: it carries on there, and goes at its time.)
             resting
+                .chain(cards)
                 .chain(self.unwrapping_tiles())
+                .chain(flying)
                 .chain(opened)
                 .chain(self.launcher_tiles().into_iter().flatten())
                 .chain(self.changes_tiles())

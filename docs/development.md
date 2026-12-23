@@ -2266,6 +2266,7 @@ that cannot be seen is not drawn, and is drawn when it is seen again.
 | `src/workspace/panels.rs` | Opening the panels, doing what they ask, and drawing them |
 | `src/workspace/panels/folders.rs` | Tests of a folder typed on another machine, from the keys to the machine and back, with stand-ins for ssh and for the agent (`stand_in_agent.pl`) |
 | `src/workspace/pet.rs`, `src/workspace/sky.rs`, `src/workspace/presents.rs` | The pet; the falling snow and the sleigh; the presents it lets go |
+| `src/workspace/unwrapping.rs`, `src/workspace/collected.rs` | A present opened, or a cookie eaten; the card on which one had for the first time is filled in |
 | `src/workspace/describe.rs` | What `dump` says, and what else only tests ask for |
 | `src/app.rs`, `src/keymap.rs` | Window and event loop |
 | `src/menu.rs` | Settings… in the app's menu in the menu bar (the rest of the menu is winit's own); its ⌘, stays the window's key. The Edit menu, with Start Dictation… (the app's own) and Emoji & Symbols and no keys |
@@ -2484,6 +2485,17 @@ other alone. `dump` has a `cookie:` line in the words of the `present:` one,
 and tells of one being eaten in the `opened:` line. With
 `HEXCODE_COOKIE_PICTURES` set to a folder, `cargo test
 the_cookies_can_be_looked_at` writes sheets of them there.
+
+The card on which one had for the first time is filled in is
+`src/workspace/collected.rs`: it is drawn by the page's own drawing
+(`settings::Shelf::small`), and what is on it is worked out from the time since
+the click, as the opening is. So a step that keeps an opening so far in keeps the
+card there too: `present:open:3300` has the gift on its way to its place,
+`cookie:eat:4600` a cookie's card after the cookie is gone. What was had before
+is what the settings file of the run says (`--config`). `dump` has a
+`collected:` line: of each card its heading, its count, where it is, and of each
+that is filled in on it whether it `waits`, `flies` (how far), `lands` or is
+`there`. A group has a card if its `filled_in` in `GROUPS` says so.
 
 What has been had is in groups: `Group` in `src/config/achievements.rs` has the
 name each is kept under in the settings file, and `GROUPS` in

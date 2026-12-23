@@ -1218,6 +1218,18 @@ impl Present {
         places
     }
 
+    /// The part of the window each keeps, at rest or where it is to come to
+    /// rest, of those that lie there or are on their way. (Not of one that is
+    /// opening.)
+    pub fn rooms(&self, ground: &Ground, pixel: u32) -> Vec<Block> {
+        let places = self.places(ground, pixel).into_iter();
+        let there = self.gifts.iter().zip(places);
+        let there = there.filter(|(gift, _)| !matches!(gift.stage, Stage::Opening { .. }));
+        there
+            .filter_map(|(gift, place)| Some(keeps(place?, gift, pixel)))
+            .collect()
+    }
+
     /// How many stand in the way of another: one in the air or opening
     /// does, and one at rest that has somewhere to be drawn. One at rest
     /// out of sight (its window is not up, or has no room left on its

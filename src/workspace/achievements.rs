@@ -91,6 +91,15 @@ impl Workspace {
             .collect()
     }
 
+    /// Open the settings at the page of things had.
+    pub(super) fn open_achievements(&mut self) {
+        self.open_settings();
+        if let Some(panel) = &mut self.settings {
+            panel.show_gifts();
+        }
+        self.launcher_dirty = true;
+    }
+
     /// For tests: `settings:achievements` opens the settings at the page
     /// of things had; `settings:point:N` points at the Nth place there
     /// (from one, counted through all the groups). `settings:themes` opens
@@ -121,11 +130,7 @@ impl Workspace {
                 self.point_at_theme(number)
             }
             ("achievements", "") => {
-                self.open_settings();
-                if let Some(panel) = &mut self.settings {
-                    panel.show_gifts();
-                }
-                self.launcher_dirty = true;
+                self.open_achievements();
                 Ok(())
             }
             ("point", number) => {

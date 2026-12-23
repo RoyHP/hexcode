@@ -19,6 +19,10 @@
 //! Pointing at a place, or moving the focus to it, shows it larger below
 //! the grids with what is known of it. A thing is known here by its number
 //! through all the groups, one after another, from naught.
+//!
+//! One group alone can be shown in small, by the same drawing (`Shelf::small`):
+//! that is the card that comes up beside a gift had for the first time, on which
+//! its place is filled in (see `workspace::collected`).
 
 use super::*;
 use crate::{
@@ -45,14 +49,17 @@ pub struct Group {
     thing: fn(usize) -> Thing,
     /// How large the picture of any of them is at the most.
     largest: (usize, usize),
+    /// Whether a card comes up on which one had for the first time is filled in
+    /// (see `workspace::collected`).
+    filled_in: bool,
 }
 
 /// One thing that can be had: its number in its group, its name, and its
 /// picture, in the gifts' colours.
 pub struct Thing {
     number: u16,
-    name: &'static str,
-    rows: &'static [&'static str],
+    pub name: &'static str,
+    pub rows: &'static [&'static str],
 }
 
 pub const GROUPS: &[Group] = &[
@@ -69,6 +76,7 @@ pub const GROUPS: &[Group] = &[
             rows: GIFTS[index].rows,
         },
         largest: (gift::WIDEST, gift::TALLEST),
+        filled_in: true,
     },
     Group {
         kept: achievements::Group::Cookies,
@@ -83,6 +91,7 @@ pub const GROUPS: &[Group] = &[
             rows: COOKIES[index].rows,
         },
         largest: (cookie::WIDEST, cookie::TALLEST),
+        filled_in: true,
     },
 ];
 
@@ -111,6 +120,25 @@ fn first_of(group: usize) -> usize {
 fn thing(index: usize) -> Option<(&'static Group, Thing)> {
     let (group, within) = grouped(index)?;
     Some((&GROUPS[group], (GROUPS[group].thing)(within)))
+}
+
+/// A group, by what it is kept as in the settings file.
+fn group_of(kept: achievements::Group) -> Option<usize> {
+    GROUPS.iter().position(|group| group.kept == kept)
+}
+
+/// Whether one of a group had for the first time is filled in on a card, and
+/// if so which of the group it is, by its number.
+pub fn filled_in(kept: achievements::Group, number: u64) -> Option<usize> {
+    let group = &GROUPS[group_of(kept)?];
+    let mut all = (0..group.count).filter(|_| group.filled_in);
+    all.find(|index| u64::from((group.thing)(*index).number) == number)
+}
+
+/// The picture of one of a group, in the gifts' colours, and what it is called.
+pub fn pictured(kept: achievements::Group, within: usize) -> Option<Thing> {
+    let group = &GROUPS[group_of(kept)?];
+    (within < group.count).then(|| (group.thing)(within))
 }
 
 /// Which page of the panel is shown.
@@ -151,10 +179,82 @@ pub struct Spot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shelf {
     pub grid: Spot,
+    /// The first thing whose place there is: with one group alone, the first
+    /// of that.
+    first: usize,
     pub had: Vec<bool>,
+    /// The place being filled in, on a card (counted from `first`), and how far
+    /// that is.
+    pub lit: Option<(usize, Lit)>,
     pub focus: Option<usize>,
     pub hover: Option<usize>,
     pub large: Option<(Spot, Option<usize>)>,
+}
+
+/// How far the filling in of a place on a card is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lit {
+    /// It is still a question mark, and what is to be there on its way.
+    Missing,
+    /// That is just coming down on it.
+    Empty,
+    /// It is there.
+    Filled,
+}
+
+impl Shelf {
+    /// One group alone, with all in it that has been had but those `missing`
+    /// (which of the group they are): the ones still on their way to it.
+    pub fn small(
+        kept: achievements::Group,
+        had: &Achievements,
+        missing: &[usize],
+        lit: Option<(usize, Lit)>,
+    ) -> Option<Shelf> {
+        let nth = group_of(kept)?;
+        let group = &GROUPS[nth];
+        let has = |index: usize| {
+            let number = u64::from((group.thing)(index).number);
+            had.has(kept, number) && !missing.contains(&index)
+        };
+        Some(Shelf {
+            grid: Spot {
+                col: LEFT,
+                row: top_of(nth),
+                cols: ACROSS.min(group.count) as u16 * (PLACE.0 + BETWEEN.0) - BETWEEN.0,
+                rows: rows_of(group),
+            },
+            first: first_of(nth),
+            had: (0..group.count).map(has).collect(),
+            lit,
+            focus: None,
+            hover: None,
+            large: None,
+        })
+    }
+
+    /// What its group is called, how many of it have been had, and how many
+    /// there are.
+    pub fn heading(&self) -> (&'static str, usize, usize) {
+        let had = self.had.iter().filter(|had| **had).count();
+        let title = thing(self.first).map_or("", |(group, _)| group.title);
+        (title, had, self.had.len())
+    }
+
+    /// Where the place of one is in the picture of the grid (counted from
+    /// `first`): its corner and how large it is, for cells of that size; and how
+    /// large a pixel of what is in it is drawn there.
+    pub fn place_in(&self, within: usize, cell: (u32, u32)) -> ((i64, i64, i64, i64), f64) {
+        let spot = place(self.first + within);
+        let (cw, ch) = (i64::from(cell.0), i64::from(cell.1));
+        let (w, h) = (i64::from(spot.cols) * cw, i64::from(spot.rows) * ch);
+        let at = (
+            i64::from(spot.col - self.grid.col) * cw,
+            i64::from(spot.row - self.grid.row) * ch,
+        );
+        let largest = thing(self.first).map_or((1, 1), |(group, _)| group.largest);
+        ((at.0, at.1, w, h), fitted(largest, 1, (w, h)))
+    }
 }
 
 /// How many rows of cells a group's grid takes, and the row it starts on.
@@ -443,6 +543,8 @@ impl Settings {
         };
         Some(Shelf {
             grid: grid(),
+            first: 0,
+            lit: None,
             had: (0..things()).map(|index| self.had(index)).collect(),
             focus: of(Some(self.focus)),
             hover: of(self.hover),
@@ -518,6 +620,9 @@ const PLACE_BG: [u8; 3] = [0x23, 0x27, 0x30];
 const HAD_BG: [u8; 3] = [0x2b, 0x31, 0x3d];
 const POINTED_BG: [u8; 3] = [0x36, 0x3d, 0x4b];
 const MARK: [u8; 3] = [0x55, 0x5c, 0x6b];
+/// Of the one being filled in on a card, and its edge and question mark.
+const LIT_BG: [u8; 3] = [0x4c, 0x43, 0x2c];
+const LIT_EDGE: [u8; 3] = [0xf3, 0xcb, 0x6b];
 
 /// A question mark, the same for every place not had.
 const QUESTION: [&str; 7] = [
@@ -532,7 +637,7 @@ pub struct Picture {
 }
 
 impl Picture {
-    fn new(wide: u32, high: u32) -> Self {
+    pub fn new(wide: u32, high: u32) -> Self {
         Self {
             wide,
             high,
@@ -540,7 +645,7 @@ impl Picture {
         }
     }
 
-    fn put(&mut self, x: i64, y: i64, [r, g, b]: [u8; 3]) {
+    pub fn put(&mut self, x: i64, y: i64, [r, g, b]: [u8; 3]) {
         if (0..i64::from(self.wide)).contains(&x) && (0..i64::from(self.high)).contains(&y) {
             let at = ((y as u32 * self.wide + x as u32) * 4) as usize;
             self.rgba[at..at + 4].copy_from_slice(&[r, g, b, 0xff]);
@@ -660,7 +765,13 @@ fn fitted((wide, high): (usize, usize), edge: usize, room: (i64, i64)) -> f64 {
 /// question mark half as high as the room. All of a group are drawn with
 /// pixels of one size, the largest at which any of them would fit but for
 /// its dark outline.
-fn in_place(picture: &mut Picture, had: Option<usize>, room: (i64, i64), mid: (i64, i64)) {
+fn in_place(
+    picture: &mut Picture,
+    had: Option<usize>,
+    room: (i64, i64),
+    mid: (i64, i64),
+    mark: [u8; 3],
+) {
     match had.and_then(thing) {
         Some((group, thing)) => {
             let size = fitted(group.largest, 1, room);
@@ -669,42 +780,45 @@ fn in_place(picture: &mut Picture, had: Option<usize>, room: (i64, i64), mid: (i
         None => {
             let half = (room.0 / 2, room.1 / 2);
             let size = fitted((QUESTION[0].len(), QUESTION.len()), 0, half);
+            let question = |key: char| (key == '#').then_some(mark);
             picture.art(&QUESTION, question, size, mid);
         }
     }
 }
 
-fn question(key: char) -> Option<[u8; 3]> {
-    (key == '#').then_some(MARK)
-}
-
 /// The grid of places, as the shelf has it, for cells `cell` pixels large
 /// (across and down): a box for each place, the thing in it if it has been
-/// had and a question mark if not, lighter where the pointer is and
-/// edged in green where the focus is.
+/// had and a question mark if not, lighter where the pointer is,
+/// edged in green where the focus is, and in gold where one is being filled in.
 pub fn grid_picture(shelf: &Shelf, cell: (u32, u32)) -> Picture {
     let (cw, ch) = (i64::from(cell.0), i64::from(cell.1));
     let grid = shelf.grid;
     let mut picture = Picture::new(u32::from(grid.cols) * cell.0, u32::from(grid.rows) * cell.1);
     let thick = (cw / 8).max(1);
-    for (index, had) in shelf.had.iter().enumerate() {
-        let spot = place(index);
-        let (x, y) = (
-            i64::from(spot.col - grid.col) * cw,
-            i64::from(spot.row - grid.row) * ch,
-        );
-        let (w, h) = (i64::from(spot.cols) * cw, i64::from(spot.rows) * ch);
-        let fill = if shelf.hover == Some(index) {
+    for (within, had) in shelf.had.iter().enumerate() {
+        let index = shelf.first + within;
+        let ((x, y, w, h), _) = shelf.place_in(within, cell);
+        let lit = shelf.lit.filter(|(lit, _)| *lit == within);
+        let fill = if lit.is_some() {
+            LIT_BG
+        } else if shelf.hover == Some(index) {
             POINTED_BG
         } else if *had {
             HAD_BG
         } else {
             PLACE_BG
         };
-        let rim = (shelf.focus == Some(index)).then_some((ACCENT, thick));
+        let rim = match lit {
+            Some(_) => Some((LIT_EDGE, thick.max(ch / 7))),
+            None => (shelf.focus == Some(index)).then_some((ACCENT, thick)),
+        };
         picture.tile((x, y, w, h), fill, rim);
+        if matches!(lit, Some((_, Lit::Empty))) {
+            continue;
+        }
         let mid = (x + w / 2, y + h / 2);
-        in_place(&mut picture, had.then_some(index), (w, h), mid);
+        let mark = if lit.is_some() { LIT_EDGE } else { MARK };
+        in_place(&mut picture, had.then_some(index), (w, h), mid, mark);
     }
     picture
 }
@@ -721,7 +835,7 @@ pub fn large_picture(spot: Spot, had: Option<usize>, cell: (u32, u32)) -> Pictur
     picture.tile((0, 0, w, h), HAD_BG, Some((EDGE, thick)));
     let mid = (w / 2, h / 2);
     // (With room about it in the box.)
-    in_place(&mut picture, had, (w * 3 / 4, h * 3 / 4), mid);
+    in_place(&mut picture, had, (w * 3 / 4, h * 3 / 4), mid, MARK);
     picture
 }
 
@@ -930,7 +1044,7 @@ mod tests {
                 let size = fitted(thing(gift).unwrap().0.largest, 1, room);
                 let mut picture = Picture::new(room.0 as u32 + 40, room.1 as u32 + 40);
                 let mid = (room.0 / 2 + 20, room.1 / 2 + 20);
-                in_place(&mut picture, Some(gift), room, mid);
+                in_place(&mut picture, Some(gift), room, mid, MARK);
                 let mut any = false;
                 for (at, px) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
                     if px[3] != 0 {

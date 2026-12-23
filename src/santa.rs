@@ -420,6 +420,15 @@ impl Next {
             Next::Nothing => (false, None),
         }
     }
+
+    /// Whichever of two asks for a frame the sooner.
+    pub fn sooner(self, other: Next) -> Next {
+        match (self, other) {
+            (Next::Flying, _) | (_, Next::Flying) => Next::Flying,
+            (Next::At(a), Next::At(b)) => Next::At(a.min(b)),
+            (Next::Nothing, other) | (other, Next::Nothing) => other,
+        }
+    }
 }
 
 /// A flight that has fallen due and waits for its turn: its way, the

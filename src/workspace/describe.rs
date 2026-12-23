@@ -282,6 +282,8 @@ impl Workspace {
             // The presents opened: what came out, and what it is doing; and the
             // cookies being eaten.
             .chain(std::iter::once(self.describe_unwrapping()))
+            // The card on which one had for the first time is filled in.
+            .chain(std::iter::once(self.describe_cards()))
             // The gifts and cookies that have been had (see
             // `settings::achievements`).
             .chain(std::iter::once(self.describe_achievements()))

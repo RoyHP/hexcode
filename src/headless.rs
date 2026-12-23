@@ -855,7 +855,8 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             // place of any there are; present:add and the same after it
             // put one more beside those there are, clear of them (up to
             // five). present:open opens the first at rest as a click does
-            // (present:open:MS keeps its opening that far in),
+            // (present:open:MS keeps its opening that far in, and the card
+            // beside a gift had for the first time),
             // present:gift:GIFT[:BURST] has the next one opened hold that
             // gift and open with that burst, present:send clicks away the
             // gift that is out, present:age:SECONDS has them lain there

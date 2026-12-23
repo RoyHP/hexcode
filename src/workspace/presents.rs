@@ -64,7 +64,7 @@ const SAME_SPOT: f32 = 12.0;
 
 /// How long a present has to have been where it is before a click there is
 /// its own: one just before that was meant for what it has come down on.
-const ITS_OWN: Duration = Duration::from_millis(300);
+pub(super) const ITS_OWN: Duration = Duration::from_millis(300);
 
 /// Where a present at rest was drawn, and since when it has been there.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -400,7 +400,8 @@ pub(super) fn tile_block(viewport: (u32, u32), p: &TileParams) -> Option<santa::
 
 /// Whether a frame is to look the window over for where a present can be
 /// (`present_survey`): only one that has a present to place, in the air,
-/// at rest or opening, or a flight under way with one still to give;
+/// at rest or opening, or a flight under way with one still to give; or a card
+/// beside what came out of one (see `collected`);
 /// or, in a test, one a step asked to. On every other frame of the winter
 /// nothing of the kind is worked out.
 fn present_surveyed(lies: bool, carried: bool, asked: bool) -> bool {
@@ -553,16 +554,19 @@ impl Workspace {
     }
 
     /// The window as one leaving the sleigh now finds it: as the last frame
-    /// had it, clear of a bird that sits there and of the gifts that are out,
+    /// had it, clear of a bird that sits there, of the gifts that are out and of
+    /// the cards beside those had for the first time,
     /// as of all else, and with the words there are in the sessions that are
     /// up, for one that floats. (A cookie that is being eaten is in the way of
     /// another cookie, and not of a present.)
-    fn about_to_land(&self, kind: Kind, now: Instant) -> santa::present::Ground {
+    pub(super) fn about_to_land(&self, kind: Kind, now: Instant) -> santa::present::Ground {
         let eaten = match kind {
             Kind::Present => Vec::new(),
             Kind::Cookie => self.cookies_eaten(),
         };
+        let cards = self.gift.unwrapping.cards.iter().map(|card| card.stretch());
         let gifts = self.gifts_rest().into_iter().chain(eaten).flatten();
+        let gifts = gifts.chain(cards);
         let gifts = gifts.map(|(from, to)| santa::present::Block {
             from: from.into(),
             to: to.into(),
@@ -579,6 +583,15 @@ impl Workspace {
             ground.words.extend(words_in(slot, corner));
         }
         ground
+    }
+
+    /// Where the presents and cookies are, or are to come to rest, with the room
+    /// each keeps.
+    pub(super) fn presents_rooms(&self) -> Vec<santa::present::Block> {
+        let pixel = self.present_pixel();
+        pixel.map_or_else(Vec::new, |pixel| {
+            self.gift.present.rooms(&self.gift.ground, pixel)
+        })
     }
 
     /// See where the cursor is in the sessions that are up, for the line
@@ -638,7 +651,8 @@ impl Workspace {
         tiles: Vec<(&'a TileGpu, TileParams)>,
         presents: &[santa::present::Look],
     ) -> [Vec<(&'a TileGpu, TileParams)>; 2] {
-        if presents.is_empty() && self.unwrapping_tiles().is_empty() {
+        let none_out = self.unwrapping_tiles().is_empty() && !self.filling_in();
+        if presents.is_empty() && none_out {
             return [tiles, Vec::new()];
         }
         let open = self.open_over_windows();
@@ -826,7 +840,8 @@ impl Workspace {
         tiles: &[(&TileGpu, TileParams)],
     ) -> (santa::present::Ground, Vec<santa::present::Look>) {
         let wanted = present_surveyed(
-            self.gift.present.lies(),
+            // (Or a card is there, or is to come.)
+            self.gift.present.lies() || self.filling_in(),
             self.santa.gives() || self.santa.carries_cookie(),
             self.gift.survey,
         );
@@ -975,7 +990,9 @@ impl Workspace {
     /// under one of those is not under the pointer. (The sleigh is gone in a
     /// moment: a link it passes over is a link still.)
     pub(super) fn over_what_lies(&self) -> bool {
-        self.pointer_on_window() && self.present_under(self.mouse).is_some() || self.over_gift()
+        self.pointer_on_window() && self.present_under(self.mouse).is_some()
+            || self.over_gift()
+            || self.over_card()
     }
 
     /// Whether the pointer is on the sleigh while it can be caught, and not
@@ -1338,7 +1355,7 @@ impl Workspace {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::achievements::Group::{Cookies, Gifts};
     use santa::present::{Aim, Block, Ground, Home, Leaving, Ledge, Look, Present};
@@ -1888,14 +1905,14 @@ mod tests {
 
     /// A workspace of the app's own (see `dictating::tests::workspace`), in
     /// the winter, drawn a frame at a time.
-    struct Wintry {
-        w: crate::workspace::dictating::tests::Alone,
+    pub(in crate::workspace) struct Wintry {
+        pub(in crate::workspace) w: crate::workspace::dictating::tests::Alone,
         view: wgpu::TextureView,
         _winter: snow::tests::Winter,
     }
 
     impl Wintry {
-        fn new() -> Option<Wintry> {
+        pub(in crate::workspace) fn new() -> Option<Wintry> {
             let winter = snow::tests::Winter::come();
             let w = crate::workspace::dictating::tests::workspace()?;
             let view = Self::target(&w.gpu, w.viewport.0, w.viewport.1);
@@ -1928,18 +1945,18 @@ mod tests {
         }
 
         /// Something to draw in, for a window that has another size now.
-        fn resize(&mut self) {
+        pub(in crate::workspace) fn resize(&mut self) {
             let (width, height) = self.w.viewport;
             self.view = Self::target(&self.w.gpu, width, height);
         }
 
-        fn frame(&mut self) {
+        pub(in crate::workspace) fn frame(&mut self) {
             self.w.pump();
             self.w.render(&self.view).unwrap();
         }
 
         /// A present put there by a step, drawn, with the pointer on it.
-        fn present(&mut self, step: &str) {
+        pub(in crate::workspace) fn present(&mut self, step: &str) {
             self.w.survey_for_present();
             self.frame();
             self.w.present_command(Kind::Present, step).unwrap();
@@ -1950,7 +1967,7 @@ mod tests {
         }
 
         /// The presents that lie there have been where they are for so long.
-        fn stood(&mut self, long: Duration) {
+        pub(in crate::workspace) fn stood(&mut self, long: Duration) {
             for one in &mut self.w.gift.stands {
                 one.since = Instant::now().checked_sub(long).unwrap();
             }
@@ -1965,7 +1982,7 @@ mod tests {
         }
 
         /// Whatever was opened is over and gone.
-        fn emptied(&mut self) {
+        pub(in crate::workspace) fn emptied(&mut self) {
             self.w.unwrapping_goes_by(Duration::from_secs(20));
             self.frame();
             assert_eq!(self.w.describe_unwrapping(), "opened: none");
@@ -1973,7 +1990,7 @@ mod tests {
 
         /// The line being typed at, all across the window so far above its
         /// bottom, as the next click finds it.
-        fn typed_at(&mut self, above: (f32, f32)) -> (Vec2, Vec2) {
+        pub(in crate::workspace) fn typed_at(&mut self, above: (f32, f32)) -> (Vec2, Vec2) {
             let (wide, high) = (self.w.viewport.0 as f32, self.w.viewport.1 as f32);
             let line = Block {
                 from: (0.0, high - above.0),
@@ -1986,7 +2003,7 @@ mod tests {
         /// Something is typed at a session's program, which gives it back; and
         /// when that was. (What is typed before it has started may be lost, on a
         /// busy machine: whoever waits for it types it again now and then.)
-        fn types(&mut self, session: SessionId, text: &str) -> Instant {
+        pub(in crate::workspace) fn types(&mut self, session: SessionId, text: &str) -> Instant {
             let guard_on = self.w.options.config.billing_guard;
             let slot = self.w.slot_mut(session).unwrap();
             let leave = slot.leave(guard_on, Sent::Passing).unwrap();
@@ -1994,7 +2011,7 @@ mod tests {
             Instant::now()
         }
 
-        fn click(&mut self) {
+        pub(in crate::workspace) fn click(&mut self) {
             self.w.mouse_button(MouseButton::Left, true);
             self.w.mouse_button(MouseButton::Left, false);
         }
@@ -2235,7 +2252,7 @@ mod tests {
 
     impl Wintry {
         /// A cookie put there by a step, drawn, with the pointer on it.
-        fn cookie(&mut self, step: &str) -> Look {
+        pub(in crate::workspace) fn cookie(&mut self, step: &str) -> Look {
             self.w.survey_for_present();
             self.frame();
             self.w.present_command(Kind::Cookie, step).unwrap();
@@ -3514,7 +3531,7 @@ mod tests {
     }
 
     /// Claude asks something in that session, or has its answer.
-    fn asks(t: &mut Wintry, id: SessionId, asks: bool) {
+    pub(in crate::workspace) fn asks(t: &mut Wintry, id: SessionId, asks: bool) {
         let payload = if asks {
             r#"{"hook_event_name":"Notification","notification_type":"permission_prompt"}"#
         } else {

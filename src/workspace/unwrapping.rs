@@ -188,6 +188,14 @@ impl Show {
             && opening::part(since, sent).is_some_and(|part| part != opening::Part::Going)
     }
 
+    /// Whether what came out is on its way out of sight.
+    fn goes(&self, since: Duration, sent: Option<Duration>) -> bool {
+        match self {
+            Show::Gift(_) => opening::part(since, sent) == Some(opening::Part::Going),
+            Show::Cookie(_) => false,
+        }
+    }
+
     /// For diagnostics.
     fn describe(&self, since: Duration, sent: Option<Duration>) -> String {
         match self {
@@ -278,6 +286,28 @@ pub(super) struct Unwrapping {
     next_cookie: Option<usize>,
     /// Whether the pet has been told it is thrilled by one on show.
     thrilling: bool,
+    /// Those had for the first time that are filled in on a card, in the order
+    /// they were opened, and the cards that are up (see `collected`).
+    pub(super) fillers: Vec<super::collected::Filler>,
+    pub(super) cards: Vec<super::collected::Card>,
+}
+
+impl Unwrapping {
+    /// Tell those that are to be filled in what has become of the gifts they
+    /// are of: whether one was clicked away, or goes, or is gone.
+    fn follow(&mut self, now: Instant) {
+        for one in self.fillers.iter_mut().filter(|one| !one.eaten) {
+            let opened = self.opened.iter().find(|opened| opened.of == one.of);
+            let Some(opened) = opened else {
+                one.gone();
+                continue;
+            };
+            let since = opened.since(now);
+            (one.opened, one.held) = (opened.opened, opened.held);
+            let sent = opened.sent(now).map(|ago| since.saturating_sub(ago));
+            one.follows(sent, opened.show.goes(since, opened.sent(now)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -338,7 +368,7 @@ impl Opened {
 
 /// A stretch of the window, from its top-left corner to the opposite one, in
 /// physical pixels.
-type Stretch = (Vec2, Vec2);
+pub(super) type Stretch = (Vec2, Vec2);
 
 /// The tag with a gift's name, as it is to be placed: where the middle of
 /// its plate's top edge would best be, how large it is, how wide the plate
@@ -571,6 +601,35 @@ impl Workspace {
         self.had(look.of);
         // (Now that it is known whether "NEW" is beside it.)
         self.place_tag(look.of, never);
+        self.fill_in_new(look.of);
+    }
+
+    /// Have that one filled in on a card, if it was had for the first time and is
+    /// of a group that has one (see `collected`).
+    fn fill_in_new(&mut self, of: u64) {
+        let opened = &self.gift.unwrapping.opened;
+        let Some(at) = opened.iter().position(|one| one.of == of && one.new) else {
+            return;
+        };
+        let (opened, [gift, name]) = (&opened[at], self.opened_rest(None)[at]);
+        let (kept, number) = opened.show.had();
+        let Some(within) = settings::filled_in(kept, number) else {
+            return;
+        };
+        let named = opened.show.named_at();
+        // (With the shadow under one that floats, which is under its name.)
+        let under = opened
+            .shadow
+            .as_ref()
+            .map_or(0, |_| 2 + santa::present::SHADOW.1);
+        let name = (
+            name.0,
+            name.1 + Vec2::new(0.0, (under as u32 * opened.pixel) as f32),
+        );
+        let one = super::collected::Filler::new(of, (kept, within), opened.is_cookie(), named)
+            .at((gift, name), opened.pixel)
+            .since_then(opened.opened, opened.held);
+        self.fill_in(one);
     }
 
     /// Which gift comes out of a present, drawn from a seed: see `gift::pick`.
@@ -660,6 +719,15 @@ impl Workspace {
     /// its name comes up, and take away those that are over. Returns what
     /// they need next.
     pub(super) fn tend_unwrapping(&mut self, now: Instant) -> santa::Next {
+        let next = self.tend_opened(now);
+        if !self.filling_in() {
+            return next;
+        }
+        self.gift.unwrapping.follow(now);
+        next.sooner(self.tend_cards(now))
+    }
+
+    fn tend_opened(&mut self, now: Instant) -> santa::Next {
         if self.gift.unwrapping.opened.is_empty() {
             self.thrill(false);
             return santa::Next::Nothing;
@@ -744,11 +812,7 @@ impl Workspace {
                 (None, opening::Wants::Frames) => santa::Next::Flying,
                 (None, opening::Wants::At(at)) => santa::Next::At(opened.opened + at),
             };
-            next = match (next, wants) {
-                (santa::Next::Flying, _) | (_, santa::Next::Flying) => santa::Next::Flying,
-                (santa::Next::At(a), santa::Next::At(b)) => santa::Next::At(a.min(b)),
-                (santa::Next::Nothing, other) | (other, santa::Next::Nothing) => other,
-            };
+            next = next.sooner(wants);
             true
         });
         if let Some(view) = &mut self.pet {
@@ -1009,6 +1073,9 @@ impl Workspace {
         for opened in &mut self.gift.unwrapping.opened {
             opened.opened = opened.opened.checked_sub(long).unwrap();
         }
+        for one in &mut self.gift.unwrapping.fillers {
+            one.opened = one.opened.checked_sub(long).unwrap();
+        }
     }
 
     /// Send a gift away now: that one, or for a test the newest that can
@@ -1131,7 +1198,7 @@ fn may_count_in(path: &std::path::Path) -> bool {
 
 /// How far ahead of the clock an opening is drawn: more than a frame asked
 /// for at a moment comes before it, and far less than any eye could see.
-const EARLY: Duration = Duration::from_millis(4);
+pub(super) const EARLY: Duration = Duration::from_millis(4);
 
 /// A present's own seed, made when it is opened: from which it is of all
 /// there have been and the clock, so that no two are alike.

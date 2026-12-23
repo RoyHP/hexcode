@@ -27,7 +27,8 @@ mod themes;
 
 use achievements::Page;
 pub use achievements::{
-    Picture, Shelf, Spot, describe as describe_gifts, grid_picture, large_picture,
+    Lit, Picture, Shelf, Spot, describe as describe_gifts, filled_in, grid_picture, large_picture,
+    pictured,
 };
 
 pub const COLS: u16 = 96;

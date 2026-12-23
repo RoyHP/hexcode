@@ -2054,7 +2054,13 @@ the same way, but it is a little smaller, and up to three can be there at once b
 other is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
 bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time, and all of it is over
 in four seconds. There are twenty-four, and one you have not had yet is more likely to come than one you have. The pet has a word to say
-about some of them; Cosmo leaves the ones with chocolate alone, and says so. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+about some of them; Cosmo leaves the ones with chocolate alone, and says so. When a gift
+comes out, or a cookie is eaten, that you have not had before, a small card comes up beside it: that part of the
+"Achievements" page in small, with its place there lit. A copy of it flies there and the place is filled in, the count goes up by one, and with the very
+last one a glint runs over them all. The card goes to an empty place near, over the text only where there is none, and
+never over the gift or its name, the line being typed at, a question Claude is asking, what is open over a window, a
+button or another present; if there is no such place near, there is no card. It goes when the gift does (a cookie's three seconds
+after the cookie has landed on it), or if a question or the line you type at comes to be under it. A click on it opens the page. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. After dark,
