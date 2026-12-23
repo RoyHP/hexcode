@@ -2521,8 +2521,8 @@ The Christmas cookies (`src/santa/cookie.rs`) are kept among the presents and do
 all that a present does by the same code: a design past the six presents' is a
 cookie's (`present::Kind`). A flight's cookie has numbers of its own from the
 seed, so the presents are what they would be without any
-(`src/santa/same.rs` holds those of twenty thousand hours to what 0.15.8 let
-go), and a present is placed as if there were none: a cookie in its way moves
+(`src/santa/same.rs` holds those of twenty thousand hours to what they are
+meant to be), and a present is placed as if there were none: a cookie in its way moves
 over (`Present::make_way`). The steps are `cookie:fly`, `cookie:fall`,
 `cookie:rest`, `cookie:add` (up to three), `cookie:wiggle`,
 `cookie:age:SECONDS` and `cookie:off`, as for a present but with a cookie's

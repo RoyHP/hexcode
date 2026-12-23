@@ -560,9 +560,9 @@ impl Santa {
                 // But at a midnight the Eve begins after an ordinary day,
                 // as when it is told it is the Eve: the last flight of the
                 // day before may still wait when the Eve's first falls
-                // due, half a minute after midnight at the soonest. Then
+                // due, three minutes after midnight at the soonest. Then
                 // one flies, in the turn the other waited for, and it is
-                // the Eve's. After the twenty-third, whose last is five
+                // the Eve's. After the twenty-third, whose last is seven
                 // minutes before midnight at the least, it cannot be.)
                 Some(waiting) if booked.glows && !waiting.glows => self.booked = Some(booked),
                 Some(_) => {}

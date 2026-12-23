@@ -214,7 +214,7 @@ fn three_cookies_may_be_about_at_once_beside_five_presents() {
 }
 
 #[test]
-fn a_cookie_lies_twenty_minutes_and_asks_for_no_more_frames_than_a_present() {
+fn a_cookie_lies_thirty_two_minutes_and_asks_for_no_more_frames_than_a_present() {
     let ground = usual(VIEW);
     let mut wakes = Vec::new();
     for design in [0, of_cookie(3)] {

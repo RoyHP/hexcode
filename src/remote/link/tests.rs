@@ -926,6 +926,58 @@ fn a_machine_that_lets_a_connection_in_and_ends_it_is_not_asked_without_end() {
 }
 
 #[test]
+fn what_ssh_says_last_is_waited_for_and_not_for_ever() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("hexcode-words-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // It ends before its words are all there, which something it left says for
+    // it; and once more, with something that keeps hold of where they go. (Of
+    // that alone: with its output held on to as well it would not have ended.)
+    for (name, left, says) in [
+        (
+            "late",
+            "(sleep 0.3; echo 'Permission denied (publickey).' >&2) </dev/null >/dev/null &",
+            true,
+        ),
+        (
+            "held",
+            "(sleep 30 & echo $! > \"$0.pid\"; wait) </dev/null >/dev/null &",
+            false,
+        ),
+    ] {
+        let ssh = dir.join(name);
+        std::fs::write(&ssh, format!("#!/bin/sh\n{left}\nexit 255\n")).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let machine = Machine {
+            name: "mini".into(),
+            host: "mini".into(),
+        };
+        let spec = RemoteSpec {
+            dir: "/work".into(),
+            args: Vec::new(),
+            shell: true,
+            size: Size::default(),
+        };
+        let wake = Arc::new(|| {});
+        let link = RemoteLink::start(ssh.clone(), &machine, spec, wake, None, None, true, false);
+        let began = Instant::now();
+        until("a reason is given", || link.problem().is_some());
+        let why = link.problem().unwrap();
+        assert_eq!(why.contains("could not connect"), !says, "{name}: {why}");
+        // (Long, for a machine with too much to do; and much less than that is
+        // held on to.)
+        assert!(began.elapsed() < SECS(20), "{name}: {:?}", began.elapsed());
+        drop(link);
+        if let Ok(pid) = std::fs::read_to_string(dir.join("held.pid")) {
+            let pid: i32 = pid.trim().parse().unwrap();
+            // SAFETY: ends the one this started, and nothing else.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn whatever_is_said_of_a_machine_a_session_does_not_try_without_end() {
     // Its connection breaks each time, before anything comes of it; and all
     // the while it is said that others get through, more often than any

@@ -2102,7 +2102,7 @@ in four seconds. There are twenty-four, and one you have not had yet is more lik
 about some of them; Cosmo leaves the ones with chocolate alone, and says so. When a gift
 comes out, or a cookie is eaten, that you have not had before, a small card comes up beside it: that part of the
 "Achievements" page in small, with its place there lit. A copy of it flies there and the place is filled in, the count goes up by one, and with the very
-last one a glint runs over them all. The card is as large as that part of the page, or half that in a small window. It goes to an empty place near, over the text only where there is none, and
+last one a glint runs over them all. The card is as large as that part of the page, or half that in a small window. It goes to an empty place near, or over the text where there is none for it, and
 never over the gift or its name, the line being typed at, a question Claude is asking, what is open over a window, a
 button or another present; if there is no such place near, there is no card. It goes when the gift does (a cookie's three seconds
 after the cookie has landed on it), or if a question or the line you type at comes to be under it. A click on it opens the page. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
