@@ -201,18 +201,24 @@ pub fn pick(seed: u64, lately: &[usize], dog: bool) -> usize {
         };
         if shut.contains(&index) { 0.0 } else { base }
     };
-    let total: f64 = (0..GIFTS.len()).map(weight).sum();
-    let mut left = chance(seed, 0, 0x91f7) * total;
-    for index in 0..GIFTS.len() {
+    weighed(GIFTS.len(), chance(seed, 0, 0x91f7), weight)
+}
+
+/// Which of so many things a number from 0 to 1 falls on, each as likely as
+/// its weight has it.
+pub(super) fn weighed(count: usize, drawn: f64, weight: impl Fn(usize) -> f64) -> usize {
+    let total: f64 = (0..count).map(&weight).sum();
+    let mut left = drawn * total;
+    for index in 0..count {
         let each = weight(index);
         if left < each {
             return index;
         }
         left -= each;
     }
-    // (Only if every gift were shut out, which `NOT_AGAIN` is too few
+    // (Only if every one were shut out, which `NOT_AGAIN` is too few
     // for, or for the last sliver of a rounding.)
-    (0..GIFTS.len())
+    (0..count)
         .rev()
         .find(|index| weight(*index) > 0.0)
         .unwrap_or(0)

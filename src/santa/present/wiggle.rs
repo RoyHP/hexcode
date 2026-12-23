@@ -40,7 +40,7 @@
 use std::time::{Duration, Instant};
 
 use super::super::chance;
-use super::{HEIGHT, Present, Stage, WIDTH, art, colour, ribbon};
+use super::{HEIGHT, Present, Stage, WIDTH, art, colour, colour_at, key_at, ribbon};
 
 /// How long from one move's start to the next's, in seconds: somewhere
 /// between these, by chance.
@@ -73,6 +73,8 @@ const REST: u8 = 1;
 /// How much of what is behind the glow it covers, for its strength: it
 /// is mostly light added to what is there.
 const COVERS: f32 = 0.35;
+/// How strong a cookie's glow is, for a present's.
+const FAINTER: f32 = 0.75;
 /// How far the glow reaches, in the present's pixels: it fades to
 /// nothing over that.
 const REACH: f32 = 6.0;
@@ -561,14 +563,20 @@ impl Paper {
             pixels: vec![None; WIDTH * high],
             high,
         };
-        let rows = &art::PRESENTS[design];
-        let (lid, under) = art::LIDS[design];
+        // (A cookie has no lid and no bow, only what is under them: of the
+        // moves those make it has the glow and the sparkles.)
+        let cookie = super::Kind::of(design) == super::Kind::Cookie;
+        let (lid, under) = if cookie { (0, 0) } else { art::LIDS[design] };
         let up = isize::from(pose.hop);
-        let (over, lifted) = (isize::from(pose.lid.0), isize::from(pose.lid.1));
+        let (over, lifted) = if cookie {
+            (0, 0)
+        } else {
+            (isize::from(pose.lid.0), isize::from(pose.lid.1))
+        };
         let pressed = isize::from(pose.squash);
+        let first = drawn_from(design);
         let lit = |x: usize, y: usize, rgb: [u8; 3]| {
             let from = isize::from(pose.glint) * GLINT_STEP - 4;
-            let first = drawn_from(design);
             let at = (x - first) as isize + (y as isize - lid as isize) - from;
             match at {
                 _ if pose.glint == 0 || y < lid || Some(rgb) == colour('k') => rgb,
@@ -578,15 +586,15 @@ impl Paper {
             }
         };
         let mut row = |y: usize, over: isize, up: isize| {
-            for (x, key) in rows[y].chars().enumerate() {
-                if let Some(rgb) = colour(key) {
+            for x in 0..art::BOX_WIDTH {
+                if let Some(rgb) = colour_at(design, x, y) {
                     let x_to = x as isize + leaning(pose.lean, y) + over;
                     paper.put(x_to, y as isize - up, lit(x, y, rgb));
                 }
             }
         };
         // The box first, then the lid over it, and the bow over that.
-        for y in under..rows.len() {
+        for y in under..art::BOX_HEIGHT {
             row(y, 0, up);
         }
         for y in lid..under {
@@ -604,7 +612,7 @@ impl Paper {
             }
         }
         // Light out of the gap under a lid that is up.
-        let solid = |x: &usize| rows[under].as_bytes()[*x] != b'.';
+        let solid = |x: &usize| key_at(design, *x, under) != '.';
         let across: Vec<usize> = (0..art::BOX_WIDTH).filter(solid).collect();
         for gap in 0..lifted {
             let y = under as isize - 1 - gap - up;
@@ -641,7 +649,6 @@ pub fn rows(pose: Pose) -> usize {
 /// (see `rows`), in a pose: leaning, hopping, with its
 /// glow about it and its sparkles out, as that says.
 pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
-    let design = design % super::DESIGNS;
     let paper = Paper::of(design, pose);
     let mut rgba = vec![0u8; WIDTH * paper.high * 4];
     for (at, rgb) in paper.pixels.iter().enumerate() {
@@ -649,7 +656,10 @@ pub fn picture(design: usize, pose: Pose) -> Vec<u8> {
             rgba[at * 4..][..4].copy_from_slice(&[*r, *g, *b, 0xff]);
         }
     }
-    let strength = GLOWS[usize::from(pose.glow).min(GLOWS.len() - 1)];
+    let mut strength = GLOWS[usize::from(pose.glow).min(GLOWS.len() - 1)];
+    if super::Kind::of(design) == super::Kind::Cookie {
+        strength *= FAINTER;
+    }
     if strength > 0.0 {
         let light = ribbon(design);
         for (at, near) in distances(&paper).into_iter().enumerate() {
@@ -720,13 +730,18 @@ fn put(rgba: &mut [u8], x: usize, y: usize, [r, g, b]: [u8; 3], alpha: f32) {
 
 /// Where the middles of its two sparkles are in a present's picture: either
 /// side of its bow, clear of it and of its lid however they move, the one on
-/// the right (the first, and the larger) a little higher.
+/// the right (the first, and the larger) a little higher. A cookie's are
+/// either side of its upper part.
 pub fn sparkles_at(design: usize) -> [(usize, usize); 2] {
-    let rows = &art::PRESENTS[design % super::DESIGNS][..art::LIDS[design % super::DESIGNS].0];
-    let solid = |c: u8| c != b'.';
-    let first = rows.iter().filter_map(|row| row.bytes().position(solid));
-    let last = rows.iter().filter_map(|row| row.bytes().rposition(solid));
-    let top = rows.iter().position(|row| row.bytes().any(solid));
+    let rows = match super::Kind::of(design) {
+        super::Kind::Present => 0..art::LIDS[design].0,
+        super::Kind::Cookie => 0..art::BOX_HEIGHT / 2,
+    };
+    let solid = |x: &usize, y: usize| key_at(design, *x, y) != '.';
+    let across = 0..art::BOX_WIDTH;
+    let first = (rows.clone()).filter_map(|y| across.clone().find(|x| solid(x, y)));
+    let last = (rows.clone()).filter_map(|y| across.clone().rfind(|x| solid(x, y)));
+    let top = (rows.clone()).find(|y| across.clone().any(|x| solid(&x, *y)));
     let (left, right) = (first.min().unwrap_or(0), last.max().unwrap_or(0));
     let y = art::INSET.1 + top.unwrap_or(0);
     [

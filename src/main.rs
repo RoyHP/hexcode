@@ -188,8 +188,14 @@ Testing (no window):
                        confetti, sparkles, stars, ring, streamers, hearts
                        or snow) | present:send (the gift out is clicked
                        away) |
-                       settings:achievements (the settings, at the gifts
-                       had) | settings:point:N (at the Nth place there) |
+                       cookie:fly, fall, rest, add, age, wiggle and off (as
+                       for a present, DESIGN being a cookie's: 1 to 24 or
+                       a name, gingerbread-man; up to three) |
+                       cookie:eat[:MS] (the first at rest is eaten, or
+                       kept that far eaten) |
+                       settings:achievements (the settings, at what has
+                       been had) | settings:point:N (at the Nth place
+                       there) |
                        settings:themes (the settings, at the page of
                        themes; settings:point:N there points at the Nth
                        row in sight) | theme:NAME (the terminals' theme

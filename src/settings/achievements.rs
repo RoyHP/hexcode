@@ -1,7 +1,9 @@
-//! The settings' second page: what has been had, for fun. For now one
-//! group, the Christmas gifts that have come out of presents (see
-//! `santa::gift`), kept in the settings file (see `config::achievements`); other
-//! groups would go under it, each with a heading and a count of its own.
+//! The settings' second page: what has been had, for fun, kept in the
+//! settings file (see `config::achievements`). It is in groups, one under the
+//! other, each with a heading and a count of its own: the Christmas gifts that
+//! have come out of presents (see `santa::gift`), and the Christmas cookies
+//! eaten (see `santa::cookie`). `GROUPS` is all there is of each: another
+//! goes at the end of that.
 //!
 //! A page of its own rather than a part of the settings: the settings
 //! already fill an ordinary window, and a grid of forty-odd places there
@@ -9,19 +11,107 @@
 //! at the top of the panel, with a click or with the keys, as anything in
 //! the panel is.
 //!
-//! Every gift has a place in the grid, in the order of `GIFTS`, which new
-//! gifts are added to the end of. One not had yet is a question mark,
+//! Everything has a place in its group's grid, in an order that new ones are
+//! only added to the end of. One not had yet is a question mark,
 //! the same for all, saying nothing of what it is. The places themselves
 //! are pictures, drawn over the panel's cells by the window (see
 //! `Shelf`): the cells only hold their room, and answer the pointer.
 //! Pointing at a place, or moving the focus to it, shows it larger below
-//! the grid with what is known of it.
+//! the grids with what is known of it. A thing is known here by its number
+//! through all the groups, one after another, from naught.
 
 use super::*;
 use crate::{
     config::achievements::{self, Achievements},
-    santa::gift::{GIFTS, TALLEST, WIDEST},
+    santa::{
+        cookie::{self, COOKIES},
+        gift::{self, GIFTS},
+    },
 };
+
+/// One group of things that can be had.
+pub struct Group {
+    /// As which it is kept in the settings file.
+    kept: achievements::Group,
+    /// Its heading, and what is said after its count.
+    title: &'static str,
+    about: &'static str,
+    /// What is done to have one, for what is said of each.
+    done: &'static str,
+    /// What `dump` calls it.
+    told: &'static str,
+    /// The things in it, in the order they are shown.
+    count: usize,
+    thing: fn(usize) -> Thing,
+    /// How large the picture of any of them is at the most.
+    largest: (usize, usize),
+}
+
+/// One thing that can be had: its number in its group, its name, and its
+/// picture, in the gifts' colours.
+pub struct Thing {
+    number: u16,
+    name: &'static str,
+    rows: &'static [&'static str],
+}
+
+pub const GROUPS: &[Group] = &[
+    Group {
+        kept: achievements::Group::Gifts,
+        title: "Christmas gifts",
+        about: "what has come out of the presents the sleigh leaves",
+        done: "opened",
+        told: "gifts",
+        count: GIFTS.len(),
+        thing: |index| Thing {
+            number: GIFTS[index].number,
+            name: GIFTS[index].name,
+            rows: GIFTS[index].rows,
+        },
+        largest: (gift::WIDEST, gift::TALLEST),
+    },
+    Group {
+        kept: achievements::Group::Cookies,
+        title: "Christmas cookies",
+        about: "the sleigh lets one go now and then",
+        done: "eaten",
+        told: "cookies had",
+        count: COOKIES.len(),
+        thing: |index| Thing {
+            number: COOKIES[index].number,
+            name: COOKIES[index].name,
+            rows: COOKIES[index].rows,
+        },
+        largest: (cookie::WIDEST, cookie::TALLEST),
+    },
+];
+
+/// How many things there are in all.
+fn things() -> usize {
+    GROUPS.iter().map(|group| group.count).sum()
+}
+
+/// Which group a thing is in, and where in that.
+fn grouped(index: usize) -> Option<(usize, usize)> {
+    let mut left = index;
+    for (at, group) in GROUPS.iter().enumerate() {
+        if left < group.count {
+            return Some((at, left));
+        }
+        left -= group.count;
+    }
+    None
+}
+
+/// The first thing of a group, among them all.
+fn first_of(group: usize) -> usize {
+    GROUPS[..group].iter().map(|group| group.count).sum()
+}
+
+fn thing(index: usize) -> Option<(&'static Group, Thing)> {
+    let (group, within) = grouped(index)?;
+    Some((&GROUPS[group], (GROUPS[group].thing)(within)))
+}
 
 /// Which page of the panel is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,9 +127,12 @@ const PLACE: (u16, u16) = (5, 2);
 const BETWEEN: (u16, u16) = (1, 1);
 /// How many places there are on a row of the grid.
 pub const ACROSS: usize = ((COLS - 2 - LEFT + BETWEEN.0) / (PLACE.0 + BETWEEN.0)) as usize;
-/// The row the grid starts on, and the room the gift pointed at is shown
-/// larger in, under the grid.
+/// The row the first grid starts on, how far over a grid its heading is, and
+/// how far under one grid the next begins; and the room the one pointed at is
+/// shown larger in, under them all.
 const GRID_TOP: u16 = 5;
+const HEADED: u16 = 2;
+const NEXT: u16 = 1 + HEADED;
 const LARGE: (u16, u16) = (16, 8);
 
 /// A stretch of the panel's cells: its first column and row, and how
@@ -52,9 +145,9 @@ pub struct Spot {
     pub rows: u16,
 }
 
-/// What the window draws over the page: the grid, with which places are
+/// What the window draws over the page: the grids, as one, with which places are
 /// had, which has the focus and which the pointer; and the one shown
-/// larger, if one is (a gift, or a question mark for one not had).
+/// larger, if one is (a thing, or a question mark for one not had).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shelf {
     pub grid: Spot,
@@ -64,27 +157,37 @@ pub struct Shelf {
     pub large: Option<(Spot, Option<usize>)>,
 }
 
-fn rows_of_places() -> u16 {
-    GIFTS.len().div_ceil(ACROSS) as u16
+/// How many rows of cells a group's grid takes, and the row it starts on.
+fn rows_of(group: &Group) -> u16 {
+    group.count.div_ceil(ACROSS) as u16 * (PLACE.1 + BETWEEN.1) - BETWEEN.1
 }
 
-/// Where a gift's place is.
+fn top_of(group: usize) -> u16 {
+    let over = GROUPS[..group].iter().map(|group| rows_of(group) + NEXT);
+    GRID_TOP + over.sum::<u16>()
+}
+
+/// Where a thing's place is.
 fn place(index: usize) -> Spot {
+    let (group, within) = grouped(index).unwrap_or((0, index));
     Spot {
-        col: LEFT + (index % ACROSS) as u16 * (PLACE.0 + BETWEEN.0),
-        row: GRID_TOP + (index / ACROSS) as u16 * (PLACE.1 + BETWEEN.1),
+        col: LEFT + (within % ACROSS) as u16 * (PLACE.0 + BETWEEN.0),
+        row: top_of(group) + (within / ACROSS) as u16 * (PLACE.1 + BETWEEN.1),
         cols: PLACE.0,
         rows: PLACE.1,
     }
 }
 
+/// All the grids, from the top of the first to the foot of the last. (What is
+/// between them shows through the picture of them.)
 fn grid() -> Spot {
-    let across = ACROSS.min(GIFTS.len()) as u16;
+    let most = GROUPS.iter().map(|group| group.count).max().unwrap_or(1);
+    let last = GROUPS.len() - 1;
     Spot {
         col: LEFT,
         row: GRID_TOP,
-        cols: across * (PLACE.0 + BETWEEN.0) - BETWEEN.0,
-        rows: rows_of_places() * (PLACE.1 + BETWEEN.1) - BETWEEN.1,
+        cols: ACROSS.min(most) as u16 * (PLACE.0 + BETWEEN.0) - BETWEEN.0,
+        rows: top_of(last) + rows_of(&GROUPS[last]) - GRID_TOP,
     }
 }
 
@@ -97,7 +200,7 @@ fn large() -> Spot {
     }
 }
 
-/// A gift's name as a heading: "Jigsaw puzzle".
+/// A thing's name as a heading: "Jigsaw puzzle".
 fn titled(name: &str) -> String {
     let mut letters = name.chars();
     letters.next().map_or_else(String::new, |first| {
@@ -106,27 +209,30 @@ fn titled(name: &str) -> String {
 }
 
 impl Settings {
-    /// Whether a gift has been had, as the file says.
+    /// Whether a thing has been had, as the file says.
     fn had(&self, index: usize) -> bool {
-        GIFTS
-            .get(index)
-            .is_some_and(|gift| self.config.achievements.has(u64::from(gift.number)))
+        thing(index).is_some_and(|(group, thing)| {
+            let had = &self.config.achievements;
+            had.has(group.kept, u64::from(thing.number))
+        })
     }
 
-    /// How many of the gifts there are have been had.
-    fn had_count(&self) -> usize {
-        (0..GIFTS.len()).filter(|index| self.had(*index)).count()
+    /// How many of the things there are in a group have been had.
+    fn had_count(&self, group: usize) -> usize {
+        let first = first_of(group);
+        let all = first..first + GROUPS[group].count;
+        all.filter(|index| self.had(*index)).count()
     }
 
-    /// The gift shown larger: the one pointed at, or failing that the one
+    /// The thing shown larger: the one pointed at, or failing that the one
     /// with the focus; but the one with the focus first when the keys have
     /// moved it since the pointer last moved.
     fn shown_large(&self) -> Option<usize> {
-        let gift = |item: Option<Item>| match item {
-            Some(Item::Gift(index)) => Some(index),
+        let of = |item: Option<Item>| match item {
+            Some(Item::Thing(index)) => Some(index),
             _ => None,
         };
-        let (pointed, focused) = (gift(self.hover), gift(Some(self.focus)));
+        let (pointed, focused) = (of(self.hover), of(Some(self.focus)));
         if self.keyed {
             focused.or(pointed)
         } else {
@@ -150,7 +256,7 @@ impl Settings {
         self.config.achievements = had;
     }
 
-    /// Open at the gifts (for a test): the page, with nothing pointed at.
+    /// Open at the things had (for a test): the page, with nothing pointed at.
     pub fn show_gifts(&mut self) {
         self.turn_to(Page::Achievements);
     }
@@ -182,35 +288,52 @@ impl Settings {
     /// Every stop on this page, in the order Tab takes.
     pub(super) fn gift_order(&self) -> Vec<Item> {
         std::iter::once(Item::Page(Page::Settings))
-            .chain((0..GIFTS.len()).map(Item::Gift))
+            .chain((0..things()).map(Item::Thing))
             .collect()
     }
 
-    /// Up or down: from row to row of the grid, the tab above it all.
+    /// Up or down: from row to row of a grid and from one grid to the next, the
+    /// tab above them all.
     pub(super) fn step_gifts(&mut self, down: bool) {
-        let last = GIFTS.len() - 1;
-        self.focus = match (self.focus, down) {
-            (Item::Gift(index), true) if index + ACROSS <= last => Item::Gift(index + ACROSS),
-            // (From a row above the last, short one, to its end.)
-            (Item::Gift(index), true) if index / ACROSS < last / ACROSS => Item::Gift(last),
-            (Item::Gift(index), false) if index >= ACROSS => Item::Gift(index - ACROSS),
-            (Item::Gift(_), _) => Item::Page(Page::Settings),
-            (_, true) => Item::Gift(0),
-            (_, false) => Item::Gift(last - last % ACROSS),
+        // (The place in a row of a group that is under or over one, or the last
+        // there is in that row.)
+        let in_row = |group: usize, row: usize, column: usize| {
+            let last = GROUPS[group].count - 1;
+            Item::Thing(first_of(group) + (row * ACROSS + column).min(last))
+        };
+        let last_row = |group: usize| (GROUPS[group].count - 1) / ACROSS;
+        let last = GROUPS.len() - 1;
+        let place = match self.focus {
+            Item::Thing(index) => grouped(index),
+            _ => None,
+        };
+        let place = place.map(|(group, at)| (group, at / ACROSS, at % ACROSS));
+        self.focus = match (place, down) {
+            (Some((group, row, column)), true) if row < last_row(group) => {
+                in_row(group, row + 1, column)
+            }
+            (Some((group, _, column)), true) if group < last => in_row(group + 1, 0, column),
+            (Some((group, row, column)), false) if row > 0 => in_row(group, row - 1, column),
+            (Some((group, _, column)), false) if group > 0 => {
+                in_row(group - 1, last_row(group - 1), column)
+            }
+            (Some(_), _) => Item::Page(Page::Settings),
+            (None, true) => in_row(0, 0, 0),
+            (None, false) => in_row(last, last_row(last), 0),
         };
     }
 
-    /// Along a row of the grid.
+    /// Along a row of a grid, and on to the next.
     pub(super) fn beside(&self, index: usize, right: bool) -> Item {
-        Item::Gift(if right {
-            (index + 1).min(GIFTS.len() - 1)
+        Item::Thing(if right {
+            (index + 1).min(things() - 1)
         } else {
             index.saturating_sub(1)
         })
     }
 
-    /// The page with the gifts: under the tabs a heading for them with a
-    /// count, the grid, and the one pointed at shown larger. It is as long
+    /// The page: under the tabs, for each group a heading with a
+    /// count and its grid, and the one pointed at shown larger. It is as long
     /// as it needs to be.
     pub(super) fn achievements(&self) -> Canvas {
         let mut c = Canvas {
@@ -231,34 +354,32 @@ impl Settings {
             DIM,
             cell_flags::ITALIC,
         );
-        c.row();
-        c.row();
-        let end = c.put(3, "Christmas gifts", DIM, 0);
-        let end = c.put(
-            end + 2,
-            &format!("{} of {}", self.had_count(), GIFTS.len()),
-            FG,
-            cell_flags::BOLD,
-        );
-        c.put(
-            end + 2,
-            "what has come out of the presents the sleigh leaves",
-            DIM,
-            cell_flags::ITALIC,
-        );
-        c.row();
-        // The grid's room, and its places to point at.
-        let grid = grid();
-        while c.rows.len() < usize::from(grid.row + grid.rows) {
-            c.row();
+        for (nth, group) in GROUPS.iter().enumerate() {
+            let top = top_of(nth);
+            while c.rows.len() <= usize::from(top - HEADED) {
+                c.row();
+            }
+            let end = c.put(3, group.title, DIM, 0);
+            let end = c.put(
+                end + 2,
+                &format!("{} of {}", self.had_count(nth), group.count),
+                FG,
+                cell_flags::BOLD,
+            );
+            c.put(end + 2, group.about, DIM, cell_flags::ITALIC);
+            // The grid's room.
+            while c.rows.len() < usize::from(top + rows_of(group)) {
+                c.row();
+            }
         }
-        for index in 0..GIFTS.len() {
+        // The places to point at.
+        for index in 0..things() {
             let spot = place(index);
             for row in spot.row..spot.row + spot.rows {
                 c.hits.push(Hit {
                     row,
                     cols: spot.col..spot.col + spot.cols,
-                    item: Item::Gift(index),
+                    item: Item::Thing(index),
                 });
             }
         }
@@ -266,24 +387,26 @@ impl Settings {
         // The one pointed at, larger, with what is known of it beside it.
         let large = large();
         let mut lines: Vec<(u16, String, [u8; 3], u8)> = Vec::new();
-        match self.shown_large() {
-            Some(index) if self.had(index) => {
-                let gift = &GIFTS[index];
-                lines.push((2, titled(gift.name), FG, cell_flags::BOLD));
-                if let Some(had) = self.config.achievements.get(u64::from(gift.number)) {
-                    let first = format!("first opened {}", achievements::day(had.first));
+        let shown = self.shown_large();
+        match shown.and_then(|index| Some((index, thing(index)?))) {
+            Some((index, (group, thing))) if self.had(index) => {
+                lines.push((2, titled(thing.name), FG, cell_flags::BOLD));
+                let had = &self.config.achievements;
+                if let Some(had) = had.get(group.kept, u64::from(thing.number)) {
+                    let done = group.done;
+                    let first = format!("first {done} {}", achievements::day(had.first));
                     lines.push((4, first, DIM, 0));
                     let times = match had.count {
-                        1 => "opened once".to_owned(),
-                        2 => "opened twice".to_owned(),
-                        count => format!("opened {count} times"),
+                        1 => format!("{done} once"),
+                        2 => format!("{done} twice"),
+                        count => format!("{done} {count} times"),
                     };
                     lines.push((5, times, DIM, 0));
                 }
             }
-            Some(_) => {
+            Some((_, (group, _))) => {
                 lines.push((2, "?".to_owned(), FG, cell_flags::BOLD));
-                lines.push((4, "not opened yet".to_owned(), DIM, 0));
+                lines.push((4, format!("not {} yet", group.done), DIM, 0));
             }
             None => lines.push((
                 2,
@@ -314,42 +437,45 @@ impl Settings {
         if self.page != Page::Achievements {
             return None;
         }
-        let gift = |item: Option<Item>| match item {
-            Some(Item::Gift(index)) => Some(index),
+        let of = |item: Option<Item>| match item {
+            Some(Item::Thing(index)) => Some(index),
             _ => None,
         };
         Some(Shelf {
             grid: grid(),
-            had: (0..GIFTS.len()).map(|index| self.had(index)).collect(),
-            focus: gift(Some(self.focus)),
-            hover: gift(self.hover),
+            had: (0..things()).map(|index| self.had(index)).collect(),
+            focus: of(Some(self.focus)),
+            hover: of(self.hover),
             large: self
                 .shown_large()
                 .map(|index| (large(), self.had(index).then_some(index))),
         })
     }
 
-    /// The middle of a gift's place, in the panel's cells (for a test, to
+    /// The middle of a thing's place, in the panel's cells (for a test, to
     /// point at it): while the page is shown.
     pub fn place_of(&self, index: usize) -> Option<(u16, u16)> {
-        (self.page == Page::Achievements && index < GIFTS.len()).then(|| {
+        (self.page == Page::Achievements && index < things()).then(|| {
             let spot = place(index);
             (spot.col + spot.cols / 2, spot.row)
         })
     }
 
-    /// The gifts, for diagnostics: how many have been had and which (by
-    /// id), and on the page, which place is pointed at and what it shows,
+    /// The things had, for diagnostics, a line for each group: how many have been
+    /// had and which (by name), and on the page, which place is pointed at and what it shows,
     /// giving away nothing of one not had.
     pub fn describe_gifts(&self) -> String {
         let mut line = describe(&self.config.achievements);
         if self.page == Page::Achievements {
             line.push_str("; page shown");
-            if let Some(index) = self.shown_large() {
+            let shown = self.shown_large();
+            if let Some((index, (group, thing))) =
+                shown.and_then(|index| Some((index, thing(index)?)))
+            {
                 let what = if self.had(index) {
-                    GIFTS[index].name
+                    thing.name.to_owned()
                 } else {
-                    "not opened yet"
+                    format!("not {} yet", group.done)
                 };
                 line.push_str(&format!(", showing place {} ({what})", index + 1));
             }
@@ -358,32 +484,33 @@ impl Settings {
     }
 }
 
-/// The gifts had, as the file says, for diagnostics: how many of all
-/// there are, and which by name, in their order; and how many other
-/// things had this version has no name for.
+/// The things had, as the file says, for diagnostics: for each group a line with
+/// how many of all there are, and which by name, in their order; and how many
+/// others were had that this version has no name for.
 pub fn describe(had: &Achievements) -> String {
-    let names: Vec<&str> = GIFTS
-        .iter()
-        .filter(|gift| had.has(u64::from(gift.number)))
-        .map(|gift| gift.name)
-        .collect();
-    let unknown = had
-        .records()
-        .iter()
-        .filter(|record| {
-            GIFTS
-                .iter()
-                .all(|gift| u64::from(gift.number) != record.number)
-        })
-        .count();
-    let mut line = format!("gifts: {} of {}", names.len(), GIFTS.len());
-    if !names.is_empty() {
-        line.push_str(&format!(" opened: {}", names.join(", ")));
-    }
-    if unknown > 0 {
-        line.push_str(&format!(" (and {unknown} this version does not know)"));
-    }
-    line
+    let each = GROUPS.iter().map(|group| {
+        let things: Vec<Thing> = (0..group.count).map(group.thing).collect();
+        let names: Vec<&str> = things
+            .iter()
+            .filter(|thing| had.has(group.kept, u64::from(thing.number)))
+            .map(|thing| thing.name)
+            .collect();
+        let known = |number: u64| {
+            let mut things = things.iter();
+            things.any(|thing| u64::from(thing.number) == number)
+        };
+        let records = had.records(group.kept).iter();
+        let unknown = records.filter(|record| !known(record.number)).count();
+        let mut line = format!("{}: {} of {}", group.told, names.len(), group.count);
+        if !names.is_empty() {
+            line.push_str(&format!(" {}: {}", group.done, names.join(", ")));
+        }
+        if unknown > 0 {
+            line.push_str(&format!(" (and {unknown} this version does not know)"));
+        }
+        line
+    });
+    each.collect::<Vec<String>>().join("\n")
 }
 
 /// The colours of the places.
@@ -529,15 +656,15 @@ fn fitted((wide, high): (usize, usize), edge: usize, room: (i64, i64)) -> f64 {
     }
 }
 
-/// A place's picture, its middle at `mid`: the gift, or for one not had a
-/// question mark half as high as the room. All the gifts are drawn with
+/// A place's picture, its middle at `mid`: the thing, or for one not had a
+/// question mark half as high as the room. All of a group are drawn with
 /// pixels of one size, the largest at which any of them would fit but for
 /// its dark outline.
-fn in_place(picture: &mut Picture, gift: Option<usize>, room: (i64, i64), mid: (i64, i64)) {
-    match gift.and_then(|index| GIFTS.get(index)) {
-        Some(gift) => {
-            let size = fitted((WIDEST, TALLEST), 1, room);
-            picture.art(gift.rows, crate::santa::gift::colour, size, mid);
+fn in_place(picture: &mut Picture, had: Option<usize>, room: (i64, i64), mid: (i64, i64)) {
+    match had.and_then(thing) {
+        Some((group, thing)) => {
+            let size = fitted(group.largest, 1, room);
+            picture.art(thing.rows, gift::colour, size, mid);
         }
         None => {
             let half = (room.0 / 2, room.1 / 2);
@@ -552,7 +679,7 @@ fn question(key: char) -> Option<[u8; 3]> {
 }
 
 /// The grid of places, as the shelf has it, for cells `cell` pixels large
-/// (across and down): a box for each place, the gift in it if it has been
+/// (across and down): a box for each place, the thing in it if it has been
 /// had and a question mark if not, lighter where the pointer is and
 /// edged in green where the focus is.
 pub fn grid_picture(shelf: &Shelf, cell: (u32, u32)) -> Picture {
@@ -582,9 +709,9 @@ pub fn grid_picture(shelf: &Shelf, cell: (u32, u32)) -> Picture {
     picture
 }
 
-/// The gift shown larger (`None` for one not had), in a box `spot` large
+/// The thing shown larger (`None` for one not had), in a box `spot` large
 /// in cells `cell` pixels large.
-pub fn large_picture(spot: Spot, gift: Option<usize>, cell: (u32, u32)) -> Picture {
+pub fn large_picture(spot: Spot, had: Option<usize>, cell: (u32, u32)) -> Picture {
     let (w, h) = (
         i64::from(spot.cols) * i64::from(cell.0),
         i64::from(spot.rows) * i64::from(cell.1),
@@ -594,7 +721,7 @@ pub fn large_picture(spot: Spot, gift: Option<usize>, cell: (u32, u32)) -> Pictu
     picture.tile((0, 0, w, h), HAD_BG, Some((EDGE, thick)));
     let mid = (w / 2, h / 2);
     // (With room about it in the box.)
-    in_place(&mut picture, gift, (w * 3 / 4, h * 3 / 4), mid);
+    in_place(&mut picture, had, (w * 3 / 4, h * 3 / 4), mid);
     picture
 }
 
@@ -603,13 +730,18 @@ mod tests {
     use super::*;
     use crate::config::Config;
 
+    use crate::config::achievements::Group::{Cookies, Gifts};
+
+    /// The settings with those had: gifts by their names, and cookies.
     fn with(ids: &[&str]) -> Settings {
         let mut config = Config::default();
         for id in ids {
-            let index = crate::santa::gift::named(id).unwrap();
-            config
-                .achievements
-                .had(u64::from(GIFTS[index].number), 1_764_950_400);
+            let (group, number) = match gift::named(id) {
+                Some(index) => (Gifts, GIFTS[index].number),
+                None => (Cookies, COOKIES[cookie::named(id).unwrap()].number),
+            };
+            let had = &mut config.achievements;
+            had.had(group, u64::from(number), 1_764_950_400);
         }
         Settings::new(config, "~/.config/hexcode/config.json".into())
     }
@@ -654,7 +786,7 @@ mod tests {
     fn the_gifts_have_a_page_of_their_own_with_a_place_for_each_in_a_fixed_order() {
         let mut s = with(&["kite", "bone"]);
         // One a later version has, which this one has no name for.
-        s.config.achievements.had(200, 0);
+        s.config.achievements.had(Gifts, 200, 0);
         assert!(s.shelf().is_none());
         let settings = text_of(&mut s);
         assert!(settings.contains("Settings") && settings.contains("Achievements"));
@@ -667,7 +799,7 @@ mod tests {
         assert!(page.contains("Christmas gifts"), "{page}");
         assert!(page.contains(&format!("2 of {}", GIFTS.len())), "{page}");
         let shelf = s.shelf().unwrap();
-        assert_eq!(shelf.had.len(), GIFTS.len());
+        assert_eq!(shelf.had.len(), GIFTS.len() + COOKIES.len());
         let had: Vec<usize> = (0..GIFTS.len()).filter(|i| shelf.had[*i]).collect();
         let expected: Vec<usize> = ["kite", "bone"]
             .iter()
@@ -678,7 +810,7 @@ mod tests {
         // click there is on it.
         for index in [0, ACROSS - 1, ACROSS, GIFTS.len() - 1] {
             let (col, row) = s.place_of(index).unwrap();
-            assert_eq!(s.item_at(col, row), Some(Item::Gift(index)));
+            assert_eq!(s.item_at(col, row), Some(Item::Thing(index)));
             assert_eq!(place(index).col, LEFT + (index % ACROSS) as u16 * 6);
         }
         assert!(s.describe_gifts().starts_with("gifts: 2 of"));
@@ -686,6 +818,87 @@ mod tests {
         assert_eq!(s.focus, Item::Page(Page::Settings));
         assert_eq!(enter(&mut s), Action::None);
         assert!(s.shelf().is_none());
+    }
+
+    #[test]
+    fn each_group_has_its_heading_its_count_and_its_places_under_the_one_before_it() {
+        // (A cookie of the number of the kite is no kite.)
+        let mut s = with(&["kite", "snowflake", "bell", "Santa hat"]);
+        s.show_gifts();
+        let page = text_of(&mut s);
+        let lines: Vec<&str> = page.lines().collect();
+        let row = |text: &str| {
+            let found = lines.iter().position(|line| line.contains(text));
+            found.unwrap_or_else(|| panic!("{text}: {page}"))
+        };
+        let gifts = row(&format!("Christmas gifts  1 of {}", GIFTS.len()));
+        let cookies = row(&format!("Christmas cookies  3 of {}", COOKIES.len()));
+        let shelf = s.shelf().unwrap();
+        assert_eq!(shelf.had.iter().filter(|had| **had).count(), 4);
+        // Every place is under its own heading and over the next, none is on
+        // another, and a click on it is on it.
+        let mut rows = Vec::new();
+        for index in 0..GIFTS.len() + COOKIES.len() {
+            let spot = place(index);
+            let (top, foot) = (usize::from(spot.row), usize::from(spot.row + spot.rows));
+            if index < GIFTS.len() {
+                assert!(top > gifts && foot < cookies, "{index}");
+            } else {
+                assert!(top > cookies, "{index}");
+            }
+            assert!(foot <= usize::from(large().row), "{index}");
+            assert!(!rows.contains(&(spot.col, spot.row)), "{index}");
+            rows.push((spot.col, spot.row));
+            let (col, row) = s.place_of(index).unwrap();
+            assert_eq!(s.item_at(col, row), Some(Item::Thing(index)));
+            assert_eq!(s.item_at(spot.col, spot.row + 1), Some(Item::Thing(index)));
+        }
+        assert_eq!(s.place_of(GIFTS.len() + COOKIES.len()), None);
+        // Pointed at, a cookie is shown larger with what is known of it, and one
+        // not had is a question mark, as a gift is.
+        let hat = GIFTS.len() + cookie::named("Santa hat").unwrap();
+        assert!(s.hover(s.place_of(hat)));
+        let page = text_of(&mut s);
+        assert!(
+            page.contains("Santa hat") && page.contains("eaten once"),
+            "{page}"
+        );
+        assert!(
+            page.contains("first eaten") && !page.contains("opened"),
+            "{page}"
+        );
+        assert_eq!(
+            s.shelf().unwrap().large.map(|(_, had)| had),
+            Some(Some(hat))
+        );
+        assert!(s.hover(s.place_of(GIFTS.len())));
+        let page = text_of(&mut s);
+        assert!(
+            page.contains("not eaten yet") && !page.contains("ingerbread"),
+            "{page}"
+        );
+        let said = s.describe_gifts();
+        let place = format!("showing place {} (not eaten yet)", GIFTS.len() + 1);
+        assert!(said.contains(&place), "{said}");
+        assert!(said.contains("cookies had: 3 of 24 eaten: snowflake, bell, Santa hat"));
+        assert!(!said.contains("gingerbread"), "{said}");
+    }
+
+    #[test]
+    fn the_page_fits_an_ordinary_window() {
+        let mut s = with(&[]);
+        s.show_gifts();
+        let rows = text_of(&mut s).lines().count();
+        // (At the usual size of letters 800 points are some fifty rows, of
+        // which a panel has nine in ten.)
+        assert!(rows <= 42, "{rows}");
+        // The headings are seen between the grids, through their picture.
+        let cell = (4, 8);
+        let picture = grid_picture(&s.shelf().unwrap(), cell);
+        let heading = u32::from(top_of(1) - HEADED - GRID_TOP) * cell.1;
+        let row = &picture.rgba[(heading * picture.wide * 4) as usize..];
+        let row = &row[..(cell.1 * picture.wide * 4) as usize];
+        assert!(row.iter().all(|part| *part == 0));
     }
 
     #[test]
@@ -703,8 +916,8 @@ mod tests {
             (24, 46),
         ] {
             let room = (5 * cell.0, 2 * cell.1);
-            let size = fitted((WIDEST, TALLEST), 1, room);
-            let (wide, high) = (WIDEST as f64 * size, TALLEST as f64 * size);
+            let size = fitted((gift::WIDEST, gift::TALLEST), 1, room);
+            let (wide, high) = (gift::WIDEST as f64 * size, gift::TALLEST as f64 * size);
             // Nothing of it but its outline is out of the place, and it is
             // more than half as large as the place would hold.
             let edge = 2.0 * size + 1e-6;
@@ -713,7 +926,8 @@ mod tests {
                 wide >= room.0 as f64 * 0.55 || high >= room.1 as f64 * 0.55,
                 "{cell:?}"
             );
-            for gift in 0..GIFTS.len() {
+            for gift in 0..GIFTS.len() + COOKIES.len() {
+                let size = fitted(thing(gift).unwrap().0.largest, 1, room);
                 let mut picture = Picture::new(room.0 as u32 + 40, room.1 as u32 + 40);
                 let mid = (room.0 / 2 + 20, room.1 / 2 + 20);
                 in_place(&mut picture, Some(gift), room, mid);
@@ -732,8 +946,8 @@ mod tests {
             }
         }
         // At the usual size its pixels are whole, two and one to a point.
-        assert_eq!(fitted((WIDEST, TALLEST), 1, (80, 60)), 2.0);
-        assert_eq!(fitted((WIDEST, TALLEST), 1, (40, 30)), 1.0);
+        assert_eq!(fitted((gift::WIDEST, gift::TALLEST), 1, (80, 60)), 2.0);
+        assert_eq!(fitted((gift::WIDEST, gift::TALLEST), 1, (40, 30)), 1.0);
         // Drawn so, it is its picture to the pixel.
         for gift in GIFTS {
             let (wide, high) = gift.size();
@@ -784,8 +998,9 @@ mod tests {
             pixels
         };
         let kite = crate::santa::gift::named("kite").unwrap();
-        let first_not_had = (1..GIFTS.len()).find(|i| *i != kite).unwrap();
-        for index in (1..GIFTS.len()).filter(|i| *i != kite) {
+        let all = 1..GIFTS.len() + COOKIES.len();
+        let first_not_had = (all.clone()).find(|i| *i != kite).unwrap();
+        for index in all.filter(|i| *i != kite) {
             assert_eq!(at(index), at(first_not_had), "{index}");
         }
         assert_ne!(at(kite), at(first_not_had));
@@ -805,32 +1020,51 @@ mod tests {
         s.show_gifts();
         let key = |s: &mut Settings, key: Key| s.key(&press(key));
         key(&mut s, Key::ArrowDown);
-        assert_eq!(s.focus, Item::Gift(0));
+        assert_eq!(s.focus, Item::Thing(0));
         key(&mut s, Key::ArrowRight);
-        assert_eq!(s.focus, Item::Gift(1));
+        assert_eq!(s.focus, Item::Thing(1));
         key(&mut s, Key::ArrowDown);
-        assert_eq!(s.focus, Item::Gift(1 + ACROSS));
+        assert_eq!(s.focus, Item::Thing(1 + ACROSS));
         key(&mut s, Key::ArrowLeft);
         key(&mut s, Key::ArrowLeft);
-        assert_eq!(s.focus, Item::Gift(ACROSS - 1));
+        assert_eq!(s.focus, Item::Thing(ACROSS - 1));
         key(&mut s, Key::ArrowDown);
-        assert_eq!(s.focus, Item::Gift(2 * ACROSS - 1));
+        assert_eq!(s.focus, Item::Thing(2 * ACROSS - 1));
         key(&mut s, Key::ArrowUp);
         key(&mut s, Key::ArrowUp);
         assert_eq!(s.focus, Item::Page(Page::Settings));
-        // Up from the tab is the last row's first place.
+        // Up from the tab is the first place of the last row there is.
         key(&mut s, Key::ArrowUp);
-        let last = GIFTS.len() - 1;
-        assert_eq!(s.focus, Item::Gift(last - last % ACROSS));
+        let (gifts, all) = (GIFTS.len(), GIFTS.len() + COOKIES.len());
+        let row = (COOKIES.len() - 1) % ACROSS;
+        assert_eq!(s.focus, Item::Thing(all - 1 - row));
         key(&mut s, Key::ArrowDown);
         assert_eq!(s.focus, Item::Page(Page::Settings));
-        // Down from a place over the end of the last row: its last place.
-        s.focus = Item::Gift(last - ACROSS + 2);
+        // Down from a place over the end of a group's last row: its last place;
+        // and from there into the next group, in the same column, and back.
+        s.focus = Item::Thing(gifts - ACROSS + 1);
         key(&mut s, Key::ArrowDown);
-        assert_eq!(s.focus, Item::Gift(last));
+        assert_eq!(s.focus, Item::Thing(gifts - 1));
+        key(&mut s, Key::ArrowDown);
+        let column = (gifts - 1) % ACROSS;
+        assert_eq!(s.focus, Item::Thing(gifts + column));
+        key(&mut s, Key::ArrowUp);
+        assert_eq!(s.focus, Item::Thing(gifts - 1));
+        // (From a column the last row over it has not, to its last place.)
+        s.focus = Item::Thing(gifts + ACROSS - 1);
+        key(&mut s, Key::ArrowUp);
+        assert_eq!(s.focus, Item::Thing(gifts - 1));
+        // Along a row it goes on into the next group, and stops at the end.
+        key(&mut s, Key::ArrowRight);
+        assert_eq!(s.focus, Item::Thing(gifts));
+        key(&mut s, Key::ArrowLeft);
+        assert_eq!(s.focus, Item::Thing(gifts - 1));
+        s.focus = Item::Thing(all - 1);
+        key(&mut s, Key::ArrowRight);
+        assert_eq!(s.focus, Item::Thing(all - 1));
         // Tab goes through every place, and round.
         s.focus = Item::Page(Page::Settings);
-        for _ in 0..=GIFTS.len() {
+        for _ in 0..=all {
             key(&mut s, Key::Tab);
         }
         assert_eq!(s.focus, Item::Page(Page::Settings));
@@ -853,9 +1087,9 @@ mod tests {
         s.hover(Some((col, row)));
         assert!(text_of(&mut s).contains("Kite"));
         // The keys move the focus to the bone: it is the one shown.
-        s.focus = Item::Gift(bone - 1);
+        s.focus = Item::Thing(bone - 1);
         key(&mut s, Key::ArrowRight);
-        assert_eq!(s.focus, Item::Gift(bone));
+        assert_eq!(s.focus, Item::Thing(bone));
         let page = text_of(&mut s);
         assert!(page.contains("Bone") && !page.contains("Kite"), "{page}");
         assert!(s.describe_gifts().contains("(bone)"));

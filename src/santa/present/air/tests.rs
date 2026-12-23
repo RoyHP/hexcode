@@ -7,14 +7,14 @@ use super::*;
 /// A window of 1300 by 800 points at two pixels to a point, a present's
 /// pixels there and the sleigh's; and the smallest the sleigh flies in, with
 /// its own.
-const VIEW: (f32, f32) = (2600.0, 1600.0);
-const PIXEL: u32 = 4;
-const SLEIGH: u32 = 6;
+pub(in crate::santa::present) const VIEW: (f32, f32) = (2600.0, 1600.0);
+pub(in crate::santa::present) const PIXEL: u32 = 4;
+pub(in crate::santa::present) const SLEIGH: u32 = 6;
 const SMALL: (u32, u32) = (1056, 300);
 /// The clock on the wall at the start of a test.
-const WALL: f64 = 1_800_000_000.0;
+pub(in crate::santa::present) const WALL: f64 = 1_800_000_000.0;
 
-fn secs(secs: f64) -> Duration {
+pub(in crate::santa::present) fn secs(secs: f64) -> Duration {
     Duration::from_secs_f64(secs)
 }
 
@@ -26,22 +26,22 @@ fn block(from: (f32, f32), to: (f32, f32)) -> Block {
     Block { from, to }
 }
 
-fn meet(a: &Block, b: &Block) -> bool {
+pub(in crate::santa::present) fn meet(a: &Block, b: &Block) -> bool {
     a.from.0 < b.to.0 && b.from.0 < a.to.0 && a.from.1 < b.to.1 && b.from.1 < a.to.1
 }
 
 /// Numbers from 0 to 1, the same each run.
-struct Dice(u64);
+pub(in crate::santa::present) struct Dice(pub u64);
 
 impl Dice {
-    fn roll(&mut self) -> f32 {
+    pub fn roll(&mut self) -> f32 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         (self.0 >> 40) as f32 / (1u64 << 24) as f32
     }
 
-    fn between(&mut self, from: f32, to: f32) -> f32 {
+    pub fn between(&mut self, from: f32, to: f32) -> f32 {
         from + (to - from) * self.roll()
     }
 }
@@ -105,20 +105,20 @@ fn window(view: (f32, f32), lines: usize, mut long: impl FnMut(usize) -> f32) ->
 
 /// As Claude leaves it: a good many lines, some long, most of them not, and
 /// some empty.
-fn usual(view: (f32, f32)) -> Ground {
+pub(in crate::santa::present) fn usual(view: (f32, f32)) -> Ground {
     window(view, 22, |y| {
         [0.35, 0.0, 0.5, 0.2, 0.0, 0.42, 0.0, 0.3][y % 8]
     })
 }
 
 /// Written full from side to side and from top to bottom.
-fn full(view: (f32, f32)) -> Ground {
+pub(in crate::santa::present) fn full(view: (f32, f32)) -> Ground {
     window(view, 1000, |_| 1.0)
 }
 
 fn floats(design: usize, from: (f32, f32), at: Instant) -> Leaving {
     Leaving {
-        design,
+        design: design % super::super::DESIGNS,
         from,
         sleigh: SLEIGH,
         at,
@@ -127,15 +127,25 @@ fn floats(design: usize, from: (f32, f32), at: Instant) -> Leaving {
     }
 }
 
-fn clock(now: Instant, at: Instant) -> f64 {
+pub(in crate::santa::present) fn clock(now: Instant, at: Instant) -> f64 {
     WALL + at.saturating_duration_since(now).as_secs_f64()
 }
 
-fn tend(present: &mut Present, ground: &Ground, now: Instant, at: Instant) -> Next {
+pub(in crate::santa::present) fn tend(
+    present: &mut Present,
+    ground: &Ground,
+    now: Instant,
+    at: Instant,
+) -> Next {
     present.tend(at, clock(now, at), None, ground, Some(PIXEL), 2.0)
 }
 
-fn looks(present: &Present, ground: &Ground, now: Instant, at: Instant) -> Vec<Look> {
+pub(in crate::santa::present) fn looks(
+    present: &Present,
+    ground: &Ground,
+    now: Instant,
+    at: Instant,
+) -> Vec<Look> {
     present.looks(at, clock(now, at), ground, Some(PIXEL), 2.0)
 }
 
@@ -151,7 +161,7 @@ fn places(present: &Present, ground: &Ground) -> Vec<Option<(f32, f32)>> {
 /// keeps, off the window's buttons, and clear of every other; and as long as
 /// nothing has changed since they were let go (`now`), over nothing else that
 /// they do not come to rest over.
-fn all_well(present: &Present, ground: &Ground, now: bool) {
+pub(in crate::santa::present) fn all_well(present: &Present, ground: &Ground, now: bool) {
     let taken: Vec<Block> = (present.gifts.iter())
         .zip(places(present, ground))
         .filter_map(|(gift, at)| {
@@ -653,7 +663,9 @@ fn whatever_comes_to_be_under_it_it_goes_where_it_was_going_and_stays_there() {
             let leaving = floats(0, (1300.0, 600.0), now);
             assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
         }
-        let takes = calm.falls_for(&ground, PIXEL, 2.0).unwrap();
+        let takes = calm
+            .falls_for(super::super::Kind::Present, &ground, PIXEL, 2.0)
+            .unwrap();
         for frame in 0..(takes.as_millis() / 16 + 60) as u64 {
             let at = now + ms(16 * frame);
             let is = if frame < 100 { &ground } else { &comes };
@@ -715,7 +727,14 @@ fn where_a_smaller_window_has_no_room_for_all_they_make_way_and_are_back_when_it
     small.taken = vec![block((0.0, 0.0), (1056.0, 300.0))];
     tend(&mut present, &small, now, now + secs(1.0));
     assert!(looks(&present, &small, now, now + secs(1.0)).is_empty());
-    let line = present.describe(now, WALL, None, &small, Some(PIXEL), 2.0);
+    let line = present.describe(
+        super::super::Kind::Present,
+        (now, WALL),
+        None,
+        &small,
+        Some(PIXEL),
+        2.0,
+    );
     assert!(
         line.contains("out of sight: no room for it there"),
         "{line}"
@@ -1043,7 +1062,9 @@ fn it_comes_down_slowly_from_the_pile_swaying_and_stops_where_it_hovers() {
         assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
         // (Its hover is at another point of its round for each.)
         present.gifts[0].hover = Hover::new(nth);
-        let takes = present.falls_for(&ground, PIXEL, 2.0).unwrap();
+        let takes = present
+            .falls_for(super::super::Kind::Present, &ground, PIXEL, 2.0)
+            .unwrap();
         assert!((2.6..=7.5).contains(&takes.as_secs_f64()), "{takes:?}");
         let look = |present: &Present, after: Duration| {
             let looks = looks(present, &ground, now, now + after);
@@ -1421,7 +1442,14 @@ fn it_says_where_it_floats() {
     let ground = usual(VIEW);
     let mut present = floating(&ground, now, (1500.0, 700.0), 0);
     present.calm();
-    let line = present.describe(now, WALL, None, &ground, Some(PIXEL), 2.0);
+    let line = present.describe(
+        super::super::Kind::Present,
+        (now, WALL),
+        None,
+        &ground,
+        Some(PIXEL),
+        2.0,
+    );
     // (The first of all is five ticks on in its round: as high as it goes, two
     // of its pixels up.)
     assert_eq!(
@@ -1431,6 +1459,13 @@ fn it_says_where_it_floats() {
     let mut present = Present::default();
     let leaving = floats(0, (1500.0, 500.0), now);
     assert!(present.let_go(leaving, WALL, &ground, PIXEL, None));
-    let line = present.describe(now + secs(0.5), WALL, None, &ground, Some(PIXEL), 2.0);
+    let line = present.describe(
+        super::super::Kind::Present,
+        (now + secs(0.5), WALL),
+        None,
+        &ground,
+        Some(PIXEL),
+        2.0,
+    );
     assert!(line.starts_with("present: drifting design=1 on=the air ("));
 }

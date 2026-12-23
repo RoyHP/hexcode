@@ -38,17 +38,173 @@
 //! the window hidden or too small), and when what it was opened on is not
 //! as it was: the window resized, or the session window it lay on closed,
 //! put away or moved from under it.
+//!
+//! A Christmas cookie that is clicked is kept and drawn here too (`Show`): it
+//! is eaten (see `cookie::eating`) and its name comes up under where it was, by
+//! the same rules, and it is counted as had in the same way. Nothing comes out
+//! of it that could be clicked, and its name keeps nothing else away.
 
 use super::presents::shadow_params;
 use super::*;
+use crate::config::achievements;
 use crate::pet;
-use crate::santa::gift::{self, GIFTS, opening};
+use crate::santa::{
+    cookie::{self, COOKIES, eating},
+    gift::{self, GIFTS, opening},
+};
 
-/// One present opened.
+/// What is seen of one that was clicked: a present that opens and the gift out
+/// of it, or a cookie being eaten.
+enum Show {
+    Gift(opening::Plan),
+    Cookie(eating::Plan),
+}
+
+impl Show {
+    /// The name that comes up.
+    fn name(&self) -> &'static str {
+        match self {
+            Show::Gift(plan) => GIFTS[plan.gift].name,
+            Show::Cookie(plan) => COOKIES[plan.cookie].name,
+        }
+    }
+
+    /// The tag with that, and with "NEW" if it is (see `opening::tag`).
+    fn tag(&self, new: Option<u64>) -> opening::Tag {
+        match self {
+            Show::Gift(plan) => opening::tag(plan.gift, new),
+            Show::Cookie(_) => opening::name_tag(self.name(), new),
+        }
+    }
+
+    /// What is had by it: of which group, and its number there.
+    fn had(&self) -> (achievements::Group, u64) {
+        match self {
+            Show::Gift(plan) => (achievements::Group::Gifts, GIFTS[plan.gift].number.into()),
+            Show::Cookie(plan) => (
+                achievements::Group::Cookies,
+                COOKIES[plan.cookie].number.into(),
+            ),
+        }
+    }
+
+    /// Which design the light in its shadow is of.
+    fn design(&self) -> usize {
+        match self {
+            Show::Gift(plan) => plan.design,
+            Show::Cookie(plan) => santa::present::of_cookie(plan.cookie),
+        }
+    }
+
+    /// How large its picture is, and where in that the present's or the
+    /// cookie's own was as it was clicked.
+    fn canvas(&self) -> ((usize, usize), (i32, i32)) {
+        match self {
+            Show::Gift(_) => ((opening::WIDTH, opening::HEIGHT), opening::PRESENT_AT),
+            Show::Cookie(_) => ((eating::WIDTH, eating::HEIGHT), eating::COOKIE_AT),
+        }
+    }
+
+    /// Where the gift rests or the cookie is, from the middle of the present's
+    /// foot, and the tag under it (see `opening::resting`).
+    fn resting(&self, room: opening::Room) -> [opening::Area; 2] {
+        match self {
+            Show::Gift(plan) => opening::resting(plan, room),
+            Show::Cookie(plan) => eating::resting(plan),
+        }
+    }
+
+    fn moment(&self, since: Duration, sent: Option<Duration>) -> Option<u64> {
+        match self {
+            Show::Gift(_) => opening::moment(since, sent),
+            Show::Cookie(_) => eating::moment(since),
+        }
+    }
+
+    fn frame(
+        &self,
+        room: opening::Room,
+        since: Duration,
+        sent: Option<Duration>,
+    ) -> Option<opening::Frame> {
+        match self {
+            Show::Gift(plan) => opening::frame(plan, room, since, sent),
+            Show::Cookie(plan) => eating::frame(plan, since),
+        }
+    }
+
+    fn wants(&self, since: Duration, sent: Option<Duration>) -> opening::Wants {
+        match self {
+            Show::Gift(_) => opening::wants(since, sent),
+            Show::Cookie(_) => eating::wants(since),
+        }
+    }
+
+    /// How long after the click its name comes up, when the pet speaks of it.
+    fn named_at(&self) -> Duration {
+        match self {
+            Show::Gift(_) => opening::NAMED_AT,
+            Show::Cookie(_) => eating::NAMED_AT,
+        }
+    }
+
+    fn badge_glint(&self, since: Duration, sent: Option<Duration>) -> u64 {
+        match self {
+            Show::Gift(_) => opening::badge_glint(since, sent),
+            Show::Cookie(_) => since
+                .checked_sub(eating::NAMED_AT)
+                .map_or(0, opening::first_glint),
+        }
+    }
+
+    /// The shadow under it, given how that was as it was clicked, where its
+    /// name is, and how far up it is and how much of it is there.
+    fn shadow(
+        &self,
+        room: opening::Room,
+        was: opening::Shade,
+        name: opening::Area,
+        since: Duration,
+        gift: (i32, f32),
+    ) -> opening::Shade {
+        match self {
+            Show::Gift(plan) => opening::shadow(plan, room, was, name, since, gift),
+            Show::Cookie(_) => eating::shadow(was, since),
+        }
+    }
+
+    /// Whether what came out can be clicked away by now.
+    fn clickable(&self, since: Duration) -> bool {
+        matches!(self, Show::Gift(_)) && since >= opening::CLICKABLE
+    }
+
+    /// Whether it is a toy for a dog, on show.
+    fn thrills(&self, since: Duration, sent: Option<Duration>) -> bool {
+        let Show::Gift(plan) = self else {
+            return false;
+        };
+        GIFTS[plan.gift].kind == gift::Kind::Dog
+            && since >= opening::NAMED_AT
+            && opening::part(since, sent).is_some_and(|part| part != opening::Part::Going)
+    }
+
+    /// For diagnostics.
+    fn describe(&self, since: Duration, sent: Option<Duration>) -> String {
+        match self {
+            Show::Gift(plan) => {
+                let part = opening::part(since, sent).map_or("over", |part| part.name());
+                format!("{} {part}", plan.describe())
+            }
+            Show::Cookie(plan) => format!("{} {}", plan.describe(), eating::part(since)),
+        }
+    }
+}
+
+/// One present opened, or one cookie eaten.
 pub(super) struct Opened {
     /// Which present it was (see `present::Look::of`).
     of: u64,
-    plan: opening::Plan,
+    show: Show,
     /// Where the present's picture stood when it was clicked, and how
     /// large its pixels were, in physical pixels. (The gift's and the
     /// tag's are as large.)
@@ -90,6 +246,8 @@ pub(super) struct Opened {
     /// is if a click on it now sends it away.
     shown: bool,
     tag_down: Option<f32>,
+    /// How much of the tag is there: less than all as it fades.
+    tag_left: f32,
     gift_at: Option<santa::present::Block>,
 }
 
@@ -114,6 +272,10 @@ pub(super) struct Unwrapping {
     lately: Vec<usize>,
     /// For tests: the gift, and the burst, the next present opened holds.
     next: Option<(usize, Option<opening::Burst>)>,
+    /// The cookies let go last, the newest last (see `cookie::pick`), and for
+    /// tests, which the next is.
+    baked: Vec<usize>,
+    next_cookie: Option<usize>,
     /// Whether the pet has been told it is thrilled by one on show.
     thrilling: bool,
 }
@@ -141,10 +303,14 @@ impl Opened {
         Some(since_sent.min(self.since(now)))
     }
 
+    fn is_cookie(&self) -> bool {
+        matches!(self.show, Show::Cookie(_))
+    }
+
     /// Its tag as it would best be, under the gift where that rests.
     fn tag_wanted(&self) -> Tag {
         let pixel = self.pixel as f32;
-        let [_, (left, top, ..)] = opening::resting(&self.plan, self.room);
+        let [_, (left, top, ..)] = self.show.resting(self.room);
         let (wide, high, plate) = self.tag_size;
         let plate = plate as f32 * pixel;
         let foot = Vec2::from(self.foot);
@@ -165,7 +331,7 @@ impl Opened {
 
     /// Where the canvas's top-left corner is.
     fn origin(&self) -> Vec2 {
-        let (x, y) = opening::PRESENT_AT;
+        let (_, (x, y)) = self.show.canvas();
         Vec2::new(self.corner.0, self.corner.1) - Vec2::new(x as f32, y as f32) * self.pixel as f32
     }
 }
@@ -242,7 +408,6 @@ impl Workspace {
     /// drawn): what is in it is chosen now, from a seed of its own, and
     /// its opening begins. `held` keeps it so far in, for a picture.
     pub(super) fn unwrap_present(&mut self, look: &santa::present::Look, held: Option<Duration>) {
-        let now = Instant::now();
         let seed = gift_seed(look.of);
         let dog = self
             .pet
@@ -277,11 +442,12 @@ impl Workspace {
             let (x0, y0) = (least(from.x - foot.0), least(from.y - foot.1));
             (x0, y0, most(to.x - foot.0), most(to.y - foot.1))
         });
+        // (A cookie's name is soon gone, and keeps nothing away.)
         let others = (self.gift.unwrapping.opened.iter())
-            .filter(|opened| opened.of != look.of)
+            .filter(|opened| opened.of != look.of && !opened.is_cookie())
             .flat_map(|opened| {
                 let (dx, dy) = (least(opened.foot.0 - foot.0), least(opened.foot.1 - foot.1));
-                opening::resting(&opened.plan, opened.room)
+                (opened.show.resting(opened.room))
                     .map(|(x0, y0, x1, y1)| (x0 + dx, y0 + dy, x1 + dx, y1 + dy))
             });
         let beside = (self.gift.look.iter())
@@ -302,6 +468,37 @@ impl Workspace {
             aside: (0, 0),
         }
         .clear_of(&plan, &taken, &others);
+        self.show_opened(look, held, Show::Gift(plan), room, &never);
+    }
+
+    /// A cookie that was clicked is eaten.
+    pub(super) fn eat_cookie(&mut self, look: &santa::present::Look, held: Option<Duration>) {
+        let Some(cookie) = santa::present::cookie_of(look.design) else {
+            return;
+        };
+        let plan = eating::Plan::new(gift_seed(look.of), cookie);
+        let ground = &self.gift.ground;
+        let never: Vec<Stretch> = (ground.taken.iter().chain(&ground.passing))
+            .map(|block| (block.from.into(), block.to.into()))
+            .collect();
+        let room = opening::Room::default();
+        self.show_opened(look, held, Show::Cookie(plan), room, &never);
+    }
+
+    /// Keep what one that was clicked has to show from now on, `never` being
+    /// what its name keeps off.
+    fn show_opened(
+        &mut self,
+        look: &santa::present::Look,
+        held: Option<Duration>,
+        show: Show,
+        room: opening::Room,
+        never: &[Stretch],
+    ) {
+        let now = Instant::now();
+        let pixel = look.pixel;
+        let size = pixel as f32;
+        let foot = (look.x + look.size().0 / 2.0, look.y + look.size().1);
         let ledges = &self.gift.ground.ledges;
         let on = ledges.iter().find_map(|ledge| match ledge.home {
             santa::present::Home::Window(session) if ledge.home == look.home => {
@@ -309,11 +506,12 @@ impl Workspace {
             }
             _ => None,
         });
-        let (canvas, canvas_pixels) =
-            self.scene
-                .create_pixels(&self.gpu, opening::WIDTH as u32, opening::HEIGHT as u32);
+        let ((wide, high), _) = show.canvas();
+        let (canvas, canvas_pixels) = self
+            .scene
+            .create_pixels(&self.gpu, wide as u32, high as u32);
         // (Whether it is new is known once it is counted.)
-        let label = opening::tag(chosen, None);
+        let label = show.tag(None);
         let (tag, tag_pixels) =
             self.scene
                 .create_pixels(&self.gpu, label.wide as u32, label.high as u32);
@@ -339,7 +537,7 @@ impl Workspace {
         state.opened.retain(|opened| opened.of != look.of);
         state.opened.push(Opened {
             of: look.of,
-            plan,
+            show,
             corner: (look.x, look.y),
             pixel,
             room,
@@ -362,11 +560,51 @@ impl Workspace {
             tag_home: Vec2::ZERO,
             shown: false,
             tag_down: None,
+            tag_left: 1.0,
             gift_at: None,
         });
-        self.had_gift(look.of, chosen);
+        self.had(look.of);
         // (Now that it is known whether "NEW" is beside it.)
-        self.place_tag(look.of, &never);
+        self.place_tag(look.of, never);
+    }
+
+    /// Which cookie the sleigh lets go now, drawn from a seed: see
+    /// `cookie::pick`.
+    pub(super) fn choose_cookie(&mut self, seed: u64) -> usize {
+        let state = &mut self.gift.unwrapping;
+        if let Some(cookie) = state.next_cookie.take() {
+            return cookie;
+        }
+        let had = &self.options.config.achievements;
+        cookie::pick(seed, &state.baked, |index| {
+            let number = u64::from(COOKIES[index].number);
+            had.has(achievements::Group::Cookies, number)
+        })
+    }
+
+    /// That one has been let go: it does not come again for a while.
+    pub(super) fn cookie_gone(&mut self, cookie: usize) {
+        let lately = &mut self.gift.unwrapping.baked;
+        lately.push(cookie);
+        let excess = lately.len().saturating_sub(cookie::NOT_AGAIN);
+        lately.drain(..excess);
+    }
+
+    /// For tests: the next cookie let go is that one.
+    pub(super) fn next_cookie(&mut self, cookie: Option<usize>) {
+        self.gift.unwrapping.next_cookie = cookie;
+    }
+
+    /// Whether a cookie is at a point, or was a moment ago, that is being
+    /// eaten: a click there was meant for it.
+    pub(super) fn chewed_at(&self, point: Vec2, now: Instant) -> bool {
+        let opened = self.gift.unwrapping.opened.iter();
+        let mut cookies = opened
+            .filter(|opened| opened.is_cookie())
+            .zip(self.cookies_eaten());
+        cookies.any(|(opened, [(from, to), _])| {
+            opened.since(now) < eating::CHEWED && point.cmpge(from).all() && point.cmplt(to).all()
+        })
     }
 
     /// Find the tag with the name of the gift out of that present its place,
@@ -377,7 +615,7 @@ impl Workspace {
     /// the gift, not by itself at the foot of the window.
     fn place_tag(&mut self, of: u64, never: &[Stretch]) {
         let at = (self.gift.unwrapping.opened.iter()).position(|opened| opened.of == of);
-        let gift = at.and_then(|at| Some(self.gifts_rest().get(at)?[0]));
+        let gift = at.and_then(|at| Some(self.opened_rest(None).get(at)?[0]));
         let lies_on = |(from, to): &Stretch| {
             gift.is_some_and(|gift| {
                 let shared = (to.min(gift.1) - from.max(gift.0)).max(Vec2::ZERO);
@@ -387,8 +625,10 @@ impl Workspace {
         let never: Vec<Stretch> = never.iter().filter(|one| !lies_on(one)).copied().collect();
         let view = Vec2::new(self.viewport.0 as f32, self.viewport.1 as f32);
         let opened = &mut self.gift.unwrapping.opened;
+        // (A cookie's name is soon gone: a gift's does not make way for it.)
+        let is_cookie = at.is_some_and(|at| opened[at].is_cookie());
         let names: Vec<Stretch> = (opened.iter())
-            .filter(|other| other.of != of)
+            .filter(|other| other.of != of && (is_cookie || !other.is_cookie()))
             .map(Opened::name)
             .collect();
         if let Some(opened) = opened.iter_mut().find(|opened| opened.of == of) {
@@ -427,23 +667,26 @@ impl Workspace {
                 None => time + EARLY,
             };
             let (since, sent) = (ahead(opened.since(now)), opened.sent(now).map(ahead));
-            let Some(moment) = opening::moment(since, sent) else {
+            let Some(moment) = opened.show.moment(since, sent) else {
                 return false;
             };
-            if since >= opening::NAMED_AT && !opened.told {
+            if since >= opened.show.named_at() && !opened.told {
                 opened.told = true;
-                told.push((opened.plan.gift, opened.plan.seed));
+                told.push(match &opened.show {
+                    Show::Gift(plan) => (santa::present::Kind::Present, plan.gift, plan.seed),
+                    Show::Cookie(plan) => (santa::present::Kind::Cookie, plan.cookie, plan.seed),
+                });
             }
-            let frame = opening::frame(&opened.plan, opened.room, since, sent);
+            let frame = opened.show.frame(opened.room, since, sent);
             let Some(frame) = frame else {
                 return false;
             };
             if opened.drawn != Some(moment) {
                 Scene::write_pixels(gpu, &opened.canvas_pixels, &frame.rgba);
                 opened.drawn = Some(moment);
-                let glint = opening::badge_glint(since, sent);
+                let glint = opened.show.badge_glint(since, sent);
                 if opened.new && glint != opened.tag_glint {
-                    let label = opening::tag(opened.plan.gift, Some(glint));
+                    let label = opened.show.tag(Some(glint));
                     Scene::write_pixels(gpu, &opened.tag_pixels, &label.rgba);
                     opened.tag_glint = glint;
                 }
@@ -451,16 +694,16 @@ impl Workspace {
             let origin = opened.origin();
             let size = opened.pixel as f32;
             let (from, to) = opened.name();
-            let (foot, room, plan) = (Vec2::from(opened.foot), opened.room, &opened.plan);
+            let (foot, room, show) = (Vec2::from(opened.foot), opened.room, &opened.show);
             if let Some(under) = &mut opened.shadow {
                 let (from, to) = ((from - foot) / size, (to - foot) / size);
                 let name = (from.x as i32, from.y as i32, to.x as i32, to.y as i32);
                 let gift = (frame.up, frame.left);
-                let shade = opening::shadow(plan, room, under.was, name, since, gift);
+                let shade = show.shadow(room, under.was, name, since, gift);
                 let at = foot + Vec2::new(shade.middle, shade.top) * size;
                 let wide = shade.wide as usize;
                 if under.drawn != Some(wide) {
-                    let picture = santa::present::Shadow::picture(plan.design, wide);
+                    let picture = santa::present::Shadow::picture(show.design(), wide);
                     Scene::write_pixels(gpu, &under.pixels, &picture);
                     under.drawn = Some(wide);
                 }
@@ -472,11 +715,12 @@ impl Workspace {
             }
             opened.shown = true;
             opened.tag_down = frame.tag.map(|down| (down * size).round());
+            opened.tag_left = frame.left;
             opened.gift_at = frame.gift.map(|(x0, y0, x1, y1)| santa::present::Block {
                 from: (origin.x + x0 as f32 * size, origin.y + y0 as f32 * size),
                 to: (origin.x + x1 as f32 * size, origin.y + y1 as f32 * size),
             });
-            let wants = match (opened.held, opening::wants(since, sent)) {
+            let wants = match (opened.held, opened.show.wants(since, sent)) {
                 (Some(_), _) | (_, opening::Wants::Nothing) => santa::Next::Nothing,
                 (None, opening::Wants::Frames) => santa::Next::Flying,
                 (None, opening::Wants::At(at)) => santa::Next::At(opened.opened + at),
@@ -490,21 +734,26 @@ impl Workspace {
         });
         if let Some(view) = &mut self.pet {
             let dog = view.life.look().skin == pet::Skin::Shepherd;
-            for (gift, seed) in told {
-                view.life.unwrapped(now, &gift::remarks(gift, seed, dog));
+            for (kind, which, seed) in told {
+                match kind {
+                    santa::present::Kind::Present => {
+                        let remarks = gift::remarks(which, seed, dog);
+                        view.life.unwrapped(now, &remarks);
+                    }
+                    santa::present::Kind::Cookie => {
+                        if let Some(line) = cookie::remark(which, seed, dog) {
+                            view.life.tasted(now, line);
+                        }
+                    }
+                }
             }
         }
         // The shepherd is thrilled while a toy for him is on show: from its
         // name coming up until it goes, by itself or clicked away.
         let thrilled = self.pet.as_ref().is_some_and(|view| {
             view.life.look().skin == pet::Skin::Shepherd
-                && self.gift.unwrapping.opened.iter().any(|opened| {
-                    let since = opened.since(now);
-                    GIFTS[opened.plan.gift].kind == gift::Kind::Dog
-                        && since >= opening::NAMED_AT
-                        && opening::part(since, opened.sent(now))
-                            .is_some_and(|part| part != opening::Part::Going)
-                })
+                && (self.gift.unwrapping.opened.iter())
+                    .any(|opened| opened.show.thrills(opened.since(now), opened.sent(now)))
         });
         self.thrill(thrilled);
         next
@@ -522,21 +771,27 @@ impl Workspace {
         }
     }
 
-    /// A present (`of`) has been opened, holding this gift: it is counted in
-    /// the settings file there and then, added to what the file says at that
+    /// A present (`of`) has been opened, or a cookie eaten: what is had by it is
+    /// counted in the settings file there and then, added to what the file says at that
     /// moment (another copy of the app open at once may have written to it
     /// since it was read), which is then read back; and one the file had no
     /// record of has "NEW" put on its tag. The file is written unasked, so
     /// not where it is not the app's to write (see `may_count_in`): then, and
     /// when writing it fails, the count is kept for this run only. The
     /// settings, if open, show it.
-    fn had_gift(&mut self, of: u64, gift: usize) {
-        let number = u64::from(GIFTS[gift].number);
-        let change = crate::config::Change::Opened {
-            number,
-            at: crate::config::achievements::now(),
+    fn had(&mut self, of: u64) {
+        let mut opened = self.gift.unwrapping.opened.iter();
+        let Some(show) = opened.find(|one| one.of == of).map(|one| &one.show) else {
+            return;
         };
-        let mut new = !self.options.config.achievements.has(number);
+        let ((group, number), name) = (show.had(), show.name());
+        let label = show.tag(Some(0));
+        let change = crate::config::Change::Opened {
+            group,
+            number,
+            at: achievements::now(),
+        };
+        let mut new = !self.options.config.achievements.has(group, number);
         let path = self
             .options
             .config_path
@@ -545,7 +800,7 @@ impl Workspace {
         let saved = path.is_some_and(|path| {
             let (before, problem) = Config::load(&path);
             if problem.is_none() {
-                new = !before.achievements.has(number);
+                new = !before.achievements.has(group, number);
             }
             match Config::save(&path, &change) {
                 Ok(()) => match Config::load(&path) {
@@ -559,7 +814,7 @@ impl Workspace {
                     }
                 },
                 Err(e) => {
-                    log::warn!("could not count the gift in the settings: {e:#}");
+                    log::warn!("could not count the {name} in the settings: {e:#}");
                     false
                 }
             }
@@ -568,7 +823,6 @@ impl Workspace {
             self.options.config.apply(&change);
         }
         if new {
-            let label = opening::tag(gift, Some(0));
             let (tag, pixels) =
                 self.scene
                     .create_pixels(&self.gpu, label.wide as u32, label.high as u32);
@@ -628,8 +882,8 @@ impl Workspace {
             }
         }
         for opened in &shown {
-            let canvas =
-                Vec2::new(opening::WIDTH as f32, opening::HEIGHT as f32) * opened.pixel as f32;
+            let ((wide, high), _) = opened.show.canvas();
+            let canvas = Vec2::new(wide as f32, high as f32) * opened.pixel as f32;
             let center = opened.origin() + canvas / 2.0;
             tiles.push((
                 &opened.canvas,
@@ -642,10 +896,11 @@ impl Workspace {
             };
             let (from, to) = opened.name();
             let center = (from + to) / 2.0 + Vec2::new(0.0, down);
-            tiles.push((
-                &opened.tag,
-                TileParams::plain(center.extend(0.0), to - from),
-            ));
+            let params = TileParams {
+                opacity: opened.tag_left,
+                ..TileParams::plain(center.extend(0.0), to - from)
+            };
+            tiles.push((&opened.tag, params));
         }
         tiles
     }
@@ -706,10 +961,21 @@ impl Workspace {
     /// Where each gift that is out or about to be rests, and where its name
     /// is, in physical pixels.
     pub(super) fn gifts_rest(&self) -> Vec<[(Vec2, Vec2); 2]> {
+        self.opened_rest(Some(false))
+    }
+
+    /// The same of the cookies that are being eaten.
+    pub(super) fn cookies_eaten(&self) -> Vec<[(Vec2, Vec2); 2]> {
+        self.opened_rest(Some(true))
+    }
+
+    /// The same of either, or of all, in the order they were opened.
+    fn opened_rest(&self, cookies: Option<bool>) -> Vec<[(Vec2, Vec2); 2]> {
         let opened = self.gift.unwrapping.opened.iter();
         opened
+            .filter(|opened| cookies.is_none_or(|cookies| opened.is_cookie() == cookies))
             .map(|opened| {
-                let [(x0, y0, x1, y1), _] = opening::resting(&opened.plan, opened.room);
+                let [(x0, y0, x1, y1), _] = opened.show.resting(opened.room);
                 let at = |x: i32, y: i32| {
                     Vec2::from(opened.foot) + Vec2::new(x as f32, y as f32) * opened.pixel as f32
                 };
@@ -732,7 +998,7 @@ impl Workspace {
         let now = Instant::now();
         let opened = self.gift.unwrapping.opened.iter_mut().rev().find(|opened| {
             opened.sent.is_none()
-                && opened.since(now) >= opening::CLICKABLE
+                && opened.show.clickable(opened.since(now))
                 && of.is_none_or(|of| opened.of == of)
         });
         match opened {
@@ -790,7 +1056,7 @@ impl Workspace {
     }
 
     /// The openings, for diagnostics: how many, and for each what it
-    /// holds, how it goes, what part of it is under way and, while a
+    /// holds, or which cookie is eaten, how it goes, what part of it is under way and, while a
     /// click on the gift sends it away, where to click; and where its name
     /// is, while that is shown (its corner and size; all in points).
     pub(super) fn describe_unwrapping(&self) -> String {
@@ -802,10 +1068,9 @@ impl Workspace {
             .iter()
             .map(|opened| {
                 let (since, sent) = (opened.since(now), opened.sent(now));
-                let part = opening::part(since, sent).map_or("over", |part| part.name());
                 let mut line = format!(
-                    "{} {part} {:.1}s{}",
-                    opened.plan.describe(),
+                    "{} {:.1}s{}",
+                    opened.show.describe(since, sent),
                     since.as_secs_f32(),
                     if opened.held.is_some() { " (held)" } else { "" }
                 );

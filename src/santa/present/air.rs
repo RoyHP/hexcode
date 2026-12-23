@@ -303,6 +303,28 @@ impl Ground {
         self.air(at, leaving.design, pixel)
     }
 
+    /// Where one that floats goes that is to move over from there: see
+    /// `moved_over`.
+    pub(super) fn air_beside(&self, at: (f32, f32), design: usize, pixel: u32) -> Option<Home> {
+        let berth = Berth::of(design, pixel);
+        let within = berth.within(self.view)?;
+        let there = There::new(self, &berth);
+        let near = super::NEAR * pixel as f32;
+        let part = Block {
+            from: (
+                within.from.0.max((at.0 - near).ceil()),
+                within.from.1.max((at.1 - near).ceil()),
+            ),
+            to: (
+                within.to.0.min((at.0 + near).floor()),
+                within.to.1.min((at.1 + near).floor()),
+            ),
+        };
+        let best = |part: &Block| self.emptiest(&berth, part, &there, at, pixel);
+        let (_, at) = best(&part).or_else(|| best(&within))?;
+        self.air(at, design, pixel)
+    }
+
     /// The best of the places in a part of the window about where one aims (see
     /// `in_the_air`), with what it costs: of those a few pixels apart all over
     /// that, and of those right beside, above and below each thing there is, so
@@ -719,4 +741,4 @@ impl Hover {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

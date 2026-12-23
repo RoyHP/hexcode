@@ -272,19 +272,18 @@ impl Workspace {
             // over for it, which none does that has no present to place.
             .chain(std::iter::once(format!(
                 "{} (window looked over {} times)",
-                self.gift.present.describe(
-                    Instant::now(),
-                    santa::present::wall(),
-                    self.santa_grounded(),
-                    &self.gift.ground,
-                    self.present_pixel(),
-                    self.scale,
-                ),
+                self.describe_presents(santa::present::Kind::Present),
                 self.gift.surveys.get()
             )))
-            // The presents opened: what came out, and what it is doing.
+            // And the Christmas cookies, in the same words.
+            .chain(std::iter::once(
+                self.describe_presents(santa::present::Kind::Cookie),
+            ))
+            // The presents opened: what came out, and what it is doing; and the
+            // cookies being eaten.
             .chain(std::iter::once(self.describe_unwrapping()))
-            // The gifts that have been had (see `settings::achievements`).
+            // The gifts and cookies that have been had (see
+            // `settings::achievements`).
             .chain(std::iter::once(self.describe_achievements()))
             // What has settled, and the plow.
             .chain(self.describe_drift())

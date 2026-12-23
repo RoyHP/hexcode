@@ -861,7 +861,7 @@ impl Workspace {
             }
             match self.press_on_present(button, Instant::now()) {
                 PresentPress::Opens => {
-                    self.open_present(false, None);
+                    self.open_present(None, None);
                     return;
                 }
                 PresentPress::Kept => return,

@@ -969,15 +969,15 @@ pub struct Band {
     /// it comes down into the band (in a small window): one that stops
     /// keeps clear of it too.
     pub button: Option<(f32, f32)>,
-    /// The presents that lie at the bottom, from the left edge of each to its
+    /// The presents and cookies that lie at the bottom, from the left edge of each to its
     /// right: whoever comes by passes behind them, and does not stop there.
     pub presents: [Option<(f32, f32)>; PRESENTS],
     /// The snow along the bottom, while it snows.
     pub snow: Option<Snowfall>,
 }
 
-/// How many presents there may be at the bottom.
-pub const PRESENTS: usize = crate::santa::present::MOST;
+/// How many presents there may be at the bottom, and cookies.
+pub const PRESENTS: usize = crate::santa::present::MOST + crate::santa::present::MOST_COOKIES;
 
 /// The snow along the bottom, as a visit has it: which weather it is,
 /// how far it has snowed (in seconds of an ordinary fall), and whether

@@ -44,7 +44,7 @@
 //!   `strand` the lights, `visits` the bird, the owl and the elf,
 //!   `runners` what crosses the bottom, `snowman` the snowman; `turns`
 //!   whose turn it is, `eve` what day it is, `achievements` the gifts
-//!   had.
+//!   and cookies had.
 //! - `describe` has what the offscreen runner and tests ask: `dump`, and
 //!   what stands in for time or for a subscription. (A `--do` step about
 //!   one thing, `present:` say, is with that thing.)

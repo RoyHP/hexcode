@@ -16,14 +16,14 @@ const LABEL: [u8; 3] = [0xc8, 0xcc, 0xd4];
 /// How far down the canvas the edge the present stands on is.
 const STANDS: i64 = FOOT as i64;
 
-struct Image {
+pub struct Image {
     wide: usize,
     high: usize,
     rgb: Vec<u8>,
 }
 
 impl Image {
-    fn new(wide: usize, high: usize, fill: [u8; 3]) -> Image {
+    pub fn new(wide: usize, high: usize, fill: [u8; 3]) -> Image {
         Image {
             wide,
             high,
@@ -38,7 +38,7 @@ impl Image {
         }
     }
 
-    fn fill(&mut self, (x, y): (i64, i64), (wide, high): (i64, i64), rgb: [u8; 3]) {
+    pub fn fill(&mut self, (x, y): (i64, i64), (wide, high): (i64, i64), rgb: [u8; 3]) {
         for dy in 0..high {
             for dx in 0..wide {
                 self.put(x + dx, y + dy, rgb);
@@ -48,7 +48,7 @@ impl Image {
 
     /// An RGBA picture (premultiplied, laid over what is there), each of
     /// its pixels `zoom` of these, its corner at a place.
-    fn blit(&mut self, rgba: &[u8], wide: usize, (x, y): (i64, i64), zoom: i64) {
+    pub fn blit(&mut self, rgba: &[u8], wide: usize, (x, y): (i64, i64), zoom: i64) {
         for (index, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
             if px[3] == 0 {
                 continue;
@@ -71,7 +71,7 @@ impl Image {
     }
 
     /// Writing, in the tag's letters, its middle at `x`.
-    fn text(&mut self, text: &str, (x, y): (i64, i64), zoom: i64, rgb: [u8; 3]) {
+    pub fn text(&mut self, text: &str, (x, y): (i64, i64), zoom: i64, rgb: [u8; 3]) {
         let text = text.to_uppercase();
         let wide = text.chars().count() as i64 * 4 - 1;
         let left = x - wide * zoom / 2;
@@ -96,7 +96,7 @@ impl Image {
         }
     }
 
-    fn ppm(&self, path: &std::path::Path) {
+    pub fn ppm(&self, path: &std::path::Path) {
         let mut bytes = format!("P6 {} {} 255\n", self.wide, self.high).into_bytes();
         bytes.extend(&self.rgb);
         std::fs::write(path, bytes).unwrap();

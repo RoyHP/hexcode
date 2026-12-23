@@ -1,17 +1,21 @@
 //! What has been had, kept in the settings file so that the settings can
-//! show it (see `settings::achievements`): for now, which gifts have come
-//! out of presents, when each first did and how many times. Each thing
-//! that can be had has a number of its own, given once and never changed
-//! or given again (the gifts have 1 to 255; see `santa::gift::GIFTS`), and
+//! show it (see `settings::achievements`): which gifts have come
+//! out of presents and which Christmas cookies have been eaten, when each first
+//! was and how many times. The things are in groups (`Group`), and each
+//! that can be had has a number of its own in its group, given once and never
+//! changed or given again (see `santa::gift::GIFTS` and
+//! `santa::cookie::COOKIES`), and
 //! the file keeps one string under `"achievements"`: standard base64 (the
 //! alphabet `A`–`Z`, `a`–`z`, `0`–`9`, `+`, `/`; written padded with `=`,
 //! read padded or not) of a JSON document,
 //!
 //! ```json
-//! {"v":1,"got":{"17":{"t":1796515200,"n":2}}}
+//! {"v":1,"got":{"17":{"t":1796515200,"n":2}},"cookies":{"3":{"t":1796515200,"n":1}}}
 //! ```
 //!
-//! with a record in `got` for each thing had, under its number: `t` when it
+//! with a part for each group anything of has been had, under its name
+//! (`got`, which was there before there were groups, is the gifts), and in that
+//! a record for each thing had, under its number: `t` when it
 //! was first had, in seconds since 1970, and `n` how many times (one at
 //! least; a gift's openings; something had once and for all stays at one).
 //! The records are written in order of their numbers, so the string stays
@@ -20,11 +24,11 @@
 //!
 //! It is only for fun, and the file is the user's. Read, what has the
 //! shape above is had and the rest is not, and the settings load as ever:
-//! no string, one that is not base64 or not a JSON object, a `got` that is
+//! no string, one that is not base64 or not a JSON object, a group that is
 //! not an object, a number that is not one, or a record without a whole
 //! `t` and `n`, is nothing had (an `n` of naught is one). Whatever a later
-//! version may add (another `v`, other fields, numbers this one has no name
-//! for) is read as far as it has that shape, and kept.
+//! version may add (another `v`, other groups or fields, numbers this one has no
+//! name for) is read as far as it has that shape, and kept.
 //!
 //! Written, which is at the click that opens a gift's present, the document
 //! is what the file says at that moment (another copy of the app open at
@@ -44,6 +48,25 @@ use serde_json::{Map, Value, json};
 const VERSION: u64 = 1;
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+/// A group of things that can be had. A new one is one more here, with a name
+/// of its own in the document that never changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Gifts,
+    Cookies,
+}
+
+impl Group {
+    pub const ALL: [Group; 2] = [Group::Gifts, Group::Cookies];
+
+    fn key(self) -> &'static str {
+        match self {
+            Group::Gifts => "got",
+            Group::Cookies => "cookies",
+        }
+    }
+}
+
 /// One thing had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Record {
@@ -54,11 +77,11 @@ pub struct Record {
     pub count: u64,
 }
 
-/// What the file says has been had: the records of the shape this version
-/// knows, in order of their numbers.
+/// What the file says has been had: for each group, the records of the shape
+/// this version knows, in order of their numbers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Achievements {
-    records: Vec<Record>,
+    groups: [Vec<Record>; Group::ALL.len()],
 }
 
 /// Base64, padded.
@@ -132,10 +155,11 @@ impl Achievements {
     /// What a document says.
     fn of(document: &Value) -> Self {
         let mut read = Self::default();
-        if let Some(got) = document.get("got").and_then(Value::as_object) {
-            for (number, entry) in got {
+        for group in Group::ALL {
+            let got = document.get(group.key()).and_then(Value::as_object);
+            for (number, entry) in got.into_iter().flatten() {
                 if let Some(record) = record(number, entry) {
-                    read.join(record);
+                    read.join(group, record);
                 }
             }
         }
@@ -144,54 +168,54 @@ impl Achievements {
 
     /// Put a record in its place, or join it with the one there (as two
     /// written under the same number, "17" and "017", are).
-    fn join(&mut self, record: Record) {
-        match self
-            .records
-            .binary_search_by_key(&record.number, |had| had.number)
-        {
+    fn join(&mut self, group: Group, record: Record) {
+        let records = &mut self.groups[group as usize];
+        match records.binary_search_by_key(&record.number, |had| had.number) {
             Ok(at) => {
-                let had = &mut self.records[at];
+                let had = &mut records[at];
                 had.first = had.first.min(record.first);
                 had.count = had.count.saturating_add(record.count);
             }
-            Err(at) => self.records.insert(at, record),
+            Err(at) => records.insert(at, record),
         }
     }
 
-    pub fn get(&self, number: u64) -> Option<&Record> {
-        self.records.iter().find(|had| had.number == number)
+    pub fn get(&self, group: Group, number: u64) -> Option<&Record> {
+        let mut records = self.records(group).iter();
+        records.find(|had| had.number == number)
     }
 
-    pub fn has(&self, number: u64) -> bool {
-        self.get(number).is_some()
+    pub fn has(&self, group: Group, number: u64) -> bool {
+        self.get(group, number).is_some()
     }
 
-    /// Every record, in order of their numbers.
-    pub fn records(&self) -> &[Record] {
-        &self.records
+    /// Every record of a group, in order of their numbers.
+    pub fn records(&self, group: Group) -> &[Record] {
+        &self.groups[group as usize]
     }
 
-    /// Thing `number` has been had once more, at `at`; returns whether it
-    /// had not been before.
-    pub fn had(&mut self, number: u64, at: u64) -> bool {
-        let new = !self.has(number);
-        self.join(Record {
+    /// Thing `number` of a group has been had once more, at `at`; returns
+    /// whether it had not been before.
+    pub fn had(&mut self, group: Group, number: u64, at: u64) -> bool {
+        let new = !self.has(group, number);
+        let record = Record {
             number,
             first: at,
             count: 1,
-        });
+        };
+        self.join(group, record);
         new
     }
 }
 
-/// Have thing `number` once more at `at` in a document, changing only its
-/// record and keeping the rest as it is.
-fn had_in(document: &mut Value, number: u64, at: u64) {
+/// Have thing `number` of a group once more at `at` in a document, changing
+/// only its record and keeping the rest as it is.
+fn had_in(document: &mut Value, group: Group, number: u64, at: u64) {
     let Some(top) = document.as_object_mut() else {
         return;
     };
     top.entry("v").or_insert(json!(VERSION));
-    let got = top.entry("got").or_insert_with(|| json!({}));
+    let got = top.entry(group.key()).or_insert_with(|| json!({}));
     if !got.is_object() {
         *got = json!({});
     }
@@ -231,15 +255,15 @@ fn had_in(document: &mut Value, number: u64, at: u64) {
     *got = sorted;
 }
 
-/// Have thing `number` once more at `at`, in the file's settings as they
-/// are.
-pub(super) fn write(document: &mut Value, number: u64, at: u64) -> Result<()> {
+/// Have thing `number` of a group once more at `at`, in the file's settings as
+/// they are.
+pub(super) fn write(document: &mut Value, group: Group, number: u64, at: u64) -> Result<()> {
     let mut inner = document
         .get("achievements")
         .and_then(Value::as_str)
         .and_then(unpack)
         .unwrap_or_else(|| json!({ "v": VERSION, "got": {} }));
-    had_in(&mut inner, number, at);
+    had_in(&mut inner, group, number, at);
     document["achievements"] = json!(pack(&inner));
     Ok(())
 }
@@ -377,6 +401,7 @@ impl Lock {
 
 #[cfg(test)]
 mod tests {
+    use super::Group::{Cookies, Gifts};
     use super::*;
     use crate::config::{Change, Config};
 
@@ -419,9 +444,9 @@ mod tests {
     #[test]
     fn what_is_had_is_written_and_read_back() {
         let mut document = json!({"pet": true});
-        write(&mut document, 17, 1_764_950_400).unwrap();
-        write(&mut document, 1, 1_764_950_500).unwrap();
-        write(&mut document, 17, 1_764_960_000).unwrap();
+        write(&mut document, Gifts, 17, 1_764_950_400).unwrap();
+        write(&mut document, Gifts, 1, 1_764_950_500).unwrap();
+        write(&mut document, Gifts, 17, 1_764_960_000).unwrap();
         assert_eq!(
             inner(&document),
             json!({"v": 1, "got": {"1": {"t": 1_764_950_500u64, "n": 1}, "17": {"t": 1_764_950_400u64, "n": 2}}})
@@ -433,7 +458,7 @@ mod tests {
         );
         let read = Achievements::from_json(document.get("achievements"));
         assert_eq!(
-            read.records(),
+            read.records(Gifts),
             [record(1, 1_764_950_500, 1), record(17, 1_764_950_400, 2)]
         );
         assert_eq!(document["pet"], json!(true));
@@ -468,7 +493,7 @@ mod tests {
         let odd = read(string(
             json!({"v": 1, "got": {"4": {"t": 50, "n": 0}, "004": {"t": 20, "n": 3}, "2": {"t": 9, "n": 1}}}),
         ));
-        assert_eq!(odd.records(), [record(2, 9, 1), record(4, 20, 4)]);
+        assert_eq!(odd.records(Gifts), [record(2, 9, 1), record(4, 20, 4)]);
         // The settings load as ever.
         let config = Config::from_json(&json!({"snow": false, "achievements": 7}));
         assert!(!config.snow);
@@ -490,10 +515,13 @@ mod tests {
             },
         });
         let read = Achievements::from_json(Some(&string(later.clone())));
-        assert_eq!(read.records(), [record(5, 100, 1), record(9000, 60, 1)]);
+        assert_eq!(
+            read.records(Gifts),
+            [record(5, 100, 1), record(9000, 60, 1)]
+        );
         let mut document = json!({"pet": true, "achievements": string(later)});
-        write(&mut document, 5, 900).unwrap();
-        write(&mut document, 7, 900).unwrap();
+        write(&mut document, Gifts, 5, 900).unwrap();
+        write(&mut document, Gifts, 7, 900).unwrap();
         assert_eq!(
             inner(&document),
             json!({
@@ -518,7 +546,7 @@ mod tests {
         // A string that cannot be unpacked holds nothing to keep: a fresh
         // document takes its place.
         let mut document = json!({"pet": true, "achievements": "?!"});
-        write(&mut document, 5, 900).unwrap();
+        write(&mut document, Gifts, 5, 900).unwrap();
         assert_eq!(
             inner(&document),
             json!({"v": 1, "got": {"5": {"t": 900, "n": 1}}})
@@ -527,16 +555,79 @@ mod tests {
     }
 
     #[test]
+    fn a_file_from_before_there_were_groups_is_read_as_it_was_and_keeps_its_gifts() {
+        // As 0.15.8 wrote it: a robot, had once.
+        let old = "eyJ2IjoxLCJnb3QiOnsiNSI6eyJ0IjoxNzk3OTY2Mjg4LCJuIjoxfX19";
+        let robot = record(5, 1_797_966_288, 1);
+        let read = Achievements::from_json(Some(&json!(old)));
+        assert_eq!(read.records(Gifts), [robot]);
+        assert!(read.records(Cookies).is_empty());
+        // A cookie had goes beside the gifts, which stay to the letter as they
+        // were: its number is its own, and is no gift's.
+        let mut document = json!({"pet": true, "achievements": old});
+        write(&mut document, Cookies, 5, 1_797_970_000).unwrap();
+        write(&mut document, Cookies, 3, 1_797_970_100).unwrap();
+        write(&mut document, Cookies, 5, 1_797_970_200).unwrap();
+        assert_eq!(
+            inner(&document),
+            json!({
+                "v": 1,
+                "got": {"5": {"t": 1_797_966_288u64, "n": 1}},
+                "cookies": {
+                    "3": {"t": 1_797_970_100u64, "n": 1},
+                    "5": {"t": 1_797_970_000u64, "n": 2},
+                },
+            })
+        );
+        let read = Achievements::from_json(document.get("achievements"));
+        assert_eq!(read.records(Gifts), [robot]);
+        let cookies = [record(3, 1_797_970_100, 1), record(5, 1_797_970_000, 2)];
+        assert_eq!(read.records(Cookies), cookies);
+        assert!(read.has(Cookies, 3) && !read.has(Gifts, 3));
+        // And a gift had after that leaves the cookies.
+        write(&mut document, Gifts, 3, 1_797_980_000).unwrap();
+        let read = Achievements::from_json(document.get("achievements"));
+        assert_eq!(read.records(Cookies), cookies);
+        assert_eq!(read.records(Gifts).len(), 2);
+    }
+
+    #[test]
+    fn a_group_this_version_does_not_know_is_kept_and_one_that_is_no_group_is_nothing_had() {
+        let later = json!({
+            "v": 1,
+            "got": {"5": {"t": 100, "n": 1}},
+            "flowers": {"1": {"t": 7, "n": 3, "from": "a neighbour"}},
+            "cookies": 12,
+        });
+        let read = Achievements::from_json(Some(&string(later.clone())));
+        assert_eq!(read.records(Gifts), [record(5, 100, 1)]);
+        assert!(read.records(Cookies).is_empty());
+        let mut document = json!({ "achievements": string(later.clone()) });
+        write(&mut document, Gifts, 6, 200).unwrap();
+        write(&mut document, Cookies, 1, 300).unwrap();
+        let kept = inner(&document);
+        assert_eq!(kept["flowers"], later["flowers"]);
+        assert_eq!(kept["cookies"], json!({"1": {"t": 300, "n": 1}}));
+        // No two groups have the same name.
+        for (index, group) in Group::ALL.iter().enumerate() {
+            assert_eq!(*group as usize, index);
+            assert!(!["v"].contains(&group.key()));
+            let mut before = Group::ALL[..index].iter();
+            assert!(before.all(|other| other.key() != group.key()));
+        }
+    }
+
+    #[test]
     fn the_earlier_moment_is_kept_whichever_it_is() {
         let mut document = json!({});
-        write(&mut document, 5, 100).unwrap();
-        write(&mut document, 5, 40).unwrap();
-        write(&mut document, 5, 70).unwrap();
+        write(&mut document, Gifts, 5, 100).unwrap();
+        write(&mut document, Gifts, 5, 40).unwrap();
+        write(&mut document, Gifts, 5, 70).unwrap();
         assert_eq!(inner(&document)["got"]["5"], json!({"t": 40, "n": 3}));
         let mut had = Achievements::default();
-        assert!(had.had(5, 100));
-        assert!(!had.had(5, 40));
-        assert_eq!(had.get(5), Some(&record(5, 40, 2)));
+        assert!(had.had(Gifts, 5, 100));
+        assert!(!had.had(Gifts, 5, 40));
+        assert_eq!(had.get(Gifts, 5), Some(&record(5, 40, 2)));
     }
 
     #[test]
@@ -550,14 +641,18 @@ mod tests {
         // a bicycle, and one a kite as well.
         let (one, two) = (Config::load(&path).0, Config::load(&path).0);
         assert_eq!(one.achievements, two.achievements);
-        let opened = |at: u64, number: u64| Change::Opened { number, at };
+        let opened = |at: u64, number: u64| Change::Opened {
+            group: Gifts,
+            number,
+            at,
+        };
         for change in [opened(500, 1), opened(400, 1), opened(600, 6)] {
             Config::save(&path, &change).unwrap();
         }
         let (read, problem) = Config::load(&path);
         assert_eq!(problem, None);
         assert_eq!(
-            read.achievements.records(),
+            read.achievements.records(Gifts),
             [record(1, 400, 2), record(6, 600, 1)]
         );
         assert!(!read.snow);
@@ -568,7 +663,7 @@ mod tests {
         let mut config = Config::default();
         config.apply(&opened(500, 1));
         config.apply(&opened(400, 1));
-        assert_eq!(config.achievements.records(), [record(1, 400, 2)]);
+        assert_eq!(config.achievements.records(Gifts), [record(1, 400, 2)]);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -631,7 +726,15 @@ mod tests {
             0
         );
         let began = std::time::Instant::now();
-        Config::save(&path, &Change::Opened { number: 5, at: 9 }).unwrap();
+        Config::save(
+            &path,
+            &Change::Opened {
+                group: Gifts,
+                number: 5,
+                at: 9,
+            },
+        )
+        .unwrap();
         let took = began.elapsed();
         assert!(
             took >= LOCK_WAIT && took < std::time::Duration::from_millis(1500),
@@ -639,7 +742,7 @@ mod tests {
         );
         let (read, problem) = Config::load(&path);
         assert_eq!(problem, None);
-        assert_eq!(read.achievements.records(), [record(5, 9, 1)]);
+        assert_eq!(read.achievements.records(Gifts), [record(5, 9, 1)]);
         assert!(!read.snow);
         drop(other);
         let _ = std::fs::remove_file(&path);

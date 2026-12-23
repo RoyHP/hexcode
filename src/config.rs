@@ -373,9 +373,13 @@ pub enum Change {
         was: Option<SpokenWord>,
         now: Option<SpokenWord>,
     },
-    /// Something has been had once more (a gift has come out of a
-    /// present), at a moment in seconds since 1970 (see `achievements`).
-    Opened { number: u64, at: u64 },
+    /// Something has been had once more (a gift has come out of a present,
+    /// say), at a moment in seconds since 1970 (see `achievements`).
+    Opened {
+        group: achievements::Group,
+        number: u64,
+        at: u64,
+    },
     /// The terminals' colours: a theme, by its name.
     Theme(String),
     /// A theme of the user's own saved and chosen: in the place of the one
@@ -874,8 +878,8 @@ impl Config {
                     self.same_plan.push(machine.clone());
                 }
             }
-            Change::Opened { number, at } => {
-                self.achievements.had(*number, *at);
+            Change::Opened { group, number, at } => {
+                self.achievements.had(*group, *number, *at);
             }
             Change::Theme(name) => self.theme = Some(name.clone()),
             Change::SaveTheme { was, theme } => {
@@ -1062,8 +1066,8 @@ impl Config {
                     }
                 }
             }),
-            Change::Opened { number, at } => edit_document(path, |document, _| {
-                achievements::write(document, *number, *at)
+            Change::Opened { group, number, at } => edit_document(path, |document, _| {
+                achievements::write(document, *group, *number, *at)
             }),
             Change::Theme(name) => edit_document(path, |document, _| {
                 document["theme"] = json!(name);

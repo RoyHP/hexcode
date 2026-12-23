@@ -187,8 +187,8 @@ enum Item {
     EditFile,
     /// A tab at the top: the page it turns to.
     Page(Page),
-    /// A gift's place on the page of things had.
-    Gift(usize),
+    /// The place of something on the page of things had.
+    Thing(usize),
     /// The terminals' theme: it opens the page of them.
     Theme,
     /// A theme on that page (by its place in the list), to keep it.
@@ -917,7 +917,7 @@ impl Settings {
                 self.turn_to(page);
                 Action::None
             }
-            Item::Gift(_) => {
+            Item::Thing(_) => {
                 self.focus = item;
                 Action::None
             }
@@ -1028,7 +1028,7 @@ impl Settings {
             (Item::Remove(Section::Machines, index), false) => Item::Plan(index),
             (Item::Entry(section, index), true) => Item::Remove(section, index),
             (Item::Remove(section, index), false) => Item::Entry(section, index),
-            (Item::Gift(index), right) => self.beside(index, right),
+            (Item::Thing(index), right) => self.beside(index, right),
             (Item::Save, true) => Item::Cancel,
             (Item::Cancel, false) => Item::Save,
             (Item::Look(skin), right) => {

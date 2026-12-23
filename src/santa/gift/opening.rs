@@ -966,7 +966,7 @@ fn burst(canvas: &mut Canvas, plan: &Plan, ribbon: [u8; 3], t: u64, (x0, y0): (i
 
 /// How far something thrown at a speed has gone after so long, slowed by
 /// the air (`drag`) and pulled down (`fall`), in pixels.
-fn dragged((vx, vy): (f64, f64), drag: f64, fall: f64, secs: f64) -> (f64, f64) {
+pub fn dragged((vx, vy): (f64, f64), drag: f64, fall: f64, secs: f64) -> (f64, f64) {
     let held = (1.0 - (-drag * secs).exp()) / drag;
     (vx * held, vy * held + fall / drag * (secs - held))
 }
@@ -1501,8 +1501,14 @@ pub fn frame(plan: &Plan, room: Room, since: Duration, sent: Option<Duration>) -
 const ONE_LINE: usize = 10;
 
 /// The lines of a gift's name on its tag, in capitals.
+#[cfg(test)]
 fn tag_lines(gift: usize) -> Vec<String> {
-    let name = GIFTS[gift % GIFTS.len()].name.to_uppercase();
+    lines_of(GIFTS[gift % GIFTS.len()].name)
+}
+
+/// The lines of a name on a tag, a gift's or a cookie's.
+fn lines_of(name: &str) -> Vec<String> {
+    let name = name.to_uppercase();
     if name.chars().count() <= ONE_LINE {
         return vec![name];
     }
@@ -1516,7 +1522,12 @@ fn tag_lines(gift: usize) -> Vec<String> {
 
 /// How large the tag with a gift's name is, in its own pixels.
 pub fn tag_size(gift: usize) -> (usize, usize) {
-    let lines = tag_lines(gift);
+    name_tag_size(GIFTS[gift % GIFTS.len()].name)
+}
+
+/// The same of any name.
+pub fn name_tag_size(name: &str) -> (usize, usize) {
+    let lines = lines_of(name);
     let longest = lines
         .iter()
         .map(|line| line.chars().count())
@@ -1527,7 +1538,7 @@ pub fn tag_size(gift: usize) -> (usize, usize) {
 
 /// "NEW" beside the tag of a gift opened for the first time: how large
 /// it is in the tag's pixels.
-const BADGE: (usize, usize) = (15, 9);
+pub const BADGE: (usize, usize) = (15, 9);
 
 /// How far along the glint across "NEW" is at a moment: 0 for none, and
 /// then a step at a time. It glints when the gift does as it is named,
@@ -1548,6 +1559,11 @@ pub fn badge_glint(since: Duration, sent: Option<Duration>) -> u64 {
     }
 }
 
+/// The same of a name that came up so long ago, and glints once.
+pub fn first_glint(since: Duration) -> u64 {
+    in_span(ms(since), (0, GLINT_MS)).map_or(0, |at| 1 + at / GLINT_STEP)
+}
+
 /// The tag with a gift's name on it, as drawn.
 pub struct Tag {
     pub wide: usize,
@@ -1564,7 +1580,12 @@ pub struct Tag {
 /// far its glint is along: see `badge_glint`), "NEW" in a red flag at the
 /// plate's top right, over its edge.
 pub fn tag(gift: usize, new: Option<u64>) -> Tag {
-    let (plate, high) = tag_size(gift);
+    name_tag(GIFTS[gift % GIFTS.len()].name, new)
+}
+
+/// The same with any name on it.
+pub fn name_tag(name: &str, new: Option<u64>) -> Tag {
+    let (plate, high) = name_tag_size(name);
     let wide = plate + new.map_or(0, |_| BADGE.0 - 1);
     let mut rgba = vec![0u8; wide * high * 4];
     let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3]| {
@@ -1593,7 +1614,7 @@ pub fn tag(gift: usize, new: Option<u64>) -> Tag {
             put(x, y, if edge_x || edge_y { GOLD } else { back });
         }
     }
-    for (line, text) in tag_lines(gift).iter().enumerate() {
+    for (line, text) in lines_of(name).iter().enumerate() {
         let indent = (plate - (text.chars().count() * 4 - 1)) / 2;
         for (index, ch) in text.chars().enumerate() {
             letter(&mut put, ch, (indent + index * 4, 2 + line * 6));
@@ -1636,7 +1657,7 @@ pub fn tag(gift: usize, new: Option<u64>) -> Tag {
 }
 
 #[cfg(test)]
-mod pictures;
+pub mod pictures;
 
 #[cfg(test)]
 mod tests {

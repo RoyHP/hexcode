@@ -54,8 +54,8 @@ impl Workspace {
             }
         };
         let grid_shown = make(self, picture, shelf.grid);
-        let large = shelf.large.map(|(spot, gift)| {
-            let picture = settings::large_picture(spot, gift, cell);
+        let large = shelf.large.map(|(spot, had)| {
+            let picture = settings::large_picture(spot, had, cell);
             make(self, picture, spot)
         });
         self.shelf = ShelfView {
@@ -92,8 +92,8 @@ impl Workspace {
     }
 
     /// For tests: `settings:achievements` opens the settings at the page
-    /// of things had; `settings:point:N` points at the Nth place of its
-    /// grid (from one, in the order of `GIFTS`). `settings:themes` opens
+    /// of things had; `settings:point:N` points at the Nth place there
+    /// (from one, counted through all the groups). `settings:themes` opens
     /// them at the page of themes, and there `settings:point:N` points at
     /// the Nth row in sight.
     pub fn settings_command(&mut self, arg: &str) -> Result<()> {
@@ -155,7 +155,7 @@ impl Workspace {
         }
     }
 
-    /// The gifts had, for diagnostics (see `settings::describe_gifts`).
+    /// The things had, for diagnostics (see `settings::describe_gifts`).
     pub(super) fn describe_achievements(&self) -> String {
         match &self.settings {
             Some(panel) => panel.describe_gifts(),

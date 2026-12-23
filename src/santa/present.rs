@@ -34,6 +34,13 @@
 //! again. It lands where it covers least, though, one that floats stops where
 //! it covers nothing if there is such a place, and there are a few
 //! things neither is ever over: see `Ground`.
+//!
+//! The Christmas cookies the sleigh lets go besides (see `cookie`) are kept
+//! here among the presents, and all that is said here of a present is so of a
+//! cookie: a `design` past the presents' is a cookie's (see `Kind`). But the
+//! presents take no notice of them. A cookie goes where there is room beside
+//! the presents, and one that is where a present is to come to rest moves over
+//! for it (see `Present::make_way`).
 
 mod air;
 mod art;
@@ -41,7 +48,8 @@ mod wiggle;
 
 use std::time::{Duration, Instant};
 
-use super::{Grounded, Moments, Next, chance};
+use super::cookie::{self, COOKIES};
+use super::{Grounded, Moments, Next, chance, gift};
 
 pub use air::{Aim, NO_SHADOW, SHADOW, Shadow};
 pub use art::{DESIGNS, HEIGHT, WIDTH};
@@ -58,9 +66,12 @@ const SHARE: f64 = 0.5;
 /// twenty-third of December, when it comes every ten, three if each lets one
 /// go or is caught; and on the two days before, two.)
 pub const MOST: usize = 5;
+/// And how many cookies, besides those. (Each hour of Christmas Eve and
+/// Christmas Day has about four, which lie twenty minutes.)
+pub const MOST_COOKIES: usize = 3;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
-const LETS_GO: (f32, f32) = (0.4, 0.8);
+pub(super) const LETS_GO: (f32, f32) = (0.4, 0.8);
 /// How large a present's pixels are, in points: as the pet's are, and
 /// all that comes by in the winter but the sleigh, whose own are larger
 /// (and smaller in a small window, where a present's are not).
@@ -126,10 +137,53 @@ const FADES: Duration = Duration::from_millis(800);
 const STALL: Duration = Duration::from_secs(1);
 const LONGEST_FALL: Duration = Duration::from_secs(2);
 /// How many of the presents land on an edge; the rest float (see `air`).
-const LANDS: f64 = 1.0 / 3.0;
+pub(super) const LANDS: f64 = 1.0 / 3.0;
 /// How many flights either side are looked through for the nearest that
 /// lets a present go. (It is one in two: the next is never far.)
 const FAR: usize = 200;
+
+/// What the sleigh can let go. The designs from 0 to `DESIGNS` are the
+/// presents, and those after them the cookies, in the order of `COOKIES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Present,
+    Cookie,
+}
+
+/// How many designs there are of either.
+const ALL: usize = DESIGNS + COOKIES.len();
+
+/// The design of a cookie, by its place in `COOKIES`.
+pub fn of_cookie(cookie: usize) -> usize {
+    DESIGNS + cookie % COOKIES.len()
+}
+
+/// Which cookie a design is, if it is one.
+pub fn cookie_of(design: usize) -> Option<usize> {
+    (design % ALL).checked_sub(DESIGNS)
+}
+
+impl Kind {
+    pub fn of(design: usize) -> Kind {
+        cookie_of(design).map_or(Kind::Present, |_| Kind::Cookie)
+    }
+
+    /// How many of them may be in the window at once.
+    fn most(self) -> usize {
+        match self {
+            Kind::Present => MOST,
+            Kind::Cookie => MOST_COOKIES,
+        }
+    }
+
+    /// What one is called.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Present => "present",
+            Kind::Cookie => "cookie",
+        }
+    }
+}
 
 /// What a flight lets go, and when.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -364,8 +418,8 @@ pub struct Ground {
 }
 
 /// How large one of the presents is, in physical pixels: half its width
-/// (each is as wide either side of the middle of its foot), its height, and
-/// each of its own pixels.
+/// (each is as wide either side of the middle of its foot, or a cookie nearly:
+/// then the wider), its height, and each of its own pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Size {
     half: f32,
@@ -376,8 +430,9 @@ struct Size {
 impl Size {
     fn of(design: usize, pixel: u32) -> Size {
         let (left, top, right, bottom) = drawn_in(design);
+        let wider = (WIDTH / 2).abs_diff(left).max(right.abs_diff(WIDTH / 2));
         Size {
-            half: ((right - left) as u32 * pixel) as f32 / 2.0,
+            half: (wider as u32 * pixel) as f32,
             high: ((bottom - top) as u32 * pixel) as f32,
             pixel: pixel as f32,
         }
@@ -504,6 +559,26 @@ impl Ground {
         let wanted = ledge.from + size.half + share * span;
         let x = Self::open(ledge, foot, size, self.taken.iter()).nearest(wanted)?;
         Some(corner(x, foot, pixel))
+    }
+
+    /// The nearest place to one, on what a cookie rests on there, that is clear
+    /// of all it is never over: in the air, one near it that covers nothing, if
+    /// there is one, and otherwise the best there is.
+    fn moved_over(
+        &self,
+        home: Home,
+        (x, y): (f32, f32),
+        design: usize,
+        pixel: u32,
+    ) -> Option<(Home, f32)> {
+        if let Home::Air(..) = home {
+            return Some((self.air_beside((x, y), design, pixel)?, 0.0));
+        }
+        let size = Size::of(design, pixel);
+        let ledge = self.ledge(home)?;
+        let foot = self.foot(ledge, size)?;
+        let x = Self::open(ledge, foot, size, self.never()).nearest(x)?;
+        Some((home, Self::share(ledge, size, x)))
     }
 
     /// How far along an edge a present rests with the middle of its foot at
@@ -782,10 +857,13 @@ pub enum Shown {
     Whole,
 }
 
-/// How long one is opening, from the click: so long it keeps its place,
-/// and draws nothing of its own.
-fn opens() -> Duration {
-    super::gift::opening::OPENING
+/// How long one is opening, from the click, or is eaten: so long it keeps its
+/// place, and draws nothing of its own.
+fn opens(design: usize) -> Duration {
+    match Kind::of(design) {
+        Kind::Present => gift::opening::OPENING,
+        Kind::Cookie => cookie::eating::EATEN,
+    }
 }
 
 fn colour(key: char) -> Option<[u8; 3]> {
@@ -795,27 +873,69 @@ fn colour(key: char) -> Option<[u8; 3]> {
         .map(|(_, rgb)| *rgb)
 }
 
+/// What is at a place in the room a present is drawn in: a character of its
+/// picture, '.' for nothing. (A cookie, which is smaller, stands in the middle
+/// of that room.)
+fn key_at(design: usize, x: usize, y: usize) -> char {
+    let at = |rows: &[&str], x: usize, y: usize| {
+        let key = rows.get(y).and_then(|row| row.as_bytes().get(x));
+        key.map_or('.', |key| char::from(*key))
+    };
+    let Some(cookie) = cookie_of(design) else {
+        return at(&art::PRESENTS[design % ALL], x, y);
+    };
+    let rows = COOKIES[cookie].rows;
+    let corner = cookie_corner(cookie);
+    let own = x.checked_sub(corner.0).zip(y.checked_sub(corner.1));
+    own.map_or('.', |(x, y)| at(rows, x, y))
+}
+
+/// Where in that room a cookie's own picture begins.
+fn cookie_corner(cookie: usize) -> (usize, usize) {
+    let rows = COOKIES[cookie].rows;
+    let wide = rows.first().map_or(0, |row| row.len());
+    ((art::BOX_WIDTH - wide) / 2, art::BOX_HEIGHT - rows.len())
+}
+
+/// Where a cookie's own picture begins in the picture it is drawn as while it
+/// lies there.
+pub fn cookie_inset(cookie: usize) -> (usize, usize) {
+    let (x, y) = cookie_corner(cookie);
+    (x + art::INSET.0, y + art::INSET.1)
+}
+
+/// The colour there, if there is anything.
+fn colour_at(design: usize, x: usize, y: usize) -> Option<[u8; 3]> {
+    let key = key_at(design, x, y);
+    match Kind::of(design) {
+        Kind::Present => colour(key),
+        Kind::Cookie => gift::colour(key),
+    }
+}
+
 /// A present as a picture, `WIDTH` by `HEIGHT` RGBA pixels, see-through
 /// around it.
 pub fn picture(design: usize, Shown::Whole: Shown) -> Vec<u8> {
-    let design = design % DESIGNS;
     let mut rgba = vec![0u8; WIDTH * HEIGHT * 4];
-    let mut put = |x: usize, y: usize, [r, g, b]: [u8; 3]| {
-        rgba[(y * WIDTH + x) * 4..][..4].copy_from_slice(&[r, g, b, 0xff]);
-    };
-    for (y, row) in art::PRESENTS[design].iter().enumerate() {
-        for (x, c) in row.chars().enumerate() {
-            if let Some(rgb) = colour(c) {
-                put(x + art::INSET.0, y + art::INSET.1, rgb);
-            }
+    for (y, x) in (0..art::BOX_HEIGHT).flat_map(|y| (0..art::BOX_WIDTH).map(move |x| (y, x))) {
+        if let Some([r, g, b]) = colour_at(design, x, y) {
+            let at = (y + art::INSET.1) * WIDTH + x + art::INSET.0;
+            rgba[at * 4..][..4].copy_from_slice(&[r, g, b, 0xff]);
         }
     }
     rgba
 }
 
-/// The colour of a present's ribbon, which the burst it opens with takes.
+/// The light a cookie gives, a warm one.
+const WARM: [u8; 3] = [0xff, 0xb8, 0x66];
+
+/// The colour of a present's ribbon, which the burst it opens with takes and
+/// the light it gives has; for a cookie, that of its light.
 pub fn ribbon(design: usize) -> [u8; 3] {
-    colour(art::RIBBONS[design % DESIGNS]).unwrap_or([0xff; 3])
+    match Kind::of(design) {
+        Kind::Present => colour(art::RIBBONS[design % ALL]).unwrap_or([0xff; 3]),
+        Kind::Cookie => WARM,
+    }
 }
 
 /// The rows of its picture a present's lid is in: the first of them, under
@@ -828,8 +948,7 @@ pub fn lid(design: usize) -> (usize, usize) {
 /// The part of its picture a present is drawn in: the first column and
 /// row of it, and those after the last, in art pixels.
 fn drawn_in(design: usize) -> (usize, usize, usize, usize) {
-    let rows = &art::PRESENTS[design % DESIGNS];
-    let solid = |x: usize, y: usize| rows[y].as_bytes()[x] != b'.';
+    let solid = |x: usize, y: usize| key_at(design, x, y) != '.';
     let columns: Vec<usize> = (0..art::BOX_WIDTH)
         .filter(|x| (0..art::BOX_HEIGHT).any(|y| solid(*x, y)))
         .collect();
@@ -872,6 +991,11 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether it is a present or a cookie.
+    pub fn kind(&self) -> Kind {
+        Kind::of(self.design)
+    }
+
     /// Whether it floats: the snow on the edges and whoever comes by take no
     /// notice of it.
     pub fn floats(&self) -> bool {
@@ -961,7 +1085,19 @@ struct Gift {
     wiggle: wiggle::Wiggle,
     /// How it goes up and down, if it floats.
     hover: air::Hover,
+    /// A cookie that moves over for a present: since when, and how far from
+    /// its new place it was then.
+    slides: Option<(Instant, (f32, f32))>,
 }
+
+/// How long a cookie takes to move over for a present.
+const SLIDES: Duration = Duration::from_millis(700);
+/// How near, in its pixels, a cookie that floats looks for a place to move
+/// over to, before it looks anywhere.
+const NEAR: f32 = 60.0;
+/// What a cookie is known by among the presents (see `Look::of`): the presents
+/// are counted as if there were none.
+const COOKIES_FROM: u64 = 1 << 32;
 
 /// Where one is that was pushed aside by one there before it, in a window
 /// too small for both where they were, and stays when that one goes. But only for as long as there is as much room as there was
@@ -974,12 +1110,16 @@ struct Aside {
     room: (f32, f32),
 }
 
-/// The presents there are, the oldest first: none, or up to `MOST`.
+/// The presents there are, the oldest first: none, or up to `MOST`; and after
+/// them the cookies, the oldest first, up to `MOST_COOKIES`. So a cookie gives
+/// way to any present, wherever a later one does to an earlier.
 #[derive(Default)]
 pub struct Present {
     gifts: Vec<Gift>,
-    /// How many there have been, to tell each from the others.
+    /// How many presents there have been and how many cookies, to tell each
+    /// from the others.
     given: u64,
+    baked: u64,
     /// Whether the snow falls, and has moved in this frame (see
     /// `Present::snowed`).
     flakes: Option<bool>,
@@ -1091,11 +1231,42 @@ impl Present {
             .collect()
     }
 
+    /// How many of a kind there are.
+    fn count(&self, kind: Kind) -> usize {
+        self.gifts.iter().filter(|gift| gift.kind() == kind).count()
+    }
+
+    /// Keep one more: a present after the presents there are and before the
+    /// cookies, a cookie last. Returns where it is among them.
+    /// (`wall` is what its wiggles are worked out from, with which it is.)
+    fn take(&mut self, mut gift: Gift, wall: f64) -> usize {
+        let kind = gift.kind();
+        gift.serial = match kind {
+            Kind::Present => {
+                self.given += 1;
+                self.given
+            }
+            Kind::Cookie => {
+                self.baked += 1;
+                COOKIES_FROM + self.baked
+            }
+        };
+        gift.wiggle = wiggle::Wiggle::new(gift.serial, wall);
+        gift.hover = air::Hover::new(gift.serial);
+        let at = match kind {
+            Kind::Present => self.count(Kind::Present),
+            Kind::Cookie => self.gifts.len(),
+        };
+        self.gifts.insert(at, gift);
+        at
+    }
+
     /// The sleigh lets one go, at `wall` by the clock, whose pixels are to
-    /// be `pixel` across. It is not taken if `MOST` are to be seen already,
-    /// or if there is nowhere for it to land (see `Ground::landing`) clear of
+    /// be `pixel` across. It is not taken if `MOST` are to be seen already
+    /// (of its kind: `Kind::most`), or if there is nowhere for it to land (see `Ground::landing`) clear of
     /// the others and of all else it is never over (which hardly ever is so): then there
-    /// is none this flight. One that lies out of sight stays for
+    /// is none this flight. The cookies are no such others to a present: they
+    /// make way for it. One that lies out of sight stays for
     /// it, unless there are `MOST` already: then the oldest of those out
     /// of sight gives way. `held` keeps it at that much of its fall, for
     /// a picture. Returns whether it was taken.
@@ -1107,9 +1278,20 @@ impl Present {
         pixel: u32,
         held: Option<f32>,
     ) -> bool {
+        let leaving = Leaving {
+            design: leaving.design % ALL,
+            ..leaving
+        };
+        let kind = Kind::of(leaving.design);
         let places = self.places(ground, pixel);
         let in_the_way = self.in_the_way(&places);
-        if in_the_way.iter().filter(|seen| **seen).count() >= MOST {
+        let own = self.gifts.iter().map(|gift| gift.kind() == kind);
+        if own
+            .zip(&in_the_way)
+            .filter(|(own, seen)| *own && **seen)
+            .count()
+            >= kind.most()
+        {
             return false;
         }
         let mut around = ground.clone();
@@ -1117,27 +1299,25 @@ impl Present {
             self.gifts
                 .iter()
                 .zip(&places)
+                .filter(|(gift, _)| kind == Kind::Cookie || gift.kind() == kind)
                 .filter_map(|(gift, place)| Some(keeps((*place)?, gift, pixel))),
         );
-        let leaving = Leaving {
-            design: leaving.design % DESIGNS,
-            ..leaving
-        };
         let Some((home, share)) = around.landing(&leaving, pixel) else {
             return false;
         };
-        // (Fewer than `MOST` are to be seen, so where there are `MOST`
-        // one of them is out of sight.)
-        let mut seen = in_the_way;
-        while self.gifts.len() >= MOST
-            && let Some(oldest) = seen.iter().position(|seen| !seen)
+        // (Fewer than there may be are to be seen, so where there are as many
+        // as that one of them is out of sight.)
+        let (mut seen, mut stood) = (in_the_way, places);
+        while self.count(kind) >= kind.most()
+            && let Some(oldest) =
+                (self.gifts.iter().zip(&seen)).position(|(gift, seen)| gift.kind() == kind && !seen)
         {
             self.gifts.remove(oldest);
             seen.remove(oldest);
+            stood.remove(oldest);
         }
-        self.given += 1;
-        self.gifts.push(Gift {
-            serial: self.given,
+        let one = Gift {
+            serial: 0,
             design: leaving.design,
             home,
             share,
@@ -1148,16 +1328,64 @@ impl Present {
                 held: held.map(|part| part.clamp(0.0, 1.0)),
             },
             looked: leaving.at,
-            wiggle: wiggle::Wiggle::new(self.given, wall),
-            hover: air::Hover::new(self.given),
-        });
+            wiggle: wiggle::Wiggle::new(0, wall),
+            hover: air::Hover::new(0),
+            slides: None,
+        };
+        let at = self.take(one, wall);
+        if kind == Kind::Present {
+            stood.insert(at, None);
+            self.make_way(ground, pixel, leaving.at, &stood);
+        }
         true
     }
 
+    /// A present has been let go: each cookie that is where it will come to
+    /// rest, or was itself to come to rest there, moves over, to the nearest
+    /// place that is clear of the presents, of the cookies there before it and
+    /// of all that nothing comes to rest over (see `Ground::never`), and that
+    /// covers nothing if there is one near. `stood` is where each was.
+    fn make_way(
+        &mut self,
+        ground: &Ground,
+        pixel: u32,
+        now: Instant,
+        stood: &[Option<(f32, f32)>],
+    ) {
+        let mut around = ground.clone();
+        for index in 0..self.gifts.len() {
+            let gift = &self.gifts[index];
+            // (One that is being eaten stays, and is soon gone.)
+            let (mut place, stays) = match gift.stage {
+                Stage::Opening { at, up, .. } => (Some((at.0, at.1 + up)), true),
+                _ => (gift.place(&around, pixel), gift.kind() == Kind::Present),
+            };
+            if let Some(was) = stood[index].filter(|_| !stays)
+                && place != Some(was)
+            {
+                let (home, _) = gift.rests(ground);
+                let aside = around
+                    .moved_over(home, stands_at(was, pixel), gift.design, pixel)
+                    .zip(ground.room(gift.home));
+                let gift = &mut self.gifts[index];
+                if let Some(((home, share), room)) = aside {
+                    gift.aside = Some(Aside { home, share, room });
+                    place = gift.place(&around, pixel);
+                }
+                if let Some(place) = place {
+                    gift.slide(now, was, place, pixel);
+                }
+            }
+            if let Some(place) = place {
+                around.taken.push(keeps(place, &self.gifts[index], pixel));
+            }
+        }
+    }
+
     /// For tests: one lying there from now, so far along its edge (or the
-    /// nearest place to that with room), in place of any there are.
+    /// nearest place to that with room), in place of any of its kind there are.
     pub fn rest(&mut self, now: Instant, wall: f64, design: usize, home: Home, share: f32) {
-        self.gifts.clear();
+        self.clear(Kind::of(design));
         self.lay(now, wall, design, home, share);
     }
 
@@ -1174,52 +1402,64 @@ impl Present {
         pixel: u32,
     ) -> bool {
         let before = self.gifts.clone();
-        if self.gifts.len() >= MOST {
-            self.gifts.remove(0);
+        let kind = Kind::of(design);
+        if self.count(kind) >= kind.most()
+            && let Some(oldest) = self.gifts.iter().position(|gift| gift.kind() == kind)
+        {
+            self.gifts.remove(oldest);
         }
-        self.lay(now, wall, design, home, share);
-        let placed = self.places(ground, pixel).last().copied().flatten();
+        let at = self.lay(now, wall, design, home, share);
+        let placed = self.places(ground, pixel)[at];
         if placed.is_none() {
             self.gifts = before;
         }
         placed.is_some()
     }
 
-    fn lay(&mut self, now: Instant, wall: f64, design: usize, home: Home, share: f32) {
-        self.given += 1;
-        self.gifts.push(Gift {
-            serial: self.given,
-            design: design % DESIGNS,
+    fn lay(&mut self, now: Instant, wall: f64, design: usize, home: Home, share: f32) -> usize {
+        let one = Gift {
+            serial: 0,
+            design: design % ALL,
             home,
             share: share.clamp(0.0, 1.0),
             aside: None,
             stage: Stage::Resting { since: now, wall },
             looked: now,
-            // (Put there by a test: its wiggles are the same each run.)
-            wiggle: wiggle::Wiggle::new(self.given, 0.0),
-            hover: air::Hover::new(self.given),
-        });
+            wiggle: wiggle::Wiggle::new(0, 0.0),
+            hover: air::Hover::new(0),
+            slides: None,
+        };
+        // (Put there by a test: its wiggles are the same each run.)
+        self.take(one, 0.0)
     }
 
-    /// For tests: have them lain there that much longer than they have.
-    pub fn age(&mut self, by: Duration) {
-        for gift in &mut self.gifts {
+    /// For tests: have those of a kind lain there that much longer than they
+    /// have.
+    pub fn age(&mut self, kind: Kind, by: Duration) {
+        for gift in self.gifts.iter_mut().filter(|gift| gift.kind() == kind) {
             if let Stage::Resting { wall, .. } = &mut gift.stage {
                 *wall -= by.as_secs_f64();
             }
         }
     }
 
-    /// Take them away.
-    pub fn clear(&mut self) {
-        self.gifts.clear();
+    /// Take those of a kind away.
+    pub fn clear(&mut self, kind: Kind) {
+        self.gifts.retain(|gift| gift.kind() != kind);
     }
 
-    /// How long the fall of the one last let go takes from leaving to
+    /// How long the fall of the one of a kind last let go takes from leaving to
     /// lying still, while it is in the air and has somewhere to land.
-    pub fn falls_for(&self, ground: &Ground, pixel: u32, scale: f32) -> Option<Duration> {
+    pub fn falls_for(
+        &self,
+        kind: Kind,
+        ground: &Ground,
+        pixel: u32,
+        scale: f32,
+    ) -> Option<Duration> {
         let places = self.places(ground, pixel);
-        let (gift, place) = self.gifts.iter().zip(places).next_back()?;
+        let mut own = self.gifts.iter().zip(places);
+        let (gift, place) = own.rfind(|(gift, _)| gift.kind() == kind)?;
         let Stage::Falling { leaving, .. } = &gift.stage else {
             return None;
         };
@@ -1286,7 +1526,13 @@ impl Present {
         for (index, gift) in self.gifts.iter_mut().enumerate() {
             let place = seen.zip(places.as_ref().and_then(|places| places[index]));
             gift.wiggle.flakes = flakes;
-            let (stays, wants) = gift.tend((now, wall), began, grounded.is_none(), place, scale);
+            let (stays, mut wants) =
+                gift.tend((now, wall), began, grounded.is_none(), place, scale);
+            if place.is_none() || !gift.sliding(now) {
+                gift.slides = None;
+            } else {
+                wants = Next::Flying;
+            }
             kept.push(stays);
             next = match (next, wants) {
                 (Next::Flying, _) | (_, Next::Flying) => Next::Flying,
@@ -1358,16 +1604,16 @@ impl Present {
         }
     }
 
-    /// Whether there are any, where and what each is doing, in a line, for
-    /// diagnostics. Places and sizes are in points: of each present as it
+    /// Whether there are any of a kind, where and what each is doing, in a line,
+    /// for diagnostics. Places and sizes are in points: of each present as it
     /// is drawn, and the middle of that, which is where to click it. One
     /// is told of as it always was ("present: resting ..."); several, each
     /// so, after how many there are ("presents: 2: resting ...; falling
     /// ...").
     pub fn describe(
         &self,
-        now: Instant,
-        wall: f64,
+        kind: Kind,
+        (now, wall): (Instant, f64),
         grounded: Option<Grounded>,
         ground: &Ground,
         pixel: Option<u32>,
@@ -1379,15 +1625,17 @@ impl Present {
             .gifts
             .iter()
             .enumerate()
+            .filter(|(_, gift)| gift.kind() == kind)
             .map(|(index, gift)| {
                 let place = places.as_ref().and_then(|places| places[index]);
                 gift.describe(now, wall, grounded, ground, seen.zip(place), scale)
             })
             .collect();
+        let name = kind.name();
         match each.len() {
-            0 => "present: none".to_owned(),
-            1 => format!("present: {}", each[0]),
-            count => format!("presents: {count}: {}", each.join("; ")),
+            0 => format!("{name}: none"),
+            1 => format!("{name}: {}", each[0]),
+            count => format!("{name}s: {count}: {}", each.join("; ")),
         }
     }
 }
@@ -1408,6 +1656,42 @@ fn keeps(place: (f32, f32), gift: &Gift, pixel: u32) -> Block {
 }
 
 impl Gift {
+    fn kind(&self) -> Kind {
+        Kind::of(self.design)
+    }
+
+    /// It is to stand somewhere else from now on: it goes over there from where
+    /// it was drawn, or would have been by now on its way down.
+    fn slide(&mut self, now: Instant, was: (f32, f32), is: (f32, f32), pixel: u32) {
+        let on = |place| match &self.stage {
+            // (How much of a point each pixel is only tells how fast it goes,
+            // which is nearly the same to either.)
+            Stage::Falling { leaving, .. } => {
+                let scale = pixel as f32 / POINTS;
+                let after = now.saturating_duration_since(leaving.at).as_secs_f32();
+                self.way(leaving, place, pixel, scale).at(after).at
+            }
+            _ => place,
+        };
+        let ((x, y), (new_x, new_y)) = (on(was), on(is));
+        let left = self.slid(now);
+        self.slides = Some((now, (x - new_x + left.0, y - new_y + left.1)));
+    }
+
+    fn sliding(&self, now: Instant) -> bool {
+        (self.slides).is_some_and(|(since, _)| now.saturating_duration_since(since) < SLIDES)
+    }
+
+    /// How far from its place it still is, moving over.
+    fn slid(&self, now: Instant) -> (f32, f32) {
+        let Some((since, (x, y))) = self.slides.filter(|_| self.sliding(now)) else {
+            return (0.0, 0.0);
+        };
+        let part = now.saturating_duration_since(since).as_secs_f32() / SLIDES.as_secs_f32();
+        let left = 1.0 - part * part * (3.0 - 2.0 * part);
+        ((x * left).round(), (y * left).round())
+    }
+
     /// What it rests on now, and how far along: where it was pushed to, while
     /// there is as much room there as there was then.
     fn rests(&self, ground: &Ground) -> (Home, f32) {
@@ -1527,7 +1811,7 @@ impl Gift {
             }
             Stage::Opening { held: Some(_), .. } if seen => (true, Next::Nothing),
             Stage::Opening { since, .. }
-                if seen && now.saturating_duration_since(since) < opens() =>
+                if seen && now.saturating_duration_since(since) < opens(self.design) =>
             {
                 (true, Next::Flying)
             }
@@ -1535,8 +1819,26 @@ impl Gift {
         }
     }
 
-    /// What to draw of it, standing at `place`, if it has somewhere to be.
+    /// What to draw of it, standing at `place` or on its way over there, if it
+    /// has somewhere to be.
     fn look(
+        &self,
+        now: Instant,
+        wall: f64,
+        place: Option<(f32, f32)>,
+        pixel: u32,
+        scale: f32,
+    ) -> Option<Look> {
+        let mut look = self.look_there(now, wall, place, pixel, scale)?;
+        let (x, y) = self.slid(now);
+        (look.x, look.y) = (look.x + x, look.y + y);
+        if let Some(shadow) = &mut look.shadow {
+            shadow.at = (shadow.at.0 + x, shadow.at.1 + y);
+        }
+        Some(look)
+    }
+
+    fn look_there(
         &self,
         now: Instant,
         wall: f64,
@@ -1621,7 +1923,12 @@ impl Gift {
             Stage::Resting { .. } if floats => "floating",
             Stage::Falling { .. } => "falling",
             Stage::Resting { .. } => "resting",
+            Stage::Opening { .. } if self.kind() == Kind::Cookie => "eaten",
             Stage::Opening { .. } => "opening",
+        };
+        let which = match cookie_of(self.design) {
+            Some(cookie) => cookie::step_name(cookie),
+            None => format!("design={}", self.design + 1),
         };
         let on = match self.rests(ground).0 {
             Home::Window(session) => format!("session {session}"),
@@ -1632,7 +1939,7 @@ impl Gift {
             }
             Home::Put(..) => "nothing".to_owned(),
         };
-        let mut line = format!("{doing} design={} on={on}", self.design + 1);
+        let mut line = format!("{doing} {which} on={on}");
         let look = place.and_then(|(pixel, at)| self.look(now, wall, Some(at), pixel, scale));
         match look {
             Some(look) => {
@@ -1683,6 +1990,9 @@ impl Gift {
         line
     }
 }
+
+#[cfg(test)]
+mod with_cookies;
 
 #[cfg(test)]
 mod tests {
@@ -1981,7 +2291,9 @@ mod tests {
         assert!((high(&start) - 48.0).abs() < 0.1, "{start:?}");
         // Where it comes to rest: on the window's top edge, carried on
         // the way the sleigh was going, and at its own size, forty points.
-        let takes = present.falls_for(&ground, PIXEL, 2.0).unwrap();
+        let takes = present
+            .falls_for(Kind::Present, &ground, PIXEL, 2.0)
+            .unwrap();
         let takes = takes.as_secs_f64();
         assert!((1.0..=2.5).contains(&takes), "{takes}");
         let end = look(&present, takes).unwrap();
@@ -2049,7 +2361,9 @@ mod tests {
         for ground in [no_window(), full] {
             let mut present = Present::default();
             assert!(present.let_go(left, clock(now), &ground, PIXEL, None));
-            let takes = present.falls_for(&ground, PIXEL, 2.0).unwrap();
+            let takes = present
+                .falls_for(Kind::Present, &ground, PIXEL, 2.0)
+                .unwrap();
             let takes = takes.as_secs_f64();
             assert!((1.0..=2.5).contains(&takes), "{takes}");
             let look = |after: f64| seen(&present, &ground, now + secs(after)).unwrap();
@@ -2877,9 +3191,9 @@ mod tests {
                 let ground = tight(edge, gap);
                 let mut present = Present::default();
                 let mut at = now;
-                for design in 0..12 {
+                for nth in 0..12 {
                     let leaving = Leaving {
-                        design,
+                        design: nth % DESIGNS,
                         from: (100.0 + 1400.0 * chance(), 300.0 + 400.0 * chance()),
                         sleigh: 3 + round as u32,
                         at,
@@ -2967,7 +3281,9 @@ mod tests {
         let mut present = Present::default();
         assert!(let_go(&mut present, &ground, 0, now));
         present.calm();
-        let fell = present.falls_for(&ground, PIXEL, 2.0).unwrap();
+        let fell = present
+            .falls_for(Kind::Present, &ground, PIXEL, 2.0)
+            .unwrap();
         let frames = (fell.as_secs_f64() * 60.0) as u32;
         for frame in 0..=frames {
             let next = tend(&mut present, f64::from(frame) / 60.0);
@@ -3003,9 +3319,9 @@ mod tests {
         let mut present = Present::default();
         present.rest(now, clock(now), 0, Home::Window(1), 0.5);
         present.calm();
-        present.age(Duration::from_secs(1190));
+        present.age(Kind::Present, Duration::from_secs(1190));
         assert!(due_about(tend(&mut present, 0.0), now + secs(10.0) - FADES));
-        present.age(Duration::from_secs(1190));
+        present.age(Kind::Present, Duration::from_secs(1190));
         assert_eq!(tend(&mut present, 0.0), Next::Nothing);
         assert!(!present.lies());
     }
@@ -3080,7 +3396,14 @@ mod tests {
         assert_eq!(tend(&mut present, 11.0, f64::NEG_INFINITY, None), due);
         let look = present.look(now, f64::NAN, &ground, Some(PIXEL), 2.0);
         assert_eq!(look.map(|look| look.opacity), Some(1.0));
-        let line = present.describe(now, f64::NAN, None, &ground, Some(PIXEL), 2.0);
+        let line = present.describe(
+            Kind::Present,
+            (now, f64::NAN),
+            None,
+            &ground,
+            Some(PIXEL),
+            2.0,
+        );
         assert!(line.ends_with(" goes in 1200s"), "{line}");
         assert_eq!(tend(&mut present, 12.0, f64::INFINITY, None), Next::Nothing);
         // One let go as the Mac goes to sleep: it is not found in the
@@ -3159,7 +3482,7 @@ mod tests {
             assert_eq!(present.look(at, clock(at), &ground, Some(PIXEL), 2.0), None);
             assert_eq!(present.places(&ground, PIXEL), [Some(lay)]);
         }
-        assert_eq!(opens(), Duration::from_millis(4500));
+        assert_eq!(opens(0), Duration::from_millis(4500));
         // It asks for frames while it does, and then is gone; it is not
         // opened twice.
         assert!(!present.open(landed, &look, None));
@@ -3685,8 +4008,8 @@ mod tests {
         let mut present = Present::default();
         let says = |present: &Present, after: f64, grounded: Option<Grounded>| {
             present.describe(
-                now + secs(after),
-                clock(now + secs(after)),
+                Kind::Present,
+                (now + secs(after), clock(now + secs(after))),
                 grounded,
                 &ground,
                 Some(PIXEL),
@@ -3724,7 +4047,14 @@ mod tests {
         full.taken.push(LONG_TITLE);
         present.rest(now, clock(now), 0, Home::Window(1), 0.5);
         assert_eq!(
-            present.describe(now, clock(now), None, &full, Some(PIXEL), 2.0),
+            present.describe(
+                Kind::Present,
+                (now, clock(now)),
+                None,
+                &full,
+                Some(PIXEL),
+                2.0
+            ),
             "present: resting design=1 on=session 1 out of sight: no room for it there goes in 1200s"
         );
         // In the air, and opening.

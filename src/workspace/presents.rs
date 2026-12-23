@@ -1,7 +1,8 @@
 //! The presents the sleigh lets go, as the window keeps and draws them:
 //! where one can come to rest, its picture, and the click that opens it
 //! (how one falls and lies is in `santa::present`, and what comes out of
-//! it in `unwrapping`).
+//! it in `unwrapping`). The Christmas cookies it lets go are among them, and
+//! are kept and drawn by the same means (see `santa::cookie`).
 //!
 //! Where a present can lie is worked out from the tiles of the frame
 //! itself (`Found`): on the top edge of a window or at the bottom, in front
@@ -13,6 +14,7 @@
 //! window ask for the same (`window_ground`), and keep clear of all of it.
 
 use super::*;
+use crate::santa::{cookie, present::Kind};
 
 /// The presents the sleigh lets go, and what they are drawn with.
 #[derive(Default)]
@@ -553,9 +555,14 @@ impl Workspace {
     /// The window as one leaving the sleigh now finds it: as the last frame
     /// had it, clear of a bird that sits there and of the gifts that are out,
     /// as of all else, and with the words there are in the sessions that are
-    /// up, for one that floats.
-    fn about_to_land(&self, now: Instant) -> santa::present::Ground {
-        let gifts = self.gifts_rest().into_iter().flatten();
+    /// up, for one that floats. (A cookie that is being eaten is in the way of
+    /// another cookie, and not of a present.)
+    fn about_to_land(&self, kind: Kind, now: Instant) -> santa::present::Ground {
+        let eaten = match kind {
+            Kind::Present => Vec::new(),
+            Kind::Cookie => self.cookies_eaten(),
+        };
+        let gifts = self.gifts_rest().into_iter().chain(eaten).flatten();
         let gifts = gifts.map(|(from, to)| santa::present::Block {
             from: from.into(),
             to: to.into(),
@@ -726,7 +733,7 @@ impl Workspace {
         let typed = self.typed_beside_presents(now);
         let leaving = self.santa.lets_go(now, self.viewport, self.scale);
         let leaving = leaving.zip(pixel);
-        let landing = leaving.map(|leaving| (leaving, self.about_to_land(now)));
+        let landing = leaving.map(|leaving| (leaving, self.about_to_land(Kind::Present, now)));
         let gift = &mut self.gift;
         // (Where it can land is as the last frame had it; which sessions
         // there are, as they are now: one closed since takes its present
@@ -744,6 +751,8 @@ impl Workspace {
             self.santa.gave();
             gift.gave = Some((now, None));
         }
+        self.let_a_cookie_go(now);
+        let gift = &mut self.gift;
         let next = gift
             .present
             .tend(now, wall, grounded, &gift.ground, pixel, self.scale);
@@ -777,6 +786,26 @@ impl Workspace {
         next
     }
 
+    /// Let go the cookie the flight has, if it is time for that: which it is, is
+    /// settled now. Where there is no place for one there is none.
+    fn let_a_cookie_go(&mut self, now: Instant) {
+        let leaving = self.santa.lets_a_cookie_go(now, self.viewport, self.scale);
+        let Some(((leaving, seed), pixel)) = leaving.zip(self.present_pixel()) else {
+            return;
+        };
+        let cookie = self.choose_cookie(seed);
+        let leaving = santa::present::Leaving {
+            design: santa::present::of_cookie(cookie),
+            ..leaving
+        };
+        let ground = self.about_to_land(Kind::Cookie, now);
+        let wall = santa::present::wall();
+        let presents = &mut self.gift.present;
+        if presents.let_go(leaving, wall, &ground, pixel, None) {
+            self.cookie_gone(cookie);
+        }
+    }
+
     /// A tile for the picture of a shadow, and its texture.
     pub(super) fn shadow_pixels(&self) -> (TileGpu, wgpu::Texture) {
         let (wide, high) = santa::present::SHADOW;
@@ -798,7 +827,7 @@ impl Workspace {
     ) -> (santa::present::Ground, Vec<santa::present::Look>) {
         let wanted = present_surveyed(
             self.gift.present.lies(),
-            self.santa.gives(),
+            self.santa.gives() || self.santa.carries_cookie(),
             self.gift.survey,
         );
         let Some(pixel) = self.present_pixel().filter(|_| wanted) else {
@@ -919,8 +948,8 @@ impl Workspace {
 
     /// Where the presents are that lie at the bottom, as the last frame drew
     /// them: the left edge of each and its right.
-    pub(super) fn presents_at_the_bottom(&self) -> [Option<(f32, f32)>; santa::present::MOST] {
-        let mut there = [None; santa::present::MOST];
+    pub(super) fn presents_at_the_bottom(&self) -> [Option<(f32, f32)>; crate::runners::PRESENTS] {
+        let mut there = [None; crate::runners::PRESENTS];
         let looks = self.gift.look.iter();
         let looks = looks.filter(|look| !look.over && look.home == santa::present::Home::Floor);
         for (place, look) in there.iter_mut().zip(looks) {
@@ -992,7 +1021,7 @@ impl Workspace {
         let Some((leaving, pixel)) = leaving.zip(self.present_pixel()) else {
             return false;
         };
-        let ground = self.about_to_land(now);
+        let ground = self.about_to_land(Kind::Present, now);
         let gift = &mut self.gift;
         let wall = santa::present::wall();
         if !gift.present.let_go(leaving, wall, &ground, pixel, None) {
@@ -1004,8 +1033,13 @@ impl Workspace {
     }
 
     /// Whose a press of a button is, where the pointer is now: the
-    /// present's or not (see `present_press`).
+    /// present's or not (see `present_press`). One on a cookie that is being
+    /// eaten is kept: it was meant for another bite.
     pub(super) fn press_on_present(&self, button: MouseButton, now: Instant) -> PresentPress {
+        let chewed = !self.panel_open() && self.chewed_at(self.mouse, now);
+        if chewed && self.present_under(self.mouse).is_none() {
+            return PresentPress::Kept;
+        }
         present_press(
             self.present_under(self.mouse),
             self.gift.opened,
@@ -1017,16 +1051,20 @@ impl Workspace {
     }
 
     /// A click where a present lies opens it, and out comes what is in it
-    /// (see `unwrapping`). Returns false if the pointer is not on a
-    /// present, and the click is another's. For tests, `wherever` opens
-    /// it wherever the pointer is, and `held` keeps the opening so far
-    /// in, for a picture.
-    pub(super) fn open_present(&mut self, wherever: bool, held: Option<Duration>) -> bool {
+    /// (see `unwrapping`), and a click on a cookie eats it. Returns false if the
+    /// pointer is not on one, and the click is another's. For tests, `wherever`
+    /// opens the first of that kind wherever the pointer is, and `held` keeps
+    /// the opening so far in, for a picture.
+    pub(super) fn open_present(&mut self, wherever: Option<Kind>, held: Option<Duration>) -> bool {
         let now = Instant::now();
-        let at_rest = |look: &&santa::present::Look| !look.over;
         let look = match wherever {
-            true => self.gift.look.iter().find(at_rest).copied(),
-            false => self.present_under(self.mouse),
+            Some(kind) => {
+                let mut looks = self.gift.look.iter();
+                looks
+                    .find(|look| !look.over && look.kind() == kind)
+                    .copied()
+            }
+            None => self.present_under(self.mouse),
         };
         let Some(look) = look else {
             return false;
@@ -1037,11 +1075,27 @@ impl Workspace {
         // (What was drawn is no longer there to be clicked; and a second
         // click there straight after is the rest of this one.)
         self.gift.look.retain(|drawn| drawn.of != look.of);
-        if !wherever {
+        if wherever.is_none() {
             self.gift.opened = Some((look.bounds(), now));
         }
-        self.unwrap_present(&look, held);
+        match look.kind() {
+            Kind::Present => self.unwrap_present(&look, held),
+            Kind::Cookie => self.eat_cookie(&look, held),
+        }
         true
+    }
+
+    /// The presents there are, or the cookies, for diagnostics (see
+    /// `Present::describe`).
+    pub(super) fn describe_presents(&self, kind: Kind) -> String {
+        self.gift.present.describe(
+            kind,
+            (Instant::now(), santa::present::wall()),
+            self.santa_grounded(),
+            &self.gift.ground,
+            self.present_pixel(),
+            self.scale,
+        )
     }
 
     /// For tests: have the next frame look the window over for where a
@@ -1080,14 +1134,28 @@ impl Workspace {
     /// `wiggle:MOVE:FRACTION` keeps it that far through it (0 to 1), for a
     /// picture; `off` takes them away. Whatever cannot be done says so: a
     /// test that asks for a present and gets none must not pass for it.
-    pub fn present_command(&mut self, command: &str) -> Result<()> {
-        use santa::present::{Aim, DESIGNS, Drop, Home, Leaving};
-        let usage = || {
-            anyhow::anyhow!(
+    ///
+    /// The steps for a cookie (`kind`) are the same, with the cookie's number or
+    /// its name for the design (chance picks the one a flight lets go, if none
+    /// is given), but for `eat`, which is what `open` is to a present; there is
+    /// no `gift` and no `send`. Each kind's steps leave the other where it is.
+    pub fn present_command(&mut self, kind: Kind, command: &str) -> Result<()> {
+        use santa::present::{Aim, DESIGNS, Drop, Home, Leaving, of_cookie};
+        let usage = || match kind {
+            Kind::Cookie => anyhow::anyhow!(
+                "cookie:fly[:SEED[:COOKIE[:ALONG[:floats|lands]]]]|fall:FRACTION[:SEED[:COOKIE[:ALONG[:floats|lands]]]]|rest[:ID|bottom|air:X,Y|at:X,Y[:COOKIE]]|add[:ID|bottom|air:X,Y|at:X,Y[:COOKIE]]|eat[:MS]|age:SECONDS|wiggle[:rock|lid|bounce|glint[:FRACTION]]|off: COOKIE is 1 to {} or a name such as gingerbread-man",
+                cookie::COOKIES.len()
+            ),
+            Kind::Present => anyhow::anyhow!(
                 "present:fly[:SEED[:DESIGN[:ALONG[:floats|lands]]]]|fall:FRACTION[:SEED[:DESIGN[:ALONG[:floats|lands]]]]|rest[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]|add[:ID|bottom|air:X,Y|at:X,Y[:DESIGN]]|open[:MS]|gift:GIFT[:BURST]|send|age:SECONDS|wiggle[:rock|lid|bounce|glint[:FRACTION]]|off"
-            )
+            ),
         };
+        let name = kind.name();
         let design = |given: Option<&str>| -> Result<Option<usize>> {
+            if kind == Kind::Cookie {
+                let cookie = given.map(|text| cookie::named(text).ok_or_else(usage));
+                return Ok(cookie.transpose()?.map(of_cookie));
+            }
             let Some(number) = given.map(str::parse::<usize>).transpose()? else {
                 return Ok(None);
             };
@@ -1101,23 +1169,24 @@ impl Workspace {
         let verb = parts.next().unwrap_or("");
         match verb {
             "off" => {
-                self.gift.present.clear();
+                self.gift.present.clear(kind);
                 return Ok(());
             }
             "age" => {
                 let secs = parts.next().ok_or_else(usage)?;
                 let secs = present_number("how much older", secs, 0.0, 1e6)?;
-                self.gift.present.age(Duration::from_secs_f32(secs));
+                let more = Duration::from_secs_f32(secs);
+                self.gift.present.age(kind, more);
                 return Ok(());
             }
-            "open" => {
+            "open" | "eat" if (verb == "eat") == (kind == Kind::Cookie) => {
                 let held = parts.next().map(str::parse::<u64>).transpose()?;
-                if !self.open_present(true, held.map(Duration::from_millis)) {
-                    anyhow::bail!("present:open: no present was at rest in the last frame");
+                if !self.open_present(Some(kind), held.map(Duration::from_millis)) {
+                    anyhow::bail!("{name}:{verb}: no {name} was at rest in the last frame");
                 }
                 return Ok(());
             }
-            "gift" | "send" => {
+            "gift" | "send" if kind == Kind::Present => {
                 let rest: Vec<&str> = parts.collect();
                 return self.unwrapping_command(verb, &rest);
             }
@@ -1131,7 +1200,7 @@ impl Workspace {
                     .map(|part| present_number("how far through its move", part, 0.0, 1.0))
                     .transpose()?;
                 if !self.gift.present.wiggle(now, which, held) {
-                    anyhow::bail!("present:wiggle: no present is at rest");
+                    anyhow::bail!("{name}:wiggle: no {name} is at rest");
                 }
                 return Ok(());
             }
@@ -1140,7 +1209,7 @@ impl Workspace {
         }
         let Some(pixel) = self.present_pixel() else {
             anyhow::bail!(
-                "present:{command}: there can be no present: {}",
+                "{name}:{command}: there can be no {name}: {}",
                 self.santa_grounded()
                     .map_or("the window is too small", santa::Grounded::why)
             );
@@ -1162,15 +1231,18 @@ impl Workspace {
                 }
                 Some(id) => Home::Window(id.parse()?),
                 None => Home::Window(self.active.ok_or_else(|| {
-                    anyhow::anyhow!("present:rest: no session is up (try rest:bottom)")
+                    anyhow::anyhow!("{name}:rest: no session is up (try rest:bottom)")
                 })?),
             };
-            let design = design(parts.next())?.unwrap_or(0);
+            let design = design(parts.next())?.unwrap_or(match kind {
+                Kind::Present => 0,
+                Kind::Cookie => of_cookie(0),
+            });
             let home = match floats_at {
                 Some(at) => {
                     let air = self.gift.ground.air(at.into(), design, pixel);
                     air.ok_or_else(|| {
-                        anyhow::anyhow!("present:{command}: the window is too small for it there")
+                        anyhow::anyhow!("{name}:{command}: the window is too small for it there")
                     })?
                 }
                 None => home,
@@ -1185,12 +1257,12 @@ impl Workspace {
                     .present
                     .rest_another(now, wall, one, ground, pixel)
                 {
-                    anyhow::bail!("present:{command}: there is no room for another present there");
+                    anyhow::bail!("{name}:{command}: there is no room for another {name} there");
                 }
                 return Ok(());
             }
             if self.gift.ground.place(home, 0.5, design, pixel).is_none() {
-                anyhow::bail!("present:{command}: there is no room for a present there");
+                anyhow::bail!("{name}:{command}: there is no room for a {name} there");
             }
             self.gift.present.rest(now, wall, design, home, 0.5);
             return Ok(());
@@ -1203,8 +1275,19 @@ impl Workspace {
             _ => None,
         };
         let seed = parts.next().map(str::parse).transpose()?.unwrap_or(1);
-        let drop = Drop::sure(seed, 0, 0);
-        let design = design(parts.next())?.unwrap_or(drop.design);
+        let mut drop = Drop::sure(seed, 0, 0);
+        let mut baked = cookie::Drop::sure(seed, (0, 0));
+        if kind == Kind::Cookie {
+            (drop.along, drop.aim) = (baked.along, baked.aim);
+        }
+        let given = design(parts.next())?;
+        let design = match kind {
+            Kind::Present => given.unwrap_or(drop.design),
+            Kind::Cookie => {
+                self.next_cookie(given.and_then(santa::present::cookie_of));
+                of_cookie(self.choose_cookie(baked.seed))
+            }
+        };
         let along = match parts.next() {
             Some(along) => present_number("how far along it is let go", along, 0.0, 1.0)?,
             None => drop.along,
@@ -1217,10 +1300,16 @@ impl Workspace {
         };
         let aim = Aim { floats, ..drop.aim };
         let drop = Drop { along, design, aim };
-        self.gift.present.clear();
+        self.gift.present.clear(kind);
         let Some(held) = held else {
             self.santa.fly(now, seed, None);
-            self.santa.carry(drop);
+            if kind == Kind::Cookie {
+                (baked.along, baked.aim) = (along, aim);
+                self.next_cookie(santa::present::cookie_of(design));
+                self.santa.carry_cookie(baked);
+            } else {
+                self.santa.carry(drop);
+            }
             return Ok(());
         };
         let sleighs = santa::pixel(self.viewport, self.scale).unwrap_or(pixel);
@@ -1229,7 +1318,7 @@ impl Workspace {
             aim: drop.aim,
             ..Leaving::off(sleigh, sleighs, drop.design, now)
         };
-        let ground = self.about_to_land(now);
+        let ground = self.about_to_land(kind, now);
         let taken = self
             .gift
             .present
@@ -1237,9 +1326,9 @@ impl Workspace {
         let fall = self
             .gift
             .present
-            .falls_for(&self.gift.ground, pixel, self.scale);
+            .falls_for(kind, &self.gift.ground, pixel, self.scale);
         let Some(fall) = fall.filter(|_| taken) else {
-            anyhow::bail!("present:{command}: there is nowhere for a present to land");
+            anyhow::bail!("{name}:{command}: there is nowhere for a {name} to land");
         };
         let later = fall.mul_f32(held.clamp(0.0, 1.0)).as_secs_f32();
         let along = drop.along + later / santa::CROSSING.as_secs_f32();
@@ -1251,6 +1340,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::achievements::Group::{Cookies, Gifts};
     use santa::present::{Aim, Block, Ground, Home, Leaving, Ledge, Look, Present};
 
     /// A window of 1300 by 800 points at two pixels to a point, with a
@@ -1852,7 +1942,7 @@ mod tests {
         fn present(&mut self, step: &str) {
             self.w.survey_for_present();
             self.frame();
-            self.w.present_command(step).unwrap();
+            self.w.present_command(Kind::Present, step).unwrap();
             self.frame();
             let bounds = self.w.gift.look[0].bounds();
             let at = (Vec2::from(bounds.from) + Vec2::from(bounds.to)) / 2.0;
@@ -1891,6 +1981,17 @@ mod tests {
             };
             self.w.gift.ground.passing = vec![line];
             (line.from.into(), line.to.into())
+        }
+
+        /// Something is typed at a session's program, which gives it back; and
+        /// when that was. (What is typed before it has started may be lost, on a
+        /// busy machine: whoever waits for it types it again now and then.)
+        fn types(&mut self, session: SessionId, text: &str) -> Instant {
+            let guard_on = self.w.options.config.billing_guard;
+            let slot = self.w.slot_mut(session).unwrap();
+            let leave = slot.leave(guard_on, Sent::Passing).unwrap();
+            slot.session.text(text, leave);
+            Instant::now()
         }
 
         fn click(&mut self) {
@@ -1932,13 +2033,14 @@ mod tests {
     fn a_gift_is_had_from_the_click_whatever_comes_between() {
         let Some(mut t) = Wintry::new() else { return };
         let had = |t: &Wintry, number: u64| {
-            let records = t.w.options.config.achievements.records();
+            let records = t.w.options.config.achievements.records(Gifts);
             let one = records.iter().find(|record| record.number == number);
             one.map(|record| record.count)
         };
         // Opened, and the window is hidden a moment later: the gift is
         // nowhere to be seen, and is had.
-        t.w.present_command("gift:teddy-bear").unwrap();
+        t.w.present_command(Kind::Present, "gift:teddy-bear")
+            .unwrap();
         t.present("rest:bottom:1");
         assert_eq!(had(&t, 2), None);
         t.stood(ITS_OWN);
@@ -1953,7 +2055,7 @@ mod tests {
         t.frame();
         assert_eq!(had(&t, 2), Some(1));
         // The same where the session is not shown any more.
-        t.w.present_command("gift:rocket").unwrap();
+        t.w.present_command(Kind::Present, "gift:rocket").unwrap();
         t.present("rest:1:2");
         t.stood(ITS_OWN);
         t.click();
@@ -1964,7 +2066,7 @@ mod tests {
         t.frame();
         assert_eq!(had(&t, 4), Some(1));
         // Watched all the way, it is had once, and no more.
-        t.w.present_command("gift:kite").unwrap();
+        t.w.present_command(Kind::Present, "gift:kite").unwrap();
         t.present("rest:bottom:3");
         t.stood(ITS_OWN);
         t.click();
@@ -1986,12 +2088,13 @@ mod tests {
         let written = |number: u64| {
             let (read, problem) = Config::load(&path);
             assert_eq!(problem, None);
-            let records = read.achievements.records().to_vec();
+            let records = read.achievements.records(Gifts).to_vec();
             let one = records.into_iter().find(|record| record.number == number);
             one.map(|record| record.count)
         };
         let open = |t: &mut Wintry, gift: &str| {
-            t.w.present_command(&format!("gift:{gift}")).unwrap();
+            t.w.present_command(Kind::Present, &format!("gift:{gift}"))
+                .unwrap();
             t.present("rest:bottom:1");
             t.stood(ITS_OWN);
             t.click();
@@ -2001,7 +2104,8 @@ mod tests {
         };
         // At the click, before a frame has come of it: in the file, which
         // holds what it held besides.
-        t.w.present_command("gift:teddy-bear").unwrap();
+        t.w.present_command(Kind::Present, "gift:teddy-bear")
+            .unwrap();
         t.present("rest:bottom:1");
         assert_eq!(written(2), None);
         t.stood(ITS_OWN);
@@ -2016,16 +2120,18 @@ mod tests {
         // Another copy of the app has written one there of which this one
         // knows nothing: that is not new either, and is counted after it.
         let elsewhere = crate::config::Change::Opened {
+            group: Gifts,
             number: 4,
             at: 1_796_515_200,
         };
         Config::save(&path, &elsewhere).unwrap();
-        assert!(!t.w.options.config.achievements.has(4));
+        assert!(!t.w.options.config.achievements.has(Gifts, 4));
         assert!(!open(&mut t, "rocket"));
         assert_eq!(written(4), Some(2));
         // And one this copy remembers, but which the file does not say was
         // had (it has been put back as it was): new.
         let kite = crate::config::Change::Opened {
+            group: Gifts,
             number: 6,
             at: 1_796_515_200,
         };
@@ -2046,7 +2152,8 @@ mod tests {
         // Opened at the bottom, the gift is over its box; with the line being
         // typed at just there, or a question, it is not.
         for typed in [false, true, false] {
-            t.w.present_command("gift:teddy-bear").unwrap();
+            t.w.present_command(Kind::Present, "gift:teddy-bear")
+                .unwrap();
             t.present("rest:bottom:1");
             t.stood(ITS_OWN);
             t.w.gift.ground.passing = Vec::new();
@@ -2067,11 +2174,11 @@ mod tests {
         let Some(mut t) = Wintry::new() else { return };
         let mut crowded = 0;
         for (count, typed) in [(2, false), (2, true), (3, true), (5, true)] {
-            t.w.gift.present.clear();
+            t.w.gift.present.clear(Kind::Present);
             t.present("rest:bottom:2");
             for _ in 1..count {
                 t.frame();
-                t.w.present_command("add:bottom:2").unwrap();
+                t.w.present_command(Kind::Present, "add:bottom:2").unwrap();
             }
             t.frame();
             let line = t.typed_at((60.0, 45.0));
@@ -2087,8 +2194,9 @@ mod tests {
                 "toy-squirrel",
             ] {
                 if t.w.gift.present.lies() && !t.w.gift.look.is_empty() {
-                    t.w.present_command(&format!("gift:{gift}")).unwrap();
-                    t.w.present_command("open").unwrap();
+                    t.w.present_command(Kind::Present, &format!("gift:{gift}"))
+                        .unwrap();
+                    t.w.present_command(Kind::Present, "open").unwrap();
                 }
             }
             let rest = t.w.gifts_rest();
@@ -2123,6 +2231,259 @@ mod tests {
         }
         // (With as many as there may be there is not room for all.)
         assert!(crowded > 0);
+    }
+
+    impl Wintry {
+        /// A cookie put there by a step, drawn, with the pointer on it.
+        fn cookie(&mut self, step: &str) -> Look {
+            self.w.survey_for_present();
+            self.frame();
+            self.w.present_command(Kind::Cookie, step).unwrap();
+            self.frame();
+            let mut looks = self.w.gift.look.iter().rev();
+            let look = *looks.find(|look| look.kind() == Kind::Cookie).unwrap();
+            let bounds = look.bounds();
+            let at = (Vec2::from(bounds.from) + Vec2::from(bounds.to)) / 2.0;
+            self.w.mouse_move(at.x, at.y);
+            self.stood(ITS_OWN);
+            look
+        }
+    }
+
+    #[test]
+    fn a_flight_lets_its_cookie_go_and_the_present_as_ever_and_one_that_is_caught_too() {
+        let Some(mut t) = Wintry::new() else { return };
+        let flown = |t: &mut Wintry, caught: bool| {
+            t.w.present_command(Kind::Present, "off").unwrap();
+            t.w.present_command(Kind::Cookie, "off").unwrap();
+            // The present at once, and the cookie a second later and more.
+            let began = Instant::now();
+            t.w.present_command(Kind::Present, "fly:3:2:0.4:floats")
+                .unwrap();
+            let cookie = cookie::Drop {
+                along: 0.55,
+                ..cookie::Drop::sure(3, (0, 0))
+            };
+            t.w.santa.carry_cookie(cookie);
+            t.frame();
+            if caught {
+                assert!(t.w.catch_santa(Instant::now()));
+            }
+            while t.w.santa.carries_cookie() || t.w.santa.gives() {
+                assert!(began.elapsed() < Duration::from_secs(60), "it keeps them");
+                t.frame();
+                if began.elapsed() < Duration::from_millis(3100) {
+                    // (Not yet: it goes later than the present.)
+                    assert!(
+                        t.w.describe_presents(Kind::Cookie)
+                            .starts_with("cookie: none")
+                    );
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let of = |kind| t.w.describe_presents(kind);
+            (of(Kind::Present), of(Kind::Cookie))
+        };
+        for caught in [false, true] {
+            // (A frame may come so late here that the flight is over: then it
+            // has let none go, and nothing is to be told of it.)
+            let (present, cookie) = flown(&mut t, caught);
+            if !t.w.santa.flying() {
+                continue;
+            }
+            assert!(present.starts_with("present: "), "{present}");
+            assert!(!present.contains("none"), "{present}");
+            assert!(cookie.starts_with("cookie: "), "{cookie}");
+            assert!(!cookie.contains("none"), "{cookie}");
+        }
+    }
+
+    #[test]
+    fn a_click_eats_a_cookie_and_nothing_under_it_and_its_name_comes_up_there() {
+        let Some(mut t) = Wintry::new() else { return };
+        for (step, floats) in [("rest:air:400,300:bell", true), ("rest:bottom:bell", false)] {
+            let look = t.cookie(step);
+            assert_eq!(look.shadow.is_some(), floats);
+            assert!(t.w.over_present());
+            let focused = t.w.active;
+            t.click();
+            assert!(t.w.gift.look.is_empty());
+            t.frame();
+            let said = t.w.describe_unwrapping();
+            assert!(said.starts_with("opened: 1: cookie=bell bitten"), "{said}");
+            // Two more clicks, for the two bites that are left, are its own; one
+            // beside it is not, nor one once it is gone.
+            let press = |t: &Wintry, after: u64| {
+                let at = Instant::now() + Duration::from_millis(after);
+                t.w.press_on_present(MouseButton::Left, at)
+            };
+            assert_eq!(press(&t, 300), PresentPress::Kept);
+            assert_eq!(press(&t, 750), PresentPress::Kept);
+            assert_eq!(press(&t, 1500), PresentPress::Passes);
+            let on = t.w.mouse;
+            t.w.mouse_move(on.x + 60.0, on.y);
+            assert_eq!(press(&t, 300), PresentPress::Passes);
+            t.w.mouse_move(on.x, on.y);
+            assert_eq!(t.w.active, focused);
+            // Its shadow is there while there is some of it, and then its name,
+            // under where it was.
+            let tiles = |t: &Wintry| t.w.unwrapping_tiles().len();
+            assert_eq!(tiles(&t), 1 + usize::from(floats));
+            t.w.unwrapping_goes_by(Duration::from_millis(1700));
+            t.frame();
+            assert_eq!(tiles(&t), 2 + usize::from(floats));
+            let [cookie, name] = t.w.cookies_eaten()[0];
+            let bounds = look.bounds();
+            assert!((cookie.0 - Vec2::from(bounds.from)).abs().max_element() < 1.0);
+            // (At the bottom of the window it comes up as far as it takes.)
+            assert!(name.1.y <= t.w.viewport.1 as f32, "{name:?}");
+            let below = name.0.y - cookie.1.y;
+            assert_eq!((0.0..=8.0).contains(&below), floats, "{cookie:?} {name:?}");
+            let (plate, _) = santa::gift::opening::name_tag_size("bell");
+            let middle = name.0.x + (plate as u32 * look.pixel) as f32 / 2.0;
+            let off = middle - (cookie.0.x + cookie.1.x) / 2.0;
+            assert!(off.abs() <= look.pixel as f32, "{cookie:?} {name:?}");
+            // No gift is out, that a click would send away.
+            assert!(t.w.gifts_rest().is_empty() && !t.w.over_gift());
+            assert!(t.w.present_command(Kind::Present, "send").is_err());
+            // It is all over sooner than a present has opened.
+            t.w.unwrapping_goes_by(Duration::from_millis(2400));
+            t.frame();
+            assert_eq!(t.w.describe_unwrapping(), "opened: none");
+            assert_eq!(tiles(&t), 0);
+            t.w.gift.opened = None;
+        }
+    }
+
+    #[test]
+    fn a_cookie_is_written_to_the_settings_file_at_the_click_and_is_new_only_once() {
+        let Some(mut t) = Wintry::new() else { return };
+        let name = format!("hexcode-cookie-had-{}.json", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, "{ \"pet\": true }\n").unwrap();
+        t.w.options.config_path = Some(path.clone());
+        let written = |group, number: u64| {
+            let (read, problem) = Config::load(&path);
+            assert_eq!(problem, None);
+            read.achievements.get(group, number).map(|one| one.count)
+        };
+        for times in 1..=2 {
+            t.cookie("rest:bottom:reindeer");
+            t.click();
+            assert_eq!(written(Cookies, 10), Some(times));
+            assert_eq!(t.w.gift_is_new(), Some(times == 1));
+            t.emptied();
+        }
+        // (The camera has the same number among the gifts, or near it: none of
+        // those has been had.)
+        assert_eq!(written(Gifts, 10), None);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("\"pet\""));
+        // It is not picked for a while once it has been let go.
+        let mut lately = Vec::new();
+        for seed in 0..200 {
+            let next = t.w.choose_cookie(seed);
+            assert!(!lately[lately.len().saturating_sub(cookie::NOT_AGAIN)..].contains(&next));
+            t.w.cookie_gone(next);
+            lately.push(next);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_present_is_let_go_where_a_cookie_is_eaten_and_a_cookie_is_not() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.cookie("rest:air:400,300:bell");
+        t.click();
+        t.frame();
+        let own: Vec<Block> = (t.w.cookies_eaten().iter().flatten())
+            .map(|(from, to)| Block {
+                from: (*from).into(),
+                to: (*to).into(),
+            })
+            .collect();
+        assert_eq!(own.len(), 2);
+        let now = Instant::now();
+        let around = |kind| t.w.about_to_land(kind, now).passing;
+        assert!(own.iter().all(|one| around(Kind::Cookie).contains(one)));
+        assert!(!own.iter().any(|one| around(Kind::Present).contains(one)));
+    }
+
+    #[test]
+    fn a_cookie_goes_at_once_with_the_season_and_the_snow_and_comes_by_no_step_then() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.cookie("rest:bottom:1");
+        t.w.options.config.snow = false;
+        t.frame();
+        t.w.options.config.snow = true;
+        t.frame();
+        assert!(
+            t.w.describe_presents(Kind::Cookie)
+                .starts_with("cookie: none")
+        );
+        // One that is being eaten as well.
+        t.cookie("rest:bottom:1");
+        t.click();
+        t.frame();
+        t.w.options.config.snow = false;
+        t.frame();
+        assert_eq!(t.w.describe_unwrapping(), "opened: none");
+        assert!(t.w.present_command(Kind::Cookie, "rest:bottom").is_err());
+        assert!(t.w.present_command(Kind::Cookie, "fly").is_err());
+    }
+
+    #[test]
+    fn the_steps_for_cookies_say_what_they_cannot_do_and_leave_the_presents() {
+        let Some(mut t) = Wintry::new() else { return };
+        t.present("rest:bottom:1");
+        for step in [
+            "rest:air:300,200:3",
+            "add:air:500,200:Santa-hat",
+            "add:air:700,200",
+        ] {
+            t.cookie(step);
+        }
+        let said = t.w.describe_presents(Kind::Cookie);
+        for name in ["cookies: 3: ", "iced-star", "santa-hat", "gingerbread-man"] {
+            assert!(said.contains(name), "{said}");
+        }
+        assert!(
+            t.w.describe_presents(Kind::Present)
+                .starts_with("present: resting design=1")
+        );
+        for step in [
+            "rest:bottom:25",
+            "rest:bottom:toast",
+            "open",
+            "gift:kite",
+            "send",
+            "what",
+        ] {
+            assert!(t.w.present_command(Kind::Cookie, step).is_err(), "{step}");
+        }
+        assert!(t.w.present_command(Kind::Present, "eat").is_err());
+        t.w.present_command(Kind::Cookie, "age:1210").unwrap();
+        t.frame();
+        assert!(
+            t.w.describe_presents(Kind::Cookie)
+                .starts_with("cookie: none")
+        );
+        assert!(!t.w.describe_presents(Kind::Present).contains("none"));
+        t.w.present_command(Kind::Cookie, "fall:0.5:4:snowman")
+            .unwrap();
+        t.frame();
+        let said = t.w.describe_presents(Kind::Cookie);
+        assert!(
+            said.contains("snowman") && said.contains("(held)"),
+            "{said}"
+        );
+        t.cookie("rest:bottom:4");
+        t.w.present_command(Kind::Cookie, "eat:400").unwrap();
+        t.frame();
+        let said = t.w.describe_unwrapping();
+        assert!(
+            said.contains("cookie=christmas-tree bitten twice 0.4s (held)"),
+            "{said}"
+        );
     }
 
     #[test]
@@ -2215,9 +2576,15 @@ mod tests {
     #[test]
     fn those_at_the_bottom_are_told_to_whoever_comes_by() {
         let Some(mut t) = Wintry::new() else { return };
-        assert_eq!(t.w.presents_at_the_bottom(), [None; santa::present::MOST]);
+        assert_eq!(
+            t.w.presents_at_the_bottom(),
+            [None; crate::runners::PRESENTS]
+        );
         t.present("rest:1:1");
-        assert_eq!(t.w.presents_at_the_bottom(), [None; santa::present::MOST]);
+        assert_eq!(
+            t.w.presents_at_the_bottom(),
+            [None; crate::runners::PRESENTS]
+        );
         t.present("rest:bottom:3");
         let bounds = t.w.gift.look[0].bounds();
         let told = t.w.presents_at_the_bottom();
@@ -2406,7 +2773,7 @@ mod tests {
         let Some(mut t) = Wintry::new() else { return };
         // Where the middle of a picture of it is, kept so far along its way.
         let held = |t: &mut Wintry, along: &str| {
-            t.w.present_command("off").unwrap();
+            t.w.present_command(Kind::Present, "off").unwrap();
             t.w.santa_command(&format!("at:{along}")).unwrap();
             t.frame();
             t.w.gift.gave = None;
@@ -2467,8 +2834,8 @@ mod tests {
         t.w.apply_settings(crate::settings::Action::Close);
         // One it lets go by itself is its one as well: a click just after
         // goes nowhere, and brings no other.
-        t.w.present_command("off").unwrap();
-        t.w.present_command("fly:1:2:0.02").unwrap();
+        t.w.present_command(Kind::Present, "off").unwrap();
+        t.w.present_command(Kind::Present, "fly:1:2:0.02").unwrap();
         t.w.gift.gave = None;
         let began = Instant::now();
         while count(&t) == 0 {
@@ -2488,7 +2855,7 @@ mod tests {
         for _ in 0..santa::present::MOST {
             t.w.survey_for_present();
             t.frame();
-            let _ = t.w.present_command("add:bottom");
+            let _ = t.w.present_command(Kind::Present, "add:bottom");
         }
         t.frame();
         if count(&t) == santa::present::MOST {
@@ -2510,18 +2877,18 @@ mod tests {
         // comes back).
         t.w.santa.land();
         let id = t.w.active.unwrap();
-        let guard_on = t.w.options.config.billing_guard;
-        let slot = t.w.slot_mut(id).unwrap();
-        let leave = slot.leave(guard_on, Sent::Passing).unwrap();
         // (Two of them to a line, which the window has room for: a line that
         // is broken in two has a row of next to nothing after it.)
         let line = "https://example.com/a/page ".repeat(2) + "\n";
-        let row = slot.session.grid().cell_h as f32;
-        slot.session.text(&line.repeat(40), leave);
+        let row = t.w.slot(id).unwrap().session.grid().cell_h as f32;
+        let mut typed = t.types(id, &line.repeat(40));
         t.w.mouse_move(on.x, on.y);
         let began = Instant::now();
         while !t.w.over_link() {
             assert!(began.elapsed() < Duration::from_secs(60), "no link there");
+            if typed.elapsed() > Duration::from_secs(1) {
+                typed = t.types(id, &line.repeat(40));
+            }
             thread::sleep(Duration::from_millis(5));
             t.frame();
             // (It may lie between two of them; or in a row where what is
@@ -2569,10 +2936,10 @@ mod tests {
             t.w.survey_for_present();
             t.frame();
             let at = 60 + 130 * n;
-            t.w.present_command(&format!(
-                "{}:at:{at},300",
-                ["add", "rest"][usize::from(n == 0)]
-            ))
+            t.w.present_command(
+                Kind::Present,
+                &format!("{}:at:{at},300", ["add", "rest"][usize::from(n == 0)]),
+            )
             .unwrap();
         }
         t.frame();
@@ -2630,7 +2997,8 @@ mod tests {
         // One that lies on the first session's window, for comparison, and
         // one in the air over the middle of it.
         t.present(&format!("rest:{first}:2"));
-        t.w.present_command("add:air:500,400:1").unwrap();
+        t.w.present_command(Kind::Present, "add:air:500,400:1")
+            .unwrap();
         t.w.gift.present.calm();
         t.frame();
         let floats = |t: &Wintry| -> Option<(f32, f32)> {
@@ -2745,17 +3113,18 @@ mod tests {
         let Some(mut t) = Wintry::new() else { return };
         // On an edge there is none, of the box or of the gift.
         t.present("rest:bottom:1");
-        t.w.present_command("open").unwrap();
+        t.w.present_command(Kind::Present, "open").unwrap();
         t.frame();
         assert_eq!(t.w.unwrapping_tiles().len(), 1);
         t.emptied();
         // In mid-air it is there from the first, under the opening and the
         // name, and is drawn first.
-        t.w.present_command("gift:teddy-bear").unwrap();
+        t.w.present_command(Kind::Present, "gift:teddy-bear")
+            .unwrap();
         t.present("rest:air:400,300:1");
         let look = t.w.gift.look[0];
         let was = t.w.present_shadow(&look).unwrap().0.1;
-        t.w.present_command("open").unwrap();
+        t.w.present_command(Kind::Present, "open").unwrap();
         t.frame();
         let shadow = |t: &Wintry| {
             let tiles = t.w.unwrapping_tiles();
@@ -2786,7 +3155,7 @@ mod tests {
         }
         assert!(seen > 15, "{seen}");
         // It fades as the gift does, and nothing is left of either.
-        t.w.present_command("send").unwrap();
+        t.w.present_command(Kind::Present, "send").unwrap();
         t.w.unwrapping_goes_by(Duration::ZERO);
         let began = Instant::now();
         let mut least = 1.0f32;
@@ -2825,7 +3194,8 @@ mod tests {
                 ("guitar", Some(24.0)),
                 ("snow-globe", Some(50.0)),
             ] {
-                t.w.present_command(&format!("gift:{gift}")).unwrap();
+                t.w.present_command(Kind::Present, &format!("gift:{gift}"))
+                    .unwrap();
                 t.present(&format!("rest:air:{x},{y}:{}", 1 + lines % 6));
                 t.stood(ITS_OWN);
                 // The line typed at is at one height or another about it.
@@ -2850,13 +3220,15 @@ mod tests {
         }
         assert!(lines > 25, "{lines}");
         // Beside others that float it is clear of them.
-        t.w.present_command("gift:bicycle").unwrap();
+        t.w.present_command(Kind::Present, "gift:bicycle").unwrap();
         t.present("rest:air:300,300:1");
-        t.w.present_command("add:air:360,300:2").unwrap();
-        t.w.present_command("add:air:360,250:3").unwrap();
+        t.w.present_command(Kind::Present, "add:air:360,300:2")
+            .unwrap();
+        t.w.present_command(Kind::Present, "add:air:360,250:3")
+            .unwrap();
         t.frame();
         t.w.gift.ground.passing = Vec::new();
-        t.w.present_command("open").unwrap();
+        t.w.present_command(Kind::Present, "open").unwrap();
         let [gift, name] = t.w.gifts_rest()[0];
         assert_eq!(t.w.gift.look.len(), 2);
         for other in all_of(&t) {
@@ -2873,7 +3245,7 @@ mod tests {
         // the words.
         t.present("rest:air:600,300:1");
         assert!(t.w.gift.ground.words.is_empty());
-        let landing = t.w.about_to_land(Instant::now());
+        let landing = t.w.about_to_land(Kind::Present, Instant::now());
         assert!(landing.words.len() >= 6, "{:?}", landing.words);
         // They are where they are drawn: in the window, a row high, as wide
         // as they are long.
@@ -2899,11 +3271,12 @@ mod tests {
             assert!(t.w.gift.ground.words.is_empty());
             let lies = all_of(t)[0];
             assert!(!t.w.gift.look[0].over);
-            let words = t.w.about_to_land(Instant::now()).words;
+            let words = t.w.about_to_land(Kind::Present, Instant::now()).words;
             assert!(!words.iter().any(|words| meet(words, &lies)), "{lies:?}");
         };
-        t.w.present_command("off").unwrap();
-        t.w.present_command("fly:1:1:0.3:floats").unwrap();
+        t.w.present_command(Kind::Present, "off").unwrap();
+        t.w.present_command(Kind::Present, "fly:1:1:0.3:floats")
+            .unwrap();
         let began = Instant::now();
         while !t.w.gift.present.lies() {
             assert!(began.elapsed() < Duration::from_secs(60), "it lets none go");
@@ -2912,7 +3285,7 @@ mod tests {
         clear(&mut t);
         let mut over_words = 0;
         for along in ["0.3", "0.4", "0.5", "0.6"] {
-            t.w.present_command("off").unwrap();
+            t.w.present_command(Kind::Present, "off").unwrap();
             t.w.santa_command(&format!("at:{along}")).unwrap();
             t.w.santa.carry(santa::present::Drop {
                 along: 0.0,
@@ -2926,7 +3299,7 @@ mod tests {
             let pixel = t.w.present_pixel().unwrap();
             let (home, _) = t.w.gift.ground.landing(&leaving, pixel).unwrap();
             let blind = t.w.gift.ground.place(home, 0.0, 0, pixel).unwrap();
-            let words = t.w.about_to_land(now).words;
+            let words = t.w.about_to_land(Kind::Present, now).words;
             let there = Block {
                 from: (blind.0 + 14.0, blind.1 + 16.0),
                 to: (blind.0 + 74.0, blind.1 + 56.0),
@@ -2937,11 +3310,11 @@ mod tests {
         }
         assert!(over_words > 0);
         // It keeps off a gift that is out as well, and off its name.
-        t.w.present_command("off").unwrap();
+        t.w.present_command(Kind::Present, "off").unwrap();
         t.present("rest:air:500,300:1");
-        t.w.present_command("open").unwrap();
+        t.w.present_command(Kind::Present, "open").unwrap();
         let out = t.w.gifts_rest()[0];
-        let landing = t.w.about_to_land(Instant::now());
+        let landing = t.w.about_to_land(Kind::Present, Instant::now());
         for (from, to) in out {
             let (from, to) = (from.into(), to.into());
             assert!(landing.passing.contains(&Block { from, to }));
@@ -2954,7 +3327,7 @@ mod tests {
         t.w.set_viewport((1300, 800), 1.0, 28.0).unwrap();
         t.resize();
         t.present("rest:air:500,300:1");
-        t.w.present_command("add:1:2").unwrap();
+        t.w.present_command(Kind::Present, "add:1:2").unwrap();
         t.frame();
         let (floats, lies): (Vec<Look>, Vec<Look>) =
             t.w.gift.look.iter().partition(|look| look.floats());
@@ -2966,7 +3339,10 @@ mod tests {
         assert!(around.ground.taken.contains(&lies[0].bounds()));
         assert!(!around.ground.taken.contains(&floats[0].bounds()));
         // Whoever comes along the bottom is told of neither.
-        assert_eq!(t.w.presents_at_the_bottom(), [None; santa::present::MOST]);
+        assert_eq!(
+            t.w.presents_at_the_bottom(),
+            [None; crate::runners::PRESENTS]
+        );
         // With snow deep on the window's edge, one that lies there is on it,
         // and one that floats just there is where it was.
         t.w.drift_command("after:0").unwrap();
@@ -3028,7 +3404,7 @@ mod tests {
         for step in ["fall:0.3", "fall:0.9"] {
             t.w.survey_for_present();
             t.frame();
-            t.w.present_command(&format!("{step}:1:1:0.5:floats"))
+            t.w.present_command(Kind::Present, &format!("{step}:1:1:0.5:floats"))
                 .unwrap();
             t.w.open_settings();
             t.frame();
@@ -3038,11 +3414,12 @@ mod tests {
             assert!(over.is_empty() && !under.is_empty(), "{step}");
             t.w.apply_settings(crate::settings::Action::Close);
         }
-        t.w.present_command("off").unwrap();
+        t.w.present_command(Kind::Present, "off").unwrap();
         t.present("rest:air:500,300:1");
         assert_eq!(t.w.present_tiles(&t.w.gift.look)[1].len(), 0);
         // One that falls to an edge is over it until it has landed.
-        t.w.present_command("fall:0.5:1:1:0.5:lands").unwrap();
+        t.w.present_command(Kind::Present, "fall:0.5:1:1:0.5:lands")
+            .unwrap();
         t.frame();
         let look = t.w.gift.look[0];
         assert!(look.over && !look.floats());
@@ -3077,8 +3454,8 @@ mod tests {
         // one at the bottom. They go up and down and stir, and are where they
         // are.
         t.present("rest:air:500,300:1");
-        t.w.present_command("add:1:2").unwrap();
-        t.w.present_command("add:bottom:4").unwrap();
+        t.w.present_command(Kind::Present, "add:1:2").unwrap();
+        t.w.present_command(Kind::Present, "add:bottom:4").unwrap();
         t.w.gift.present.calm();
         t.frame();
         let there = |t: &Wintry| -> Vec<(u64, f32, f32)> {
@@ -3134,15 +3511,16 @@ mod tests {
         asks(&mut t, id, false);
         assert_eq!(there(&t), was[1..]);
         // One let go while there is a question keeps off it, as ever.
-        t.w.present_command("off").unwrap();
+        t.w.present_command(Kind::Present, "off").unwrap();
         t.emptied();
         asks(&mut t, id, true);
         t.w.survey_for_present();
         t.frame();
-        let landing = t.w.about_to_land(Instant::now());
+        let landing = t.w.about_to_land(Kind::Present, Instant::now());
         let question = t.w.gift.ground.passing[0];
         assert!(landing.passing.contains(&question));
-        t.w.present_command("fall:1:1:1:0.5:floats").unwrap();
+        t.w.present_command(Kind::Present, "fall:1:1:1:0.5:floats")
+            .unwrap();
         t.frame();
         assert!(!meet(&question, &all_of(&t)[0]), "{:?}", all_of(&t));
     }
@@ -3283,16 +3661,16 @@ mod tests {
         // (What is typed at its program comes back, as links.)
         let link = "\u{1b}]8;;https://example.com/a/page\u{1b}\\a page of words\u{1b}]8;;\u{1b}\\ ";
         let id = t.w.active.unwrap();
-        let guard_on = t.w.options.config.billing_guard;
-        let slot = t.w.slot_mut(id).unwrap();
-        let leave = slot.leave(guard_on, Sent::Passing).unwrap();
-        slot.session
-            .text(&(link.repeat(3) + "\n").repeat(40), leave);
+        let lines = (link.repeat(3) + "\n").repeat(40);
+        let mut typed = t.types(id, &lines);
         let middle = t.w.active_pose();
         let began = Instant::now();
         let mut row = 0.0;
         while t.w.link_note_params().is_none() {
             assert!(began.elapsed() < Duration::from_secs(60), "no link there");
+            if typed.elapsed() > Duration::from_secs(1) {
+                typed = t.types(id, &lines);
+            }
             row = (row + 7.0) % 90.0;
             t.w.mouse_move(middle.x - 60.0 + row, middle.y + 60.0 + row);
             thread::sleep(Duration::from_millis(5));
@@ -3322,7 +3700,7 @@ mod tests {
         let bird = t.w.perches.sits(now, t.w.scale);
         assert_eq!(bird.len(), 1, "it sits");
         let snowman = t.w.snowman_block().expect("he stands");
-        let landing = t.w.about_to_land(now);
+        let landing = t.w.about_to_land(Kind::Present, now);
         for there in [bird[0], snowman] {
             assert!(landing.passing.contains(&there), "{there:?}");
         }
@@ -3386,7 +3764,7 @@ mod tests {
         }
         t.w.survey_for_present();
         t.frame();
-        let landing = t.w.about_to_land(Instant::now());
+        let landing = t.w.about_to_land(Kind::Present, Instant::now());
         assert_eq!(landing.written.len(), 2);
         for id in [first, second] {
             let slot = t.w.slot(id).unwrap();
@@ -3425,10 +3803,12 @@ mod tests {
         };
         sized(&mut t, (2600, 1600));
         t.present("rest:air:900,400:1");
-        t.w.present_command("add:air:980,400:2").unwrap();
-        t.w.present_command("add:air:900,480:3").unwrap();
-        t.w.present_command("add:1:4").unwrap();
-        t.w.present_command("add:1:5").unwrap();
+        t.w.present_command(Kind::Present, "add:air:980,400:2")
+            .unwrap();
+        t.w.present_command(Kind::Present, "add:air:900,480:3")
+            .unwrap();
+        t.w.present_command(Kind::Present, "add:1:4").unwrap();
+        t.w.present_command(Kind::Present, "add:1:5").unwrap();
         t.w.gift.present.calm();
         t.frame();
         let there = |t: &Wintry| -> Vec<(u64, f32, f32)> {

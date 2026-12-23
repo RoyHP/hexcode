@@ -2212,6 +2212,30 @@ or `resting`, or `opening`; on what, or how far across the window and down it
 one floats (`on=the air (0.58,0.42)`, shares of as far as it can be with all
 of it in sight); where it is drawn, and where to click it.
 
+The Christmas cookies (`src/santa/cookie.rs`) are kept among the presents and do
+all that a present does by the same code: a design past the six presents' is a
+cookie's (`present::Kind`). A flight's cookie has numbers of its own from the
+seed, so the presents are what they would be without any
+(`src/santa/same.rs` holds those of twenty thousand hours to what 0.15.8 let
+go), and a present is placed as if there were none: a cookie in its way moves
+over (`Present::make_way`). The steps are `cookie:fly`, `cookie:fall`,
+`cookie:rest`, `cookie:add` (up to three), `cookie:wiggle`,
+`cookie:age:SECONDS` and `cookie:off`, as for a present but with a cookie's
+number (1 to 24) or name (`gingerbread-man`) where that has its design;
+`cookie:eat` eats the first at rest as a click does, and `cookie:eat:MS` keeps
+it that far eaten (`src/santa/cookie/eating.rs`). Each kind's steps leave the
+other alone. `dump` has a `cookie:` line in the words of the `present:` one,
+and tells of one being eaten in the `opened:` line. With
+`HEXCODE_COOKIE_PICTURES` set to a folder, `cargo test
+the_cookies_can_be_looked_at` writes sheets of them there.
+
+What has been had is in groups: `Group` in `src/config/achievements.rs` has the
+name each is kept under in the settings file, and `GROUPS` in
+`src/settings/achievements.rs` its heading, its things and their pictures.
+Another group is one more entry in each.
+`settings:achievements` opens the page, and `settings:point:N` points at its
+Nth place, counted through all the groups.
+
 The sleigh, the plow, the bird, the elf, the owl and what crosses the bottom each
 have a timetable of their own, a function of a seed and the clock that
 knows nothing of the others. Which of them is on is decided in one place,

@@ -1891,7 +1891,14 @@ seconds after the click in all. One opened in mid-air has a shadow under it and 
 either is where it would be, it comes to rest a little higher, lower or to one side, if there is room for it near; and
 where several come out at once and there is not room for all, they lie over one another rather than on that line.
 A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere
-else goes where it always would. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
+else goes where it always would. About one time in four that it comes by (one in three on 24 and 25 December) it lets a Christmas cookie go as
+well, a second or more before or after the other or by itself; a click on it as it goes by makes no difference to that.
+A cookie floats or lands, keeps off the same things, moves a little now and then and is gone after twenty minutes in
+the same way, but it is a little smaller, and up to three can be there at once besides the five. It makes way: where the
+other is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
+bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time, and all of it is over
+in four seconds. There are twenty-four, and one you have not had yet is more likely to come than one you have. The pet has a word to say
+about some of them; Cosmo leaves the ones with chocolate alone, and says so. In the same months, with the winter theme on, a strand of small coloured lights hangs along the very top of the window wherever there
 is a clear stretch for it (it keeps out of the way of the title, the tags, the pet and what it says, and in a
 window with no clear stretch there is none), twinkling slowly; and now and then something small comes by for a
 few seconds, along the bottom of the window, onto the top edge of a session's window, or from behind one. After dark,
@@ -1925,13 +1932,15 @@ typed and says why. A list longer than eight entries moves as you go
 down it. "Edit the file itself" opens it in your editor instead.
 
 Beside "Settings" at the top of the panel is "Achievements", a page of its own (click it, or press Enter on it):
-for now, the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"). Each
-gift has a place there, in an order that never changes. One not opened yet is a question mark, which gives
-nothing away; one opened shows its picture. Point at one, or move to it with the arrow keys, to see it larger
-with its name, the day it first came out and how many times it has. The page is there all year, though presents
-only come in the snowy months. It is kept in the settings file as one string (`achievements`): the gifts opened,
+the Christmas gifts that have come out of presents, with how many of them there are ("7 of 43"), and under them the
+Christmas cookies you have eaten, with theirs. Each
+has a place there, in an order that never changes. One not opened or eaten yet is a question mark, which gives
+nothing away; one that was shows its picture. Point at one, or move to it with the arrow keys (they go from the one
+group into the other), to see it larger
+with its name, the day it was first opened or eaten and how many times it has been. The page is there all year, though both
+only come in the snowy months. It is kept in the settings file as one string (`achievements`): the gifts opened and the cookies eaten,
 each by a number of its own, when it first was and how often, as JSON written in base64. A gift counts from
-the click that opens its present, and is written there and then, so none is lost if you turn to something else before
+the click that opens its present, and a cookie from the click that eats it, and is written there and then, so none is lost if you turn to something else before
 it is out of its box; two copies of the app open at once each add to what the
 other wrote.
 

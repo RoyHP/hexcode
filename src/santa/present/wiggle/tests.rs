@@ -373,7 +373,7 @@ fn it_does_not_move_in_the_air_as_it_opens_or_as_it_fades() {
     // (It is made older by the clock on the wall, which is not kept to the
     // nanosecond: so about then.)
     let mut present = lying(now);
-    present.age(STAYS - FADES - ms(600));
+    present.age(super::super::Kind::Present, STAYS - FADES - ms(600));
     for after in [0, 200, 500] {
         let next = tend(&mut present, now, now + ms(after));
         let about = now + ms(600);
@@ -522,7 +522,14 @@ fn a_test_can_have_it_move_now_or_keep_it_part_way_through_a_move() {
     // Kept still, it asks for no frame for it.
     let next = tend(&mut present, now, now + ms(1000));
     assert_eq!(next, Next::At(now + STAYS - FADES));
-    let line = present.describe(now, WALL, None, &ground(), Some(PIXEL), 2.0);
+    let line = present.describe(
+        super::super::Kind::Present,
+        (now, WALL),
+        None,
+        &ground(),
+        Some(PIXEL),
+        2.0,
+    );
     assert!(
         line.contains(" held at 0.50 of its lid move goes in "),
         "{line}"
@@ -535,7 +542,14 @@ fn a_test_can_have_it_move_now_or_keep_it_part_way_through_a_move() {
         assert!(present.wiggle(go, Some(one), None));
         assert_eq!(tend(&mut present, now, go), Next::At(go + BEAT));
         assert_ne!(look(&present, now, go + ms(10)).pose, Pose::STILL);
-        let line = present.describe(go, wall(now, go), None, &ground(), Some(PIXEL), 2.0);
+        let line = present.describe(
+            super::super::Kind::Present,
+            (go, wall(now, go)),
+            None,
+            &ground(),
+            Some(PIXEL),
+            2.0,
+        );
         let says = format!(" moving: {} goes in ", one.name());
         assert!(line.contains(&says), "{line}");
         let ends = go + one.lasts();
@@ -544,7 +558,14 @@ fn a_test_can_have_it_move_now_or_keep_it_part_way_through_a_move() {
             panic!("it has more to come");
         };
         assert!((go + ms(3000)..=go + ms(5000)).contains(&next));
-        let line = present.describe(ends, wall(now, ends), None, &ground(), Some(PIXEL), 2.0);
+        let line = present.describe(
+            super::super::Kind::Present,
+            (ends, wall(now, ends)),
+            None,
+            &ground(),
+            Some(PIXEL),
+            2.0,
+        );
         let due = (next - ends).as_secs_f32();
         assert!(line.contains(&format!(" moves in {due:.1}s")), "{line}");
     }

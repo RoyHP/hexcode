@@ -13,11 +13,12 @@
 //! ended and the pause after it is over, ahead of all else that waits.
 //!
 //! On some flights it lets a present go on its way by itself: see
-//! `present`. On the three days before Christmas Eve it comes more often
+//! `present`. And on some, besides, a Christmas cookie: see `cookie`. On the three days before Christmas Eve it comes more often
 //! each day, and on the Eve and Christmas Day every five minutes, with a
 //! present each time: see `eve`.
 
 mod art;
+pub mod cookie;
 mod eve;
 pub mod gift;
 pub mod present;
@@ -362,6 +363,9 @@ struct Flight {
     /// one go: which of them, and where it goes. None once it has given one, by itself or
     /// caught: a flight has one present at the most.
     spare: Option<present::Drop>,
+    /// The cookie it has still to let go, if it has one. (It lets that go
+    /// whatever becomes of its present.)
+    cookie: Option<cookie::Drop>,
     /// Whether it set out on Christmas Eve or Christmas Day: then its nose
     /// glows, and its present is sure to find a place.
     glows: bool,
@@ -426,6 +430,7 @@ struct Booked {
     way: Way,
     drop: Option<present::Drop>,
     spare: present::Drop,
+    cookie: Option<cookie::Drop>,
     glows: bool,
 }
 
@@ -536,6 +541,7 @@ impl Santa {
                 way: Way::of(self.seed, hour, way),
                 drop,
                 spare: drop.unwrap_or_else(sure),
+                cookie: cookie::Drop::of(self.seed, (hour, way), self.is_best(wall.hour)),
                 glows: self.is_best(wall.hour),
             };
             match self.booked {
@@ -597,6 +603,7 @@ impl Santa {
             held: None,
             drop: booked.drop,
             spare: Some(booked.spare),
+            cookie: booked.cookie,
             glows: booked.glows,
         });
     }
@@ -611,6 +618,7 @@ impl Santa {
             way: Way::of(seed, 0, 0),
             drop: None,
             spare: present::Drop::sure(seed, 0, 0),
+            cookie: None,
             glows: self.span.is_some_and(|span| span.best()),
         };
         if turns.due(Act::Sleigh, now) == Word::Go {
@@ -647,6 +655,7 @@ impl Santa {
             held: held.map(|along| along.clamp(0.0, 1.0)),
             drop: None,
             spare: Some(present::Drop::sure(seed, 0, 0)),
+            cookie: None,
             glows: self.span.is_some_and(|span| span.best()),
         });
     }
@@ -705,6 +714,46 @@ impl Santa {
         if let Some(flight) = &mut self.flight {
             (flight.drop, flight.spare) = (Some(drop), Some(drop));
         }
+    }
+
+    /// For tests: and this cookie.
+    pub fn carry_cookie(&mut self, cookie: cookie::Drop) {
+        if let Some(flight) = &mut self.flight {
+            flight.cookie = Some(cookie);
+        }
+    }
+
+    /// Whether the flight in the air has a cookie still to let go.
+    pub fn carries_cookie(&self) -> bool {
+        self.flight
+            .as_ref()
+            .is_some_and(|flight| flight.cookie.is_some())
+    }
+
+    /// The cookie the flight lets go, once it is as far along as it lets it go,
+    /// and only once: how it leaves, but for which cookie it is, and what that
+    /// is to be drawn from (see `cookie::pick`). There may be no place for it:
+    /// then there is none.
+    pub fn lets_a_cookie_go(
+        &mut self,
+        now: Instant,
+        viewport: (u32, u32),
+        scale: f32,
+    ) -> Option<(present::Leaving, u64)> {
+        let flight = self.flight.as_mut()?;
+        let pixel = pixel(viewport, scale)?;
+        let cookie = flight.cookie.filter(|_| flight.held.is_none())?;
+        if flight.along(now)? < cookie.along {
+            return None;
+        }
+        flight.cookie = None;
+        let sleigh = flight.way.place(cookie.along, viewport, pixel);
+        let at = flight.began + CROSSING.mul_f32(cookie.along);
+        let leaving = present::Leaving {
+            aim: cookie.aim,
+            ..present::Leaving::off(sleigh, pixel, present::of_cookie(0), at)
+        };
+        Some((leaving, cookie.seed))
     }
 
     /// The present the flight lets go by itself, once it is as far along as
@@ -797,6 +846,9 @@ impl Santa {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod same;
 
 #[cfg(test)]
 mod tests {
@@ -1116,6 +1168,7 @@ mod tests {
             way: Way::of(SEED, HOUR - 3600, 0),
             drop: None,
             spare: present::Drop::sure(SEED, HOUR, 0),
+            cookie: None,
             glows: false,
         });
         // The Eve's first falls due while it does: still one flight
@@ -1152,6 +1205,7 @@ mod tests {
             way: Way::of(SEED, HOUR, 5),
             drop: None,
             spare: present::Drop::sure(SEED, HOUR, 0),
+            cookie: None,
             glows: true,
         };
         other.booked = Some(waiting);

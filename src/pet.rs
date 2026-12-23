@@ -1115,20 +1115,36 @@ impl Pet {
     /// its bubble and that it has not said lately; failing all of those,
     /// one of its lines about presents. Returns whether it said anything.
     pub fn unwrapped(&mut self, now: Instant, lines: &[String]) -> bool {
-        let fresh = |line: &&String| {
-            self.room.lines > 0
-                && self.room.fits(line)
-                && !self.recent.iter().any(|said| said == *line)
-        };
+        let fresh = |line: &&String| self.may_say(line);
         let Some(line) = lines.iter().find(fresh).cloned() else {
             return self.present(now);
         };
+        self.cheers(now, &line);
+        true
+    }
+
+    /// A cookie has been eaten: it says what it has to say of that one, if that
+    /// fits its bubble and it has not said it lately. Returns whether it did.
+    pub fn tasted(&mut self, now: Instant, line: &str) -> bool {
+        let says = self.may_say(line);
+        if says {
+            self.cheers(now, line);
+        }
+        says
+    }
+
+    /// Whether a line fits its bubble and has not been said lately.
+    fn may_say(&self, line: &str) -> bool {
+        self.room.lines > 0 && self.room.fits(line) && !self.recent.iter().any(|said| said == line)
+    }
+
+    /// It is pleased, and says that.
+    fn cheers(&mut self, now: Instant, line: &str) {
         self.last_input = now;
         self.moods.lift(0.08);
         let clip = if self.sleeping() { "wake" } else { "cheer" };
         self.once(clip, Then::Stand);
-        self.show(&line);
-        true
+        self.show(line);
     }
 
     /// Something it is thrilled by is on show, or no longer (a toy for a
@@ -2053,6 +2069,10 @@ mod tests {
             Skin::Pixel.sayings().contains(&(When::Present, said)),
             "{said}"
         );
+        // Of a cookie it says its line, and if it said that lately, nothing.
+        assert!(life.pet.tasted(life.now, "Checkmate."));
+        assert_eq!(life.pet.look().bubble.unwrap().0, "Checkmate.");
+        assert!(!life.pet.tasted(life.now, "Checkmate."));
         // Asleep, it wakes for it.
         assert!(life.pet.play_now("sleep"));
         assert!(life.pet.unwrapped(life.now, &["A kite!".to_owned()]));

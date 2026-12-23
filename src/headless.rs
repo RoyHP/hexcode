@@ -863,14 +863,26 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "present" => {
                 workspace.survey_for_present();
                 run_for(&mut workspace, &mut windows, Duration::ZERO)?;
-                workspace.present_command(arg)?;
+                workspace.present_command(crate::santa::present::Kind::Present, arg)?;
+            }
+            // The same of a Christmas cookie: cookie:fly, cookie:fall:FRACTION,
+            // cookie:rest, cookie:add (up to three), cookie:age:SECONDS,
+            // cookie:wiggle and cookie:off are as they are for a present, but
+            // that a cookie is told by its number, 1 to 24, or its name
+            // (gingerbread-man); cookie:eat eats the first at rest as a click
+            // does (cookie:eat:MS keeps it that far eaten).
+            "cookie" => {
+                workspace.survey_for_present();
+                run_for(&mut workspace, &mut windows, Duration::ZERO)?;
+                workspace.present_command(crate::santa::present::Kind::Cookie, arg)?;
             }
             // drift:after:SECONDS puts the snow where the next storm ended
             // that long ago: what the storm left lying, then (ten seconds
             // on) the plow, then the thaw.
             "drift" => workspace.drift_command(arg)?,
             // settings:achievements opens the settings at the page of
-            // things had; settings:point:N points at its Nth place.
+            // things had; settings:point:N points at its Nth place, counted
+            // through the gifts and then the cookies.
             // settings:themes opens them at the page of themes, where
             // settings:point:N points at the Nth row in sight.
             // settings:edit:NAME and settings:copy:NAME open the editor of
