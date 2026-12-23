@@ -781,7 +781,7 @@ fn a_name_with_its_accents_apart_is_one_file_in_both_lists() {
 }
 
 #[test]
-fn a_film_is_looked_at_by_a_picture_of_it_and_played() {
+fn a_film_is_said_to_be_so_long_and_is_played_whatever_is_known_of_it() {
     let mut view = storefront(168, 52);
     let mut with = status();
     with.files.push(change(Side::New, 'U', "public/tour.mp4"));
@@ -793,17 +793,33 @@ fn a_film_is_looked_at_by_a_picture_of_it_and_played() {
     click(&mut view, "gift-card.png");
     answer(&mut view, &with);
     assert!(all(&mut view).contains("⏎ full size"));
-    click(&mut view, "tour.mp4");
-    answer(&mut view, &with);
-    let said = all(&mut view);
-    assert!(
-        said.contains("new video") && said.contains("⏎ play"),
-        "{said}"
-    );
-    assert_eq!(
-        key(&mut view, Key::Enter),
-        Action::Look(Name::new("public/tour.mp4"))
-    );
+    let film = What::Picture {
+        path: Name::new("public/tour.mp4"),
+        side: 0,
+    };
+    let known = Got::Film((1920, 1080), 3_355_443, 23_599_999);
+    let not = Got::Not(Why::Failed("not played here: it is protected".to_owned()));
+    for (got, says) in [
+        (known, ["1920 × 1080 · 3.2 MB", "▶ 0:24"]),
+        (not, ["It is not shown", "it is protected"]),
+    ] {
+        click(&mut view, "gift-card.png");
+        answer(&mut view, &with);
+        click(&mut view, "tour.mp4");
+        view.take_asks();
+        assert!(view.take(&film, got, Instant::now()));
+        let said = all(&mut view);
+        let new = ["new video", "⏎ play"];
+        assert!(
+            new.iter().chain(&says).all(|words| said.contains(words)),
+            "{said}"
+        );
+        assert_eq!(view.picture_of(), None);
+        assert_eq!(
+            key(&mut view, Key::Enter),
+            Action::Look(Name::new("public/tour.mp4"))
+        );
+    }
 }
 
 #[test]

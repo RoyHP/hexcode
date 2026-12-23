@@ -258,9 +258,8 @@ const BGRA: u32 = letters(b"BGRA");
 const WITH_MEMORY: u32 = 1;
 /// `kCVPixelBufferLock_ReadOnly`.
 const ONLY_READ: u64 = 1;
-/// `kVTDecodeFrame_EnableAsynchronousDecompression` (nobody waits for it) and
 /// `kVTDecodeFrame_DoNotOutputFrame`.
-const NOT_WANTED: u32 = 1 | 2;
+const NOT_WANTED: u32 = 2;
 /// `kCGBitmapByteOrder32Little` and `kCGImageAlphaNoneSkipFirst`: pixels as
 /// they are in [`BGRA`], with how solid they are left out.
 const BGRX: u32 = 2 << 12 | 6;
@@ -280,6 +279,11 @@ pub fn kept_in(size: (u32, u32), room: (u32, u32)) -> (u32, u32) {
     let side = |side: f64, most: u32| ((side * by).floor() as u32).clamp(1, most.max(1));
     (side(w, size.0.min(room.0)), side(h, size.1.min(room.1)))
 }
+
+/// The decoder makes nothing of a picture: the film is given up, and it is
+/// given no other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused;
 
 /// What decodes the pictures of a film.
 pub struct Pictures {
@@ -301,7 +305,29 @@ struct Session {
     shots: Box<Shots>,
 }
 
-type Shots = Mutex<Vec<(usize, Held)>>;
+/// What the decoder has said: the pictures it has decoded, each with its
+/// number; and that there was one it makes nothing of.
+#[derive(Default)]
+struct Came {
+    shots: Vec<(usize, Held)>,
+    refused: bool,
+}
+
+type Shots = Mutex<Came>;
+
+/// A session, to be ended by another thread than the one that uses it: for
+/// when that does not come back from it.
+pub struct Ender(Held);
+
+// SAFETY: a session of the system's may be ended by any thread.
+unsafe impl Send for Ender {}
+
+impl Ender {
+    pub fn end(self) {
+        // SAFETY: a session that is held here, and so still there.
+        unsafe { VTDecompressionSessionInvalidate(self.0.0) };
+    }
+}
 
 impl Drop for Session {
     fn drop(&mut self) {
@@ -330,17 +356,18 @@ extern "C" fn decoded(
     _: Time,
     _: Time,
 ) {
-    if status != 0 || image.is_null() {
-        return;
-    }
     // SAFETY: `with` is the `Shots` the session was made with, which
     // outlives it; the picture is the system's, and held on to here for as
     // long as it is wanted.
     unsafe {
-        let shots = &*with.cast::<Shots>();
-        if let Some(image) = Held::of(super::CFRetain(image)) {
-            let mut shots = shots.lock().unwrap_or_else(PoisonError::into_inner);
-            shots.push((n as usize, image));
+        let told = &*with.cast::<Shots>();
+        let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+        told.refused |= status != 0;
+        if status == 0
+            && !image.is_null()
+            && let Some(image) = Held::of(super::CFRetain(image))
+        {
+            told.shots.push((n as usize, image));
         }
     }
 }
@@ -404,9 +431,22 @@ impl Pictures {
     pub fn begin(&mut self, room: (u32, u32)) -> Result<(), NotPlayed> {
         let (w, h) = kept_in(self.size, room);
         let kept = if self.turns % 2 == 1 { (h, w) } else { (w, h) };
+        // (A test has a film decoded by the system on the machines that build
+        // and nowhere else, whatever it is a test of.)
+        #[cfg(test)]
+        if !crate::pictures::on_a_build_machine() {
+            return Err(NotPlayed::Broken);
+        }
         self.session = None;
         self.session = Some(self.session(kept)?);
         Ok(())
+    }
+
+    /// What ends its session, from another thread.
+    pub fn ender(&self) -> Option<Ender> {
+        let session = self.session.as_ref()?;
+        // SAFETY: a session that is held.
+        Held::of(unsafe { super::CFRetain(session.session.0) }).map(Ender)
     }
 
     fn session(&self, kept: (u32, u32)) -> Result<Session, NotPlayed> {
@@ -439,8 +479,15 @@ impl Pictures {
                 &raw const told,
                 &raw mut session,
             );
-            let session = Held::of(session).filter(|_| status == 0);
-            let session = session.ok_or(NotPlayed::Kind(self.kind))?;
+            // (From here on it is ended before it is let go, whatever else.)
+            let made = Held::of(session).map(|session| Session {
+                session,
+                kept,
+                shots,
+            });
+            let made = made.filter(|_| status == 0);
+            let made = made.ok_or(NotPlayed::Kind(self.kind))?;
+            let session = &made.session;
             // What is brighter than white in a film made for that is made
             // over into what a window shows.
             let curve = CMFormatDescriptionGetExtension(
@@ -474,28 +521,27 @@ impl Pictures {
                     plain.0,
                 );
             }
-            Ok(Session {
-                session,
-                kept,
-                shots,
-            })
+            Ok(made)
         }
     }
 
     /// Decode the picture of number `n`, whose bytes these are. What comes
     /// of it, and maybe of one before it, with the number of each: nothing,
-    /// if the decoder makes nothing of it; nor if it is not `wanted`, and
-    /// only there for those after it.
-    pub fn decode(&mut self, bytes: &[u8], n: usize, wanted: bool) -> Vec<(usize, Shot)> {
+    /// if it is not `wanted`, and only there for those after it. One that is
+    /// refused is the last: its session is ended there and then.
+    pub fn decode(
+        &mut self,
+        bytes: &[u8],
+        n: usize,
+        wanted: bool,
+    ) -> Result<Vec<(usize, Shot)>, Refused> {
         let _pool = Pool::new();
-        let Some(session) = &self.session else {
-            return Vec::new();
-        };
+        let session = self.session.as_ref().ok_or(Refused)?;
         // SAFETY: as in `session`. The bytes are copied into memory of the
-        // system's own, as many as there is room for in it; and with no flags
-        // the decoder has said what came of the picture when the call is over.
-        // (Of one that is not wanted it may say so later, and nothing came.)
-        unsafe {
+        // system's own, as many as there is room for in it; and as it is not
+        // told that it may do so later, the decoder has said what came of the
+        // picture when the call is over.
+        let status = unsafe {
             let mut block = std::ptr::null();
             CMBlockBufferCreateWithMemoryBlock(
                 std::ptr::null(),
@@ -508,11 +554,9 @@ impl Pictures {
                 WITH_MEMORY,
                 &raw mut block,
             );
-            let Some(block) = Held::of(block) else {
-                return Vec::new();
-            };
+            let block = Held::of(block).ok_or(Refused)?;
             if CMBlockBufferReplaceDataBytes(bytes.as_ptr(), block.0, 0, bytes.len()) != 0 {
-                return Vec::new();
+                return Err(Refused);
             }
             let timing = Timing {
                 lasts: Time::NONE,
@@ -531,21 +575,26 @@ impl Pictures {
                 &raw const len,
                 &raw mut sample,
             );
-            let Some(sample) = Held::of(sample) else {
-                return Vec::new();
-            };
+            let sample = Held::of(sample).ok_or(Refused)?;
             VTDecompressionSessionDecodeFrame(
                 session.session.0,
                 sample.0,
                 if wanted { 0 } else { NOT_WANTED },
                 n as *mut c_void,
                 std::ptr::null_mut(),
-            );
+            )
+        };
+        let told = {
+            let mut told = session.shots.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *told)
+        };
+        let kept = session.kept;
+        if status != 0 || told.refused {
+            self.session = None;
+            return Err(Refused);
         }
-        let mut shots = session.shots.lock().unwrap_or_else(PoisonError::into_inner);
-        let shots = std::mem::take(&mut *shots).into_iter();
         // (Only as large as it was to be: what is sent is held to that.)
-        shots
+        let shots = (told.shots.into_iter())
             .filter(|(_, image)| {
                 // SAFETY: a picture of the system's.
                 let (kind, size) = unsafe {
@@ -557,13 +606,13 @@ impl Pictures {
                         ),
                     )
                 };
-                kind == BGRA && size == (session.kept.0 as usize, session.kept.1 as usize)
+                kind == BGRA && size == (kept.0 as usize, kept.1 as usize)
             })
             .map(|(n, image)| {
                 let turns = self.turns;
                 (n, Shot { image, turns })
-            })
-            .collect()
+            });
+        Ok(shots.collect())
     }
 }
 

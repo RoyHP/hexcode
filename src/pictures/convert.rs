@@ -278,7 +278,7 @@ mod tests {
                 assert_eq!((kind, kind_of(&made)), ("public.jpeg", Some("public.jpeg")));
             }
             // (Whether HEICs are decoded at all is the system's.)
-            Err(why) => println!("no HEIC is decoded here: {why:?}"),
+            Err(_) => crate::pictures::no_heic(),
         }
         // One in greys with ten bits to each keeps its white. (There are
         // Macs that decode some HEICs and not others, and older systems
@@ -295,7 +295,7 @@ mod tests {
                     "{pixel:?}"
                 );
             }
-            Err(why) => println!("no grey HEIC is decoded here: {why:?}"),
+            Err(_) => crate::pictures::no_heic(),
         }
         let page = Page {
             index: 0,

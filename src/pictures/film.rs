@@ -14,7 +14,9 @@
 
 mod check;
 mod child;
+mod fell;
 pub(in crate::pictures) mod index;
+mod open;
 mod player;
 pub mod sound;
 mod source;
@@ -22,15 +24,18 @@ mod start;
 mod still;
 #[cfg(test)]
 pub(crate) mod tests;
+mod watch;
 pub(in crate::pictures) mod wire;
 
 pub use child::{asked, run};
+pub use fell::fell;
 #[cfg(test)]
 pub use index::LONGEST;
 pub use player::Player;
 #[cfg(test)]
 pub use source::Read;
 pub use source::Source;
+pub use start::ahead;
 pub use still::still;
 
 use super::Refusal;
@@ -220,5 +225,5 @@ pub fn time_words(micros: u64) -> String {
 /// How long a film is, in the same words: to the nearest second, and never
 /// none at all.
 pub fn length_words(micros: u64) -> String {
-    time_words((micros + index::SECOND / 2).max(index::SECOND))
+    time_words(micros.saturating_add(index::SECOND / 2).max(index::SECOND))
 }

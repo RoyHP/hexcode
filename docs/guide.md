@@ -904,8 +904,8 @@ The path of a video opens it as a picture's does, on this Mac and on
 another: a file whose name ends in `.mp4`, `.m4v` or `.mov`. It is found in
 the same places, the line Claude Code writes of any file it was sent or has
 made among them (`[file] /tmp/out/film.mp4 (3.2MB)`, however it is broken
-over rows), and in the panel of a project's files, where a picture of its
-beginning stands for it and Return plays it. Left and Right step through
+over rows), and in the panel of a project's files, where it is said how long
+it is and Return plays it. Left and Right step through
 pictures and videos alike, in the order they are written.
 
 It is fitted to the window as a picture is, starts by itself, and starts
@@ -926,9 +926,8 @@ the two a thin line, to click on or drag along.
 A video is silent when it opens. If it has sound, `sound off` stands under
 it, and M turns it on for as long as that video is open.
 
-Rest the pointer on its path and a still picture of its beginning comes up
-(the first that is not black), with a sign that it is a video and how long
-it is. Nothing plays for that.
+Rest the pointer on its path and a sign comes up that it is a video, with how
+long it is (`▶ 0:27`). There is no picture of it, and nothing plays for that.
 
 **In a session on another Mac** a video is fetched as a picture is, a little
 at a time, behind whatever the session prints, and the caption says how much
@@ -936,8 +935,10 @@ of it has come. It begins to play as soon as there is enough of it, if the
 file has its index at the front (what `ffmpeg` writes with `-movflags
 +faststart`); if the index is at the end, as many programs leave it, it
 begins when all of it is here. Should it catch up with what has come, it
-waits until there is enough to go on for a few seconds. For the still picture by the pointer only that small picture crosses,
-made there. Return and Cmd+C work once all of it has come: a copy is then
+waits until there is enough to go on for a few seconds. Over a slow
+connection less of it is let be on its way at a time, so that what you type
+meanwhile is not kept waiting. For the sign by the pointer nothing of the
+video crosses. Return and Cmd+C work once all of it has come: a copy is then
 written to the app's own temporary folder, as for a picture.
 
 A video of up to 200 MB is fetched: all of it is held in memory while it is
@@ -954,9 +955,10 @@ some others besides. A 4K video is shown with fewer pixels than it has (four
 million at the most), and one filmed with a brighter light than a window
 shows is made over for it. What cannot be played says so (`not played here:
 AV1 video is not decoded on this Mac`, or `it is stored in pieces, as for
-streaming`, or `it is broken, or no video`), and Return still opens it in QuickTime Player, which may know better. `too large to
-play` is one over those bounds, and `not a video, whatever it is called` a
-file that is something else under a video's name.
+streaming`, or `it is broken, or no video`), and Return still opens it in
+QuickTime Player, which may know better. `too large to play` is one over those
+bounds, and `not a video, whatever it is called` a file that is something else
+under a video's name.
 
 An animated GIF is a picture that plays: the same keys pause it and go back
 and on in it, Return opens it in Preview, and Cmd+C copies it as the picture
@@ -964,10 +966,16 @@ it is.
 
 Like pictures, videos are decoded in a process of their own that can do
 nothing else: it has no files, no network and no other program, and is not
-even given the file, but asks for the parts of it that it wants. One that
-crashes or hangs its decoder is a video that cannot be played, and nothing
-more. Unlike a picture, a video is never decoded outside of that: on a Mac
-where it does not work, it says so.
+even given the file, but asks for the parts of it that it wants. (The decoder
+itself is the Mac's own, in a service of the system's.) What a video says of
+itself is looked through first, and one in which that does not fit together
+is not played. At the first picture the decoder makes nothing of, or takes
+longer than two seconds over, playing stops, and the viewer says so (`could
+not be decoded: …`). Such a video is not started again by itself, by stepping
+back to it or otherwise; click its path to try it once more. One whose file is
+written over while it plays stops, and the new one is played. Unlike a
+picture, a video is never decoded outside of that process: on a Mac where it
+does not work, it says so.
 
 ### Dropping files
 

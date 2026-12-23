@@ -14,7 +14,10 @@
 //! what it says is held to what it was asked and to what it said before
 //! ([`Held`]).
 
-use super::{MAX_HERE, MOST_ACROSS, MOST_KEPT, Refusal, Sound, index::LONGEST};
+use super::{
+    Kind, MAX_HERE, MOST_ACROSS, MOST_KEPT, MOST_PIXELS, Refusal, Sound,
+    index::{LONGEST, MOST_SAMPLES, SECOND},
+};
 
 pub(super) use crate::pictures::apart::Hello;
 
@@ -182,6 +185,10 @@ pub enum Said {
         rate: u32,
         many: u32,
     },
+    /// It is on its way to the picture it was told to go to, and has decoded
+    /// so many for that by now. (There may be thousands, from the last that
+    /// can be decoded by itself.)
+    AtIt(u32),
     /// One picture of the film follows, as a file of so many bytes.
     Still(u32),
     /// Nothing comes of it.
@@ -200,6 +207,16 @@ pub enum NotPlayed {
     TooManyPixels(u32, u32),
     /// Not all of the file is there.
     Short,
+    /// The decoder makes nothing of one of its pictures.
+    Refused,
+    /// It did not come back from one in time.
+    Stalled,
+}
+
+impl From<NotPlayed> for Refusal {
+    fn from(why: NotPlayed) -> Self {
+        why.refusal()
+    }
 }
 
 impl NotPlayed {
@@ -224,6 +241,12 @@ impl NotPlayed {
             }
             NotPlayed::TooManyPixels(w, h) => Refusal::TooManyPixels(w.into(), h.into()),
             NotPlayed::Short => Refusal::Unplayed("not all of it is there".to_owned()),
+            NotPlayed::Refused => {
+                Refusal::Undecoded("the decoder makes nothing of a picture in it".to_owned())
+            }
+            NotPlayed::Stalled => {
+                Refusal::Undecoded("a picture in it takes the decoder too long".to_owned())
+            }
         }
     }
 }
@@ -257,6 +280,7 @@ impl Said {
                 rate,
                 many,
             } => head(b's', [ear.into(), at, rate.into(), many.into()]),
+            Said::AtIt(many) => head(b'g', [many.into(), 0, 0, 0]),
             Said::Still(len) => head(b'j', [len.into(), 0, 0, 0]),
             Said::Not(why) => {
                 let (why, with) = match why {
@@ -266,6 +290,8 @@ impl Said {
                     NotPlayed::InPieces => (3, 0),
                     NotPlayed::TooManyPixels(w, h) => (4, pair((w, h))),
                     NotPlayed::Short => (5, 0),
+                    NotPlayed::Refused => (6, 0),
+                    NotPlayed::Stalled => (7, 0),
                 };
                 head(b'x', [why, with, 0, 0])
             }
@@ -283,10 +309,15 @@ impl Said {
     }
 }
 
+/// How far past what it was asked for the sound may go, which comes a piece at
+/// a time: longer than any piece is.
+const SOUND_OVER: u64 = 4 * SECOND;
+
 /// What the child is held to: what it was asked, and what it has said.
 #[derive(Clone, Debug)]
 pub struct Held {
     work: Work,
+    kind: Kind,
     /// How long the file is.
     size: u64,
     /// The most room there was ever said to be.
@@ -298,23 +329,34 @@ pub struct Held {
     /// way.
     pub owed: u64,
     late: u64,
-    /// The turn it is in, and when the last of its pictures was over.
-    turn: (u32, u64),
-    /// The last number its sound was asked for by.
+    /// The turn it is in, and from when on its next picture may be shown, and
+    /// until when: about where it was told to go, and then from the end of
+    /// the one before it. No further off than the film is long, in any case.
+    turn: u32,
+    next: (u64, u64),
+    /// How many it has decoded on its way there.
+    at_it: u32,
+    /// The last number its sound was asked for by, and until when it was
+    /// asked for at the most.
     ear: u32,
+    until: u64,
 }
 
 impl Held {
-    pub fn new(work: Work, size: u64, room: (u32, u32)) -> Self {
+    pub fn new(work: Work, kind: Kind, size: u64, room: (u32, u32)) -> Self {
         Self {
             work,
+            kind,
             size: size.min(MAX_HERE),
             room,
             about: None,
             owed: 0,
             late: 0,
-            turn: (0, 0),
+            turn: 0,
+            next: (0, 0),
+            at_it: 0,
             ear: 0,
+            until: 0,
         }
     }
 
@@ -322,13 +364,19 @@ impl Held {
     pub fn told(&mut self, order: &Order) {
         match order {
             Order::Go {
-                room, turn, ear, ..
+                room,
+                turn,
+                ear,
+                from,
             } => {
                 self.ear = self.ear.max(*ear);
                 self.room = (self.room.0.max(room.0), self.room.1.max(room.1));
-                self.turn = (*turn, 0);
+                (self.turn, self.at_it) = (*turn, 0);
+                // (The picture that is there then began before.)
+                self.next = (0, *from);
                 self.late += std::mem::take(&mut self.owed);
             }
+            Order::Until(then) => self.until = self.until.max(*then),
             Order::More(many) => self.owed += u64::from(*many),
             Order::Hear { ear, .. } => self.ear = self.ear.max(*ear),
             _ => {}
@@ -348,7 +396,11 @@ impl Held {
             }
             b'a' if self.about.is_none() => {
                 let size = parted(a);
-                let sides = 1..=MOST_ACROSS;
+                // (A GIF is a picture, and may be as large as one.)
+                let sides = match self.kind {
+                    Kind::Movie => 1..=MOST_ACROSS,
+                    Kind::Gif => 1..=u32::from(u16::MAX),
+                };
                 let sound = match c {
                     0 => Sound::None,
                     1 => Sound::Some,
@@ -376,13 +428,11 @@ impl Held {
                 let fits = (1..=most.0).contains(&kept.0)
                     && (1..=most.1).contains(&kept.1)
                     && pixels <= MOST_KEPT;
-                // (One after another, and none further off than the film is
-                // long.)
                 let mut in_order = b < c && c - b <= length.max(1);
-                if turn == self.turn.0 {
-                    let last = self.turn.1;
-                    in_order &= last == 0 || (b >= last && b - last <= length);
-                    self.turn.1 = c;
+                if turn == self.turn {
+                    let (from, about) = self.next;
+                    in_order &= (from..=about.saturating_add(length)).contains(&b);
+                    self.next = (c, c);
                     self.owed = self.owed.checked_sub(1)?;
                     self.late = 0;
                 } else {
@@ -397,8 +447,9 @@ impl Held {
             }
             b's' if self.work == Work::Play && self.about.is_some() => {
                 let (ear, rate, many) = (small(a)?, small(c)?, small(d)?);
-                // (None that was never asked for.)
+                // (None that was never asked for, by its number or its time.)
                 let fits = (1..=self.ear).contains(&ear)
+                    && b < self.until.saturating_add(SOUND_OVER)
                     && (8_000..=96_000).contains(&rate)
                     && (1..=MOST_SOUND).contains(&many);
                 fits.then_some(Said::Heard {
@@ -407,6 +458,12 @@ impl Held {
                     rate,
                     many,
                 })
+            }
+            b'g' if self.work == Work::Play && self.about.is_some() => {
+                let many = small(a)?;
+                let more = many > self.at_it && many as usize <= MOST_SAMPLES;
+                self.at_it = many;
+                more.then_some(Said::AtIt(many))
             }
             b'j' if self.work == Work::Still && self.about.is_some() => {
                 let len = small(a)?;
@@ -419,9 +476,15 @@ impl Held {
                 (3, 0) => NotPlayed::InPieces,
                 (4, size) => {
                     let (w, h) = parted(size);
+                    let many = u64::from(w) * u64::from(h) > MOST_PIXELS;
+                    if !many && w.max(h) <= MOST_ACROSS {
+                        return None;
+                    }
                     NotPlayed::TooManyPixels(w, h)
                 }
                 (5, 0) => NotPlayed::Short,
+                (6, 0) => NotPlayed::Refused,
+                (7, 0) => NotPlayed::Stalled,
                 _ => return None,
             })),
             _ => None,

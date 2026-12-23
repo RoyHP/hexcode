@@ -983,6 +983,12 @@ impl Paced {
         pace(&self.live).came_besides(bytes as u64);
     }
 
+    /// How long a word takes there and back with nothing in its way, as far as
+    /// that is known.
+    pub fn quickest(&self) -> Option<Duration> {
+        pace(&self.live).known()
+    }
+
     /// Its agent said back a word.
     pub fn answered(&self, word: u64) {
         pace(&self.live).answered(word, Instant::now());

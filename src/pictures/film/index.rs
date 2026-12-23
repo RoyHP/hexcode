@@ -2,8 +2,10 @@
 //! which tracks there are, and of each where every sample of it is in the
 //! file, when it is decoded and when it is shown.
 //!
-//! This is read in the process apart, like everything else that comes of a
-//! film's bytes (see [`super::child`]), and by nothing but sums on them.
+//! This is read in the process apart where a film is played, like everything
+//! else that comes of its bytes (see [`super::child`]), and by the app or its
+//! agent for what stands for one by the pointer (see [`super::still`]): by
+//! nothing but sums on them, either way.
 //! What an index says is taken for no more than it is: every number is held
 //! to what is there before it is used, a table is read no further than it
 //! goes, and there are bounds on how much is made of one ([`MOST_SAMPLES`]).
@@ -326,6 +328,37 @@ fn turned(track: &[u8]) -> u8 {
 }
 
 impl Track {
+    /// What is in a box within the description of its samples, if it is one
+    /// of pictures.
+    pub fn inside(&self, kind: &[u8; 4]) -> Option<&[u8]> {
+        // (After eight bytes of head, and seventy-eight that all have.)
+        find(self.entry.get(86..)?, &[kind])
+    }
+
+    /// How large its pictures are, the right way up and with their pixels
+    /// square.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        let side = |at: usize| {
+            let two = self.entry.get(at..)?.first_chunk::<2>()?;
+            Some(u32::from(u16::from_be_bytes(*two))).filter(|side| *side > 0)
+        };
+        let (mut w, h) = (side(32)?, side(34)?);
+        // (Pixels that are not square: by no more than makes sense.)
+        if let Some(shape) = self.inside(b"pasp")
+            && let Some((across, down)) = word(shape, 0).zip(word(shape, 4))
+            && across > 0
+            && down > 0
+        {
+            let wide = (u64::from(w) * u64::from(across)).div_ceil(u64::from(down));
+            let most = u64::from(w) * 8;
+            w = u32::try_from(wide)
+                .ok()
+                .filter(|_| wide <= most)
+                .unwrap_or(w);
+        }
+        Some(if self.turns % 2 == 1 { (h, w) } else { (w, h) })
+    }
+
     /// The samples in the order they are shown: the number of each.
     pub fn order(&self) -> Vec<u32> {
         let mut order: Vec<u32> = (0..self.samples.len() as u32).collect();
@@ -333,9 +366,32 @@ impl Track {
         order
     }
 
-    /// The one to begin decoding with, to have sample `n`.
+    /// The one to begin decoding with, to have sample `n`. (One that is shown
+    /// before the picture it follows was made from others before that: it is
+    /// begun with those.)
     pub fn key_for(&self, n: usize) -> usize {
-        let upto = self.samples.get(..=n).unwrap_or(&self.samples);
-        upto.iter().rposition(|sample| sample.key).unwrap_or(0)
+        let last = |n: usize| {
+            let upto = self.samples.get(..=n).unwrap_or(&self.samples);
+            upto.iter().rposition(|sample| sample.key).unwrap_or(0)
+        };
+        let key = last(n);
+        match (self.samples.get(n), self.samples.get(key)) {
+            (Some(one), Some(first)) if key > 0 && one.shown < first.shown => last(key - 1),
+            _ => key,
+        }
+    }
+
+    /// The samples that cannot be decoded where it was begun with `key`: those
+    /// that follow it and are shown before it were made from what is before
+    /// that too. (They are not wanted then either: see [`Track::key_for`].)
+    pub fn lost_after(&self, key: usize) -> std::collections::HashSet<usize> {
+        let first = self.samples.get(key).filter(|_| key > 0);
+        let Some(first) = first else {
+            return Default::default();
+        };
+        let after = self.samples.iter().enumerate().skip(key + 1);
+        let after = after.take_while(|(_, sample)| !sample.key);
+        let lost = after.filter(|(_, sample)| sample.shown < first.shown);
+        lost.map(|(n, _)| n).collect()
     }
 }

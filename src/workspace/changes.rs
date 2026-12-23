@@ -382,6 +382,11 @@ fn answered(ssh: &std::path::Path, job: &Job) -> Result<Came, Trouble> {
             // (Checked once more for what it is: it may be another
             // machine's word.)
             let refused = |why: pictures::Refusal| Trouble::Why(Why::Failed(why.words(None)));
+            // (Of a film there may be no picture, and only what is known.)
+            if let (true, Some(long)) = (picture.bytes.is_empty(), picture.long) {
+                let across = picture.across.unwrap_or_default();
+                return Ok(Came::Got(Got::Film(across, picture.size, long)));
+            }
             if !pictures::begins_as_picture(&picture.bytes) {
                 return Err(Trouble::Why(Why::NotPicture));
             }

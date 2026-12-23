@@ -184,6 +184,9 @@ pub struct Player {
     pub missed: u64,
     /// How many times the clock had to wait for one.
     pub stood: u64,
+    /// When it was begun, and how long the first picture took to be there.
+    begun: Instant,
+    first: Option<Duration>,
 }
 
 impl Player {
@@ -200,7 +203,7 @@ impl Player {
         let mut state = State {
             orders: VecDeque::new(),
             want: None,
-            held: Held::new(Work::Play, source.size(), room),
+            held: Held::new(Work::Play, kind, source.size(), room),
             about: None,
             turn: 0,
             frames: VecDeque::new(),
@@ -247,10 +250,7 @@ impl Player {
             (state.pid, state.link) = (None, None);
             let closed = state.closed;
             if let Some(why) = why.filter(|_| !closed) {
-                log::warn!(
-                    "a film of {} bytes was given up: {why:?}",
-                    work.source.size()
-                );
+                super::fell::remember(&work.source, &why);
                 state.ended = Some(why);
             }
             drop(state);
@@ -285,6 +285,8 @@ impl Player {
             shown: 0,
             missed: 0,
             stood: 0,
+            begun: Instant::now(),
+            first: None,
         };
         player.turn(0);
         player
@@ -496,6 +498,7 @@ impl Player {
                 }
             }
             self.until = frame.until;
+            self.first.get_or_insert_with(|| self.begun.elapsed());
             self.shown += 1;
             if let Some(missed) = self.fresh.replace(frame) {
                 self.missed += 1;
@@ -590,7 +593,7 @@ impl Player {
         let pid = state.pid;
         drop(state);
         format!(
-            "{about} at={}us {} heard={} shown={} missed={} stood={} waiting={waiting} process={}{}",
+            "{about} at={}us {} heard={} shown={} missed={} stood={} first={} waiting={waiting} process={}{}",
             self.place(now),
             match (self.paused, self.unseen, self.is_waiting()) {
                 (true, ..) => "paused",
@@ -606,6 +609,8 @@ impl Player {
             self.shown,
             self.missed,
             self.stood,
+            self.first
+                .map_or("none".to_owned(), |took| format!("{}ms", took.as_millis())),
             pid.map_or("none".to_owned(), |pid| pid.to_string()),
             ended.map_or(String::new(), |why| format!(" ended: {}", why.words(None))),
         )
@@ -629,14 +634,9 @@ impl Drop for Player {
     }
 }
 
-/// End the process, if there is one: it is seen off by the thread that
-/// hears it.
+/// Have the process end, if there is one: it is told nothing more, and lets go
+/// of what decodes before it does (see `start::Started`).
 fn end(state: &State) {
-    if let Some(pid) = state.pid {
-        // SAFETY: a child of this process that has not been waited for: its
-        // number is still its own (see `played`).
-        unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-    }
     if let Some(link) = &state.link {
         let _ = link.shutdown(std::net::Shutdown::Both);
     }
@@ -654,18 +654,20 @@ fn played(shared: &Shared, kind: Kind) -> Result<(), Refusal> {
     {
         let mut state = shared.lock();
         state.link = Some(started.link.try_clone().map_err(failed)?);
-        (state.pid, state.since) = (Some(started.child.id()), Some(Instant::now()));
+        (state.pid, state.since) = (Some(started.pid()), Some(Instant::now()));
         if state.closed {
             return Ok(());
         }
     }
     log::debug!(
         "a film is decoded by {} ({:?})",
-        started.child.id(),
+        started.pid(),
         started.rules
     );
-    let pid = started.child.id();
-    let came = thread::scope(|scope| {
+    let pid = started.pid();
+    // (It is seen off once it is known what came of the film, which waits for
+    // nothing.)
+    thread::scope(|scope| {
         let teller = thread::Builder::new().name("film orders".into());
         let teller = teller
             .spawn_scoped(scope, || see_to(shared, link, pid))
@@ -674,20 +676,36 @@ fn played(shared: &Shared, kind: Kind) -> Result<(), Refusal> {
         // (Whatever it was, nothing more is told it.)
         let mut state = shared.lock();
         end(&state);
-        // (Its number may be another's once it is waited for.)
         state.pid = None;
         state.over = true;
         drop(state);
         shared.told.notify_all();
-        let fault = teller.join().unwrap_or(None);
-        match (shared.lock().closed, fault, came) {
+        let ended = teller.join().unwrap_or(None);
+        if let Some(Ended::By(Fault::TooMuch)) = ended {
+            // (What takes all there is is not left to it for long.)
+            started.grace = GRACE_OF_MUCH;
+        }
+        match (shared.lock().closed, ended, came) {
             (true, ..) => Ok(()),
-            (_, Some(fault), _) => Err(Refusal::Undecoded(fault.words().to_owned())),
+            (_, Some(Ended::By(fault)), _) => Err(Refusal::Undecoded(fault.words().to_owned())),
+            // (Read again, it is the new one.)
+            (_, Some(Ended::Changed), _) => {
+                Err(Refusal::Failed("it changed while it was read".to_owned()))
+            }
             (.., came) => Err(came),
         }
-    });
-    drop(started);
-    came
+    })
+}
+
+/// How long one that takes too much memory is given to end by itself.
+const GRACE_OF_MUCH: Duration = Duration::from_secs(1);
+
+/// What a film was ended for from here.
+#[derive(Clone, Copy, Debug)]
+enum Ended {
+    By(Fault),
+    /// Its file is another now.
+    Changed,
 }
 
 /// Hear what the child says, until there is nothing more to hear: why.
@@ -804,6 +822,9 @@ fn hear(shared: &Shared, started: &mut Started) -> Refusal {
                     (shared.wake)();
                 }
             }
+            // (It is on its way to where it was told to go, however long that
+            // is; each time it says so it is further.)
+            Said::AtIt(_) => state.since = Some(Instant::now()),
             Said::Still(_) => return crashed(),
             Said::Not(why) => return why.refusal(),
         }
@@ -812,7 +833,7 @@ fn hear(shared: &Shared, started: &mut Started) -> Refusal {
 
 /// Tell the child what it is to do, and give it what it asks for, until
 /// nobody has the film. What it was ended for, if it was from here.
-fn see_to(shared: &Shared, mut link: UnixStream, pid: u32) -> Option<Fault> {
+fn see_to(shared: &Shared, mut link: UnixStream, pid: u32) -> Option<Ended> {
     in_haste();
     let mut state = shared.lock();
     let mut looked = Instant::now();
@@ -844,6 +865,10 @@ fn see_to(shared: &Shared, mut link: UnixStream, pid: u32) -> Option<Fault> {
                 Read::Bytes(bytes) => Some(bytes),
                 Read::Gone => Some(Vec::new()),
                 Read::NotYet => None,
+                Read::Changed => {
+                    end(&shared.lock());
+                    return Some(Ended::Changed);
+                }
             };
             if let Some(bytes) = bytes {
                 let mut now = shared.lock();
@@ -901,7 +926,7 @@ fn see_to(shared: &Shared, mut link: UnixStream, pid: u32) -> Option<Fault> {
         };
         if fault.is_some() {
             end(&state);
-            return fault;
+            return fault.map(Ended::By);
         }
         state = shared
             .told

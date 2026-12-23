@@ -40,39 +40,79 @@ const AT_ONCE: usize = 4;
 /// it is given up: the app says so with every piece it takes, and one
 /// that says nothing for this long is not taking any.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// The least a picture is sent at a time, where its connection is slow.
+const PIECE_LEAST: usize = 2 * 1024;
 /// How many refusals may wait to be said to the app. One more is not
 /// said at all, and the app gives that picture up by itself.
 const REFUSALS: usize = 8;
 
-/// How one picture's sending is going: how much of it the app has said
-/// arrived, and whether it is still wanted. Whoever hears from the app
-/// tells it; the thread that sends waits on it.
+/// How one picture's sending is going. Whoever hears from the app tells it;
+/// the thread that sends waits on it.
 #[derive(Default)]
 pub struct Flow {
-    state: Mutex<(u64, bool)>,
+    state: Mutex<Going>,
     told: Condvar,
+}
+
+/// How much of it the app has said arrived, how much may be on its way, and
+/// whether it is still wanted.
+#[derive(Clone, Copy)]
+struct Going {
+    got: u64,
+    window: u64,
+    stopped: bool,
+}
+
+impl Default for Going {
+    fn default() -> Self {
+        Self {
+            got: 0,
+            window: WINDOW,
+            stopped: false,
+        }
+    }
+}
+
+/// How large a piece is sent where so much may be on its way: a quarter of it,
+/// since word of one goes back only when all of that has come, and until then
+/// nothing takes its place.
+pub(crate) fn piece_for(window: u64) -> usize {
+    ((window / 4) as usize).clamp(PIECE_LEAST, PIECE)
 }
 
 impl Flow {
     /// The app says so many bytes have arrived, in all.
     pub fn got(&self, bytes: u64) {
         if let Ok(mut state) = self.state.lock() {
-            state.0 = state.0.max(bytes);
+            state.got = state.got.max(bytes);
         }
         self.told.notify_all();
+    }
+
+    /// The app says that so much may be on its way: never more than there may
+    /// be of any.
+    pub fn window(&self, bytes: u64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.window = bytes.min(WINDOW);
+        }
+        self.told.notify_all();
+    }
+
+    fn piece(&self) -> usize {
+        piece_for(self.state.lock().map_or(WINDOW, |state| state.window))
     }
 
     /// No more of it is wanted.
     pub fn stop(&self) {
         if let Ok(mut state) = self.state.lock() {
-            state.1 = true;
+            state.stopped = true;
         }
         self.told.notify_all();
     }
 
     /// Wait until `next` more bytes may be sent after the `sent` there
-    /// have been: until no more than [`WINDOW`] would be on their way
-    /// with them. False if the picture is no longer wanted, or nothing
+    /// have been: until no more than the window would be on their way with
+    /// them, or nothing else is. False if the picture is no longer wanted, or nothing
     /// is heard of it for `patience`.
     fn room(&self, sent: u64, next: u64, patience: Duration) -> bool {
         let Ok(mut state) = self.state.lock() else {
@@ -80,11 +120,15 @@ impl Flow {
         };
         let mut heard = Instant::now();
         loop {
-            let (got, stopped) = *state;
+            let Going {
+                got,
+                window,
+                stopped,
+            } = *state;
             if stopped {
                 return false;
             }
-            if (sent + next).saturating_sub(got) <= WINDOW {
+            if (sent + next).saturating_sub(got) <= window || sent <= got {
                 return true;
             }
             let left = patience.saturating_sub(heard.elapsed());
@@ -95,14 +139,14 @@ impl Flow {
                 return false;
             };
             state = woken;
-            if state.0 != got {
+            if state.got != got {
                 heard = Instant::now();
             }
         }
     }
 
     fn stopped(&self) -> bool {
-        self.state.lock().map_or(true, |state| state.1)
+        self.state.lock().map_or(true, |state| state.stopped)
     }
 }
 
@@ -236,7 +280,7 @@ fn serve_within(
     }
     let mut sent = 0u64;
     loop {
-        let mut piece = vec![0u8; PIECE];
+        let mut piece = vec![0u8; flow.piece()];
         let mut filled = 0;
         while filled < piece.len() {
             match rest.read(&mut piece[filled..]) {
@@ -373,7 +417,12 @@ impl Server {
                     continue;
                 }
                 match fetch.got {
-                    Some(got) if !fetch.cancel => flow.got(got),
+                    Some(got) if !fetch.cancel => {
+                        if let Some(window) = fetch.window {
+                            flow.window(window);
+                        }
+                        flow.got(got);
+                    }
                     _ => flow.stop(),
                 }
             }
@@ -386,6 +435,9 @@ impl Server {
             return;
         }
         let flow = Arc::new(Flow::default());
+        if let Some(window) = fetch.window {
+            flow.window(window);
+        }
         reading.push((id, flow.clone()));
         drop(reading);
         let (home, send) = (self.home.clone(), self.send.clone());
@@ -438,6 +490,7 @@ mod tests {
             most: MAX_BYTES,
             unless: None,
             got: None,
+            window: None,
             preview: 0,
         }
     }
@@ -748,6 +801,79 @@ mod tests {
     }
 
     #[test]
+    fn on_a_slow_connection_less_of_a_film_is_on_its_way_in_smaller_pieces() {
+        let of = |window: u64| (window, piece_for(window));
+        let all = [WINDOW, 64 * 1024, 16 * 1024, 6 * 1024, 1024, 0].map(of);
+        assert_eq!(
+            all.map(|(_, piece)| piece),
+            [PIECE, PIECE / 2, 4096, 2048, 2048, 2048]
+        );
+        // Asked for with one, and told of another as it comes.
+        let dir = scratch("narrow");
+        let mut film = include_bytes!("film/samples/late.mp4").to_vec();
+        film.resize(400_000, 0);
+        std::fs::write(dir.join("a.mp4"), &film).unwrap();
+        let sent = Arc::new(Mutex::new((Vec::<usize>::new(), false)));
+        let out: Out = {
+            let sent = sent.clone();
+            Arc::new(move |frame| {
+                let mut sent = sent.lock().unwrap();
+                match frame {
+                    Frame::Picture(Piece {
+                        part: Part::Bytes(bytes),
+                        ..
+                    }) => sent.0.push(bytes.len()),
+                    Frame::Picture(Piece {
+                        part: Part::Ends, ..
+                    }) => sent.1 = true,
+                    _ => {}
+                }
+                true
+            })
+        };
+        let server = Server::new(None, out);
+        server.ask(Fetch {
+            most: film::MAX_BYTES,
+            window: Some(16 * 1024),
+            ..ask("a.mp4", &[&dir])
+        });
+        let settled = |least: usize| {
+            let began = Instant::now();
+            let all = || sent.lock().unwrap().0.iter().sum::<usize>();
+            while all() < least {
+                assert!(began.elapsed() < Duration::from_secs(120), "{least}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(80));
+            (all(), sent.lock().unwrap().0.last().copied())
+        };
+        assert_eq!(settled(16 * 1024), (16 * 1024, Some(4 * 1024)));
+        let tell = |got: usize, window: u64| {
+            server.ask(Fetch {
+                id: 7,
+                got: Some(got as u64),
+                window: Some(window),
+                ..Fetch::default()
+            });
+        };
+        // (One piece was read already, and waits to be let go: the window is
+        // smaller than that by now, and it goes once nothing else is on its
+        // way.)
+        tell(8 * 1024, 4 * 1024);
+        assert_eq!(settled(16 * 1024).0, 16 * 1024);
+        tell(16 * 1024, 4 * 1024);
+        assert_eq!(settled(20 * 1024).0, 20 * 1024);
+        tell(20 * 1024, 4 * 1024);
+        assert_eq!(settled(24 * 1024), (24 * 1024, Some(2 * 1024)));
+        // It may be made larger again, but never larger than any.
+        tell(24 * 1024, u64::MAX);
+        let (all, last) = settled(24 * 1024 + WINDOW as usize - PIECE);
+        assert!(all - 24 * 1024 <= WINDOW as usize, "{all}");
+        assert_eq!(last, Some(PIECE));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_picture_whose_reading_panics_gives_its_place_back_and_is_refused() {
         let dir = scratch("panics");
         std::fs::write(dir.join("a.png"), picture(64)).unwrap();
@@ -1046,15 +1172,12 @@ mod tests {
     const FILM: &[u8] = include_bytes!("film/samples/sample.mp4");
 
     #[test]
-    fn a_film_is_sent_as_it_is_and_for_a_preview_a_still_picture_of_it() {
+    fn a_film_is_sent_as_it_is_and_for_a_preview_what_is_known_of_it() {
         let dir = scratch("film");
         std::fs::write(dir.join("a b.mp4"), FILM).unwrap();
         let fetch = ask("a b.mp4", &[&dir]);
         let (bytes, path) = whole(&answer(&fetch, None));
         assert!(bytes == FILM && Path::new(&path) == dir.join("a b.mp4"));
-        if !film::tests::films_here() {
-            return;
-        }
         let small = Fetch {
             preview: 900,
             most: film::MAX_HERE,
@@ -1073,18 +1196,16 @@ mod tests {
         assert_eq!(*whole, FILM.len() as u64);
         assert_eq!((about.size, about.length), ((128, 96), 2_000_000));
         assert_eq!(about.sound, film::Sound::Some);
-        let sent: Vec<u8> = (parts.iter())
-            .filter_map(|part| match part {
-                Part::Bytes(bytes) => Some(&bytes[..]),
-                _ => None,
-            })
-            .flatten()
-            .copied()
-            .collect();
-        assert_eq!(sent.len() as u64, *size);
-        assert_eq!(super::super::kind_of(&sent), Some("public.jpeg"));
-        // (Only the small picture crosses, whatever the film is.)
-        assert!(sent.len() < 4000, "{}", sent.len());
+        // (No picture of it is made: see `film::still`.)
+        assert_eq!((*size, &parts[1..]), (0, &[Part::Ends][..]));
+        // What is none is said to be none, and why.
+        std::fs::write(dir.join("a b.mp4"), &FILM[..5000]).unwrap();
+        let parts = answer(&small, None);
+        let [Part::Refused(why)] = parts.as_slice() else {
+            panic!("{parts:?}");
+        };
+        let why = Refusal::from_code(why).words(None);
+        assert_eq!(why, "not played here: not all of it is there");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

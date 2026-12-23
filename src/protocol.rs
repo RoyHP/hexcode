@@ -277,6 +277,10 @@ pub struct Fetch {
     /// whatever it holds in hand, the session's own output is never far
     /// behind a picture.
     pub got: Option<u64>,
+    /// How much may be on its way from now on, where that is another than
+    /// `pictures::WINDOW`: with the request for a film, and with word of what
+    /// arrived of one.
+    pub window: Option<u64>,
     /// Not the file but a small picture made of it, no more than so many
     /// pixels on its longer side: for a preview. Nothing, for the file.
     pub preview: u32,
@@ -435,8 +439,17 @@ impl Frame {
                 (b'F', json(json!({ "id": fetch.id, "cancel": true })))
             }
             Frame::Fetch(Fetch {
-                id, got: Some(got), ..
-            }) => (b'F', json(json!({ "id": id, "got": got }))),
+                id,
+                got: Some(got),
+                window,
+                ..
+            }) => {
+                let mut arrived = json!({ "id": id, "got": got });
+                if let Some(window) = window {
+                    arrived["window"] = json!(window);
+                }
+                (b'F', json(arrived))
+            }
             Frame::Fetch(fetch) => {
                 let mut asked = json!({
                     "id": fetch.id,
@@ -449,6 +462,9 @@ impl Frame {
                 }
                 if fetch.preview > 0 {
                     asked["preview"] = json!(fetch.preview);
+                }
+                if let Some(window) = fetch.window {
+                    asked["window"] = json!(window);
                 }
                 (b'F', json(asked))
             }
@@ -575,6 +591,7 @@ impl Frame {
                     id: number(&v, "id"),
                     cancel: v.get("cancel").and_then(Value::as_bool).unwrap_or(false),
                     got: v.get("got").and_then(Value::as_u64),
+                    window: v.get("window").and_then(Value::as_u64),
                     preview: number(&v, "preview").min(u64::from(u32::MAX)) as u32,
                     path: v.get("path").and_then(text).unwrap_or_default(),
                     bases: v
@@ -2623,6 +2640,7 @@ mod tests {
                 most: u64::MAX,
                 unless: Some((u64::MAX, u64::MAX)),
                 got: None,
+                window: Some(u64::MAX),
                 preview: u32::MAX,
             }),
             Frame::Fetch(Fetch {
@@ -2801,11 +2819,18 @@ mod tests {
             most: 25 * 1024 * 1024,
             unless: None,
             got: None,
+            window: None,
             preview: 900,
         }));
         round_trip(Frame::Fetch(Fetch {
             id: 9,
             got: Some(1 << 33),
+            ..Default::default()
+        }));
+        round_trip(Frame::Fetch(Fetch {
+            id: 9,
+            got: Some(1 << 33),
+            window: Some(6000),
             ..Default::default()
         }));
         round_trip(Frame::Fetch(Fetch {
@@ -2816,6 +2841,7 @@ mod tests {
             most: 1,
             unless: Some((489_574, 1_797_000_000_123)),
             got: None,
+            window: Some(16 * 1024),
             preview: 0,
         }));
         round_trip(Frame::Fetch(Fetch {
@@ -2853,6 +2879,28 @@ mod tests {
                 id: u64::MAX - 3,
                 part,
             }));
+        }
+        // What another machine says of a film is taken only as far as a film
+        // can be so.
+        let about = |size: Value, length: Value| {
+            about_film(&json!({ "size": size, "length": length, "sound": true, "moves": true }))
+        };
+        let most = film::LONGEST;
+        assert!(about(json!([8192, 8192]), json!(most)).is_some());
+        for (size, length) in [
+            (json!([8193, 10]), json!(1)),
+            (json!([10, 8193]), json!(1)),
+            (json!([0, 10]), json!(1)),
+            (json!([10, 0]), json!(1)),
+            (json!([1_u64 << 40, 10]), json!(1)),
+            (json!([10]), json!(1)),
+            (json!([-5, 10]), json!(1)),
+            (json!([10, 10]), json!(most + 1)),
+            (json!([10, 10]), json!(u64::MAX)),
+            (json!([10, 10]), json!(null)),
+            (json!("10x10"), json!(1)),
+        ] {
+            assert_eq!(about(size.clone(), length.clone()), None, "{size} {length}");
         }
         round_trip(Frame::Input(b"ls\r".to_vec()));
         round_trip(Frame::Resize(size));

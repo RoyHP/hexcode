@@ -124,7 +124,7 @@ fn answer(
     let most = limits.start + limits.time + Duration::from_secs(5);
     end_quietly();
     let_go(Some(most.as_secs() * PROCESSORS));
-    end_with_the_parent(Some(most));
+    end_with_the_parent(Some(most), Duration::ZERO);
     let _ = std::env::set_current_dir("/");
     let shut_in = match how {
         Shut::Out => false,
@@ -233,8 +233,9 @@ pub(in crate::pictures) fn end_quietly() {
 
 /// End when whoever started this ends, however it does, and in any case
 /// after `most`, if that is said: by a thread that waits for nothing else,
-/// whatever the decoder is doing.
-pub(in crate::pictures) fn end_with_the_parent(most: Option<Duration>) {
+/// whatever the decoder is doing. Whoever has something to see to first is
+/// given `grace` for that.
+pub(in crate::pictures) fn end_with_the_parent(most: Option<Duration>, grace: Duration) {
     // SAFETY: the calls take numbers, and a list of one event each, which
     // outlives them; a time of nothing and a list of none may be null.
     let queue = unsafe {
@@ -273,6 +274,7 @@ pub(in crate::pictures) fn end_with_the_parent(most: Option<Duration>) {
                 most.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
             );
         }
+        thread::sleep(grace);
         end(1);
     };
     if thread::Builder::new().spawn(watch).is_err() {

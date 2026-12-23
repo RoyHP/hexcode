@@ -9,6 +9,13 @@
 //! for over the socket. It decodes what there is room for and then waits to
 //! be told that there is more, so that a film that is paused costs nothing;
 //! and it ends with whoever started it.
+//!
+//! A film is one that is played whole, or not at all. Its index is read and
+//! checked before a decoder is asked for ([`super::open`]), and each picture
+//! is before the decoder has it. The first the decoder makes nothing of, or
+//! does not come back from in time ([`super::watch`]), is the last it is
+//! given; and however it goes, what the decoder holds is let go of before
+//! this process ends.
 
 use std::{
     collections::BTreeMap,
@@ -25,7 +32,9 @@ use std::{
 use super::{
     Kind, MOST_KEPT, Sound,
     index::{self, Index, SECOND},
-    wire::{self, Hello, MOST_READ, MOST_SOUND, NotPlayed, Order, SOUND_FRAME, Said, Work},
+    open::{Opened, Parts, open},
+    watch::{GivenUp, Left, MOMENT, Watch},
+    wire::{self, Hello, MOST_SOUND, NotPlayed, Order, SOUND_FRAME, Said, Work},
 };
 use crate::pictures::{
     Pixels,
@@ -36,13 +45,15 @@ use crate::pictures::{
         },
         program::build,
     },
-    decode::moving::{Gif, Listener, PACKETS, Pictures, Shot, pressed},
+    decode::moving::{Ender, Gif, Listener, PACKETS, Pictures, Refused, Shot, pressed},
 };
 
 /// The word this is started with, and the one that has it see to what is
 /// decoded here at all.
 pub(super) const MODE: &str = "decode-film";
 pub(super) const CHECK: &str = "check";
+/// And what has that go through everything: see [`super::check`].
+const ALL: &str = "all";
 
 /// How much of a file is asked for at once, where less is wanted.
 const AT_A_TIME: u32 = 256 * 1024;
@@ -61,6 +72,13 @@ const STILL_WITHIN: u64 = 20 * SECOND;
 const STILL_FOR: Duration = Duration::from_secs(4);
 /// The longest animated GIF, as for any picture.
 const MOST_GIF: u64 = crate::pictures::MAX_BYTES;
+/// How long the decoder may take over one picture; and to be there for a film
+/// at all.
+const PICTURE_WITHIN: Duration = Duration::from_secs(2);
+const DECODER_WITHIN: Duration = Duration::from_secs(5);
+/// How often it is said that it is at it, while many are decoded that are not
+/// shown.
+const SAID_EVERY: Duration = Duration::from_secs(1);
 /// How long the app's own film may take to come out, where this is to prove
 /// itself by it.
 const PROOF_WITHIN: Duration = Duration::from_secs(12);
@@ -80,7 +98,8 @@ pub fn run() -> ! {
         .collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
-        [CHECK] => std::process::exit(super::check::check()),
+        [CHECK] => std::process::exit(super::check::check(false)),
+        [CHECK, ALL] => std::process::exit(super::check::check(true)),
         words => run_as(words),
     }
 }
@@ -94,7 +113,7 @@ pub(super) fn run_as(words: &[&str]) -> ! {
     };
     let Some((kind, (by, prove))) = told.filter(|_| on_a_socket()) else {
         eprintln!("hexcode: {MODE} is how HexCode decodes a film in a process of its own;");
-        eprintln!("by hand there is only: {MODE} {CHECK}");
+        eprintln!("by hand there is only: {MODE} {CHECK} [{ALL}]");
         std::process::exit(2);
     };
     // SAFETY: standard input is a socket, as was just seen, and nothing
@@ -121,12 +140,12 @@ fn answer(mut link: UnixStream, kind: Kind, by: Rules, prove: bool) -> io::Resul
     end_quietly();
     // (For as long as somebody looks at it: it is they who end it.)
     let_go(None);
-    end_with_the_parent(None);
+    end_with_the_parent(None, super::start::GRACE);
     let _ = std::env::set_current_dir("/");
     // What decodes does some things the first time that cannot be done shut
     // in (finds out what there is for decoding sound, among them), and has
-    // done them once a film of the app's own has been decoded.
-    let began = came_out(kind);
+    // done them once it has been asked for by a film of the app's own.
+    get_ready(kind);
     let shut_in = shut(match (kind, by) {
         (Kind::Gif, Rules::Close) => SUMS,
         (Kind::Movie, Rules::Close) => SERVICES,
@@ -135,18 +154,19 @@ fn answer(mut link: UnixStream, kind: Kind, by: Rules, prove: bool) -> io::Resul
     let hello = Hello {
         build: build().unwrap_or_default(),
         shut_in,
-        // (What was waited for in vain a moment ago would be again.)
-        able: match began {
+        able: match prove && shut_in {
             #[cfg(test)]
-            Some(_) if super::tests::is_spoilt() => 0,
-            Some(_) if prove && shut_in => came_out(kind).unwrap_or(0),
-            _ => 0,
+            true if super::tests::is_spoilt() => 0,
+            true => came_out(kind).unwrap_or(0),
+            false => 0,
         },
     };
     link.write_all(&hello.to_bytes())?;
     if !shut_in {
         return Ok(());
     }
+    let teller = link.try_clone()?;
+    let watch = Watch::new(move || say_stalled(&teller), |left| end(left_by(left)))?;
     // (Only from here on is there anything of the film here.)
     let mut link = Link {
         stream: link,
@@ -156,6 +176,8 @@ fn answer(mut link: UnixStream, kind: Kind, by: Rules, prove: bool) -> io::Resul
         room_for: 0,
         until: None,
         spare: None,
+        said: Instant::now(),
+        over: false,
     };
     let Order::Open { work, size, room } = link.order()? else {
         return Ok(());
@@ -165,23 +187,106 @@ fn answer(mut link: UnixStream, kind: Kind, by: Rules, prove: bool) -> io::Resul
     }
     #[cfg(test)]
     super::tests::misbehave(&mut link, kind, size);
-    let ended = match (kind, work) {
-        (Kind::Movie, _) => match Movie::open(&mut link, size) {
-            Ok(mut film) => show(&mut link, &mut film, work, room),
-            Err(stop) => Err(stop),
-        },
-        (Kind::Gif, _) => match all_of(&mut link, size) {
-            Ok(bytes) => match Moving::open(&bytes) {
-                Ok(mut film) => show(&mut link, &mut film, work, room),
-                Err(why) => Err(Stop::Over(why)),
-            },
-            Err(stop) => Err(stop),
-        },
+    let ended = match kind {
+        Kind::Movie => Movie::open(&mut link, size, &watch).and_then(|mut film| {
+            let ended = show(&mut link, &mut film, work, room);
+            say_why(&mut link, &ended);
+            // (Looked after to the last: this too is asked of the decoder.)
+            watch.within(PICTURE_WITHIN, move || drop(film))?;
+            ended
+        }),
+        Kind::Gif => all_of(&mut link, size).and_then(|bytes| {
+            let mut film = Moving::open(&bytes, &watch)?;
+            let ended = show(&mut link, &mut film, work, room);
+            say_why(&mut link, &ended);
+            ended
+        }),
     };
-    if let Err(Stop::Over(why)) = ended {
-        link.say(Said::Not(why))?;
+    if let Err(Stop::GivenUp) = ended {
+        // (It is the watch that has said why, and that ends this: at once, now
+        // that nothing of the film is left here.)
+        watch.let_go();
+        loop {
+            thread::sleep(MOMENT);
+        }
     }
+    say_why(&mut link, &ended);
     link.stream.shutdown(std::net::Shutdown::Write)
+}
+
+/// Say why nothing more comes of a film, if that is the film's doing: once.
+fn say_why(link: &mut Link, ended: &Result<(), Stop>) {
+    if let Err(Stop::Over(why)) = ended
+        && !std::mem::replace(&mut link.over, true)
+    {
+        let _ = link.say(Said::Not(*why));
+    }
+}
+
+/// Said by the watch, while whoever else would say something waits for the
+/// decoder.
+fn say_stalled(mut link: &UnixStream) {
+    let _ = link.set_write_timeout(Some(MOMENT));
+    let _ = link.write_all(&Said::Not(NotPlayed::Stalled).to_bytes());
+    let _ = link.shutdown(std::net::Shutdown::Write);
+}
+
+/// What the process ends with when its decoder was given up: how it went.
+pub(super) const GAVE_UP: libc::c_int = 70;
+
+fn left_by(left: Left) -> libc::c_int {
+    GAVE_UP
+        + match left {
+            Left::ByItself => 0,
+            Left::Ended => 1,
+            Left::Neither => 2,
+        }
+}
+
+/// Ask for what decodes, once, before this is shut in: a decoder like the one
+/// a film will have, which is given no picture; and a little sound, since
+/// what there is to decode that with is found out as some is.
+fn get_ready(kind: Kind) {
+    match kind {
+        Kind::Gif => _ = came_out(kind),
+        Kind::Movie => {
+            // (Each takes a while, and neither waits for the other; nor are
+            // they waited for for ever, as in `came_out`.)
+            let (tell, told) = mpsc::channel();
+            for ask in [make_one, hear_some] {
+                let tell = tell.clone();
+                let work = move || {
+                    ask(kind.samples()[0]);
+                    let _ = tell.send(());
+                };
+                let _ = thread::Builder::new().stack_size(STACK).spawn(work);
+            }
+            drop(tell);
+            let until = Instant::now() + PROOF_WITHIN * PATIENCE;
+            for _ in 0..2 {
+                let left = until.saturating_duration_since(Instant::now());
+                let _ = told.recv_timeout(left);
+            }
+        }
+    }
+}
+
+/// Have a decoder made for the pictures of a film of the app's own, and let it
+/// go again.
+fn make_one(sample: &'static [u8]) {
+    let mut own = Own(sample);
+    if let Ok(mut film) = Movie::open(&mut own, sample.len() as u64, &Watch::none()) {
+        let _ = film.go(0, film.size());
+    }
+}
+
+/// Decode the beginning of the sound of a film of the app's own.
+fn hear_some(sample: &'static [u8]) {
+    let mut own = Own(sample);
+    if let Ok(mut film) = Movie::open(&mut own, sample.len() as u64, &Watch::none()) {
+        film.hear(true, 0);
+        let _ = film.heard(1, &mut own);
+    }
 }
 
 /// Why it goes no further with what it does.
@@ -191,6 +296,9 @@ pub(super) enum Stop {
     Turned,
     /// Nothing comes of the film.
     Over(NotPlayed),
+    /// The decoder did not come back in time, and nothing more is done here:
+    /// see `watch`.
+    GivenUp,
     /// Whoever started this is not there any more.
     Gone,
 }
@@ -201,10 +309,32 @@ impl From<io::Error> for Stop {
     }
 }
 
+impl From<NotPlayed> for Stop {
+    fn from(why: NotPlayed) -> Self {
+        Stop::Over(why)
+    }
+}
+
+impl From<GivenUp> for Stop {
+    fn from(_: GivenUp) -> Self {
+        Stop::GivenUp
+    }
+}
+
+impl From<Refused> for Stop {
+    fn from(_: Refused) -> Self {
+        Stop::Over(NotPlayed::Refused)
+    }
+}
+
 /// Where a film's bytes are had from.
 pub(super) trait Reads {
     /// Some of the file, from there on: `need` bytes at the least.
     fn read(&mut self, at: u64, need: u32, most: u32) -> Result<Vec<u8>, Stop>;
+    /// So many pictures were decoded by now on the way to one that is shown.
+    fn at_it(&mut self, _many: u32) -> Result<(), Stop> {
+        Ok(())
+    }
 }
 
 /// A film of the app's own.
@@ -244,6 +374,9 @@ pub(super) struct Link {
     until: Option<u64>,
     /// Room to turn a picture in.
     spare: Option<Pixels>,
+    /// When anything was last said; and that it was the last there is to say.
+    said: Instant,
+    over: bool,
 }
 
 impl Link {
@@ -254,6 +387,7 @@ impl Link {
     }
 
     pub fn say(&mut self, said: Said) -> io::Result<()> {
+        self.said = Instant::now();
         self.stream.write_all(&said.to_bytes())
     }
 
@@ -340,6 +474,20 @@ impl Link {
 }
 
 impl Reads for Link {
+    fn at_it(&mut self, many: u32) -> Result<(), Stop> {
+        // (Nor does it go on to where nobody waits for it any more.)
+        while self.open && self.waits() {
+            self.listen()?;
+        }
+        if self.open && self.next.is_some() {
+            return Err(Stop::Turned);
+        }
+        if self.said.elapsed() >= SAID_EVERY {
+            self.say(Said::AtIt(many))?;
+        }
+        Ok(())
+    }
+
     fn read(&mut self, at: u64, need: u32, most: u32) -> Result<Vec<u8>, Stop> {
         // (What was asked for before it was turned round may still come: it
         // is told by where it is from.)
@@ -386,7 +534,7 @@ pub(super) struct Picture {
 }
 
 /// The pixels of one, as the decoder has them or as they were made here.
-enum Pixeled {
+pub(super) enum Pixeled {
     Shot(Shot),
     Made((u32, u32), Pixels),
 }
@@ -407,15 +555,52 @@ impl Pixeled {
     }
 }
 
+/// What decodes the pictures of a film: the system's decoder; or in the tests
+/// one that is none.
+pub(super) trait Decodes {
+    /// Have them come as large as they are kept in so much room, from one on
+    /// that can be decoded by itself.
+    fn begin(&mut self, room: (u32, u32)) -> Result<(), NotPlayed>;
+    fn decode(
+        &mut self,
+        bytes: &[u8],
+        n: usize,
+        wanted: bool,
+    ) -> Result<Vec<(usize, Pixeled)>, Refused>;
+    /// What ends it from another thread.
+    fn ends(&self) -> Option<Box<dyn FnOnce() + Send>>;
+}
+
+impl Decodes for Pictures {
+    fn begin(&mut self, room: (u32, u32)) -> Result<(), NotPlayed> {
+        Pictures::begin(self, room)
+    }
+
+    fn decode(
+        &mut self,
+        bytes: &[u8],
+        n: usize,
+        wanted: bool,
+    ) -> Result<Vec<(usize, Pixeled)>, Refused> {
+        let shots = Pictures::decode(self, bytes, n, wanted)?.into_iter();
+        Ok(shots.map(|(n, shot)| (n, Pixeled::Shot(shot))).collect())
+    }
+
+    fn ends(&self) -> Option<Box<dyn FnOnce() + Send>> {
+        let ender: Ender = self.ender()?;
+        Some(Box::new(move || ender.end()))
+    }
+}
+
 /// Some sound, from then on: left and right by turns.
-struct Piece {
+pub(super) struct Piece {
     at: u64,
     rate: u32,
     frames: Vec<i16>,
 }
 
 /// What is shown: a film, or a GIF that moves.
-trait Shows {
+pub(super) trait Shows {
     fn size(&self) -> (u32, u32);
     fn length(&self) -> u64;
     fn sound(&self) -> Sound;
@@ -484,11 +669,16 @@ fn show(link: &mut Link, film: &mut impl Shows, work: Work, room: (u32, u32)) ->
                 link.room_for -= 1;
                 more = film.moves();
             }
-            if let Some(until) = link.until {
+            // (Told meanwhile to have it from elsewhere, or at all, it does that
+            // first: what it was asked for after that is of the new.)
+            if let Some(until) = link.until.filter(|_| link.hear.is_none()) {
                 match film.heard(until, link)? {
                     Some(piece) => link.heard(ear, &piece)?,
                     // (Unless it was told of more to send meanwhile.)
-                    None => link.until = link.until.filter(|then| *then != until),
+                    None if link.hear.is_none() => {
+                        link.until = link.until.filter(|then| *then != until);
+                    }
+                    None => {}
                 }
             }
             Ok(())
@@ -568,14 +758,16 @@ impl Window {
 }
 
 pub(super) struct Movie {
-    size: u64,
     index: Index,
     /// The numbers of the pictures in the order they are shown, those that
     /// are; and of each picture, its place in that.
     order: Vec<u32>,
     places: Vec<u32>,
     length: u64,
-    pictures: Pictures,
+    pixels: (u32, u32),
+    pictures: Decoder,
+    parts: Parts,
+    watch: Watch,
     listener: Option<Listener>,
     windows: [Window; 2],
     /// The place of the next to be shown, how many times the film has begun
@@ -584,7 +776,11 @@ pub(super) struct Movie {
     lap: u64,
     decode: usize,
     /// Those decoded that wait for one shown before them, by their places.
-    waiting: BTreeMap<usize, Shot>,
+    waiting: BTreeMap<usize, Pixeled>,
+    /// Those that are left out where it was begun (`Track::lost_after`), and
+    /// how many were decoded since that are not shown.
+    lost: std::collections::HashSet<usize>,
+    unseen: u32,
     /// When the last was shown, and whether any was since the film last
     /// began.
     last: Option<u64>,
@@ -607,53 +803,15 @@ struct Hearing {
     frames: u64,
 }
 
-/// Find the index of a film: the box of that name, wherever it is.
-fn find_index(reads: &mut dyn Reads, size: u64) -> Result<Vec<u8>, Stop> {
-    let broken = || Stop::Over(NotPlayed::Broken);
-    let mut at = 0u64;
-    // (There are a handful.)
-    for _ in 0..1024 {
-        let left = size.checked_sub(at).filter(|left| *left >= 8);
-        let left = left.ok_or(Stop::Over(NotPlayed::Short))?;
-        let head = reads.read(at, left.min(16) as u32, 64)?;
-        let (kind, begins, len) = index::head(&head).ok_or_else(broken)?;
-        let len = if len == 0 { left } else { len };
-        if &kind == b"moov" {
-            if len > left {
-                return Err(Stop::Over(NotPlayed::Short));
-            }
-            let inside = u32::try_from(len - begins).ok();
-            let inside = inside.filter(|len| *len > 0 && *len <= MOST_READ);
-            let inside = inside.ok_or_else(broken)?;
-            let mut index = reads.read(at + begins, inside, inside)?;
-            index.truncate(inside as usize);
-            return Ok(index);
-        }
-        at = at.checked_add(len).ok_or_else(broken)?;
-    }
-    Err(broken())
-}
-
 impl Movie {
-    pub(super) fn open(reads: &mut dyn Reads, size: u64) -> Result<Self, Stop> {
-        let over = |why| Stop::Over(why);
-        if size < 16 {
-            return Err(over(NotPlayed::Short));
-        }
-        let head = reads.read(0, 12, 12)?;
-        let quicktime = head.get(4..8) != Some(b"ftyp") || head.get(8..12) == Some(b"qt  ");
-        let index = find_index(reads, size)?;
-        let index = index::read(&index).map_err(|why| {
-            over(match why {
-                index::Not::Broken => NotPlayed::Broken,
-                index::Not::NoPictures => NotPlayed::NoPictures,
-                index::Not::InPieces => NotPlayed::InPieces,
-            })
-        })?;
+    pub(super) fn open(reads: &mut dyn Reads, size: u64, watch: &Watch) -> Result<Self, Stop> {
+        let mut read = |at, need, most| reads.read(at, need, most);
+        let film: Opened = open(&mut read, size)?;
+        let length = film.length();
+        let Opened { index, quicktime } = film;
         let track = &index.pictures;
+        let (pictures, pixels) = decoder(track)?;
         let sound = index.sound.as_ref();
-        let length = track.end.max(sound.map_or(0, |sound| sound.end)).max(1);
-        let pictures = Pictures::new(&track.entry, track.kind, track.turns).map_err(over)?;
         let listener = sound.and_then(|sound| Listener::new(&sound.entry, quicktime));
         // Those that are shown at all: from the one that is there as the film
         // begins, to its end.
@@ -668,19 +826,24 @@ impl Movie {
         for (place, n) in order.iter().enumerate() {
             places[*n as usize] = place as u32;
         }
+        let parts = Parts::of(track);
         Ok(Self {
-            size,
             index,
             order,
             places,
             length,
+            pixels,
             pictures,
+            parts,
+            watch: watch.clone(),
             listener,
             windows: Default::default(),
             next: 0,
             lap: 0,
             decode: 0,
             waiting: BTreeMap::new(),
+            lost: Default::default(),
+            unseen: 0,
             last: None,
             any: false,
             hearing: None,
@@ -702,15 +865,34 @@ impl Movie {
     /// Begin at a place: with the picture it can be decoded from.
     fn begin(&mut self, place: usize) {
         let n = self.order[place] as usize;
-        (self.next, self.decode) = (place, self.index.pictures.key_for(n));
+        let track = &self.index.pictures;
+        let key = track.key_for(n);
+        // (The film beginning again follows on nothing either.)
+        self.lost = track.lost_after(key);
+        (self.next, self.decode, self.unseen) = (place, key, 0);
         self.waiting.clear();
         self.last = None;
     }
 }
 
+type Decoder = Box<dyn Decodes>;
+
+/// What decodes the pictures of a track, and how large they are.
+fn decoder(track: &index::Track) -> Result<(Decoder, (u32, u32)), NotPlayed> {
+    #[cfg(test)]
+    if super::tests::is_stood_in() {
+        let stand_in = super::tests::StandIn::new(track)?;
+        let size = stand_in.size();
+        return Ok((Box::new(stand_in), size));
+    }
+    let pictures = Pictures::new(&track.entry, track.kind, track.turns)?;
+    let size = pictures.size();
+    Ok((Box::new(pictures), size))
+}
+
 impl Shows for Movie {
     fn size(&self) -> (u32, u32) {
-        self.pictures.size()
+        self.pixels
     }
 
     fn length(&self) -> u64 {
@@ -735,7 +917,10 @@ impl Shows for Movie {
         let begun = |n: &u32| samples[*n as usize].shown <= from as i64;
         let place = self.order.partition_point(begun);
         (self.lap, self.any) = (0, false);
-        self.pictures.begin(room).map_err(Stop::Over)?;
+        self.watch.ends_by(None);
+        let pictures = &mut self.pictures;
+        (self.watch).within(DECODER_WITHIN, || pictures.begin(room))??;
+        self.watch.ends_by(self.pictures.ends());
         self.begin(place.saturating_sub(1));
         Ok(())
     }
@@ -770,8 +955,7 @@ impl Shows for Movie {
                 if (close && self.moves()) || until <= at {
                     continue;
                 }
-                self.last = Some(at);
-                let shot = Pixeled::Shot(shot);
+                (self.last, self.unseen) = (Some(at), 0);
                 return Ok(Picture { shot, at, until });
             }
             // (It has been decoded, and nothing came of it.)
@@ -780,17 +964,21 @@ impl Shows for Movie {
                 continue;
             }
             let sample = self.index.pictures.samples[self.decode];
-            let there = sample.at.checked_add(sample.len.into());
-            if sample.len > MOST_READ || there.is_none_or(|end| end > self.size) {
-                return Err(Stop::Over(NotPlayed::Short));
-            }
             // (One of nothing is the one before, once more.)
             let n = self.decode;
-            if sample.len > 0 {
+            if sample.len > 0 && !self.lost.contains(&n) {
                 let bytes = self.windows[0].some(reads, sample.at, sample.len)?;
+                // (What is not put together as a picture is, is none, and the
+                // decoder never has it.)
+                if !self.parts.are_whole(bytes) {
+                    return Err(Stop::Over(NotPlayed::Broken));
+                }
                 let place = self.places[n];
                 let wanted = place != u32::MAX && place as usize >= self.next;
-                for (n, shot) in self.pictures.decode(bytes, n, wanted) {
+                let pictures = &mut self.pictures;
+                let decode = || pictures.decode(bytes, n, wanted);
+                let came = self.watch.within(PICTURE_WITHIN, decode)??;
+                for (n, shot) in came {
                     let place = self
                         .places
                         .get(n)
@@ -799,6 +987,8 @@ impl Shows for Movie {
                         self.waiting.insert(place, shot);
                     }
                 }
+                self.unseen += 1;
+                reads.at_it(self.unseen)?;
             }
             self.decode = n + 1;
         }
@@ -831,10 +1021,6 @@ impl Shows for Movie {
                 && let Some(packet) = track.samples.get(next)
                 && packet.shown < self.length as i64
             {
-                let there = packet.at.checked_add(packet.len.into());
-                if packet.len > MOST_READ || there.is_none_or(|end| end > self.size) {
-                    return Err(Stop::Over(NotPlayed::Short));
-                }
                 if packet.len > 0 {
                     let bytes = self.windows[1].some(reads, packet.at, packet.len)?;
                     listener.give(bytes.to_vec());
@@ -843,7 +1029,7 @@ impl Shows for Movie {
                 // (It may be turned round while it waits for the rest.)
                 self.hearing = Some(Hearing { next, ..now });
             }
-            let mut frames = listener.take();
+            let mut frames = self.watch.within(PICTURE_WITHIN, || listener.take())?;
             if frames.is_empty() {
                 // (That was all: it begins again with the film.)
                 let begins = (now.lap + 1) * self.length;
@@ -892,19 +1078,22 @@ impl Movie {
 
 struct Moving<'a> {
     gif: Gif<'a>,
+    watch: Watch,
     next: usize,
     lap: u64,
     room: (u32, u32),
 }
 
 impl<'a> Moving<'a> {
-    fn open(bytes: &'a [u8]) -> Result<Self, NotPlayed> {
+    fn open(bytes: &'a [u8], watch: &Watch) -> Result<Self, Stop> {
         if !bytes.starts_with(b"GIF8") {
-            return Err(NotPlayed::Broken);
+            return Err(Stop::Over(NotPlayed::Broken));
         }
-        let gif = Gif::new(bytes).map_err(|_| NotPlayed::Broken)?;
+        let gif = watch.within(DECODER_WITHIN, || Gif::new(bytes))?;
+        let gif = gif.map_err(|_| Stop::Over(NotPlayed::Broken))?;
         Ok(Self {
             gif,
+            watch: watch.clone(),
             next: 0,
             lap: 0,
             room: (1, 1),
@@ -944,7 +1133,8 @@ impl Shows for Moving<'_> {
         let begun = self.lap * self.length();
         let starts = self.next.checked_sub(1).map_or(0, |n| ends[n]);
         let (at, until) = (begun + starts, begun + ends[self.next]);
-        let picture = self.gif.picture(self.next, self.room);
+        let (gif, next, room) = (&mut self.gif, self.next, self.room);
+        let picture = (self.watch).within(PICTURE_WITHIN, || gif.picture(next, room))?;
         let picture = picture.map_err(|_| Stop::Over(NotPlayed::Broken))?;
         self.next += 1;
         Ok(Picture {
@@ -989,10 +1179,10 @@ pub(super) fn made_of(sample: &'static [u8]) -> Result<u8, Stop> {
         Ok(able)
     };
     if sample.starts_with(b"GIF8") {
-        let mut film = Moving::open(sample).map_err(Stop::Over)?;
-        return look(&mut film, &mut own);
+        return look(&mut Moving::open(sample, &Watch::none())?, &mut own);
     }
-    look(&mut Movie::open(&mut own, sample.len() as u64)?, &mut own)
+    let mut film = Movie::open(&mut own, sample.len() as u64, &Watch::none())?;
+    look(&mut film, &mut own)
 }
 
 /// Whether a picture is one of those of the app's own films: red at its top

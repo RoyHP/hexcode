@@ -6,6 +6,10 @@
 //! has the film any more ([`crate::pictures::Pixels`]), and never on the
 //! disk but for what is opened in another app or copied
 //! ([`Source::write_to`]).
+//!
+//! A file on this Mac may be written over while it is played. Nothing more is
+//! read of it then: its index is of what was there before, and what is there
+//! now is another film.
 
 use std::{
     fs::File,
@@ -13,6 +17,7 @@ use std::{
     os::unix::fs::FileExt,
     path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::SystemTime,
 };
 
 use crate::pictures::{Pixels, Stamp};
@@ -34,10 +39,37 @@ pub struct Source {
 }
 
 enum Held {
-    File(File),
+    /// Its file, and how that was as it was opened: a film that has changed
+    /// since is not read on.
+    File(File, State),
     /// (An animated GIF, which is a picture too and is there whole.)
     Bytes(Arc<Vec<u8>>),
     Coming(Mutex<Coming>),
+}
+
+/// How long a file is, and when it was last changed.
+type State = (u64, SystemTime);
+
+fn state(file: &File) -> io::Result<State> {
+    let about = file.metadata()?;
+    Ok((about.len(), about.modified()?))
+}
+
+/// So many bytes, or as many as there are: `read` may give fewer at a time
+/// than there is room for, and is asked until it gives none.
+fn as_much(most: usize, mut read: impl FnMut(&mut [u8], usize) -> io::Result<usize>) -> Vec<u8> {
+    let mut out = vec![0; most];
+    let mut got = 0;
+    while got < out.len() {
+        match read(&mut out[got..], got) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    out.truncate(got);
+    out
 }
 
 /// What has come of one from another machine.
@@ -56,17 +88,21 @@ pub enum Read {
     Bytes(Vec<u8>),
     /// It has not come yet.
     NotYet,
-    /// It is not to be had: the file has become shorter, or the rest of it
+    /// It is not to be had: there is no more of the file, or the rest of it
     /// is not coming.
     Gone,
+    /// The file is another now than it was as it was opened.
+    Changed,
 }
 
 impl Source {
     /// A film on this Mac: `file` has been opened and looked at (see
     /// `pictures::open_checked`), and is so long.
     pub fn here(file: File, size: u64, modified: u64, at: String) -> Self {
+        // (If it cannot be told how it is, it is never found to be so.)
+        let state = state(&file).unwrap_or((u64::MAX, SystemTime::UNIX_EPOCH));
         Self {
-            held: Held::File(file),
+            held: Held::File(file, state),
             size,
             modified,
             at,
@@ -129,7 +165,7 @@ impl Source {
     /// How much memory it takes here.
     pub fn weight(&self) -> usize {
         match &self.held {
-            Held::File(_) => 0,
+            Held::File(..) => 0,
             Held::Bytes(bytes) => bytes.len(),
             Held::Coming(_) => self.come().map_or(0, |coming| coming.parts.len() * PART),
         }
@@ -196,19 +232,17 @@ impl Source {
         }
         let most = left.min(u64::from(most.max(need)));
         match &self.held {
-            Held::File(file) => {
-                let mut out = vec![0; most as usize];
-                let mut got = 0;
-                while got < out.len() {
-                    match file.read_at(&mut out[got..], at + got as u64) {
-                        Ok(0) => break,
-                        Ok(n) => got += n,
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                        Err(_) => break,
-                    }
+            Held::File(file, before) => {
+                let out = as_much(most as usize, |into, from| {
+                    file.read_at(into, at + from as u64)
+                });
+                // (Looked at after it was read: what was read is then of the
+                // file as it was, all of it.)
+                match state(file) {
+                    Ok(now) if now == *before && self.size == before.0 => {}
+                    _ => return Read::Changed,
                 }
-                out.truncate(got);
-                match got >= need as usize {
+                match out.len() >= need as usize {
                     true => Read::Bytes(out),
                     false => Read::Gone,
                 }
@@ -321,6 +355,66 @@ mod tests {
         assert_eq!(film.read(all.len() as u64 - 3, 4, 4), Read::Gone);
         assert!(!film.push(&[1]));
         assert_eq!(film.got(), all.len() as u64);
+    }
+
+    #[test]
+    fn a_file_that_is_read_a_little_at_a_time_is_read_all_the_same() {
+        let film: Vec<u8> = (0..200).collect();
+        let mut asked = 0;
+        let mut little = |into: &mut [u8], from: usize| {
+            asked += 1;
+            if asked % 3 == 0 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let some = &film[from..film.len().min(from + into.len()).min(from + 7)];
+            into[..some.len()].copy_from_slice(some);
+            Ok(some.len())
+        };
+        assert_eq!(as_much(150, &mut little), film[..150]);
+        // No more than there is; and what cannot be read ends it.
+        assert_eq!(as_much(500, &mut little), film);
+        let broken = |_: &mut [u8], from: usize| match from {
+            0 => Ok(3),
+            _ => Err(io::ErrorKind::Other.into()),
+        };
+        assert_eq!(as_much(500, broken), [0; 3]);
+    }
+
+    #[test]
+    fn a_file_that_was_written_over_or_cut_off_is_read_no_further() {
+        let dir = std::env::temp_dir().join(format!("hexcode-source-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp4");
+        let open = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            let file = File::open(&path).unwrap();
+            Source::here(file, bytes.len() as u64, 1, String::new())
+        };
+        let film = open(&[7; 1000]);
+        assert_eq!(film.read(10, 5, 20), Read::Bytes(vec![7; 20]));
+        assert_eq!(film.read(990, 11, 20), Read::Gone, "it never had that");
+        // Shorter; longer; and as long as it was, with something else in it.
+        for now in [vec![7; 400], vec![7; 1200], vec![8; 1000]] {
+            let film = open(&[7; 1000]);
+            assert_eq!(film.read(0, 5, 5), Read::Bytes(vec![7; 5]));
+            // (A time of its own, however quick this is.)
+            let later = SystemTime::now() + std::time::Duration::from_secs(5);
+            std::fs::write(&path, &now).unwrap();
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(later)
+                .unwrap();
+            assert_eq!(film.read(0, 5, 5), Read::Changed, "{} long", now.len());
+        }
+        // Another put in its place is another file: this one is as it was.
+        let film = open(&[7; 1000]);
+        std::fs::write(dir.join("new"), [9; 1000]).unwrap();
+        std::fs::rename(dir.join("new"), &path).unwrap();
+        assert_eq!(film.read(0, 5, 5), Read::Bytes(vec![7; 5]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -118,7 +118,7 @@ impl Heard {
     /// Let go of what should have been heard by then.
     pub fn past(&mut self, then: u64) {
         while let Some(first) = self.pieces.front()
-            && first.at + self.lasts(first.frames.len() / 2) <= then
+            && first.at.saturating_add(self.lasts(first.frames.len() / 2)) <= then
         {
             self.waiting -= first.frames.len() / 2;
             self.pieces.pop_front();
@@ -139,7 +139,9 @@ impl Heard {
         let Some(first) = self.pieces.front() else {
             return;
         };
-        let off = first.at as i64 - wanted as i64;
+        // (An hour off is as good as any time.)
+        let hour = 3600 * i128::from(SECOND);
+        let off = (i128::from(first.at) - i128::from(wanted)).clamp(-hour, hour) as i64;
         let frames = |micros: i64| (micros * i64::from(self.rate) / SECOND as i64) as usize;
         let mut into = 0;
         if off > OFF_BY {
@@ -172,7 +174,8 @@ impl Heard {
                 continue;
             }
             first.frames.drain(..take * 2);
-            first.at += take as u64 * SECOND / u64::from(self.rate.max(1));
+            let lasts = take as u64 * SECOND / u64::from(self.rate.max(1));
+            first.at = first.at.saturating_add(lasts);
         }
     }
 }
@@ -424,6 +427,21 @@ mod tests {
         // With none left there is silence.
         heard.fill(&mut out, now + Duration::from_secs(9));
         assert_eq!((out, heard.waiting()), ([0; 40], 0));
+    }
+
+    #[test]
+    fn sound_that_is_said_to_be_at_no_time_there_is_does_no_harm() {
+        let now = Instant::now();
+        for at in [u64::MAX, u64::MAX / 2, i64::MAX as u64, 1 << 60] {
+            let mut heard = ring(at, 1, 100);
+            heard.clock.go(now);
+            let mut out = [9i16; 40];
+            heard.fill(&mut out, now + Duration::from_secs(5));
+            assert_eq!(out, [0; 40], "it is not its time yet");
+            heard.past(at);
+            heard.skip(50);
+            heard.past(u64::MAX);
+        }
     }
 
     #[test]

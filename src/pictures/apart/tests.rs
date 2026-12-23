@@ -99,6 +99,10 @@ pub(super) fn told(command: &mut Command, words: [&str; 4]) {
     {
         command.env(PLANTED, amiss);
     }
+    // (By which it knows a build machine: see `pictures::may_be_tested`.)
+    if let Some(ci) = std::env::var_os("CI") {
+        command.env("CI", ci);
+    }
     command
         .env(TOLD, words.join(" "))
         // (As much stack as a program begins with.)
@@ -566,7 +570,7 @@ fn a_picture_decoded_apart_is_the_picture_it_is_here() {
         let Ok(here) = decode::decode_to(bytes, 900) else {
             // (Whether HEICs are decoded at all is the system's.)
             assert_eq!(kind, Kind::Heic, "{kind:?}");
-            println!("no HEIC is decoded here");
+            crate::pictures::no_heic();
             continue;
         };
         let apart = show(bytes, 900).unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));
@@ -610,6 +614,65 @@ fn heics_are_known() -> bool {
         && (Kind::Heic.proof().into_iter()).all(|(bytes, first, last)| {
             decode::decode_to(bytes, 900).is_ok_and(|picture| goes_from(&picture, first, last))
         })
+}
+
+/// `cargo test` as anybody runs it has the system decode no HEIC and no film,
+/// nor write any: whatever a test asks for, here or in a process apart.
+#[test]
+fn no_heic_and_no_film_is_handed_to_the_system_but_on_a_build_machine() {
+    use crate::pictures::{may_be_tested, on_a_build_machine};
+    let heics = [Kind::Heic.samples().to_vec(), {
+        let proof = Kind::Heic.proof().into_iter();
+        proof.map(|(bytes, ..)| bytes).collect()
+    }];
+    for bytes in heics.concat() {
+        assert_eq!(may_be_tested(kind_of(bytes)), on_a_build_machine());
+        if on_a_build_machine() {
+            continue;
+        }
+        assert!(decode::decode_to(bytes, 900).is_err());
+        assert!(decode::made_over(bytes).is_err());
+        for work in Work::ALL {
+            assert!(made(work, 900, bytes, &always).is_err(), "{work:?}");
+        }
+    }
+    for kind in Kind::ALL.into_iter().filter(|kind| *kind != Kind::Heic) {
+        assert!(may_be_tested(kind_of(kind.samples()[0])), "{kind:?}");
+    }
+    seen_off();
+    // There are two places where a file is opened to be decoded, and one where
+    // a decoder for films is made, and each of them asks that first.
+    let sources = sources();
+    let asked = |call: &str, asks: &str| {
+        let calls = |text: &str| {
+            let all = text.matches(&format!("{call}(")).count();
+            all - text.matches(&format!("fn {call}(")).count()
+        };
+        let mut files = Vec::new();
+        for (file, text) in sources.iter().filter(|(_, text)| calls(text) > 0) {
+            assert_eq!(calls(text), 1, "{call} in {file}");
+            let (before, _) = text.split_once(&format!("{call}(")).unwrap();
+            // (Or in what it is declared by, which comes first.)
+            let whole = text.replacen(&format!("fn {call}("), "", 1);
+            let before = match before.trim_end().ends_with("fn") {
+                true => whole.split_once(&format!("{call}(")).unwrap().0,
+                false => before,
+            };
+            assert!(before.contains(asks), "{file} does not ask before");
+            files.push(file.as_str());
+        }
+        files.sort_unstable();
+        files.join(" ")
+    };
+    let opens = ["CGImageSource", "CreateWithData"].concat();
+    assert_eq!(
+        asked(&opens, "::may_be_tested("),
+        "pictures/decode.rs pictures/decode/made_over.rs"
+    );
+    let decodes = ["VTDecompressionSession", "Create"].concat();
+    // (Asked where it is begun, which stands before.)
+    let asks = "if !crate::pictures::on_a_build_machine()";
+    assert_eq!(asked(&decodes, asks), "pictures/decode/moving.rs");
 }
 
 /// A picture with something in every part of it.
@@ -1381,7 +1444,7 @@ fn a_picture_made_over_apart_is_the_file_that_is_made_here() {
         let kind = Kind::of(bytes).expect("a kind");
         let Ok(here) = decode::made_over(bytes) else {
             assert_eq!(kind, Kind::Heic, "{kind:?}");
-            println!("no HEIC is decoded here");
+            crate::pictures::no_heic();
             continue;
         };
         let apart = made_over(bytes).unwrap_or_else(|e| panic!("{kind:?}: {e:?}"));

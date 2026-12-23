@@ -1129,20 +1129,19 @@ fn a_picture_is_sent_as_it_is_or_made_small() {
     );
     assert!(pictures::begins_as_picture(&small.bytes));
     assert_eq!(ask("not.png", 0), Answer::Not(Why::NotPicture));
-    // For a film, a picture of its beginning, said to be as large as that.
+    // Of a film, how large and how long it is, and no picture.
     let film = include_bytes!("../../pictures/film/samples/sample.mp4");
     repo.write("film.mp4", film);
     repo.write("not.mov", "words");
-    let sides = [0, 100].into_iter();
-    for side in sides.filter(|_| pictures::film::tests::films_here()) {
+    for side in [0, 100] {
         let Answer::Picture(still) = ask("film.mp4", side) else {
             panic!()
         };
         assert_eq!(
-            (still.size, still.across),
-            (film.len() as u64, Some((128, 96)))
+            (still.size, still.across, still.long),
+            (film.len() as u64, Some((128, 96)), Some(2_000_000))
         );
-        assert_eq!(pictures::kind_of(&still.bytes), Some("public.jpeg"));
+        assert!(still.bytes.is_empty());
     }
     assert_eq!(ask("not.mov", 0), Answer::Not(Why::NotPicture));
     assert!(matches!(ask("gone.png", 0), Answer::Not(Why::Missing)));

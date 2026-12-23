@@ -83,6 +83,33 @@ pub const KINDS: [&str; 10] = [
     "png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif",
 ];
 
+/// Whether this is one of the machines that build HexCode, and nobody's own:
+/// what is only for those is left out of the tests anywhere else. (GitHub's
+/// have the variable, and pass it on to what the tests start.)
+#[cfg(test)]
+pub(crate) fn on_a_build_machine() -> bool {
+    std::env::var_os("CI").is_some()
+}
+
+/// Whether a test is to have the system decode these bytes or write such a
+/// file: a HEIC only on a build machine, and any other kind anywhere.
+#[cfg(test)]
+pub(crate) fn may_be_tested(kind: Option<&str>) -> bool {
+    !matches!(kind, Some("public.heic" | "public.heif")) || on_a_build_machine()
+}
+
+/// Said by a test that has no HEIC to go on with.
+#[cfg(test)]
+pub(crate) fn no_heic() {
+    println!(
+        "{}",
+        match on_a_build_machine() {
+            true => "no HEIC is decoded here",
+            false => "HEICs skipped: for the build machines",
+        }
+    );
+}
+
 /// Whether a path is named as a picture is: by the ending of its name.
 pub fn named_as_picture(path: &str) -> bool {
     Path::new(path)
@@ -199,6 +226,16 @@ pub fn bytes_words(bytes: u64) -> String {
         format!("{:.1} MB", n / (KB * KB))
     } else {
         format!("{:.1} GB", n / (KB * KB * KB))
+    }
+}
+
+/// The same of a number that is larger than `most`: said to be, where in those
+/// words the two are one.
+fn larger_words(bytes: u64, most: u64) -> String {
+    let words = bytes_words(bytes);
+    match bytes > most && words == bytes_words(most) {
+        true => format!("a little over {words}"),
+        false => words,
     }
 }
 
@@ -333,7 +370,7 @@ impl Refusal {
                 };
                 let large = match bytes {
                     0 => String::new(),
-                    bytes => format!(": {}", bytes_words(*bytes)),
+                    bytes => format!(": {}", larger_words(*bytes, most)),
                 };
                 format!("too large to play{large} ({} at most)", bytes_words(most))
             }
@@ -342,7 +379,7 @@ impl Refusal {
             }
             Refusal::TooLarge(bytes) => format!(
                 "too large to show: {} ({} at most)",
-                bytes_words(*bytes),
+                larger_words(*bytes, MAX_BYTES),
                 bytes_words(MAX_BYTES)
             ),
             Refusal::Denied => match machine {
@@ -2376,6 +2413,19 @@ mod tests {
             Refusal::TooLarge(31 * 1024 * 1024).words(Some("mini")),
             "too large to show: 31.0 MB (25.0 MB at most)"
         );
+        // One byte too many is that.
+        assert_eq!(
+            Refusal::TooLarge(MAX_BYTES + 1).words(None),
+            "too large to show: a little over 25.0 MB (25.0 MB at most)"
+        );
+        for (machine, most) in [(Some("mini"), film::MAX_BYTES), (None, film::MAX_HERE)] {
+            let said = Refusal::FilmTooLarge(most + 1).words(machine);
+            let words = bytes_words(most);
+            assert_eq!(
+                said,
+                format!("too large to play: a little over {words} ({words} at most)")
+            );
+        }
         assert_eq!(Refusal::Missing.words(Some("mini")), "no such file on mini");
         assert_eq!(Refusal::Missing.words(None), "no such file");
         assert_eq!(

@@ -152,6 +152,12 @@ impl Picture {
         (self.bytes, self.modified)
     }
 
+    /// Whether there is anything of it to draw: what stands for a film may be
+    /// no more than what is known of that.
+    fn is_drawn(&self) -> bool {
+        !self.levels.is_empty()
+    }
+
     /// How much memory it takes, about.
     fn weight(&self) -> usize {
         self.levels.iter().map(|level| level.len()).sum::<usize>()
@@ -367,6 +373,9 @@ struct Going {
     /// It was stopped, and then wanted after all: it is asked for again
     /// when word of the stopped one comes.
     again: Option<Job>,
+    /// The film it is, once that has begun to come: whoever comes back to it
+    /// before all of it is here has what there is.
+    film: Option<Arc<Source>>,
 }
 
 /// The pictures being read and those that wait to be: no more than a
@@ -412,8 +421,23 @@ impl Reads {
             had: job.have.is_some(),
             stop: stop.clone(),
             again: None,
+            film: None,
         });
         (job, stop)
+    }
+
+    /// One that is being read is a film, and has begun to come.
+    fn begins(&mut self, named: &Named, film: &Arc<Source>) {
+        if let Some(one) = self.going.iter_mut().find(|one| one.named == *named) {
+            one.film = Some(film.clone());
+        }
+    }
+
+    /// The film that one is which is being read, if it is one and has begun to
+    /// come, and is not stopped.
+    fn film(&self, named: &Named) -> Option<Arc<Source>> {
+        let one = self.going.iter().find(|one| one.named == *named)?;
+        (one.film.clone()).filter(|_| !one.stop.load(Ordering::SeqCst))
     }
 
     /// Whether one that is being read was asked for with one held.
@@ -489,6 +513,9 @@ struct Open {
     texture: Option<Texture>,
     /// What is played, if it is a film.
     reel: Reel,
+    /// Somebody asked for just this one, and has not had it played yet: not
+    /// one that was only stepped to.
+    asked: bool,
     caption: Option<Label>,
     /// How many cells across the longest line under it takes.
     caption_cells: usize,
@@ -1010,6 +1037,7 @@ impl Viewer {
             state: State::Loading { got: 0, of: 0 },
             texture: None,
             reel: Reel::default(),
+            asked: true,
             caption: None,
             caption_cells: 0,
             after: After::default(),
@@ -1074,6 +1102,11 @@ impl Viewer {
             Some((picture, _)) => Some(picture.stamp()),
             None => None,
         };
+        // (Stepped away from and back to before it was so much as stopped: it
+        // is still coming, and was said to be.)
+        if let Some(film) = self.reads.film(named) {
+            return (State::Film(film), None);
+        }
         self.ask(named.clone(), id, have, session);
         match kept {
             Some((picture, _)) => (State::Ready(picture), None),
@@ -1181,8 +1214,10 @@ impl Viewer {
                 // came for a preview is a small picture made of it.)
                 let work = move || {
                     let stamp = (whole, modified);
-                    let picture = pictured(bytes, path, stamp, small, !small, &stop);
-                    let picture = picture.map(|picture| films::standing_for(picture, film));
+                    let picture = match film {
+                        Some(film) => films::standing_for(bytes, path, stamp, film, &stop),
+                        None => pictured(bytes, path, stamp, small, !small, &stop),
+                    };
                     owed.done(picture.map(Some).map_err(|why| (why, Some(stamp))));
                 };
                 let _ = thread::Builder::new().name("picture".into()).spawn(work);
@@ -1223,6 +1258,7 @@ impl Viewer {
                 }
                 // (It is still being read: there is more to come.)
                 News::Film(named, film) => {
+                    self.reads.begins(&named, &film);
                     if let Some(open) = &mut self.open
                         && open.list[open.index] == named
                     {
@@ -1363,6 +1399,10 @@ impl Viewer {
                 0
             }
         };
+        // (While it is waited for a second click, what plays it gets ready.)
+        if list[index].plays() {
+            film::ahead();
+        }
         self.pending = Some(Pending {
             win,
             session: slot.session.id,
@@ -1397,6 +1437,7 @@ impl Viewer {
             after: After::first(ask_at),
             texture: None,
             reel: Reel::default(),
+            asked: true,
             caption: None,
             caption_cells: 0,
         });
@@ -1469,7 +1510,7 @@ impl Viewer {
             open.index = to;
             open.state = state;
             open.after = After::first(ask_at);
-            open.reel = Reel::default();
+            (open.reel, open.asked) = (Reel::default(), false);
         }
         self.dragging = None;
         true
@@ -1808,7 +1849,7 @@ impl Viewer {
             });
         }
         let textured = |texture: &mut Option<Texture>, state: Option<&State>| match state {
-            Some(State::Ready(picture)) => {
+            Some(State::Ready(picture)) if picture.is_drawn() => {
                 let drawn = texture.as_ref();
                 if !drawn.is_some_and(|drawn| Arc::ptr_eq(&drawn.picture, picture)) {
                     let (w, h) = picture.kept;
@@ -1980,7 +2021,7 @@ impl Viewer {
         let view = Vec2::new(canvas.viewport.0 as f32, canvas.viewport.1 as f32);
         let gap = 6.0 * canvas.scale;
         let size = match (&preview.state, &preview.chip) {
-            (Some(State::Ready(picture)), _) => {
+            (Some(State::Ready(picture)), _) if picture.is_drawn() => {
                 let room = PREVIEW_ROOM * canvas.scale;
                 let room = room.min(view - Vec2::splat(4.0 * gap));
                 let (w, h) = pictures::fit(picture.size, (room.x, room.y), canvas.scale);
@@ -2938,6 +2979,7 @@ mod tests {
             after: After::default(),
             texture: None,
             reel: Reel::default(),
+            asked: true,
             caption: None,
             caption_cells: 0,
         }
@@ -3820,6 +3862,28 @@ mod tests {
         reads.keep_only(|named| *named == a);
         let (stopped, next) = reads.ended(&named_as("/b.png"), |_| true);
         assert!(stopped && next.is_empty());
+    }
+
+    #[test]
+    fn a_film_that_is_all_here_stays_when_the_line_to_its_machine_goes() {
+        let now = Instant::now();
+        let film = |got: usize| {
+            let film = Source::coming(5, 1, "/films/a.mp4".to_owned());
+            assert!(film.push(&[7; 5][..got]));
+            Arc::new(film)
+        };
+        for why in [Refusal::Lost, Refusal::Offline, Refusal::NoAnswer] {
+            let word = Word::Not(why.clone(), None);
+            let mut state = State::Film(film(5));
+            let came = take_in(&mut state, &mut After::default(), &word, None, now);
+            assert_eq!(came, Came::Nothing);
+            assert!(is_whole(&state), "{why:?}");
+            // Of one that is not, the rest is not coming.
+            let mut state = State::Film(film(3));
+            let came = take_in(&mut state, &mut After::default(), &word, None, now);
+            assert_eq!(came, Came::Anew);
+            assert!(matches!(&state, State::Failed(was) if *was == why));
+        }
     }
 
     #[test]

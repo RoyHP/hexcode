@@ -1,24 +1,25 @@
-//! A still picture of a film's beginning, to stand for it by the pointer:
-//! the first of its pictures that is not black, as a small file, with what
-//! is known of the film. It is made where the film is, by a process apart as
-//! everything else that comes of a film (see [`super::child`]), and is all
-//! that crosses from another Mac for a preview.
+//! What stands for a film by the pointer: what is known of it, from its index
+//! alone ([`signed`]); and with [`PICTURED`], a still picture of its beginning
+//! too, the first of its pictures that is not black, as a small file. That is
+//! made where the film is, by a process apart as everything else that comes of
+//! a film (see [`super::child`]), and is all that crosses from another Mac for
+//! a preview.
 
 use std::{
-    collections::VecDeque,
     io::Write,
-    sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
 use super::{
     About, Kind, Refusal, Source,
+    fell::{fell, remember},
+    open::open,
     source::Read,
     start::{fill, start},
-    wire::{HEAD, Held, Order, Said, Work},
+    wire::{HEAD, Held, NotPlayed, Order, Said, Work},
 };
 use crate::pictures::{
-    PREVIEW_SIDE, Stamp,
+    PREVIEW_SIDE,
     apart::{Fault, LOOK_EVERY, PATIENCE, TOO_LONG, memory_of},
 };
 
@@ -34,48 +35,58 @@ pub(super) fn limits() -> (Duration, u64) {
     }
     (TOO_LONG * PATIENCE, TOO_MUCH)
 }
-/// For how long a film its decoder came to nothing over is refused without
-/// another try, and how many are known: a preview that stays up is asked
-/// for again and again.
-const REFUSED_FOR: Duration = Duration::from_secs(60);
-const REFUSED_MOST: usize = 32;
+
+/// Whether a picture is made of a film for what stands for it by the pointer.
+/// It is not: a decoder is asked for only by somebody who has a film played,
+/// and what is shown for a look is the sign for one and how long it is, which
+/// its index says. (Everything that makes and shows one is here, and in the
+/// preview: this is all there is to change.)
+pub const PICTURED: bool = false;
 
 /// What stands for a film.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Still {
     pub about: About,
-    /// A JPEG.
+    /// A JPEG; nothing, where there is only what is known of it.
     pub file: Vec<u8>,
 }
 
-static REFUSED: Mutex<VecDeque<(String, Stamp, Refusal, Instant)>> = Mutex::new(VecDeque::new());
-
-/// Make one, no more than `side` pixels on its longer side, for as long as
-/// `wanted` says that it is.
+/// What stands for a film: no more than `side` pixels on its longer side,
+/// and made for as long as `wanted` says that it is.
 pub fn still(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Still, Refusal> {
-    let refused = || REFUSED.lock().unwrap_or_else(PoisonError::into_inner);
-    let known = {
-        let mut refused = refused();
-        refused.retain(|(.., at)| at.elapsed() < REFUSED_FOR);
-        let same =
-            |one: &&(String, Stamp, Refusal, Instant)| one.0 == film.at() && one.1 == film.stamp();
-        refused.iter().find(same).map(|one| one.2.clone())
+    match PICTURED {
+        true => pictured(film, side, wanted),
+        false => signed(film, wanted),
+    }
+}
+
+/// What is known of a film without a decoder, and no picture: by its index,
+/// which is read here.
+pub(super) fn signed(film: &Source, wanted: &dyn Fn() -> bool) -> Result<Still, Refusal> {
+    let mut read = |at, need, most| match film.read(at, need, most) {
+        _ if !wanted() => Err(Refusal::Lost),
+        Read::Bytes(bytes) => Ok(bytes),
+        Read::Changed => Err(Refusal::Failed("it changed while it was read".to_owned())),
+        Read::Gone | Read::NotYet => Err(NotPlayed::Short.refusal()),
     };
-    if let Some(why) = known {
+    let about = open(&mut read, film.size())?.about();
+    let about = about.ok_or_else(|| NotPlayed::Broken.refusal())?;
+    let file = Vec::new();
+    Ok(Still { about, file })
+}
+
+/// The same with a picture.
+pub(super) fn pictured(
+    film: &Source,
+    side: u32,
+    wanted: &dyn Fn() -> bool,
+) -> Result<Still, Refusal> {
+    if let Some(why) = fell(film) {
         return Err(why);
     }
     let made = make(film, side.clamp(1, PREVIEW_SIDE), wanted);
-    if let Err(why @ Refusal::Undecoded(_)) = &made {
-        log::warn!(
-            "no still picture of a film of {} bytes: {why:?}",
-            film.size()
-        );
-        let mut refused = refused();
-        let now = Instant::now();
-        refused.push_back((film.at().to_owned(), film.stamp(), why.clone(), now));
-        while refused.len() > REFUSED_MOST {
-            refused.pop_front();
-        }
+    if let Err(why) = &made {
+        remember(film, why);
     }
     made
 }
@@ -83,7 +94,7 @@ pub fn still(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Stil
 fn make(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Still, Refusal> {
     let fell = |fault: Fault| Refusal::Undecoded(fault.words().to_owned());
     let mut started = start(Kind::Movie, wanted)?;
-    let pid = started.child.id();
+    let pid = started.pid();
     let link = &mut started.link;
     let crashed = |_| fell(Fault::Crashed);
     link.set_read_timeout(Some(LOOK_EVERY)).map_err(crashed)?;
@@ -96,7 +107,7 @@ fn make(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Still, Re
         room,
     };
     link.write_all(&order.to_bytes()).map_err(crashed)?;
-    let mut held = Held::new(Work::Still, film.size(), room);
+    let mut held = Held::new(Work::Still, Kind::Movie, film.size(), room);
     let (long, much) = limits();
     let began = Instant::now();
     let mut look = || {
@@ -120,7 +131,11 @@ fn make(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Still, Re
             Said::Want { at, need, most } => {
                 let bytes = match film.read(at, need, most) {
                     Read::Bytes(bytes) => bytes,
-                    _ => Vec::new(),
+                    Read::Changed => {
+                        let why = "it changed while it was read";
+                        return Err(Refusal::Failed(why.to_owned()));
+                    }
+                    Read::Gone | Read::NotYet => Vec::new(),
                 };
                 let len = bytes.len() as u32;
                 link.write_all(&Order::Bytes { at, len }.to_bytes())
@@ -148,6 +163,7 @@ fn make(film: &Source, side: u32, wanted: &dyn Fn() -> bool) -> Result<Still, Re
                 let about = about.ok_or_else(|| fell(Fault::Crashed))?;
                 return Ok(Still { about, file });
             }
+            Said::AtIt(_) => {}
             Said::Not(why) => return Err(why.refusal()),
             _ => return Err(fell(Fault::Crashed)),
         }

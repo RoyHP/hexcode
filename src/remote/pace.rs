@@ -270,6 +270,12 @@ impl Pace {
         self.come += bytes;
     }
 
+    /// How long a word takes there and back with nothing in its way, if any was
+    /// ever said back.
+    pub fn known(&self) -> Option<Duration> {
+        self.quickest
+    }
+
     /// How much has come over the link.
     #[cfg(test)]
     pub fn has_come(&self) -> u64 {

@@ -133,6 +133,8 @@ enum Content {
     /// A picture, this many pixels large, of a file this long. (Whoever
     /// keeps the panel has the picture itself.)
     Picture((u32, u32), u64),
+    /// The same of a film there is no picture of, and how long it is.
+    Film((u32, u32), u64, u64),
     /// There is none, and why.
     Not(String),
 }
@@ -154,6 +156,7 @@ pub enum Got {
     Counts(Counts),
     Page(Page, About),
     Picture((u32, u32), u64),
+    Film((u32, u32), u64, u64),
     Folders(Vec<Level>),
     Names(Names, Vec<String>),
     Not(Why),
@@ -590,13 +593,14 @@ impl View {
                 // (A folder that is one row says what is in it.)
                 self.relist();
             }
-            Got::Page(..) | Got::Picture(..) => {
+            Got::Page(..) | Got::Picture(..) | Got::Film(..) => {
                 let Some(wanted) = self.is_wanted(what) else {
                     return false;
                 };
                 let content = match got {
                     Got::Page(page, about) => Content::Page(page, about),
                     Got::Picture(size, bytes) => Content::Picture(size, bytes),
+                    Got::Film(size, bytes, long) => Content::Film(size, bytes, long),
                     _ => return false,
                 };
                 self.show(wanted, content);
@@ -795,8 +799,7 @@ impl View {
             .find(|change| change.side == side && change.path.is(path))
     }
 
-    /// Whether a file is to be looked at as a picture: one, or a film, for
-    /// which a picture of it stands here.
+    /// Whether a file is to be looked at as a picture: one, or a film.
     fn is_picture(&self, path: &Name) -> bool {
         pictures::named_to_be_seen(&path.text()) && !self.not_pictures.contains(path)
     }
@@ -1591,7 +1594,9 @@ impl View {
             self.note = Some("it is gone: there is nothing to open".to_owned());
             return Action::None;
         }
-        if let Some((_, Content::Picture(..))) = &self.shown {
+        // (A film nothing can be said of here too: there it is said why, and it
+        // can be had in the Mac's own player.)
+        if matches!(&self.shown, Some((_, Content::Picture(..)))) || self.is_film(&path) {
             return Action::Look(path);
         }
         if self.remote() {
@@ -1834,6 +1839,9 @@ impl View {
                         about.long.map(|n| format!(" long={n}")).unwrap_or_default(),
                     ),
                     Content::Picture((w, h), size) => format!("picture {w}x{h} of {size} bytes"),
+                    Content::Film((w, h), size, long) => {
+                        format!("film {w}x{h} of {size} bytes, {long}us long")
+                    }
                     Content::Not(why) => format!("not shown: {why}"),
                 };
                 format!("{} {what}", wanted.of.path().text())

@@ -13,7 +13,9 @@
 //! The agent is told of every piece that it arrived (`Fetch::got`), and
 //! sends no more than a little past that (`pictures::WINDOW`): so a
 //! picture is never far ahead of the session's own output on a slow
-//! connection, however much ssh would hold in hand.
+//! connection, however much ssh would hold in hand. (Of a film, which may
+//! come for minutes, less where the connection is slow: see
+//! [`super::window`].)
 //!
 //! A film is fetched the same way, and handed over as it begins to come
 //! ([`News::Begins`]), to be played while the rest of it does: what has come
@@ -27,13 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::window::{self, Window};
 use crate::{
     pictures::{
         MAX_BYTES, Refusal, Stamp,
         film::{self, Source},
         gaps,
     },
-    protocol::{FETCH_BASES_MAX, FETCH_PATH_MAX, Fetch, Frame, Part, Piece},
+    protocol::{Can, FETCH_BASES_MAX, FETCH_PATH_MAX, Fetch, Frame, Part, Piece},
 };
 
 /// How long a picture being fetched may go with nothing more of it
@@ -154,6 +157,21 @@ pub enum Line {
     Ready,
 }
 
+impl Line {
+    /// The line to an agent that says it can do so much, once it has answered.
+    pub fn to(agent: Option<Can>) -> Self {
+        match agent {
+            None => Line::Down,
+            Some(Can {
+                pictures: false, ..
+            }) => Line::Old,
+            Some(Can { joins: false, .. }) => Line::Whole,
+            Some(Can { films: false, .. }) => Line::Still,
+            Some(_) => Line::Ready,
+        }
+    }
+}
+
 /// What is said of what is coming, once it begins to.
 struct Begun {
     size: u64,
@@ -172,6 +190,7 @@ struct Fetching {
     /// put, once it does.
     plays: bool,
     film: Option<Arc<Source>>,
+    window: Window,
     begun: Option<Begun>,
     bytes: Vec<u8>,
     /// When it was asked for, when more of it last came, and when it
@@ -233,6 +252,9 @@ pub struct Fetches {
     next: u64,
     going: Vec<Fetching>,
     waiting: Vec<Ask>,
+    /// How long a word takes there and back over the connection, as far as
+    /// that is known.
+    pub quickest: Option<Duration>,
 }
 
 impl Fetches {
@@ -284,6 +306,7 @@ impl Fetches {
             stop: ask.stop,
             plays,
             film: None,
+            window: Window::new(now),
             begun: None,
             bytes: Vec::new(),
             asked: now,
@@ -303,6 +326,7 @@ impl Fetches {
             path: ask.path,
             unless: ask.unless,
             got: None,
+            window: plays.then_some(window::START),
             preview: ask.preview,
         })
     }
@@ -342,6 +366,7 @@ impl Fetches {
         let Some(at) = self.going.iter().position(|one| one.id == piece.id) else {
             return out;
         };
+        let quickest = self.quickest;
         let one = &mut self.going[at];
         match piece.part {
             Part::Begins { size, .. } if size > one.most().0 => {
@@ -362,6 +387,7 @@ impl Fetches {
                 film,
             } => {
                 one.heard = now;
+                one.window.begins(now);
                 match one.plays {
                     true => {
                         let film = Arc::new(Source::coming(size, modified, path.clone()));
@@ -409,6 +435,7 @@ impl Fetches {
                 out.push(Frame::Fetch(Fetch {
                     id: one.id,
                     got: Some(got),
+                    window: one.plays.then(|| one.window.came(got, quickest, now)),
                     ..Default::default()
                 }));
             }
@@ -977,6 +1004,17 @@ mod tests {
             );
             assert!(matches!(heard(&told).as_slice(), [News::Not(_)]), "{how}");
         }
+        // What had come by then is still there to be shown.
+        let (asked, told) = ask("a.mp4");
+        let id = id_of(&fetches.ask(asked, Line::Ready, now).unwrap());
+        fetches.piece(piece(id, begins_film(5)), now);
+        let Some(News::Begins(film)) = heard(&told).pop() else {
+            panic!("it began");
+        };
+        fetches.piece(piece(id, Part::Bytes(vec![1, 2])), now);
+        fetches.lose(&Refusal::Lost);
+        let there = crate::pictures::film::Read::Bytes(vec![1, 2]);
+        assert_eq!((film.got(), film.read(0, 2, 9)), (2, there));
         // One may take longer than a picture, as long as it comes.
         let (asked, told) = ask("a.mp4");
         let id = id_of(&fetches.ask(asked, Line::Ready, now).unwrap());
@@ -990,6 +1028,58 @@ mod tests {
         }
         assert!(at > now + FILM_MOST && at < now + FILM_MOST * 2);
         assert_eq!(heard(&told).last(), Some(&News::Not(Refusal::NoAnswer)));
+    }
+
+    #[test]
+    fn what_an_agent_can_be_asked_goes_by_what_it_says_it_can() {
+        let can = |pictures, joins, films| {
+            Line::to(Some(Can {
+                pictures,
+                joins,
+                films,
+            }))
+        };
+        assert_eq!(Line::to(None), Line::Down);
+        assert_eq!(can(true, true, true), Line::Ready);
+        assert_eq!(can(true, true, false), Line::Still);
+        assert_eq!(can(true, false, false), Line::Whole);
+        assert_eq!(can(false, false, false), Line::Old);
+        // (No agent says these; nothing is asked of one that does.)
+        assert_eq!(can(false, true, true), Line::Old);
+        assert_eq!(can(true, false, true), Line::Whole);
+    }
+
+    #[test]
+    fn the_agent_is_told_how_much_of_a_film_may_be_on_its_way_and_of_a_picture_nothing() {
+        let now = Instant::now();
+        // A film of which fifty thousand bytes come a second, over a link
+        // that takes a hundredth of one there and back; and a picture so.
+        for (path, begins) in [("a.mp4", begins_film(1 << 20)), ("a.png", begins(1 << 20))] {
+            let mut fetches = Fetches {
+                quickest: Some(Duration::from_millis(10)),
+                ..Fetches::default()
+            };
+            let (asked, _told) = ask(path);
+            let frame = fetches.ask(asked, Line::Ready, now).unwrap();
+            let Frame::Fetch(fetch) = &frame else {
+                panic!("{frame:?}");
+            };
+            let plays = path == "a.mp4";
+            assert_eq!(fetch.window, plays.then_some(window::START));
+            let id = fetch.id;
+            fetches.piece(piece(id, begins), now);
+            let mut last = None;
+            for n in 1..20 {
+                let at = now + Duration::from_millis(60) * n;
+                let sent = fetches.piece(piece(id, Part::Bytes(vec![0; 3000])), at);
+                let [Frame::Fetch(fetch)] = sent.as_slice() else {
+                    panic!("{sent:?}");
+                };
+                assert_eq!(fetch.got, Some(3000 * u64::from(n)));
+                last = fetch.window;
+            }
+            assert_eq!(last, plays.then_some(window::LEAST), "{path}");
+        }
     }
 
     #[test]

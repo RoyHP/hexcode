@@ -355,12 +355,14 @@ pub struct Names {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Picture {
-    /// The file, or a small picture made of it.
+    /// The file, or a small picture made of it; nothing, of a film.
     pub bytes: Vec<u8>,
     /// How long the file itself is.
     pub size: u64,
     /// And how large the picture in it, where what is sent is a small one.
     pub across: Option<(u32, u32)>,
+    /// How long it is, in millionths of a second, if it is a film.
+    pub long: Option<u64>,
 }
 
 /// Why there is no answer.
@@ -899,6 +901,7 @@ impl Answer {
                 out["picture"] = json!({
                     "bytes": hex(&p.bytes), "size": p.size,
                     "wide": p.across.map(|(wide, _)| wide), "high": p.across.map(|(_, high)| high),
+                    "long": p.long,
                 });
             }
             Self::Not(why) => out["not"] = why.to(),
@@ -987,6 +990,7 @@ impl Answer {
                 across: of
                     .some("wide")
                     .map(|_| (of.small("wide"), of.small("high"))),
+                long: of.some("long").map(|_| of.number("long")),
             }),
             "not" => Self::Not(Why::from(value)?),
             _ => return None,
@@ -1246,6 +1250,13 @@ mod tests {
             bytes: (0..=255).collect(),
             size: 256,
             across: Some((640, 400)),
+            long: None,
+        }));
+        and_back(Answer::Picture(Picture {
+            bytes: Vec::new(),
+            size: 256,
+            across: Some((640, 400)),
+            long: Some(24_000_000),
         }));
         for why in [
             Why::NoGit,

@@ -179,6 +179,34 @@ pub(super) fn about_words(open: &Open, film: &Source, now: Instant) -> Vec<Strin
     words
 }
 
+/// Why what is open is not so much as begun: its decoder came to nothing over
+/// that very file before, while the app has run, and nobody has asked for it by
+/// name since. (It is not tried again by being stepped to.)
+fn given_up(open: &Open) -> Option<Refusal> {
+    let State::Film(film) = &open.state else {
+        return None;
+    };
+    let idle = open.reel.player.is_none() && !open.reel.over && !open.asked;
+    if idle { film::fell(film) } else { None }
+}
+
+/// Nothing more comes of what is open: why is said, and the film is still
+/// there to be opened in another player.
+fn not_played(open: &mut Open, why: Refusal, now: Instant) {
+    (open.reel.player, open.reel.over) = (None, true);
+    if let State::Film(film) = &open.state {
+        // (Asked after as any file is that could not be shown: it may still
+        // be being written.)
+        open.after.unshown = Some(film.stamp());
+        if film.is_whole() && may_pass(&why) && open.after.at.is_none() {
+            open.after.heard(true, now);
+        }
+        open.reel.source = Some(film.clone());
+        open.state = State::Failed(why);
+        open.reel.screen = None;
+    }
+}
+
 /// How large what is open is, once that is known: by the film, or by the
 /// small picture of it there may be meanwhile.
 pub(super) fn size_of(open: &Open) -> Option<(u32, u32)> {
@@ -220,17 +248,34 @@ pub(super) fn sign_tiles<'a>(
     ]
 }
 
-/// A picture that came to stand for a film, if that is what it is: it is
-/// said to be as large as the film.
-pub(super) fn standing_for(picture: Picture, film: Option<About>) -> Picture {
-    match film {
-        Some(film) => Picture {
+/// What stands for a film: the picture that came for that, said to be as large
+/// as the film; or, with none, what is known of it and nothing to draw.
+pub(super) fn standing_for(
+    file: Vec<u8>,
+    at: String,
+    stamp: Stamp,
+    film: About,
+    stop: &AtomicBool,
+) -> Result<Picture, Refusal> {
+    let picture = match file.is_empty() {
+        false => pictured(file, at, stamp, true, false, stop)?,
+        true => Picture {
             size: film.size,
-            film: Some(film),
-            ..picture
+            kept: (0, 0),
+            levels: Vec::new(),
+            bytes: stamp.0,
+            modified: stamp.1,
+            file: None,
+            at,
+            film: None,
+            moves: None,
         },
-        None => picture,
-    }
+    };
+    Ok(Picture {
+        size: film.size,
+        film: Some(film),
+        ..picture
+    })
 }
 
 /// Open a film on this Mac, by the checks any picture is read by.
@@ -240,8 +285,8 @@ pub(super) fn opened(path: &str, file: PathBuf, lightly: bool) -> Result<Source,
     Ok(Source::here(opened.file, opened.size, opened.modified, at))
 }
 
-/// Say of a film on this Mac that it is there; or, for a preview, have the
-/// picture that stands for it. `have` is the one held already.
+/// Say of a film on this Mac that it is there; or, for a preview, have what
+/// stands for it. `have` is the one held already.
 pub(super) fn read_here(
     owed: Owed<impl Fn(News)>,
     found: Result<Source, Refusal>,
@@ -262,10 +307,8 @@ pub(super) fn read_here(
     }
     let wanted = || !stop.load(std::sync::atomic::Ordering::SeqCst);
     let still = film::still(&film, pictures::PREVIEW_SIDE, &wanted);
-    let picture = still.and_then(|still| {
-        let picture = pictured(still.file, film.at().to_owned(), stamp, true, false, stop)?;
-        Ok(standing_for(picture, Some(still.about)))
-    });
+    let picture = still
+        .and_then(|still| standing_for(still.file, film.at().to_owned(), stamp, still.about, stop));
     let failed = |why| -> Unshown { (why, Some(stamp)) };
     owed.done(picture.map(Some).map_err(failed));
 }
@@ -299,23 +342,17 @@ impl Viewer {
     pub(super) fn tend_film(&mut self, win: Win, now: Instant) -> Option<Instant> {
         let seen = !self.unseen.contains(&win);
         let open = self.open.as_mut().filter(|open| open.win == win)?;
+        if let Some(why) = given_up(open) {
+            not_played(open, why, now);
+            return None;
+        }
         let player = open.reel.player.as_mut()?;
         player.seen(seen, now);
         let due = player.tend(now);
         let Some(why) = player.ended() else {
             return due;
         };
-        (open.reel.player, open.reel.over) = (None, true);
-        if let State::Film(film) = &open.state {
-            // (Asked after as any file is that could not be shown: it may
-            // still be being written.)
-            open.after.unshown = Some(film.stamp());
-            if film.is_whole() && may_pass(&why) && open.after.at.is_none() {
-                open.after.heard(true, now);
-            }
-            open.state = State::Failed(why);
-            open.reel.screen = None;
-        }
+        not_played(open, why, now);
         None
     }
 
@@ -329,6 +366,11 @@ impl Viewer {
         let speakers = self.speakers;
         let (news, waker) = (self.news.0.clone(), self.waker.clone());
         let Some(open) = &mut self.open else { return };
+        if given_up(open).is_some() {
+            // (It is said to be with the next frame.)
+            let _ = news.send(News::Moved);
+            return waker();
+        }
         let (source, kind) = match &open.state {
             State::Film(film) => (film, Kind::Movie),
             State::Ready(picture) => match &picture.moves {
@@ -353,10 +395,12 @@ impl Viewer {
         };
         match &mut reel.player {
             None if reel.over => return,
+            // (A GIF then stays the picture it is.)
+            None if !open.asked && film::fell(source).is_some() => return reel.over = true,
             None => {
                 let wake = Arc::new(wake);
                 let player = Player::new(source.clone(), kind, room, speakers, wake);
-                reel.player = Some(player);
+                (reel.player, open.asked) = (Some(player), false);
             }
             Some(player) => {
                 // (What comes of another size comes with the frames, of which
@@ -655,6 +699,7 @@ mod tests {
     const LONG: Duration = Duration::from_secs(120);
     const FILM: &[u8] = include_bytes!("../../pictures/film/samples/sample.mp4");
     const SILENT: &[u8] = include_bytes!("../../pictures/film/samples/late.mp4");
+    const TURNED: &[u8] = include_bytes!("../../pictures/film/samples/turned.mp4");
     const GIF: &[u8] = include_bytes!("../../pictures/film/samples/moving.gif");
 
     fn scratch(test: &str) -> PathBuf {
@@ -987,7 +1032,15 @@ mod tests {
         std::fs::write(desk.dir.join("a.mp4"), SILENT).unwrap();
         desk.plays();
         assert!(!desk.about().contains("sound"));
-        // Written again, it is the new one that plays.
+        // Written over, and then another put in its place: it is the new one
+        // that plays.
+        std::fs::write(desk.dir.join("a.mp4"), TURNED).unwrap();
+        desk.until("the one written over it", |w| {
+            let open = w.viewer.open.as_ref().unwrap();
+            open.reel
+                .about()
+                .is_some_and(|about| about.size == (96, 128))
+        });
         std::fs::write(desk.dir.join("new"), FILM).unwrap();
         std::fs::rename(desk.dir.join("new"), desk.dir.join("a.mp4")).unwrap();
         desk.until("the other", |w| {
@@ -1042,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_of_a_film_is_a_still_picture_with_a_sign_and_its_length() {
+    fn the_preview_of_a_film_is_a_sign_and_its_length() {
         let Some(mut desk) = Desk::new("preview", &[("a.mp4", FILM)], "a.mp4") else {
             return;
         };
@@ -1050,18 +1103,35 @@ mod tests {
         desk.w.mouse_move_in(Win::Main, x, y);
         desk.until("its preview", |w| {
             let preview = w.viewer.preview.as_ref();
-            preview.is_some_and(|p| p.texture.is_some() && p.chip.is_some())
+            preview.is_some_and(|p| p.chip.is_some() && matches!(p.state, Some(State::Ready(_))))
         });
         let preview = desk.w.viewer.preview.as_ref().unwrap();
         let Some(State::Ready(picture)) = &preview.state else {
             panic!("{:?}", desk.said());
         };
-        assert_eq!((picture.size, picture.kept), ((128, 96), (128, 96)));
+        assert_eq!((picture.size, picture.kept), ((128, 96), (0, 0)));
+        assert!(!picture.is_drawn() && preview.texture.is_none());
         assert_eq!(picture.bytes, FILM.len() as u64);
         let words = chip_words(preview.state.as_ref().unwrap(), None);
         assert_eq!(words.as_deref(), Some("\u{25b6} 0:02"));
+        // Drawn as words are, no larger than they take.
+        let canvas = desk.w.main_canvas();
+        let (_, size) = desk.w.viewer.preview_place(canvas).expect("a place");
+        let chip = preview.chip.as_ref().unwrap();
+        let words = (chip.surface.width() as f32, chip.surface.height() as f32);
+        assert_eq!((size.x, size.y), words);
+        assert_eq!(desk.w.viewer.drawn_bytes(), 0);
         // Nothing plays for it.
         assert!(desk.w.viewer.open.is_none());
+        // With a picture (see `film::still`) that is what is shown, as large
+        // as the film is said to be.
+        let about = picture.film.unwrap();
+        let file = include_bytes!("../../pictures/samples/sample.gif").to_vec();
+        let stop = AtomicBool::new(false);
+        let at = "/films/a.mp4".to_owned();
+        let pictured = standing_for(file, at, (5, 1), about, &stop).unwrap();
+        assert!(pictured.is_drawn() && pictured.size == (128, 96));
+        assert_eq!(pictured.film, Some(about));
     }
 
     fn fetched(film: &[u8]) -> (Viewer, Arc<Source>) {
@@ -1084,10 +1154,116 @@ mod tests {
             after: After::default(),
             texture: None,
             reel: Reel::default(),
+            asked: true,
             caption: None,
             caption_cells: 0,
         });
         (viewer, source)
+    }
+
+    /// The fault was: stepped away from and back to within a frame, it stayed
+    /// at "loading" until all of it had come, and was then fetched again.
+    #[test]
+    fn a_film_stepped_away_from_and_back_to_while_it_comes_is_shown_on() {
+        let (mut viewer, film) = fetched(FILM);
+        let open = viewer.open.as_mut().unwrap();
+        let named = open.list[0].clone();
+        let other = Named {
+            path: "~/of mine/b.png".to_owned(),
+            ..named.clone()
+        };
+        open.list.push(other);
+        open.state = State::Loading { got: 0, of: 0 };
+        let job = |named: &Named| super::super::Job {
+            named: named.clone(),
+            session: 1,
+            have: None,
+        };
+        let now = Instant::now();
+        let (_, stop) = viewer.reads.ask(job(&named)).expect("room for it");
+        viewer
+            .news
+            .0
+            .send(News::Film(named.clone(), film.clone()))
+            .unwrap();
+        viewer.pump(|_| None, now);
+        let shows = |viewer: &Viewer| match &viewer.open.as_ref().unwrap().state {
+            State::Film(shown) => Arc::ptr_eq(shown, &film),
+            _ => false,
+        };
+        assert!(shows(&viewer) && film.push(&FILM[..5000]));
+        // Right, and Left before the next frame: it is what is coming.
+        assert!(viewer.step(true, None, now) && !shows(&viewer));
+        assert!(viewer.step(false, None, now) && shows(&viewer));
+        assert!(!stop.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(viewer.reads.going.len(), 2);
+        assert!(viewer.reads.going.iter().all(|one| one.again.is_none()));
+        // All of it is here, and it is not asked for again but for its file.
+        assert!(film.push(&FILM[5000..]));
+        viewer.news.0.send(News::FilmWhole(named.clone())).unwrap();
+        viewer.pump(|_| None, now);
+        assert!(shows(&viewer));
+        assert!(viewer.reads.film(&named).is_none());
+        // One that was stopped by then is none to go on with.
+        let (_, stop) = viewer.reads.ask(job(&named)).expect("room for it");
+        viewer.reads.begins(&named, &film);
+        assert!(viewer.reads.film(&named).is_some());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(viewer.reads.film(&named).is_none());
+    }
+
+    #[test]
+    fn a_film_its_decoder_refused_is_played_again_only_for_somebody_who_asks_for_it() {
+        // (Its words are for the stand-in for a decoder: see the tests of
+        // `pictures::film`.)
+        let bad = film::tests::that_makes_it(SILENT, "refuse 2");
+        let files = [("a.mp4", &bad[..]), ("b.mp4", SILENT)];
+        let Some(mut desk) = Desk::new("refused", &files, "a.mp4 b.mp4") else {
+            return;
+        };
+        let why = |w: &Workspace| match &w.viewer.open.as_ref()?.state {
+            State::Failed(why) => Some(why.words(None)),
+            _ => None,
+        };
+        let refused = "could not be decoded: the decoder makes nothing of a picture in it";
+        let lines = |desk: &Desk| {
+            let open = desk.w.viewer.open.as_ref().unwrap();
+            let lines = caption_lines(open, 200, Instant::now()).into_iter();
+            lines.map(|(line, _)| line).collect::<Vec<_>>()
+        };
+        desk.click("a.mp4");
+        desk.until("it to be given up", |w| why(w).is_some());
+        assert_eq!(why(&desk.w).as_deref(), Some(refused));
+        assert!(lines(&desk)[2].contains("Return: open in QuickTime Player"));
+        // The next plays; and back at the first, nothing is so much as begun.
+        desk.key(Key::ArrowRight, Mods::empty());
+        desk.plays();
+        desk.key(Key::ArrowLeft, Mods::empty());
+        let began = Instant::now();
+        while why(&desk.w).is_none() {
+            assert!(began.elapsed() < LONG);
+            desk.frame();
+            let open = desk.w.viewer.open.as_ref().unwrap();
+            assert!(open.reel.player.is_none(), "it was tried again");
+        }
+        assert_eq!(why(&desk.w).as_deref(), Some(refused));
+        // Still there to be opened elsewhere.
+        assert!(lines(&desk)[2].contains("Return: open in QuickTime Player"));
+        desk.key(Key::Enter, Mods::empty());
+        assert_eq!(desk.w.take_files().0.len(), 1);
+        // Clicked, it is played once more.
+        desk.key(Key::Escape, Mods::empty());
+        thread::sleep(Duration::from_millis(600));
+        desk.click("a.mp4");
+        desk.until("another try", |w| {
+            let open = w.viewer.open.as_ref();
+            open.is_some_and(|open| open.reel.player.is_some())
+        });
+        desk.until("it to be given up", |w| why(w).is_some());
+        // And another file in its place is another film.
+        std::fs::write(desk.dir.join("new"), SILENT).unwrap();
+        std::fs::rename(desk.dir.join("new"), desk.dir.join("a.mp4")).unwrap();
+        desk.plays();
     }
 
     #[test]

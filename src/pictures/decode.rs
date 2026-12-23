@@ -393,6 +393,10 @@ unsafe fn source(bytes: &[u8]) -> Result<Source, Refusal> {
     if bytes.is_empty() || isize::try_from(bytes.len()).is_err() {
         return Err(Refusal::Broken);
     }
+    #[cfg(test)]
+    if !super::may_be_tested(super::kind_of(bytes)) {
+        return Err(Refusal::Broken);
+    }
     // SAFETY: the system's functions are called as they are declared,
     // with what they made or with null where they take nothing; each
     // thing made is held for as long as what was made from it, and
@@ -1246,8 +1250,12 @@ pub(crate) mod tests {
 
     /// A HEIC of ten bits to the colour, written by the system: red
     /// where it begins and blue where it ends, along its longer side,
-    /// and lying as `turn` says. None if the system will not write one.
+    /// and lying as `turn` says. None if the system will not write one, or is
+    /// not to be asked.
     fn heic(width: usize, height: usize, turn: i64) -> Option<Vec<u8>> {
+        if !crate::pictures::may_be_tested(Some("public.heic")) {
+            return None;
+        }
         let mut pixels: Vec<u16> = Vec::with_capacity(width * height * 4);
         for y in 0..height {
             for x in 0..width {
@@ -1333,8 +1341,7 @@ pub(crate) mod tests {
         // (Whether HEICs are decoded at all is the system's: one in a
         // virtual machine may have no way to.)
         if decode(include_bytes!("thin/64x48.heic")).is_err() {
-            println!("no HEIC is decoded here");
-            return;
+            return crate::pictures::no_heic();
         }
         // Each way of decoding one, to the sides that are asked for and
         // to the smallest there are. `ends` is whether it ends in blue

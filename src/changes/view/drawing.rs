@@ -922,6 +922,7 @@ impl View {
         // there may be very many.
         enum Is {
             Picture((u32, u32), u64),
+            Film((u32, u32), u64, u64),
             Not(String),
             Page(About),
         }
@@ -930,6 +931,7 @@ impl View {
         };
         let is = match content {
             Content::Picture(across, size) => Is::Picture(*across, *size),
+            Content::Film(across, size, long) => Is::Film(*across, *size, *long),
             Content::Not(why) => Is::Not(why.clone()),
             Content::Page(_, about) => Is::Page(about.clone()),
         };
@@ -947,6 +949,13 @@ impl View {
                     bytes(size)
                 };
                 self.draw_name(c, places.name, &across, &of, Some(&about), now);
+            }
+            // (No picture of it stands here: what is known of it does.)
+            Is::Film((w, h), size, long) => {
+                let about = format!("{w} × {h} · {}", bytes(size));
+                self.draw_name(c, places.name, &across, &of, Some(&about), now);
+                let long = format!("\u{25b6} {}", pictures::film::length_words(long));
+                middle(c, &across, &down, &[(&long, FG, cell_flags::BOLD)]);
             }
             Is::Not(why) => {
                 self.draw_name(c, places.name, &across, &of, Some(""), now);
@@ -1280,8 +1289,10 @@ impl View {
         let long =
             matches!(&self.shown, Some((_, Content::Page(_, about))) if about.long.is_some());
         let picture = matches!(&self.shown, Some((_, Content::Picture(..))));
-        let film = picture && self.picture_of().is_some_and(|path| self.is_film(path));
-        let opens = list && (picture || !self.remote()) && self.chosen.is_some();
+        let film = (self.shown.as_ref()).is_some_and(|(wanted, content)| {
+            !matches!(content, Content::Page(..)) && self.is_film(wanted.of.path())
+        });
+        let opens = list && (picture || film || !self.remote()) && self.chosen.is_some();
         let other = if files {
             "tab changes"
         } else {

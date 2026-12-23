@@ -11,6 +11,10 @@ use crate::pictures::convert::{self, Page};
 /// The picture is not scaled and nothing is drawn under it: it stays in
 /// its own colours, as large as it was and as see-through as it was.
 pub fn made_over(bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+    #[cfg(test)]
+    if !crate::pictures::may_be_tested(crate::pictures::kind_of(bytes)) {
+        return Err(Refusal::Broken);
+    }
     let kind = crate::pictures::kind_of(bytes).ok_or(Refusal::Broken)?;
     let length = isize::try_from(bytes.len()).map_err(|_| Refusal::Broken)?;
     let _pool = Pool::new();

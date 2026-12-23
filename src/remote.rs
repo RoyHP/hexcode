@@ -15,6 +15,7 @@ pub mod fetch;
 pub mod link;
 pub mod pace;
 mod retry;
+mod window;
 
 use std::{
     collections::VecDeque,
@@ -37,7 +38,7 @@ use serde_json::{Value, json};
 use crate::{
     dirs::{Inside, Listing},
     history, modes,
-    protocol::{self, Can, Frame, Hello, RemoteSpec, Size},
+    protocol::{self, Frame, Hello, RemoteSpec, Size},
     pty::Waker,
 };
 
@@ -2538,15 +2539,7 @@ impl Worker {
                 // Only of an agent that has said it can be asked: one
                 // from before would say nothing, and nothing is sent it.
                 Message::Picture(ask) => {
-                    let line = match can {
-                        _ if welcomed.is_none() => fetch::Line::Down,
-                        Can {
-                            pictures: false, ..
-                        } => fetch::Line::Old,
-                        Can { joins: false, .. } => fetch::Line::Whole,
-                        Can { films: false, .. } => fetch::Line::Still,
-                        _ => fetch::Line::Ready,
-                    };
+                    let line = fetch::Line::to(welcomed.is_some().then_some(can));
                     if let Some(frame) = self.fetches.ask(ask, line, Instant::now()) {
                         let _ = outgoing.send(frame);
                     }
@@ -2569,6 +2562,7 @@ impl Worker {
                         if let (Some(paced), protocol::Part::Bytes(bytes)) = (&paced, &piece.part) {
                             paced.came_besides(bytes.len());
                         }
+                        self.fetches.quickest = paced.as_ref().and_then(|p| p.quickest());
                         for frame in self.fetches.piece(piece, Instant::now()) {
                             let _ = outgoing.send(frame);
                         }

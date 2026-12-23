@@ -12,8 +12,12 @@ use std::{
     io::{self, Read},
     os::{fd::OwnedFd, unix::net::UnixStream},
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::{Mutex, PoisonError},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::{
+        Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
+    thread,
     time::{Duration, Instant},
 };
 
@@ -22,18 +26,75 @@ use crate::pictures::apart::{
     AT_ONCE, LOOK_EVERY, PATIENCE, PROVE, Rules, STARTS_WITHIN, program, sockets,
 };
 
-/// A process that decodes a film, and the socket to it. It is ended when
-/// this is let go.
+/// How long a process that is not wanted any more is given to end by itself:
+/// longer than it ever takes to let go of its decoder in good order, stuck or
+/// not (see [`super::watch`]).
+pub(super) const GRACE: Duration = Duration::from_secs(10);
+/// And then, once it has been ended, to be gone.
+const GONE_WITHIN: Duration = Duration::from_secs(5);
+
+/// A process that decodes a film, and the socket to it. When this is let go
+/// the socket is shut, by which the process knows to end; and it is seen off,
+/// which nobody waits for.
 pub(super) struct Started {
-    pub child: Child,
+    /// (There until it is let go.)
+    child: Option<Child>,
     pub link: UnixStream,
     pub rules: Rules,
+    /// How long it may take to end by itself.
+    pub grace: Duration,
+}
+
+impl Started {
+    pub fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, Child::id)
+    }
 }
 
 impl Drop for Started {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = self.link.shutdown(std::net::Shutdown::Both);
+        let Some(child) = self.child.take() else {
+            return;
+        };
+        let grace = self.grace;
+        let work = move || see_off(child, grace);
+        // (With no thread for it, it ends by itself, and is waited for when
+        // the app ends.)
+        let _ = thread::Builder::new().name("film's end".into()).spawn(work);
+    }
+}
+
+/// See a process to its end: by itself, or failing that by force. How it
+/// ended, if it did.
+fn see_off(mut child: Child, grace: Duration) -> Option<ExitStatus> {
+    if let Some(ended) = gone_within(&mut child, grace) {
+        return Some(ended);
+    }
+    log::warn!("a film's decoder did not end by itself");
+    let _ = child.kill();
+    let ended = gone_within(&mut child, GONE_WITHIN);
+    if ended.is_none() {
+        log::warn!("nor by force, yet");
+    }
+    ended
+}
+
+fn gone_within(child: &mut Child, time: Duration) -> Option<ExitStatus> {
+    let until = Instant::now() + time;
+    let mut wait = Duration::from_millis(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(ended)) => {
+                #[cfg(test)]
+                super::tests::ended(child.id(), ended);
+                return Some(ended);
+            }
+            Ok(None) if Instant::now() < until => {}
+            _ => return None,
+        }
+        thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_millis(50));
     }
 }
 
@@ -50,17 +111,129 @@ enum Found {
 
 const NOT_TRIED_FOR: Duration = Duration::from_secs(600);
 
-static KNOWN: Mutex<[Found; Kind::ALL.len()]> = Mutex::new([Found::Nothing; Kind::ALL.len()]);
+/// (Twice as many, for the tests: what stands in for a decoder there is
+/// another than the system's.)
+const DECODERS: usize = Kind::ALL.len() * 2;
+
+static KNOWN: Mutex<[Found; DECODERS]> = Mutex::new([Found::Nothing; DECODERS]);
+
+fn known_as(kind: Kind) -> usize {
+    #[cfg(test)]
+    if super::tests::is_real() {
+        return kind as usize + Kind::ALL.len();
+    }
+    kind as usize
+}
 
 fn found(kind: Kind, found: Found) {
-    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[kind as usize] = found;
+    KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[known_as(kind)] = found;
+}
+
+/// One that is started before its film is there: it is only told what that is
+/// once it has been shut in.
+struct Ahead {
+    n: u64,
+    /// The process, once it is there.
+    ready: Option<Started>,
+}
+
+/// How long one waits for its film before it is let go.
+const AHEAD_FOR: Duration = Duration::from_secs(5);
+
+static AHEAD: Mutex<Option<Ahead>> = Mutex::new(None);
+static AHEAD_TOLD: Condvar = Condvar::new();
+
+fn ahead_of_it() -> MutexGuard<'static, Option<Ahead>> {
+    AHEAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A film is about to be played, somebody has clicked on one: have a process
+/// for it be started meanwhile. Nothing comes of it if none is.
+pub fn ahead() {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let mut slot = ahead_of_it();
+    if slot.is_some() {
+        return;
+    }
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    *slot = Some(Ahead { n, ready: None });
+    drop(slot);
+    let work = move || {
+        in_haste();
+        let ours = |slot: &Option<Ahead>| slot.as_ref().is_some_and(|ahead| ahead.n == n);
+        let started = start_now(Kind::Movie, &|| true);
+        let mut slot = ahead_of_it();
+        match started {
+            Ok(started) if ours(&slot) => {
+                *slot = Some(Ahead {
+                    n,
+                    ready: Some(started),
+                })
+            }
+            // (Whoever plays the film finds out why, by trying itself.)
+            _ => _ = slot.take_if(|ahead| ahead.n == n),
+        }
+        AHEAD_TOLD.notify_all();
+        let unused = AHEAD_TOLD.wait_timeout_while(slot, AHEAD_FOR, |slot| ours(slot));
+        let (mut slot, _) = unused.unwrap_or_else(PoisonError::into_inner);
+        let left = slot.take_if(|ahead| ahead.n == n);
+        drop(slot);
+        drop(left);
+    };
+    if thread::Builder::new()
+        .name("film ahead".into())
+        .spawn(work)
+        .is_err()
+    {
+        *ahead_of_it() = None;
+    }
+}
+
+/// The number of the process that waits for its film, if one is there, or is
+/// being started.
+#[cfg(test)]
+pub(super) fn waits_ahead() -> Option<Option<u32>> {
+    let slot = ahead_of_it();
+    let ahead = slot.as_ref()?;
+    Some(ahead.ready.as_ref().map(Started::pid))
+}
+
+/// The one that was started ahead, if there is one: waited for as long as it
+/// is still starting, and the film `wanted`.
+fn started_ahead(wanted: &dyn Fn() -> bool) -> Option<Started> {
+    let mut slot = ahead_of_it();
+    while slot.as_ref()?.ready.is_none() {
+        if !wanted() {
+            return None;
+        }
+        let woken = AHEAD_TOLD.wait_timeout(slot, LOOK_EVERY);
+        slot = woken.unwrap_or_else(PoisonError::into_inner).0;
+    }
+    let mut started = slot.take()?.ready?;
+    AHEAD_TOLD.notify_all();
+    // (It may have ended meanwhile, whatever that was.)
+    let ended = |child: &mut Child| !matches!(child.try_wait(), Ok(None));
+    let is_gone = started.child.as_mut().is_none_or(ended);
+    (!is_gone).then_some(started)
 }
 
 /// Start one for a film of a kind, and hear that it is there and shut in.
 /// `wanted` is asked every few milliseconds whether it still is.
 pub(super) fn start(kind: Kind, wanted: &dyn Fn() -> bool) -> Result<Started, Refusal> {
+    // (What a test has started in ways of its own is its own.)
+    #[cfg(test)]
+    if super::tests::starts_its_own() {
+        return start_now(kind, wanted);
+    }
+    match kind {
+        Kind::Movie => started_ahead(wanted).map_or_else(|| start_now(kind, wanted), Ok),
+        Kind::Gif => start_now(kind, wanted),
+    }
+}
+
+fn start_now(kind: Kind, wanted: &dyn Fn() -> bool) -> Result<Started, Refusal> {
     let none = || Refusal::Unplayed("this Mac's decoder does not work shut in".to_owned());
-    let known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[kind as usize];
+    let known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner)[known_as(kind)];
     match known {
         Found::By(rules) => {
             return one(kind, rules, AT_ONCE, wanted).map(|(started, _)| started);
@@ -131,7 +304,12 @@ fn one(
         .map_err(could_not)?;
     #[cfg(test)]
     super::tests::started(child.id());
-    let mut started = Started { child, link, rules };
+    let mut started = Started {
+        child: Some(child),
+        link,
+        rules,
+        grace: GRACE,
+    };
     let mut hello = [0; Hello::LEN];
     started
         .link
