@@ -1581,6 +1581,97 @@ mod tests {
         }
     }
 
+    /// Whatever is typed, composed, pasted or dropped while a picture or a page
+    /// is open over a session, in the main window or in the session's own: none
+    /// of it comes to the session, and the clipboard is read for the find bar of
+    /// a page alone.
+    #[test]
+    fn nothing_comes_to_a_session_that_lies_under_a_picture_or_a_page() {
+        use crate::{clipboard::Made, workspace::KeyOutcome};
+        for popped in [false, true] {
+            let Some(mut desk) = Desk::new("under", "docs/plan.md shots/a.png") else {
+                return;
+            };
+            let id = desk.w.active.unwrap();
+            let win = match popped {
+                true => Win::Pop(id),
+                false => Win::Main,
+            };
+            if popped {
+                assert!(desk.w.pop_out(id, (1000, 700), 1.0, 0.0).unwrap());
+            }
+            let until = |desk: &mut Desk, done: &dyn Fn(&Workspace) -> bool| {
+                let began = Instant::now();
+                while !done(&desk.w) {
+                    assert!(began.elapsed() < LONG, "{:#?}", desk.said());
+                    desk.w.pump();
+                    desk.w.render_in(win, &desk.view).unwrap();
+                    thread::sleep(Duration::from_millis(4));
+                }
+            };
+            let key = |desk: &mut Desk, key, mods, text: Option<&str>| {
+                let input = KeyInput {
+                    key,
+                    mods,
+                    action: KeyAction::Press,
+                    text: text.map(str::to_owned),
+                    unshifted: None,
+                    consumed_mods: Mods::empty(),
+                };
+                desk.w.key_in(win, &input)
+            };
+            for (path, finds) in [
+                ("shots/a.png", false),
+                ("docs/plan.md", false),
+                ("docs/plan.md", true),
+            ] {
+                until(&mut desk, &|w| w.picture_spot(win, path).is_some());
+                let at = desk.w.picture_spot(win, path).unwrap();
+                desk.w.mouse_move_in(win, at.0, at.1);
+                desk.w.mouse_button_in(win, MouseButton::Left, true);
+                desk.w.mouse_button_in(win, MouseButton::Left, false);
+                until(&mut desk, &|w| {
+                    let open = w.viewer.open.as_ref();
+                    open.is_some_and(|open| match path {
+                        "docs/plan.md" => open.page.sheet.is_some(),
+                        _ => matches!(open.state, State::Ready(_)),
+                    })
+                });
+                if finds {
+                    key(&mut desk, Key::F, Mods::SUPER, None);
+                }
+                assert_eq!(desk.w.viewer.finds_in(win), finds);
+                let pasted = key(&mut desk, Key::V, Mods::SUPER, None);
+                assert_eq!(pasted == KeyOutcome::Paste, finds, "{path}");
+                key(&mut desk, Key::Z, Mods::empty(), Some("under-a"));
+                let board = Made::text("under-b\n");
+                desk.w.paste_from(win, &board);
+                let read = board.asked.lock().unwrap().len();
+                assert_eq!(
+                    read,
+                    usize::from(finds),
+                    "{path}: read without a use for it"
+                );
+                desk.w.paste_in(win, "under-c\n");
+                desk.w.text_in(win, "under-d");
+                desk.w
+                    .drop_files_in(win, Some(at), vec![PathBuf::from("/under-e")]);
+                assert!(desk.w.viewer_over(win));
+                for _ in 0..1 + usize::from(finds) {
+                    key(&mut desk, Key::Escape, Mods::empty(), None);
+                }
+                assert!(!desk.w.viewer_over(win));
+                thread::sleep(Duration::from_millis(600));
+            }
+            // (What is typed after that does come, and had any before it, that
+            // would have come sooner.)
+            desk.w.text_in(win, "the first there is");
+            let said = |w: &Workspace| w.slot(id).unwrap().session.text_near_end(100);
+            until(&mut desk, &|w| said(w).contains("the first there is"));
+            assert!(!said(&desk.w).contains("under-"), "{}", said(&desk.w));
+        }
+    }
+
     /// One in a session on another Mac, that has come.
     fn fetched(text: &str) -> Viewer {
         let mut viewer = Viewer::new(Arc::new(|| {}));

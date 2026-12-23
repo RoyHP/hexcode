@@ -1123,6 +1123,23 @@ fn a_file_nested_deeper_than_anybody_writes_is_shown_as_it_is_written() {
     let began = Instant::now();
     assert!(doc(&(all + &"x\n".repeat(400_000))).plain);
     assert!(began.elapsed() < Duration::from_secs(5));
+    // Begun after the name of a note, or by a mark with nothing after it.
+    let after = "x\n".repeat(200_000);
+    let began = Instant::now();
+    for begins in [
+        "[^a]: ".to_owned() + &"- ".repeat(15_000),
+        "[^a]:".to_owned() + &">".repeat(100_000),
+        "- [^a]: ".repeat(15_000),
+        "  ".repeat(300) + "-",
+    ] {
+        assert!(
+            doc(&format!("{begins}\n{after}")).plain,
+            "{:?}",
+            &begins[..12]
+        );
+    }
+    assert!(began.elapsed() < Duration::from_secs(5));
+    assert!(!doc(&("[^a]: a note, and [b]: ".repeat(400) + "\n")).plain);
     // (Far in, and nothing of the kind there: it is laid out.)
     assert!(!doc(&("a\n".to_owned() + &" ".repeat(900) + "words\n")).plain);
     // One that is only very deep has room to be read all the same.

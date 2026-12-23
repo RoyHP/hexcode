@@ -225,8 +225,8 @@ fn too_deep(source: &str) -> bool {
         .filter(|line| 2 * line.len() > DEEP)
         .any(|line| {
             let bytes = line.as_bytes();
-            // (After what stands before an item there is room.)
-            let apart = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t'));
+            // (After what stands before an item there is room, or nothing.)
+            let apart = |at: usize| matches!(bytes.get(at), None | Some(b' ' | b'\t'));
             // (How far in it is counts where something begins there.)
             let (mut at, mut deep, mut far) = (0, 0, 0);
             while let Some(byte) = bytes.get(at) {
@@ -258,7 +258,11 @@ fn too_deep(source: &str) -> bool {
                         deep += 1 + std::mem::take(&mut far);
                         digits + 1
                     }
-                    _ => break,
+                    // (After the name of a note at the foot, `[^a]:`, more may begin.)
+                    _ => match bytes[at..].windows(2).position(|two| two == b"]:") {
+                        Some(to) => to + 2,
+                        None => break,
+                    },
                 };
             }
             deep > DEEP
