@@ -5,7 +5,7 @@
 //!
 //! A cookie does all that a present does until it is clicked, by the same
 //! means (see `present`): it floats or lands, keeps off the same things, stays
-//! where it stopped, and is gone after twenty minutes. It is smaller, its glow
+//! where it stopped, and is gone after thirty-two minutes. It is smaller, its glow
 //! is fainter and warm, and it gives way: a present comes to rest where it
 //! would if there were no cookies, and a cookie there moves over. Clicked, it
 //! is eaten in three bites, and then its name comes up (see `eating`).

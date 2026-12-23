@@ -1,9 +1,9 @@
-//! The presents as they were before there were cookies (in 0.15.8): which
-//! flight lets one go and when, which it is and where it aims, and where it
-//! comes to rest in a window with nothing in its way, for twenty thousand
-//! hours from the first of November 2026, three Christmases among them. The
-//! numbers here were worked out by that version, with this same test. They
-//! change only if the presents are meant to.
+//! The presents as they are: which flight lets one go and when, which it is
+//! and where it aims, and where it comes to rest in a window with nothing in
+//! its way, for twenty thousand hours from the first of November 2026, three
+//! Christmases among them. The numbers here change only if the presents are
+//! meant to: they were those of 0.15.8 when cookies came, and are of 0.16.4
+//! since, when the sleigh came five minutes later each time.
 
 use super::present::{Aim, Drop, Ground, Home, Leaving, Ledge};
 use super::*;
@@ -55,7 +55,7 @@ impl Sum {
 }
 
 #[test]
-fn the_presents_of_twenty_thousand_hours_are_what_they_were_before_there_were_cookies() {
+fn the_presents_of_twenty_thousand_hours_are_what_they_were() {
     let (mut flown, mut landed) = (Sum(0xcbf2_9ce4_8422_2325), Sum(0xcbf2_9ce4_8422_2325));
     let (mut flights, mut presents, mut best) = (0, 0, 0);
     let ground = empty_window();
@@ -121,7 +121,7 @@ fn the_presents_of_twenty_thousand_hours_are_what_they_were_before_there_were_co
             landed.take(y as u64);
         }
     }
-    assert_eq!((flights, presents, best), (32_219, 17_037, 1_728));
-    let was = (0x4796_c05e_78ab_62e1, 0xca66_3185_571e_fe68);
+    assert_eq!((flights, presents, best), (27_777, 14_411, 864));
+    let was = (0xd974_9f69_8ba5_c9cd, 0xdfed_3723_7d72_320e);
     assert_eq!((flown.0, landed.0), was);
 }

@@ -711,7 +711,7 @@ mod tests {
         let mut came = Vec::new();
         for day in 14..=22 {
             d.w.season.keep_date((2, day));
-            // (Twice, twenty minutes apart: left where it is it goes.)
+            // (Twice, one after the other: left where it is it goes.)
             for _ in 0..2 {
                 waits(&mut d);
                 if d.w.gift.present.has(card) {

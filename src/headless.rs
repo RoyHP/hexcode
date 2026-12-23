@@ -831,11 +831,11 @@ pub fn run(options: Options, launches: Vec<Launch>, nowhere: bool, config: Confi
             "santa" => workspace.santa_command(arg)?,
             // day:eve has it be Christmas Eve from then on, whatever the
             // clock says (in season, with Snow on, the sleigh then comes
-            // every five minutes by the clock, santa:clock, and its first
+            // every ten minutes by the clock, santa:clock, and its first
             // reindeer's nose glows), day:ordinary an ordinary day, and
             // day:MM-DD the day that date is: day:12-21, day:12-22 and
             // day:12-23 the three before the Eve, when it comes every
-            // twenty, fifteen and ten minutes.
+            // thirty, twenty and fifteen minutes.
             // day:clock:MM-DD:HH:MM:SS has it go by a clock that says that
             // now and goes on from there, as the app goes by its own (the
             // sleigh too, with santa:clock). Any of them but ordinary says

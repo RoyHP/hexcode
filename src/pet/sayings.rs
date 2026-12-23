@@ -397,7 +397,7 @@ pub const SAYINGS: &[(When, &str)] = &[
     (When::Eve, "Christmas Eve! There goes the sleigh."),
     (When::Eve, "Busy day for the sleigh, this."),
     (When::Eve, "Look at that nose glow."),
-    (When::Eve, "He comes by every five minutes today."),
+    (When::Eve, "He comes by every ten minutes today."),
     // ChristmasDay: the same, the day after.
     (
         When::ChristmasDay,

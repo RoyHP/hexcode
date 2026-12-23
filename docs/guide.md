@@ -217,7 +217,7 @@ something go, a letter on his arrow or a heart-shaped box; click him and he lets
 pigeon puts its letter down on every second visit. Click the balloon and it bursts, and the bag on its string comes down.
 
 What is let go does as one of the winter's presents does (see [Configuration](#configuration)): it floats or lands, keeps off the same things and off the flower box, and is
-gone after twenty minutes if nobody opens it. Click it and out comes what is in it, with its name: one of ten candy
+gone after thirty-two minutes if nobody opens it. Click it and out comes what is in it, with its name: one of ten candy
 hearts in a letter, one of eight chocolates in a box, one of ten things from the baker's in the bag. One you have not had yet
 is more likely than one you have, and two of each kind are seldom seen. All you have had is kept
 under "Achievements" in the settings, thirty in all: most of it can be had in one season, all of it only with luck.
@@ -2049,7 +2049,7 @@ second on it, a head, then coal for eyes and buttons, a carrot, two sticks for a
 quarters of the way through the storm. The storm's bank snows it in a little; once the plow has been by, it melts away
 within a minute, and there is none until the next storm (and where a tag or a button of the window is in its place, there
 is none at all). Ordinary snow builds none. Where the snowball has rolled through a storm's bank, the snow fills its track again in a
-few minutes. Once or twice an hour in those months, while
+few minutes. Once an hour or twice (about every forty-five minutes) in those months, while
 the snow is on, something flies across the window, over everything, and is gone in a few seconds, if the window
 can be seen just then and is large enough for it. A click on it is its own while it still has something to leave, and
 otherwise goes to what is under it. About one time in
@@ -2078,7 +2078,7 @@ the session you type in, every one at the bottom and every one that floats (whic
 begins no move until a second and a half after the last key (a key
 held down, what an input method composes and what you dictate are typing too), and then moves when its next is due.
 Click it to open it, once it has landed or stopped (a click in the first third of a second after it has come to be there
-still goes to what is under it); left alone, it is gone after twenty minutes. Up to five can be
+still goes to what is under it); left alone, it is gone after thirty-two minutes. Up to five can be
 there at once, each clear of the others; one on the window of a session that is not shown just now is kept, and gives
 way only when a sixth would come. Opened, it shakes, its lid and bow fly off, something bursts out of it
 (confetti, sparkles, stars, a ring, streamers, hearts or snow), and out comes a gift, in mid-air too, one of forty-three: toys,
@@ -2094,7 +2094,7 @@ where several come out at once and there is not room for all, they lie over one 
 A left click on the gift sends it away at once; a press of another button on it does nothing; and a click anywhere
 else goes where it always would. About one time in four that it comes by (one in three on 24 and 25 December) it lets a Christmas cookie go as
 well, a second or more before or after the other or by itself; a click on it as it goes by makes no difference to that.
-A cookie floats or lands, keeps off the same things, moves a little now and then and is gone after twenty minutes in
+A cookie floats or lands, keeps off the same things, moves a little now and then and is gone after thirty-two minutes in
 the same way, but it is a little smaller, and up to three can be there at once besides the five. It makes way: where the
 other is to come down, a cookie that is there already moves over. Click it and it is eaten, in three
 bites within a second, crumbs falling; its name comes up where it was, with "NEW" the first time, and all of it is over
@@ -2125,8 +2125,8 @@ while the window is covered is not made up later. One may reach a little over th
 over the "prompts" tag for the few seconds it is there, and passes behind what lies there to be clicked, without stopping
 behind it. What lands on a window's edge leaves when the pointer comes near. The pet has more
 to say in those months, about a line in five, and what it says of the weather it says in that weather. In the
-days leading up to Christmas what flies across comes more often: every twenty minutes on 21 December, every fifteen on the
-22nd, every ten on the 23rd and every five on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
+days leading up to Christmas what flies across comes more often: every thirty minutes on 21 December, every twenty on the
+22nd, every fifteen on the 23rd and every ten on the 24th and the 25th, by the Mac's own calendar. On those last two it leaves
 something behind each time; on any other day it does about one time in two, unless you catch it: click it as it goes by
 and it lets one go there and then, one at the most each time it comes. While the app runs in those months with the winter theme on, its icon
 in the Dock wears a red hat, and the plain icon is back when the theme is switched off or the app quits. The other

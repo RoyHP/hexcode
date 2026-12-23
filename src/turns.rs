@@ -23,7 +23,7 @@
 //! An act is on from when it is let go until it says it has ended, and
 //! that is not always when the last of it is gone: the sleigh has ended
 //! when it is out of the window, though the present it let go still
-//! falls, and lies its twenty minutes; a bird when it has landed and
+//! falls, and lies its thirty-two minutes; a bird when it has landed and
 //! settled, though it sits a while yet and flies off later. What is cut
 //! short (the pointer near the bird, its window gone, the window of the
 //! app covered) has ended too. And none holds the others up for ever:
@@ -146,8 +146,8 @@ pub const ACTS: usize = 11;
 pub const LONGEST: f64 = 24.0;
 /// The longest a flight of the sleigh waits for its turn: for the longest
 /// act and the longest pause. So none is ever dropped for waiting; and on
-/// Christmas Eve, with a flight every five minutes and never sooner than
-/// four after the last (the least of any day), none is still waiting when
+/// Christmas Eve, with a flight every ten minutes and never sooner than
+/// eight after the last (the least of any day), none is still waiting when
 /// the next falls due.
 pub const SLEIGH_WAITS: f64 = LONGEST + PAUSE.1;
 const _: () = assert!(SLEIGH_WAITS < WAITS && SLEIGH_WAITS < santa::EVE_APART);

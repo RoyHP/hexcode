@@ -1,9 +1,9 @@
 //! Five days of the year the winter things keep differently: Christmas
 //! Eve and Christmas Day, the twenty-fourth and twenty-fifth of December by
 //! this Mac's own calendar, and the three days before them. The sleigh
-//! comes more often each day instead of once or twice an hour: every twenty
-//! minutes on the twenty-first, fifteen on the twenty-second, ten on the
-//! twenty-third and five on the Eve and the Day, when every flight lets a
+//! comes more often each day instead of once or twice an hour: every thirty
+//! minutes on the twenty-first, twenty on the twenty-second, fifteen on the
+//! twenty-third and ten on the Eve and the Day, when every flight lets a
 //! present go and the first reindeer's nose glows too (see `santa`).
 //!
 //! The clock is read once a frame (`Reading`), which the sleigh needed

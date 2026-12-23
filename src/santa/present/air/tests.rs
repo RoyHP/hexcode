@@ -627,7 +627,7 @@ fn once_it_has_stopped_it_stays_whatever_is_written_there_and_whatever_becomes_o
     }
     present.follow(1, 9);
     assert_eq!(places(&present, &empty), was);
-    // Its twenty minutes are as any other's.
+    // Its thirty-two minutes are as any other's.
     let last = now + STAYS - ms(10);
     assert_eq!(tend(&mut present, &empty, now, last), Next::Flying);
     tend(&mut present, &empty, now, now + STAYS);
@@ -1036,7 +1036,7 @@ fn on_the_eve_and_the_day_every_present_of_the_apps_own_flights_finds_its_place(
                 }
             }
         }
-        assert_eq!((flown, most), (576, MOST));
+        assert_eq!((flown, most), (288, 4));
         let share = f64::from(landed) / f64::from(flown);
         assert!((0.27..=0.40).contains(&share), "{floated} {landed}");
     }
@@ -1454,7 +1454,7 @@ fn it_says_where_it_floats() {
     // of its pixels up.)
     assert_eq!(
         line,
-        "present: floating design=1 on=the air (0.58,0.41) at=728,306 size=44x40 middle=750,326 goes in 1200s"
+        "present: floating design=1 on=the air (0.58,0.41) at=728,306 size=44x40 middle=750,326 goes in 1920s"
     );
     let mut present = Present::default();
     let leaving = floats(0, (1500.0, 500.0), now);

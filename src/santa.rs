@@ -1,4 +1,4 @@
-//! Once or twice an hour, in the months it snows and with the snow turned
+//! Once an hour or twice, in the months it snows and with the snow turned
 //! on, a sleigh flies across the window: over everything, from low on the
 //! left to high on the right, and gone in a few seconds. A click on it
 //! while it still has a present to give has it let that go there and then
@@ -14,7 +14,7 @@
 //!
 //! On some flights it lets a present go on its way by itself: see
 //! `present`. And on some, besides, a Christmas cookie: see `cookie`. On the three days before Christmas Eve it comes more often
-//! each day, and on the Eve and Christmas Day every five minutes, with a
+//! each day, and on the Eve and Christmas Day every ten minutes, with a
 //! present each time: see `eve`.
 
 mod art;
@@ -43,8 +43,9 @@ const PIXEL: f32 = 3.0;
 const SMALLEST: f32 = 1.5;
 /// How much of the window's width, and of its height, it may take up.
 const SHARE: f32 = 0.5;
-/// How many hours in each one have two flights; the rest have one.
-const TWICE: f64 = 0.5;
+/// How many hours in each one have two flights; the rest have one. (With one
+/// in three it comes every forty-five minutes, one time with another.)
+const TWICE: f64 = 1.0 / 3.0;
 /// How far apart two flights are at the least, in seconds: in one hour, or
 /// either side of the turn of one.
 const APART: f64 = 300.0;
@@ -916,11 +917,13 @@ mod tests {
             assert_ne!(moments.first, Moments::of(SEED, hour + 3600).first);
             assert_ne!(moments.first, Moments::of(SEED, hour + 86_400).first);
         }
-        // About half of the hours have two.
+        // About a third of the hours have two: one every forty-five minutes.
         let share = two as f64 / hours as f64;
-        assert!((0.48..=0.52).contains(&share), "{share}");
+        assert!((0.32..=0.35).contains(&share), "{share}");
+        let every = 60.0 / (1.0 + share);
+        assert!((44.5..=45.5).contains(&every), "{every}");
         // Every minute of the hour is as likely as any other: of some
-        // 260,000 flights each has about 4,400. (The first two and the
+        // 230,000 flights each has about 3,900. (The first two and the
         // last two have a few fewer: there a flight may come too close
         // to one of the next hour, or the last, and one of the two is
         // put elsewhere, which changes one hour in so many.)

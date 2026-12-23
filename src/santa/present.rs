@@ -65,15 +65,15 @@ pub use wiggle::{GLOWS_UNDER, Move, Pose, picture as posed};
 /// Christmas Eve and Christmas Day, when all do (see `eve`).
 const SHARE: f64 = 0.5;
 /// How many presents may be in the window at once: in the air, at rest
-/// or opening. One let go while so many are there is not taken. (As many
-/// as the flights can bring: each has one at the most, which lies twenty
-/// minutes. On Christmas Eve and Christmas Day, when the sleigh comes every
-/// five and always lets one go (see `eve`), there are up to five; on the
-/// twenty-third of December, when it comes every ten, three if each lets one
-/// go or is caught; and on the two days before, two.)
+/// or opening. One let go while so many are there is not taken. (More than
+/// the flights can bring: each has one at the most, which lies
+/// thirty-two minutes. On Christmas Eve and Christmas Day, when the sleigh
+/// comes every ten and always lets one go (see `eve`), there are up to four;
+/// on the twenty-third of December three, if each lets one go or is caught;
+/// and on the two days before, two.)
 pub const MOST: usize = 5;
 /// And how many cookies, besides those. (Each hour of Christmas Eve and
-/// Christmas Day has about four, which lie twenty minutes.)
+/// Christmas Day has about two, which lie thirty-two minutes.)
 pub const MOST_COOKIES: usize = 3;
 /// How far along its way the sleigh is when it lets go: somewhere between
 /// these, which is while the pile is over the middle half of the window.
@@ -135,7 +135,7 @@ const HOPS: [(f32, f32); 2] = [(4.0, 0.27), (2.0, 0.17)];
 /// sleep is not there still in the morning, and by the app's own time as
 /// well, so that a clock set back does not keep it for ever: whichever
 /// says it has lain longer.
-pub const STAYS: Duration = Duration::from_secs(20 * 60);
+pub const STAYS: Duration = Duration::from_secs(32 * 60);
 const FADES: Duration = Duration::from_millis(800);
 /// How long may pass between two looks at one in the air, and how long
 /// one is in the air at the most with nowhere to be drawn. After that it
@@ -2337,9 +2337,9 @@ mod tests {
             all += 1;
             changed += usize::from(drop.design != first_choice(SEED, flight));
         }
-        // Some thirty thousand presents: each of the six a sixth of them,
+        // Some twenty-seven thousand presents: each of the six a sixth of them,
         // near enough.
-        assert!(all > 28_000, "{all}");
+        assert!(all > 26_000, "{all}");
         for (design, count) in counts.iter().enumerate() {
             let share = *count as f64 * DESIGNS as f64 / all as f64;
             assert!((0.94..=1.06).contains(&share), "design {design}: {share}");
@@ -2505,7 +2505,7 @@ mod tests {
             }
             let hop = look(landed + f64::from(HOPS[0].1) / 2.0);
             assert_eq!(foot(&hop).1, BOTTOM - 16.0);
-            // Then it lies there, in the window, for its twenty minutes.
+            // Then it lies there, in the window, for its thirty-two minutes.
             let next = tended(&mut present, &ground, now + secs(takes + 0.01));
             assert!(matches!(next, Next::At(_)), "{next:?}");
             let rest = seen(&present, &ground, now + secs(takes + 0.01)).unwrap();
@@ -3053,7 +3053,7 @@ mod tests {
         all_clear(&ground, &looks);
         // And that is five again: none more.
         assert!(!let_go_over(&mut present, &ground, 1200.0, 2, landed));
-        // Each goes when its own twenty minutes are up. (Not seen all the
+        // Each goes when its own thirty-two minutes are up. (Not seen all the
         // way down, each has lain there since it was let go: 0.4 seconds
         // after the one before it.)
         for (after, left) in [
@@ -3343,7 +3343,7 @@ mod tests {
     }
 
     #[test]
-    fn it_goes_after_twenty_minutes_and_asks_for_nothing_while_it_lies_there() {
+    fn it_goes_after_thirty_two_minutes_and_asks_for_nothing_while_it_lies_there() {
         let now = Instant::now();
         let ground = one_window();
         let mut present = Present::default();
@@ -3373,23 +3373,23 @@ mod tests {
         // when it is due to fade, however often it is looked at.
         let due = Next::At(now + STAYS - FADES);
         assert_eq!(due.asks(), (false, Some(now + STAYS - FADES)));
-        for after in [0.0, 0.016, 1.0, 60.0, 600.0, 1198.0] {
+        for after in [0.0, 0.016, 1.0, 60.0, 600.0, 1918.0] {
             assert_eq!(tend(&mut present, after), due);
             let look = look(&present, after).map(|look| (look.opacity, look.over));
             assert_eq!(look, Some((1.0, false)));
         }
-        assert_eq!(STAYS, Duration::from_secs(1200));
+        assert_eq!(STAYS, Duration::from_secs(1920));
         // In its last moments it fades, frame after frame.
-        assert_eq!(tend(&mut present, 1199.3), Next::Flying);
-        let faint = look(&present, 1199.6).unwrap();
+        assert_eq!(tend(&mut present, 1919.3), Next::Flying);
+        let faint = look(&present, 1919.6).unwrap();
         assert!((0.45..=0.55).contains(&faint.opacity), "{faint:?}");
-        assert_eq!(tend(&mut present, 1199.99), Next::Flying);
+        assert_eq!(tend(&mut present, 1919.99), Next::Flying);
         // Then it is gone, and nothing more is asked for.
-        assert_eq!(tend(&mut present, 1200.0), Next::Nothing);
+        assert_eq!(tend(&mut present, 1920.0), Next::Nothing);
         assert!(!present.lies());
-        assert_eq!(look(&present, 1200.0), None);
-        assert_eq!(tend(&mut present, 1201.0), Next::Nothing);
-        // One that fell has its twenty minutes from when it landed.
+        assert_eq!(look(&present, 1920.0), None);
+        assert_eq!(tend(&mut present, 1921.0), Next::Nothing);
+        // One that fell has its thirty-two minutes from when it landed.
         let mut present = Present::default();
         assert!(let_go(&mut present, &ground, 0, now));
         present.calm();
@@ -3418,8 +3418,8 @@ mod tests {
         assert!(present.lies());
         assert!(matches!(tend(&mut present, 60.0), Next::At(_)));
         let next = present.tend(
-            now + secs(1300.0),
-            clock(now + secs(1300.0)),
+            now + secs(2000.0),
+            clock(now + secs(2000.0)),
             unseen,
             &ground,
             Some(PIXEL),
@@ -3431,9 +3431,9 @@ mod tests {
         let mut present = Present::default();
         present.rest(now, clock(now), 0, Home::Window(1), 0.5);
         present.calm();
-        present.age(Kind::Present, Duration::from_secs(1190));
+        present.age(Kind::Present, Duration::from_secs(1910));
         assert!(due_about(tend(&mut present, 0.0), now + secs(10.0) - FADES));
-        present.age(Kind::Present, Duration::from_secs(1190));
+        present.age(Kind::Present, Duration::from_secs(1910));
         assert_eq!(tend(&mut present, 0.0), Next::Nothing);
         assert!(!present.lies());
     }
@@ -3450,7 +3450,7 @@ mod tests {
     }
 
     #[test]
-    fn its_twenty_minutes_go_by_the_clock_on_the_wall_and_a_clock_set_back_does_not_keep_it() {
+    fn its_thirty_two_minutes_go_by_the_clock_on_the_wall_and_a_clock_set_back_does_not_keep_it() {
         let now = Instant::now();
         let ground = one_window();
         let lying = || {
@@ -3472,33 +3472,36 @@ mod tests {
         assert!(matches!(tend(&mut present, 2.0, 2.0, None), Next::At(_)));
         assert_eq!(tend(&mut present, 5.0, 8.0 * 3600.0, None), Next::Nothing);
         assert!(!present.lies());
-        // Woken after five minutes, it has fifteen left, not twenty.
+        // Woken after five minutes, it has twenty-seven left, not thirty-two.
         let mut present = lying();
         let next = tend(&mut present, 5.0, 300.0, None);
-        assert!(due_about(next, now + secs(5.0 + 900.0) - FADES), "{next:?}");
+        assert!(
+            due_about(next, now + secs(5.0 + 1620.0) - FADES),
+            "{next:?}"
+        );
         let at = now + secs(5.0);
-        let look = present.look(at, clock(now) + 1199.6, &ground, Some(PIXEL), 2.0);
+        let look = present.look(at, clock(now) + 1919.6, &ground, Some(PIXEL), 2.0);
         let faint = look.map_or(1.0, |look| look.opacity);
         assert!((0.45..=0.55).contains(&faint), "{faint}");
-        assert_eq!(tend(&mut present, 5.2, 1199.6, None), Next::Flying);
-        assert_eq!(tend(&mut present, 5.4, 1200.5, None), Next::Nothing);
-        // The window was hidden for the twenty minutes (nothing was drawn,
+        assert_eq!(tend(&mut present, 5.2, 1919.6, None), Next::Flying);
+        assert_eq!(tend(&mut present, 5.4, 1920.5, None), Next::Nothing);
+        // The window was hidden for the thirty-two minutes (nothing was drawn,
         // nothing was asked for): gone when it is next tended, seen or
         // not.
         let unseen = Some(Grounded::Unseen);
         let mut present = lying();
         assert_eq!(tend(&mut present, 1.0, 1.0, unseen), Next::Nothing);
         assert!(present.lies());
-        assert_eq!(tend(&mut present, 1.5, 1300.0, unseen), Next::Nothing);
+        assert_eq!(tend(&mut present, 1.5, 2000.0, unseen), Next::Nothing);
         assert!(!present.lies());
         // The clock is set back a day while it lies there. It does not
-        // live a day and twenty minutes: the app's own time still counts,
-        // and by that it has its twenty minutes and no more.
+        // live a day and thirty-two minutes: the app's own time still counts,
+        // and by that it has its thirty-two minutes and no more.
         let mut present = lying();
         let due = Next::At(now + STAYS - FADES);
         assert_eq!(tend(&mut present, 10.0, -86_400.0, None), due);
         assert_eq!(tend(&mut present, 300.0, -86_100.0, None), due);
-        assert_eq!(tend(&mut present, 1200.0, -85_200.0, None), Next::Nothing);
+        assert_eq!(tend(&mut present, 1920.0, -84_480.0, None), Next::Nothing);
         assert!(!present.lies());
         // A clock that says nothing sensible is not heeded, and nothing
         // breaks; one that has leapt ahead for ever is, and the present
@@ -3516,7 +3519,7 @@ mod tests {
             Some(PIXEL),
             2.0,
         );
-        assert!(line.ends_with(" goes in 1200s"), "{line}");
+        assert!(line.ends_with(" goes in 1920s"), "{line}");
         assert_eq!(tend(&mut present, 12.0, f64::INFINITY, None), Next::Nothing);
         // One let go as the Mac goes to sleep: it is not found in the
         // air in the morning, and it is not there at all.
@@ -3526,14 +3529,14 @@ mod tests {
         assert_eq!(tend(&mut present, 0.3, 8.0 * 3600.0, None), Next::Nothing);
         assert!(!present.lies());
         // Asleep for a minute in mid-air, it is at rest on waking, with
-        // nineteen minutes left.
+        // thirty-one minutes left.
         let mut present = Present::default();
         assert!(let_go(&mut present, &ground, 0, now));
         present.calm();
         assert_eq!(tend(&mut present, 0.2, 0.2, None), Next::Flying);
         let next = tend(&mut present, 0.3, 60.0, None);
         assert!(
-            due_about(next, now + secs(0.3 + 1140.0) - FADES),
+            due_about(next, now + secs(0.3 + 1860.0) - FADES),
             "{next:?}"
         );
         let look = present.look(
@@ -3921,17 +3924,17 @@ mod tests {
         };
         // The window is covered while it is in the air: nothing is asked
         // for, and uncovered a moment later it lies where it was going,
-        // not in mid-air; its twenty minutes run from when it left.
+        // not in mid-air; its thirty-two minutes run from when it left.
         let mut present = fresh();
         let unseen = Some(Grounded::Unseen);
         assert_eq!(tend(&mut present, 0.3, unseen), Next::Nothing);
         let next = tend(&mut present, 0.5, None);
         assert_eq!(next, Next::At(now + STAYS - FADES));
         assert!(at_rest(&present, 0.5));
-        // Covered for longer than its twenty minutes, it is gone.
+        // Covered for longer than its thirty-two minutes, it is gone.
         let mut present = fresh();
         tend(&mut present, 0.3, unseen);
-        assert_eq!(tend(&mut present, 1500.0, None), Next::Nothing);
+        assert_eq!(tend(&mut present, 2100.0, None), Next::Nothing);
         assert!(!present.lies());
         // The app stands still for more than a second in the middle of
         // its fall (nothing was drawn): at rest as well. For less, it
@@ -4137,23 +4140,23 @@ mod tests {
         present.calm();
         assert_eq!(
             says(&present, 0.0, None),
-            "present: resting design=3 on=session 1 at=710,23 size=60x36 middle=740,41 goes in 1200s"
+            "present: resting design=3 on=session 1 at=710,23 size=60x36 middle=740,41 goes in 1920s"
         );
         present.rest(now, clock(now), 0, Home::Floor, 0.0);
         present.calm();
         assert_eq!(
             says(&present, 90.0, None),
-            "present: resting design=1 on=the bottom at=10,760 size=44x40 middle=32,780 goes in 1110s"
+            "present: resting design=1 on=the bottom at=10,760 size=44x40 middle=32,780 goes in 1830s"
         );
         // Out of sight, and why.
         assert_eq!(
             says(&present, 0.0, Some(Grounded::Unseen)),
-            "present: resting design=1 on=the bottom out of sight: the window cannot be seen goes in 1200s"
+            "present: resting design=1 on=the bottom out of sight: the window cannot be seen goes in 1920s"
         );
         present.rest(now, clock(now), 0, Home::Window(7), 0.5);
         assert_eq!(
             says(&present, 0.0, None),
-            "present: resting design=1 on=session 7 out of sight: its window is not up goes in 1200s"
+            "present: resting design=1 on=session 7 out of sight: its window is not up goes in 1920s"
         );
         let mut full = one_window();
         full.taken.push(LONG_TITLE);
@@ -4167,7 +4170,7 @@ mod tests {
                 Some(PIXEL),
                 2.0
             ),
-            "present: resting design=1 on=session 1 out of sight: no room for it there goes in 1200s"
+            "present: resting design=1 on=session 1 out of sight: no room for it there goes in 1920s"
         );
         // In the air, and opening.
         let mut present = Present::default();

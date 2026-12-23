@@ -1,20 +1,17 @@
 //! The days leading up to Christmas, Christmas Eve and Christmas Day: the
-//! sleigh comes more often each day, building up to every five minutes on
+//! sleigh comes more often each day, building up to every ten minutes on
 //! the Eve and the Day, when every flight lets a present go and the first
 //! reindeer's red nose glows.
 //!
-//! On the twenty-first of December it comes every twenty minutes, on the
-//! twenty-second every fifteen, on the twenty-third every ten, and on the
-//! Eve every five: three, four, six and twelve flights an hour. The Day is
+//! On the twenty-first of December it comes every thirty minutes, on the
+//! twenty-second every twenty, on the twenty-third every fifteen, and on the
+//! Eve every ten: two, three, four and six flights an hour. The Day is
 //! as the Eve is in everything, but for what the pet says. Each of
 //! those days is cut into stretches of that length (each hour into whole
 //! ones), and each stretch has one flight, at a moment that is somewhere
-//! in a window of its own (`Pace`): on the Eve from half a minute into
-//! the stretch to a minute and a half, so that he comes every five
-//! minutes, give or take a minute, and never sooner than four after the
-//! last; on the three before it a window a fifth as long as the stretch, so
-//! that he comes every twenty, fifteen or ten minutes, give or take a
-//! fifth of that, and never sooner than five after the last. The moments
+//! in a window of its own (`Pace`), a fifth as long as the stretch, so
+//! that he comes every so many minutes, give or take a fifth of that: on
+//! the Eve never sooner than eight after the last. The moments
 //! are worked out from the seed and the hour, as an ordinary hour's are,
 //! and the rest is as it is on any day: only with the window seen, a
 //! moment missed is not made up, and before the Eve one flight in two lets
@@ -27,8 +24,8 @@
 //! five minutes after the last of the day before at the least, which may
 //! come in that day's last second; each midnight up to the Eve has five
 //! minutes or more between the flights either side, and the one between the
-//! Eve and the Day four, as within them; and the last of the Day is over
-//! three minutes before the first of the day after can be. No two flights
+//! Eve and the Day eight, as within them; and the last of the Day is five
+//! minutes before the first of the day after can be. No two flights
 //! are ever in the air together.
 //!
 //! What the window found the day to be (`Span`) is all the sleigh is
@@ -52,8 +49,8 @@ use std::time::{Duration, Instant};
 
 use super::{Flight, Moments, Santa, art, chance, pixel, present::DESIGNS, present::Drop};
 
-/// The most flights an hour has: twelve, on the Eve.
-pub const FLIGHTS: usize = 12;
+/// The most flights an hour has: six, on the Eve.
+pub const FLIGHTS: usize = 6;
 
 /// How the flights of one of the five days come, in seconds: how far
 /// apart the stretches they come in begin, how far into its stretch a
@@ -88,11 +85,6 @@ impl Pace {
 /// twenty-first.
 const PACES: [Pace; 4] = [
     Pace {
-        stretch: 300.0,
-        from: 30.0,
-        within: 60.0,
-    },
-    Pace {
         stretch: 600.0,
         from: 180.0,
         within: 120.0,
@@ -107,9 +99,14 @@ const PACES: [Pace; 4] = [
         from: 300.0,
         within: 240.0,
     },
+    Pace {
+        stretch: 1800.0,
+        from: 300.0,
+        within: 360.0,
+    },
 ];
 /// How far apart two flights of any one of the five days fall due at the
-/// least: on the Eve, four minutes.
+/// least: on the Eve, eight minutes.
 pub const APART: f64 = PACES[0].apart();
 
 // Every hour has whole stretches, and at most `FLIGHTS` of them. On the
@@ -117,8 +114,8 @@ pub const APART: f64 = PACES[0].apart();
 // least (`super::APART`, as on any day), within a day and across each
 // midnight: from an ordinary day (whose last may come in its last
 // second) into the twenty-first, and from each of the days into the next.
-// The Eve's and the Day's are four minutes apart at the least, across the
-// midnight between them too, and the Day's last is over three minutes before
+// The Eve's and the Day's are eight minutes apart at the least, across the
+// midnight between them too, and the Day's last is five minutes before
 // the first of the day after.
 const _: () = {
     let mut till = 0;
@@ -135,7 +132,7 @@ const _: () = {
     }
     assert!(PACES[PACES.len() - 1].from >= super::APART);
     assert!(PACES[0].last() + PACES[0].from >= APART);
-    assert!(PACES[0].last() > 180.0);
+    assert!(PACES[0].last() >= super::APART);
 };
 
 /// How many hours either side of one of the five days are looked through
@@ -504,10 +501,10 @@ mod tests {
         }
     }
 
-    /// The Eve's stretches and windows, as they always were.
-    const STRETCH: f64 = 300.0;
-    const FROM: f64 = 30.0;
-    const WITHIN: f64 = 60.0;
+    /// The Eve's stretches and windows.
+    const STRETCH: f64 = 600.0;
+    const FROM: f64 = 180.0;
+    const WITHIN: f64 = 120.0;
     const EVE: Pace = Pace {
         stretch: STRETCH,
         from: FROM,
@@ -557,21 +554,21 @@ mod tests {
     }
 
     #[test]
-    fn on_the_eve_every_five_minutes_of_the_day_has_a_flight_and_no_two_are_close() {
+    fn on_the_eve_every_ten_minutes_of_the_day_have_a_flight_and_no_two_are_close() {
         // A whole day of the Eve, as the app would see it.
         let set_out = flown(24, Some(eve(HOUR, 24)));
         assert_eq!(set_out.len(), 24 * FLIGHTS);
         for (index, at) in set_out.iter().enumerate() {
-            // One in each stretch of five minutes, from half a minute to
-            // a minute and a half into it (to the tick it is seen at).
+            // One in each stretch of ten minutes, from three minutes to
+            // five into it (to the tick it is seen at).
             let stretch = index as f64 * STRETCH;
             assert!(
                 (stretch + FROM..=stretch + FROM + WITHIN + 0.5).contains(at),
                 "{at}"
             );
         }
-        // Four to six minutes apart: never so close that two are in the
-        // air together, and never a gap longer than six minutes.
+        // Eight to twelve minutes apart: never so close that two are in the
+        // air together, and never a gap longer than twelve minutes.
         for pair in set_out.windows(2) {
             let gap = pair[1] - pair[0];
             assert!(
@@ -584,7 +581,7 @@ mod tests {
 
     #[test]
     fn the_eves_moments_are_the_same_whenever_asked_and_differ_by_hour_and_seed() {
-        let mut spread = [0usize; 6];
+        let mut spread = [0usize; 12];
         for count in 0..20_000 {
             let hour = HOUR + count * 3600;
             let moments = moments(SEED, hour);
@@ -593,7 +590,7 @@ mod tests {
             for (which, at) in moments.iter().enumerate() {
                 let into = at - STRETCH * which as f64;
                 assert!((FROM..FROM + WITHIN).contains(&into), "{at}");
-                // Any moment of the minute is as likely as any other.
+                // Any moment of the two minutes is as likely as any other.
                 spread[((into - FROM) / 10.0) as usize] += 1;
             }
             assert!(
@@ -602,7 +599,7 @@ mod tests {
                     .all(|pair| pair[1] - pair[0] >= STRETCH - WITHIN)
             );
         }
-        let each = 20_000.0 * FLIGHTS as f64 / 6.0;
+        let each = 20_000.0 * FLIGHTS as f64 / 12.0;
         for count in spread {
             assert!((count as f64 / each - 1.0).abs() < 0.03, "{spread:?}");
         }
@@ -636,15 +633,15 @@ mod tests {
             assert!(pair[1] - pair[0] > CROSSING.as_secs_f64(), "{pair:?}");
         }
         // However the hours either side fall: the last of an ordinary
-        // hour (which may be its last second) is half a minute before the
-        // Eve's first at the least, and the Eve's last is more than three
+        // hour (which may be its last second) is three minutes before the
+        // Eve's first at the least, and the Eve's last is more than five
         // minutes before the next ordinary hour begins.
         for count in 0..50_000 {
             let hour = HOUR + count * 3600;
             let before = Moments::of(SEED, hour - 3600);
             let last = before.second.unwrap_or(before.first) - 3600.0;
             assert!(moments(SEED, hour)[0] - last >= FROM);
-            assert!(3600.0 - moments(SEED, hour)[FLIGHTS - 1] > 3.0 * 60.0);
+            assert!(3600.0 - moments(SEED, hour)[FLIGHTS - 1] > 5.0 * 60.0);
         }
         // Between flights it waits for the right one across both edges:
         // in the last hour before the Eve, for the Eve's first; in its
@@ -721,8 +718,8 @@ mod tests {
         let wait = moments[4] - moments[3] - 5.0;
         assert_eq!(next, Next::At(now + Duration::from_secs_f64(wait)));
         // Between flights it asks only for the next moment.
-        let next = santa.tend(now, wall(HOUR, moments[11] + 30.0), None);
-        let wait = 3600.0 - moments[11] - 30.0 + self::moments(SEED, HOUR + 3600)[0];
+        let next = santa.tend(now, wall(HOUR, moments[FLIGHTS - 1] + 30.0), None);
+        let wait = 3600.0 - moments[FLIGHTS - 1] - 30.0 + self::moments(SEED, HOUR + 3600)[0];
         assert_eq!(next, Next::At(now + Duration::from_secs_f64(wait)));
         // Out of season, or with the snow off, not one in the whole day.
         for grounded in [Grounded::Season, Grounded::Off] {
@@ -829,9 +826,9 @@ mod tests {
     }
 
     /// How many presents may lie there at once, if every flight lets one
-    /// go: there is room for them all on the Eve, and no more than that.
+    /// go: there is room for them all, on the Eve too.
     #[test]
-    fn on_the_eve_as_many_presents_may_lie_there_as_there_is_room_for() {
+    fn there_is_room_for_every_present_that_may_lie_there_on_the_eve() {
         use super::super::present::{MOST, STAYS};
         let stays = STAYS.as_secs_f64();
         // The most flights after one that may come while its present is
@@ -842,8 +839,8 @@ mod tests {
                 .count();
             1 + after
         });
-        assert_eq!(together, [5, 3, 2, 2]);
-        assert_eq!(together[0], MOST);
+        assert_eq!(together, [4, 3, 2, 2]);
+        assert!(together[0] <= MOST);
     }
 
     /// Midnight at Greenwich at the start of the twentieth of December
@@ -877,14 +874,14 @@ mod tests {
     #[test]
     fn each_of_the_five_days_has_its_flights_evenly_spread_and_none_close_together() {
         // The twenty-first, the twenty-second, the twenty-third, the Eve
-        // and, as that, the Day: every twenty, fifteen, ten and five minutes; three, four,
-        // six and twelve an hour; each in its own window of its stretch,
-        // give or take a fifth (on the Eve, a minute either way).
-        let built = [(3, 1200.0, 300.0, 240.0), (2, 900.0, 300.0, 180.0)];
+        // and, as that, the Day: every thirty, twenty, fifteen and ten minutes; two, three,
+        // four and six an hour; each in its own window of its stretch,
+        // give or take a fifth.
+        let built = [(3, 1800.0, 300.0, 360.0), (2, 1200.0, 300.0, 240.0)];
         let built = built
             .into_iter()
-            .chain([(1, 600.0, 180.0, 120.0), (0, 300.0, 30.0, 60.0)])
-            .chain([(-1, 300.0, 30.0, 60.0)]);
+            .chain([(1, 900.0, 300.0, 180.0), (0, 600.0, 180.0, 120.0)])
+            .chain([(-1, 600.0, 180.0, 120.0)]);
         for (till, stretch, from, within) in built {
             let pace = pace(till);
             assert_eq!(
@@ -912,7 +909,7 @@ mod tests {
                 }
             }
             // Never sooner than five minutes after the last (on the Eve and
-            // the Day, four), and on average as far apart as a stretch is
+            // the Day, eight), and on average as far apart as a stretch is
             // long.
             let least = if till <= 0 {
                 APART
@@ -981,10 +978,9 @@ mod tests {
                 least = least.min(first + 3600.0 - last);
             }
             // Five minutes at the least, but from the Eve into Christmas
-            // Day four, as within them, and out of that over three.
+            // Day eight, as within them.
             let wanted = match before {
                 Some(0) => APART,
-                Some(-1) => 180.0,
                 _ => 300.0,
             };
             assert!(least >= wanted, "{before:?} {after:?}: {least}");
@@ -1039,13 +1035,12 @@ mod tests {
             assert!((got - wanted).abs() <= 0.5, "{got} {wanted}");
         }
         let per_day = |day: i64| set_out.iter().filter(|each| each.0 == day).count();
-        assert_eq!([1, 2, 3, 4, 5].map(per_day), [72, 96, 144, 288, 288]);
+        assert_eq!([1, 2, 3, 4, 5].map(per_day), [48, 72, 96, 144, 144]);
         assert!((24..=48).contains(&per_day(0)) && (24..=48).contains(&per_day(6)));
         for pair in set_out.windows(2) {
             let gap = pair[1].1 - pair[0].1;
             let least = match (pair[0].0, pair[1].0) {
                 (4 | 5, 4 | 5) => APART,
-                (5, 6) => 180.0,
                 _ => super::super::APART,
             };
             assert!(gap >= least - 0.5, "{pair:?}");

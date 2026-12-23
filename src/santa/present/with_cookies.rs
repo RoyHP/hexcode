@@ -241,13 +241,13 @@ fn a_cookie_lies_twenty_minutes_and_asks_for_no_more_frames_than_a_present() {
                         next => panic!("{next:?}"),
                     };
                 }
-                // Gone after its twenty minutes, by the last of which it fades.
+                // Gone after its thirty-two minutes, by the last of which it fades.
                 let gone = |present: &mut Present, after: f64| {
                     tend(present, &ground, now, now + secs(after));
                     looks(present, &ground, now, now + secs(after)).is_empty()
                 };
-                assert!(!gone(&mut present, 1199.0));
-                assert!(gone(&mut present, 1200.5));
+                assert!(!gone(&mut present, 1919.0));
+                assert!(gone(&mut present, 1920.5));
                 assert!(!present.lies());
             }
             wakes.push(f64::from(woken) / 1800.0);
@@ -285,7 +285,7 @@ fn a_cookie_goes_with_the_season_and_with_the_window_it_was_on() {
 
 /// The whole of Christmas Eve and Christmas Day of three years, each flight as
 /// the clock has it, in a window with a good deal in it and in one written full,
-/// with some of what comes left for its twenty minutes and some opened.
+/// with some of what comes left for its thirty-two minutes and some opened.
 #[test]
 fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_anything() {
     let now = Instant::now();
@@ -369,7 +369,7 @@ fn through_the_eve_and_the_day_every_present_finds_a_place_and_nothing_is_on_any
             }
         }
     }
-    assert_eq!(presents, 3 * 2 * 288);
+    assert_eq!(presents, 3 * 2 * 144);
     // Nearly every cookie finds a place as well: it does without where three
     // are there already, or there is none for it ahead.
     assert!(

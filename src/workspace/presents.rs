@@ -2608,7 +2608,7 @@ pub(super) mod tests {
             assert!(t.w.present_command(Kind::Cookie, step).is_err(), "{step}");
         }
         assert!(t.w.present_command(Kind::Present, "eat").is_err());
-        t.w.present_command(Kind::Cookie, "age:1210").unwrap();
+        t.w.present_command(Kind::Cookie, "age:1930").unwrap();
         t.frame();
         assert!(
             t.w.describe_presents(Kind::Cookie)

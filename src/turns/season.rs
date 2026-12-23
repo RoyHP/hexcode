@@ -475,7 +475,7 @@ fn check(tallies: &[Tally; ACTS], eve: bool) {
         assert_eq!(tally.expired, 0, "{act:?}");
         assert!(tally.greatest() < WAITS, "{act:?}");
         // On an ordinary day none waits five minutes; on the Eve, with
-        // the sleigh out every five, the rest take what turns are left.
+        // the sleigh out every ten, the rest take what turns are left.
         if !eve {
             assert!(tally.greatest() < 300.0, "{act:?}: {}", tally.greatest());
         }
@@ -538,7 +538,7 @@ fn a_whole_winter_through_the_queue_and_christmas_eve_in_it() {
     table("now: Christmas Eve alone", &eve, 24.0);
     check(&eve, true);
     // All 288 flights of the Eve, and the others still come that day.
-    assert_eq!(eve[Act::Sleigh.index()].started, 24 * 12);
+    assert_eq!(eve[Act::Sleigh.index()].started, 24 * 6);
     for act in [
         Act::Bird,
         Act::Elf,

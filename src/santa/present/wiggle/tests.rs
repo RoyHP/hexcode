@@ -162,7 +162,7 @@ fn each_moves_every_three_to_five_seconds_in_its_own_time_and_never_the_same_way
 #[test]
 fn frames_are_asked_for_only_while_one_moves_and_when_one_begins() {
     let now = Instant::now();
-    // Alone: for twenty minutes, a frame at each beat of a move, one as it
+    // Alone: for thirty-two minutes, a frame at each beat of a move, one as it
     // ends, and none between.
     let mut present = lying(now);
     let fades = now + STAYS - FADES;
