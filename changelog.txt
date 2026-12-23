@@ -4,6 +4,11 @@ What changed in each release, newest first. Every release has an entry
 here: scripts/release.sh publishes the entry as the release's notes and
 refuses to release a version that has none.
 
+0.16.1 (2026-12-22)
+  - New, in the winter theme: Christmas cookies. The sleigh lets one go on about one flight in four, and on one in three on the 24th and 25th, besides its presents, which come as often as before. A click eats it in three bites, and the pet may have something to say about it.
+  - New: the 24 cookies there are to collect have a part of their own on the Achievements page of the settings, under the Christmas gifts.
+  - Fixed, in the winter theme: the name of a gift opened near the top of a window, over a question from Claude, could lie on the gift itself.
+
 0.15.8 (2026-12-22)
   - New, in the winter theme: a gift opened in mid-air has a shadow under it for as long as it is there.
   - Changed, in the winter theme: a present stays where it stopped, also when a question from Claude or the line you type at comes to be under it. One click opens it, and the keyboard answers the question with it lying there. It is still never let go onto either.
