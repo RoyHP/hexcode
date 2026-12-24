@@ -173,6 +173,13 @@ pub fn tags(request: &Request) -> Vec<(String, Hue)> {
         }
         tags.push((words, Hue::Purple));
     }
+    // (What a session did does not go with it: an update or a reply is still here.)
+    let left = |draft: &Draft| !matches!(draft, Draft::None);
+    let done = left(&request.update) || left(&request.reply);
+    let closed = |s: &Linked| s.state == SessionState::Closed && !s.moved_on && done;
+    if request.session.as_ref().is_some_and(closed) {
+        tags.push(("done, closed".to_owned(), Hue::Grey));
+    }
     if let Some((words, hue)) = request.session.as_ref().and_then(session_tag) {
         tags.push((words.to_owned(), hue));
     }

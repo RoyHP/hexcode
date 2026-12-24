@@ -606,3 +606,23 @@ fn what_the_engine_says_once_is_shown_and_goes() {
     whole.lay();
     assert!(changed && !whole.says().contains("ClickUp said no."));
 }
+
+#[test]
+fn a_request_whose_session_was_closed_still_says_that_it_was_done() {
+    let words = |state: SessionState, reply: Draft| -> Vec<String> {
+        let session = Linked {
+            state,
+            ..Linked::default()
+        };
+        let request = Request {
+            session: Some(session),
+            reply,
+            ..Request::default()
+        };
+        tags(&request).into_iter().map(|(words, _)| words).collect()
+    };
+    let reply = || Draft::Ready("It is fixed.".to_owned());
+    assert_eq!(words(SessionState::Closed, reply()), ["done, closed"]);
+    assert_eq!(words(SessionState::Done, reply()), ["Claude is done"]);
+    assert!(words(SessionState::Closed, Draft::None).is_empty());
+}
