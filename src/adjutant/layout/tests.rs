@@ -132,6 +132,7 @@ impl Whole {
         let machine = |name: &str| crate::adjutant::window::MachineAt {
             name: name.to_owned(),
             down: (name == "studio").then(|| "no answer".to_owned()),
+            looks: false,
         };
         self.win.set_projects(
             made_up::projects(),

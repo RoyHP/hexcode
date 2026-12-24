@@ -65,6 +65,14 @@ pub const HOOK_FIELDS: &[&str] = &[
 pub const LAST_SAID: &str = "last_assistant_message";
 pub const LAST_SAID_MAX: usize = 4_000;
 
+/// A long answer to an errand is sent a piece at a time, and never more of it than this
+/// ahead of what is known to have come: whoever takes it in says a letter for each piece.
+/// (Sent as fast as it is read, all of it would be under way at once, and what somebody
+/// types in a session over the same line would wait behind it: with this much, a tenth of
+/// a second on a line of a megabit.)
+pub const EASED_PIECE: usize = 4 << 10;
+pub const EASED_AHEAD: usize = 3;
+
 /// The longest id of a subagent that is kept, in characters, and the most
 /// running subagents taken from one list of background tasks. What a hook
 /// says is cut to these wherever it is read: a session on another machine

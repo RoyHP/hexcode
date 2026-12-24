@@ -220,9 +220,6 @@ pub struct Entry {
     /// Where the user has said it is to be opened, and an order that is for it alone.
     pub target: Option<Target>,
     pub once: Option<Order>,
-    /// Counts up with each request that is handed to a session: of several that one
-    /// has, it is on the last.
-    pub handed: u64,
     pub prompt: Draft,
     /// What the prompt was written from, or tried to be.
     pub prompt_of: u64,

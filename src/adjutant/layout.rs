@@ -120,7 +120,7 @@ pub fn target_words(target: &Target) -> String {
         Target::New(place) => format!("a new session in {}", place_name(place)),
         Target::Conversation { place, .. } => {
             format!(
-                "the session “{}” of {}",
+                "the session “{}” in {}",
                 target_name(target),
                 place_name(place)
             )
@@ -144,6 +144,18 @@ fn state_tag(state: SessionState) -> Option<(&'static str, Hue)> {
     }
 }
 
+/// The same as far as it is known: of a session on a machine that is offline, what was
+/// the last to be heard, and not as if it were so now.
+fn session_tag(session: &Linked) -> Option<(&'static str, Hue)> {
+    let away = session.unreachable && session.state != SessionState::Closed;
+    match session.state {
+        SessionState::Working if away => Some(("was working", Hue::Grey)),
+        SessionState::Asks if away => Some(("was asking", Hue::Grey)),
+        SessionState::Closed if session.moved_on => Some(("moved on", Hue::Grey)),
+        state => state_tag(state),
+    }
+}
+
 /// What a request is made of, as tags: its mail, its ticket and its session.
 pub fn tags(request: &Request) -> Vec<(String, Hue)> {
     let mut tags = Vec::new();
@@ -161,12 +173,8 @@ pub fn tags(request: &Request) -> Vec<(String, Hue)> {
         }
         tags.push((words, Hue::Purple));
     }
-    if let Some(session) = &request.session {
-        if session.unreachable && session.state != SessionState::Closed {
-            tags.push(("out of reach".to_owned(), Hue::Red));
-        } else if let Some((words, hue)) = state_tag(session.state) {
-            tags.push((words.to_owned(), hue));
-        }
+    if let Some((words, hue)) = request.session.as_ref().and_then(session_tag) {
+        tags.push((words.to_owned(), hue));
     }
     tags
 }
@@ -319,11 +327,18 @@ impl<'a> Frame<'a> {
                     "connections".to_owned(),
                 ],
                 [
-                    String::new(),
+                    "check".to_owned(),
                     "find".to_owned(),
                     format!("unassigned: {on}"),
                     "orders".to_owned(),
                     "connections".to_owned(),
+                ],
+                [
+                    "check".to_owned(),
+                    "find".to_owned(),
+                    "unassigned".to_owned(),
+                    "orders".to_owned(),
+                    "connect".to_owned(),
                 ],
                 [
                     String::new(),
@@ -343,7 +358,8 @@ impl<'a> Frame<'a> {
             let up = [
                 false,
                 false,
-                false,
+                // (Where there is no room to say it.)
+                win.view.unassigned,
                 win.page() == Front::Orders,
                 win.page() == Front::Connections,
             ];
@@ -353,7 +369,7 @@ impl<'a> Frame<'a> {
                 form.map(|words| flow.button_width(words) + gap).sum()
             };
             let fits = forms.iter().find(|form| long(form) - gap <= right - from);
-            let form = fits.unwrap_or(&forms[2]).clone();
+            let form = fits.unwrap_or(&forms[3]).clone();
             let mut x = (right - long(&form) + gap).max(from);
             for ((words, does), up) in form.iter().zip(does).zip(up) {
                 if words.is_empty() || x >= right {
@@ -362,7 +378,11 @@ impl<'a> Frame<'a> {
                 let button = Button {
                     words,
                     does,
-                    look: if up { Look::Up } else { Look::Plain },
+                    look: if up && !words.contains(':') {
+                        Look::Up
+                    } else {
+                        Look::Plain
+                    },
                 };
                 x += flow.button_at(x, row, &button, right - x) + gap;
             }
@@ -558,7 +578,7 @@ impl<'a> Frame<'a> {
         let folder = place.map_or("", folder_of);
         let shows = place.is_some_and(|place| self.shows_machine(place));
         let tag = match place {
-            Some(place) if shows => flow.tag_width(machine_name(place)) + m.pt(8.0),
+            Some(place) if shows => flow.tag_width(&self.machine_words(place)) + m.pt(8.0),
             _ => 0.0,
         };
         let room = m.cols((right - x - tag).max(1.0));
@@ -602,7 +622,17 @@ impl<'a> Frame<'a> {
         let at = place.machine.as_ref().map(|_| at.unwrap_or(machines.len()));
         let down = self.win.is_down(place.machine.as_deref());
         let colours = flow.set.machine(at, down);
-        flow.tag_in(x, y, &text::cut(machine_name(place), 16), colours)
+        flow.tag_in(x, y, &self.machine_words(place), colours)
+    }
+
+    /// What is in it: one that cannot be reached says so there.
+    fn machine_words(&self, place: &Place) -> String {
+        let name = text::cut(machine_name(place), 16);
+        if self.win.is_down(place.machine.as_deref()) {
+            format!("{name} offline")
+        } else {
+            name
+        }
     }
 
     /// What there is in the list, section by section: which, how many are in it,
@@ -634,19 +664,19 @@ impl<'a> Frame<'a> {
             flow.text("Nothing is connected yet.", strong, true);
             flow.gap(4.0);
             flow.text(
-                "Connect your mail and your tickets, and what you are asked for is listed here.",
+                "Connect your mail and tickets to see what people ask you for.",
                 soft,
                 false,
             );
             flow.gap(10.0);
             flow.buttons(&[Button::new("connections", Do::Connections)]);
         } else if view.checking || view.checked.is_none() {
-            flow.text("Looking at your mail and tickets…", soft, false);
+            flow.text("Checking your mail and tickets…", soft, false);
         } else {
             flow.text("Nobody is waiting for you.", strong, true);
             flow.gap(4.0);
             flow.text(
-                "New mail and tickets appear here by themselves.",
+                "New mail and tickets show up here automatically.",
                 soft,
                 false,
             );
@@ -757,12 +787,9 @@ impl<'a> Frame<'a> {
         let inner = big.inside(self.edge());
         let orders = self.win.page() == Front::Orders;
         let (title, about) = if orders {
-            ("Standing orders", "how Adjutant treats what comes in")
+            ("Standing orders", "how Adjutant handles what comes in")
         } else {
-            (
-                "Connections",
-                "where it comes from, and who thinks about it",
-            )
+            ("Connections", "your accounts, and Claude")
         };
         let mut flow = self.flow(&set, inner.x + pad, inner.w - 2.0 * pad, f32::MIN..f32::MAX);
         let head = m.title.1.max(flow.button_height()) + 2.0 * m.pt(11.0);
@@ -935,7 +962,7 @@ impl<'a> Frame<'a> {
     fn nobody(&mut self, big: Rect) {
         let set = self.colours.pane.clone();
         let words = if self.win.view.requests.is_empty() {
-            "What you choose in the list is shown here."
+            "What you choose in the list shows up here."
         } else {
             "Choose a request in the list."
         };
@@ -1109,7 +1136,7 @@ impl<'a> Frame<'a> {
         let hides = inline && earlier > 0 && !self.win.shows_earlier(&thread.id);
         if thread.left_out > 0 && !hides {
             let words = match thread.left_out {
-                1 => "one earlier message is in Gmail".to_owned(),
+                1 => "1 earlier message is in Gmail".to_owned(),
                 n => format!("{n} earlier messages are in Gmail"),
             };
             flow.text(&words, soft, false);
@@ -1125,7 +1152,7 @@ impl<'a> Frame<'a> {
             self.message(flow, message, Some((&thread.id, n)));
         }
         if thread.messages.is_empty() {
-            flow.text("There is nothing in this mail.", soft, false);
+            flow.text("This mail is empty.", soft, false);
         }
         flow.gap(14.0);
         let mut buttons = Vec::new();
@@ -1167,7 +1194,7 @@ impl<'a> Frame<'a> {
         flow.gap(3.0);
         let said = message.text.trim_end();
         if said.is_empty() {
-            flow.text("(nothing but what is quoted or attached)", soft, false);
+            flow.text("(only quoted text or attachments)", soft, false);
         } else {
             flow.text(said, ink, false);
         }
@@ -1181,11 +1208,11 @@ impl<'a> Frame<'a> {
             flow.gap(6.0);
             let does = Do::Quoted(thread.clone(), n);
             if self.win.shows_quoted(thread, n) {
-                flow.buttons(&[Button::new("▾ what is quoted", does)]);
+                flow.buttons(&[Button::new("▾ quoted text", does)]);
                 flow.gap(6.0);
                 flow.text(message.quoted.trim_end(), soft, false);
             } else {
-                flow.buttons(&[Button::new("▸ what is quoted", does)]);
+                flow.buttons(&[Button::new("▸ quoted text", does)]);
             }
         }
     }
@@ -1206,7 +1233,7 @@ impl<'a> Frame<'a> {
                 let state = match with(&file.id).map(|w| &w.state) {
                     _ if file.bytes > ATTACHED_MOST => " · too large",
                     Some(Getting::OnItsWay) => " · fetching…",
-                    Some(Getting::Here(_)) => " · with the prompt",
+                    Some(Getting::Here(_)) => " · goes with the prompt",
                     None => "",
                 };
                 let most = flow.cols().saturating_sub(24).max(8);
@@ -1246,7 +1273,7 @@ impl<'a> Frame<'a> {
         let whose = if ticket.own {
             "yours".to_owned()
         } else if ticket.assigned.is_empty() {
-            "nobody has it".to_owned()
+            "unassigned".to_owned()
         } else {
             ticket.assigned.join(", ")
         };
@@ -1279,7 +1306,7 @@ impl<'a> Frame<'a> {
             flow.gap(4.0);
         }
         if ticket.text.trim().is_empty() {
-            flow.text("It has no text.", soft, false);
+            flow.text("No description.", soft, false);
         } else {
             flow.text(ticket.text.trim_end(), ink, false);
         }
@@ -1302,7 +1329,7 @@ impl<'a> Frame<'a> {
             });
             flow.gap(8.0);
             let words = if self.win.is_under_way() {
-                "commenting…".to_owned()
+                "posting…".to_owned()
             } else {
                 format!("comment on {name}")
             };
@@ -1343,7 +1370,7 @@ impl<'a> Frame<'a> {
         }
         let (strong, soft) = (flow.set.strong, flow.set.soft);
         if !request.asked.trim().is_empty() {
-            flow.text("What is asked", soft, false);
+            flow.text("What's needed", soft, false);
             flow.gap(2.0);
             flow.text(&request.asked, strong, false);
             flow.gap(16.0);
@@ -1395,7 +1422,7 @@ impl<'a> Frame<'a> {
         let label = match &request.prompt {
             _ if writing => "writing…",
             Draft::None if self.win.prompt.editor.is_empty() => "write it",
-            _ => "write again",
+            _ => "rewrite",
         };
         let row = flow.y;
         let high = flow.button_height();
@@ -1424,15 +1451,15 @@ impl<'a> Frame<'a> {
             keyboard: self.win.has_keyboard(Field::Prompt),
             least: 6,
             empty: if writing {
-                "it is being written…"
+                "writing…"
             } else {
-                "what Claude Code is to do"
+                "what Claude Code should do"
             },
         });
         let with: Vec<_> = self.win.with(request.id).collect();
         if !with.is_empty() {
             flow.gap(8.0);
-            flow.text("With it go", soft, false);
+            flow.text("Attached", soft, false);
             flow.gap(4.0);
             let words: Vec<String> = with
                 .iter()
@@ -1474,7 +1501,7 @@ impl<'a> Frame<'a> {
         flow.gap(10.0);
         if let Some(order) = self.win.order_of(request) {
             // (A click leads to the order.)
-            let lead = "By your order: ";
+            let lead = "Your order: ";
             let blue = flow.set.ink(Hue::Blue);
             let room = flow.cols();
             let when = text::cut(&order.when, room.saturating_sub(lead.len()));
@@ -1515,18 +1542,17 @@ impl<'a> Frame<'a> {
         }
         if matches!(target, Target::Conversation { .. }) {
             said.push(if self.win.is_open(&target) {
-                "It is open, and this is typed into it.".to_owned()
+                "It's open. The prompt will be put in its box, not sent.".to_owned()
             } else if self.win.is_open_there(&target) {
                 match &place_in(&target).machine {
-                    Some(machine) => format!(
-                        "It is open on {machine}: it is brought in here, if HexCode's agent \
-                         has it there."
-                    ),
-                    None => "It is open on this Mac, and not in HexCode: close it there first."
+                    Some(machine) => {
+                        format!("It's open on {machine}. HexCode will try to show it here.")
+                    }
+                    None => "It's open on this Mac, but not in HexCode. Close it there first."
                         .to_owned(),
                 }
             } else {
-                "It is not open: it is opened again, and this is typed into it.".to_owned()
+                "It's closed. It will be reopened with this prompt in its box, not sent.".to_owned()
             });
         }
         if !said.is_empty() {
@@ -1540,13 +1566,18 @@ impl<'a> Frame<'a> {
         });
         if let Some(why) = self.win.down(machine).filter(|_| !said) {
             let amber = flow.set.ink(Hue::Amber);
-            let words = format!("{} cannot be reached now: {why}", machine.unwrap_or(""));
+            let words = format!("{} can't be reached: {why}", machine.unwrap_or(""));
             flow.text(&words, amber, false);
+        }
+        if self.win.runs_unasked(&target) {
+            let amber = flow.set.ink(Hue::Amber);
+            let words = "This session runs commands without asking you first.";
+            flow.text(words, amber, false);
         }
         if self.win.always {
             flow.gap(8.0);
             flow.buttons(&[Button::when(
-                "always for requests like this",
+                "always do this for requests like it",
                 Do::Always,
                 !self.win.telling,
             )]);
@@ -1558,7 +1589,7 @@ impl<'a> Frame<'a> {
             .collect();
         if !others.is_empty() {
             flow.gap(10.0);
-            flow.text("Or it goes on in", soft, false);
+            flow.text("Or continue in", soft, false);
             flow.gap(4.0);
             for other in &others {
                 self.other(flow, other);
@@ -1585,8 +1616,7 @@ impl<'a> Frame<'a> {
         let x = flow.x + m.pt(10.0);
         let right = flow.x + flow.w - m.pt(8.0);
         let tag = if self.shows_machine(place) {
-            let words = text::cut(machine_name(place), 16);
-            let w = flow.tag_width(&words);
+            let w = flow.tag_width(&self.machine_words(place));
             self.machine_tag(flow, right - w, y, place);
             w + m.pt(10.0)
         } else {
@@ -1615,7 +1645,7 @@ impl<'a> Frame<'a> {
             match &stopped.why {
                 Why::Gone(same) => {
                     let name = target_name(&stopped.target);
-                    flow.text(&format!("“{name}” is not there any more."), text_ink, false);
+                    flow.text(&format!("“{name}” no longer exists."), text_ink, false);
                     let again = same.as_ref().map(|talk| {
                         let ago = talk.last.map_or(String::new(), |at| {
                             format!(", {}", text::ago(text::since(at, self.now)))
@@ -1625,7 +1655,7 @@ impl<'a> Frame<'a> {
                             id: talk.id.clone(),
                             name: talk.title.clone(),
                         });
-                        (format!("the other one called that{ago}"), does)
+                        (format!("the other one with that name{ago}"), does)
                     });
                     flow.gap(8.0);
                     let mut buttons = Vec::new();
@@ -1636,7 +1666,7 @@ impl<'a> Frame<'a> {
                     flow.buttons(&buttons);
                 }
                 Why::Unreachable(why) => {
-                    flow.text(&format!("{machine} cannot be reached."), text_ink, false);
+                    flow.text(&format!("{machine} can't be reached."), text_ink, false);
                     if !why.trim().is_empty() {
                         flow.text(why, soft, false);
                     }
@@ -1653,8 +1683,7 @@ impl<'a> Frame<'a> {
                 }
                 Why::Elsewhere => {
                     let words = format!(
-                        "It is open on {machine}, and not in this HexCode. Close it there, or it \
-                         would be open twice."
+                        "It's open in another window on {machine}. Close it there first, then try again."
                     );
                     flow.text(&words, text_ink, false);
                     flow.gap(8.0);
@@ -1692,7 +1721,7 @@ impl<'a> Frame<'a> {
             editor: &self.win.tell,
             keyboard: self.win.has_keyboard(Field::Tell),
             least: 2,
-            empty: "how requests like this one should be treated",
+            empty: "how should requests like this be handled?",
         });
         flow.gap(8.0);
         let of_this = |form: &&OrderForm| form.of == Some(request.id);
@@ -1707,7 +1736,7 @@ impl<'a> Frame<'a> {
             .filter(|p| p.request == request.id);
         let Some(proposal) = proposal else {
             let words = if self.win.telling {
-                "thinking about it…"
+                "thinking…"
             } else {
                 "tell it ↩"
             };
@@ -1721,8 +1750,8 @@ impl<'a> Frame<'a> {
         flow.boxed(fill, edge, false, |flow| {
             let soft = flow.set.soft;
             let lead = match &proposal.was {
-                Some(_) => "It would change the order to:",
-                None => "It would be a new order:",
+                Some(_) => "This would change the order to:",
+                None => "This would be a new order:",
             };
             flow.text(lead, soft, false);
             flow.gap(4.0);
@@ -1730,7 +1759,7 @@ impl<'a> Frame<'a> {
             flow.gap(10.0);
             flow.buttons(&[
                 Button::first("save", Do::SaveProposal),
-                Button::new("only this time", Do::OnlyOnce),
+                Button::new("just this once", Do::OnlyOnce),
                 Button::new("change", Do::ChangeProposal),
                 Button::new("no", Do::LeaveProposal),
             ]);
@@ -1780,7 +1809,7 @@ impl<'a> Frame<'a> {
                     let name = text::cut(name, room(at).saturating_sub(2).max(1));
                     at += flow.tag(at, flow.y, &name, Hue::Green) + m.pt(10.0);
                     let tag = if self.shows_machine(place) {
-                        flow.tag_width(machine_name(place)) + m.pt(8.0)
+                        flow.tag_width(&self.machine_words(place)) + m.pt(8.0)
                     } else {
                         0.0
                     };
@@ -1791,7 +1820,7 @@ impl<'a> Frame<'a> {
                     }
                 }
                 let end = self.whose_line(flow, at, flow.y, right, "", Some(place));
-                let closed = " · opened again if it is closed";
+                let closed = " · reopened if it's closed";
                 if matches!(target, Target::Conversation { .. }) && room(end) > text::width(closed)
                 {
                     flow.words(end, flow.y, vec![Span::new(closed, soft)], room(end));
@@ -1854,7 +1883,7 @@ impl<'a> Frame<'a> {
             editor: &form.when,
             keyboard: self.win.has_keyboard(Field::When),
             least: 2,
-            empty: "somebody asks us to fill in a security questionnaire",
+            empty: "someone asks us to fill out a security questionnaire",
         });
         flow.gap(12.0);
         flow.text("Then open it in", soft, false);
@@ -1876,7 +1905,7 @@ impl<'a> Frame<'a> {
             editor: &form.then,
             keyboard: self.win.has_keyboard(Field::Then),
             least: 2,
-            empty: "how the prompt is written, which list a ticket goes in, that it needs nobody",
+            empty: "how to write the prompt, which list a ticket goes in, or that it can be ignored",
         });
         flow.gap(12.0);
         let ready = !form.when.text().trim().is_empty()
@@ -1901,7 +1930,7 @@ impl<'a> Frame<'a> {
             editor: &self.win.about,
             keyboard: self.win.has_keyboard(Field::About),
             least: 3,
-            empty: "what you do, for whom, what goes first and what never needs you",
+            empty: "what you do, who for, what comes first, and what never needs you",
         });
         flow.gap(22.0);
         flow.text("Orders", soft, false);
@@ -1920,9 +1949,9 @@ impl<'a> Frame<'a> {
         }
         if orders.is_empty() && form.is_none() {
             flow.text(
-                "There are none yet. An order says when it is for, in plain words, and what is \
-                 done then: where such a request is opened, how its prompt is written, or that it \
-                 needs nobody. The first that fits is taken.",
+                "No orders yet. An order says, in plain words, which requests it's for and what to do \
+                 with them: where to open them, how to write the prompt, or that they can be \
+                 ignored. The first one that fits is used.",
                 soft,
                 false,
             );
@@ -1943,9 +1972,9 @@ impl<'a> Frame<'a> {
                 self.order_words(flow, order);
                 flow.gap(6.0);
                 let words = match order.used {
-                    0 => "matches no request now".to_owned(),
-                    1 => "matches 1 request now".to_owned(),
-                    n => format!("matches {n} requests now"),
+                    0 => "matches no requests right now".to_owned(),
+                    1 => "matches 1 request right now".to_owned(),
+                    n => format!("matches {n} requests right now"),
                 };
                 let lead = m.wide(7);
                 flow.words(
@@ -1966,18 +1995,15 @@ impl<'a> Frame<'a> {
     /// The session that works on a request, or did.
     fn session(&self, flow: &mut Flow, request: &Request, session: &Linked) {
         let soft = flow.set.soft;
-        let (words, hue) = match state_tag(session.state) {
-            // (It has the session's word for another request, which came after.)
-            Some(_) if self.win.earlier_ones.contains(&request.id) => {
-                ("Claude Code has it", Hue::Orange)
-            }
-            Some(tag) => tag,
-            None => ("closed", Hue::Grey),
-        };
+        let (words, hue) = session_tag(session).unwrap_or(("closed", Hue::Grey));
         let since = self.win.since(request.id);
         let long = since.map(|at| text::ago(text::since(at, self.now)));
         let words = match long {
-            Some(long) if long != "now" && session.state == SessionState::Working => {
+            Some(long)
+                if long != "now"
+                    && session.state == SessionState::Working
+                    && !session.unreachable =>
+            {
                 format!("{words} {long}")
             }
             _ => words.to_owned(),
@@ -2012,11 +2038,19 @@ impl<'a> Frame<'a> {
             if session.unreachable && session.state != SessionState::Closed {
                 flow.gap(4.0);
                 let words = format!(
-                    "{} cannot be reached: this is how it was when last heard of.",
+                    "{} can't be reached: this is its last known state.",
                     machine_name(&session.place)
                 );
                 let amber = flow.set.ink(Hue::Amber);
                 flow.text(&words, amber, false);
+            }
+            if session.moved_on {
+                flow.gap(4.0);
+                let words = match session.state {
+                    SessionState::Done => "It has gone on to another request since.",
+                    _ => "It went on to another request before it finished this one.",
+                };
+                flow.text(words, flow.set.soft, false);
             }
         });
         flow.set = over;
@@ -2024,22 +2058,19 @@ impl<'a> Frame<'a> {
         if let Some((_, why)) = untyped.filter(|_| session.state == SessionState::Ready) {
             flow.gap(8.0);
             let amber = flow.set.ink(Hue::Amber);
-            flow.text(
-                &format!("The prompt is not in its box: {why}."),
-                amber,
-                false,
-            );
+            flow.text(&format!("The prompt wasn't entered: {why}."), amber, false);
             flow.gap(6.0);
-            flow.buttons(&[Button::new("type it into it", Do::TypeAgain)]);
+            flow.buttons(&[Button::new("put the prompt in its box", Do::TypeAgain)]);
         }
         flow.gap(12.0);
         let (words, look) = match session.state {
-            SessionState::Closed => ("open it again", Look::Plain),
+            SessionState::Closed if session.moved_on => ("go to the session", Look::Plain),
+            SessionState::Closed => ("reopen it", Look::Plain),
             _ => ("go to the session ⌘↩", Look::HandOver),
         };
         if session.state == SessionState::Closed && session.conversation.is_none() {
             // (It ended before it had a conversation to go back to.)
-            flow.text("It ended before anything was asked of it.", soft, false);
+            flow.text("It ended before it had anything to do.", soft, false);
             return;
         }
         let w = flow.button_width(words).min(flow.w);
@@ -2062,14 +2093,14 @@ impl<'a> Frame<'a> {
         if session.state != SessionState::Done && !has_drafts(request) {
             let words = match (ticket, request.threads.is_empty()) {
                 (Some(t), false) => format!(
-                    "When Claude is done, an update for {} and a reply are drafted here.",
+                    "When Claude is done, an update for {} and a reply will be drafted here.",
                     text::cut(&t.name, 16)
                 ),
                 (Some(t), true) => format!(
-                    "When Claude is done, an update for {} is drafted here.",
+                    "When Claude is done, an update for {} will be drafted here.",
                     text::cut(&t.name, 16)
                 ),
-                (None, false) => "When Claude is done, a reply is drafted here.".to_owned(),
+                (None, false) => "When Claude is done, a reply will be drafted here.".to_owned(),
                 (None, true) => return,
             };
             flow.text(&words, soft, false);
@@ -2082,7 +2113,7 @@ impl<'a> Frame<'a> {
             let under_way = self.win.is_under_way();
             let sent = self.win.sent_update();
             let words = if sent {
-                "commented".to_owned()
+                "posted".to_owned()
             } else {
                 format!("comment on {name}")
             };
@@ -2135,9 +2166,9 @@ impl<'a> Frame<'a> {
             keyboard: self.win.has_keyboard(field),
             least: 3,
             empty: if matches!(draft, Draft::Writing(_)) {
-                "it is being written…"
+                "writing…"
             } else {
-                "nothing is written yet"
+                "nothing here yet"
             },
         });
         flow.gap(8.0);
@@ -2147,7 +2178,7 @@ impl<'a> Frame<'a> {
     /// conversation is gone to.
     fn hands_over(&self, request: &Request) -> &'static str {
         match self.win.target_of(request) {
-            _ if self.win.is_handing(request.id) => "going there…",
+            _ if self.win.is_handing(request.id) => "opening…",
             Some(Target::Conversation { .. }) => "go there ⌘↩",
             _ => HAND_OVER,
         }
@@ -2167,19 +2198,23 @@ impl<'a> Frame<'a> {
             does: Do::HandOver,
             look: if ready { Look::HandOver } else { Look::Off },
         };
+        let name = target
+            .as_ref()
+            .map_or("choose where", target_name)
+            .to_owned();
         let wide = flow.button_width(words).min(flow.w);
-        let one_row = wide + m.wide(24) + m.pt(16.0) <= flow.w;
         let used = flow.words(flow.x, flow.y + lead, vec![Span::new("in", soft)], 2);
         let x = flow.x + m.wide(used) + m.pt(10.0);
+        // (In one row where enough of the name can be read in it.)
+        const NAME: usize = 14;
+        let named = m.wide(text::width(&name).min(NAME) + 2) + 2.0 * m.pt(11.0);
+        let tag = self.place_tag(flow, target.as_ref());
+        let one_row = x - flow.x + named + tag + m.pt(12.0) + wide <= flow.w;
         let most = if one_row {
             flow.x + flow.w - wide - m.pt(12.0) - x
         } else {
             flow.x + flow.w - x
         };
-        let name = target
-            .as_ref()
-            .map_or("choose where", target_name)
-            .to_owned();
         let (whole, w) = (flow.x, flow.w);
         flow.x = x;
         let y = flow.y;
@@ -2190,6 +2225,15 @@ impl<'a> Frame<'a> {
         }
         flow.button_at(flow.x + flow.w - wide, flow.y, &button, flow.w);
         flow.y += high;
+    }
+
+    /// How much room the machine of a place takes beside it.
+    fn place_tag(&self, flow: &Flow, target: Option<&Target>) -> f32 {
+        let place = target.map(place_in);
+        let place = place.filter(|place| self.shows_machine(place));
+        place.map_or(0.0, |place| {
+            flow.tag_width(&self.machine_words(place)) + self.m.pt(8.0)
+        })
     }
 
     /// The button that opens the list of places, with the machine of the one that is
@@ -2207,9 +2251,7 @@ impl<'a> Frame<'a> {
         let place = target
             .map(place_in)
             .filter(|place| self.shows_machine(place));
-        let tag = place.map_or(0.0, |place| {
-            flow.tag_width(&text::cut(machine_name(place), 16)) + m.pt(8.0)
-        });
+        let tag = self.place_tag(flow, target);
         // (Cut so that the arrow stays.)
         let cells = m.cols((most - tag - 2.0 * m.pt(11.0)).max(1.0));
         let words = format!("{} ▾", text::cut(name, cells.saturating_sub(2).max(1)));
@@ -2245,7 +2287,7 @@ impl<'a> Frame<'a> {
                 }
                 format!("{} ▾", text::cut(&name, most.saturating_sub(2)))
             }
-            None => "no lists are known yet".to_owned(),
+            None => "no lists yet".to_owned(),
         };
         let choose = Do::Choose(Choosing::List);
         flow.buttons(&[Button::when(&words, choose, list.is_some())]);
@@ -2258,7 +2300,7 @@ impl<'a> Frame<'a> {
             editor: &form.title,
             keyboard: self.win.has_keyboard(Field::Title),
             least: 1,
-            empty: if waits { "it is being written…" } else { "" },
+            empty: if waits { "writing…" } else { "" },
         });
         flow.gap(12.0);
         flow.text("Text", soft, false);
@@ -2268,7 +2310,7 @@ impl<'a> Frame<'a> {
             editor: &form.text,
             keyboard: self.win.has_keyboard(Field::Text),
             least: 8,
-            empty: if waits { "it is being written…" } else { "" },
+            empty: if waits { "writing…" } else { "" },
         });
         flow.gap(12.0);
         // The box to tick.
@@ -2291,7 +2333,7 @@ impl<'a> Frame<'a> {
         }
         let x = flow.x + side + self.m.pt(9.0);
         let room = self.m.cols((flow.w - side - self.m.pt(9.0)).max(1.0));
-        let words = Span::new("assign it to me", flow.set.text);
+        let words = Span::new("assign to me", flow.set.text);
         let used = flow.words(x, flow.y, vec![words], room);
         let wide = x + self.m.wide(used) - flow.x;
         flow.hits.push(Hit {
@@ -2304,11 +2346,11 @@ impl<'a> Frame<'a> {
         let ready = !under_way && list.is_some() && !form.title.text().trim().is_empty();
         let short = list.map(|list| list.name.rsplit('/').next().unwrap_or("").trim());
         let words = match short {
-            _ if under_way => "making the ticket…".to_owned(),
+            _ if under_way => "creating the ticket…".to_owned(),
             Some(short) if !short.is_empty() => {
-                format!("make the ticket in {}", text::cut(short, 24))
+                format!("create it in {}", text::cut(short, 24))
             }
-            _ => "make the ticket".to_owned(),
+            _ => "create the ticket".to_owned(),
         };
         flow.buttons(&[
             Button::when(&words, Do::CreateTicket, ready),
@@ -2437,18 +2479,22 @@ impl<'a> Frame<'a> {
         let (words, hue) = match state {
             AccountState::Connecting => ("connecting…", Hue::Amber),
             AccountState::Connected => ("connected", Hue::Green),
-            AccountState::Refused(_) => ("connect it again", Hue::Red),
+            AccountState::Refused(_) => ("sign in again", Hue::Red),
         };
         let high = flow.button_height();
         let lead = ((high - m.line()) / 2.0).round();
-        let wide = flow.button_width("disconnect");
+        let asks = self.win.disconnecting.as_ref() == Some(&which);
+        let button = Button {
+            words: match which == Which::Mail(String::new()) {
+                true => "cancel",
+                false => "disconnect",
+            },
+            does: Do::Disconnect(which.clone()),
+            look: if asks { Look::Up } else { Look::Plain },
+        };
+        let wide = flow.button_width(button.words);
         let right = flow.x + flow.w;
-        flow.button_at(
-            right - wide,
-            flow.y,
-            &Button::new("disconnect", Do::Disconnect(which)),
-            flow.w,
-        );
+        flow.button_at(right - wide, flow.y, &button, flow.w);
         let tag = [(words.to_owned(), hue)];
         let end = right - wide - m.pt(12.0);
         let begins = flow.tags_right(end, flow.y + lead, &tag, flow.w * 0.4);
@@ -2458,6 +2504,33 @@ impl<'a> Frame<'a> {
         if let AccountState::Refused(why) = state {
             flow.gap(4.0);
             flow.text(why, soft, false);
+        }
+        if asks {
+            flow.gap(4.0);
+            let goes = match &which {
+                Which::Mail(_) => {
+                    "This account's mail and drafts will be deleted from this Mac. Nothing in Gmail \
+                     changes."
+                }
+                Which::Tickets => {
+                    "The tickets and their drafts will be deleted from this Mac. Nothing in ClickUp \
+                     changes."
+                }
+                Which::Claude => {
+                    "The key will be deleted from this Mac, and nothing new will be drafted. \
+                     What's already written stays."
+                }
+            };
+            flow.text(goes, soft, false);
+            flow.gap(8.0);
+            flow.buttons(&[
+                Button {
+                    words: "yes, disconnect",
+                    does: Do::DisconnectSurely(which.clone()),
+                    look: Look::Danger,
+                },
+                Button::new("no", Do::Disconnect(which)),
+            ]);
         }
         flow.gap(8.0);
     }
@@ -2497,7 +2570,7 @@ impl<'a> Frame<'a> {
         part(
             flow,
             "Gmail",
-            "Your mail is read and never changed: nothing is sent, moved or marked.",
+            "Your mail is only read. Nothing is sent, moved, or marked.",
         );
         for account in &accounts.mail {
             let which = Which::Mail(account.name.clone());
@@ -2511,7 +2584,7 @@ impl<'a> Frame<'a> {
         } else {
             flow.gap(4.0);
             flow.text(
-                "Another account can be read too, with the same client or one of its own.",
+                "You can add another account, with the same client or a different one.",
                 soft,
                 false,
             );
@@ -2523,21 +2596,22 @@ impl<'a> Frame<'a> {
                 (Field::MailClient, "Client ID"),
                 (Field::MailSecret, "Client secret"),
             ],
-            "sign in to Gmail in the browser",
+            "sign in to Gmail in your browser",
             Do::ConnectMail,
         );
         flow.gap(30.0);
         part(
             flow,
             "ClickUp",
-            "Tickets are read by themselves, and changed only by a button that says so.",
+            "Tickets are read automatically. They change only when you press a button that says \
+             so.",
         );
         match &accounts.tickets {
             Some(account) => {
                 self.account(flow, &account.name, &account.state, Which::Tickets);
                 // (Only one is looked at: whoever has several says which.)
                 if accounts.workspaces.len() > 1 {
-                    flow.text("Tickets are taken from this workspace:", soft, false);
+                    flow.text("Tickets come from this workspace:", soft, false);
                     flow.gap(6.0);
                     let mut all = Vec::new();
                     for one in &accounts.workspaces {
@@ -2553,7 +2627,7 @@ impl<'a> Frame<'a> {
             }
             None => {
                 flow.text(
-                    "In ClickUp: your picture, Settings, Apps, API Token, Generate. It begins \
+                    "In ClickUp: your picture, Settings, Apps, API Token, Generate. It starts \
                      with pk_.",
                     ink,
                     false,
@@ -2571,8 +2645,8 @@ impl<'a> Frame<'a> {
         part(
             flow,
             "Claude",
-            "What is asked, which ticket it is about and the prompts are worked out by Claude, \
-             through its API. That is billed to this key, and not to a Claude plan.",
+            "Claude works out what's needed, which ticket it's about, and the prompts, through its \
+             API. That's billed to this key, not to a Claude plan.",
         );
         match &accounts.claude {
             Some(account) => {
@@ -2581,7 +2655,7 @@ impl<'a> Frame<'a> {
             }
             None => {
                 flow.text(
-                    "In the Claude Console: API keys, Create key. It begins with sk-ant-.",
+                    "In the Claude Console: API keys, Create key. It starts with sk-ant-.",
                     ink,
                     false,
                 );
@@ -2598,20 +2672,20 @@ impl<'a> Frame<'a> {
         part(
             flow,
             "Limit",
-            "Once a month has cost this much, nothing more is asked of Claude until the next.",
+            "When this month's cost reaches the limit, Claude isn't used again until next month.",
         );
         self.to_connect(
             flow,
-            &[(Field::Limit, "US dollars a month")],
-            "set the limit",
+            &[(Field::Limit, "US dollars per month")],
+            "set limit",
             Do::SetLimit,
         );
         flow.gap(30.0);
         part(
             flow,
             "Delete everything",
-            "The mail, tickets and drafts that are kept on this Mac, and every sign-in above. \
-             Nothing is deleted in Gmail or ClickUp.",
+            "Deletes the mail, tickets, and drafts kept on this Mac, and every sign-in above. \
+             Nothing in Gmail or ClickUp is deleted.",
         );
         if self.win.forgetting {
             flow.buttons(&[
@@ -2724,11 +2798,19 @@ impl<'a> Frame<'a> {
         let mut lines = Vec::with_capacity(entries.len());
         if entries.is_empty() {
             let words = if chooser.find.is_empty() {
-                "nothing is known yet to choose from"
+                "nothing to choose from yet"
             } else {
                 "nothing found"
             };
             flow.text(words, soft, false);
+        }
+        let looking = self.win.machines.iter().filter(|m| m.looks);
+        let looking: Vec<&str> = looking.map(|m| m.name.as_str()).collect();
+        if self.win.is_searching() && !looking.is_empty() {
+            // (Over them: they may be many.)
+            let words = format!("still searching on {}…", looking.join(", "));
+            flow.text(&words, soft, false);
+            flow.gap(4.0);
         }
         for (n, entry) in entries.iter().enumerate() {
             let here = chooser.at == n;
@@ -2772,7 +2854,7 @@ impl<'a> Frame<'a> {
             };
             let mut end = right;
             if let Some(place) = place.filter(|place| self.shows_machine(place)) {
-                let w = flow.tag_width(&text::cut(machine_name(place), 16));
+                let w = flow.tag_width(&self.machine_words(place));
                 self.machine_tag(flow, right - w, y, place);
                 end -= w + m.pt(10.0);
             }
@@ -2794,7 +2876,7 @@ impl<'a> Frame<'a> {
                     }
                     if let Some(at) = stale {
                         let long = text::ago(text::since(*at, self.now));
-                        parts.push(format!("as it was {long} ago"));
+                        parts.push(format!("as of {long} ago"));
                     }
                     (title.clone(), parts.join(" · "))
                 }
@@ -2811,7 +2893,7 @@ impl<'a> Frame<'a> {
                 }
                 Entry::Nowhere => (
                     "wherever it fits".to_owned(),
-                    "Adjutant finds the project by itself".to_owned(),
+                    "Adjutant picks the project".to_owned(),
                 ),
                 Entry::List { name, .. } => (name.clone(), String::new()),
             };
@@ -2830,7 +2912,7 @@ impl<'a> Frame<'a> {
                     if n == on {
                         continue;
                     }
-                    let w = flow.tag_width(&text::cut(machine_name(place), 16));
+                    let w = flow.tag_width(&self.machine_words(place));
                     if at + w > right {
                         break;
                     }
@@ -2858,12 +2940,12 @@ const HAND_OVER: &str = "open in Claude Code ⌘↩";
 
 /// Where a client id and its secret come from.
 const GMAIL_STEPS: [&str; 5] = [
-    "At console.cloud.google.com make a project, and turn on the Gmail API in it.",
-    "Under Google Auth Platform give the app a name, and choose External (or Internal, \
-     within a company of your own).",
-    "Under Audience press Publish app. Left in testing, Google signs you out every week.",
-    "Under Clients make one of the type Desktop app, and copy its ID and secret here.",
-    "Signing in, Google says that it has not verified the app: it is yours. Go on by \
+    "At console.cloud.google.com, create a project and turn on the Gmail API in it.",
+    "Under Google Auth Platform, name the app and choose External (or Internal, if it's in \
+     your own company).",
+    "Under Audience, press Publish app. While it's in testing, Google signs you out every week.",
+    "Under Clients, create one of type Desktop app, and copy its ID and secret here.",
+    "When you sign in, Google says it hasn't verified the app. It's your own, so go on: press \
      Advanced.",
 ];
 

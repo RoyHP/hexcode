@@ -136,6 +136,8 @@ fn linked(place: Place, name: &str, state: SessionState, id: &str) -> Option<Lin
         name: name.to_owned(),
         state,
         unreachable: false,
+        typed: 0,
+        moved_on: false,
     })
 }
 
@@ -936,7 +938,13 @@ impl Engine {
                     SessionState::Working => Section::Working,
                     _ => Section::NeedsYou,
                 };
-                if session.state == SessionState::Done {
+                // (As the engine has it: what was written stays until the session says more.)
+                let before = r.session.as_ref().map(|its| its.state);
+                if session.state == SessionState::Working && before != Some(session.state) {
+                    (r.update, r.reply) = (Draft::None, Draft::None);
+                }
+                let news = said.is_some() || before != Some(SessionState::Done);
+                if session.state == SessionState::Done && news {
                     let said = said.unwrap_or_else(|| "It is done.".to_owned());
                     r.update = Draft::Ready(said.clone());
                     r.reply = Draft::Ready(format!("Hello, {said}"));

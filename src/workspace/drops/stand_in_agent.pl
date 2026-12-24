@@ -9,7 +9,9 @@
 # still held, is in a file `late`: it is sent once there is a file `flow`.
 # Asked to end, it does not for as long as there is a file `stay`. What it
 # is to say it can do is in `can`, if it is to say anything; and what
-# pictures it is asked for goes in `asked`.
+# pictures it is asked for goes in `asked`. Its connection goes, once, when
+# there is a file `cut`; and whether the last words are wanted goes in `last`,
+# each time that is said.
 use strict; use warnings; use IO::Select;
 binmode STDIN; binmode STDOUT;
 exit 2 if ($ARGV[0] // '') ne 'attach';
@@ -26,6 +28,7 @@ while (1) {
     }
     if (length $late && -e "$home/flow") { frame('O', $late); $late = '' }
     if ($at && -e "$home/end") { unlink "$home/end"; frame('X', '{"code":1,"seen_out":true}'); exit 0 }
+    if ($at && -e "$home/cut") { unlink "$home/cut"; exit 1 }
     if ($asked && !-e "$home/stay") { frame('X', '{"code":0,"seen_out":true}'); exit 0 }
     next if !$in->can_read(0.01);
     my ($kind, $length) = unpack 'aN', take(5);
@@ -46,5 +49,6 @@ while (1) {
     elsif ($kind eq 'I') { open my $typed, '>>:raw', "$home/typed" or die; syswrite $typed, $body }
     elsif ($kind eq 'F') { open my $asked, '>>:raw', "$home/asked" or die; syswrite $asked, "$body\n" }
     elsif ($kind eq 'G' && $body =~ /"ping":(\d+)/) { frame('G', qq({"pong":$1})) }
+    elsif ($kind eq 'L') { open my $last, '>>', "$home/last" or die; syswrite $last, ord $body }
     elsif ($kind eq 'K') { $asked = 1 }
 }

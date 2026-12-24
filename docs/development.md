@@ -2105,7 +2105,9 @@ with one small interface between them, `src/adjutant/model.rs`: the engine
 says what there is as a `View` and is told what the user did as `Command`s;
 the window shows the one and makes the others. `adjutant::start` is the one
 place where an engine is begun. While the switch in the settings is off
-nothing of it is: no thread, no tag, no key, no file.
+nothing of it is: no thread, no tag, no key, no file. As it is switched off, a
+prompt that still waits for a session is dropped, and one that is half in goes in
+whole.
 
 The window is laid out with no graphics in it (`window.rs` is what it is
 doing, `layout.rs` what that looks like: a `Page` of marks, words, places to
@@ -2150,11 +2152,26 @@ has nothing started on it.
 
 The agent has two commands for that, and neither writes anything:
 
-- `list-work SINCE`: the forty projects worked in last with a hundred
-  conversations of each, and which of them are open (`history::worked`).
-  Transcripts not written to since `SINCE` are not opened.
+- `list-work SINCE first|all KNOWN`: the forty projects worked in last with their
+  conversations, and which of those are open (`history::answer`). `first` is thirty
+  of each by their titles, and what the latest three were about; `all` is a
+  hundred of each with all of that, and is asked for once somebody searches.
+  Every project comes with a mark, a number that changes when anything told of it
+  would. `KNOWN` is the marks the app has (`-` for none): of a project that has
+  one of them only that is said. Transcripts not written to since `SINCE` are not
+  opened, and are said by their ids alone. With `SINCE` and nothing else, as an
+  app from before asks, all of it is said each time; an agent from before looks
+  at `SINCE` only and answers so, which the app understands.
 - `look-up DIR ID`, both in hex: whether a folder is there, and a conversation
   in it (`history::look_up`).
+
+Forty projects of a hundred conversations came to 1.4 MB, and to 260 KB each time
+after that. Now the first answer is 270 KB, one in which nothing is new 800
+bytes, and one in which one project is new about 3 KB. What is longer than that
+is sent no faster than it comes: the app says a letter for each 4 KB it has
+taken in, and the agent is never more than three of those ahead
+(`send_eased`), so that a key typed in a session over the same line waits
+behind 12 KB at the most.
 
 Which conversations are open is what the agent's daemons say, and the notes
 that Claude Code keeps of its own running sessions (`~/.claude/sessions`). What is in
@@ -2168,12 +2185,23 @@ said in a turn comes with the `Stop` hook (`last_assistant_message`), and is
 passed on only for a session that is linked: on this Mac while there is a file
 `last-<session>` beside the hooks' socket, and on another one while its daemon
 was told so. That is one more frame, `L` (`Frame::Last`), app to agent, one
-byte, said again on every connection. A daemon from before it skips it and
-sends nothing of the kind. No more than the last 4,000 characters are passed.
+byte, said again on every connection: the daemon keeps a file for it
+(`<id>.last`, which the hooks' helper looks for) that goes when the next
+connection begins, and with the session's other files. A daemon from before it
+skips it and sends nothing of the kind. No more than the last 4,000 characters
+are passed.
 
-After this Mac has slept, or while a machine is out of reach, a request says
-that its session is as it was when last heard of, until the machine has
-answered.
+A session may be given several requests, and each has its own link to it
+(`handing::hears`). The session is at the one whose prompt was sent last, by the
+time that was typed and the time each event happened, which are kept so that it
+holds after a restart and for what is told late. When the prompt of another is
+sent, the one before is left as it is then, for good (`Linked::moved_on`): done,
+with what was said for it, or not done with. It never has the words of the next.
+
+After this Mac has slept, or while a machine is out of reach, a request shows the
+last state that is known, until the machine has answered. One that does not is
+asked again after 10, 30 and 60 seconds and then every three minutes for as long
+as a session there has a request, whether or not the window is open.
 
 ## How the system's text reaches a session
 

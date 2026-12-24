@@ -137,7 +137,8 @@ const UNTIL_KEPT: u64 = 10 * 60 * 1000;
 /// Between two pieces of a text that is being written.
 const PARTLY: Duration = Duration::from_millis(80);
 
-/// Start it. It ends by itself within a second once the `Adjutant` is dropped.
+/// Start it. It ends by itself within a second once the `Adjutant` is dropped, or a little
+/// later if there is a key to be removed still.
 pub fn start(kept: Kept, wake: Arc<dyn Fn() + Send + Sync>) -> Adjutant {
     let (window, desk) = pair(wake);
     let thread = std::thread::Builder::new().name("adjutant".into());
@@ -217,6 +218,7 @@ async fn work(kept: Kept, mut desk: Desk) {
     };
     engine.run(told).await;
     engine.write(true);
+    engine.let_go().await;
 }
 
 /// Something that is under way. There is never more than one of each.
@@ -532,6 +534,21 @@ impl Engine {
                 Some(ended) = self.jobs.join_next_with_id() => self.ended(ended),
                 () = tokio::time::sleep_until(due) => {}
             }
+        }
+    }
+
+    /// Nobody is there any more. What the user wanted gone is gone before this is: keys
+    /// from the Keychain, and what was handed in. (Not for long: the Keychain may ask
+    /// somebody first.)
+    async fn let_go(&mut self) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while self.count(|job| matches!(job, Job::KeepKey(_) | Job::Delete(_))) > 0 {
+            let next = tokio::time::timeout_at(until, self.jobs.join_next_with_id());
+            match next.await {
+                Ok(Some(Ok((id, _)))) => self.under_way.remove(&id),
+                Ok(Some(Err(ended))) => self.under_way.remove(&ended.id()),
+                _ => return,
+            };
         }
     }
 

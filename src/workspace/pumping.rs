@@ -10,7 +10,9 @@
 //! was copied there long ago does not take the place of what is on the
 //! clipboard now (`sort_out`).
 
+use super::adjutant::handing::state_of;
 use super::*;
+use crate::adjutant::SessionState;
 use crate::stage::AGENT_SILENCE;
 
 /// Word of a session that is this old when it comes is of the past: sent
@@ -165,7 +167,8 @@ impl Workspace {
         };
         let ended = ended_turn(was, &slot.tracker);
         self.state_dirty |= dirty;
-        self.adjutant_hears(event, at);
+        let how = state_of(slot, true, SessionState::Working);
+        self.adjutant_hears(event, at, how);
         if ended {
             self.changes_turn_ended(session);
         }
@@ -255,7 +258,9 @@ impl Workspace {
                     self.state_dirty |= dirty;
                     changed |= seen;
                     if hears && taken.is_some() {
-                        heard.push((event, at));
+                        // (Not how it is after all that came with it.)
+                        let how = state_of(slot, true, SessionState::Working);
+                        heard.push((event, at, how));
                     }
                     // Events come in the order they happened, so after one
                     // this old there is no subagent heard of since. (The
@@ -324,8 +329,8 @@ impl Workspace {
             view.life.finished();
             changed = true;
         }
-        for (event, at) in heard {
-            self.adjutant_hears(&event, at);
+        for (event, at, how) in heard {
+            self.adjutant_hears(&event, at, how);
         }
         for id in turns {
             self.changes_turn_ended(id);

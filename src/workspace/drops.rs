@@ -250,6 +250,8 @@ struct Lot {
     ready: Option<(Ready, Instant)>,
     /// Held for as long as somebody waits for it.
     wanted: Arc<()>,
+    /// It is from Adjutant: a prompt, or files that go with one.
+    handed: bool,
 }
 
 /// What was dropped on or pasted into a session and is not in it yet: what
@@ -682,6 +684,7 @@ impl Workspace {
             called,
             ready: None,
             wanted,
+            handed: false,
         });
         self.last_lot = number;
         Some((number, asked))
@@ -1024,12 +1027,46 @@ impl Workspace {
                 last: None,
                 seen: None,
             };
+            self.is_handed(lot);
             self.lot_ready(lot, Ready::Handed(handed));
         }
         if !files.is_empty()
             && let Some((lot, _)) = self.expect(id, Doing::Files)
         {
+            self.is_handed(lot);
             self.dropped(lot, files);
+        }
+    }
+
+    fn is_handed(&mut self, number: u64) {
+        if let Some((id, at)) = self.lot(number)
+            && let Some(slot) = self.slot_mut(id)
+        {
+            slot.coming.lots[at].handed = true;
+        }
+    }
+
+    /// Adjutant is switched off: what it has given to sessions and is not in them yet
+    /// goes no further. (What is half in goes in whole, if it can now: half a prompt may
+    /// say the opposite of all of it.)
+    pub(super) fn drop_handed(&mut self) {
+        let ids: Vec<SessionId> = self.slots.iter().map(|slot| slot.session.id).collect();
+        for id in ids {
+            self.rest_goes_in(id);
+            let Some(slot) = self.slot_mut(id) else {
+                continue;
+            };
+            let coming = &mut slot.coming;
+            let before = coming.lots.len();
+            coming.lots.retain(|lot| !lot.handed);
+            if coming.lots.len() == before {
+                continue;
+            }
+            coming.waits = None;
+            if slot.restart.is_none() {
+                slot.note = slot.coming.note();
+            }
+            self.pops.touch(id);
         }
     }
 
@@ -1295,9 +1332,9 @@ fn keeps_out(slot: &Slot, guard_on: bool, typed: usize) -> Option<(String, Optio
     let because = |why: &str| Some((why.to_owned(), None));
     if let Some(barred) = stands.barred {
         return because(match barred {
-            Barred::Restarting => "for the session to be started again",
+            Barred::Restarting => "for the session to restart",
             Barred::Unlinked => "for the connection",
-            Barred::Billed => "until you let typing through",
+            Barred::Billed => "until you allow typing",
         });
     }
     if !stands.claude {
@@ -1578,6 +1615,7 @@ mod tests {
             called: None,
             ready: None,
             wanted: Arc::new(()),
+            handed: false,
         }
     }
 

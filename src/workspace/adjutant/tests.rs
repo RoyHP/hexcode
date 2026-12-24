@@ -117,7 +117,7 @@ while (1) {
             &agents.join(format!("hexcode-agent-{version}")),
             "#!/bin/sh\necho \"$*\" >> \"$HOME/asked-of\"\ncase \"$1\" in\n\
              attach) exec \"$HOME/attach\" \"$@\";;\n\
-             look-up) cat \"$HOME/looked\";;\nadopt) cat \"$HOME/adopts\";;\nlist-work) cat \"$HOME/worked\";;\n\
+             look-up) cat \"$HOME/looked\";;\nadopt) cat \"$HOME/adopts\";;\nlist-work) [ -e \"$HOME/deaf\" ] && exit 9; cat \"$HOME/worked\";;\n\
              *) exit 2;;\nesac\n",
         );
     }
@@ -888,7 +888,7 @@ fn a_folder_that_is_not_there_starts_nothing() {
     let gone = new_in(&place.dir.join("gone"));
     w.hand_over(id, gone, PROMPT.to_owned(), Vec::new());
     w.wait("why", |w| w.stopped(id).is_some());
-    assert!(matches!(w.stopped(id), Some(Why::Other(why)) if why.contains("is not there")));
+    assert!(matches!(w.stopped(id), Some(Why::Other(why)) if why.contains("doesn't exist")));
     // Nor does a machine nobody knows.
     let nobody = Target::New(made_up::place("attic", "~/shop"));
     w.hand_over(id, nobody, PROMPT.to_owned(), Vec::new());
@@ -1706,48 +1706,170 @@ fn what_a_session_did_before_a_prompt_came_is_not_what_came_of_it() {
     );
 }
 
-#[test]
-fn a_session_with_two_requests_does_for_the_last() {
-    let Some((mut w, place)) = whole("two") else {
-        return;
-    };
+const SENT: &str = r#"{"hook_event_name":"UserPromptSubmit"}"#;
+
+fn ended(words: &str) -> String {
+    format!(r#"{{"hook_event_name":"Stop","last_assistant_message":"{words}"}}"#)
+}
+
+/// Two requests in one session, which works on the first; the prompt of the second is in
+/// its box.
+fn two_in_one(name: &str) -> Option<(Alone, Place_, SessionId, [RequestId; 2])> {
+    let (mut w, place) = whole(name)?;
     let (one, two) = (w.id_of("Checkout"), w.id_of("Rate limit"));
     let session = w.hands(one, new_in(&place.shop()), "One.");
     place.say(&format!("{MARKS}{}", boxed("")));
     w.begins(session, ID);
     w.wait("the first", |_| place.typed().contains("One."));
-    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
-    // While it works on the first it gets the second.
-    let target = conversation("", &place.shop(), ID);
-    w.hands(two, target, "Two.");
+    w.hears(session, SENT);
+    w.hands(two, conversation("", &place.shop(), ID), "Two.");
     w.wait("the second", |_| place.typed().contains("Two."));
-    w.hears(
-        session,
-        r#"{"hook_event_name":"Stop","last_assistant_message":"One is done."}"#,
-    );
-    // The first turn's end is not the second's.
     w.for_a_while();
-    let state = |w: &mut Alone, id| w.linked(id).unwrap().state;
-    assert_eq!(state(&mut w, two), SessionState::Ready);
-    assert_eq!(state(&mut w, one), SessionState::Working);
-    assert_eq!(w.win().earlier_ones, [one]);
-    w.hears(session, r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    Some((w, place, session, [one, two]))
+}
+
+impl Alone {
+    fn state(&mut self, id: RequestId) -> (SessionState, bool) {
+        let linked = self.linked(id).unwrap();
+        (linked.state, linked.moved_on)
+    }
+
+    fn update(&mut self, id: RequestId) -> engine::Draft {
+        let all = &self.win().view.requests;
+        all.iter().find(|r| r.id == id).unwrap().update.clone()
+    }
+}
+
+fn ready(words: &str) -> engine::Draft {
+    engine::Draft::Ready(words.to_owned())
+}
+
+#[test]
+fn a_session_that_is_given_a_second_request_finishes_the_first_for_the_first() {
+    let Some((mut w, _place, session, [one, two])) = two_in_one("two") else {
+        return;
+    };
+    assert_eq!(w.state(one), (SessionState::Working, false));
+    assert_eq!(w.state(two), (SessionState::Ready, false));
+    w.hears(session, &ended("One is done."));
+    w.wait("the first", |w| w.state(one) == (SessionState::Done, false));
+    // Its end is not the second's, whose prompt is in the box still.
+    assert_eq!(w.state(two), (SessionState::Ready, false));
+    assert_eq!(w.update(one), ready("One is done."));
+    // The user sends that, and the session is at the second from then on.
+    w.hears(session, SENT);
+    w.wait("the second", |w| {
+        w.state(two) == (SessionState::Working, false) && w.state(one) == (SessionState::Done, true)
+    });
+    w.hears(session, &ended("Two is done."));
+    w.wait("its end", |w| w.state(two) == (SessionState::Done, false));
+    assert_eq!(w.update(two), ready("Two is done."));
+    // Nor is what comes of the second the first's; nor its end.
+    w.hears(session, SENT);
+    w.for_a_while();
+    assert_eq!(w.state(one), (SessionState::Done, true));
+    assert_eq!(w.update(one), ready("One is done."));
+    w.remove(session);
+    w.wait("closed", |w| w.state(two).0 == SessionState::Closed);
+    assert_eq!(w.state(one), (SessionState::Done, true));
+}
+
+#[test]
+fn a_request_a_session_was_not_done_with_never_has_what_was_said_for_the_next() {
+    let Some((mut w, place, session, [one, two])) = two_in_one("on") else {
+        return;
+    };
+    // The second is sent while it works on the first.
+    w.hears(session, SENT);
+    w.wait("the second", |w| {
+        w.state(two) == (SessionState::Working, false)
+            && w.state(one) == (SessionState::Closed, true)
+    });
+    w.hears(session, &ended("Two is done."));
+    w.wait("its end", |w| w.state(two) == (SessionState::Done, false));
+    w.for_a_while();
+    assert_eq!(w.state(one), (SessionState::Closed, true));
+    assert_eq!(
+        (w.update(one), w.update(two)),
+        (engine::Draft::None, ready("Two is done."))
+    );
+    // Going to the session from the first makes it no more the first's.
+    let before = w.slots.len();
+    w.go_to_session(one);
+    w.wait("shown", |w| w.active == Some(session));
+    w.hears(session, SENT);
+    w.hears(session, &ended("More of two."));
+    w.wait("the rest", |w| w.update(two) == ready("More of two."));
+    assert_eq!(
+        (w.state(one), w.update(one)),
+        ((SessionState::Closed, true), engine::Draft::None)
+    );
+    // It can be handed over again, also to that one.
+    w.hands(one, conversation("", &place.shop(), ID), "One, please.");
+    w.wait("the first", |w| {
+        w.state(one) == (SessionState::Ready, false)
+    });
+    assert_eq!(
+        (w.slots.len(), w.state(two).0),
+        (before, SessionState::Done)
+    );
+}
+
+#[test]
+fn what_was_said_while_the_app_was_not_there_goes_to_the_request_it_was_said_for() {
+    let Some((mut w, _place, session, [one, two])) = two_in_one("quit") else {
+        return;
+    };
+    let typed = w.linked(two).unwrap().typed;
+    assert!(typed > w.linked(one).unwrap().typed);
+    // The app is started again: what each was given when is what the engine kept.
+    w.adjutant.as_deref_mut().unwrap().handing = handing::Handing::default();
+    w.wait("both", |w| {
+        w.handed(one).is_some() && w.handed(two).is_some()
+    });
+    assert_eq!(w.linked(two).unwrap().typed, typed);
+    // And what happened meanwhile is told all at once, with how long ago.
+    let ago = |w: &Alone, after: u64| {
+        let now = SystemTime::now();
+        let at = std::time::UNIX_EPOCH + Duration::from_millis(typed + after);
+        let ago = now.duration_since(at).unwrap_or_default();
+        let _ = w;
+        Instant::now().checked_sub(ago).unwrap()
+    };
+    for (after, event) in [
+        (100, ended("One is done.")),
+        (200, SENT.to_owned()),
+        (300, ended("Two is done.")),
+    ] {
+        let event = HookEvent::from_payload(session, event.as_bytes()).unwrap();
+        let at = ago(&w, after);
+        w.apply_hook_at(&event, at);
+    }
+    w.wait("both ends", |w| {
+        w.state(one) == (SessionState::Done, true) && w.state(two) == (SessionState::Done, false)
+    });
+    assert_eq!(w.update(one), ready("One is done."));
+    assert_eq!(w.update(two), ready("Two is done."));
+    // Nothing is said of a prompt that is not there.
+    assert!(w.win().untyped.is_empty());
+}
+
+#[test]
+fn a_session_that_waits_for_its_agents_is_not_done_with_a_request() {
+    let Some((mut w, _place, session, [one, two])) = two_in_one("agents") else {
+        return;
+    };
     w.hears(
         session,
-        r#"{"hook_event_name":"Stop","last_assistant_message":"Two is done."}"#,
+        r#"{"hook_event_name":"Stop","last_assistant_message":"I started two agents.",
+            "background_tasks":[{"id":"t1","type":"subagent","status":"running"}]}"#,
     );
-    w.wait("both", |w| {
-        state(w, two) == SessionState::Done && state(w, one) == SessionState::Done
-    });
-    let update = |w: &mut Alone, id: RequestId| {
-        let all = &w.win().view.requests;
-        all.iter().find(|r| r.id == id).unwrap().update.clone()
-    };
-    assert_eq!(
-        update(&mut w, two),
-        engine::Draft::Ready("Two is done.".to_owned())
-    );
-    assert_ne!(update(&mut w, one), update(&mut w, two));
+    w.for_a_while();
+    assert_eq!(w.state(one), (SessionState::Working, false));
+    w.hears(session, SENT);
+    w.wait("the second", |w| w.state(two).0 == SessionState::Working);
+    assert_eq!(w.state(one), (SessionState::Closed, true));
+    assert_eq!(w.update(one), engine::Draft::None);
 }
 
 #[test]
@@ -1810,6 +1932,240 @@ fn after_a_sleep_nothing_is_said_of_another_machine_until_it_was_heard_from() {
     assert!(w.linked(id).unwrap().unreachable);
     w.mac_heard_for_test("mini");
     w.wait("known", |w| !w.linked(id).unwrap().unreachable);
+}
+
+#[test]
+fn a_machine_that_did_not_answer_after_a_sleep_is_asked_until_it_does() {
+    let Some((mut w, place)) = with_machines("wakes") else {
+        return;
+    };
+    place.looked(&LookedUp {
+        dir: true,
+        ..LookedUp::default()
+    });
+    let worked = crate::history::Answer {
+        now: 1_000,
+        ..Default::default()
+    };
+    fs::write(place.dir.join("worked"), worked.to_json() + "\n").unwrap();
+    let id = w.id_of("Checkout");
+    let target = Target::New(made_up::place("mini", place.shop().to_str().unwrap()));
+    let session = w.hands(id, target, "Fix it.");
+    w.begins(session, ID);
+    w.wait("reached", |w| w.linked(id).is_some_and(|l| !l.unreachable));
+    // Nobody looks, and the connection of the session itself has outlasted the sleep.
+    w.close_adjutant();
+    w.adjutant.as_deref_mut().unwrap().macs.for_test = true;
+    fs::write(place.dir.join("deaf"), "").unwrap();
+    w.woke();
+    w.look_at_macs(true);
+    let asked = || {
+        let asked = fs::read_to_string(place.dir.join("asked-of")).unwrap_or_default();
+        asked
+            .lines()
+            .filter(|line| line.starts_with("list-work"))
+            .count()
+    };
+    w.wait("a third time", |_| asked() >= 3);
+    assert!(w.linked(id).unwrap().unreachable);
+    fs::remove_file(place.dir.join("deaf")).unwrap();
+    w.wait("an answer", |w| !w.linked(id).unwrap().unreachable);
+    // And then it is left in peace.
+    let before = asked();
+    w.for_a_while();
+    assert_eq!(asked(), before);
+    drop(w);
+}
+
+#[test]
+fn a_machine_is_asked_for_all_it_has_once_something_is_looked_for() {
+    let Some((mut w, place)) = with_machines("search") else {
+        return;
+    };
+    let answer = |more: bool, talks: &[(&str, &str)]| {
+        let talks = talks.iter().map(|(id, title)| Talked {
+            title: (*title).to_owned(),
+            ..talk(id, &place.shop(), false)
+        });
+        let worked = crate::history::Worked {
+            dir: "~/shop/storefront".to_owned(),
+            modified: 9,
+            origin: None,
+            talks: talks.collect(),
+        };
+        let answer = crate::history::Answer {
+            now: 1_000,
+            worked: vec![crate::history::Of::Anew(Some(7), worked)],
+            more,
+        };
+        fs::write(place.dir.join("worked"), answer.to_json() + "\n").unwrap();
+    };
+    let asked = || {
+        let asked = fs::read_to_string(place.dir.join("asked-of")).unwrap_or_default();
+        let asked = asked.lines().filter(|line| line.starts_with("list-work"));
+        asked.map(str::to_owned).collect::<Vec<_>>()
+    };
+    answer(true, &[(ID, "Fix the cart")]);
+    w.options.config.machines.truncate(1);
+    w.adjutant.as_deref_mut().unwrap().macs.for_test = true;
+    w.look_at_macs(true);
+    let known = |w: &mut Alone| w.win().titles.contains_key(ID);
+    w.wait("the first answer", known);
+    assert_eq!(asked(), ["list-work 0 first -"]);
+    let old = "5ec00000-0000-4000-8000-0000000000ff";
+    answer(
+        false,
+        &[(ID, "Fix the cart"), (old, "The one of last year")],
+    );
+    // Opening the list asks nobody; looking for something in it does, and once.
+    w.lay();
+    let on = engine::page::On::Do(engine::page::Do::Choose(engine::page::Choosing::Request));
+    let at = w
+        .win()
+        .page
+        .hits
+        .iter()
+        .find(|hit| hit.on == on)
+        .unwrap()
+        .rect;
+    w.mouse_move_in(Win::Adjutant, at.x + 5.0, at.y + 5.0);
+    w.mouse_button_in(Win::Adjutant, MouseButton::Left, true);
+    w.mouse_button_in(Win::Adjutant, MouseButton::Left, false);
+    w.for_a_while();
+    assert_eq!(asked().len(), 1);
+    for text in ["last", " year"] {
+        w.text_in(Win::Adjutant, text);
+        w.wait("the rest", |w| w.win().titles.contains_key(old));
+    }
+    w.for_a_while();
+    assert_eq!(asked()[1..], ["list-work 0 all -"]);
+    // From then on it is told what is known of all that.
+    w.look_at_macs(true);
+    w.wait("a third time", |_| asked().len() == 3);
+    assert_eq!(asked()[2], "list-work 995 all 0000000000000007");
+}
+
+#[test]
+fn that_the_last_words_are_wanted_is_said_on_every_connection_and_taken_back() {
+    let Some((mut w, place)) = with_machines("every") else {
+        return;
+    };
+    place.looked(&LookedUp {
+        dir: true,
+        ..LookedUp::default()
+    });
+    let last = || fs::read_to_string(place.dir.join("last")).unwrap_or_default();
+    let id = w.id_of("Checkout");
+    let target = Target::New(made_up::place("mini", place.shop().to_str().unwrap()));
+    let session = w.hands(id, target, "Fix it.");
+    w.begins(session, ID);
+    w.wait("once", |_| last() == "1");
+    fs::write(place.dir.join("cut"), "").unwrap();
+    w.wait("once more", |_| last() == "11");
+    // Off, it is taken back; and nothing is said on the connection after that but that.
+    w.options.config.adjutant = false;
+    w.pump();
+    w.wait("no more", |_| last() == "110");
+    fs::write(place.dir.join("cut"), "").unwrap();
+    w.wait("no more, again", |_| last().len() == 4);
+    assert_eq!(last(), "1100");
+    drop(w);
+}
+
+#[test]
+fn a_prompt_that_waits_as_adjutant_is_switched_off_goes_nowhere() {
+    let Some((mut w, place)) = whole("waits") else {
+        return;
+    };
+    let file = place.dir.join("form.xlsx");
+    fs::write(&file, "x").unwrap();
+    let id = w.id_of("Checkout");
+    w.hand_over(id, new_in(&place.shop()), PROMPT.to_owned(), vec![file]);
+    w.wait("a session", |w| w.handed(id).is_some());
+    let session = w.handed(id).unwrap().1;
+    w.wait("its waiting", |w| {
+        w.note_on(session).starts_with("prompt waits")
+    });
+    w.options.config.adjutant = false;
+    w.pump();
+    assert_eq!(w.note_on(session), "");
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.begins(session, ID);
+    w.for_a_while();
+    assert_eq!(place.typed(), "");
+    // What the user drops there themself is theirs.
+    w.drop_files_in(Win::Main, None, vec!["/w/a.txt".into()]);
+    w.wait("the file", |_| place.typed().contains("/w/a.txt"));
+}
+
+#[test]
+fn a_prompt_that_is_half_in_as_adjutant_is_switched_off_is_all_in() {
+    let Some((mut w, place)) = whole("halfway") else {
+        return;
+    };
+    let id = w.id_of("Checkout");
+    w.hands(id, new_in(&place.shop()), PROMPT);
+    place.say(&format!("{MARKS}{}", boxed("")));
+    w.wait("the first piece", |_| !place.typed().is_empty());
+    w.options.config.adjutant = false;
+    w.pump();
+    w.wait("the rest", |_| place.typed().contains("did not."));
+    assert_eq!(pasted(&place.typed()), PROMPT);
+}
+
+#[test]
+fn a_session_that_runs_commands_without_asking_is_said_to() {
+    let args = |words: &[&str]| -> Vec<String> { words.iter().map(|w| (*w).to_owned()).collect() };
+    for (words, unasked) in [
+        (&[][..], false),
+        (&["--dangerously-skip-permissions"], true),
+        (&["--permission-mode", "plan"], false),
+        (&["--permission-mode=bypassPermissions"], true),
+        (&["--permission-mode", "auto", "--model", "opus"], true),
+        // (After this nothing is an option.)
+        (&["--", "--dangerously-skip-permissions"], false),
+    ] {
+        assert_eq!(handing::runs_unasked(&args(words)), unasked, "{words:?}");
+    }
+    let Some((mut w, place)) = whole("asks") else {
+        return;
+    };
+    // One that is open is as it was started, and not as the next one would be.
+    let session = w
+        .spawn(Launch::Claude {
+            cwd: Some(place.shop()),
+            args: args(&["--dangerously-skip-permissions"]),
+        })
+        .unwrap();
+    w.begins(session, ID);
+    w.for_a_while();
+    let open = conversation("", &place.shop(), ID);
+    let new = new_in(&place.shop());
+    assert!(w.win().runs_unasked(&open) && !w.win().runs_unasked(&new));
+    w.win().new_unasked = true;
+    assert!(w.win().runs_unasked(&new));
+}
+
+#[test]
+fn a_window_that_cannot_be_made_is_said_over_the_session_that_is_up() {
+    let Some((mut w, place)) = whole("failed") else {
+        return;
+    };
+    w.adjutant_failed();
+    assert!(!w.adjutant_open_for_test());
+    let up = w.active.unwrap();
+    assert_eq!(w.note_on(up), "Adjutant's window couldn't open");
+    // With no session up it is said over the first that is.
+    w.slot_mut(up).unwrap().note = None;
+    w.active = None;
+    w.adjutant_failed();
+    let session = w
+        .spawn(Launch::Claude {
+            cwd: Some(place.shop()),
+            args: Vec::new(),
+        })
+        .unwrap();
+    w.wait("word of it", |w| !w.note_on(session).is_empty());
 }
 
 #[test]

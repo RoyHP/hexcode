@@ -32,7 +32,6 @@ const MACHINES: [Rgb; 5] = [
     [0xf2, 0xac, 0xcb],
     [0xb5, 0xd6, 0x7a],
 ];
-const DOWN: Rgb = [0xff, 0xb4, 0x54];
 const ON_MACHINE: Rgb = [0x0c, 0x10, 0x18];
 
 /// What something is said to be by its colour.
@@ -177,7 +176,12 @@ impl Set {
     /// The tag of a machine: the one at that place in the settings, or this Mac.
     pub fn machine(&self, at: Option<usize>, down: bool) -> (Rgb, Rgb) {
         match at {
-            _ if down => (ON_MACHINE, DOWN),
+            // (Grey, with the word for it: in amber, as the main window has it, it would be
+            // taken for a session that works or asks.)
+            _ if down => {
+                let behind = mix(self.ground, self.strong, 0.12);
+                (plain(self.soft, behind, READ), behind)
+            }
             Some(at) => (ON_MACHINE, MACHINES[at % MACHINES.len()]),
             None => {
                 let behind = mix(self.ground, self.strong, 0.24);

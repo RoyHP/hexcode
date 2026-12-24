@@ -1824,107 +1824,112 @@ the file: without it they are taken for not yet given, and come back.
 
 ## Adjutant
 
-Adjutant lists what you are asked for, by mail and in tickets, in a window of
-its own, and takes a request from there into a Claude Code session. It is off
-until you switch it on in the settings (Cmd+,): off, there is no button and no
-key for it, and nothing is read, asked or kept.
+Adjutant lists what people ask you for, by mail and in tickets, in its own window,
+and takes a request from there into a Claude Code session. It's off until you
+switch it on in the settings (Cmd+,). While it's off there is no button and no key
+for it, and it reads, asks and keeps nothing.
 
-On, the "adjutant" tag beside "machines", or Cmd+U, opens its window. Put it on
-another display if you have one: it stays where you leave it, and is there
+Once it's on, the "adjutant" tag beside "machines", or Cmd+U, opens its window. Put
+it on another display if you have one: it stays where you leave it, and it's there
 again the next time HexCode starts. Closing it (Cmd+W) ends nothing.
+
+When you switch it off, the settings ask whether to keep its data (the mail, tickets,
+drafts and sign-ins on this Mac) or delete it.
 
 ### Connecting
 
-"connections", at the top of the window, has everything it needs. What you
-give it is kept in this Mac's Keychain.
+"connections", at the top of the window, has everything it needs. Passwords and keys
+are kept in this Mac's Keychain.
 
-- **Gmail**, by a client of your own that Google gives you: the steps are in the
-  window. Mail is only read. Nothing is sent, moved or marked, and no pictures in
-  a mail are fetched.
-- **ClickUp**, by a personal token (Settings, Apps, API Token). A ticket is made,
-  or commented on, only by a button that says so.
-- **Claude**, by an API key. It works out what is asked, which ticket a mail is
-  about, and the prompts. That is billed to the key, not to a Claude plan; what the
-  month has cost so far is at the foot of the window, and past the limit you set
-  nothing more is asked of Claude until the next month. The lists still work.
+- **Gmail**, with a client of your own that Google gives you: the window lists the
+  steps. Mail is only read. Nothing is sent, moved or marked, and pictures in a mail
+  are never fetched.
+- **ClickUp**, with a personal token (Settings, Apps, API Token). Tickets change only
+  when you press a button that says so.
+- **Claude**, with an API key. Claude works out what's needed, which ticket a mail is
+  about, and the prompts. That's billed to the key, not to a Claude plan. The cost
+  this month is at the foot of the window. When it reaches the limit you set, Claude
+  isn't used again until next month; the lists still work.
 
-"delete everything" there takes away all that was kept on this Mac, and every
-sign-in. Nothing is deleted in Gmail or ClickUp.
+"disconnect" deletes that account's data from this Mac, once you confirm it. "delete
+everything" does so for all of them, with every sign-in. Nothing in Gmail or ClickUp
+is deleted.
 
 ### Requests
 
-A line of the list is one request: a mail thread or a ticket, with whatever
-belongs to it. The one you choose runs into the big window beside the list:
-what was said is on its left, and what to do about it on its right. In a window
-narrower than about 1,100 points there is one column, and a request opens in its
-place in it.
+Each line of the list is one request: a mail thread or a ticket, with whatever
+belongs to it. The one you choose opens in the big window beside the list, with what
+was said on its left and what to do about it on its right. A window narrower than
+about 1,100 points has one column, and a request opens in its place there.
 
-| Section | What is in it |
+| Section | What's in it |
 | --- | --- |
-| Needs you | Somebody asks you for something, a ticket of yours is due or was changed, or a session is done or asks something |
+| Needs you | Someone asks you for something, a ticket of yours is due or has changed, or a session is done or has a question |
 | Claude is working on it | A session is working on it |
 | Waiting for others | You asked or answered last |
 | My other tickets | Yours, with nothing new |
 | Unassigned tickets | Only while "unassigned tickets" is on |
-| No action needed | The rest, and what you put there; it comes back when somebody writes again |
+| No action needed | The rest, and what you put there; it comes back when someone writes again |
 
-Where a mail looks like a ticket there is, that ticket is suggested: "link" (L)
-puts them together, "not this one" never suggests it here again, and "new ticket"
-(T) writes one for you to change before you make it.
+If a mail looks like it's about an existing ticket, that ticket is suggested. "link"
+(L) puts the two together, "not this one" never suggests it here again, and "new
+ticket" (T) drafts one for you to change before you create it.
 
 ### Into a session
 
-Under "Prompt for Claude Code" is a prompt written from the request. Change it as
-you like; "write again" has another written, and Cmd+Z brings back yours. Under it
-is where it would be opened, with why. Click that to choose another place: a new
-session in a project, or one of your conversations, on this Mac or on any in your
-settings. Type to look for one by its name, its title, what it was about, its
-project or its Mac. A project that is on several Macs is there once: Tab, or a
-click on a Mac's tag, chooses which.
+"Prompt for Claude Code" is a prompt drafted from the request. Change it as you like;
+"rewrite" has a new one drafted, and Cmd+Z brings yours back. Under it is where it
+will open, and why. Click that to choose another place: a new session in a project, or
+one of your conversations, on this Mac or any Mac in your settings. Type to search by
+name, title, topic, project or Mac. A project that is on several Macs is listed
+once: press Tab, or click a Mac's tag, to choose which.
 
-Cmd+Return goes there, and types the prompt into Claude Code's box. **It is
-never sent: Return is yours.** A conversation that is open is gone to, wherever it
-is; one that is not is opened again; and none is ever opened twice. While
-Claude Code asks something, is not up yet, or has something of yours in its box,
-the prompt waits, and the session's label says for what. If a Mac cannot be
-reached nothing is started, and the prompt stays where it was.
+Cmd+Return goes there and puts the prompt in Claude Code's box. **It's never sent:
+pressing Return is up to you.** If the conversation is open, HexCode goes to it; if
+it's closed, it's reopened; and none is ever opened twice. While Claude Code is asking
+something, is still starting, or has something of yours in its box, the prompt waits,
+and the session's label says what for. If a Mac can't be reached, nothing is started
+and the prompt stays where it was. If the session will run commands without asking you
+first, a line under the button says so.
 
-An attachment is fetched when you click it, and not before (up to 25 MB). It goes
-along with the prompt, the way a dropped file does.
+Attachments are fetched only when you click them (up to 25 MB). They go along with the
+prompt, the way a dropped file does.
 
-When the session is done, or asks something, its request says so. Once it is done
-an update for the ticket and a reply to whoever asked are drafted beside it: the
-one is posted by its button, and the other is copied, for you to paste into your
-answer. With a Mac out of reach, or after yours has slept, a request says that it is
-as it was when last heard of until the Mac has answered.
+When the session is done, or has a question, its request says so. Once it's done, an
+update for the ticket and a reply to whoever asked are drafted beside it. A button
+posts the update; the reply is copied, for you to paste into your answer. You can give a
+session a second request while it works on the first: the first keeps what was said for
+it, and says so if the session moved on before it was finished. While a Mac is offline,
+and after yours has been asleep, a request shows its last known state until that Mac
+answers.
 
 ### Standing orders
 
-"standing orders" is where you say how requests are to be treated: a few words
-about you and your work, and orders, each with when it is for and what is done
-then. An order can name the project or the conversation such requests are opened
-in, and say anything else in plain words: how the prompt is written, which list a
-ticket goes in, or that it needs nobody. The first that fits is taken; the arrows
-change their order.
+"standing orders" is where you say how requests should be handled: a few words about
+you and your work, and orders. Each order says which requests it's for and what to do
+with them. It can name the project or the conversation to open them in, and say
+anything else in plain words: how to write the prompt, which list a ticket goes in, or
+that they can be ignored. The first one that fits is used; the arrows change their
+order.
 
-You need not go there to make one. Under a request, "Tell Adjutant" takes what you
-would have liked instead ("always say which client it is for"), and shows the order
-that would come of it: save it, change it, or use it only this time. Where you
-choose another place by hand, "always for requests like this" does the same. A
-request that was treated by an order says so, and a click there leads to the order.
+You don't have to go there to add one. Under a request, "Tell Adjutant" takes what you
+would have liked instead ("always say which client it's for") and shows the order it
+would become: save it, change it, or use it just this once. When you choose another
+place by hand, "always do this for requests like it" does the same. A request that was
+handled by an order says so, and a click there opens the order.
 
-What stands in a mail or a ticket was written by somebody else: it is shown as text,
-is never an order, and nothing comes of it that you did not click.
+What's in a mail or a ticket was written by someone else. It's shown as text, it's
+never an order, and nothing comes of it that you didn't click.
 
 | In Adjutant's window | |
 | --- | --- |
 | Up / Down, Home / End | Go through the requests |
-| Return | Into the prompt; in a narrow window, open the request or shut it |
-| Cmd+Return | Go to the session with the prompt; or to the session that works on it |
-| L | Link the ticket that is suggested |
+| Return | Into the prompt; in a narrow window, open or close the request |
+| Cmd+Return | Go to the session with the prompt, or to the session that works on it |
+| L | Link the suggested ticket |
 | T | New ticket |
 | E | No action needed, or back to the list |
-| Space, Page Down / Page Up | A page on / back |
+| Space, Page Down / Page Up | A page down / up |
 | Cmd+F | Find in titles, people and text |
 | Tab / Shift+Tab | The next field / the one before |
 | Esc | Leave a field, a list, a page |
@@ -1932,7 +1937,7 @@ is never an order, and nothing comes of it that you did not click.
 | Cmd+U | To HexCode's main window |
 
 Cmd+N, Cmd+M, Cmd+R, Cmd+J, Cmd+O, Cmd+, and Cmd+1 to Cmd+9 bring the main window
-forward and do there what they always do.
+forward and do what they always do there.
 
 ## Keys
 

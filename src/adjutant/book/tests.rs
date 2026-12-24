@@ -763,61 +763,58 @@ fn a_session_moves_its_request_and_tells_when_it_is_done() {
 }
 
 #[test]
-fn of_several_requests_one_session_was_given_it_is_on_the_last() {
+fn of_several_requests_one_session_was_given_each_is_only_told_of_itself() {
     let mut book = book();
     for id in ["a", "b"] {
         book.thread_found(ME, letters(id, &["Could you look?"], 10), false);
         judge(&mut book, id, Stands::Asked);
     }
     let (a, b) = (id_of(&book, "of a"), id_of(&book, "of b"));
-    book.session(a, linked("c1", SessionState::Working), None);
-    book.session(b, linked("c1", SessionState::Working), None);
     let sections =
         |book: &Book| [a, b].map(|id| book.section(book.get(id).unwrap(), moment(true)).unwrap());
-    assert_eq!(sections(&book), [Section::Working; 2]);
-    // It asks something: that is about the last.
-    book.session(b, linked("c1", SessionState::Asks), None);
-    assert_eq!(sections(&book), [Section::Working, Section::NeedsYou]);
-    book.session(
-        b,
-        linked("c1", SessionState::Done),
-        Some("Both done.".into()),
-    );
-    assert_eq!(sections(&book), [Section::NeedsYou; 2]);
-    assert_eq!(book.get(a).unwrap().said, "Both done.");
-    // Another conversation has nothing to do with it.
-    book.session(a, linked("c2", SessionState::Working), None);
-    assert_eq!(sections(&book), [Section::Working, Section::NeedsYou]);
-}
-
-#[test]
-fn what_was_done_before_a_session_got_another_request_keeps_what_came_of_it() {
-    let mut book = book();
-    for id in ["a", "b"] {
-        book.thread_found(ME, letters(id, &["Could you look?"], 10), false);
-        judge(&mut book, id, Stands::Asked);
-    }
-    let (a, b) = (id_of(&book, "of a"), id_of(&book, "of b"));
     book.session(a, linked("c1", SessionState::Working), None);
+    book.session(b, linked("c1", SessionState::Ready), None);
+    assert_eq!(sections(&book), [Section::Working, Section::NeedsYou]);
     let said = Some("Acme's invoice was wrong.".to_owned());
     book.session(a, linked("c1", SessionState::Done), said);
     let reply = Draft::Ready("Hello Dana, it is mended.".into());
     book.get_mut(a).unwrap().reply = reply.clone();
-    // (The window says nothing more of the first.)
-    book.session(b, linked("c1", SessionState::Ready), None);
+    // The session goes on to the second.
+    let left = Linked {
+        moved_on: true,
+        ..linked("c1", SessionState::Done)
+    };
+    book.session(a, left.clone(), None);
     book.session(b, linked("c1", SessionState::Working), None);
+    assert_eq!(sections(&book), [Section::NeedsYou, Section::Working]);
     let said = Some("Northwind's contract ends in May.".to_owned());
     book.session(b, linked("c1", SessionState::Done), said);
     let entry = book.get(a).unwrap();
     assert_eq!(
-        (entry.said.as_str(), &entry.reply),
-        ("Acme's invoice was wrong.", &reply)
+        (entry.said.as_str(), &entry.reply, entry.session.as_ref()),
+        ("Acme's invoice was wrong.", &reply, Some(&left))
     );
-    assert_eq!(book.section(entry, moment(true)), Some(Section::NeedsYou));
     assert_eq!(
         book.get(b).unwrap().said,
         "Northwind's contract ends in May."
     );
+}
+
+#[test]
+fn a_request_its_session_was_not_done_with_needs_the_user_again() {
+    let mut book = book();
+    book.thread_found(ME, letters("a", &["Could you look?"], 10), false);
+    judge(&mut book, "a", Stands::Asked);
+    let a = id_of(&book, "of a");
+    book.session(a, linked("c1", SessionState::Working), None);
+    let left = Linked {
+        moved_on: true,
+        ..linked("c1", SessionState::Closed)
+    };
+    book.session(a, left, None);
+    let entry = book.get(a).unwrap();
+    assert_eq!(book.section(entry, moment(true)), Some(Section::NeedsYou));
+    assert!(entry.said.is_empty() && entry.update == Draft::None);
 }
 
 #[test]

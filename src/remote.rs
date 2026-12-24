@@ -347,7 +347,7 @@ fn output_fed(
     most: u64,
     wanted: &dyn Fn() -> bool,
 ) -> Result<std::process::Output> {
-    match output_over(command, input, &[], limit, most, None, wanted)? {
+    match output_over(command, input, Feed::Text(&[]), limit, most, None, wanted)? {
         Ran::Ended(output) => Ok(output),
         Ran::Silent => bail!("no answer"),
     }
@@ -356,6 +356,24 @@ fn output_fed(
 /// What an errand over a link says before anything else, so that it is
 /// known at once that the link carries it, however long the answer takes.
 const UNDER_WAY: &[u8] = b"hexcode-under-way\n";
+
+/// What a command is given to read.
+#[derive(Clone, Copy)]
+enum Feed<'a> {
+    Text(&'a [u8]),
+    /// A letter for each piece of what it prints that has come: it sends no more than a
+    /// little ahead of that (see `protocol::EASED_PIECE`).
+    Eased,
+}
+
+impl Feed<'_> {
+    fn input(self) -> Stdio {
+        match self {
+            Feed::Text([]) => Stdio::null(),
+            _ => Stdio::piped(),
+        }
+    }
+}
 
 /// How a command run over a link went.
 enum Ran {
@@ -366,14 +384,14 @@ enum Ran {
     Silent,
 }
 
-/// The same, with `feed` for the command to read first if its input is a
+/// The same, with `feed` for the command to read if its input is a
 /// pipe; and, where it goes over a link, watched for its first word (see
 /// [`UNDER_WAY`]), which with all that came before it is not part of what
 /// it printed. It is ended as soon as it is no longer `wanted`.
 fn output_over(
     mut command: Command,
     input: Stdio,
-    feed: &[u8],
+    feed: Feed,
     limit: Duration,
     most: u64,
     lease: Option<&link::Lease>,
@@ -386,13 +404,15 @@ fn output_over(
         .spawn()
         .context("run ssh")?;
     let (begun, begins) = mpsc::channel();
+    let mut stdin = child.stdin.take();
+    let says = stdin.take_if(|_| matches!(feed, Feed::Eased));
     let (stdout, stderr) = (
-        Printed::by(child.stdout.take(), most, lease.map(|_| begun)),
-        Printed::by(child.stderr.take(), most, None),
+        Printed::by(child.stdout.take(), most, lease.map(|_| begun), says),
+        Printed::by(child.stderr.take(), most, None, None),
     );
-    if let Some(mut stdin) = child.stdin.take() {
+    if let (Some(mut stdin), Feed::Text(text)) = (stdin, feed) {
         // (A few hundred bytes at the most, which a pipe holds.)
-        let _ = stdin.write_all(feed);
+        let _ = stdin.write_all(text);
     }
     let began = Instant::now();
     let status = loop {
@@ -450,11 +470,13 @@ struct Printed {
 impl Printed {
     /// `begun` is told of the first word, if that is waited for (see
     /// [`UNDER_WAY`]): it, and whatever a login shell printed before it, is
-    /// not part of what is given. No more is kept than `most`.
+    /// not part of what is given. No more is kept than `most`. `says` is written a
+    /// letter for each piece that has come.
     fn by(
         pipe: Option<impl Read + AsFd + Send + 'static>,
         most: u64,
         mut begun: Option<Sender<()>>,
+        mut says: Option<std::process::ChildStdin>,
     ) -> Self {
         /// How much may come before a first word.
         const BEFORE: usize = 64 * 1024;
@@ -467,7 +489,18 @@ impl Printed {
         thread::spawn(move || {
             let Some(mut pipe) = pipe else { return };
             let mut chunk = vec![0; 64 * 1024];
+            let (mut came, mut said) = (0, 0);
             loop {
+                let pieces = came / protocol::EASED_PIECE;
+                if pieces > said
+                    && let Some(to) = &mut says
+                {
+                    // (If nobody reads it any more, there is no more to come either.)
+                    if to.write_all(&vec![b'.'; pieces - said]).is_err() {
+                        says = None;
+                    }
+                    said = pieces;
+                }
                 while !is_readable(&pipe, true) {}
                 // (Read with this held, so that whoever has it and finds the
                 // pipe empty has all that came.)
@@ -477,6 +510,7 @@ impl Printed {
                     Ok(0) | Err(_) => break,
                     Ok(n) => n,
                 };
+                came += n;
                 let Some(text) = into.as_mut() else { continue };
                 if begun.is_none() {
                     let room = most.saturating_sub(text.len());
@@ -565,7 +599,7 @@ fn errand(
     limit: Duration,
     most: u64,
 ) -> Result<std::process::Output> {
-    errand_while(ssh, host, script, feed, limit, most, &|| true)
+    errand_while(ssh, host, script, Feed::Text(feed), limit, most, &|| true)
 }
 
 /// The same, given up as soon as it is no longer `wanted`.
@@ -573,15 +607,11 @@ fn errand_while(
     ssh: &Path,
     host: &str,
     script: &str,
-    feed: &[u8],
+    feed: Feed,
     limit: Duration,
     most: u64,
     wanted: &dyn Fn() -> bool,
 ) -> Result<std::process::Output> {
-    let input = || match feed {
-        [] => Stdio::null(),
-        _ => Stdio::piped(),
-    };
     let until = Instant::now() + limit;
     let left = || until.saturating_duration_since(Instant::now());
     for _ in 0..3 {
@@ -601,7 +631,15 @@ fn errand_while(
         let script = format!("echo {}; {script}", word.trim_end());
         let mut command = lease.command(ssh, host);
         command.arg(sh_c(&script));
-        let ran = output_over(command, input(), feed, left(), most, Some(&lease), wanted);
+        let ran = output_over(
+            command,
+            feed.input(),
+            feed,
+            left(),
+            most,
+            Some(&lease),
+            wanted,
+        );
         let output = match ran? {
             Ran::Ended(output) => output,
             Ran::Silent => continue,
@@ -619,7 +657,7 @@ fn errand_while(
         }
     }
     let command = remote_sh(ssh, host, script);
-    match output_over(command, input(), feed, left(), most, None, wanted)? {
+    match output_over(command, feed.input(), feed, left(), most, None, wanted)? {
         Ran::Ended(output) => {
             if output.status.code() != Some(SSH_FAILED) {
                 link::reached(ssh, host);
@@ -796,13 +834,13 @@ const AGENT_PIECE: usize = 256 * 1024;
 
 /// FNV-1a, carried on over `bytes` from `hash`: only to tell one build of
 /// the agent from another. A whole file's starts from `FNV_START`.
-fn fnv(hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv(hash: u64, bytes: &[u8]) -> u64 {
     bytes.iter().fold(hash, |h, b| {
         (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
     })
 }
 
-const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
+pub(crate) const FNV_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 impl Agent {
     /// Take in the program in `file`, reading it through once.
@@ -1250,7 +1288,8 @@ fn agent_output_while(
             bail!("no longer wanted");
         }
         let script = format!("exec {agent} {arguments}");
-        let output = errand_while(ssh, host, &script, &[], ANSWER_DEADLINE, most, &wanted)?;
+        let feed = Feed::Text(&[]);
+        let output = errand_while(ssh, host, &script, feed, ANSWER_DEADLINE, most, &wanted)?;
         match output.status.code() {
             Some(0) => return Ok(output.stdout),
             status if agent_unusable(status) && attempt == 0 => install_agent(ssh, host, stop)?,
@@ -1345,6 +1384,7 @@ fn ask_agent(
     ssh: &Path,
     host: &str,
     arguments: &str,
+    feed: Feed,
     limit: Duration,
     most: u64,
 ) -> Result<Option<Vec<u8>>> {
@@ -1357,7 +1397,7 @@ fn ask_agent(
          [ -x \"$f\" ] || f=\"$d/hexcode-agent\"; [ -x \"$f\" ] || exit 0; \
          exec \"$f\" {arguments}"
     );
-    let output = errand(ssh, host, &script, &[], limit, most)?;
+    let output = errand_while(ssh, host, &script, feed, limit, most, &|| true)?;
     match output.status.code() {
         Some(0) if output.stdout.len() as u64 >= most => {
             bail!("{host} said more than an answer can be")
@@ -1379,17 +1419,18 @@ fn ask_agent(
     }
 }
 
-/// How long a machine is given to say what was worked on there, and how much of it is
-/// read.
-const WORKED_DEADLINE: Duration = Duration::from_secs(30);
+/// How long a machine is given to say what was worked on there (over a slow line, and no
+/// faster than lets typing through), and how much of it is read.
+const WORKED_DEADLINE: Duration = Duration::from_secs(90);
 const WORKED_MOST: u64 = 8 << 20;
 
-/// Ask a machine what was worked on there (see `history::worked`): with the time by
-/// its own clock, which the next asking goes on from. None if it cannot say.
-pub fn worked(ssh: &Path, host: &str, since: u64) -> Result<Option<(u64, Vec<history::Worked>)>> {
-    let asked = format!("list-work {since}");
-    let said = ask_agent(ssh, host, &asked, WORKED_DEADLINE, WORKED_MOST)?;
-    Ok(said.and_then(|said| history::worked_from_json(&said)))
+/// Ask a machine what was worked on there and is not known yet (see `history::answer`).
+/// None if it cannot say.
+pub fn worked(ssh: &Path, host: &str, asked: &history::Asked) -> Result<Option<history::Answer>> {
+    let words = format!("list-work {}", asked.words());
+    let feed = Feed::Eased;
+    let said = ask_agent(ssh, host, &words, feed, WORKED_DEADLINE, WORKED_MOST)?;
+    Ok(said.and_then(|said| history::Answer::from_json(&said)))
 }
 
 /// Ask a machine whether a folder is there, and a conversation in it. None if it can
@@ -1402,7 +1443,8 @@ pub fn look_up(
 ) -> Result<Option<history::LookedUp>> {
     let hex = |text: &str| protocol::to_hex(text.as_bytes());
     let asked = format!("look-up {} {}", hex(dir), hex(id.unwrap_or("")));
-    let said = ask_agent(ssh, host, &asked, ADOPT_DEADLINE, ADOPT_MOST)?;
+    let feed = Feed::Text(&[]);
+    let said = ask_agent(ssh, host, &asked, feed, ADOPT_DEADLINE, ADOPT_MOST)?;
     Ok(said.and_then(|said| history::LookedUp::from_json(&said)))
 }
 
@@ -2873,6 +2915,26 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whoever_sends_something_long_is_told_of_each_piece_that_has_come() {
+        // (It goes on only once it has been told of the one before.)
+        let mut command = Command::new("/usr/bin/perl");
+        let script = "$| = 1; for (1 .. 20) { print 'x' x 4096; sysread(STDIN, $b, 1) or exit 3 }";
+        command.args(["-e", script]);
+        let (feed, limit) = (Feed::Eased, Duration::from_secs(30));
+        let ran = output_over(command, feed.input(), feed, limit, u64::MAX, None, &|| true);
+        let Ok(Ran::Ended(output)) = ran else {
+            panic!("no answer");
+        };
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(output.stdout.len(), 20 * protocol::EASED_PIECE);
+        // And one that says something short, and reads nothing, is as it was.
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "echo hi"]);
+        let ran = output_over(command, feed.input(), feed, limit, u64::MAX, None, &|| true);
+        assert!(matches!(ran, Ok(Ran::Ended(output)) if output.stdout == b"hi\n"));
+    }
 
     #[test]
     fn a_machine_is_found_among_those_listed_by_where_it_is_then_by_its_name() {

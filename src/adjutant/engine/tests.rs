@@ -1315,6 +1315,19 @@ fn what_a_newer_version_kept_is_not_touched_until_the_user_says_so() {
 }
 
 #[test]
+fn what_is_to_be_forgotten_is_gone_though_adjutant_goes_at_once() {
+    let mut rig = Rig::connected(|world| {
+        world.mail("t1", message("m1", DANA, "Could you look?", recent()));
+    });
+    rig.begin().until("there", |view| !view.requests.is_empty());
+    rig.tell(Command::Forget);
+    rig.end();
+    for name in [keys::CLAUDE, keys::TICKETS, &keys::mail(ME)] {
+        assert!(rig.keys.get(name).unwrap().is_none(), "{name}");
+    }
+}
+
+#[test]
 fn a_second_copy_of_the_app_leaves_the_first_alone() {
     let mut rig = Rig::connected(|_| ());
     rig.begin().until("there", |view| view.checked.is_some());

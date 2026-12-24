@@ -270,6 +270,12 @@ pub struct Linked {
     pub state: SessionState,
     /// Its machine cannot be reached: the state is the last that was known.
     pub unreachable: bool,
+    /// When the prompt was put in its box, in milliseconds since 1970: what the session
+    /// did before is about something else. 0 while it was not.
+    pub typed: u64,
+    /// It has gone on to another request since, and `state` is how it was left with this
+    /// one for good: `Done`, or `Closed` where it was not done with it.
+    pub moved_on: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -591,6 +591,11 @@ impl Workspace {
                     }
                 }
             }
+            settings::Action::DropAdjutant => {
+                self.forget_adjutant();
+                let off = crate::config::Change::Adjutant(false);
+                self.apply_settings(settings::Action::Change(off));
+            }
             settings::Action::PickColour(rgb) => {
                 self.colour_panel = Some(crate::colour_panel::Ask::Open(rgb));
                 self.colour_panel_open = true;

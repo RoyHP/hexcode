@@ -481,39 +481,24 @@ fn described_in(folders: &Path, project: &str, most: usize) -> Vec<Described> {
     described_since(folders, project, most, 0, None).0
 }
 
-/// The same, but of those not written to since `since` only which they are and when
-/// that was: no such transcript is opened, and whoever asks knows them from before.
-fn described_since(
-    folders: &Path,
-    project: &str,
-    most: usize,
-    since: u64,
-    only: Option<&str>,
-) -> (Vec<Described>, Vec<(String, u64)>) {
-    let nothing = || (Vec::new(), Vec::new());
+/// A transcript of a project, by its file alone: its id, where it is, when it was written
+/// to, and the folder it is in, which says where in the project if that is a worktree's.
+type OfProject = (String, PathBuf, u64, String, bool);
+
+/// Every transcript that may be of a project, the most recent first, before any is
+/// opened; and the project's folder as Claude Code has it.
+fn files_of(folders: &Path, project: &str, only: Option<&str>) -> Option<(String, Vec<OfProject>)> {
     // (Where Claude Code finds itself when it is started there, which is
     // what it keeps the conversations under.)
     let project = dirs::really(&expand_path(project));
-    let Some(project) = project.to_str() else {
-        return nothing();
-    };
+    let project = project.to_str()?;
     let own = folder_name(project);
     let worktrees = folder_name(&format!("{project}{WORKTREES}"));
     // (The folder may be from when the directory was called the same in
     // other capitals: on most disks it is then the only one there is.)
     let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
-    let is_project = |dir: &str| {
-        dir == project
-            || (dirs::same_but_for_capitals(dir, project)
-                && dirs::really(Path::new(dir)) == Path::new(project))
-    };
-    let Ok(entries) = fs::read_dir(folders) else {
-        return nothing();
-    };
-    // Everything that could be listed, newest first, before any is opened:
-    // only as many as will be shown are read.
-    let mut files: Vec<(String, PathBuf, u64, String, bool)> = Vec::new();
-    for entry in entries.flatten() {
+    let mut files: Vec<OfProject> = Vec::new();
+    for entry in fs::read_dir(folders).ok()?.flatten() {
         let Ok(folder) = entry.file_name().into_string() else {
             continue;
         };
@@ -530,7 +515,38 @@ fn described_since(
         );
     }
     files.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    Some((project.to_owned(), files))
+}
 
+/// The same, but of those not written to since `since` only which they are and when
+/// that was: no such transcript is opened, and whoever asks knows them from before.
+fn described_since(
+    folders: &Path,
+    project: &str,
+    most: usize,
+    since: u64,
+    only: Option<&str>,
+) -> (Vec<Described>, Vec<(String, u64)>) {
+    match files_of(folders, project, only) {
+        Some((project, files)) => described_of(&project, files, most, since),
+        None => (Vec::new(), Vec::new()),
+    }
+}
+
+fn described_of(
+    project: &str,
+    files: Vec<OfProject>,
+    most: usize,
+    since: u64,
+) -> (Vec<Described>, Vec<(String, u64)>) {
+    let own = folder_name(project);
+    let same = |one: &str, other: &str| one.eq_ignore_ascii_case(other);
+    let is_project = |dir: &str| {
+        dir == project
+            || (dirs::same_but_for_capitals(dir, project)
+                && dirs::really(Path::new(dir)) == Path::new(project))
+    };
+    // Only as many as will be shown are read.
     let mut list = Vec::new();
     let mut before = Vec::new();
     for (id, path, modified, folder, in_worktree) in files {
@@ -623,6 +639,40 @@ pub struct Talked {
 /// How much of all that is told: so many projects, and of each so many
 /// conversations.
 pub const WORKED: (usize, usize) = (40, 100);
+/// And of a machine that is asked over a line that may be slow: so many conversations of
+/// each project to begin with, and what they were about of so many. The rest is asked for
+/// once somebody looks for something.
+pub const AT_FIRST: (usize, usize) = (30, 3);
+
+/// What whoever asks what was worked on has already, and how much is wanted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// When it was asked last, by the clock of who answers: transcripts not written to
+    /// since then are not opened.
+    pub since: u64,
+    /// The projects that are known, each by the mark it was told with.
+    pub known: Vec<u64>,
+    /// All there is, and not what is told at first.
+    pub all: bool,
+}
+
+/// What is said to that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Answer {
+    /// By the clock of who answers.
+    pub now: u64,
+    pub worked: Vec<Of>,
+    /// There is more of it, for who asks for all.
+    pub more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// A project that is as it was when it was told with this mark.
+    Same(u64),
+    /// One that is not, with its mark (none by an agent that gives none).
+    Anew(Option<u64>, Worked),
+}
 
 /// The projects of this machine that were worked in last, with what was talked about
 /// in each. `since`: transcripts not written to since then are not opened. `open` are
@@ -641,39 +691,124 @@ fn worked_in(folders: &Path, projects: Vec<Project>, since: u64, open: &[String]
         .into_iter()
         .take(WORKED.0)
         .map(|project| {
-            let (told, before) = described_since(folders, &project.dir, WORKED.1, since, None);
-            let is_open = |id: &str| running.iter().any(|open| open == id);
-            let told = told.into_iter().map(|d| Talked {
-                open: is_open(&d.conversation.id),
-                dir: (d.conversation.dir != project.dir).then_some(d.conversation.dir),
-                // (Whatever else it can be known by: its title, where it has a name,
-                // and what was asked in it.)
-                summary: [d.summary, d.first, d.last]
-                    .into_iter()
-                    .flatten()
-                    .filter(|said| *said != d.conversation.title)
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                id: d.conversation.id,
-                title: d.conversation.title,
-                modified: d.conversation.modified,
-            });
-            let before = before.into_iter().map(|(id, modified)| Talked {
-                open: is_open(&id),
-                id,
-                modified,
-                ..Talked::default()
-            });
-            let mut talks: Vec<Talked> = told.chain(before).collect();
-            talks.sort_by_key(|talk| std::cmp::Reverse(talk.modified));
-            Worked {
-                origin: origin_of(&expand_path(&project.dir)),
-                dir: project.dir,
-                modified: project.modified,
-                talks,
-            }
+            let files = files_of(folders, &project.dir, None);
+            let origin = origin_of(&expand_path(&project.dir));
+            worked_of(project, files, origin, WORKED.1, since, &running)
         })
         .collect()
+}
+
+/// The same for somebody on another machine: only what they have not got.
+pub fn answer(asked: &Asked, now: u64, open: &[String]) -> Answer {
+    let Some((_, folders)) = dirs::claude_paths() else {
+        return Answer::default();
+    };
+    answer_in(&folders, projects(), asked, now, open)
+}
+
+fn answer_in(
+    folders: &Path,
+    projects: Vec<Project>,
+    asked: &Asked,
+    now: u64,
+    open: &[String],
+) -> Answer {
+    let mut running = running_in(folders);
+    running.extend_from_slice(open);
+    let (most, about) = if asked.all {
+        (WORKED.1, usize::MAX)
+    } else {
+        AT_FIRST
+    };
+    let mut more = false;
+    let worked = projects.into_iter().take(WORKED.0).map(|project| {
+        let files = files_of(folders, &project.dir, None);
+        let origin = origin_of(&expand_path(&project.dir));
+        let listed = files.as_ref().map_or(&[][..], |(_, files)| files);
+        // (A conversation is left out, or what one was about.)
+        more |= listed.len() > about.min(most);
+        let mark = mark_of(&project, origin.as_deref(), listed, most, &running);
+        if asked.known.contains(&mark) {
+            return Of::Same(mark);
+        }
+        let mut worked = worked_of(project, files, origin, most, asked.since, &running);
+        for talk in worked.talks.iter_mut().skip(about) {
+            talk.summary.clear();
+        }
+        Of::Anew(Some(mark), worked)
+    });
+    let worked = worked.collect();
+    Answer {
+        now,
+        worked,
+        more: more && !asked.all,
+    }
+}
+
+/// A number that is another one as soon as anything is that would be told of a project.
+/// (By its files alone: what a conversation is called stands in its transcript, which is
+/// written to when that changes.)
+fn mark_of(
+    project: &Project,
+    origin: Option<&str>,
+    files: &[OfProject],
+    most: usize,
+    running: &[String],
+) -> u64 {
+    let mut mark = crate::remote::FNV_START;
+    let mut on = |text: &str| mark = crate::remote::fnv(mark, format!("{text}\n").as_bytes());
+    on(&project.dir);
+    on(origin.unwrap_or(""));
+    on(&most.to_string());
+    for (id, _, modified, folder, _) in files {
+        let open = running.contains(id);
+        on(&format!("{id} {modified} {folder} {open}"));
+    }
+    mark
+}
+
+fn worked_of(
+    project: Project,
+    files: Option<(String, Vec<OfProject>)>,
+    origin: Option<String>,
+    most: usize,
+    since: u64,
+    running: &[String],
+) -> Worked {
+    let (told, before) = match files {
+        Some((dir, files)) => described_of(&dir, files, most, since),
+        None => (Vec::new(), Vec::new()),
+    };
+    let is_open = |id: &str| running.iter().any(|open| open == id);
+    let told = told.into_iter().map(|d| Talked {
+        open: is_open(&d.conversation.id),
+        dir: (d.conversation.dir != project.dir).then_some(d.conversation.dir),
+        // (Whatever else it can be known by: its title, where it has a name,
+        // and what was asked in it.)
+        summary: [d.summary, d.first, d.last]
+            .into_iter()
+            .flatten()
+            .filter(|said| *said != d.conversation.title)
+            .collect::<Vec<_>>()
+            .join(" · "),
+        id: d.conversation.id,
+        title: d.conversation.title,
+        modified: d.conversation.modified,
+    });
+    let before = before.into_iter().map(|(id, modified)| Talked {
+        open: is_open(&id),
+        id,
+        modified,
+        ..Talked::default()
+    });
+    let mut talks: Vec<Talked> = told.chain(before).collect();
+    talks.sort_by_key(|talk| std::cmp::Reverse(talk.modified));
+    Worked {
+        origin,
+        dir: project.dir,
+        modified: project.modified,
+        talks,
+    }
 }
 
 /// One conversation of a project, however long ago it was: what is told of it, and
@@ -811,8 +946,7 @@ fn plain_origin(url: &str) -> Option<String> {
         .then_some(whole)
 }
 
-/// All of it as one line of text, with the time by this machine's clock.
-pub fn worked_to_json(now: u64, list: &[Worked]) -> String {
+fn worked_json(p: &Worked) -> Value {
     let talk = |t: &Talked| {
         let mut said = json!({ "id": t.id, "modified": t.modified });
         for (name, text) in [("title", &t.title), ("summary", &t.summary)] {
@@ -828,18 +962,110 @@ pub fn worked_to_json(now: u64, list: &[Worked]) -> String {
         }
         said
     };
-    let list: Vec<Value> = list
-        .iter()
-        .map(|p| {
-            json!({
-                "dir": p.dir,
-                "modified": p.modified,
-                "origin": p.origin,
-                "talks": p.talks.iter().map(talk).collect::<Vec<_>>(),
-            })
-        })
-        .collect();
+    json!({
+        "dir": p.dir,
+        "modified": p.modified,
+        "origin": p.origin,
+        "talks": p.talks.iter().map(talk).collect::<Vec<_>>(),
+    })
+}
+
+/// All of it as one line of text, with the time by this machine's clock: as an app is
+/// told that does not say what it has.
+pub fn worked_to_json(now: u64, list: &[Worked]) -> String {
+    let list: Vec<Value> = list.iter().map(worked_json).collect();
     json!({ "now": now, "worked": list }).to_string()
+}
+
+fn mark_word(mark: u64) -> String {
+    format!("{mark:016x}")
+}
+
+fn mark_from(word: &str) -> Option<u64> {
+    (word.len() == 16)
+        .then(|| u64::from_str_radix(word, 16).ok())
+        .flatten()
+}
+
+impl Asked {
+    /// As the words after a command.
+    pub fn words(&self) -> String {
+        let known: Vec<String> = self.known.iter().copied().map(mark_word).collect();
+        let known = if known.is_empty() {
+            "-".to_owned()
+        } else {
+            known.join(",")
+        };
+        let much = if self.all { "all" } else { "first" };
+        format!("{} {much} {known}", self.since)
+    }
+
+    /// From those words; None if there is only a time, as an app from before says it.
+    pub fn from_words(words: &[String]) -> Option<Self> {
+        let [since, much, known] = words else {
+            return None;
+        };
+        let known = known.split(',').filter_map(mark_from).take(WORKED.0);
+        Some(Self {
+            since: since.parse().unwrap_or(0),
+            known: known.collect(),
+            all: much == "all",
+        })
+    }
+}
+
+impl Answer {
+    /// As one line of text. (A project that is as it was is only its mark there.)
+    pub fn to_json(&self) -> String {
+        let of = |of: &Of| match of {
+            Of::Same(mark) => json!(mark_word(*mark)),
+            Of::Anew(mark, worked) => {
+                let mut said = worked_json(worked);
+                if let Some(mark) = mark {
+                    said["mark"] = json!(mark_word(*mark));
+                }
+                said
+            }
+        };
+        let list: Vec<Value> = self.worked.iter().map(of).collect();
+        json!({ "now": self.now, "more": self.more, "worked": list }).to_string()
+    }
+
+    /// Read what a machine said, also one whose agent is from before it was asked for
+    /// less. Nothing in it is trusted: what could not be so is left out, and there is no
+    /// more of it than was asked for.
+    pub fn from_json(text: &[u8]) -> Option<Self> {
+        let v: Value = serde_json::from_slice(text).ok()?;
+        let mark = |v: &Value| v.as_str().and_then(mark_from);
+        let list = v.get("worked")?.as_array()?.iter().take(WORKED.0);
+        let list = list.filter_map(|p| {
+            if let Some(mark) = mark(p) {
+                return Some(Of::Same(mark));
+            }
+            Some(Of::Anew(p.get("mark").and_then(mark), worked_from(p)?))
+        });
+        Some(Self {
+            now: v.get("now")?.as_u64()?,
+            worked: list.collect(),
+            more: v.get("more").and_then(Value::as_bool) == Some(true),
+        })
+    }
+}
+
+fn worked_from(p: &Value) -> Option<Worked> {
+    Some(Worked {
+        dir: p
+            .get("dir")
+            .and_then(Value::as_str)
+            .filter(|dir| dir_fits(dir))?
+            .to_owned(),
+        modified: p.get("modified")?.as_u64()?,
+        origin: p.get("origin").and_then(Value::as_str).and_then(one_line),
+        talks: (p.get("talks")?.as_array()?.iter())
+            .take(WORKED.1)
+            .filter_map(talked_from)
+            .collect(),
+    })
 }
 
 /// Whether what a machine calls a folder can be one.
@@ -857,30 +1083,6 @@ fn talked_from(v: &Value) -> Option<Talked> {
         dir: text("dir").filter(|dir| dir_fits(dir)).map(str::to_owned),
         open: v.get("open").and_then(Value::as_bool) == Some(true),
     })
-}
-
-/// Read what a machine said of all it was worked on. Nothing in it is trusted: what
-/// could not be so is left out, and there is no more of it than was asked for.
-pub fn worked_from_json(text: &[u8]) -> Option<(u64, Vec<Worked>)> {
-    let v: Value = serde_json::from_slice(text).ok()?;
-    let list = v.get("worked")?.as_array()?.iter().take(WORKED.0);
-    let list = list.filter_map(|p| {
-        let origin = p.get("origin").and_then(Value::as_str).and_then(one_line);
-        Some(Worked {
-            dir: p
-                .get("dir")
-                .and_then(Value::as_str)
-                .filter(|dir| dir_fits(dir))?
-                .to_owned(),
-            modified: p.get("modified")?.as_u64()?,
-            origin,
-            talks: (p.get("talks")?.as_array()?.iter())
-                .take(WORKED.1)
-                .filter_map(talked_from)
-                .collect(),
-        })
-    });
-    Some((v.get("now")?.as_u64()?, list.collect()))
 }
 
 /// What a machine says when it is asked about one conversation before it is opened.
@@ -1691,8 +1893,12 @@ mod tests {
         );
         assert_eq!(later[0].talks[2].id, ONE);
         // It is the same when it was told and read.
-        let (now, back) = worked_from_json(worked_to_json(9, &all).as_bytes()).unwrap();
-        assert_eq!((now, back), (9, all));
+        // (An app from before is told it so; and one that asks for less understands an
+        // agent from before.)
+        let back = Answer::from_json(worked_to_json(9, &all).as_bytes()).unwrap();
+        let told = all.into_iter().map(|worked| Of::Anew(None, worked));
+        assert_eq!((back.now, back.more), (9, false));
+        assert_eq!(back.worked, told.collect::<Vec<_>>());
         // One is looked up however old it is, and one that is not there is not made up.
         let one = talked_in(&folders, shop, ONE, &[]).unwrap();
         assert_eq!((one.title.as_str(), one.open), ("Fix the rounding", true));
@@ -1759,7 +1965,7 @@ mod tests {
 
     #[test]
     fn what_a_machine_says_was_worked_on_is_not_trusted() {
-        let read = |v: Value| worked_from_json(v.to_string().as_bytes());
+        let read = |v: Value| Answer::from_json(v.to_string().as_bytes());
         for odd in [
             json!(null),
             json!({}),
@@ -1768,7 +1974,7 @@ mod tests {
         ] {
             assert_eq!(read(odd), None);
         }
-        assert_eq!(worked_from_json(b"\xff{"), None);
+        assert_eq!(Answer::from_json(b"\xff{"), None);
         let talk = |id: &str| json!({ "id": id, "modified": 1, "title": "a\u{1b}[2J\nb" });
         let talks: Vec<Value> = [talk("--resume"), talk(""), talk("a/b"), json!(7)]
             .into_iter()
@@ -1777,7 +1983,14 @@ mod tests {
         let project = |dir: &str| json!({ "dir": dir, "modified": 1, "talks": talks });
         let mut list = vec![project("/a\nb"), project(&"a".repeat(2000)), json!("x")];
         list.extend((0..60).map(|n| project(&format!("/w/{n}"))));
-        let (_, read) = read(json!({ "now": 1, "worked": list })).unwrap();
+        let read = read(json!({ "now": 1, "worked": list })).unwrap().worked;
+        let read: Vec<Worked> = read
+            .into_iter()
+            .filter_map(|of| match of {
+                Of::Anew(None, worked) => Some(worked),
+                _ => None,
+            })
+            .collect();
         assert!(read.len() <= WORKED.0 && read.len() > 30);
         for project in &read {
             assert!(project.dir.starts_with("/w/") && project.talks.len() <= WORKED.1);
@@ -1803,5 +2016,158 @@ mod tests {
             kept: true,
         };
         assert_eq!(LookedUp::from_json(found.to_json().as_bytes()), Some(found));
+    }
+
+    /// Forty projects of a hundred conversations, as large as they come.
+    fn many(scratch: &Scratch) -> Vec<Project> {
+        let words = "the cart and the receipt are a cent apart when a gift card and a code are \
+                     used together at the checkout, and only then";
+        (0..40)
+            .map(|p| {
+                let dir = scratch.0.join(format!("project-{p:02}"));
+                fs::create_dir_all(dir.join(".git")).unwrap();
+                let origin = format!(
+                    "[remote \"origin\"]\nurl = git@git.example.com:acme/project-{p:02}.git\n"
+                );
+                fs::write(dir.join(".git/config"), origin).unwrap();
+                let dir = dir.to_str().unwrap().to_owned();
+                for c in 0..100 {
+                    let said = |n: usize| user(&dir, &format!("{n} {p} {c}: {words}"));
+                    let id = format!("{p:08}-{c:04}-4000-8000-000000000000");
+                    let last = note("last-prompt", "lastPrompt", &format!("2 {p} {c}: {words}"));
+                    let path = scratch.transcript(&dir, &id, &[said(1), last]);
+                    set_modified(&path, 1_000_000 - p * 1000 - c);
+                }
+                Project {
+                    dir,
+                    modified: 1_000_000 - p * 1000,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_machine_says_only_what_is_new_and_the_rest_when_it_is_asked_for() {
+        let scratch = Scratch::new("anew");
+        let folders = scratch.folders();
+        let projects = many(&scratch);
+        let ask = |asked: &Asked, open: &[String]| {
+            let answer = answer_in(&folders, projects.clone(), asked, 2_000_000, open);
+            let said = answer.to_json();
+            assert_eq!(Answer::from_json(said.as_bytes()).as_ref(), Some(&answer));
+            (answer, said.len())
+        };
+        let marks = |answer: &Answer| -> Vec<u64> {
+            let mark = |of: &Of| match of {
+                Of::Same(mark) | Of::Anew(Some(mark), _) => *mark,
+                Of::Anew(None, _) => panic!("no mark"),
+            };
+            answer.worked.iter().map(mark).collect()
+        };
+        // As it was before: all of it, each time.
+        let whole = worked_in(&folders, projects.clone(), 0, &[]);
+        let whole = worked_to_json(2_000_000, &whole).len();
+        let again = worked_in(&folders, projects.clone(), 1_500_000, &[]);
+        let again = worked_to_json(2_000_000, &again).len();
+        assert!(whole > 800_000 && again > 250_000, "{whole} {again}");
+
+        let (first, long) = ask(&Asked::default(), &[]);
+        assert!(long < whole / 3, "{long} of {whole}");
+        assert!(first.more && first.worked.len() == 40);
+        let Of::Anew(_, project) = &first.worked[0] else {
+            panic!("it was told before");
+        };
+        assert_eq!(project.talks.len(), AT_FIRST.0);
+        assert!(project.talks.iter().all(|talk| !talk.title.is_empty()));
+        let about = |talk: &&Talked| !talk.summary.is_empty();
+        assert_eq!(project.talks.iter().filter(about).count(), AT_FIRST.1);
+
+        // Nothing is new: a mark for each.
+        let known = Asked {
+            since: 1_500_000,
+            known: marks(&first),
+            all: false,
+        };
+        let (same, long) = ask(&known, &[]);
+        assert!(long < 1_000, "{long}");
+        assert!(same.worked.iter().all(|of| matches!(of, Of::Same(_))) && same.more);
+        assert_eq!(marks(&same), marks(&first));
+
+        // One conversation went on, and one was opened: two projects are told anew, and in
+        // those only what changed has a title.
+        let dir = &projects[3].dir;
+        let id = "00000003-0050-4000-8000-000000000000";
+        let path = scratch.transcript(dir, id, &[user(dir, "It is Friday")]);
+        set_modified(&path, 1_600_000);
+        let open = "00000007-0002-4000-8000-000000000000".to_owned();
+        let (next, long) = ask(&known, &[open]);
+        assert!(long < 10_000, "{long}");
+        let anew = next
+            .worked
+            .iter()
+            .enumerate()
+            .filter_map(|(n, of)| match of {
+                Of::Anew(_, project) => Some((n, project)),
+                Of::Same(_) => None,
+            });
+        let anew: Vec<_> = anew.collect();
+        assert_eq!(anew.iter().map(|(n, _)| *n).collect::<Vec<_>>(), [3, 7]);
+        let titles = anew[0].1.talks.iter().map(|talk| talk.title.as_str());
+        assert_eq!(
+            titles.filter(|t| !t.is_empty()).collect::<Vec<_>>(),
+            ["It is Friday"]
+        );
+        assert!(anew[1].1.talks[2].open);
+
+        // Somebody looks for something: all there is, and then only what is new of that.
+        let all = Asked {
+            all: true,
+            ..Asked::default()
+        };
+        let (whole, _) = ask(&all, &[]);
+        let Of::Anew(_, project) = &whole.worked[0] else {
+            panic!("it was told before");
+        };
+        assert!(!whole.more && project.talks.len() == 100);
+        assert!(project.talks.iter().all(|talk| !talk.summary.is_empty()));
+        assert!(
+            marks(&whole)
+                .iter()
+                .all(|mark| !marks(&first).contains(mark))
+        );
+        let known = Asked {
+            since: 1_700_000,
+            known: marks(&whole),
+            all: true,
+        };
+        assert!(ask(&known, &[]).1 < 1_000);
+    }
+
+    #[test]
+    fn what_is_asked_is_words_that_an_agent_from_before_reads_as_it_did() {
+        let words = |asked: &Asked| -> Vec<String> {
+            asked.words().split(' ').map(str::to_owned).collect()
+        };
+        for asked in [
+            Asked::default(),
+            Asked {
+                since: 7,
+                known: vec![1, u64::MAX],
+                all: true,
+            },
+        ] {
+            let words = words(&asked);
+            assert_eq!(Asked::from_words(&words), Some(asked));
+            // (The first of them is all that one looks at.)
+            assert!(words[0].parse::<u64>().is_ok());
+            // And none means anything to the shell it goes through.
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == ',' || c == '-';
+            assert!(words.iter().all(|word| word.chars().all(plain)));
+        }
+        // An app from before says only when.
+        assert_eq!(Asked::from_words(&["7".to_owned()]), None);
+        let odd = ["x", "all", "zz,0000000000000001,1"].map(str::to_owned);
+        let odd = Asked::from_words(&odd).unwrap();
+        assert_eq!((odd.since, odd.known, odd.all), (0, vec![1], true));
     }
 }

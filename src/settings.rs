@@ -186,6 +186,9 @@ enum Item {
     RemoteClipboard,
     /// Whether Adjutant is there: on or off.
     Adjutant,
+    /// Asked as it is switched off, in its row: whether what it has kept stays.
+    AdjutantKeeps,
+    AdjutantDeletes,
     /// Whether the window is dressed up for Valentine's: on or off.
     Valentine,
     /// How it is: the next look, or with the arrows either way.
@@ -243,6 +246,8 @@ pub enum Action {
     Close,
     /// Something was changed; write it to the config file.
     Change(Change),
+    /// Adjutant goes, with all that it has kept.
+    DropAdjutant,
     /// Open the config file for editing.
     EditFile,
     /// Open the system's colour panel, set to that colour (see
@@ -279,6 +284,9 @@ pub struct Settings {
     form: Option<Form>,
     /// A removal asked for once, and when: asking again does it.
     confirm: Option<(Item, Instant)>,
+    /// Adjutant is to be switched off, and it has been asked since then whether what it
+    /// keeps goes too.
+    leaving: Option<Instant>,
     note: Option<String>,
     /// The first entry in sight, of each kind.
     top: [usize; SECTIONS.len()],
@@ -475,6 +483,7 @@ impl Settings {
             hover: None,
             form: None,
             confirm: None,
+            leaving: None,
             note: None,
             top: [0; SECTIONS.len()],
             hits: Vec::new(),
@@ -565,6 +574,7 @@ impl Settings {
         self.config = config;
         self.note = None;
         self.confirm = None;
+        self.leaving = None;
         let (section, now) = match change {
             // Its place in the panel stays the same.
             Change::BillingGuard(_)
@@ -649,6 +659,11 @@ impl Settings {
     /// Keep each list within its entries, and the one the focus is on in
     /// sight.
     fn settle(&mut self) {
+        // (Whoever turns to something else has not answered: it stays on.)
+        let row = [Item::Adjutant, Item::AdjutantKeeps, Item::AdjutantDeletes];
+        if self.leaving.is_some() && !row.contains(&self.focus) {
+            self.leaving = None;
+        }
         for section in SECTIONS {
             let most = self.count(section).saturating_sub(SHOWN);
             let top = &mut self.top[section.at()];
@@ -869,6 +884,7 @@ impl Settings {
 
     fn activate(&mut self, item: Item) -> Action {
         let asked = self.confirm.take();
+        let leaving = self.leaving.take();
         self.note = None;
         // (Anything else chosen, the key for dictation is no longer
         // being asked for.)
@@ -937,9 +953,26 @@ impl Settings {
                 self.focus = item;
                 Action::Change(Change::RemoteClipboard(!self.config.remote_clipboard))
             }
+            Item::Adjutant if self.config.adjutant => {
+                // (Pressed once more it stays on.)
+                self.focus = item;
+                if leaving.is_none() {
+                    self.leaving = Some(Instant::now());
+                    self.focus = Item::AdjutantKeeps;
+                }
+                Action::None
+            }
             Item::Adjutant => {
                 self.focus = item;
-                Action::Change(Change::Adjutant(!self.config.adjutant))
+                Action::Change(Change::Adjutant(true))
+            }
+            Item::AdjutantKeeps | Item::AdjutantDeletes => {
+                self.focus = Item::Adjutant;
+                match item {
+                    _ if leaving.is_none() => Action::None,
+                    Item::AdjutantDeletes => Action::DropAdjutant,
+                    _ => Action::Change(Change::Adjutant(false)),
+                }
             }
             Item::Valentine => {
                 self.focus = item;
@@ -1070,7 +1103,11 @@ impl Settings {
             Item::DictationLanguage,
             Item::DictationKey,
             Item::DictationTidy,
+            Item::Adjutant,
         ]);
+        if self.leaving.is_some() {
+            order.extend([Item::AdjutantKeeps, Item::AdjutantDeletes]);
+        }
         for (all, own) in self.seasons().map(season_items) {
             order.push(all);
             order.extend(own);
@@ -1095,7 +1132,12 @@ impl Settings {
             order.retain(|item| {
                 !matches!(
                     item,
-                    Item::Remove(..) | Item::Plan(_) | Item::Second | Item::Cancel
+                    Item::Remove(..)
+                        | Item::Plan(_)
+                        | Item::Second
+                        | Item::Cancel
+                        | Item::AdjutantKeeps
+                        | Item::AdjutantDeletes
                 ) && !SEASONS.iter().any(|s| season_items(*s).1.contains(item))
                     && (!matches!(item, Item::Look(_)) || *item == look)
             });
@@ -1104,6 +1146,7 @@ impl Settings {
                 Item::Plan(index) => Item::Entry(Section::Machines, index),
                 Item::Second => Item::First,
                 Item::Cancel => Item::Save,
+                Item::AdjutantKeeps | Item::AdjutantDeletes => Item::Adjutant,
                 Item::Look(_) => look,
                 other => SEASONS
                     .map(season_items)
@@ -1139,6 +1182,8 @@ impl Settings {
                 let to = if right { at + 1 } else { at.saturating_sub(1) };
                 row.get(to).copied().unwrap_or(item)
             }
+            (Item::AdjutantKeeps, true) => Item::AdjutantDeletes,
+            (Item::AdjutantDeletes, false) => Item::AdjutantKeeps,
             (Item::Save, true) => Item::Cancel,
             (Item::Cancel, false) => Item::Save,
             (Item::Look(skin), right) => {
@@ -1256,6 +1301,7 @@ impl Settings {
             // Escape takes back the last thing begun: a removal asked for,
             // then a form, then the panel.
             Key::Escape if asked => {}
+            Key::Escape if self.leaving.take().is_some() => self.focus = Item::Adjutant,
             Key::Escape if self.form.is_some() => return self.activate(Item::Cancel),
             Key::Escape => return Action::Close,
             Key::Enter | Key::NumpadEnter if in_field => return self.save_form(),
@@ -1316,8 +1362,14 @@ impl Settings {
             {
                 Action::None
             }
+            Some(Item::AdjutantKeeps | Item::AdjutantDeletes)
+                if self.leaving.is_some_and(|at| at.elapsed() < CONFIRM_AFTER) =>
+            {
+                Action::None
+            }
             Some(item) => self.activate(item),
             None => {
+                self.leaving = None;
                 self.confirm = None;
                 Action::None
             }
@@ -1837,20 +1889,42 @@ impl Settings {
         let end = c.put(3, "Adjutant", DIM, 0);
         c.put(
             end + 2,
-            "mail and tickets in a window of their own, and from there into a session",
+            match self.leaving {
+                Some(_) => "its data: the mail, tickets, drafts and sign-ins kept on this Mac",
+                None => "mail and tickets in their own window, and from there into a session",
+            },
             DIM,
             cell_flags::ITALIC,
         );
         c.row();
-        self.switch(
-            &mut c,
-            right,
-            Item::Adjutant,
-            "Adjutant",
-            "⌘U opens it; Gmail, ClickUp and Claude are connected there",
-            self.config.adjutant,
-            true,
-        );
+        if self.leaving.is_some() {
+            // (In its own row: one more would move what is under the pointer.)
+            c.put(4, "Adjutant", FG, cell_flags::BOLD);
+            c.hit(2..29, Item::Adjutant);
+            let mut at = c.put(30, "turn it off and", DIM, 0) + 1;
+            for (item, words, color) in [
+                (Item::AdjutantKeeps, " keep its data ", FG),
+                (Item::AdjutantDeletes, " delete its data ", WARN),
+            ] {
+                let end = at + words.len() as u16;
+                c.put(at, words, color, 0);
+                if let Some(bg) = self.face(item) {
+                    c.band(at, end, bg);
+                }
+                c.hit(at..end, item);
+                at = end + 1;
+            }
+        } else {
+            self.switch(
+                &mut c,
+                right,
+                Item::Adjutant,
+                "Adjutant",
+                "⌘U opens it; Gmail, ClickUp and Claude are connected there",
+                self.config.adjutant,
+                true,
+            );
+        }
 
         // The seasons, a row to each, in the order they come in the year.
         c.row();
@@ -2455,7 +2529,7 @@ mod tests {
         assert!(!has(&mut s));
         let high = s.frame().rows;
         // The keys go by where it will be: from what is over it to the winter.
-        s.focus = Item::DictationTidy;
+        s.focus = Item::Adjutant;
         s.key(&press(Key::ArrowDown));
         assert_eq!(s.focus, Item::Snow);
         assert!(!s.reveal(false) && !has(&mut s));
@@ -2575,7 +2649,7 @@ mod tests {
         assert!(s.config.valentine && !s.config.dock_arrow && s.config.dock_hat);
         shows(&mut s, "Dock arrow off");
         s.key(&press(Key::ArrowUp));
-        assert_eq!(s.focus, Item::DictationTidy);
+        assert_eq!(s.focus, Item::Adjutant);
         // The look: either arrow, Enter and a click go to the other.
         s.focus = Item::ValentineLook;
         for (key, look) in [
@@ -2695,22 +2769,75 @@ mod tests {
     fn adjutant_is_off_until_it_is_switched_on_with_its_one_row() {
         let mut s = settings();
         assert!(!s.config.adjutant);
-        for on in [true, false] {
-            s.focus = Item::Adjutant;
-            assert_eq!(enter(&mut s), Action::Change(Change::Adjutant(on)));
-            assert_eq!((s.config.adjutant, s.focus), (on, Item::Adjutant));
-        }
         let (col, row) = where_is(&mut s, Item::Adjutant);
-        let line = text_of(&s.frame());
-        let line = line.lines().nth(usize::from(row)).unwrap();
-        assert!(line.contains("\u{2318}U opens it") && line.trim_end().ends_with("off"));
-        let clicked = s.click(col, row);
-        assert_eq!(
-            made(&mut s, clicked),
-            Action::Change(Change::Adjutant(true))
-        );
+        let line = |s: &mut Settings| {
+            let text = text_of(&s.frame());
+            text.lines().nth(usize::from(row)).unwrap().to_owned()
+        };
+        let off = line(&mut s);
+        assert!(off.contains("\u{2318}U opens it") && off.trim_end().ends_with("off"));
+        // The arrows come by it.
+        s.focus = Item::DictationTidy;
+        s.key(&press(Key::ArrowDown));
+        assert_eq!(s.focus, Item::Adjutant);
+        assert_eq!(enter(&mut s), Action::Change(Change::Adjutant(true)));
+        assert_eq!((s.config.adjutant, s.focus), (true, Item::Adjutant));
+        assert!(line(&mut s).trim_end().ends_with("on"));
         s.activate(Item::Add(Section::Prompts));
         assert_eq!(s.activate(Item::Adjutant), Action::None);
+        s.activate(Item::Cancel);
+        // A click on its row, once it is on, only has it asked.
+        assert_eq!(s.click(col, row), Action::None);
+        assert!(s.config.adjutant && s.leaving.is_some());
+    }
+
+    #[test]
+    fn as_adjutant_is_switched_off_it_is_asked_whether_what_it_keeps_goes_too() {
+        let mut s = settings();
+        s.config.adjutant = true;
+        let high = s.frame().rows;
+        let ask = |s: &mut Settings| {
+            s.focus = Item::Adjutant;
+            assert_eq!(enter(s), Action::None);
+            // (What Return does by itself loses nothing.)
+            assert_eq!(s.focus, Item::AdjutantKeeps);
+        };
+        ask(&mut s);
+        let text = text_of(&s.frame());
+        assert!(
+            text.contains("keep its data") && text.contains("delete its data"),
+            "{text}"
+        );
+        assert_eq!(s.frame().rows, high);
+        assert_eq!(enter(&mut s), Action::Change(Change::Adjutant(false)));
+        assert!(!s.config.adjutant && s.focus == Item::Adjutant);
+        assert!(!text_of(&s.frame()).contains("delete its data"));
+
+        s.config.adjutant = true;
+        ask(&mut s);
+        s.key(&press(Key::ArrowRight));
+        assert_eq!(s.focus, Item::AdjutantDeletes);
+        s.key(&press(Key::ArrowLeft));
+        s.key(&press(Key::Tab));
+        assert_eq!(s.focus, Item::AdjutantDeletes);
+        assert_eq!(s.key(&press(Key::Enter)), Action::DropAdjutant);
+        // Whoever goes elsewhere, or takes it back, has said nothing: it stays on.
+        for leave in [Key::Escape, Key::ArrowDown, Key::ArrowUp] {
+            ask(&mut s);
+            assert_eq!(s.key(&press(leave)), Action::None);
+            assert!(s.config.adjutant && s.leaving.is_none(), "{leave:?}");
+        }
+        s.focus = Item::Adjutant;
+        assert_eq!(s.key(&press(Key::ArrowUp)), Action::None);
+        assert_eq!(s.focus, Item::DictationTidy);
+        // The second click of a double click is no answer; nor is one on nothing.
+        let (col, row) = where_is(&mut s, Item::Adjutant);
+        assert_eq!(s.click(col, row), Action::None);
+        let (col, row) = where_is(&mut s, Item::AdjutantDeletes);
+        assert_eq!(s.click(col, row), Action::None);
+        assert!(s.leaving.is_some());
+        s.leaving = s.leaving.map(|at| at - CONFIRM_AFTER);
+        assert_eq!(s.click(col, row), Action::DropAdjutant);
     }
 
     #[test]
@@ -3155,7 +3282,9 @@ mod tests {
         assert_eq!(at(Item::DictationLanguage), at(Item::Dictation) + 1);
         assert_eq!(at(Item::DictationKey), at(Item::Dictation) + 2);
         assert_eq!(at(Item::DictationTidy), at(Item::Dictation) + 3);
-        assert_eq!(at(Item::Valentine), at(Item::Dictation) + 4);
+        // (And Adjutant's one after them.)
+        assert_eq!(at(Item::Adjutant), at(Item::Dictation) + 4);
+        assert_eq!(at(Item::Valentine), at(Item::Dictation) + 5);
         // The switch.
         s.focus = Item::Dictation;
         assert_eq!(enter(&mut s), Action::Change(Change::Dictation(false)));

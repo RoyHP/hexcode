@@ -287,7 +287,9 @@ pub enum Do {
     /// Look at the tickets of this workspace, by its id.
     ChooseWorkspace(String),
     ConnectClaude,
+    /// Ask once more whether an account is to go, or no longer; and have it go.
     Disconnect(Which),
+    DisconnectSurely(Which),
     SetLimit,
     Forget,
     ForgetSurely,

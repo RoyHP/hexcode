@@ -52,6 +52,14 @@ impl Launch {
             Self::Remote { .. } => None,
         }
     }
+
+    /// What Claude Code was started with, if it is that.
+    pub(super) fn args(&self) -> &[String] {
+        match self {
+            Self::Claude { args, .. } | Self::Remote { args, .. } => args,
+            Self::Shell { .. } | Self::Command { .. } => &[],
+        }
+    }
 }
 
 /// What takes the place of a session whose directory is not there: a

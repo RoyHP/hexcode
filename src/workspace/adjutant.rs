@@ -29,7 +29,7 @@ use crate::{
     popout::{Order, Win},
 };
 
-mod handing;
+pub(super) mod handing;
 mod macs;
 
 /// How much larger titles are than the rest.
@@ -51,6 +51,9 @@ pub(super) struct Adjutant {
     drawn: Option<Drawn>,
     handing: handing::Handing,
     macs: macs::Macs,
+    /// Its window could not be made, which is still to be said: there is no session up to
+    /// say it over.
+    failed: bool,
 }
 
 /// Some words as a picture, and when it was last wanted.
@@ -315,6 +318,7 @@ impl Workspace {
         if !on {
             // (Before it goes: nobody else knows who was asked.)
             self.want_no_last();
+            self.drop_handed();
             self.close_adjutant();
             // (Its thread ends as its end of the channel goes.)
             self.adjutant = None;
@@ -333,6 +337,7 @@ impl Workspace {
             drawn: None,
             handing: handing::Handing::default(),
             macs: macs::Macs::default(),
+            failed: false,
         }));
         if let Some(adjutant) = &mut self.adjutant {
             adjutant.window.option_as_alt = self.options.option_as_alt;
@@ -342,6 +347,37 @@ impl Workspace {
         if self.adjutant_was_open() {
             self.pops.ask(Order::OpenAdjutant { quiet: true });
         }
+    }
+
+    /// No window could be made for it, or the one there was failed. The main window says
+    /// so, over the session that is up there.
+    pub fn adjutant_failed(&mut self) {
+        self.close_adjutant();
+        if let Some(adjutant) = &mut self.adjutant {
+            adjutant.failed = true;
+        }
+        self.say_adjutant_failed();
+    }
+
+    fn say_adjutant_failed(&mut self) {
+        let failed = self.adjutant.as_ref().is_some_and(|a| a.failed);
+        let Some(id) = self.active.filter(|_| failed) else {
+            return;
+        };
+        if let Some(slot) = self.slot_mut(id) {
+            slot.note = Some(problem_note("Adjutant's window couldn't open".to_owned()));
+            self.pops.touch(id);
+            self.pops.main_is_stale();
+            if let Some(adjutant) = &mut self.adjutant {
+                adjutant.failed = false;
+            }
+        }
+    }
+
+    /// Have all that it has kept deleted, and every sign-in: it is about to be switched
+    /// off. (It ends only once that is done.)
+    pub(in crate::workspace) fn forget_adjutant(&mut self) {
+        self.tell_engine(Command::Forget);
     }
 
     /// Whether the window was open when the app last went: known from where its
@@ -551,6 +587,8 @@ impl Workspace {
             .macs_due()
             .map(|at| at.max(now + Duration::from_secs(1)));
         let font = self.options.font();
+        // (As a session would be started from here: see `handing`.)
+        let new_unasked = handing::runs_unasked(&self.choices().quick_args());
         let Self {
             adjutant,
             gpu,
@@ -575,6 +613,7 @@ impl Workspace {
             }
         }
         drawn.redraw = false;
+        window.new_unasked = new_unasked;
         window.lay(&drawn.colours, SystemTime::now());
         let page = &window.page;
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -630,6 +669,7 @@ impl Workspace {
         self.adjutant_news();
         self.tend_macs();
         self.tend_handing();
+        self.say_adjutant_failed();
     }
 
     fn adjutant_news(&mut self) {

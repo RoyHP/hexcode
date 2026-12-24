@@ -692,7 +692,6 @@ impl Book {
             entry.once = entry.once.take().or(other.once);
             if entry.session.is_none() && other.session.is_some() {
                 entry.session = other.session;
-                entry.handed = other.handed;
                 entry.said = other.said;
                 entry.settled = other.settled;
                 (entry.update, entry.reply) = (other.update, other.reply);
@@ -727,6 +726,7 @@ impl Book {
         if thread.is_none() && ticket.is_none() {
             return Err("That does not belong to this request any more.".into());
         }
+        let is_mail = thread.is_some();
         if let Some(ticket) = &ticket {
             // (Nor is it suggested again.)
             entry.not_these.push(ticket.clone());
@@ -736,7 +736,11 @@ impl Book {
             entry.tickets.extend(ticket);
         });
         self.requests.entries.push(entry);
-        Ok("It is a line of its own again.".into())
+        Ok(match is_mail {
+            true => "Unlinked. The mail is back in the list.",
+            false => "Unlinked. The ticket is back in the list.",
+        }
+        .into())
     }
 
     pub fn set_prompt(&mut self, id: RequestId, text: &str) {
@@ -776,81 +780,39 @@ impl Book {
             // Nobody knows how it does now: what was known stays.
             session.state = before.state;
         }
-        let conversation = session.conversation.clone();
-        if is_new {
-            let handed = self.requests.entries.iter().map(|entry| entry.handed).max();
-            let handed = handed.unwrap_or(0) + 1;
-            if let Some(entry) = self.get_mut(id) {
-                entry.handed = handed;
-                entry.said.clear();
-                (entry.dismissed, entry.settled) = (false, false);
-                (entry.update, entry.reply) = (Draft::None, Draft::None);
-                entry.report_of = 0;
-            }
+        if is_new && let Some(entry) = self.get_mut(id) {
+            entry.said.clear();
+            (entry.dismissed, entry.settled) = (false, false);
+            (entry.update, entry.reply) = (Draft::None, Draft::None);
+            entry.report_of = 0;
         }
         let said = said.map(|said| plain(&said, 4_000));
-        let shown = self.shown;
-        // One session may have been given several requests.
-        let is_its = |entry: &Entry| {
-            let its = entry.session.as_ref().and_then(|s| s.conversation.as_ref());
-            entry.id == id || (conversation.is_some() && its == conversation.as_ref())
+        let seen = self.shown == Some(id);
+        // (What a session does is told for each request that it was given, and only that
+        // which is about it.)
+        let Some(entry) = self.get_mut(id) else {
+            return;
         };
-        for entry in self
-            .requests
-            .entries
-            .iter_mut()
-            .filter(|entry| is_its(entry))
-        {
-            let before = entry.session.as_ref().map(|session| session.state);
-            // (One that was done before this was handed over has what came of it: what the
-            // session says from then on is about another, and perhaps for somebody else.)
-            if entry.id != id && before == Some(SessionState::Done) {
-                continue;
-            }
-            let begins = before != Some(session.state);
-            let session = session.clone();
-            match (session.state, &said) {
-                (SessionState::Done, Some(said)) if *said != entry.said => {
-                    entry.said.clone_from(said);
-                    entry.settled = false;
-                    (entry.update, entry.reply) = (Draft::None, Draft::None);
-                }
-                (SessionState::Working, _) if begins => {
-                    entry.settled = false;
-                    entry.said.clear();
-                    (entry.update, entry.reply) = (Draft::None, Draft::None);
-                }
-                _ => {}
-            }
-            if begins && matches!(session.state, SessionState::Done | SessionState::Asks) {
+        let begins = entry.session.as_ref().map(|its| its.state) != Some(session.state);
+        match (session.state, said) {
+            (SessionState::Done, Some(said)) if said != entry.said => {
+                entry.said = said;
                 entry.settled = false;
-                entry.unseen |= shown != Some(entry.id);
+                (entry.update, entry.reply) = (Draft::None, Draft::None);
             }
-            entry.session = Some(session);
+            (SessionState::Working, _) if begins => {
+                entry.settled = false;
+                entry.said.clear();
+                (entry.update, entry.reply) = (Draft::None, Draft::None);
+            }
+            _ => {}
         }
+        if begins && matches!(session.state, SessionState::Done | SessionState::Asks) {
+            entry.settled = false;
+            entry.unseen |= !seen;
+        }
+        entry.session = Some(session);
         self.changed.requests = true;
-    }
-
-    /// How the session of a request does as far as this request goes: of several it was
-    /// given it is on the last, and the others wait until it is done.
-    fn state(&self, entry: &Entry) -> Option<SessionState> {
-        let session = entry.session.as_ref()?;
-        let state = session.state;
-        let Some(conversation) = &session.conversation else {
-            return Some(state);
-        };
-        let is_later = |other: &&Entry| {
-            let its = other.session.as_ref().and_then(|s| s.conversation.as_ref());
-            its == Some(conversation) && other.handed > entry.handed
-        };
-        let waits = matches!(
-            state,
-            SessionState::Ready | SessionState::Working | SessionState::Asks
-        );
-        match waits && self.requests.entries.iter().any(|other| is_later(&other)) {
-            true => Some(SessionState::Working),
-            false => Some(state),
-        }
     }
 
     // What the user has ordered.
@@ -1002,7 +964,7 @@ impl Book {
         Facts {
             dismissed: entry.dismissed,
             raised: entry.raised,
-            session: self.state(entry),
+            session: entry.session.as_ref().map(|session| session.state),
             settled: entry.settled,
             mail,
             ticket,
@@ -1301,10 +1263,6 @@ impl Book {
             Draft::None if !word.is_empty() => Draft::Failed(word.to_owned()),
             draft => draft,
         };
-        let session = entry.session.clone().map(|session| Linked {
-            state: self.state(entry).unwrap_or(session.state),
-            ..session
-        });
         Some(Request {
             id: entry.id,
             section,
@@ -1327,7 +1285,7 @@ impl Book {
                 .filter(|(_, once)| !once)
                 .map(|(order, _)| order.id),
             prompt,
-            session,
+            session: entry.session.clone(),
             // (A comment is for a ticket, and a reply for a mail.)
             update: match slips.is_empty() {
                 true => Draft::None,

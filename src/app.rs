@@ -1121,6 +1121,7 @@ impl State {
                 Order::OpenAdjutant { quiet } => {
                     if let Err(e) = self.open_adjutant(event_loop, adjutant, quiet) {
                         log::error!("could not open Adjutant's window: {e:#}");
+                        self.workspace.adjutant_failed();
                     }
                 }
                 Order::CloseAdjutant => {
@@ -1523,7 +1524,7 @@ impl ApplicationHandler<UserEvent> for App {
                         Win::Pop(session) => {
                             state.workspace.pop_in(session);
                         }
-                        _ => state.workspace.close_adjutant(),
+                        _ => state.workspace.adjutant_failed(),
                     }
                 }
                 if win == Win::Adjutant {

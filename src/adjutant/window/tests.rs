@@ -176,7 +176,7 @@ fn handing_over_says_what_and_where_and_only_once() {
     });
     whole.lay();
     let said = whole.says();
-    assert!(said.contains("mini cannot be reached.") && said.contains("try again"));
+    assert!(said.contains("mini can't be reached.") && said.contains("try again"));
     assert!(said.contains("Customers with a gift card"));
     assert_eq!(whole.press(Do::HandOver).len(), 1);
 }
@@ -216,7 +216,7 @@ fn half_a_prompt_is_not_handed_over() {
 
 #[test]
 fn cmd_return_goes_to_the_session_that_is_there_and_does_nothing_in_the_middle_of_writing() {
-    let mut whole = wide();
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 1200.0), 1.0).with_macs();
     whole.choose("Login test");
     assert!(matches!(
         whole.key(Key::Enter, Mods::SUPER)[..],
@@ -262,7 +262,7 @@ fn a_ticket_is_made_once_however_often_the_button_is_pressed() {
     whole.key(Key::Enter, NONE);
     assert_eq!(whole.win.form.as_ref().unwrap().list_id, "list-2");
     whole.press(Do::AssignToMe);
-    assert!(whole.says().contains("make the ticket in Billing"));
+    assert!(whole.says().contains("create it in Billing"));
     // (Without the engine's answer in between.)
     let at = whole
         .place_of(|on| *on == On::Do(Do::CreateTicket))
@@ -280,7 +280,7 @@ fn a_ticket_is_made_once_however_often_the_button_is_pressed() {
         matches!(&made[0], Act::Tell(Command::CreateTicket { list, assign_to_me: false, .. })
         if list == "list-2")
     );
-    assert!(whole.says().contains("making the ticket"));
+    assert!(whole.says().contains("creating the ticket"));
     whole.tell(made);
     // It is there, and the form has gone.
     assert!(whole.win.form.is_none());
@@ -538,7 +538,7 @@ fn choosing_looks_through_every_machine_and_takes_a_conversation_by_its_id() {
     };
     assert_eq!(id, "5ec00000-0000-4000-9000-000000000016");
     // Chosen by hand, it can be always so.
-    assert!(whole.says().contains("always for requests like this"));
+    assert!(whole.says().contains("always do this for requests like it"));
 }
 
 #[test]
@@ -620,7 +620,7 @@ fn one_that_is_gone_is_not_taken_for_another_that_is_called_the_same() {
     });
     whole.lay();
     assert_eq!(whole.win.target_of(&request), Some(target));
-    assert!(whole.says().contains("the other one called that"));
+    assert!(whole.says().contains("the other one with that name"));
     // Only a click takes it, and then it is still to be handed over.
     let acts = whole.click(
         |on| matches!(on, On::Do(Do::Pick(Target::Conversation { id, .. })) if id == "another"),
@@ -807,14 +807,7 @@ fn there_is_an_end_to_what_orders_say() {
     assert_eq!(form.when.text().len(), ORDERS_MOST);
     let acts = whole.win.save_order();
     assert!(acts.is_empty() && whole.win.order.is_some());
-    assert!(
-        whole
-            .win
-            .said()
-            .unwrap()
-            .0
-            .contains("there is room for 8000")
-    );
+    assert!(whole.win.said().unwrap().0.contains("The most is 8000"));
 }
 
 #[test]
@@ -949,12 +942,147 @@ fn a_look_at_mail_and_tickets_is_asked_for_and_one_workspace_is_chosen_of_severa
     whole.press(Do::CheckNow);
     assert!(whole.win.view.checked > before);
     whole.press(Do::Connections);
-    assert!(
-        whole
-            .says()
-            .contains("Tickets are taken from this workspace:")
-    );
+    assert!(whole.says().contains("Tickets come from this workspace:"));
     whole.press(Do::ChooseWorkspace("northwind".into()));
     let tickets = whole.win.view.accounts.tickets.as_ref();
     assert_eq!(tickets.unwrap().name, "Northwind");
+}
+
+#[test]
+fn an_account_goes_only_once_it_was_asked_whether_it_may() {
+    let mut whole = Whole::new(Scene::Usual, (1500.0, 1400.0), 1.0).with_macs();
+    // (Each press is meant, and none is the second of two.)
+    let press = |whole: &mut Whole, does: Do| {
+        std::thread::sleep(TWICE);
+        whole.press(does);
+    };
+    press(&mut whole, Do::Connections);
+    let sure = |whole: &Whole| {
+        whole
+            .place_of(|on| matches!(on, On::Do(Do::DisconnectSurely(_))))
+            .is_some()
+    };
+    let accounts = |whole: &Whole| {
+        let accounts = &whole.win.view.accounts;
+        (
+            accounts.mail.len(),
+            accounts.tickets.is_some(),
+            accounts.claude.is_some(),
+        )
+    };
+    let all = accounts(&whole);
+    for (which, goes) in [
+        (
+            Which::Tickets,
+            "The tickets and their drafts will be deleted",
+        ),
+        (Which::Claude, "The key will be deleted"),
+    ] {
+        press(&mut whole, Do::Disconnect(which.clone()));
+        assert!(whole.says().contains(goes) && sure(&whole), "{which:?}");
+        assert_eq!(accounts(&whole), all);
+        // Pressed once more, answered with no, or left, nothing goes.
+        press(&mut whole, Do::Disconnect(which.clone()));
+        assert!(!sure(&whole));
+        press(&mut whole, Do::Disconnect(which));
+        press(&mut whole, Do::Connections);
+        press(&mut whole, Do::Connections);
+        assert!(!sure(&whole) && accounts(&whole) == all);
+    }
+    // One is asked about at a time.
+    press(&mut whole, Do::Disconnect(Which::Claude));
+    press(&mut whole, Do::Disconnect(Which::Tickets));
+    press(&mut whole, Do::DisconnectSurely(Which::Tickets));
+    assert_eq!(accounts(&whole), (all.0, false, true));
+}
+
+#[test]
+fn it_is_said_under_the_button_that_a_session_does_not_ask_first() {
+    let words = "This session runs commands without asking you first.";
+    let mut whole = wide();
+    whole.choose("Security");
+    assert!(!whole.says().contains(words));
+    whole.win.new_unasked = true;
+    whole.lay();
+    assert!(whole.says().contains(words));
+    // Of a conversation that is open it is known how that one is.
+    let request = whole.win.chosen().unwrap().clone();
+    let Some(Target::Conversation { place, id, .. }) = whole.win.target_of(&request) else {
+        panic!("no conversation");
+    };
+    let open = |unasked: bool| OpenTalk {
+        machine: place.machine.clone(),
+        id: id.clone(),
+        title: None,
+        unasked,
+    };
+    whole.win.set_open(vec![open(false)]);
+    whole.lay();
+    assert!(!whole.says().contains(words));
+    whole.win.set_open(vec![open(true)]);
+    whole.lay();
+    assert!(whole.says().contains(words));
+}
+
+#[test]
+fn a_look_can_be_asked_for_in_a_window_of_any_size() {
+    for width in [460.0, 499.0, 640.0, 900.0, 1500.0] {
+        let whole = Whole::new(Scene::Usual, (width, 700.0), 1.0).with_macs();
+        for does in [
+            Do::CheckNow,
+            Do::Find,
+            Do::Unassigned,
+            Do::Orders,
+            Do::Connections,
+        ] {
+            let there = whole.place_of(|on| *on == On::Do(does.clone()));
+            assert!(there.is_some(), "{does:?} at {width}");
+        }
+    }
+}
+
+#[test]
+fn a_machine_that_is_offline_says_so_and_its_sessions_are_as_they_were() {
+    let mut whole = wide();
+    // (The tag of one that works is orange, and one that asks amber: this one says it in
+    // words, and in grey.)
+    assert!(whole.says().contains("studio offline") && !whole.says().contains("mini offline"));
+    let mut view = View::clone(&whole.win.view);
+    let at = view
+        .requests
+        .iter()
+        .position(|r| r.title.starts_with("Move invoices"));
+    let request = Arc::make_mut(&mut view.requests[at.unwrap()]);
+    request.session.as_mut().unwrap().unreachable = true;
+    whole.choose("Move invoices");
+    whole.win.take_view(Arc::new(view));
+    whole.lay();
+    let said = whole.says().replace('\n', " ");
+    assert!(said.contains("was working"), "{said}");
+    assert!(said.contains("this is its last known state"));
+}
+
+#[test]
+fn a_request_its_session_went_on_from_says_so_and_can_be_handed_over_again() {
+    let mut whole = wide();
+    let mut view = View::clone(&whole.win.view);
+    let at = view
+        .requests
+        .iter()
+        .position(|r| r.title.starts_with("Move invoices"));
+    let request = Arc::make_mut(&mut view.requests[at.unwrap()]);
+    let session = request.session.as_mut().unwrap();
+    (session.state, session.moved_on) = (SessionState::Closed, true);
+    request.prompt = Draft::Ready("Move them.".to_owned());
+    request.section = Section::NeedsYou;
+    whole.choose("Move invoices");
+    whole.win.take_view(Arc::new(view));
+    whole.lay();
+    let said = whole.says().replace('\n', " ");
+    assert!(said.contains("moved on"), "{said}");
+    assert!(
+        said.contains("went on to another request before it finished"),
+        "{said}"
+    );
+    assert!(whole.place_of(|on| *on == On::Do(Do::HandOver)).is_some());
 }

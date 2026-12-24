@@ -138,7 +138,7 @@ impl Failure {
             Self::Busy(_) => format!("{whose} asks for a pause"),
             Self::SignedOut => format!("{whose} does not take the sign-in any more"),
             Self::No(status, _) if *status >= 500 => format!("{whose} has a fault ({status})"),
-            Self::No(status, _) => format!("{whose} said no ({status})"),
+            Self::No(status, _) => format!("{whose} refused this (error {status})"),
         }
     }
 }

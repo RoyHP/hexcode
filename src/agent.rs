@@ -276,8 +276,18 @@ pub fn main() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs());
-            let worked = history::worked(since, &open_here());
-            println!("{}", history::worked_to_json(now, &worked));
+            // (An app that says what it has gets the rest, and no faster than it comes.)
+            match history::Asked::from_words(args.get(1..).unwrap_or_default()) {
+                Some(asked) => {
+                    let answer = history::answer(&asked, now, &open_here());
+                    let said = answer.to_json() + "\n";
+                    let _ = send_eased(said.as_bytes(), &mut io::stdout().lock(), told_come());
+                }
+                None => {
+                    let worked = history::worked(since, &open_here());
+                    println!("{}", history::worked_to_json(now, &worked));
+                }
+            }
             0
         }
         Some("look-up") => {
@@ -366,6 +376,41 @@ pub fn list_dirs(args: &[String]) -> String {
         }
         _ => dirs::Listing::local(&roots).to_json(),
     }
+}
+
+/// Send something long a piece at a time, never more than so many of them ahead of
+/// those that `come` says have come (see `protocol::EASED_PIECE`). Told nothing for
+/// long, or by nobody, it is sent all the same.
+fn send_eased(text: &[u8], to: &mut impl Write, come: mpsc::Receiver<usize>) -> io::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(20);
+    let (mut sent, mut there, mut held) = (0, 0, true);
+    for piece in text.chunks(protocol::EASED_PIECE) {
+        there += come.try_iter().sum::<usize>();
+        while held && sent >= there + protocol::EASED_AHEAD {
+            match come.recv_timeout(PATIENCE) {
+                Ok(more) => there += more,
+                Err(_) => held = false,
+            }
+        }
+        to.write_all(piece)?;
+        to.flush()?;
+        sent += 1;
+    }
+    Ok(())
+}
+
+/// How many letters come in, each for a piece that has come.
+fn told_come() -> mpsc::Receiver<usize> {
+    let (tell, come) = mpsc::channel();
+    thread::spawn(move || {
+        let mut letters = [0; 256];
+        while let Ok(n @ 1..) = io::stdin().read(&mut letters) {
+            if tell.send(n).is_err() {
+                return;
+            }
+        }
+    });
+    come
 }
 
 /// The conversations that are open in sessions of the agent on this machine, as far
@@ -2163,6 +2208,9 @@ fn client(
     };
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+    // (Whoever wants the last words says so on each connection: an app that has been
+    // switched to wanting none meanwhile, or is another one, says nothing.)
+    let _ = fs::remove_file(last);
     let resize = |size: Size| {
         if let Ok(master) = master.lock() {
             let _ = master.resize(pty_size(size));
@@ -2464,6 +2512,84 @@ mod tests {
         // (And one that was there until a moment ago is told nothing.)
         let (welcome, _) = welcomed(welcome.offset);
         assert_eq!((welcome.gap, welcome.modes), (false, None));
+    }
+
+    #[test]
+    fn whether_the_last_words_are_wanted_holds_for_the_connection_it_was_said_on() {
+        let dir = scratch("last");
+        let last = dir.join("ab.last");
+        let hub = quiet_hub();
+        let connected = |says: &[bool]| {
+            let (mut app, agent) = UnixStream::pair().unwrap();
+            let pair = native_pty_system()
+                .openpty(pty_size(Size::default()))
+                .unwrap();
+            let master: Mutex<Box<dyn MasterPty + Send>> = Mutex::new(pair.master);
+            let (input, _queued) = mpsc::sync_channel::<Vec<u8>>(4);
+            thread::scope(|scope| {
+                let served = scope.spawn(|| client(agent, &hub, &input, &master, &last));
+                Frame::Hello(protocol::Hello::default())
+                    .write(&mut app)
+                    .unwrap();
+                for wanted in says {
+                    Frame::Last(*wanted).write(&mut app).unwrap();
+                }
+                let _ = app.shutdown(Shutdown::Write);
+                served.join().unwrap();
+            });
+            last.exists()
+        };
+        assert!(!connected(&[]));
+        assert!(connected(&[true]) && connected(&[false, true]));
+        assert!(!connected(&[true, false]));
+        // An app that wants none says nothing: it goes with the next connection, and it
+        // need not have been taken back on the one before.
+        assert!(connected(&[true]) && !connected(&[]));
+        // And with the session's other files, once that is over.
+        assert!(connected(&[true]));
+        remove_session_files("ab", &dir);
+        assert!(!last.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_answer_is_sent_no_faster_than_it_comes() {
+        let piece = protocol::EASED_PIECE;
+        let text = vec![b'x'; 40 * piece + 7];
+        // (What has been written, by whoever sends it on a thread of its own.)
+        struct To(Arc<Mutex<usize>>);
+        impl Write for To {
+            fn write(&mut self, some: &[u8]) -> io::Result<usize> {
+                *self.0.lock().unwrap() += some.len();
+                Ok(some.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let sent = Arc::new(Mutex::new(0));
+        let (tell, come) = mpsc::channel();
+        let (its, all) = (sent.clone(), text.clone());
+        let sending = thread::spawn(move || send_eased(&all, &mut To(its), come));
+        let ahead = protocol::EASED_AHEAD;
+        let settles = |wanted: usize| {
+            let until = Instant::now() + Duration::from_secs(20);
+            while *sent.lock().unwrap() < wanted {
+                assert!(Instant::now() < until, "it stopped");
+                thread::sleep(Duration::from_millis(2));
+            }
+            thread::sleep(Duration::from_millis(60));
+            assert_eq!(*sent.lock().unwrap(), wanted);
+        };
+        settles(ahead * piece);
+        tell.send(1).unwrap();
+        settles((ahead + 1) * piece);
+        tell.send(9).unwrap();
+        settles((ahead + 10) * piece);
+        // Nobody is there to say it any more, and all of it goes.
+        drop(tell);
+        sending.join().unwrap().unwrap();
+        assert_eq!(*sent.lock().unwrap(), text.len());
     }
 
     #[test]

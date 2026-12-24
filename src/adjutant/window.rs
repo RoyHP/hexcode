@@ -15,7 +15,7 @@ use std::{
 
 use super::{
     Command, Conversation, Draft, Event, Linked, Order, Place, Project, Request, RequestId, Secret,
-    Section, SessionState, Target, View,
+    Section, SessionState, Target, View, Which,
     colours::{Colours, Hue},
     edit::{Did, Editor},
     layout,
@@ -147,6 +147,19 @@ pub struct MachineAt {
     pub name: String,
     /// Why it cannot be reached, if it cannot.
     pub down: Option<String>,
+    /// It is being asked for more than it told at first.
+    pub looks: bool,
+}
+
+/// A conversation that is open in HexCode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenTalk {
+    pub machine: Option<String>,
+    pub id: String,
+    /// What it is called, once it has said.
+    pub title: Option<String>,
+    /// It runs commands without asking first.
+    pub unasked: bool,
 }
 
 /// An attachment that goes with the prompt of a request.
@@ -322,6 +335,8 @@ pub struct Window {
     pub comment: Option<(String, Editor)>,
     connect: Vec<(Field, Editor)>,
     pub forgetting: bool,
+    /// And whether one account is to go.
+    pub disconnecting: Option<Which>,
     /// What the user says of themself, as it is being changed.
     pub about: Editor,
     about_touched: bool,
@@ -350,8 +365,10 @@ pub struct Window {
     /// each is called, as far as has been heard.
     open_talks: Vec<(Option<String>, String)>,
     pub titles: HashMap<String, String>,
-    /// Requests whose session was given another since.
-    pub earlier_ones: Vec<RequestId>,
+    /// A session that is started now runs commands without asking first, by the options
+    /// that are remembered for new ones; and those of the open ones that do.
+    pub new_unasked: bool,
+    open_unasked: Vec<(Option<String>, String)>,
     /// Requests whose prompt could not be typed into their session, and why.
     pub untyped: Vec<(RequestId, String)>,
     pub hover: Option<On>,
@@ -421,6 +438,7 @@ impl Window {
                 line(Field::Limit),
             ],
             forgetting: false,
+            disconnecting: None,
             about: Editor::new(ORDERS_MOST),
             about_touched: false,
             order: None,
@@ -438,7 +456,8 @@ impl Window {
             preferred: HashMap::new(),
             open_talks: Vec::new(),
             titles: HashMap::new(),
-            earlier_ones: Vec::new(),
+            new_unasked: false,
+            open_unasked: Vec::new(),
             untyped: Vec::new(),
             hover: None,
             pointer: None,
@@ -598,6 +617,21 @@ impl Window {
             .any(|talk| talk.id == *id && talk.open)
     }
 
+    /// Whether the session that a request would be opened in runs commands without
+    /// asking first.
+    pub fn runs_unasked(&self, target: &Target) -> bool {
+        match target {
+            Target::Conversation { place, id, .. } if self.is_open(target) => {
+                let its =
+                    |(on, open): &(Option<String>, String)| (on, open) == (&place.machine, id);
+                self.open_unasked.iter().any(its)
+            }
+            // (One that HexCode takes in was started so: see `protocol::AskedArgs`.)
+            Target::Conversation { .. } if self.is_open_there(target) => true,
+            _ => self.new_unasked,
+        }
+    }
+
     /// What goes with a request's prompt.
     pub fn with(&self, request: RequestId) -> impl Iterator<Item = &With> {
         self.with.iter().filter(move |w| w.request == request)
@@ -746,19 +780,19 @@ impl Window {
 
     pub fn hints(&self, wide: bool) -> String {
         let hints = if self.chooser.is_some() {
-            "type to find   ↑↓ move   tab another Mac   ↩ choose   esc leave it"
+            "type to find   ↑↓ move   tab another Mac   ↩ choose   esc close"
         } else if self.page() == Front::Connections && self.front == Front::Requests {
-            "connect your mail and your tickets to begin"
+            "connect your mail and tickets to get started"
         } else if self.front != Front::Requests {
-            "esc back to the requests"
+            "esc back to requests"
         } else if self.typed_into() == Some(Field::Tell) {
-            "↩ tell it   esc leave it"
+            "↩ tell it   esc done"
         } else if self.keyboard == Some(Field::Find) {
-            "↩ to the list   esc leave it"
+            "↩ to the list   esc close"
         } else if self.typed_into() == Some(Field::Prompt) {
             "⌘↩ open in Claude Code   esc back to the list"
         } else if self.typed_into().is_some() {
-            "tab next field   esc leave it"
+            "tab next field   esc done"
         } else if wide
             && let Some(request) = self.chosen()
             && request.session.as_ref().is_some_and(|s| !is_closed(s))
@@ -1062,10 +1096,16 @@ impl Window {
 
     /// Which conversations are open in HexCode, and what they are called. Whether
     /// that is news.
-    pub fn set_open(&mut self, open: Vec<(Option<String>, String, Option<String>)>) -> bool {
+    pub fn set_open(&mut self, open: Vec<OpenTalk>) -> bool {
         let mut news = false;
         let mut all = Vec::with_capacity(open.len());
-        for (machine, id, title) in open {
+        let unasked = open.iter().filter(|talk| talk.unasked);
+        let unasked = unasked.map(|talk| (talk.machine.clone(), talk.id.clone()));
+        self.open_unasked = unasked.collect();
+        for talk in open {
+            let OpenTalk {
+                machine, id, title, ..
+            } = talk;
             if let Some(title) = title.filter(|title| self.titles.get(&id) != Some(title)) {
                 self.titles.insert(id.clone(), title);
                 news = true;
@@ -1104,6 +1144,12 @@ impl Window {
             .iter()
             .find(|m| Some(m.name.as_str()) == machine)?;
         at.down.as_deref()
+    }
+
+    /// Something is looked for among all there is to open a request in.
+    pub fn is_searching(&self) -> bool {
+        let chooser = self.chooser.as_ref();
+        chooser.is_some_and(|c| c.what != Choosing::List && !c.find.text().trim().is_empty())
     }
 
     /// Whether it cannot be reached, as far as is known: by itself, or as a session on
@@ -1265,7 +1311,7 @@ impl Window {
         {
             self.under_way = None;
             self.say(
-                "No answer came. Look in ClickUp before you try it again.",
+                "No answer came back. Check ClickUp before you try again.",
                 Hue::Amber,
             );
             changed = true;
@@ -1418,6 +1464,7 @@ impl Window {
         self.keyboard = None;
         self.chooser = None;
         self.forgetting = false;
+        self.disconnecting = None;
         self.removing = None;
         self.order = self.order.take().filter(|order| order.of.is_some());
         for (_, editor) in &mut self.connect {
@@ -1497,15 +1544,27 @@ impl Window {
             (Do::ConnectTickets, _) => self.connect(Field::TicketsToken, Command::ConnectTickets),
             (Do::ConnectClaude, _) => self.connect(Field::ClaudeKey, Command::ConnectClaude),
             (Do::ChooseWorkspace(id), _) => tell(Command::ChooseWorkspace(id)),
-            (Do::Disconnect(which), _) => tell(Command::Disconnect(which)),
+            (Do::Disconnect(which), _) => {
+                // (Of one that is only being connected there is nothing to lose.)
+                if which == Which::Mail(String::new()) {
+                    return tell(Command::Disconnect(which));
+                }
+                let again = self.disconnecting.take().is_some_and(|its| its == which);
+                self.disconnecting = (!again).then_some(which);
+                nothing
+            }
+            (Do::DisconnectSurely(which), _) => {
+                self.disconnecting = None;
+                tell(Command::Disconnect(which))
+            }
             (Do::SetLimit, _) => match text::sum_of(&self.field_text(Field::Limit)) {
                 Some(limit) => {
                     self.keyboard = None;
-                    self.say("The limit is set.", Hue::Green);
+                    self.say("Limit set.", Hue::Green);
                     tell(Command::SetLimit(limit))
                 }
                 None => {
-                    self.say("Give the limit in dollars, such as 50.", Hue::Red);
+                    self.say("Enter the limit in dollars, such as 50.", Hue::Red);
                     nothing
                 }
             },
@@ -1598,7 +1657,7 @@ impl Window {
                 if text.is_empty() {
                     return nothing;
                 }
-                self.say("Copied. Paste it into your answer.", Hue::Green);
+                self.say("Copied. Paste it into your reply.", Hue::Green);
                 vec![Act::Copy(text)]
             }
             // The rest is about the request that is chosen.
@@ -1637,7 +1696,7 @@ impl Window {
                     return nothing;
                 }
                 self.tell.set("");
-                self.say("Saved with the standing orders.", Hue::Green);
+                self.say("Saved to your standing orders.", Hue::Green);
                 tell(Command::SaveOrder(proposal.order))
             }
             (Do::OnlyOnce, Some(r)) => {
@@ -1785,15 +1844,14 @@ impl Window {
         let others = || self.view.orders.iter().filter(|other| other.id != order.id);
         if others().count() >= ORDERS_COUNT {
             return Some(format!(
-                "There are {ORDERS_COUNT} orders, which is the most."
+                "You already have {ORDERS_COUNT} orders, which is the most."
             ));
         }
         let long = |order: &Order| order.when.chars().count() + order.then.chars().count();
         let all =
             others().map(long).sum::<usize>() + long(order) + self.about.text().chars().count();
-        (all > ORDERS_MOST).then(|| {
-            format!("That is {all} characters in all, and there is room for {ORDERS_MOST}.")
-        })
+        (all > ORDERS_MOST)
+            .then(|| format!("That's {all} characters in all. The most is {ORDERS_MOST}."))
     }
 
     fn save_order(&mut self) -> Vec<Act> {
@@ -1809,10 +1867,7 @@ impl Window {
             used: used.map_or(0, |o| o.used),
         };
         if order.when.is_empty() || (order.then.is_empty() && order.target.is_none()) {
-            self.say(
-                "Say when it is for, and what is to be done then.",
-                Hue::Amber,
-            );
+            self.say("Say when it's for, and what to do then.", Hue::Amber);
             return Vec::new();
         }
         if let Some(why) = self.too_much(&order) {
@@ -1824,7 +1879,7 @@ impl Window {
         }
         self.order = None;
         self.keyboard = None;
-        self.say("Saved with the standing orders.", Hue::Green);
+        self.say("Saved to your standing orders.", Hue::Green);
         vec![Act::Tell(Command::SaveOrder(order))]
     }
 
@@ -1991,11 +2046,11 @@ impl Window {
     fn hand_over(&mut self, request: &Request) -> Vec<Act> {
         if !self.can_hand_over(request) {
             if self.target_of(request).is_none() {
-                self.say("Choose the project it is for.", Hue::Amber);
+                self.say("Choose a project for it first.", Hue::Amber);
             } else if self.is_being_written(request) {
                 self.say("The prompt is still being written.", Hue::Amber);
             } else if self.with(request.id).any(|w| w.state == Getting::OnItsWay) {
-                self.say("An attachment is still on its way.", Hue::Amber);
+                self.say("An attachment is still downloading.", Hue::Amber);
             }
             return Vec::new();
         }
