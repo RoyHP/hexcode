@@ -362,7 +362,7 @@ fn hook(socket: &str) {
 }
 
 /// Hand an event to the session's daemon, which passes it to the app.
-fn send_to_daemon(socket: &str, event: &str) {
+pub(crate) fn send_to_daemon(socket: &str, event: &str) {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return;
     };
@@ -1567,7 +1567,7 @@ fn run_session(id: &str, state: &Path) -> io::Result<Whose> {
     let hear_events = |hook_listener: UnixListener| {
         let hub = hub.clone();
         thread::spawn(move || {
-            let mut own = crate::whose::Own::new(Instant::now());
+            let mut own = crate::whose::Own::default();
             for stream in hook_listener.incoming() {
                 let Ok(stream) = stream else { continue };
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
@@ -1871,7 +1871,21 @@ impl<R: Read> Read for Within<R> {
 /// background from it reports here too (see `whose`). Word of a copy is
 /// anybody's.
 fn counts(own: &mut crate::whose::Own, event: &str, copied: bool, at: Instant) -> bool {
-    copied || own.heeds(crate::whose::is_outside(event), at)
+    use crate::whose::{Said, is_outside};
+    if copied {
+        return true;
+    }
+    let outside = is_outside(event);
+    // (Read only where it matters whose it is.)
+    let read = outside.then(|| serde_json::from_str::<serde_json::Value>(event).ok());
+    let field = |name: &str| read.as_ref()?.as_ref()?.get(name)?.as_str();
+    let said = Said {
+        outside,
+        conversation: field("session_id"),
+        begins: field("hook_event_name") == Some("UserPromptSubmit"),
+    };
+    // (Whether anything is asked there, the app knows.)
+    own.heeds(said, false, at)
 }
 
 /// Put an event in the backlog kept for an app that connects later.
@@ -2757,15 +2771,22 @@ mod tests {
     fn what_a_conversation_in_the_background_reports_is_not_the_sessions_but_a_copy_is() {
         use crate::whose::{Own, QUIET};
         let start = Instant::now();
-        let mut own = Own::new(start);
+        let mut own = Own::default();
         let stop = r#"{"hook_event_name":"Stop"}"#;
-        let outside = r#"{"outside":true,"hook_event_name":"Stop"}"#;
+        let of = |id: &str, name: &str| {
+            format!(r#"{{"outside":true,"session_id":"{id}","hook_event_name":"{name}"}}"#)
+        };
         assert!(counts(&mut own, stop, false, start));
-        assert!(!counts(&mut own, outside, false, start));
+        assert!(!counts(&mut own, &of("a", "Stop"), false, start));
         // (A copy says nothing of whether the session is still heard from.)
         let copy = protocol::clipboard_event("copied").unwrap();
         assert!(counts(&mut own, &copy, true, start + QUIET));
-        assert!(counts(&mut own, outside, false, start + QUIET));
+        assert!(counts(&mut own, &of("a", "Stop"), false, start + QUIET));
+        // Of two, the one that is typed in.
+        assert!(!counts(&mut own, &of("b", "Stop"), false, start + QUIET));
+        let typed = of("b", "UserPromptSubmit");
+        assert!(counts(&mut own, &typed, false, start + QUIET));
+        assert!(counts(&mut own, &of("b", "Stop"), false, start + QUIET));
     }
 
     #[test]

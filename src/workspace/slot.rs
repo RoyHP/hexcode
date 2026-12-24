@@ -125,8 +125,8 @@ pub(super) struct Slot {
     pub(super) regroup: bool,
     /// A status-line update has come from it since it was opened here.
     pub(super) reported: bool,
-    /// When it was last heard from itself, and not from a conversation that was put
-    /// in the background from it.
+    /// Whose reports are the session's: its own Claude Code's, and not those of a
+    /// conversation that was put in the background from it.
     pub(super) own: crate::whose::Own,
     /// What is known of how large its auto-compact window is, from what
     /// it is set to and from what its reports have said: the cap said

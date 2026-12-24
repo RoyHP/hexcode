@@ -391,7 +391,7 @@ impl Workspace {
             asked: None,
             live: false,
             replayed: false,
-            own: crate::whose::Own::new(Instant::now()),
+            own: crate::whose::Own::default(),
             motion,
             pane: Some(pane),
             pane_tile,

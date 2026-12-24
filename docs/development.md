@@ -143,8 +143,11 @@ A conversation put in the background from a session (`/fork`, `/bg`) is gone on
 with by another process, which Claude Code starts with the same `--settings`: it
 reports to the same session for as long as it runs. So a helper looks for whoever
 listens to it among the processes it comes from, and marks what it sends as from
-`outside` where that is none of them; and that is heard only once the session's own
-Claude Code has been silent for half a minute (`src/whose.rs`).
+`outside` where that is none of them, or where it is but another terminal than the
+session's is in between: what runs the conversations in the background may be a
+child of the session's own Claude Code. That is heard only once the session's own
+has been silent for half a minute, or if it never spoke; from one conversation at a
+time; and not while a question is open in the session (`src/whose.rs`).
 
 How a session is signed in Claude Code does say, when asked: the helper
 runs `claude auth status` in its own environment (the session's), for the

@@ -376,13 +376,18 @@ pub fn run_helper(socket: &Path, session: &str) {
     let Some(body) = protocol::slim_hook_payload(&payload) else {
         return;
     };
+    tell(socket, session, &body);
+}
+
+/// Hand the app a session's report, with word of whose it is.
+pub(crate) fn tell(socket: &Path, session: &str, report: &str) {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return;
     };
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let _ = stream.write_all(session.as_bytes());
     let _ = stream.write_all(b"\n");
-    let _ = stream.write_all(whose::told(&stream, &body).as_bytes());
+    let _ = stream.write_all(whose::told(&stream, report).as_bytes());
 }
 
 /// Entry point for `hexcode statusline <socket> <session> [<passed>]`:
@@ -390,13 +395,7 @@ pub fn run_helper(socket: &Path, session: &str) {
 /// told of the session's arguments (see [`protocol::status_command`]).
 pub fn run_status_helper(socket: &Path, session: &str, passed: Option<&str>) {
     protocol::run_status_line(&window::passed_from(passed), |slim| {
-        let Ok(mut stream) = UnixStream::connect(socket) else {
-            return;
-        };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.write_all(session.as_bytes());
-        let _ = stream.write_all(b"\n");
-        let _ = stream.write_all(whose::told(&stream, slim).as_bytes());
+        tell(socket, session, slim);
     });
 }
 

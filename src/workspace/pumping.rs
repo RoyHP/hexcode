@@ -82,7 +82,12 @@ fn ended_turn(was_busy: bool, tracker: &Tracker) -> bool {
 /// signed in to. Returns whether something worth remembering across
 /// restarts changed, and whether anything on screen did.
 fn take_event(slot: &mut Slot, usage: &mut Usage, event: &HookEvent, at: Instant) -> (bool, bool) {
-    if !slot.own.heeds(event.outside, at) {
+    let said = crate::whose::Said {
+        outside: event.outside,
+        conversation: event.claude_session.as_deref(),
+        begins: event.name == "UserPromptSubmit",
+    };
+    if !slot.own.heeds(said, slot.tracker.asking(), at) {
         return (false, false);
     }
     let mut seen = false;
@@ -566,6 +571,25 @@ mod tests {
         let later = Instant::now() + crate::whose::QUIET;
         w.apply_hook_at(&from(true, &format!(r#"{other},{line}:"theirs""#)), later);
         assert_eq!(said(&w).0.as_deref(), Some("other-2"));
+        // But not while the session asks something: its own has nothing to say then.
+        w.apply_hook_at(
+            &from(
+                false,
+                &format!(r#"{own},"hook_event_name":"PermissionRequest","tool_name":"Bash""#),
+            ),
+            later,
+        );
+        let asks = said(&w);
+        assert!(w.slot(id).unwrap().tracker.asking());
+        let much_later = later + 20 * crate::whose::QUIET;
+        for rest in [
+            r#""hook_event_name":"Stop""#.to_owned(),
+            format!(r#"{line}:"theirs""#),
+        ] {
+            w.apply_hook_at(&from(true, &format!("{other},{rest}")), much_later);
+            assert_eq!(said(&w), asks, "{rest}");
+        }
+        assert!(w.slot(id).unwrap().tracker.asking());
     }
 
     #[test]
