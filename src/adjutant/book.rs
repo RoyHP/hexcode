@@ -802,6 +802,11 @@ impl Book {
             .filter(|entry| is_its(entry))
         {
             let before = entry.session.as_ref().map(|session| session.state);
+            // (One that was done before this was handed over has what came of it: what the
+            // session says from then on is about another, and perhaps for somebody else.)
+            if entry.id != id && before == Some(SessionState::Done) {
+                continue;
+            }
             let begins = before != Some(session.state);
             let session = session.clone();
             match (session.state, &said) {

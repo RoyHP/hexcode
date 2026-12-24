@@ -14,7 +14,7 @@ use std::{
 };
 
 use super::{
-    Command, Conversation, Draft, Event, Order, Place, Project, Request, RequestId, Secret,
+    Command, Conversation, Draft, Event, Linked, Order, Place, Project, Request, RequestId, Secret,
     Section, SessionState, Target, View,
     colours::{Colours, Hue},
     edit::{Did, Editor},
@@ -266,12 +266,31 @@ pub struct Form {
     pub waits: bool,
 }
 
-/// Something that is being written in the ticket system.
+/// Something that is being written in the ticket system, for a request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Writing {
+    what: UnderWay,
+    request: RequestId,
+    ticket: Option<String>,
+    since: Instant,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnderWay {
     Ticket,
     Comment,
     Update,
+}
+
+/// What the user has typed for a request that is not on screen, and that nobody else
+/// knows of: it is there again when they come back to it.
+#[derive(Debug, Default)]
+struct Unsent {
+    /// The text, and what the engine had when it was changed.
+    update: Option<(String, Draft)>,
+    reply: Option<(String, Draft)>,
+    form: Option<Form>,
+    comment: Option<(String, Editor)>,
 }
 
 /// How the pointer was last pressed.
@@ -354,16 +373,18 @@ pub struct Window {
     /// The order that was asked to be seen.
     pub see_order: Option<u64>,
     said: Option<(String, Hue, Instant)>,
-    under_way: Option<(UnderWay, Instant)>,
+    under_way: Option<Writing>,
     sent_update: bool,
+    unsent: HashMap<RequestId, Unsent>,
     /// When a changed prompt is to be told to the engine.
     tell_at: Option<Instant>,
     quoted: HashSet<(String, usize)>,
     earlier: HashSet<String>,
     /// Since when each session is as it is.
     since: HashMap<RequestId, (SessionState, Option<SystemTime>)>,
-    /// Requests that are being handed over, until the engine has their session.
-    handed: Vec<RequestId>,
+    /// Requests that are being handed over, until the engine has their session; and the one
+    /// each had before, which may be closed.
+    handed: Vec<(RequestId, Option<Linked>)>,
     /// What was last said to be on screen: which request, as it was when.
     shown: Option<(RequestId, Option<SystemTime>)>,
     /// Where the user has requests opened that the engine has not told back yet.
@@ -434,6 +455,7 @@ impl Window {
             said: None,
             under_way: None,
             sent_update: false,
+            unsent: HashMap::new(),
             tell_at: None,
             quoted: HashSet::new(),
             earlier: HashSet::new(),
@@ -606,7 +628,13 @@ impl Window {
     }
 
     pub fn is_handing(&self, id: RequestId) -> bool {
-        self.handed.contains(&id)
+        self.handed.iter().any(|(of, _)| *of == id)
+    }
+
+    /// The prompt is still coming, and what there is of it is not all: half a sentence may
+    /// say the opposite of the whole.
+    pub fn is_being_written(&self, request: &Request) -> bool {
+        matches!(request.prompt, Draft::Writing(_)) && !self.wrote_prompt()
     }
 
     pub fn can_hand_over(&self, request: &Request) -> bool {
@@ -614,9 +642,10 @@ impl Window {
             .session
             .as_ref()
             .is_none_or(|s| s.state == SessionState::Closed);
-        free && self.target_of(request).is_some()
+        free && !self.is_being_written(request)
+            && self.target_of(request).is_some()
             && !self.prompt.editor.text().trim().is_empty()
-            && !self.handed.contains(&request.id)
+            && !self.is_handing(request.id)
             && self.with(request.id).all(|w| w.state != Getting::OnItsWay)
     }
 
@@ -845,11 +874,13 @@ impl Window {
         }
         self.since = since;
         let has = |id: &RequestId| view.requests.iter().find(|r| r.id == *id);
+        // (One that ended at once may never have been seen to be anything but closed.)
         self.handed
-            .retain(|id| has(id).is_some_and(|r| r.session.as_ref().is_none_or(is_closed)));
+            .retain(|(id, was)| has(id).is_some_and(|r| r.session == *was));
         self.given
             .retain(|id, target| has(id).is_some_and(|r| r.target.as_ref() != Some(target)));
         self.with.retain(|with| has(&with.request).is_some());
+        self.unsent.retain(|id, _| has(id).is_some());
         self.stopped.retain(|s| has(&s.request).is_some());
         // (The list that a new ticket is for is that one still, wherever it is.)
         if let Some(form) = &mut self.form {
@@ -861,7 +892,12 @@ impl Window {
                 (form.list, form.list_id) = (0, list.id.clone());
             }
         }
-        if !self.about_touched && view.about != self.about.text() {
+        // (Only what is new there: what the user typed is not known there yet, or was
+        // refused, and is not to be lost.)
+        if !self.about_touched
+            && view.about != self.view.about
+            && view.about != self.about.text().trim()
+        {
             self.about.set(&view.about);
         }
         self.view = view;
@@ -920,7 +956,10 @@ impl Window {
                 title,
                 text,
             } => {
-                if let Some(form) = self.form.as_mut().filter(|f| f.request == request) {
+                let put_by = self.unsent.get_mut(&request);
+                let put_by = put_by.and_then(|unsent| unsent.form.as_mut());
+                let form = self.form.as_mut().filter(|f| f.request == request);
+                if let Some(form) = form.or(put_by) {
                     // (What was typed meanwhile is not written over.)
                     if form.title.is_empty() {
                         form.title.set(&title);
@@ -964,19 +1003,21 @@ impl Window {
                     }
                 }
             }
-            Event::Did(Ok(said)) => {
-                match self.under_way.take() {
-                    Some((UnderWay::Ticket, _)) => self.leave_form(),
-                    Some((UnderWay::Comment, _)) => self.comment = None,
-                    Some((UnderWay::Update, _)) => self.sent_update = true,
-                    None => {}
+            Event::Wrote {
+                request,
+                ticket,
+                there,
+            } => {
+                let its = |w: &mut Writing| w.request == request && w.ticket == ticket;
+                if let Some(writing) = self.under_way.take_if(its).filter(|_| there) {
+                    self.is_written(&writing);
                 }
-                self.say(said, Hue::Green);
             }
+            Event::Did(Ok(said)) => self.say(said, Hue::Green),
             Event::Did(Err(why)) => {
-                self.under_way = None;
                 self.telling = false;
-                if let Some(form) = &mut self.form {
+                let put_by = self.unsent.values_mut().filter_map(|u| u.form.as_mut());
+                for form in self.form.iter_mut().chain(put_by) {
                     form.waits = false;
                 }
                 self.say(why, Hue::Red);
@@ -985,13 +1026,29 @@ impl Window {
         Vec::new()
     }
 
+    /// It is there: what it was written in goes, if that is still up. (The user may be at
+    /// another request by now, with a comment or a ticket for that.)
+    fn is_written(&mut self, writing: &Writing) {
+        match writing.what {
+            UnderWay::Ticket if self.form_for(writing.request).is_some() => self.leave_form(),
+            UnderWay::Comment
+                if self.chosen == Some(writing.request)
+                    && self.comment.as_ref().map(|(on, _)| on) == writing.ticket.as_ref() =>
+            {
+                self.comment = None;
+            }
+            UnderWay::Update if self.chosen == Some(writing.request) => self.sent_update = true,
+            _ => {}
+        }
+    }
+
     pub fn say(&mut self, said: impl Into<String>, hue: Hue) {
         self.said = Some((said.into(), hue, Instant::now() + SAID_FOR));
     }
 
     /// A request could not be handed over, and what there is to do instead.
     pub fn is_stopped(&mut self, stopped: Stopped) {
-        self.handed.retain(|of| *of != stopped.request);
+        self.handed.retain(|(of, _)| *of != stopped.request);
         if self.chosen == Some(stopped.request) {
             self.reveal = Some(Area::Todo);
         }
@@ -1203,7 +1260,7 @@ impl Window {
             self.said = None;
             changed = true;
         }
-        if let Some((_, since)) = self.under_way
+        if let Some(since) = self.under_way.as_ref().map(|w| w.since)
             && now.saturating_duration_since(since) >= ANSWER_MOST
         {
             self.under_way = None;
@@ -1216,7 +1273,7 @@ impl Window {
         let due = [
             self.tell_at,
             self.said.as_ref().map(|(_, _, until)| *until),
-            self.under_way.map(|(_, since)| since + ANSWER_MOST),
+            self.under_way.as_ref().map(|w| w.since + ANSWER_MOST),
         ];
         (acts, changed, due.into_iter().flatten().min())
     }
@@ -1240,6 +1297,15 @@ impl Window {
         self.tell_prompt().into_iter().chain(about).collect()
     }
 
+    /// The window closes: nothing is on screen any more.
+    pub fn closed(&mut self) -> Vec<Act> {
+        let mut acts = self.flush();
+        if self.shown.take().is_some() {
+            acts.push(Act::Tell(Command::Show(0)));
+        }
+        acts
+    }
+
     // ---- choosing ----------------------------------------------------------
 
     /// What was being done to the chosen request ends.
@@ -1260,18 +1326,59 @@ impl Window {
         self.scrolls[Area::Todo as usize] = 0.0;
     }
 
+    /// Another request is turned to: what was typed for this one is kept until the user
+    /// comes back. (Not what is on its way to ClickUp: it would be sent twice.)
+    fn put_by(&mut self) {
+        let Some(id) = self.chosen else {
+            return;
+        };
+        let typed = |drafted: &Drafted| {
+            (drafted.touched).then(|| (drafted.editor.text().to_owned(), drafted.from.clone()))
+        };
+        let sending = self.under_way.as_ref().map(|writing| writing.what);
+        let unsent = Unsent {
+            update: typed(&self.update),
+            reply: typed(&self.reply),
+            form: (self.form.take()).filter(|_| sending != Some(UnderWay::Ticket)),
+            comment: (self.comment.take())
+                .filter(|(_, text)| !text.text().trim().is_empty())
+                .filter(|_| sending != Some(UnderWay::Comment)),
+        };
+        self.unsent.insert(id, unsent);
+    }
+
+    fn take_up(&mut self, request: &Request) {
+        let Some(unsent) = self.unsent.remove(&request.id) else {
+            return;
+        };
+        // (A text that was written anew since is about something else.)
+        for (drafted, typed, now) in [
+            (&mut self.update, unsent.update, &request.update),
+            (&mut self.reply, unsent.reply, &request.reply),
+        ] {
+            if let Some((text, _)) = typed.filter(|(_, from)| from == now) {
+                drafted.editor.set(&text);
+                drafted.touched = true;
+            }
+        }
+        self.form = unsent.form;
+        self.comment = unsent.comment;
+    }
+
     fn choose(&mut self, id: RequestId) -> Vec<Act> {
         if self.chosen == Some(id) {
             return self.on_view().into_iter().collect();
         }
         // (While a ticket or a comment is being made, its answer is waited for.)
         let mut acts = self.flush();
+        self.put_by();
         self.let_go();
         self.chosen = Some(id);
         if let Some(request) = self.chosen().cloned() {
             self.prompt.begin(&request.prompt);
             self.update.begin(&request.update);
             self.reply.begin(&request.reply);
+            self.take_up(&request);
         }
         acts.extend(self.on_view());
         acts
@@ -1408,6 +1515,7 @@ impl Window {
             }
             (Do::ForgetSurely, _) => {
                 self.forgetting = false;
+                self.unsent.clear();
                 self.let_go();
                 self.chosen = None;
                 tell(Command::Forget)
@@ -1847,7 +1955,12 @@ impl Window {
             text,
             assign_to_me: form.mine,
         };
-        self.under_way = Some((UnderWay::Ticket, Instant::now()));
+        self.under_way = Some(Writing {
+            what: UnderWay::Ticket,
+            request: request.id,
+            ticket: None,
+            since: Instant::now(),
+        });
         vec![Act::Tell(command)]
     }
 
@@ -1862,7 +1975,12 @@ impl Window {
         {
             return Vec::new();
         }
-        self.under_way = Some((what, Instant::now()));
+        self.under_way = Some(Writing {
+            what,
+            request,
+            ticket: Some(ticket.clone()),
+            since: Instant::now(),
+        });
         vec![Act::Tell(Command::Comment {
             request,
             ticket,
@@ -1874,6 +1992,8 @@ impl Window {
         if !self.can_hand_over(request) {
             if self.target_of(request).is_none() {
                 self.say("Choose the project it is for.", Hue::Amber);
+            } else if self.is_being_written(request) {
+                self.say("The prompt is still being written.", Hue::Amber);
             } else if self.with(request.id).any(|w| w.state == Getting::OnItsWay) {
                 self.say("An attachment is still on its way.", Hue::Amber);
             }
@@ -1892,7 +2012,7 @@ impl Window {
         // to nothing, it is still there.)
         self.tell_at.get_or_insert_with(Instant::now);
         let mut acts = self.flush();
-        self.handed.push(request.id);
+        self.handed.push((request.id, request.session.clone()));
         self.keyboard = None;
         acts.push(Act::HandOver {
             request: request.id,

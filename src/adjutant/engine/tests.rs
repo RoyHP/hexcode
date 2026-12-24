@@ -482,6 +482,8 @@ impl Rig {
     fn did(&self) -> Result<String, String> {
         match self.event() {
             Event::Did(result) => result,
+            // (Which one it was comes before the words for it.)
+            Event::Wrote { .. } => self.did(),
             other => panic!("{other:?}"),
         }
     }

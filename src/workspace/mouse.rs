@@ -709,6 +709,9 @@ impl Workspace {
     }
 
     pub fn mouse_button(&mut self, button: MouseButton, pressed: bool) {
+        if pressed {
+            self.user_acts();
+        }
         let mods = self.mods;
         // The sleigh flies over everything there is, and so does a press on
         // it while it has a present to give.

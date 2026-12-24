@@ -273,6 +273,7 @@ impl Workspace {
     /// nothing else.
     pub fn paste_from(&mut self, win: Win, front: &dyn Front) {
         self.pops.news();
+        self.user_acts();
         if win == Win::Adjutant {
             return self.adjutant_paste(front);
         }

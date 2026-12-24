@@ -634,6 +634,14 @@ impl Engine {
         }
     }
 
+    fn wrote(&mut self, request: RequestId, ticket: Option<String>, there: bool) {
+        self.desk.say(Event::Wrote {
+            request,
+            ticket,
+            there,
+        });
+    }
+
     fn did(&mut self, result: Result<String, String>) {
         self.desk.say(Event::Did(result));
     }

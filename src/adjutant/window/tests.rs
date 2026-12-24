@@ -182,6 +182,39 @@ fn handing_over_says_what_and_where_and_only_once() {
 }
 
 #[test]
+fn half_a_prompt_is_not_handed_over() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let id = whole.win.chosen.unwrap();
+    let send = |whole: &mut Whole, draft: Draft| {
+        let mut view = (*whole.win.view).clone();
+        let at = view.requests.iter().position(|r| r.id == id).unwrap();
+        Arc::make_mut(&mut view.requests[at]).prompt = draft;
+        whole.win.take_view(Arc::new(view));
+        whole.lay();
+    };
+    let key = KeyInput {
+        key: Key::Enter,
+        mods: Mods::SUPER,
+        action: KeyAction::Press,
+        text: None,
+        unshifted: None,
+        consumed_mods: NONE,
+    };
+    send(&mut whole, Draft::Writing("Delete the old".to_owned()));
+    assert!(whole.place_of(|on| *on == On::Do(Do::HandOver)).is_none());
+    assert!(whole.win.key(&key).is_empty());
+    assert!(whole.win.said().unwrap().0.contains("still being written"));
+    // All of it is there, or the user has written their own.
+    send(
+        &mut whole,
+        Draft::Ready("Delete the old test, not the data.".to_owned()),
+    );
+    let acts = whole.win.key(&key);
+    assert!(matches!(acts.last(), Some(Act::HandOver { prompt, .. }) if prompt.ends_with("data.")));
+}
+
+#[test]
 fn cmd_return_goes_to_the_session_that_is_there_and_does_nothing_in_the_middle_of_writing() {
     let mut whole = wide();
     whole.choose("Login test");
@@ -268,6 +301,16 @@ fn a_comment_that_fails_is_still_there_to_be_sent_again() {
     whole.win.press(false);
     assert_eq!(whole.win.release().len(), 1);
     assert!(whole.win.is_under_way());
+    // (Word of something else is no word of it.)
+    let did = |said: &str| Event::Did(Ok(said.to_owned()));
+    whole.win.heard(did("The order is saved."));
+    assert!(whole.win.is_under_way() && whole.win.comment.is_some());
+    let id = whole.win.chosen.unwrap();
+    whole.win.heard(Event::Wrote {
+        request: id,
+        ticket: Some("cu-405".to_owned()),
+        there: false,
+    });
     whole
         .win
         .heard(Event::Did(Err("ClickUp cannot be reached.".to_owned())));
@@ -283,6 +326,65 @@ fn a_comment_that_fails_is_still_there_to_be_sent_again() {
     assert_eq!(whole.win.release().len(), 1);
     whole.win.tend(Instant::now() + ANSWER_MOST);
     assert!(!whole.win.is_under_way() && whole.win.comment.is_some());
+}
+
+#[test]
+fn word_of_one_request_changes_nothing_of_another() {
+    // A button is pressed, and what came of it is slow to come.
+    let unanswered = |whole: &mut Whole, does: Do| {
+        let at = whole.place_of(|on| *on == On::Do(does.clone())).unwrap();
+        whole.win.moved(at.0, at.1);
+        let mut acts = whole.win.press(false);
+        acts.extend(whole.win.release());
+        whole.lay();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        whole.win.chosen.unwrap()
+    };
+    let wrote = |whole: &mut Whole, request, ticket: Option<&str>| {
+        whole.win.heard(Event::Wrote {
+            request,
+            ticket: ticket.map(str::to_owned),
+            there: true,
+        });
+        whole.win.heard(Event::Did(Ok("It is there.".to_owned())));
+        whole.lay();
+    };
+    // A ticket is made, and a prompt is typed for another request.
+    let mut whole = wide();
+    whole.choose("Checkout");
+    whole.press(Do::NewTicket);
+    let id = unanswered(&mut whole, Do::CreateTicket);
+    whole.choose("Rate limit");
+    whole.click(|on| *on == On::Field(Field::Prompt));
+    whole.types("Pleas");
+    wrote(&mut whole, id, None);
+    assert!(!whole.win.is_under_way());
+    // (The next letter is a letter, and not the key for no action needed.)
+    let acts = whole.typed(Key::E, NONE, Some("e"));
+    assert!(acts.is_empty() && chosen(&whole).starts_with("Rate limit"));
+    assert_eq!(whole.win.prompt.editor.text(), "Please");
+    // A comment is sent, and another is written.
+    let mut whole = wide();
+    whole.choose("Login test");
+    whole.press(Do::Comment("cu-405".to_owned()));
+    whole.types("Looks fine");
+    let id = unanswered(&mut whole, Do::SendComment("cu-405".to_owned()));
+    whole.choose("Export");
+    let ticket = whole.win.chosen().unwrap().tickets[0].id.clone();
+    whole.press(Do::Comment(ticket));
+    whole.types("Which columns?");
+    wrote(&mut whole, id, Some("cu-405"));
+    assert_eq!(
+        whole.win.comment.as_ref().unwrap().1.text(),
+        "Which columns?"
+    );
+    // An update is sent of one, and not of the next.
+    let mut whole = wide();
+    whole.choose("Login test");
+    let id = unanswered(&mut whole, Do::SendUpdate("cu-405".to_owned()));
+    whole.choose("Checkout");
+    wrote(&mut whole, id, Some("cu-405"));
+    assert!(!whole.win.sent_update());
 }
 
 #[test]
@@ -310,6 +412,48 @@ fn a_double_click_is_not_two_clicks_on_two_things() {
 }
 
 #[test]
+fn what_was_typed_for_a_request_is_there_when_the_user_comes_back_to_it() {
+    let mut whole = wide();
+    whole.choose("Login test");
+    whole.click(|on| *on == On::Field(Field::Reply));
+    whole.types(" And thank you, Sam.");
+    whole.press(Do::Comment("cu-405".to_owned()));
+    whole.types("Looks fine");
+    whole.choose("Checkout");
+    assert!(whole.win.comment.is_none());
+    whole.press(Do::NewTicket);
+    whole.click(|on| *on == On::Field(Field::Text));
+    whole.types(" It is worse on Fridays.");
+    // Nothing of it is with another request, nor has the keyboard there.
+    whole.choose("Rate limit");
+    assert!(whole.win.form.is_none() && whole.win.typed_into().is_none());
+    whole.choose("Login test");
+    assert!(
+        whole
+            .win
+            .reply
+            .editor
+            .text()
+            .contains(" And thank you, Sam.")
+    );
+    assert_eq!(whole.win.comment.as_ref().unwrap().1.text(), "Looks fine");
+    assert_eq!(whole.win.typed_into(), None);
+    whole.choose("Checkout");
+    let form = whole.win.form.as_ref().unwrap();
+    assert!(form.text.text().contains(" It is worse on Fridays."));
+    // One that is on its way is not kept to be made once more.
+    let at = whole
+        .place_of(|on| *on == On::Do(Do::CreateTicket))
+        .unwrap();
+    whole.win.moved(at.0, at.1);
+    whole.win.press(false);
+    assert_eq!(whole.win.release().len(), 1);
+    whole.choose("Rate limit");
+    whole.choose("Checkout");
+    assert!(whole.win.form.is_none());
+}
+
+#[test]
 fn a_request_that_goes_takes_nothing_with_it_and_puts_no_other_in_its_place() {
     let mut whole = wide();
     whole.choose("Checkout");
@@ -322,6 +466,31 @@ fn a_request_that_goes_takes_nothing_with_it_and_puts_no_other_in_its_place() {
     assert_eq!((whole.win.chosen, whole.win.typed_into()), (None, None));
     assert!(whole.key(Key::E, NONE).is_empty() && whole.key(Key::Enter, Mods::SUPER).is_empty());
     assert!(whole.says().contains("Choose a request in the list."));
+}
+
+#[test]
+fn what_was_written_once_it_was_done_is_there_when_its_session_is_closed() {
+    let mut whole = wide();
+    whole.choose("Login test");
+    let id = whole.win.chosen.unwrap();
+    for state in [
+        SessionState::Done,
+        SessionState::Closed,
+        SessionState::Ready,
+    ] {
+        let mut view = (*whole.win.view).clone();
+        let at = view.requests.iter().position(|r| r.id == id).unwrap();
+        let request = Arc::make_mut(&mut view.requests[at]);
+        request.session.as_mut().unwrap().state = state;
+        whole.win.take_view(Arc::new(view));
+        whole.lay();
+        for field in [Field::Update, Field::Reply] {
+            assert!(whole.win.page.field(field).is_some(), "{state:?} {field:?}");
+        }
+        // One that is closed can be handed over again as well.
+        let prompt = whole.win.page.field(Field::Prompt).is_some();
+        assert_eq!(prompt, state == SessionState::Closed);
+    }
 }
 
 #[test]
@@ -460,6 +629,73 @@ fn one_that_is_gone_is_not_taken_for_another_that_is_called_the_same() {
     let target = whole.win.target_of(whole.win.chosen().unwrap());
     assert!(matches!(target, Some(Target::Conversation { id, .. }) if id == "another"));
     assert!(whole.win.stopped_of(request.id).is_none());
+}
+
+#[test]
+fn why_it_is_opened_there_is_said_once_and_as_a_sentence() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let id = whole.win.chosen.unwrap();
+    let mut says = |order: Option<u64>, why: &str| {
+        let mut view = (*whole.win.view).clone();
+        let at = view.requests.iter().position(|r| r.id == id).unwrap();
+        let request = Arc::make_mut(&mut view.requests[at]);
+        (request.order, request.target_why) = (order, why.to_owned());
+        whole.win.take_view(Arc::new(view));
+        whole.lay();
+        whole.says()
+    };
+    let said = says(None, "last worked on it on mini, 12 minutes ago");
+    assert!(said.contains("Last worked on it on mini"), "{said}");
+    // (As the engine says it: see `places::choose`.)
+    let order = 2;
+    let said = says(
+        Some(order),
+        "by your order for \u{201c}A bug in the shop\u{201d}",
+    );
+    assert!(!said.contains("order for"), "{said}");
+}
+
+#[test]
+fn one_that_ended_at_once_can_be_handed_over_again() {
+    let mut whole = wide();
+    whole.choose("Checkout");
+    let id = whole.win.chosen.unwrap();
+    assert_eq!(whole.key(Key::Enter, Mods::SUPER).len(), 1);
+    assert!(whole.win.is_handing(id));
+    // (The engine shows no more than ten views a second: the first there is of the session
+    // may have it closed already.)
+    let mut view = (*whole.win.view).clone();
+    let at = view.requests.iter().position(|r| r.id == id).unwrap();
+    Arc::make_mut(&mut view.requests[at]).session = Some(Linked {
+        state: SessionState::Closed,
+        ..Linked::default()
+    });
+    whole.win.take_view(Arc::new(view));
+    assert!(!whole.win.is_handing(id));
+}
+
+#[test]
+fn what_the_user_says_of_themself_is_not_lost_when_it_is_refused() {
+    let mut whole = wide();
+    whole.press(Do::Orders);
+    whole.click(|on| *on == On::Field(Field::About));
+    whole.types(" Never on Fridays.");
+    // It is told, and a view comes that was made before; and then it is refused.
+    let acts = whole.win.flush();
+    assert!(told(&acts)[0].contains("SetAbout"));
+    let mut view = (*whole.win.view).clone();
+    view.checking = true;
+    whole.win.take_view(Arc::new(view));
+    whole
+        .win
+        .heard(Event::Did(Err("That is too much.".to_owned())));
+    assert!(whole.win.about.text().ends_with("Never on Fridays."));
+    // What is changed elsewhere is taken.
+    let mut view = (*whole.win.view).clone();
+    view.about = "Something else.".to_owned();
+    whole.win.take_view(Arc::new(view));
+    assert_eq!(whole.win.about.text(), "Something else.");
 }
 
 #[test]

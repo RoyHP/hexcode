@@ -72,6 +72,9 @@ impl Workspace {
     /// What an input method is composing in a window: `text`, with its
     /// caret `caret` bytes in. Empty, nothing is being composed there.
     pub fn compose_in(&mut self, win: Win, text: &str, caret: Option<usize>) {
+        if !text.is_empty() {
+            self.user_acts();
+        }
         if win == Win::Adjutant {
             return self.adjutant_compose(text, caret);
         }

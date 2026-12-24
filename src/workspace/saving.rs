@@ -436,6 +436,7 @@ impl Workspace {
         // and what reads for the panel, which decodes pictures by the copy
         // of the program that the viewer clears away.)
         self.drop_coming();
+        self.leave_adjutant();
         self.pasting.clean_up();
         self.end_changes();
         self.viewer.clean_up();

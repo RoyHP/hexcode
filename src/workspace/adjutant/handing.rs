@@ -49,6 +49,9 @@ pub(super) struct Link {
     /// When its prompt was typed, and whether that has been sent by the user since.
     typed: Option<Instant>,
     sent: bool,
+    /// It was done with it before the session was brought back (the app was started
+    /// again, or the session was), and is still until something is heard of it.
+    done: bool,
     /// It was over when the session was given another request: what the session does
     /// from then on is not about this one.
     over: bool,
@@ -62,6 +65,8 @@ pub(super) struct Looking {
     target: Target,
     prompt: Option<String>,
     files: Vec<PathBuf>,
+    /// When it was asked for: what the user did after that may be about something else.
+    since: Instant,
     /// It is kept on its machine and is being brought in: until when.
     pub(super) until: Option<Instant>,
 }
@@ -97,6 +102,8 @@ pub(super) struct Handing {
     pub(super) wanted: Vec<SessionId>,
     /// Return went down to hand something over: when, and when it was last heard of.
     held: Option<(Instant, Instant)>,
+    /// When the user last did something in any of the windows: a key, a click, text.
+    busy: Option<Instant>,
     /// The Mac woke then: what is known of sessions elsewhere is from before.
     woke: Option<SystemTime>,
     /// Requests that were linked when the app started have been looked at once.
@@ -115,6 +122,7 @@ impl Default for Handing {
             told: HashMap::new(),
             wanted: Vec::new(),
             held: None,
+            busy: None,
             woke: None,
             looked: Vec::new(),
             here: Arc::new(look_here),
@@ -157,7 +165,7 @@ pub(super) fn begins(prompt: &str, there: &str) -> bool {
 }
 
 /// How a session does, for a request whose prompt was typed into it.
-fn state_of(slot: &Slot, sent: bool) -> SessionState {
+fn state_of(slot: &Slot, sent: bool, done: bool) -> SessionState {
     if slot.exited {
         SessionState::Closed
     } else if slot.tracker.asking() && sent {
@@ -170,6 +178,7 @@ fn state_of(slot: &Slot, sent: bool) -> SessionState {
         match slot.tracker.status() {
             Status::Working => SessionState::Working,
             Status::Awaiting => SessionState::Done,
+            _ if done => SessionState::Done,
             _ => SessionState::Ready,
         }
     }
@@ -277,7 +286,7 @@ impl Workspace {
         if let Target::Conversation { id, .. } = &target
             && let Some(session) = self.having_open(machine.as_ref(), id)
         {
-            return self.give(session, request, prompt, files);
+            return self.give(session, request, prompt, files, false);
         }
         let Some(adjutant) = &mut self.adjutant else {
             return;
@@ -299,6 +308,7 @@ impl Workspace {
             target,
             prompt,
             files,
+            since: Instant::now(),
             until: None,
         });
         let (ssh, reply, waker) = (
@@ -357,12 +367,14 @@ impl Workspace {
         if let Target::Conversation { id, .. } = &sought.target
             && let Some(session) = self.having_open(machine.as_ref(), id)
         {
-            return self.give(session, sought.request, sought.prompt, sought.files);
+            let behind = self.has_moved_on(sought.since);
+            return self.give(session, sought.request, sought.prompt, sought.files, behind);
         }
         if found.as_ref().is_some_and(|found| !found.dir) {
             let words = format!("{} is not there.", place_name(&place));
             return stop(self, sought, Why::Other(words));
         }
+        let behind = self.has_moved_on(sought.since);
         let args = self.choices().quick_args();
         let started = match &sought.target {
             Target::New(_) => {
@@ -378,7 +390,11 @@ impl Workspace {
                         args,
                     },
                 };
-                self.spawn(launch)
+                if behind {
+                    self.spawn_behind(launch, None, None)
+                } else {
+                    self.spawn(launch)
+                }
             }
             Target::Conversation { id, name, .. } => {
                 // (With nobody there to say, it is not known whether it is open: it is
@@ -419,11 +435,13 @@ impl Workspace {
                 } else {
                     talk.title
                 };
-                self.resume_conversation(machine, dir, id.clone(), title, args)
+                self.resume(machine, dir, id.clone(), title, args, behind)
             }
         };
         match started {
-            Ok(session) => self.give(session, sought.request, sought.prompt, sought.files),
+            Ok(session) => {
+                self.give(session, sought.request, sought.prompt, sought.files, behind);
+            }
             Err(e) => {
                 let words = format!("No session could be started: {e:#}.");
                 stop(self, sought, Why::Other(words));
@@ -442,14 +460,32 @@ impl Workspace {
         same.max_by_key(|c| c.last).cloned()
     }
 
+    /// The user has done something since a session was asked for, or is in another app:
+    /// their keys are for whatever they are at now, and a session that comes only then
+    /// does not take them. (Return among them would answer what it asks as it starts, or
+    /// send the prompt.)
+    fn has_moved_on(&self, since: Instant) -> bool {
+        let busy = self.adjutant.as_ref().and_then(|a| a.handing.busy);
+        self.active.is_some() && (!self.in_front() || busy.is_some_and(|at| at > since))
+    }
+
+    /// The user does something in one of the windows.
+    pub(in crate::workspace) fn user_acts(&mut self) {
+        if let Some(adjutant) = &mut self.adjutant {
+            adjutant.handing.busy = Some(Instant::now());
+        }
+    }
+
     /// A session is there for a request: it is shown, and has the prompt typed into it
-    /// as soon as it takes that.
+    /// as soon as it takes that. `behind`: it is not shown, as the user is at something
+    /// else by now.
     fn give(
         &mut self,
         session: SessionId,
         request: RequestId,
         prompt: Option<String>,
         files: Vec<PathBuf>,
+        behind: bool,
     ) {
         let hands = prompt.is_some();
         let (conversation, busy) = match self.slot(session) {
@@ -459,7 +495,8 @@ impl Workspace {
         if let Some(prompt) = prompt {
             self.hand_in(session, request, &prompt, files);
         }
-        let done = |slot: &Slot, link: &Link| state_of(slot, link.sent) == SessionState::Done;
+        let done =
+            |slot: &Slot, link: &Link| state_of(slot, link.sent, link.done) == SessionState::Done;
         let slot = self.slots.iter().find(|slot| slot.session.id == session);
         if let (Some(adjutant), Some(slot)) = (&mut self.adjutant, slot) {
             let handing = &mut adjutant.handing;
@@ -473,6 +510,7 @@ impl Workspace {
                 .iter()
                 .position(|link| link.request == request);
             let was = was.map(|at| handing.links.remove(at));
+            let was_done = !hands && was.as_ref().is_some_and(|was| was.done);
             handing.links.push(Link {
                 request,
                 session,
@@ -480,11 +518,21 @@ impl Workspace {
                 typed: (!hands).then(Instant::now),
                 // (Gone to and not handed anything, it is as it was.)
                 sent: !hands && was.is_none_or(|was| was.sent || busy),
+                done: was_done,
                 over: false,
             });
             adjutant.window.untyped.retain(|(id, _)| *id != request);
         }
-        self.show_session(session);
+        if behind {
+            self.pops.main_is_stale();
+            if let Some(adjutant) = &mut self.adjutant {
+                let words = "The session is open. Go to it when you are ready.";
+                adjutant.window.say(words, engine::colours::Hue::Green);
+            }
+            self.adjutant_touch();
+        } else {
+            self.show_session(session);
+        }
         self.tell_sessions();
     }
 
@@ -645,7 +693,8 @@ impl Workspace {
                 Target::New(_) => None,
             };
             if let Some(session) = here {
-                self.give(session, sought.request, sought.prompt, sought.files);
+                let behind = self.has_moved_on(sought.since);
+                self.give(session, sought.request, sought.prompt, sought.files, behind);
             } else if Instant::now() >= until
                 || machine.is_none_or(|machine| !self.is_looking_at(&machine))
             {
@@ -689,7 +738,18 @@ impl Workspace {
         let Some(adjutant) = &mut self.adjutant else {
             return;
         };
+        let there: Vec<RequestId> = adjutant.window.view.requests.iter().map(|r| r.id).collect();
         for (request, conversation, state, slot) in found {
+            // Two requests that became one go by the number of the other, and nothing else
+            // is new.
+            if let Some(link) = adjutant.handing.links.iter_mut().rev().find(|link| {
+                Some(link.session) == slot
+                    && link.conversation.as_ref() == Some(&conversation)
+                    && !there.contains(&link.request)
+            }) {
+                link.request = request;
+                continue;
+            }
             let first = !adjutant.handing.looked.contains(&request);
             if first {
                 adjutant.handing.looked.push(request);
@@ -706,6 +766,7 @@ impl Workspace {
                 conversation: Some(conversation),
                 typed: Some(Instant::now()),
                 sent,
+                done: state == SessionState::Done,
                 over: false,
             });
             // (Its prompt was waiting to be typed when the app went, or was typed and
@@ -794,12 +855,12 @@ impl Workspace {
                 .skip(at + 1)
                 .rfind(|other| other.session == link.session && !other.over);
             let state = match last {
-                None => state_of(slot, link.sent),
+                None => state_of(slot, link.sent, link.done),
                 // It was given another since: this one is as good as in work until that
                 // is done.
                 Some(last) => {
                     earlier.push(link.request);
-                    match state_of(slot, last.sent) {
+                    match state_of(slot, last.sent, last.done) {
                         SessionState::Done if last.sent => SessionState::Done,
                         _ => SessionState::Working,
                     }
@@ -897,6 +958,19 @@ impl Workspace {
                 session,
                 said,
             });
+        }
+    }
+
+    /// The last words of no session are wanted any more.
+    pub(super) fn want_no_last(&mut self) {
+        let Some(adjutant) = &mut self.adjutant else {
+            return;
+        };
+        for id in std::mem::take(&mut adjutant.handing.wanted) {
+            self.hooks.want_last(id, false);
+            if let Some(slot) = self.slot(id) {
+                slot.session.want_last(false);
+            }
         }
     }
 

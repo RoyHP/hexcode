@@ -22,6 +22,7 @@ use std::{
         Arc, Mutex, PoisonError,
         mpsc::{Receiver, Sender, channel},
     },
+    time::{Duration, Instant},
 };
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -116,6 +117,19 @@ impl Adjutant {
 
     pub fn heard(&self) -> Option<Event> {
         self.events.try_recv().ok()
+    }
+
+    /// Let it go, and wait until it has written down what it was told last, but no longer
+    /// than this: the app ends, and its threads with it.
+    pub fn finish(self, most: Duration) {
+        let until = Instant::now() + most;
+        drop(self.commands);
+        // (Its end of this goes when it has ended.)
+        while let Some(left) = until.checked_duration_since(Instant::now()) {
+            if self.events.recv_timeout(left).is_err() {
+                return;
+            }
+        }
     }
 }
 

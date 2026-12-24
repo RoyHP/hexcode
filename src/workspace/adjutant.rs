@@ -38,6 +38,10 @@ const TITLE: f32 = 1.18;
 /// that is not in sight is.
 const WORDS_MOST: usize = 800;
 const WORDS_KEPT: u64 = 200;
+/// And how many bytes of them there are at the most, but for those in sight. (A long mail
+/// on a sharp display comes to hundreds of megabytes, and they would stay for as long as
+/// nothing is drawn.)
+const WORDS_BYTES: u64 = 64 << 20;
 
 /// Adjutant, while it is switched on.
 pub(super) struct Adjutant {
@@ -53,6 +57,13 @@ pub(super) struct Adjutant {
 struct Words {
     label: Label,
     used: u64,
+}
+
+impl Words {
+    fn bytes(&self) -> u64 {
+        let surface = &self.label.surface;
+        u64::from(surface.width()) * u64::from(surface.height()) * 4
+    }
 }
 
 /// What the window is drawn with.
@@ -207,6 +218,20 @@ impl Drawn {
         let most = self.words.len() > WORDS_MOST;
         self.words
             .retain(|_, words| words.used == frame || (!most && frame - words.used < WORDS_KEPT));
+        let mut held: u64 = self.words.values().map(Words::bytes).sum();
+        if held <= WORDS_BYTES {
+            return;
+        }
+        let unseen = self.words.iter().filter(|(_, words)| words.used != frame);
+        let mut unseen: Vec<(u64, u64)> = unseen.map(|(key, words)| (words.used, *key)).collect();
+        // (Those that were wanted the longest ago go first.)
+        unseen.sort_unstable();
+        for (_, key) in unseen {
+            if held <= WORDS_BYTES {
+                break;
+            }
+            held -= self.words.remove(&key).map_or(0, |words| words.bytes());
+        }
     }
 
     /// The page as tiles, back to front.
@@ -280,7 +305,7 @@ impl Workspace {
 
     /// Start the engine or let it go, as the settings have it. Off, there is
     /// nothing of it: no thread, no window, and nothing is read or written.
-    pub(super) fn tend_switch(&mut self) {
+    pub(in crate::workspace) fn tend_switch(&mut self) {
         let on = self.has_adjutant();
         if on == self.adjutant.is_some() {
             return;
@@ -288,6 +313,8 @@ impl Workspace {
         self.tags = Default::default();
         self.pops.main_is_stale();
         if !on {
+            // (Before it goes: nobody else knows who was asked.)
+            self.want_no_last();
             self.close_adjutant();
             // (Its thread ends as its end of the channel goes.)
             self.adjutant = None;
@@ -419,7 +446,7 @@ impl Workspace {
         if adjutant.drawn.take().is_none() {
             return;
         }
-        let acts = adjutant.window.flush();
+        let acts = adjutant.window.closed();
         adjutant.window.unhand();
         let had = std::mem::take(&mut adjutant.window.focused);
         self.adjutant_acts(acts);
@@ -428,6 +455,19 @@ impl Workspace {
             self.pops.raise(Win::Main);
         }
         self.keep_open(false);
+    }
+
+    /// The app is quitting: what was typed last is told, and there is a moment for it to
+    /// be written down. (That the window is open stays noted, for the next time.)
+    pub(in crate::workspace) fn leave_adjutant(&mut self) {
+        let Some(adjutant) = &mut self.adjutant else {
+            return;
+        };
+        let acts = adjutant.window.flush();
+        self.adjutant_acts(acts);
+        if let Some(adjutant) = self.adjutant.take() {
+            adjutant.engine.finish(Duration::from_secs(1));
+        }
     }
 
     #[cfg(test)]
@@ -505,6 +545,8 @@ impl Workspace {
             drawn: false,
         };
         self.tend_adjutant(now);
+        // (This may be the frame that was asked for because they are due.)
+        self.tend_macs();
         let macs = self
             .macs_due()
             .map(|at| at.max(now + Duration::from_secs(1)));
@@ -673,6 +715,9 @@ impl Workspace {
         // (Return held since it handed a request over is nobody's.)
         if self.return_held(input) {
             return KeyOutcome::Handled;
+        }
+        if is_typing(input) {
+            self.user_acts();
         }
         let Some(adjutant) = &mut self.adjutant else {
             return KeyOutcome::Handled;

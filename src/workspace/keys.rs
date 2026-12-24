@@ -98,6 +98,9 @@ impl Workspace {
         if self.pops.held_drops(input) || self.return_held(input) {
             return KeyOutcome::Handled;
         }
+        if is_typing(input) {
+            self.user_acts();
+        }
         // So is Cmd+W straight after it brought a session back from one;
         // and Enter or Escape, if what came back has ended and would be
         // dismissed by them.

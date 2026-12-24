@@ -361,6 +361,12 @@ impl Workspace {
 
     /// Whether a machine has answered since a moment.
     pub(super) fn mac_heard_since(&self, machine: &Machine, then: SystemTime) -> bool {
+        // (One that is not in the settings any more is not asked: of its sessions there is
+        // what their connection says.)
+        let mut listed = self.options.config.machines.iter();
+        if !listed.any(|m| m.same_place(machine)) {
+            return true;
+        }
         let macs = self.adjutant.as_ref().map(|a| &a.macs.list);
         macs.into_iter().flatten().any(|mac| {
             mac.machine.as_ref().is_some_and(|m| m.same_place(machine))

@@ -573,6 +573,8 @@ impl Workspace {
                     }
                 };
                 let staying = self.staying(&change);
+                // (What is switched off is off now, and not when something next happens.)
+                self.tend_switch();
                 if let Some(panel) = &mut self.settings {
                     match saved {
                         Ok(problem) => {

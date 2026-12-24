@@ -333,6 +333,7 @@ impl Engine {
             _ => None,
         };
         if let Some(wrong) = wrong {
+            self.wrote(id, None, false);
             return self.did(Err(wrong.into()));
         }
         let Some(clickup) = self.tickets.as_ref().map(|desks| desks.clickup.clone()) else {
@@ -367,6 +368,7 @@ impl Engine {
             _ => None,
         };
         if let Some(wrong) = wrong {
+            self.wrote(request, Some(ticket), false);
             return self.did(Err(wrong.into()));
         }
         let Some(clickup) = self.tickets.as_ref().map(|desks| desks.clickup.clone()) else {

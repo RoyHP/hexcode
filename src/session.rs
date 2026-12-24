@@ -649,7 +649,14 @@ fn shown_in(rows: &[String]) -> Shown {
 /// pointer and another under it, and none is found where either is missing: what else
 /// may have a pointer (a shell's prompt, a list with no numbers) takes what is typed
 /// for something else.
+#[cfg(test)]
 fn box_in(rows: &[String]) -> Option<String> {
+    box_of(rows, rows)
+}
+
+/// The same, with what is in it read from other rows of the same screen: `words` may
+/// have less in them than `rows`, which say where the box is.
+fn box_of(rows: &[String], words: &[String]) -> Option<String> {
     let edge = |c: char| c.is_whitespace() || c == '\u{2502}';
     let plain: Vec<&str> = rows.iter().map(|row| row.trim_matches(edge)).collect();
     let line_across = |row: &&str| row.starts_with(['\u{2500}', '\u{256d}', '\u{2570}']);
@@ -664,9 +671,10 @@ fn box_in(rows: &[String]) -> Option<String> {
         .rev()
         .map(|pair| (pair[0], pair[1]))
         .find(|(over, under)| over + 1 < *under && pointer(&plain[over + 1]))?;
-    let first = plain[over + 1];
+    let words: Vec<&str> = words.iter().map(|row| row.trim_matches(edge)).collect();
+    let first = words.get(over + 1)?;
     let first = first.trim_start_matches(['\u{276f}', '>']).trim();
-    let rest = plain[over + 2..under].iter().copied();
+    let rest = words.get(over + 2..under)?.iter().copied();
     let rows: Vec<&str> = std::iter::once(first).chain(rest).collect();
     Some(rows.join("\n").trim().to_owned())
 }
@@ -1138,13 +1146,48 @@ impl Session {
     }
 
     /// Where a prompt is typed in Claude Code, if that is what the end of the screen
-    /// shows: what is in it already. (In an empty one there may be a suggestion, which
-    /// looks the same from here.)
+    /// shows: what is in it already. (In an empty one there may be a suggestion: see
+    /// `prompt_typed`.)
     pub fn prompt_box(&self) -> Option<String> {
         if self.shown() != Shown::Prompt {
             return None;
         }
-        box_in(&self.end_rows())
+        let rows = self.end_rows();
+        box_of(&rows, &rows)
+    }
+
+    /// The same without what Claude Code only suggests there, which is faint: what
+    /// somebody has typed, or had put back.
+    pub fn prompt_typed(&self) -> Option<String> {
+        if self.shown() != Shown::Prompt {
+            return None;
+        }
+        let bar = self.term.scrollbar().ok()?;
+        let (end, shown) = (bar.total as usize, bar.len as usize);
+        let rows = end.saturating_sub(shown)..end;
+        let words: Vec<String> = rows.filter_map(|row| self.kept_row_typed(row)).collect();
+        box_of(&self.end_rows(), &words)
+    }
+
+    /// A row of all there is, with nothing where its letters are faint. (The first of a
+    /// suggestion has the cursor on it, and is turned round and not faint.)
+    fn kept_row_typed(&self, row: usize) -> Option<String> {
+        let text = self.kept_row_text(row)?;
+        let styled = |x: usize| {
+            let at = self.term.grid_ref(screen_point(x as u16, row)).ok()?;
+            let styled = at.cell().ok()?.has_styling().unwrap_or(false);
+            let style = at.style().ok().filter(|_| styled)?;
+            Some((style.faint, style.inverse))
+        };
+        let faint = |x: usize| x < text.cells.len() && styled(x).is_some_and(|(faint, _)| faint);
+        let hint =
+            |x: usize| faint(x) || styled(x).is_some_and(|(_, inverse)| inverse) && faint(x + 1);
+        let cells = text.cells.iter().enumerate();
+        Some(
+            cells
+                .map(|(x, c)| if *c != ' ' && hint(x) { ' ' } else { *c })
+                .collect(),
+        )
     }
 
     /// Kitty keyboard flags the running program has enabled (0 = legacy).

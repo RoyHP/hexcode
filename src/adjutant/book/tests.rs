@@ -791,6 +791,36 @@ fn of_several_requests_one_session_was_given_it_is_on_the_last() {
 }
 
 #[test]
+fn what_was_done_before_a_session_got_another_request_keeps_what_came_of_it() {
+    let mut book = book();
+    for id in ["a", "b"] {
+        book.thread_found(ME, letters(id, &["Could you look?"], 10), false);
+        judge(&mut book, id, Stands::Asked);
+    }
+    let (a, b) = (id_of(&book, "of a"), id_of(&book, "of b"));
+    book.session(a, linked("c1", SessionState::Working), None);
+    let said = Some("Acme's invoice was wrong.".to_owned());
+    book.session(a, linked("c1", SessionState::Done), said);
+    let reply = Draft::Ready("Hello Dana, it is mended.".into());
+    book.get_mut(a).unwrap().reply = reply.clone();
+    // (The window says nothing more of the first.)
+    book.session(b, linked("c1", SessionState::Ready), None);
+    book.session(b, linked("c1", SessionState::Working), None);
+    let said = Some("Northwind's contract ends in May.".to_owned());
+    book.session(b, linked("c1", SessionState::Done), said);
+    let entry = book.get(a).unwrap();
+    assert_eq!(
+        (entry.said.as_str(), &entry.reply),
+        ("Acme's invoice was wrong.", &reply)
+    );
+    assert_eq!(book.section(entry, moment(true)), Some(Section::NeedsYou));
+    assert_eq!(
+        book.get(b).unwrap().said,
+        "Northwind's contract ends in May."
+    );
+}
+
+#[test]
 fn orders_are_kept_in_their_order_and_within_bounds() {
     let mut book = book();
     let order = |id: u64, when: &str, then: &str| Order {

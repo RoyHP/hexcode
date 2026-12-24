@@ -2979,6 +2979,8 @@ impl Workspace {
                 self.open_changes_of(id);
                 self.swallow = Some(input.key);
             }
+            // (Off, Adjutant has no key.)
+            KeyRoute::Main if input.key == Key::U && !self.has_adjutant() => {}
             KeyRoute::Main | KeyRoute::Changes | KeyRoute::Beside { .. } => {
                 self.pops.raise(Win::Main);
                 self.pops.main_stale = true;
@@ -3400,6 +3402,9 @@ impl Workspace {
                 if self.pops.held_drops(input) || self.return_held(input) {
                     return KeyOutcome::Handled;
                 }
+                if is_typing(input) {
+                    self.user_acts();
+                }
                 let asked = self.pops.asked();
                 let outcome = self.pop_key(id, input);
                 self.pops.key_done(input, asked);
@@ -3422,6 +3427,7 @@ impl Workspace {
     /// like (see `text`).
     pub fn text_in(&mut self, win: Win, text: &str) {
         self.pops.news();
+        self.user_acts();
         // (Under an open picture nothing is typed into the session. A Markdown
         // file's page has a find bar, which takes it.)
         if self.viewer_over(win) {
@@ -3511,6 +3517,9 @@ impl Workspace {
             // (Something else was done since Cmd+W brought a session
             // back: the next Cmd+W is meant.)
             self.pops.back = popout::Back::default();
+        }
+        if pressed && win != Win::Main {
+            self.user_acts();
         }
         match win {
             Win::Main => self.mouse_button(button, pressed),

@@ -1383,10 +1383,15 @@ impl<'a> Frame<'a> {
                 self.after(flow, request, session);
                 return None;
             }
+            // (Its session may be closed once it is done, and what came of it is still to
+            // be sent.)
+            if has_drafts(request) {
+                self.after(flow, request, session);
+            }
             flow.gap(16.0);
         }
         // The prompt.
-        let writing = matches!(request.prompt, Draft::Writing(_)) && !self.win.wrote_prompt();
+        let writing = self.win.is_being_written(request);
         let label = match &request.prompt {
             _ if writing => "writing…",
             Draft::None if self.win.prompt.editor.is_empty() => "write it",
@@ -1489,8 +1494,10 @@ impl<'a> Frame<'a> {
         }
         let mut said = Vec::new();
         let why = request.target_why.trim();
-        // (That is why it was to be opened where the engine had it.)
+        // (That is why it was to be opened where the engine had it; and an order is named
+        // over this.)
         if !why.is_empty()
+            && self.win.order_of(request).is_none()
             && request
                 .target
                 .as_ref()
@@ -1501,7 +1508,10 @@ impl<'a> Frame<'a> {
             } else {
                 "."
             };
-            said.push(format!("{why}{end}"));
+            let mut letters = why.chars();
+            let first = letters.next().map(|c| c.to_uppercase().to_string());
+            let first = first.unwrap_or_default();
+            said.push(format!("{first}{}{end}", letters.as_str()));
         }
         if matches!(target, Target::Conversation { .. }) {
             said.push(if self.win.is_open(&target) {
@@ -2049,7 +2059,7 @@ impl<'a> Frame<'a> {
         let soft = flow.set.soft;
         flow.gap(18.0);
         let ticket = request.tickets.first();
-        if session.state != SessionState::Done {
+        if session.state != SessionState::Done && !has_drafts(request) {
             let words = match (ticket, request.threads.is_empty()) {
                 (Some(t), false) => format!(
                     "When Claude is done, an update for {} and a reply are drafted here.",
@@ -2835,6 +2845,13 @@ impl<'a> Frame<'a> {
         }
         lines
     }
+}
+
+/// Whether something was written once a session was done with a request. (It goes when a
+/// session begins to work on it again.)
+fn has_drafts(request: &Request) -> bool {
+    let is = |draft: &Draft| matches!(draft, Draft::Ready(text) if !text.trim().is_empty());
+    is(&request.update) || is(&request.reply)
 }
 
 const HAND_OVER: &str = "open in Claude Code ⌘↩";

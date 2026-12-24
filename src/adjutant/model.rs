@@ -442,6 +442,13 @@ pub enum Event {
         attachment: String,
         path: Result<std::path::PathBuf, String>,
     },
+    /// What became of a ticket (`None`) or of a comment on one that was to be made for a
+    /// request: whether it is there. `Did` has the words for it, as for all else.
+    Wrote {
+        request: RequestId,
+        ticket: Option<String>,
+        there: bool,
+    },
     /// Something the user did has worked, or has not, and why.
     Did(Result<String, String>),
     /// A page for the user's browser: where they sign in.

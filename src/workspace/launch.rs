@@ -647,6 +647,20 @@ impl Workspace {
         title: String,
         args: Vec<String>,
     ) -> Result<SessionId> {
+        self.resume(machine, dir, id, title, args, false)
+    }
+
+    /// The same; `behind`: it is not shown, and whichever session had the keyboard has
+    /// it still.
+    pub(super) fn resume(
+        &mut self,
+        machine: Option<Machine>,
+        dir: String,
+        id: String,
+        title: String,
+        args: Vec<String>,
+        behind: bool,
+    ) -> Result<SessionId> {
         let args = state::resuming(args, &id);
         let launch = match machine {
             Some(machine) => Launch::Remote {
@@ -687,7 +701,11 @@ impl Workspace {
             second: false,
             restart: None,
         };
-        self.spawn_as(launch, Some(&saved))
+        if behind {
+            self.spawn_behind(launch, Some(&saved), None)
+        } else {
+            self.spawn_as(launch, Some(&saved))
+        }
     }
 }
 

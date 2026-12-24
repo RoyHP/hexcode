@@ -807,6 +807,11 @@ impl Engine {
                     r.suggestion = None;
                     r.tickets.push(Arc::new(made));
                 });
+                says.push(Event::Wrote {
+                    request,
+                    ticket: None,
+                    there: true,
+                });
                 says.push(did(&format!("{name} is made.")));
             }
             Command::Comment {
@@ -818,6 +823,11 @@ impl Engine {
                     for t in r.tickets.iter_mut().filter(|t| t.id == ticket) {
                         Arc::make_mut(t).comments.push(message("you", 0, &text));
                     }
+                });
+                says.push(Event::Wrote {
+                    request,
+                    ticket: Some(ticket),
+                    there: true,
                 });
                 says.push(did("Commented."));
             }

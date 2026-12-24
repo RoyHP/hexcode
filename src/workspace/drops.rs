@@ -1112,13 +1112,18 @@ impl Workspace {
         if !is_typing(input) {
             return false;
         }
-        let guard_on = self.options.config.billing_guard;
         let sends = matches!(input.key, Key::Enter | Key::NumpadEnter)
             || input.key == Key::M && input.mods.contains(Mods::CTRL);
+        // (Any key may put something into the box: Up does.)
+        if let Some(slot) = self.slot_mut(id).filter(|_| !sends)
+            && slot.session.prompt_box().is_some()
+        {
+            slot.drafting = true;
+        }
         let Some(slot) = self.slot_mut(id) else {
             return false;
         };
-        let Some(handed) = slot.coming.handed().filter(|handed| handed.typed > 0) else {
+        if slot.coming.handed().is_none_or(|handed| handed.typed == 0) {
             // (One that is held since before the prompt was there, to answer what was
             // asked first, is not for it however long that is.)
             let held = input.action == KeyAction::Repeat;
@@ -1128,15 +1133,28 @@ impl Workspace {
             }
             slot.handed_at = None;
             return false;
-        };
+        }
         if sends {
             return true;
         }
+        self.rest_goes_in(id);
+        false
+    }
+
+    /// Something else is about to go into a session: what is left of a prompt that is
+    /// being typed there goes in before it, all at once.
+    pub(super) fn rest_goes_in(&mut self, id: SessionId) {
+        let guard_on = self.options.config.billing_guard;
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        let Some(handed) = slot.coming.handed().filter(|handed| handed.typed > 0) else {
+            return;
+        };
         let (typed, rest) = (handed.typed, handed.pieces[handed.typed..].concat());
         if keeps_out(slot, guard_on, typed).is_none() {
             self.handed_goes_in(id, rest, true);
         }
-        false
     }
 
     /// The first of a session's lots, taken from it, if it is there and
@@ -1235,6 +1253,9 @@ impl Workspace {
         };
         // (Were typing held back, it would wait: see `first_ready`.)
         self.put(id, piece);
+        if let Some(slot) = self.slot_mut(id) {
+            slot.drafting = true;
+        }
     }
 
     /// See to what is there and waits, in every session. Returns whether
@@ -1296,11 +1317,20 @@ fn keeps_out(slot: &Slot, guard_on: bool, typed: usize) -> Option<(String, Optio
         None if slot.session.shown() == Shown::Choices => because("for your answer"),
         None => because("for Claude's prompt box"),
         // What the user has written there is not run together with it.
-        Some(text) if typed == 0 && slot.drafting && !text.is_empty() => {
-            because("for the box to be empty")
-        }
+        Some(_) if typed == 0 && has_words(slot) => because("for the box to be empty"),
         Some(_) => None,
     }
+}
+
+/// Whether there are words of the user's in the box of a session. They come there in more
+/// ways than by being typed (one of before is brought back with Up, or by an interrupt; the
+/// path of a file that was dropped; whatever was there before the app joined the session),
+/// so what is there is looked at. Only of a session that is new, and was not typed into, is
+/// it known that nothing is.
+fn has_words(slot: &Slot) -> bool {
+    let begun = !matches!(slot.tracker.status(), Status::Unknown | Status::Idle);
+    (slot.drafting || slot.replayed || begun)
+        && (slot.session.prompt_typed()).is_some_and(|text| !text.is_empty())
 }
 
 /// Copy a lot's files to a machine, for as long as they are wanted.

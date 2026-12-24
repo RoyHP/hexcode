@@ -6,7 +6,7 @@
 use crate::theme::{Rgb, Theme, contrast};
 
 /// How far letters stand out from what is behind them at the least, as WCAG has
-/// it: those to be read, and those set back that say little.
+/// it: those to be read, and what is no letter (a line, an edge).
 pub const READ: f64 = 4.5;
 pub const SOFT: f64 = 3.0;
 
@@ -151,7 +151,8 @@ impl Set {
             ground,
             strong,
             text: on(0.86, READ),
-            soft: on(0.52, SOFT),
+            // (Set back, but small, and much of it is what the user goes by.)
+            soft: on(0.52, READ),
             line: mix(ground, strong, 0.14),
             button,
             pointed: mix(ground, strong, 0.20),
@@ -282,7 +283,7 @@ mod tests {
                         read(ink, behind, "a machine");
                     }
                 }
-                assert!(contrast(set.soft, set.ground) >= SOFT, "{name}");
+                read(set.soft, set.ground, "set back");
                 for hue in Hue::ALL {
                     read(set.ink(hue), set.ground, "a colour");
                     let (ink, behind) = set.tag(hue);

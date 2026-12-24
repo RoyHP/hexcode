@@ -918,6 +918,7 @@ impl Workspace {
     /// in.
     pub(super) fn put_in(&mut self, session: SessionId, piece: Piece) -> bool {
         self.letters_come(session, Some(piece.words()));
+        self.rest_goes_in(session);
         self.put(session, piece)
     }
 
@@ -960,6 +961,7 @@ impl Workspace {
         }
         self.disarm();
         self.letters_come(session, Some(piece.words()));
+        self.rest_goes_in(session);
         let guard_on = self.options.config.billing_guard;
         let Some(slot) = self.slot_mut(session) else {
             return;

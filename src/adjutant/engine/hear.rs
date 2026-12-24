@@ -250,6 +250,7 @@ impl Engine {
                 }
             }
             Told::Created(request, title, made) => {
+                self.wrote(request, None, made.is_ok());
                 self.book.requests.sending.retain(|its| *its != title);
                 self.book.changed.requests = true;
                 match made {
@@ -270,6 +271,7 @@ impl Engine {
                 }
             }
             Told::Commented(request, ticket, text, made) => {
+                self.wrote(request, Some(ticket.clone()), made.is_ok());
                 self.book.requests.sending.retain(|its| *its != text);
                 self.book.changed.requests = true;
                 match made {

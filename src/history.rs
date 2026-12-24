@@ -842,6 +842,11 @@ pub fn worked_to_json(now: u64, list: &[Worked]) -> String {
     json!({ "now": now, "worked": list }).to_string()
 }
 
+/// Whether what a machine calls a folder can be one.
+fn dir_fits(dir: &str) -> bool {
+    dir.len() <= 1024 && !dir.contains(char::is_control)
+}
+
 fn talked_from(v: &Value) -> Option<Talked> {
     let text = |name: &str| v.get(name).and_then(Value::as_str);
     Some(Talked {
@@ -849,7 +854,7 @@ fn talked_from(v: &Value) -> Option<Talked> {
         title: text("title").and_then(one_line).unwrap_or_default(),
         summary: text("summary").and_then(one_line).unwrap_or_default(),
         modified: v.get("modified")?.as_u64()?,
-        dir: text("dir").map(str::to_owned),
+        dir: text("dir").filter(|dir| dir_fits(dir)).map(str::to_owned),
         open: v.get("open").and_then(Value::as_bool) == Some(true),
     })
 }
@@ -865,7 +870,7 @@ pub fn worked_from_json(text: &[u8]) -> Option<(u64, Vec<Worked>)> {
             dir: p
                 .get("dir")
                 .and_then(Value::as_str)
-                .filter(|dir| dir.len() <= 1024 && !dir.contains(char::is_control))?
+                .filter(|dir| dir_fits(dir))?
                 .to_owned(),
             modified: p.get("modified")?.as_u64()?,
             origin,
@@ -1783,6 +1788,9 @@ mod tests {
         let odd = LookedUp::from_json(br#"{"dir":true,"talk":{"id":"-x","modified":1}}"#).unwrap();
         assert_eq!((odd.dir, odd.talk, odd.kept), (true, None, false));
         assert_eq!(LookedUp::from_json(b"{}"), None);
+        let odd = r#"{"dir":true,"talk":{"id":"a","modified":1,"dir":"/a\u001b[2J\n"}}"#;
+        let odd = LookedUp::from_json(odd.as_bytes()).unwrap();
+        assert_eq!(odd.talk.unwrap().dir, None);
         let found = LookedUp {
             dir: true,
             talk: Some(Talked {
